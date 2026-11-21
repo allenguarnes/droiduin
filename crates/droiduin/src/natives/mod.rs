@@ -1,4 +1,5 @@
 //! Rust implementations of the framework's `native` methods, bound with `RegisterNatives`.
+//! One submodule per Java area, each with its own `register`; [`register`] calls them all.
 
 use std::{ffi::c_void, ptr};
 
