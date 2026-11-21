@@ -1,0 +1,80 @@
+#!/bin/sh
+# End-to-end view system test: builds framework.jar and framework-res.apk (if missing) and
+# the views test APK, runs it with `droiduin run` at density 2 with droiduin.dump_views=1,
+# and checks the dumped hierarchy bounds (fixed dp sizes: FrameLayout and LinearLayout
+# gravity, weights, margins, padding, <include>, <merge>), then the app's log: a synthetic
+# tap on a plain view (not handled) and on the Button (click), window focus, Tab and Enter
+# through the window root (focus, click), and Back finishing the Activity. Prints the app's
+# inflate and measure/layout timings.
+set -eu
+cd "$(dirname "$0")/../.."
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+sh tests/apks/views/build.sh > /dev/null
+cargo build -q
+
+# A fresh prefix, so the translation is never a stale cached one.
+root=target/framework-tests/views
+rm -rf "$root"
+log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.dump_views=1 -J-Ddroiduin.density=2 \
+    tests/apks/views/build/views.apk 2>&1) || {
+    echo "FAIL: droiduin run exited nonzero:" >&2
+    echo "$log" >&2
+    exit 1
+}
+
+# check <name> <want> <got>
+check() {
+    if [ "$3" != "$2" ]; then
+        echo "FAIL: $1 differs" >&2
+        printf '%s\n' "$2" > "$root/want.txt"
+        printf '%s\n' "$3" > "$root/got.txt"
+        diff -u "$root/want.txt" "$root/got.txt" >&2 || true
+        echo "full log:" >&2
+        echo "$log" >&2
+        exit 1
+    fi
+}
+
+# Window 420x900 dp at density 2 = 840x1800 px; every size below is dp x 2.
+got=$(echo "$log" | grep '^D/ViewRoot: .*\]$' || true)
+want='D/ViewRoot: droiduin.view.DecorView [0,0][840,1800]
+D/ViewRoot:   android.widget.FrameLayout android:id/content [0,0][840,1800]
+D/ViewRoot:     android.widget.LinearLayout app:id/root [0,0][840,1800]
+D/ViewRoot:       android.widget.LinearLayout app:id/row [20,20][820,120]
+D/ViewRoot:         android.view.View app:id/w1 [20,20][250,120]
+D/ViewRoot:         android.view.View app:id/w2 [270,20][730,120]
+D/ViewRoot:         android.view.View app:id/fixed [740,80][820,120]
+D/ViewRoot:       android.widget.FrameLayout app:id/frame [20,136][820,336]
+D/ViewRoot:         android.view.View app:id/tl [28,148][88,208]
+D/ViewRoot:         android.view.View app:id/center [404,222][444,262]
+D/ViewRoot:         android.view.View app:id/br [796,312][816,332]
+D/ViewRoot:       android.widget.FrameLayout app:id/inc [20,336][820,416]
+D/ViewRoot:         android.view.View app:id/inc_child [720,351][820,401]
+D/ViewRoot:       android.widget.LinearLayout app:id/merge_row [20,416][820,446]
+D/ViewRoot:         android.view.View app:id/m1 [20,416][60,446]
+D/ViewRoot:         android.view.View app:id/m2 [60,416][120,436]
+D/ViewRoot:       android.widget.LinearLayout app:id/col [354,446][486,506]
+D/ViewRoot:         android.view.View app:id/c1 [360,452][480,472]
+D/ViewRoot:         android.view.View app:id/c2 [420,480][480,500]
+D/ViewRoot:       android.widget.Button app:id/button [300,526][540,622]
+D/ViewRoot:       android.view.View app:id/filler [20,622][820,1740]
+D/ViewRoot:       android.view.View app:id/bottom [20,1740][820,1780]'
+check "view dump" "$want" "$got"
+
+got=$(echo "$log" | grep '^D/Views: ' | grep -v '^D/Views: setContentView ' || true)
+want='D/Views: button clickable=true text=Tap
+D/Views: tap w1 at 135,70 handled=false,false pressed=false
+D/Views: tap button at 420,574 handled=true,true pressed=true
+D/Views: onWindowFocusChanged true
+D/Views: clicked button
+D/Views: after tab: focused=button inTouchMode=false
+D/Views: clicked button
+D/Views: onBackPressed
+D/Views: onDestroy'
+check "app log" "$want" "$got"
+
+echo "$log" | grep -e '^D/Views: setContentView ' -e '^D/ViewRoot: first measure' \
+    -e '^I/Views: ' | sed 's/^/  /'
+echo "ok: views ($(echo "$want" | wc -l) app steps)"

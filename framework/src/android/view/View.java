@@ -1,0 +1,4162 @@
+/*
+ * Copyright (C) 2006 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Derived from AOSP frameworks/base/core/java/android/view/View.java @ android-15.0.0_r36
+
+package android.view;
+
+import android.content.Context;
+import android.content.res.Resources;
+import android.content.res.TypedArray;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.os.Handler;
+import android.os.SystemClock;
+import android.util.AttributeSet;
+import android.util.TypedValue;
+
+import droiduin.view.AttachInfo;
+
+/**
+ * The basic building block of the UI. A lean port of AOSP's View: measure, layout and draw
+ * passes, padding, visibility and state flags, click, long click and touch handling, focus
+ * basics, and {@code View.post}. Layout direction is always LTR. Backgrounds are colors (a
+ * {@code Drawable} background is kept and drawn, but XML drawables are not loaded yet).
+ * Transforms are limited to translation and alpha; there is no RenderNode, so every frame
+ * redraws the whole tree. Members without a body here throw {@link droiduin.NotImplemented}.
+ */
+public class View implements android.view.accessibility.AccessibilityEventSource, android.graphics.drawable.Drawable.Callback, android.view.KeyEvent.Callback {
+    public static final int ACCESSIBILITY_DATA_SENSITIVE_AUTO = 0;
+    public static final int ACCESSIBILITY_DATA_SENSITIVE_NO = 2;
+    public static final int ACCESSIBILITY_DATA_SENSITIVE_YES = 1;
+    public static final int ACCESSIBILITY_LIVE_REGION_ASSERTIVE = 2;
+    public static final int ACCESSIBILITY_LIVE_REGION_NONE = 0;
+    public static final int ACCESSIBILITY_LIVE_REGION_POLITE = 1;
+    public static final android.util.Property<android.view.View, java.lang.Float> ALPHA = null;
+    public static final int AUTOFILL_FLAG_INCLUDE_NOT_IMPORTANT_VIEWS = 1;
+    public static final String AUTOFILL_HINT_CREDIT_CARD_EXPIRATION_DATE = "creditCardExpirationDate";
+    public static final String AUTOFILL_HINT_CREDIT_CARD_EXPIRATION_DAY = "creditCardExpirationDay";
+    public static final String AUTOFILL_HINT_CREDIT_CARD_EXPIRATION_MONTH = "creditCardExpirationMonth";
+    public static final String AUTOFILL_HINT_CREDIT_CARD_EXPIRATION_YEAR = "creditCardExpirationYear";
+    public static final String AUTOFILL_HINT_CREDIT_CARD_NUMBER = "creditCardNumber";
+    public static final String AUTOFILL_HINT_CREDIT_CARD_SECURITY_CODE = "creditCardSecurityCode";
+    public static final String AUTOFILL_HINT_EMAIL_ADDRESS = "emailAddress";
+    public static final String AUTOFILL_HINT_NAME = "name";
+    public static final String AUTOFILL_HINT_PASSWORD = "password";
+    public static final String AUTOFILL_HINT_PHONE = "phone";
+    public static final String AUTOFILL_HINT_POSTAL_ADDRESS = "postalAddress";
+    public static final String AUTOFILL_HINT_POSTAL_CODE = "postalCode";
+    public static final String AUTOFILL_HINT_USERNAME = "username";
+    public static final int AUTOFILL_TYPE_DATE = 4;
+    public static final int AUTOFILL_TYPE_LIST = 3;
+    public static final int AUTOFILL_TYPE_NONE = 0;
+    public static final int AUTOFILL_TYPE_TEXT = 1;
+    public static final int AUTOFILL_TYPE_TOGGLE = 2;
+    public static final int CONTENT_SENSITIVITY_AUTO = 0;
+    public static final int CONTENT_SENSITIVITY_NOT_SENSITIVE = 2;
+    public static final int CONTENT_SENSITIVITY_SENSITIVE = 1;
+    public static final int DRAG_FLAG_ACCESSIBILITY_ACTION = 1024;
+    public static final int DRAG_FLAG_GLOBAL = 256;
+    public static final int DRAG_FLAG_GLOBAL_PERSISTABLE_URI_PERMISSION = 64;
+    public static final int DRAG_FLAG_GLOBAL_PREFIX_URI_PERMISSION = 128;
+    public static final int DRAG_FLAG_GLOBAL_SAME_APPLICATION = 4096;
+    public static final int DRAG_FLAG_GLOBAL_URI_READ = 1;
+    public static final int DRAG_FLAG_GLOBAL_URI_WRITE = 2;
+    public static final int DRAG_FLAG_HIDE_CALLING_TASK_ON_DRAG_START = 16384;
+    public static final int DRAG_FLAG_OPAQUE = 512;
+    public static final int DRAG_FLAG_START_INTENT_SENDER_ON_UNHANDLED_DRAG = 8192;
+    @Deprecated public static final int DRAWING_CACHE_QUALITY_AUTO = 0;
+    @Deprecated public static final int DRAWING_CACHE_QUALITY_HIGH = 1048576;
+    @Deprecated public static final int DRAWING_CACHE_QUALITY_LOW = 524288;
+    public static final int FIND_VIEWS_WITH_CONTENT_DESCRIPTION = 2;
+    public static final int FIND_VIEWS_WITH_TEXT = 1;
+    public static final int FOCUSABLE = 1;
+    public static final int FOCUSABLES_ALL = 0;
+    public static final int FOCUSABLES_TOUCH_MODE = 1;
+    public static final int FOCUSABLE_AUTO = 16;
+    public static final int FOCUS_BACKWARD = 1;
+    public static final int FOCUS_DOWN = 130;
+    public static final int FOCUS_FORWARD = 2;
+    public static final int FOCUS_LEFT = 17;
+    public static final int FOCUS_RIGHT = 66;
+    public static final int FOCUS_UP = 33;
+    public static final int GONE = 8;
+    public static final int HAPTIC_FEEDBACK_ENABLED = 268435456;
+    public static final int IMPORTANT_FOR_ACCESSIBILITY_AUTO = 0;
+    public static final int IMPORTANT_FOR_ACCESSIBILITY_NO = 2;
+    public static final int IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS = 4;
+    public static final int IMPORTANT_FOR_ACCESSIBILITY_YES = 1;
+    public static final int IMPORTANT_FOR_AUTOFILL_AUTO = 0;
+    public static final int IMPORTANT_FOR_AUTOFILL_NO = 2;
+    public static final int IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS = 8;
+    public static final int IMPORTANT_FOR_AUTOFILL_YES = 1;
+    public static final int IMPORTANT_FOR_AUTOFILL_YES_EXCLUDE_DESCENDANTS = 4;
+    public static final int IMPORTANT_FOR_CONTENT_CAPTURE_AUTO = 0;
+    public static final int IMPORTANT_FOR_CONTENT_CAPTURE_NO = 2;
+    public static final int IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS = 8;
+    public static final int IMPORTANT_FOR_CONTENT_CAPTURE_YES = 1;
+    public static final int IMPORTANT_FOR_CONTENT_CAPTURE_YES_EXCLUDE_DESCENDANTS = 4;
+    public static final int INVISIBLE = 4;
+    public static final int KEEP_SCREEN_ON = 67108864;
+    public static final int LAYER_TYPE_HARDWARE = 2;
+    public static final int LAYER_TYPE_NONE = 0;
+    public static final int LAYER_TYPE_SOFTWARE = 1;
+    public static final int LAYOUT_DIRECTION_INHERIT = 2;
+    public static final int LAYOUT_DIRECTION_LOCALE = 3;
+    public static final int LAYOUT_DIRECTION_LTR = 0;
+    public static final int LAYOUT_DIRECTION_RTL = 1;
+    public static final int MEASURED_HEIGHT_STATE_SHIFT = 16;
+    public static final int MEASURED_SIZE_MASK = 16777215;
+    public static final int MEASURED_STATE_MASK = -16777216;
+    public static final int MEASURED_STATE_TOO_SMALL = 16777216;
+    public static final int NOT_FOCUSABLE = 0;
+    public static final int NO_ID = -1;
+    public static final int OVER_SCROLL_ALWAYS = 0;
+    public static final int OVER_SCROLL_IF_CONTENT_SCROLLS = 1;
+    public static final int OVER_SCROLL_NEVER = 2;
+    public static final float REQUESTED_FRAME_RATE_CATEGORY_DEFAULT = (0.0f/0.0f);
+    public static final float REQUESTED_FRAME_RATE_CATEGORY_HIGH = -4.0f;
+    public static final float REQUESTED_FRAME_RATE_CATEGORY_LOW = -2.0f;
+    public static final float REQUESTED_FRAME_RATE_CATEGORY_NORMAL = -3.0f;
+    public static final float REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE = -1.0f;
+    public static final android.util.Property<android.view.View, java.lang.Float> ROTATION = null;
+    public static final android.util.Property<android.view.View, java.lang.Float> ROTATION_X = null;
+    public static final android.util.Property<android.view.View, java.lang.Float> ROTATION_Y = null;
+    public static final android.util.Property<android.view.View, java.lang.Float> SCALE_X = null;
+    public static final android.util.Property<android.view.View, java.lang.Float> SCALE_Y = null;
+    public static final int SCREEN_STATE_OFF = 0;
+    public static final int SCREEN_STATE_ON = 1;
+    public static final int SCROLLBARS_INSIDE_INSET = 16777216;
+    public static final int SCROLLBARS_INSIDE_OVERLAY = 0;
+    public static final int SCROLLBARS_OUTSIDE_INSET = 50331648;
+    public static final int SCROLLBARS_OUTSIDE_OVERLAY = 33554432;
+    public static final int SCROLLBAR_POSITION_DEFAULT = 0;
+    public static final int SCROLLBAR_POSITION_LEFT = 1;
+    public static final int SCROLLBAR_POSITION_RIGHT = 2;
+    public static final int SCROLL_AXIS_HORIZONTAL = 1;
+    public static final int SCROLL_AXIS_NONE = 0;
+    public static final int SCROLL_AXIS_VERTICAL = 2;
+    public static final int SCROLL_CAPTURE_HINT_AUTO = 0;
+    public static final int SCROLL_CAPTURE_HINT_EXCLUDE = 1;
+    public static final int SCROLL_CAPTURE_HINT_EXCLUDE_DESCENDANTS = 4;
+    public static final int SCROLL_CAPTURE_HINT_INCLUDE = 2;
+    public static final int SCROLL_INDICATOR_BOTTOM = 2;
+    public static final int SCROLL_INDICATOR_END = 32;
+    public static final int SCROLL_INDICATOR_LEFT = 4;
+    public static final int SCROLL_INDICATOR_RIGHT = 8;
+    public static final int SCROLL_INDICATOR_START = 16;
+    public static final int SCROLL_INDICATOR_TOP = 1;
+    public static final int SOUND_EFFECTS_ENABLED = 134217728;
+    @Deprecated public static final int STATUS_BAR_HIDDEN = 1;
+    @Deprecated public static final int STATUS_BAR_VISIBLE = 0;
+    @Deprecated public static final int SYSTEM_UI_FLAG_FULLSCREEN = 4;
+    @Deprecated public static final int SYSTEM_UI_FLAG_HIDE_NAVIGATION = 2;
+    @Deprecated public static final int SYSTEM_UI_FLAG_IMMERSIVE = 2048;
+    @Deprecated public static final int SYSTEM_UI_FLAG_IMMERSIVE_STICKY = 4096;
+    @Deprecated public static final int SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN = 1024;
+    @Deprecated public static final int SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION = 512;
+    @Deprecated public static final int SYSTEM_UI_FLAG_LAYOUT_STABLE = 256;
+    @Deprecated public static final int SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR = 16;
+    @Deprecated public static final int SYSTEM_UI_FLAG_LIGHT_STATUS_BAR = 8192;
+    @Deprecated public static final int SYSTEM_UI_FLAG_LOW_PROFILE = 1;
+    @Deprecated public static final int SYSTEM_UI_FLAG_VISIBLE = 0;
+    @Deprecated public static final int SYSTEM_UI_LAYOUT_FLAGS = 1536;
+    public static final int TEXT_ALIGNMENT_CENTER = 4;
+    public static final int TEXT_ALIGNMENT_GRAVITY = 1;
+    public static final int TEXT_ALIGNMENT_INHERIT = 0;
+    public static final int TEXT_ALIGNMENT_TEXT_END = 3;
+    public static final int TEXT_ALIGNMENT_TEXT_START = 2;
+    public static final int TEXT_ALIGNMENT_VIEW_END = 6;
+    public static final int TEXT_ALIGNMENT_VIEW_START = 5;
+    public static final int TEXT_DIRECTION_ANY_RTL = 2;
+    public static final int TEXT_DIRECTION_FIRST_STRONG = 1;
+    public static final int TEXT_DIRECTION_FIRST_STRONG_LTR = 6;
+    public static final int TEXT_DIRECTION_FIRST_STRONG_RTL = 7;
+    public static final int TEXT_DIRECTION_INHERIT = 0;
+    public static final int TEXT_DIRECTION_LOCALE = 5;
+    public static final int TEXT_DIRECTION_LTR = 3;
+    public static final int TEXT_DIRECTION_RTL = 4;
+    public static final android.util.Property<android.view.View, java.lang.Float> TRANSLATION_X = null;
+    public static final android.util.Property<android.view.View, java.lang.Float> TRANSLATION_Y = null;
+    public static final android.util.Property<android.view.View, java.lang.Float> TRANSLATION_Z = null;
+    public static final int VISIBLE = 0;
+    public static final android.util.Property<android.view.View, java.lang.Float> X = null;
+    public static final android.util.Property<android.view.View, java.lang.Float> Y = null;
+    public static final android.util.Property<android.view.View, java.lang.Float> Z = null;
+    protected static final int[] EMPTY_STATE_SET = {};
+    protected static final int[] ENABLED_FOCUSED_SELECTED_STATE_SET = {android.R.attr.state_enabled, android.R.attr.state_focused, android.R.attr.state_selected};
+    protected static final int[] ENABLED_FOCUSED_SELECTED_WINDOW_FOCUSED_STATE_SET = {android.R.attr.state_enabled, android.R.attr.state_focused, android.R.attr.state_selected, android.R.attr.state_window_focused};
+    protected static final int[] ENABLED_FOCUSED_STATE_SET = {android.R.attr.state_enabled, android.R.attr.state_focused};
+    protected static final int[] ENABLED_FOCUSED_WINDOW_FOCUSED_STATE_SET = {android.R.attr.state_enabled, android.R.attr.state_focused, android.R.attr.state_window_focused};
+    protected static final int[] ENABLED_SELECTED_STATE_SET = {android.R.attr.state_enabled, android.R.attr.state_selected};
+    protected static final int[] ENABLED_SELECTED_WINDOW_FOCUSED_STATE_SET = {android.R.attr.state_enabled, android.R.attr.state_selected, android.R.attr.state_window_focused};
+    protected static final int[] ENABLED_STATE_SET = {android.R.attr.state_enabled};
+    protected static final int[] ENABLED_WINDOW_FOCUSED_STATE_SET = {android.R.attr.state_enabled, android.R.attr.state_window_focused};
+    protected static final int[] FOCUSED_SELECTED_STATE_SET = {android.R.attr.state_focused, android.R.attr.state_selected};
+    protected static final int[] FOCUSED_SELECTED_WINDOW_FOCUSED_STATE_SET = {android.R.attr.state_focused, android.R.attr.state_selected, android.R.attr.state_window_focused};
+    protected static final int[] FOCUSED_STATE_SET = {android.R.attr.state_focused};
+    protected static final int[] FOCUSED_WINDOW_FOCUSED_STATE_SET = {android.R.attr.state_focused, android.R.attr.state_window_focused};
+    protected static final int[] PRESSED_ENABLED_FOCUSED_SELECTED_STATE_SET = {android.R.attr.state_pressed, android.R.attr.state_enabled, android.R.attr.state_focused, android.R.attr.state_selected};
+    protected static final int[] PRESSED_ENABLED_FOCUSED_SELECTED_WINDOW_FOCUSED_STATE_SET = {android.R.attr.state_pressed, android.R.attr.state_enabled, android.R.attr.state_focused, android.R.attr.state_selected, android.R.attr.state_window_focused};
+    protected static final int[] PRESSED_ENABLED_FOCUSED_STATE_SET = {android.R.attr.state_pressed, android.R.attr.state_enabled, android.R.attr.state_focused};
+    protected static final int[] PRESSED_ENABLED_FOCUSED_WINDOW_FOCUSED_STATE_SET = {android.R.attr.state_pressed, android.R.attr.state_enabled, android.R.attr.state_focused, android.R.attr.state_window_focused};
+    protected static final int[] PRESSED_ENABLED_SELECTED_STATE_SET = {android.R.attr.state_pressed, android.R.attr.state_enabled, android.R.attr.state_selected};
+    protected static final int[] PRESSED_ENABLED_SELECTED_WINDOW_FOCUSED_STATE_SET = {android.R.attr.state_pressed, android.R.attr.state_enabled, android.R.attr.state_selected, android.R.attr.state_window_focused};
+    protected static final int[] PRESSED_ENABLED_STATE_SET = {android.R.attr.state_pressed, android.R.attr.state_enabled};
+    protected static final int[] PRESSED_ENABLED_WINDOW_FOCUSED_STATE_SET = {android.R.attr.state_pressed, android.R.attr.state_enabled, android.R.attr.state_window_focused};
+    protected static final int[] PRESSED_FOCUSED_SELECTED_STATE_SET = {android.R.attr.state_pressed, android.R.attr.state_focused, android.R.attr.state_selected};
+    protected static final int[] PRESSED_FOCUSED_SELECTED_WINDOW_FOCUSED_STATE_SET = {android.R.attr.state_pressed, android.R.attr.state_focused, android.R.attr.state_selected, android.R.attr.state_window_focused};
+    protected static final int[] PRESSED_FOCUSED_STATE_SET = {android.R.attr.state_pressed, android.R.attr.state_focused};
+    protected static final int[] PRESSED_FOCUSED_WINDOW_FOCUSED_STATE_SET = {android.R.attr.state_pressed, android.R.attr.state_focused, android.R.attr.state_window_focused};
+    protected static final int[] PRESSED_SELECTED_STATE_SET = {android.R.attr.state_pressed, android.R.attr.state_selected};
+    protected static final int[] PRESSED_SELECTED_WINDOW_FOCUSED_STATE_SET = {android.R.attr.state_pressed, android.R.attr.state_selected, android.R.attr.state_window_focused};
+    protected static final int[] PRESSED_STATE_SET = {android.R.attr.state_pressed};
+    protected static final int[] PRESSED_WINDOW_FOCUSED_STATE_SET = {android.R.attr.state_pressed, android.R.attr.state_window_focused};
+    protected static final int[] SELECTED_STATE_SET = {android.R.attr.state_selected};
+    protected static final int[] SELECTED_WINDOW_FOCUSED_STATE_SET = {android.R.attr.state_selected, android.R.attr.state_window_focused};
+    protected static final int[] WINDOW_FOCUSED_STATE_SET = {android.R.attr.state_window_focused};
+    protected static final String VIEW_LOG_TAG = "View";
+
+    // ---- mViewFlags (AOSP values where AOSP has them) ----
+    static final int F_VISIBILITY_MASK = 0x0000000C;
+    private static final int F_FOCUSABLE = 0x00000001;
+    private static final int F_FOCUSABLE_AUTO = 0x00000010;
+    private static final int F_FOCUSABLE_MASK = 0x00000011;
+    private static final int F_ENABLED_MASK = 0x00000020;
+    private static final int F_DISABLED = 0x00000020;
+    static final int F_WILL_NOT_DRAW = 0x00000080;
+    private static final int F_CLICKABLE = 0x00004000;
+    private static final int F_LONG_CLICKABLE = 0x00200000;
+    private static final int F_CONTEXT_CLICKABLE = 0x00800000;
+    private static final int F_FOCUSABLE_IN_TOUCH_MODE = 0x00040000;
+    private static final int F_DUPLICATE_PARENT_STATE = 0x00400000;
+
+    // ---- mPrivateFlags ----
+    static final int PFLAG_FOCUSED = 0x00000002;
+    private static final int PFLAG_SELECTED = 0x00000004;
+    static final int PFLAG_IS_ROOT_NAMESPACE = 0x00000008;
+    static final int PFLAG_HAS_BOUNDS = 0x00000010;
+    private static final int PFLAG_DRAWN = 0x00000020;
+    private static final int PFLAG_MEASURED_DIMENSION_SET = 0x00000800;
+    private static final int PFLAG_FORCE_LAYOUT = 0x00001000;
+    private static final int PFLAG_LAYOUT_REQUIRED = 0x00002000;
+    private static final int PFLAG_PRESSED = 0x00004000;
+    private static final int PFLAG_DRAWABLE_STATE_DIRTY = 0x00000400;
+    private static final int PFLAG_PREPRESSED = 0x02000000;
+    static final int PFLAG_CANCEL_NEXT_UP_EVENT = 0x04000000;
+    private static final int PFLAG_ACTIVATED = 0x40000000;
+    private static final int PFLAG_INVALIDATED = 0x80000000;
+
+    private static final int UNDEFINED_PADDING = Integer.MIN_VALUE;
+    private static final int[] VISIBILITY_FLAGS = {VISIBLE, INVISIBLE, GONE};
+
+    /** The View attributes read by the constructor; indices below. */
+    private static final int[] VIEW_ATTRS = {
+        android.R.attr.id,
+        android.R.attr.tag,
+        android.R.attr.background,
+        android.R.attr.padding,
+        android.R.attr.paddingHorizontal,
+        android.R.attr.paddingVertical,
+        android.R.attr.paddingLeft,
+        android.R.attr.paddingTop,
+        android.R.attr.paddingRight,
+        android.R.attr.paddingBottom,
+        android.R.attr.paddingStart,
+        android.R.attr.paddingEnd,
+        android.R.attr.visibility,
+        android.R.attr.enabled,
+        android.R.attr.clickable,
+        android.R.attr.longClickable,
+        android.R.attr.focusable,
+        android.R.attr.focusableInTouchMode,
+        android.R.attr.minWidth,
+        android.R.attr.minHeight,
+        android.R.attr.alpha,
+        android.R.attr.translationX,
+        android.R.attr.translationY,
+        android.R.attr.scrollX,
+        android.R.attr.scrollY,
+        android.R.attr.onClick,
+        android.R.attr.contentDescription,
+        android.R.attr.duplicateParentState,
+    };
+    private static final int A_ID = 0;
+    private static final int A_TAG = 1;
+    private static final int A_BACKGROUND = 2;
+    private static final int A_PADDING = 3;
+    private static final int A_PADDING_HORIZONTAL = 4;
+    private static final int A_PADDING_VERTICAL = 5;
+    private static final int A_PADDING_LEFT = 6;
+    private static final int A_PADDING_TOP = 7;
+    private static final int A_PADDING_RIGHT = 8;
+    private static final int A_PADDING_BOTTOM = 9;
+    private static final int A_PADDING_START = 10;
+    private static final int A_PADDING_END = 11;
+    private static final int A_VISIBILITY = 12;
+    private static final int A_ENABLED = 13;
+    private static final int A_CLICKABLE = 14;
+    private static final int A_LONG_CLICKABLE = 15;
+    private static final int A_FOCUSABLE = 16;
+    private static final int A_FOCUSABLE_IN_TOUCH_MODE = 17;
+    private static final int A_MIN_WIDTH = 18;
+    private static final int A_MIN_HEIGHT = 19;
+    private static final int A_ALPHA = 20;
+    private static final int A_TRANSLATION_X = 21;
+    private static final int A_TRANSLATION_Y = 22;
+    private static final int A_SCROLL_X = 23;
+    private static final int A_SCROLL_Y = 24;
+    private static final int A_ON_CLICK = 25;
+    private static final int A_CONTENT_DESCRIPTION = 26;
+    private static final int A_DUPLICATE_PARENT_STATE = 27;
+
+    private static final java.util.concurrent.atomic.AtomicInteger sNextGeneratedId =
+            new java.util.concurrent.atomic.AtomicInteger(1);
+    /** Background color paint, created on first draw; views draw on the main thread only. */
+    private static Paint sBackgroundPaint;
+
+    static {
+        droiduin.view.ViewAccess.install(new Access());
+    }
+
+    private final Context mContext;
+    private final Resources mResources;
+    int mID = NO_ID;
+    private Object mTag;
+    private int[] mKeyedTagKeys;
+    private Object[] mKeyedTagValues;
+    ViewGroup.LayoutParams mLayoutParams;
+    ViewParent mParent;
+    AttachInfo mAttachInfo;
+
+    int mViewFlags;
+    int mPrivateFlags;
+
+    int mLeft;
+    int mTop;
+    int mRight;
+    int mBottom;
+    int mScrollX;
+    int mScrollY;
+
+    int mPaddingLeft;
+    int mPaddingTop;
+    int mPaddingRight;
+    int mPaddingBottom;
+    private int mUserPaddingStart = UNDEFINED_PADDING;
+    private int mUserPaddingEnd = UNDEFINED_PADDING;
+
+    private int mMeasuredWidth;
+    private int mMeasuredHeight;
+    private int mOldWidthMeasureSpec = Integer.MIN_VALUE;
+    private int mOldHeightMeasureSpec = Integer.MIN_VALUE;
+    private int mMinWidth;
+    private int mMinHeight;
+
+    private float mAlpha = 1f;
+    private float mTranslationX;
+    private float mTranslationY;
+    private android.graphics.drawable.Drawable mBackground;
+    /** Background color, used when there is no background Drawable; 0 draws nothing. */
+    private int mBackgroundColor;
+    private CharSequence mContentDescription;
+    private int[] mDrawableState;
+
+    private ListenerInfo mListenerInfo;
+    private RunQueue mRunQueue;
+    private PerformClick mPerformClick;
+    private UnsetPressedState mUnsetPressedState;
+    private CheckForTap mPendingCheckForTap;
+    private CheckForLongPress mPendingCheckForLongPress;
+    private boolean mHasPerformedLongPress;
+    private boolean mIgnoreNextUpEvent;
+    private int mWindowAttachCount;
+    private final int mTouchSlop;
+
+    public View(android.content.Context context) {
+        mContext = context;
+        mResources = context != null ? context.getResources() : null;
+        mViewFlags = F_FOCUSABLE_AUTO;
+        mTouchSlop = context != null ? ViewConfiguration.get(context).getScaledTouchSlop() : 0;
+    }
+
+    public View(android.content.Context context, android.util.AttributeSet attrs) {
+        this(context, attrs, 0);
+    }
+
+    public View(android.content.Context context, android.util.AttributeSet attrs, int defStyleAttr) {
+        this(context, attrs, defStyleAttr, 0);
+    }
+
+    public View(android.content.Context context, android.util.AttributeSet attrs, int defStyleAttr, int defStyleRes) {
+        this(context);
+        final TypedArray a = context.obtainStyledAttributes(attrs, VIEW_ATTRS, defStyleAttr,
+                defStyleRes);
+        int padding = -1;
+        int paddingHorizontal = -1;
+        int paddingVertical = -1;
+        int leftPadding = -1;
+        int topPadding = -1;
+        int rightPadding = -1;
+        int bottomPadding = -1;
+        int startPadding = UNDEFINED_PADDING;
+        int endPadding = UNDEFINED_PADDING;
+        int scrollX = 0;
+        int scrollY = 0;
+        final int n = a.getIndexCount();
+        for (int i = 0; i < n; i++) {
+            final int attr = a.getIndex(i);
+            switch (attr) {
+                case A_ID:
+                    mID = a.getResourceId(attr, NO_ID);
+                    break;
+                case A_TAG:
+                    mTag = a.getText(attr);
+                    break;
+                case A_BACKGROUND:
+                    readBackground(a, attr);
+                    break;
+                case A_PADDING:
+                    padding = a.getDimensionPixelSize(attr, -1);
+                    break;
+                case A_PADDING_HORIZONTAL:
+                    paddingHorizontal = a.getDimensionPixelSize(attr, -1);
+                    break;
+                case A_PADDING_VERTICAL:
+                    paddingVertical = a.getDimensionPixelSize(attr, -1);
+                    break;
+                case A_PADDING_LEFT:
+                    leftPadding = a.getDimensionPixelSize(attr, -1);
+                    break;
+                case A_PADDING_TOP:
+                    topPadding = a.getDimensionPixelSize(attr, -1);
+                    break;
+                case A_PADDING_RIGHT:
+                    rightPadding = a.getDimensionPixelSize(attr, -1);
+                    break;
+                case A_PADDING_BOTTOM:
+                    bottomPadding = a.getDimensionPixelSize(attr, -1);
+                    break;
+                case A_PADDING_START:
+                    startPadding = a.getDimensionPixelSize(attr, UNDEFINED_PADDING);
+                    break;
+                case A_PADDING_END:
+                    endPadding = a.getDimensionPixelSize(attr, UNDEFINED_PADDING);
+                    break;
+                case A_VISIBILITY:
+                    mViewFlags = (mViewFlags & ~F_VISIBILITY_MASK)
+                            | VISIBILITY_FLAGS[a.getInt(attr, 0)];
+                    break;
+                case A_ENABLED:
+                    if (!a.getBoolean(attr, true)) {
+                        mViewFlags |= F_DISABLED;
+                    }
+                    break;
+                case A_CLICKABLE:
+                    setFlagBit(F_CLICKABLE, a.getBoolean(attr, false));
+                    break;
+                case A_LONG_CLICKABLE:
+                    setFlagBit(F_LONG_CLICKABLE, a.getBoolean(attr, false));
+                    break;
+                case A_FOCUSABLE: {
+                    TypedValue v = a.peekValue(attr);
+                    int focusable = v.type == TypedValue.TYPE_INT_BOOLEAN
+                            ? (v.data != 0 ? FOCUSABLE : NOT_FOCUSABLE)
+                            : a.getInteger(attr, FOCUSABLE_AUTO);
+                    mViewFlags = (mViewFlags & ~F_FOCUSABLE_MASK) | focusable;
+                    break;
+                }
+                case A_FOCUSABLE_IN_TOUCH_MODE:
+                    if (a.getBoolean(attr, false)) {
+                        mViewFlags = (mViewFlags & ~F_FOCUSABLE_MASK) | F_FOCUSABLE
+                                | F_FOCUSABLE_IN_TOUCH_MODE;
+                    }
+                    break;
+                case A_MIN_WIDTH:
+                    mMinWidth = a.getDimensionPixelSize(attr, 0);
+                    break;
+                case A_MIN_HEIGHT:
+                    mMinHeight = a.getDimensionPixelSize(attr, 0);
+                    break;
+                case A_ALPHA:
+                    mAlpha = a.getFloat(attr, 1f);
+                    break;
+                case A_TRANSLATION_X:
+                    mTranslationX = a.getDimension(attr, 0);
+                    break;
+                case A_TRANSLATION_Y:
+                    mTranslationY = a.getDimension(attr, 0);
+                    break;
+                case A_SCROLL_X:
+                    scrollX = a.getDimensionPixelOffset(attr, 0);
+                    break;
+                case A_SCROLL_Y:
+                    scrollY = a.getDimensionPixelOffset(attr, 0);
+                    break;
+                case A_ON_CLICK: {
+                    final String handlerName = a.getString(attr);
+                    if (handlerName != null) {
+                        setOnClickListener(new DeclaredOnClickListener(this, handlerName));
+                    }
+                    break;
+                }
+                case A_CONTENT_DESCRIPTION:
+                    mContentDescription = a.getText(attr);
+                    break;
+                case A_DUPLICATE_PARENT_STATE:
+                    setFlagBit(F_DUPLICATE_PARENT_STATE, a.getBoolean(attr, false));
+                    break;
+                default:
+                    break;
+            }
+        }
+        a.recycle();
+
+        // AOSP precedence: padding, then paddingHorizontal/Vertical, then the single sides;
+        // paddingStart/End win over left/right (LTR).
+        if (padding >= 0) {
+            leftPadding = topPadding = rightPadding = bottomPadding = padding;
+        } else {
+            if (paddingHorizontal >= 0) {
+                leftPadding = rightPadding = paddingHorizontal;
+            }
+            if (paddingVertical >= 0) {
+                topPadding = bottomPadding = paddingVertical;
+            }
+        }
+        mUserPaddingStart = startPadding;
+        mUserPaddingEnd = endPadding;
+        internalSetPadding(
+                startPadding != UNDEFINED_PADDING ? startPadding
+                        : leftPadding >= 0 ? leftPadding : mPaddingLeft,
+                topPadding >= 0 ? topPadding : mPaddingTop,
+                endPadding != UNDEFINED_PADDING ? endPadding
+                        : rightPadding >= 0 ? rightPadding : mPaddingRight,
+                bottomPadding >= 0 ? bottomPadding : mPaddingBottom);
+        if (scrollX != 0 || scrollY != 0) {
+            scrollTo(scrollX, scrollY);
+        }
+    }
+
+    /** {@code android:background}: colors only until Drawables are implemented. */
+    private void readBackground(TypedArray a, int index) {
+        TypedValue v = a.peekValue(index);
+        if (v == null) {
+            return;
+        }
+        if (v.type >= TypedValue.TYPE_FIRST_COLOR_INT && v.type <= TypedValue.TYPE_LAST_COLOR_INT) {
+            mBackgroundColor = v.data;
+        } else if (v.type != TypedValue.TYPE_NULL) {
+            android.content.res.ColorStateList csl = null;
+            if (v.string != null && v.string.toString().startsWith("res/color")) {
+                csl = a.getColorStateList(index);
+            }
+            if (csl != null) {
+                mBackgroundColor = csl.getDefaultColor();
+            } else {
+                droiduin.view.ViewRoot.logUnsupportedOnce("drawable backgrounds", v.string);
+            }
+        }
+    }
+
+    private void setFlagBit(int bit, boolean on) {
+        if (on) {
+            mViewFlags |= bit;
+        } else {
+            mViewFlags &= ~bit;
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Identity, context, tags
+
+    public final android.content.Context getContext() {
+        return mContext;
+    }
+
+    public android.content.res.Resources getResources() {
+        return mResources;
+    }
+
+    public int getId() {
+        return mID;
+    }
+
+    public void setId(int id) {
+        mID = id;
+    }
+
+    public static int generateViewId() {
+        for (;;) {
+            final int result = sNextGeneratedId.get();
+            int newValue = result + 1;
+            if (newValue > 0x00FFFFFF) {
+                newValue = 1; // Roll over to 1, not 0.
+            }
+            if (sNextGeneratedId.compareAndSet(result, newValue)) {
+                return result;
+            }
+        }
+    }
+
+    public Object getTag() {
+        return mTag;
+    }
+
+    public void setTag(Object tag) {
+        mTag = tag;
+    }
+
+    public Object getTag(int key) {
+        if (mKeyedTagKeys != null) {
+            for (int i = 0; i < mKeyedTagKeys.length; i++) {
+                if (mKeyedTagKeys[i] == key) {
+                    return mKeyedTagValues[i];
+                }
+            }
+        }
+        return null;
+    }
+
+    public void setTag(int key, Object tag) {
+        if ((key >>> 24) < 2) {
+            throw new IllegalArgumentException("The key must be an application-specific "
+                    + "resource id.");
+        }
+        if (mKeyedTagKeys == null) {
+            mKeyedTagKeys = new int[] {key};
+            mKeyedTagValues = new Object[] {tag};
+            return;
+        }
+        for (int i = 0; i < mKeyedTagKeys.length; i++) {
+            if (mKeyedTagKeys[i] == key) {
+                mKeyedTagValues[i] = tag;
+                return;
+            }
+        }
+        int n = mKeyedTagKeys.length;
+        mKeyedTagKeys = java.util.Arrays.copyOf(mKeyedTagKeys, n + 1);
+        mKeyedTagValues = java.util.Arrays.copyOf(mKeyedTagValues, n + 1);
+        mKeyedTagKeys[n] = key;
+        mKeyedTagValues[n] = tag;
+    }
+
+    public CharSequence getContentDescription() {
+        return mContentDescription;
+    }
+
+    public void setContentDescription(CharSequence contentDescription) {
+        mContentDescription = contentDescription;
+    }
+
+    public CharSequence getAccessibilityClassName() {
+        return View.class.getName();
+    }
+
+    @Override
+    public String toString() {
+        StringBuilder out = new StringBuilder(128);
+        out.append(getClass().getName()).append('{')
+                .append(Integer.toHexString(System.identityHashCode(this))).append(' ')
+                .append(mLeft).append(',').append(mTop).append('-')
+                .append(mRight).append(',').append(mBottom);
+        if (mID != NO_ID) {
+            out.append(" #").append(Integer.toHexString(mID));
+            String name = droiduin.view.ViewRoot.idName(mResources, mID);
+            if (name != null) {
+                out.append(' ').append(name);
+            }
+        }
+        return out.append('}').toString();
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Tree
+
+    public final android.view.ViewParent getParent() {
+        return mParent;
+    }
+
+    void assignParent(ViewParent parent) {
+        if (mParent == null) {
+            mParent = parent;
+        } else if (parent == null) {
+            mParent = null;
+        } else {
+            throw new RuntimeException("view " + this + " being added, but"
+                    + " it already has a parent");
+        }
+    }
+
+    public android.view.View getRootView() {
+        if (mAttachInfo != null && mAttachInfo.rootView != null) {
+            return mAttachInfo.rootView;
+        }
+        View parent = this;
+        while (parent.mParent instanceof View) {
+            parent = (View) parent.mParent;
+        }
+        return parent;
+    }
+
+    public final <T extends android.view.View> T findViewById(int id) {
+        if (id == NO_ID) {
+            return null;
+        }
+        return findViewTraversal(id);
+    }
+
+    public final <T extends android.view.View> T requireViewById(int id) {
+        T view = findViewById(id);
+        if (view == null) {
+            throw new IllegalArgumentException("ID does not reference a View inside this View");
+        }
+        return view;
+    }
+
+    @SuppressWarnings("unchecked")
+    <T extends View> T findViewTraversal(int id) {
+        if (id == mID) {
+            return (T) this;
+        }
+        return null;
+    }
+
+    public final <T extends android.view.View> T findViewWithTag(Object tag) {
+        if (tag == null) {
+            return null;
+        }
+        return findViewWithTagTraversal(tag);
+    }
+
+    @SuppressWarnings("unchecked")
+    <T extends View> T findViewWithTagTraversal(Object tag) {
+        if (tag != null && tag.equals(mTag)) {
+            return (T) this;
+        }
+        return null;
+    }
+
+    protected void onFinishInflate() {
+    }
+
+    public static android.view.View inflate(android.content.Context context, int resource, android.view.ViewGroup root) {
+        return LayoutInflater.from(context).inflate(resource, root);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Layout params, padding, minimum size
+
+    public ViewGroup.LayoutParams getLayoutParams() {
+        return mLayoutParams;
+    }
+
+    public void setLayoutParams(ViewGroup.LayoutParams params) {
+        if (params == null) {
+            throw new NullPointerException("Layout parameters cannot be null");
+        }
+        mLayoutParams = params;
+        if (mParent instanceof ViewGroup) {
+            ((ViewGroup) mParent).onSetLayoutParams(this, params);
+        }
+        requestLayout();
+    }
+
+    public void setPadding(int left, int top, int right, int bottom) {
+        mUserPaddingStart = UNDEFINED_PADDING;
+        mUserPaddingEnd = UNDEFINED_PADDING;
+        internalSetPadding(left, top, right, bottom);
+    }
+
+    public void setPaddingRelative(int start, int top, int end, int bottom) {
+        mUserPaddingStart = start;
+        mUserPaddingEnd = end;
+        internalSetPadding(start, top, end, bottom); // LTR
+    }
+
+    void internalSetPadding(int left, int top, int right, int bottom) {
+        boolean changed = false;
+        if (mPaddingLeft != left) {
+            changed = true;
+            mPaddingLeft = left;
+        }
+        if (mPaddingTop != top) {
+            changed = true;
+            mPaddingTop = top;
+        }
+        if (mPaddingRight != right) {
+            changed = true;
+            mPaddingRight = right;
+        }
+        if (mPaddingBottom != bottom) {
+            changed = true;
+            mPaddingBottom = bottom;
+        }
+        if (changed) {
+            requestLayout();
+        }
+    }
+
+    public int getPaddingLeft() {
+        return mPaddingLeft;
+    }
+
+    public int getPaddingTop() {
+        return mPaddingTop;
+    }
+
+    public int getPaddingRight() {
+        return mPaddingRight;
+    }
+
+    public int getPaddingBottom() {
+        return mPaddingBottom;
+    }
+
+    public int getPaddingStart() {
+        return mPaddingLeft;
+    }
+
+    public int getPaddingEnd() {
+        return mPaddingRight;
+    }
+
+    public boolean isPaddingRelative() {
+        return mUserPaddingStart != UNDEFINED_PADDING || mUserPaddingEnd != UNDEFINED_PADDING;
+    }
+
+    public int getMinimumWidth() {
+        return mMinWidth;
+    }
+
+    public int getMinimumHeight() {
+        return mMinHeight;
+    }
+
+    public void setMinimumWidth(int minWidth) {
+        mMinWidth = minWidth;
+        requestLayout();
+    }
+
+    public void setMinimumHeight(int minHeight) {
+        mMinHeight = minHeight;
+        requestLayout();
+    }
+
+    public int getLayoutDirection() {
+        return LAYOUT_DIRECTION_LTR;
+    }
+
+    public void setLayoutDirection(int layoutDirection) {
+        // Only LTR is supported.
+    }
+
+    public boolean isLayoutDirectionResolved() {
+        return true;
+    }
+
+    public int getTextDirection() {
+        return TEXT_DIRECTION_FIRST_STRONG;
+    }
+
+    public int getTextAlignment() {
+        return TEXT_ALIGNMENT_GRAVITY;
+    }
+
+    public int getBaseline() {
+        return -1;
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Measure
+
+    public static class MeasureSpec {
+        private static final int MODE_SHIFT = 30;
+        private static final int MODE_MASK = 0x3 << MODE_SHIFT;
+        public static final int AT_MOST = 2 << MODE_SHIFT;
+        public static final int EXACTLY = 1 << MODE_SHIFT;
+        public static final int UNSPECIFIED = 0;
+
+        public MeasureSpec() {
+        }
+
+        public static int getMode(int measureSpec) {
+            return (measureSpec & MODE_MASK);
+        }
+
+        public static int getSize(int measureSpec) {
+            return (measureSpec & ~MODE_MASK);
+        }
+
+        public static int makeMeasureSpec(int size, int mode) {
+            return (size & ~MODE_MASK) | (mode & MODE_MASK);
+        }
+
+        public static String toString(int measureSpec) {
+            int mode = getMode(measureSpec);
+            int size = getSize(measureSpec);
+            StringBuilder sb = new StringBuilder("MeasureSpec: ");
+            if (mode == UNSPECIFIED) {
+                sb.append("UNSPECIFIED ");
+            } else if (mode == EXACTLY) {
+                sb.append("EXACTLY ");
+            } else if (mode == AT_MOST) {
+                sb.append("AT_MOST ");
+            } else {
+                sb.append(mode).append(" ");
+            }
+            return sb.append(size).toString();
+        }
+    }
+
+    public final void measure(int widthMeasureSpec, int heightMeasureSpec) {
+        final boolean forceLayout = (mPrivateFlags & PFLAG_FORCE_LAYOUT) == PFLAG_FORCE_LAYOUT;
+        final boolean specChanged = widthMeasureSpec != mOldWidthMeasureSpec
+                || heightMeasureSpec != mOldHeightMeasureSpec;
+        final boolean isSpecExactly = MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY
+                && MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY;
+        final boolean matchesSpecSize = getMeasuredWidth() == MeasureSpec.getSize(widthMeasureSpec)
+                && getMeasuredHeight() == MeasureSpec.getSize(heightMeasureSpec);
+        final boolean needsLayout = specChanged && (!isSpecExactly || !matchesSpecSize);
+
+        if (forceLayout || needsLayout) {
+            mPrivateFlags &= ~PFLAG_MEASURED_DIMENSION_SET;
+            onMeasure(widthMeasureSpec, heightMeasureSpec);
+            if ((mPrivateFlags & PFLAG_MEASURED_DIMENSION_SET) != PFLAG_MEASURED_DIMENSION_SET) {
+                throw new IllegalStateException("View with id " + getId() + ": "
+                        + getClass().getName() + "#onMeasure() did not set the"
+                        + " measured dimension by calling"
+                        + " setMeasuredDimension()");
+            }
+            mPrivateFlags |= PFLAG_LAYOUT_REQUIRED;
+        }
+        mOldWidthMeasureSpec = widthMeasureSpec;
+        mOldHeightMeasureSpec = heightMeasureSpec;
+    }
+
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        setMeasuredDimension(getDefaultSize(getSuggestedMinimumWidth(), widthMeasureSpec),
+                getDefaultSize(getSuggestedMinimumHeight(), heightMeasureSpec));
+    }
+
+    protected final void setMeasuredDimension(int measuredWidth, int measuredHeight) {
+        mMeasuredWidth = measuredWidth;
+        mMeasuredHeight = measuredHeight;
+        mPrivateFlags |= PFLAG_MEASURED_DIMENSION_SET;
+    }
+
+    public final int getMeasuredWidth() {
+        return mMeasuredWidth & MEASURED_SIZE_MASK;
+    }
+
+    public final int getMeasuredWidthAndState() {
+        return mMeasuredWidth;
+    }
+
+    public final int getMeasuredHeight() {
+        return mMeasuredHeight & MEASURED_SIZE_MASK;
+    }
+
+    public final int getMeasuredHeightAndState() {
+        return mMeasuredHeight;
+    }
+
+    public final int getMeasuredState() {
+        return (mMeasuredWidth & MEASURED_STATE_MASK)
+                | ((mMeasuredHeight >> MEASURED_HEIGHT_STATE_SHIFT)
+                        & (MEASURED_STATE_MASK >> MEASURED_HEIGHT_STATE_SHIFT));
+    }
+
+    public static int combineMeasuredStates(int curState, int newState) {
+        return curState | newState;
+    }
+
+    public static int resolveSize(int size, int measureSpec) {
+        return resolveSizeAndState(size, measureSpec, 0) & MEASURED_SIZE_MASK;
+    }
+
+    public static int resolveSizeAndState(int size, int measureSpec, int childMeasuredState) {
+        final int specMode = MeasureSpec.getMode(measureSpec);
+        final int specSize = MeasureSpec.getSize(measureSpec);
+        final int result;
+        switch (specMode) {
+            case MeasureSpec.AT_MOST:
+                if (specSize < size) {
+                    result = specSize | MEASURED_STATE_TOO_SMALL;
+                } else {
+                    result = size;
+                }
+                break;
+            case MeasureSpec.EXACTLY:
+                result = specSize;
+                break;
+            case MeasureSpec.UNSPECIFIED:
+            default:
+                result = size;
+        }
+        return result | (childMeasuredState & MEASURED_STATE_MASK);
+    }
+
+    public static int getDefaultSize(int size, int measureSpec) {
+        int result = size;
+        int specMode = MeasureSpec.getMode(measureSpec);
+        int specSize = MeasureSpec.getSize(measureSpec);
+        switch (specMode) {
+            case MeasureSpec.UNSPECIFIED:
+                result = size;
+                break;
+            case MeasureSpec.AT_MOST:
+            case MeasureSpec.EXACTLY:
+                result = specSize;
+                break;
+        }
+        return result;
+    }
+
+    protected int getSuggestedMinimumWidth() {
+        return (mBackground == null) ? mMinWidth : Math.max(mMinWidth, mBackground.getMinimumWidth());
+    }
+
+    protected int getSuggestedMinimumHeight() {
+        return (mBackground == null) ? mMinHeight : Math.max(mMinHeight, mBackground.getMinimumHeight());
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Layout
+
+    public void requestLayout() {
+        if (mAttachInfo != null && mAttachInfo.root.isInLayout()) {
+            mAttachInfo.root.requestLayoutDuringLayout(this);
+        }
+        mPrivateFlags |= PFLAG_FORCE_LAYOUT;
+        mPrivateFlags |= PFLAG_INVALIDATED;
+        if (mParent != null && !mParent.isLayoutRequested()) {
+            mParent.requestLayout();
+        }
+    }
+
+    public void forceLayout() {
+        mPrivateFlags |= PFLAG_FORCE_LAYOUT;
+        mPrivateFlags |= PFLAG_INVALIDATED;
+    }
+
+    public boolean isLayoutRequested() {
+        return (mPrivateFlags & PFLAG_FORCE_LAYOUT) == PFLAG_FORCE_LAYOUT;
+    }
+
+    public boolean isInLayout() {
+        return mAttachInfo != null && mAttachInfo.root.isInLayout();
+    }
+
+    public boolean isLaidOut() {
+        return (mPrivateFlags & PFLAG_HAS_BOUNDS) != 0;
+    }
+
+    public void layout(int l, int t, int r, int b) {
+        int oldL = mLeft;
+        int oldT = mTop;
+        int oldB = mBottom;
+        int oldR = mRight;
+        boolean changed = setFrame(l, t, r, b);
+        if (changed || (mPrivateFlags & PFLAG_LAYOUT_REQUIRED) == PFLAG_LAYOUT_REQUIRED) {
+            onLayout(changed, l, t, r, b);
+            mPrivateFlags &= ~PFLAG_LAYOUT_REQUIRED;
+            ListenerInfo li = mListenerInfo;
+            if (li != null && li.mOnLayoutChangeListeners != null) {
+                Object[] listeners = li.mOnLayoutChangeListeners.toArray();
+                for (Object listener : listeners) {
+                    ((OnLayoutChangeListener) listener).onLayoutChange(this, l, t, r, b,
+                            oldL, oldT, oldR, oldB);
+                }
+            }
+        }
+        mPrivateFlags &= ~PFLAG_FORCE_LAYOUT;
+    }
+
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+    }
+
+    private boolean setFrame(int left, int top, int right, int bottom) {
+        boolean changed = false;
+        if (mLeft != left || mRight != right || mTop != top || mBottom != bottom) {
+            changed = true;
+            int oldWidth = mRight - mLeft;
+            int oldHeight = mBottom - mTop;
+            int newWidth = right - left;
+            int newHeight = bottom - top;
+            boolean sizeChanged = (newWidth != oldWidth) || (newHeight != oldHeight);
+            invalidate();
+            mLeft = left;
+            mTop = top;
+            mRight = right;
+            mBottom = bottom;
+            mPrivateFlags |= PFLAG_HAS_BOUNDS;
+            if (sizeChanged) {
+                onSizeChanged(newWidth, newHeight, oldWidth, oldHeight);
+            }
+        }
+        return changed;
+    }
+
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+    }
+
+    public final int getLeft() {
+        return mLeft;
+    }
+
+    public final int getTop() {
+        return mTop;
+    }
+
+    public final int getRight() {
+        return mRight;
+    }
+
+    public final int getBottom() {
+        return mBottom;
+    }
+
+    public final int getWidth() {
+        return mRight - mLeft;
+    }
+
+    public final int getHeight() {
+        return mBottom - mTop;
+    }
+
+    public final void setLeft(int left) {
+        setFrame(left, mTop, mRight, mBottom);
+    }
+
+    public final void setTop(int top) {
+        setFrame(mLeft, top, mRight, mBottom);
+    }
+
+    public final void setRight(int right) {
+        setFrame(mLeft, mTop, right, mBottom);
+    }
+
+    public final void setBottom(int bottom) {
+        setFrame(mLeft, mTop, mRight, bottom);
+    }
+
+    public void offsetLeftAndRight(int offset) {
+        if (offset != 0) {
+            mLeft += offset;
+            mRight += offset;
+            invalidate();
+        }
+    }
+
+    public void offsetTopAndBottom(int offset) {
+        if (offset != 0) {
+            mTop += offset;
+            mBottom += offset;
+            invalidate();
+        }
+    }
+
+    public void getHitRect(android.graphics.Rect outRect) {
+        outRect.set(mLeft + (int) mTranslationX, mTop + (int) mTranslationY,
+                mRight + (int) mTranslationX, mBottom + (int) mTranslationY);
+    }
+
+    public void getDrawingRect(android.graphics.Rect outRect) {
+        outRect.left = mScrollX;
+        outRect.top = mScrollY;
+        outRect.right = mScrollX + (mRight - mLeft);
+        outRect.bottom = mScrollY + (mBottom - mTop);
+    }
+
+    public void getFocusedRect(android.graphics.Rect r) {
+        getDrawingRect(r);
+    }
+
+    public void getLocationInWindow(int[] outLocation) {
+        if (outLocation == null || outLocation.length < 2) {
+            throw new IllegalArgumentException("outLocation must be an array of two integers");
+        }
+        float x = mLeft + mTranslationX;
+        float y = mTop + mTranslationY;
+        ViewParent p = mParent;
+        while (p instanceof View) {
+            final View v = (View) p;
+            x += v.mLeft + v.mTranslationX - v.mScrollX;
+            y += v.mTop + v.mTranslationY - v.mScrollY;
+            p = v.mParent;
+        }
+        outLocation[0] = (int) (x + 0.5f);
+        outLocation[1] = (int) (y + 0.5f);
+    }
+
+    public void getLocationOnScreen(int[] outLocation) {
+        getLocationInWindow(outLocation);
+    }
+
+    final boolean pointInView(float localX, float localY) {
+        return pointInView(localX, localY, 0);
+    }
+
+    final boolean pointInView(float localX, float localY, float slop) {
+        return localX >= -slop && localY >= -slop && localX < ((mRight - mLeft) + slop)
+                && localY < ((mBottom - mTop) + slop);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Scrolling and transforms
+
+    public final int getScrollX() {
+        return mScrollX;
+    }
+
+    public final int getScrollY() {
+        return mScrollY;
+    }
+
+    public void setScrollX(int value) {
+        scrollTo(value, mScrollY);
+    }
+
+    public void setScrollY(int value) {
+        scrollTo(mScrollX, value);
+    }
+
+    public void scrollTo(int x, int y) {
+        if (mScrollX != x || mScrollY != y) {
+            int oldX = mScrollX;
+            int oldY = mScrollY;
+            mScrollX = x;
+            mScrollY = y;
+            onScrollChanged(mScrollX, mScrollY, oldX, oldY);
+            invalidate();
+        }
+    }
+
+    public void scrollBy(int x, int y) {
+        scrollTo(mScrollX + x, mScrollY + y);
+    }
+
+    protected void onScrollChanged(int l, int t, int oldl, int oldt) {
+        ListenerInfo li = mListenerInfo;
+        if (li != null && li.mOnScrollChangeListener != null) {
+            li.mOnScrollChangeListener.onScrollChange(this, l, t, oldl, oldt);
+        }
+    }
+
+    public void setOnScrollChangeListener(android.view.View.OnScrollChangeListener l) {
+        getListenerInfo().mOnScrollChangeListener = l;
+    }
+
+    public float getAlpha() {
+        return mAlpha;
+    }
+
+    public void setAlpha(float alpha) {
+        if (mAlpha != alpha) {
+            mAlpha = alpha;
+            invalidate();
+        }
+    }
+
+    public float getTranslationX() {
+        return mTranslationX;
+    }
+
+    public void setTranslationX(float translationX) {
+        if (mTranslationX != translationX) {
+            mTranslationX = translationX;
+            invalidate();
+        }
+    }
+
+    public float getTranslationY() {
+        return mTranslationY;
+    }
+
+    public void setTranslationY(float translationY) {
+        if (mTranslationY != translationY) {
+            mTranslationY = translationY;
+            invalidate();
+        }
+    }
+
+    public float getX() {
+        return mLeft + mTranslationX;
+    }
+
+    public void setX(float x) {
+        setTranslationX(x - mLeft);
+    }
+
+    public float getY() {
+        return mTop + mTranslationY;
+    }
+
+    public void setY(float y) {
+        setTranslationY(y - mTop);
+    }
+
+    public float getScaleX() {
+        return 1f;
+    }
+
+    public float getScaleY() {
+        return 1f;
+    }
+
+    public float getRotation() {
+        return 0f;
+    }
+
+    public float getElevation() {
+        return 0f;
+    }
+
+    public float getTranslationZ() {
+        return 0f;
+    }
+
+    public float getZ() {
+        return 0f;
+    }
+
+    /** Whether the only transform is the identity (AOSP; here only translation exists). */
+    final boolean hasIdentityMatrix() {
+        return mTranslationX == 0 && mTranslationY == 0;
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Drawing
+
+    public void invalidate() {
+        if (mAttachInfo != null && (isShownForDraw() || (mPrivateFlags & PFLAG_DRAWN) != 0)) {
+            mPrivateFlags |= PFLAG_INVALIDATED;
+            mAttachInfo.root.invalidate();
+        }
+    }
+
+    private boolean isShownForDraw() {
+        return (mViewFlags & F_VISIBILITY_MASK) == VISIBLE;
+    }
+
+    public void invalidate(int l, int t, int r, int b) {
+        invalidate();
+    }
+
+    @Deprecated public void invalidate(android.graphics.Rect dirty) {
+        invalidate();
+    }
+
+    public void postInvalidate() {
+        postInvalidateDelayed(0);
+    }
+
+    public void postInvalidateDelayed(long delayMilliseconds) {
+        if (mAttachInfo != null) {
+            mAttachInfo.handler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    invalidate();
+                }
+            }, delayMilliseconds);
+        }
+    }
+
+    public void postInvalidateOnAnimation() {
+        postInvalidate();
+    }
+
+    public void setWillNotDraw(boolean willNotDraw) {
+        setFlagBit(F_WILL_NOT_DRAW, willNotDraw);
+    }
+
+    public boolean willNotDraw() {
+        return (mViewFlags & F_WILL_NOT_DRAW) != 0;
+    }
+
+    public long getDrawingTime() {
+        return mAttachInfo != null ? mAttachInfo.drawingTime : 0;
+    }
+
+    /**
+     * Draws this view and its children: background, {@link #onDraw}, then
+     * {@link #dispatchDraw}. Fading edges, scroll bars and the foreground are not drawn.
+     */
+    public void draw(android.graphics.Canvas canvas) {
+        mPrivateFlags |= PFLAG_DRAWN;
+        drawBackground(canvas);
+        onDraw(canvas);
+        dispatchDraw(canvas);
+    }
+
+    private void drawBackground(Canvas canvas) {
+        final android.graphics.drawable.Drawable background = mBackground;
+        if (background != null) {
+            background.setBounds(0, 0, mRight - mLeft, mBottom - mTop);
+            if ((mScrollX | mScrollY) == 0) {
+                background.draw(canvas);
+            } else {
+                canvas.translate(mScrollX, mScrollY);
+                background.draw(canvas);
+                canvas.translate(-mScrollX, -mScrollY);
+            }
+        } else if ((mBackgroundColor >>> 24) != 0) {
+            Paint paint = sBackgroundPaint;
+            if (paint == null) {
+                paint = sBackgroundPaint = new Paint();
+            }
+            paint.setColor(mBackgroundColor);
+            canvas.drawRect(mScrollX, mScrollY, mScrollX + mRight - mLeft,
+                    mScrollY + mBottom - mTop, paint);
+        }
+    }
+
+    /**
+     * Draws this view as a child of {@code parent} (AOSP {@code draw(Canvas, ViewGroup,
+     * long)}, software path): translation into the child's frame, alpha as a layer, the clip
+     * to its bounds, then {@link #draw} or, for views that do not draw, only
+     * {@link #dispatchDraw}.
+     */
+    final void drawFromParent(Canvas canvas, ViewGroup parent) {
+        final int sx = mScrollX;
+        final int sy = mScrollY;
+        final int w = mRight - mLeft;
+        final int h = mBottom - mTop;
+        final int saveCount = canvas.save();
+        canvas.translate(mLeft + mTranslationX - sx, mTop + mTranslationY - sy);
+        if (mAlpha < 1f) {
+            if (mAlpha <= 0f) {
+                canvas.restoreToCount(saveCount);
+                return;
+            }
+            canvas.saveLayerAlpha(sx, sy, sx + w, sy + h, (int) (255 * mAlpha));
+        }
+        if (parent.getClipChildren()) {
+            canvas.clipRect(sx, sy, sx + w, sy + h);
+        }
+        if ((mViewFlags & F_WILL_NOT_DRAW) != 0 && mBackground == null
+                && (mBackgroundColor >>> 24) == 0) {
+            mPrivateFlags |= PFLAG_DRAWN;
+            dispatchDraw(canvas);
+        } else {
+            draw(canvas);
+        }
+        canvas.restoreToCount(saveCount);
+    }
+
+    protected void onDraw(android.graphics.Canvas canvas) {
+    }
+
+    protected void dispatchDraw(android.graphics.Canvas canvas) {
+    }
+
+    public void setBackgroundColor(int color) {
+        mBackground = null;
+        if (mBackgroundColor != color) {
+            mBackgroundColor = color;
+            invalidate();
+        }
+    }
+
+    public void setBackground(android.graphics.drawable.Drawable background) {
+        if (background == mBackground) {
+            return;
+        }
+        mBackground = background;
+        mBackgroundColor = 0;
+        if (background != null) {
+            background.setCallback(this);
+        }
+        requestLayout();
+        invalidate();
+    }
+
+    @Deprecated public void setBackgroundDrawable(android.graphics.drawable.Drawable background) {
+        setBackground(background);
+    }
+
+    /** The background Drawable; null when the background is a plain color (unlike AOSP). */
+    public android.graphics.drawable.Drawable getBackground() {
+        return mBackground;
+    }
+
+    public void setBackgroundResource(int resid) {
+        if (resid == 0) {
+            setBackground(null);
+            return;
+        }
+        TypedValue v = new TypedValue();
+        mResources.getValue(resid, v, true);
+        if (v.type >= TypedValue.TYPE_FIRST_COLOR_INT && v.type <= TypedValue.TYPE_LAST_COLOR_INT) {
+            setBackgroundColor(v.data);
+        } else {
+            setBackground(mContext.getDrawable(resid));
+        }
+    }
+
+    @Override
+    public void invalidateDrawable(android.graphics.drawable.Drawable drawable) {
+        invalidate();
+    }
+
+    @Override
+    public void scheduleDrawable(android.graphics.drawable.Drawable who, Runnable what, long when) {
+        if (mAttachInfo != null) {
+            mAttachInfo.handler.postAtTime(what, who, when);
+        } else {
+            getRunQueue().postDelayed(what, when - SystemClock.uptimeMillis());
+        }
+    }
+
+    @Override
+    public void unscheduleDrawable(android.graphics.drawable.Drawable who, Runnable what) {
+        if (mAttachInfo != null) {
+            mAttachInfo.handler.removeCallbacks(what, who);
+        }
+        if (mRunQueue != null) {
+            mRunQueue.removeCallbacks(what);
+        }
+    }
+
+    public void unscheduleDrawable(android.graphics.drawable.Drawable who) {
+        if (mAttachInfo != null && who != null) {
+            mAttachInfo.handler.removeCallbacksAndMessages(who);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Visibility and state flags
+
+    public int getVisibility() {
+        return mViewFlags & F_VISIBILITY_MASK;
+    }
+
+    public void setVisibility(int visibility) {
+        final int old = mViewFlags & F_VISIBILITY_MASK;
+        visibility &= F_VISIBILITY_MASK;
+        if (old == visibility) {
+            return;
+        }
+        if (visibility != VISIBLE && hasFocus()) {
+            clearFocus();
+        }
+        mViewFlags = (mViewFlags & ~F_VISIBILITY_MASK) | visibility;
+        if (old == GONE || visibility == GONE) {
+            requestLayout();
+        }
+        if (mParent instanceof View) {
+            ((View) mParent).invalidate();
+        } else {
+            invalidate();
+        }
+        onVisibilityChanged(this, visibility);
+    }
+
+    protected void onVisibilityChanged(android.view.View changedView, int visibility) {
+    }
+
+    public boolean isShown() {
+        View current = this;
+        do {
+            if ((current.mViewFlags & F_VISIBILITY_MASK) != VISIBLE) {
+                return false;
+            }
+            ViewParent parent = current.mParent;
+            if (parent == null) {
+                return false;
+            }
+            if (!(parent instanceof View)) {
+                return true;
+            }
+            current = (View) parent;
+        } while (current != null);
+        return false;
+    }
+
+    final boolean canReceivePointerEvents() {
+        return (mViewFlags & F_VISIBILITY_MASK) == VISIBLE;
+    }
+
+    public boolean isEnabled() {
+        return (mViewFlags & F_ENABLED_MASK) != F_DISABLED;
+    }
+
+    public void setEnabled(boolean enabled) {
+        if (enabled == isEnabled()) {
+            return;
+        }
+        setFlagBit(F_DISABLED, !enabled);
+        if (!enabled) {
+            cancelPendingInputEvents();
+            if (hasFocus()) {
+                clearFocus();
+            }
+        }
+        refreshDrawableState();
+        invalidate();
+    }
+
+    public boolean isClickable() {
+        return (mViewFlags & F_CLICKABLE) == F_CLICKABLE;
+    }
+
+    public void setClickable(boolean clickable) {
+        if (clickable != isClickable()) {
+            setFlagBit(F_CLICKABLE, clickable);
+            refreshDrawableState();
+        }
+    }
+
+    public boolean isLongClickable() {
+        return (mViewFlags & F_LONG_CLICKABLE) == F_LONG_CLICKABLE;
+    }
+
+    public void setLongClickable(boolean longClickable) {
+        setFlagBit(F_LONG_CLICKABLE, longClickable);
+    }
+
+    public boolean isContextClickable() {
+        return (mViewFlags & F_CONTEXT_CLICKABLE) == F_CONTEXT_CLICKABLE;
+    }
+
+    public void setContextClickable(boolean contextClickable) {
+        setFlagBit(F_CONTEXT_CLICKABLE, contextClickable);
+    }
+
+    public boolean isPressed() {
+        return (mPrivateFlags & PFLAG_PRESSED) == PFLAG_PRESSED;
+    }
+
+    public void setPressed(boolean pressed) {
+        final boolean needsRefresh = pressed != ((mPrivateFlags & PFLAG_PRESSED) == PFLAG_PRESSED);
+        if (pressed) {
+            mPrivateFlags |= PFLAG_PRESSED;
+        } else {
+            mPrivateFlags &= ~PFLAG_PRESSED;
+        }
+        if (needsRefresh) {
+            refreshDrawableState();
+        }
+        dispatchSetPressed(pressed);
+    }
+
+    private void setPressed(boolean pressed, float x, float y) {
+        setPressed(pressed);
+    }
+
+    protected void dispatchSetPressed(boolean pressed) {
+    }
+
+    public boolean isSelected() {
+        return (mPrivateFlags & PFLAG_SELECTED) != 0;
+    }
+
+    public void setSelected(boolean selected) {
+        if (((mPrivateFlags & PFLAG_SELECTED) != 0) != selected) {
+            mPrivateFlags = (mPrivateFlags & ~PFLAG_SELECTED) | (selected ? PFLAG_SELECTED : 0);
+            invalidate();
+            refreshDrawableState();
+            dispatchSetSelected(selected);
+        }
+    }
+
+    protected void dispatchSetSelected(boolean selected) {
+    }
+
+    public boolean isActivated() {
+        return (mPrivateFlags & PFLAG_ACTIVATED) != 0;
+    }
+
+    public void setActivated(boolean activated) {
+        if (((mPrivateFlags & PFLAG_ACTIVATED) != 0) != activated) {
+            mPrivateFlags = (mPrivateFlags & ~PFLAG_ACTIVATED) | (activated ? PFLAG_ACTIVATED : 0);
+            invalidate();
+            refreshDrawableState();
+            dispatchSetActivated(activated);
+        }
+    }
+
+    protected void dispatchSetActivated(boolean activated) {
+    }
+
+    public void setDuplicateParentStateEnabled(boolean enabled) {
+        setFlagBit(F_DUPLICATE_PARENT_STATE, enabled);
+    }
+
+    public boolean isDuplicateParentStateEnabled() {
+        return (mViewFlags & F_DUPLICATE_PARENT_STATE) == F_DUPLICATE_PARENT_STATE;
+    }
+
+    public void refreshDrawableState() {
+        mPrivateFlags |= PFLAG_DRAWABLE_STATE_DIRTY;
+        drawableStateChanged();
+        ViewParent parent = mParent;
+        if (parent != null) {
+            parent.childDrawableStateChanged(this);
+        }
+    }
+
+    protected void drawableStateChanged() {
+        final int[] state = getDrawableState();
+        final android.graphics.drawable.Drawable bg = mBackground;
+        if (bg != null && bg.isStateful() && bg.setState(state)) {
+            invalidate();
+        }
+    }
+
+    public final int[] getDrawableState() {
+        if ((mDrawableState != null) && ((mPrivateFlags & PFLAG_DRAWABLE_STATE_DIRTY) == 0)) {
+            return mDrawableState;
+        }
+        mDrawableState = onCreateDrawableState(0);
+        mPrivateFlags &= ~PFLAG_DRAWABLE_STATE_DIRTY;
+        return mDrawableState;
+    }
+
+    protected int[] onCreateDrawableState(int extraSpace) {
+        if ((mViewFlags & F_DUPLICATE_PARENT_STATE) == F_DUPLICATE_PARENT_STATE
+                && mParent instanceof View) {
+            return ((View) mParent).onCreateDrawableState(extraSpace);
+        }
+        final int privateFlags = mPrivateFlags;
+        int n = 0;
+        final int[] tmp = new int[6];
+        if ((privateFlags & PFLAG_PRESSED) != 0) {
+            tmp[n++] = android.R.attr.state_pressed;
+        }
+        if ((mViewFlags & F_ENABLED_MASK) != F_DISABLED) {
+            tmp[n++] = android.R.attr.state_enabled;
+        }
+        if (isFocused()) {
+            tmp[n++] = android.R.attr.state_focused;
+        }
+        if ((privateFlags & PFLAG_SELECTED) != 0) {
+            tmp[n++] = android.R.attr.state_selected;
+        }
+        if (hasWindowFocus()) {
+            tmp[n++] = android.R.attr.state_window_focused;
+        }
+        if ((privateFlags & PFLAG_ACTIVATED) != 0) {
+            tmp[n++] = android.R.attr.state_activated;
+        }
+        int[] state = new int[n + extraSpace];
+        System.arraycopy(tmp, 0, state, 0, n);
+        return state;
+    }
+
+    protected static int[] mergeDrawableStates(int[] baseState, int[] additionalState) {
+        final int N = baseState.length;
+        int i = N - 1;
+        while (i >= 0 && baseState[i] == 0) {
+            i--;
+        }
+        System.arraycopy(additionalState, 0, baseState, i + 1, additionalState.length);
+        return baseState;
+    }
+
+    public void jumpDrawablesToCurrentState() {
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Attach and detach
+
+    public boolean isAttachedToWindow() {
+        return mAttachInfo != null;
+    }
+
+    public android.os.Handler getHandler() {
+        return mAttachInfo != null ? mAttachInfo.handler : null;
+    }
+
+    void dispatchAttachedToWindow(AttachInfo info, int visibility) {
+        mAttachInfo = info;
+        mWindowAttachCount++;
+        if (mRunQueue != null) {
+            mRunQueue.executeActions(info.handler);
+            mRunQueue = null;
+        }
+        onAttachedToWindow();
+        ListenerInfo li = mListenerInfo;
+        if (li != null && li.mOnAttachStateChangeListeners != null) {
+            for (Object l : li.mOnAttachStateChangeListeners.toArray()) {
+                ((OnAttachStateChangeListener) l).onViewAttachedToWindow(this);
+            }
+        }
+        if ((mPrivateFlags & PFLAG_DRAWABLE_STATE_DIRTY) != 0 || mDrawableState != null) {
+            refreshDrawableState();
+        }
+    }
+
+    void dispatchDetachedFromWindow() {
+        onDetachedFromWindow();
+        ListenerInfo li = mListenerInfo;
+        if (li != null && li.mOnAttachStateChangeListeners != null) {
+            for (Object l : li.mOnAttachStateChangeListeners.toArray()) {
+                ((OnAttachStateChangeListener) l).onViewDetachedFromWindow(this);
+            }
+        }
+        mAttachInfo = null;
+    }
+
+    protected void onAttachedToWindow() {
+        mPrivateFlags &= ~PFLAG_DRAWN;
+    }
+
+    protected void onDetachedFromWindow() {
+        removeUnsetPressCallback();
+        removeLongPressCallback();
+        removePerformClickCallback();
+        removeTapCallback();
+        mPrivateFlags &= ~PFLAG_PRESSED;
+    }
+
+    protected int getWindowAttachCount() {
+        return mWindowAttachCount;
+    }
+
+    public void addOnAttachStateChangeListener(android.view.View.OnAttachStateChangeListener listener) {
+        ListenerInfo li = getListenerInfo();
+        if (li.mOnAttachStateChangeListeners == null) {
+            li.mOnAttachStateChangeListeners = new java.util.ArrayList<>();
+        }
+        li.mOnAttachStateChangeListeners.add(listener);
+    }
+
+    public void removeOnAttachStateChangeListener(android.view.View.OnAttachStateChangeListener listener) {
+        ListenerInfo li = mListenerInfo;
+        if (li != null && li.mOnAttachStateChangeListeners != null) {
+            li.mOnAttachStateChangeListeners.remove(listener);
+        }
+    }
+
+    public void addOnLayoutChangeListener(android.view.View.OnLayoutChangeListener listener) {
+        ListenerInfo li = getListenerInfo();
+        if (li.mOnLayoutChangeListeners == null) {
+            li.mOnLayoutChangeListeners = new java.util.ArrayList<>();
+        }
+        if (!li.mOnLayoutChangeListeners.contains(listener)) {
+            li.mOnLayoutChangeListeners.add(listener);
+        }
+    }
+
+    public void removeOnLayoutChangeListener(android.view.View.OnLayoutChangeListener listener) {
+        ListenerInfo li = mListenerInfo;
+        if (li != null && li.mOnLayoutChangeListeners != null) {
+            li.mOnLayoutChangeListeners.remove(listener);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Posting
+
+    public boolean post(Runnable action) {
+        final AttachInfo attachInfo = mAttachInfo;
+        if (attachInfo != null) {
+            return attachInfo.handler.post(action);
+        }
+        // Run once attached, as AOSP's HandlerActionQueue does.
+        getRunQueue().postDelayed(action, 0);
+        return true;
+    }
+
+    public boolean postDelayed(Runnable action, long delayMillis) {
+        final AttachInfo attachInfo = mAttachInfo;
+        if (attachInfo != null) {
+            return attachInfo.handler.postDelayed(action, delayMillis);
+        }
+        getRunQueue().postDelayed(action, delayMillis);
+        return true;
+    }
+
+    public void postOnAnimation(Runnable action) {
+        post(action);
+    }
+
+    public void postOnAnimationDelayed(Runnable action, long delayMillis) {
+        postDelayed(action, delayMillis);
+    }
+
+    public boolean removeCallbacks(Runnable action) {
+        if (action != null) {
+            final AttachInfo attachInfo = mAttachInfo;
+            if (attachInfo != null) {
+                attachInfo.handler.removeCallbacks(action);
+            }
+            if (mRunQueue != null) {
+                mRunQueue.removeCallbacks(action);
+            }
+        }
+        return true;
+    }
+
+    private RunQueue getRunQueue() {
+        if (mRunQueue == null) {
+            mRunQueue = new RunQueue();
+        }
+        return mRunQueue;
+    }
+
+    /** Runnables posted before the view is attached (AOSP {@code HandlerActionQueue}). */
+    private static final class RunQueue {
+        private Runnable[] mActions = new Runnable[4];
+        private long[] mDelays = new long[4];
+        private int mCount;
+
+        void postDelayed(Runnable action, long delayMillis) {
+            if (mCount == mActions.length) {
+                mActions = java.util.Arrays.copyOf(mActions, mCount * 2);
+                mDelays = java.util.Arrays.copyOf(mDelays, mCount * 2);
+            }
+            mActions[mCount] = action;
+            mDelays[mCount] = delayMillis;
+            mCount++;
+        }
+
+        void removeCallbacks(Runnable action) {
+            int w = 0;
+            for (int r = 0; r < mCount; r++) {
+                if (mActions[r] != action) {
+                    mActions[w] = mActions[r];
+                    mDelays[w] = mDelays[r];
+                    w++;
+                }
+            }
+            for (int i = w; i < mCount; i++) {
+                mActions[i] = null;
+            }
+            mCount = w;
+        }
+
+        void executeActions(Handler handler) {
+            for (int i = 0; i < mCount; i++) {
+                handler.postDelayed(mActions[i], mDelays[i]);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Listeners and clicks
+
+    static class ListenerInfo {
+        OnClickListener mOnClickListener;
+        OnLongClickListener mOnLongClickListener;
+        OnTouchListener mOnTouchListener;
+        OnKeyListener mOnKeyListener;
+        OnFocusChangeListener mOnFocusChangeListener;
+        OnScrollChangeListener mOnScrollChangeListener;
+        java.util.ArrayList<OnLayoutChangeListener> mOnLayoutChangeListeners;
+        java.util.ArrayList<OnAttachStateChangeListener> mOnAttachStateChangeListeners;
+    }
+
+    ListenerInfo getListenerInfo() {
+        if (mListenerInfo == null) {
+            mListenerInfo = new ListenerInfo();
+        }
+        return mListenerInfo;
+    }
+
+    public void setOnClickListener(android.view.View.OnClickListener l) {
+        if (!isClickable()) {
+            setClickable(true);
+        }
+        getListenerInfo().mOnClickListener = l;
+    }
+
+    public boolean hasOnClickListeners() {
+        ListenerInfo li = mListenerInfo;
+        return (li != null && li.mOnClickListener != null);
+    }
+
+    public void setOnLongClickListener(android.view.View.OnLongClickListener l) {
+        if (!isLongClickable()) {
+            setLongClickable(true);
+        }
+        getListenerInfo().mOnLongClickListener = l;
+    }
+
+    public boolean hasOnLongClickListeners() {
+        ListenerInfo li = mListenerInfo;
+        return (li != null && li.mOnLongClickListener != null);
+    }
+
+    public void setOnTouchListener(android.view.View.OnTouchListener l) {
+        getListenerInfo().mOnTouchListener = l;
+    }
+
+    public void setOnKeyListener(android.view.View.OnKeyListener l) {
+        getListenerInfo().mOnKeyListener = l;
+    }
+
+    public void setOnFocusChangeListener(android.view.View.OnFocusChangeListener l) {
+        getListenerInfo().mOnFocusChangeListener = l;
+    }
+
+    public android.view.View.OnFocusChangeListener getOnFocusChangeListener() {
+        ListenerInfo li = mListenerInfo;
+        return li != null ? li.mOnFocusChangeListener : null;
+    }
+
+    public boolean performClick() {
+        final boolean result;
+        final ListenerInfo li = mListenerInfo;
+        if (li != null && li.mOnClickListener != null) {
+            playSoundEffect(SoundEffectConstants.CLICK);
+            li.mOnClickListener.onClick(this);
+            result = true;
+        } else {
+            result = false;
+        }
+        return result;
+    }
+
+    public boolean callOnClick() {
+        ListenerInfo li = mListenerInfo;
+        if (li != null && li.mOnClickListener != null) {
+            li.mOnClickListener.onClick(this);
+            return true;
+        }
+        return false;
+    }
+
+    public boolean performLongClick() {
+        boolean handled = false;
+        final ListenerInfo li = mListenerInfo;
+        if (li != null && li.mOnLongClickListener != null) {
+            handled = li.mOnLongClickListener.onLongClick(View.this);
+        }
+        if (handled) {
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        }
+        return handled;
+    }
+
+    public boolean performLongClick(float x, float y) {
+        return performLongClick();
+    }
+
+    public void playSoundEffect(int soundConstant) {
+        // No sound effects.
+    }
+
+    public boolean performHapticFeedback(int feedbackConstant) {
+        return false;
+    }
+
+    public boolean performHapticFeedback(int feedbackConstant, int flags) {
+        return false;
+    }
+
+    public void cancelPendingInputEvents() {
+        removePerformClickCallback();
+        removeLongPressCallback();
+        removeTapCallback();
+    }
+
+    public void cancelLongPress() {
+        removeLongPressCallback();
+        removeTapCallback();
+    }
+
+    @Override
+    public void sendAccessibilityEvent(int eventType) {
+        // No accessibility service.
+    }
+
+    @Override
+    public void sendAccessibilityEventUnchecked(android.view.accessibility.AccessibilityEvent event) {
+        // No accessibility service.
+    }
+
+    public void announceForAccessibility(CharSequence text) {
+        // No accessibility service.
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Touch
+
+    public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        boolean result = false;
+        if (onFilterTouchEventForSecurity(event)) {
+            ListenerInfo li = mListenerInfo;
+            if (li != null && li.mOnTouchListener != null
+                    && (mViewFlags & F_ENABLED_MASK) != F_DISABLED
+                    && li.mOnTouchListener.onTouch(this, event)) {
+                result = true;
+            }
+            if (!result && onTouchEvent(event)) {
+                result = true;
+            }
+        }
+        return result;
+    }
+
+    public boolean onFilterTouchEventForSecurity(android.view.MotionEvent event) {
+        return true;
+    }
+
+    public boolean onTouchEvent(android.view.MotionEvent event) {
+        final float x = event.getX();
+        final float y = event.getY();
+        final int viewFlags = mViewFlags;
+        final int action = event.getAction();
+
+        final boolean clickable = ((viewFlags & F_CLICKABLE) == F_CLICKABLE
+                || (viewFlags & F_LONG_CLICKABLE) == F_LONG_CLICKABLE)
+                || (viewFlags & F_CONTEXT_CLICKABLE) == F_CONTEXT_CLICKABLE;
+
+        if ((viewFlags & F_ENABLED_MASK) == F_DISABLED) {
+            if (action == MotionEvent.ACTION_UP && (mPrivateFlags & PFLAG_PRESSED) != 0) {
+                setPressed(false);
+            }
+            // A disabled view that is clickable still consumes the touch events.
+            return clickable;
+        }
+
+        if (clickable) {
+            switch (action) {
+                case MotionEvent.ACTION_UP:
+                    boolean prepressed = (mPrivateFlags & PFLAG_PREPRESSED) != 0;
+                    if ((mPrivateFlags & PFLAG_PRESSED) != 0 || prepressed) {
+                        // Take focus if we don't have it already and we should in touch mode.
+                        boolean focusTaken = false;
+                        if (isFocusable() && isFocusableInTouchMode() && !isFocused()) {
+                            focusTaken = requestFocus();
+                        }
+                        if (prepressed) {
+                            // The button is being released before we actually showed it as
+                            // pressed. Make it show the pressed state now (before scheduling
+                            // the click) to ensure the user sees it.
+                            setPressed(true, x, y);
+                        }
+                        if (!mHasPerformedLongPress && !mIgnoreNextUpEvent) {
+                            removeLongPressCallback();
+                            // Only perform take click actions if we were in the pressed state.
+                            if (!focusTaken) {
+                                // Use a Runnable and post this rather than calling
+                                // performClick directly, so other visual state can update
+                                // before click actions start.
+                                if (mPerformClick == null) {
+                                    mPerformClick = new PerformClick();
+                                }
+                                if (!post(mPerformClick)) {
+                                    performClick();
+                                }
+                            }
+                        }
+                        if (mUnsetPressedState == null) {
+                            mUnsetPressedState = new UnsetPressedState();
+                        }
+                        if (prepressed) {
+                            postDelayed(mUnsetPressedState,
+                                    ViewConfiguration.getPressedStateDuration());
+                        } else if (!post(mUnsetPressedState)) {
+                            mUnsetPressedState.run();
+                        }
+                        removeTapCallback();
+                    }
+                    mIgnoreNextUpEvent = false;
+                    break;
+
+                case MotionEvent.ACTION_DOWN:
+                    mHasPerformedLongPress = false;
+                    if (isInScrollingContainer()) {
+                        // For views inside a scrolling container, delay the pressed feedback
+                        // for a short period in case this is a scroll.
+                        mPrivateFlags |= PFLAG_PREPRESSED;
+                        if (mPendingCheckForTap == null) {
+                            mPendingCheckForTap = new CheckForTap();
+                        }
+                        postDelayed(mPendingCheckForTap, ViewConfiguration.getTapTimeout());
+                    } else {
+                        // Not inside a scrolling container, so show the feedback right away.
+                        setPressed(true, x, y);
+                        checkForLongClick(ViewConfiguration.getLongPressTimeout());
+                    }
+                    break;
+
+                case MotionEvent.ACTION_CANCEL:
+                    setPressed(false);
+                    removeTapCallback();
+                    removeLongPressCallback();
+                    mHasPerformedLongPress = false;
+                    mIgnoreNextUpEvent = false;
+                    break;
+
+                case MotionEvent.ACTION_MOVE:
+                    // Be lenient about moving outside of buttons.
+                    if (!pointInView(x, y, mTouchSlop)) {
+                        // Outside button: remove any future long press/tap checks.
+                        removeTapCallback();
+                        removeLongPressCallback();
+                        if ((mPrivateFlags & PFLAG_PRESSED) != 0) {
+                            setPressed(false);
+                        }
+                    }
+                    break;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private boolean isInScrollingContainer() {
+        ViewParent p = getParent();
+        while (p instanceof ViewGroup) {
+            if (((ViewGroup) p).shouldDelayChildPressedState()) {
+                return true;
+            }
+            p = p.getParent();
+        }
+        return false;
+    }
+
+    private void checkForLongClick(long delay) {
+        if ((mViewFlags & F_LONG_CLICKABLE) == F_LONG_CLICKABLE) {
+            mHasPerformedLongPress = false;
+            if (mPendingCheckForLongPress == null) {
+                mPendingCheckForLongPress = new CheckForLongPress();
+            }
+            mPendingCheckForLongPress.mOriginalWindowAttachCount = mWindowAttachCount;
+            postDelayed(mPendingCheckForLongPress, delay);
+        }
+    }
+
+    private void removeLongPressCallback() {
+        if (mPendingCheckForLongPress != null) {
+            removeCallbacks(mPendingCheckForLongPress);
+        }
+    }
+
+    private void removePerformClickCallback() {
+        if (mPerformClick != null) {
+            removeCallbacks(mPerformClick);
+        }
+    }
+
+    private void removeUnsetPressCallback() {
+        if ((mPrivateFlags & PFLAG_PRESSED) != 0 && mUnsetPressedState != null) {
+            setPressed(false);
+            removeCallbacks(mUnsetPressedState);
+        }
+    }
+
+    private void removeTapCallback() {
+        if (mPendingCheckForTap != null) {
+            mPrivateFlags &= ~PFLAG_PREPRESSED;
+            removeCallbacks(mPendingCheckForTap);
+        }
+    }
+
+    private final class PerformClick implements Runnable {
+        @Override
+        public void run() {
+            performClick();
+        }
+    }
+
+    private final class UnsetPressedState implements Runnable {
+        @Override
+        public void run() {
+            setPressed(false);
+        }
+    }
+
+    private final class CheckForTap implements Runnable {
+        @Override
+        public void run() {
+            mPrivateFlags &= ~PFLAG_PREPRESSED;
+            setPressed(true);
+            checkForLongClick(ViewConfiguration.getLongPressTimeout()
+                    - ViewConfiguration.getTapTimeout());
+        }
+    }
+
+    private final class CheckForLongPress implements Runnable {
+        int mOriginalWindowAttachCount;
+
+        @Override
+        public void run() {
+            if (isPressed() && mParent != null
+                    && mOriginalWindowAttachCount == mWindowAttachCount) {
+                if (performLongClick()) {
+                    mHasPerformedLongPress = true;
+                }
+            }
+        }
+    }
+
+    /** {@code android:onClick}: calls the named public method of the context (AOSP). */
+    private static final class DeclaredOnClickListener implements OnClickListener {
+        private final View mHostView;
+        private final String mMethodName;
+        private java.lang.reflect.Method mResolvedMethod;
+        private Context mResolvedContext;
+
+        DeclaredOnClickListener(View hostView, String methodName) {
+            mHostView = hostView;
+            mMethodName = methodName;
+        }
+
+        @Override
+        public void onClick(View v) {
+            if (mResolvedMethod == null) {
+                resolveMethod(mHostView.getContext());
+            }
+            try {
+                mResolvedMethod.invoke(mResolvedContext, v);
+            } catch (IllegalAccessException e) {
+                throw new IllegalStateException(
+                        "Could not execute non-public method for android:onClick", e);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                throw new IllegalStateException(
+                        "Could not execute method for android:onClick", e);
+            }
+        }
+
+        private void resolveMethod(Context context) {
+            while (context != null) {
+                try {
+                    if (!context.isRestricted()) {
+                        java.lang.reflect.Method method =
+                                context.getClass().getMethod(mMethodName, View.class);
+                        mResolvedMethod = method;
+                        mResolvedContext = context;
+                        return;
+                    }
+                } catch (NoSuchMethodException e) {
+                    // Failed to find method, keep searching up the hierarchy.
+                }
+                if (context instanceof android.content.ContextWrapper) {
+                    context = ((android.content.ContextWrapper) context).getBaseContext();
+                } else {
+                    context = null;
+                }
+            }
+            final int id = mHostView.getId();
+            final String idText = id == NO_ID ? ""
+                    : " with id '" + mHostView.getContext().getResources().getResourceEntryName(id)
+                            + "'";
+            throw new IllegalStateException("Could not find method " + mMethodName
+                    + "(View) in a parent or ancestor Context for android:onClick "
+                    + "attribute defined on view " + mHostView.getClass() + idText);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Focus and keys
+
+    public final boolean isFocusable() {
+        final int f = mViewFlags & F_FOCUSABLE_MASK;
+        return f == F_FOCUSABLE
+                || (f == F_FOCUSABLE_AUTO && (mViewFlags & (F_CLICKABLE | F_LONG_CLICKABLE)) != 0);
+    }
+
+    public int getFocusable() {
+        final int f = mViewFlags & F_FOCUSABLE_MASK;
+        return f == F_FOCUSABLE_AUTO ? FOCUSABLE_AUTO : f == F_FOCUSABLE ? FOCUSABLE : NOT_FOCUSABLE;
+    }
+
+    public void setFocusable(boolean focusable) {
+        setFocusable(focusable ? FOCUSABLE : NOT_FOCUSABLE);
+    }
+
+    public void setFocusable(int focusable) {
+        if ((focusable & (FOCUSABLE_AUTO | FOCUSABLE)) == 0) {
+            mViewFlags &= ~F_FOCUSABLE_IN_TOUCH_MODE;
+        }
+        mViewFlags = (mViewFlags & ~F_FOCUSABLE_MASK)
+                | (focusable == FOCUSABLE_AUTO ? F_FOCUSABLE_AUTO
+                        : focusable == FOCUSABLE ? F_FOCUSABLE : 0);
+        if (!isFocusable() && isFocused()) {
+            clearFocus();
+        }
+    }
+
+    public final boolean isFocusableInTouchMode() {
+        return (mViewFlags & F_FOCUSABLE_IN_TOUCH_MODE) == F_FOCUSABLE_IN_TOUCH_MODE;
+    }
+
+    public void setFocusableInTouchMode(boolean focusableInTouchMode) {
+        setFlagBit(F_FOCUSABLE_IN_TOUCH_MODE, focusableInTouchMode);
+        if (focusableInTouchMode) {
+            mViewFlags = (mViewFlags & ~F_FOCUSABLE_MASK) | F_FOCUSABLE;
+        }
+    }
+
+    public boolean isFocused() {
+        return (mPrivateFlags & PFLAG_FOCUSED) != 0;
+    }
+
+    public boolean hasFocus() {
+        return (mPrivateFlags & PFLAG_FOCUSED) != 0;
+    }
+
+    public boolean hasFocusable() {
+        return (mViewFlags & F_VISIBILITY_MASK) == VISIBLE && isFocusable() && isEnabled();
+    }
+
+    public android.view.View findFocus() {
+        return (mPrivateFlags & PFLAG_FOCUSED) != 0 ? this : null;
+    }
+
+    public boolean isInTouchMode() {
+        return mAttachInfo == null || mAttachInfo.inTouchMode;
+    }
+
+    public final boolean requestFocus() {
+        return requestFocus(View.FOCUS_DOWN);
+    }
+
+    public final boolean requestFocus(int direction) {
+        return requestFocus(direction, null);
+    }
+
+    public boolean requestFocus(int direction, android.graphics.Rect previouslyFocusedRect) {
+        return requestFocusNoSearch(direction, previouslyFocusedRect);
+    }
+
+    final boolean requestFocusNoSearch(int direction, Rect previouslyFocusedRect) {
+        if (!isFocusable() || (mViewFlags & F_VISIBILITY_MASK) != VISIBLE || !isEnabled()) {
+            return false;
+        }
+        if (isInTouchMode() && !isFocusableInTouchMode()) {
+            return false;
+        }
+        if (hasAncestorThatBlocksDescendantFocus()) {
+            return false;
+        }
+        if ((mPrivateFlags & PFLAG_FOCUSED) == 0) {
+            mPrivateFlags |= PFLAG_FOCUSED;
+            if (mParent != null) {
+                mParent.requestChildFocus(this, this);
+            }
+            onFocusChanged(true, direction, previouslyFocusedRect);
+            refreshDrawableState();
+        }
+        return true;
+    }
+
+    private boolean hasAncestorThatBlocksDescendantFocus() {
+        ViewParent ancestor = mParent;
+        while (ancestor instanceof ViewGroup) {
+            final ViewGroup vgAncestor = (ViewGroup) ancestor;
+            if (vgAncestor.getDescendantFocusability() == ViewGroup.FOCUS_BLOCK_DESCENDANTS) {
+                return true;
+            }
+            ancestor = vgAncestor.getParent();
+        }
+        return false;
+    }
+
+    public void clearFocus() {
+        if ((mPrivateFlags & PFLAG_FOCUSED) != 0) {
+            mPrivateFlags &= ~PFLAG_FOCUSED;
+            if (mParent != null) {
+                mParent.clearChildFocus(this);
+            }
+            onFocusChanged(false, 0, null);
+            refreshDrawableState();
+        }
+    }
+
+    /** Drops focus without telling the parent; the new focus owner does (AOSP). */
+    void unFocus(View focused) {
+        if ((mPrivateFlags & PFLAG_FOCUSED) != 0) {
+            mPrivateFlags &= ~PFLAG_FOCUSED;
+            onFocusChanged(false, 0, null);
+            refreshDrawableState();
+        }
+    }
+
+    protected void onFocusChanged(boolean gainFocus, int direction, android.graphics.Rect previouslyFocusedRect) {
+        if (!gainFocus && isPressed()) {
+            setPressed(false);
+        }
+        invalidate();
+        ListenerInfo li = mListenerInfo;
+        if (li != null && li.mOnFocusChangeListener != null) {
+            li.mOnFocusChangeListener.onFocusChange(this, gainFocus);
+        }
+    }
+
+    public android.view.View focusSearch(int direction) {
+        if (mParent != null) {
+            return mParent.focusSearch(this, direction);
+        }
+        return null;
+    }
+
+    /** Appends the focusable views of this subtree to {@code views}, in tree order. */
+    public void addFocusables(java.util.ArrayList<android.view.View> views, int direction) {
+        addFocusables(views, direction, isInTouchMode() ? FOCUSABLES_TOUCH_MODE : FOCUSABLES_ALL);
+    }
+
+    public void addFocusables(java.util.ArrayList<android.view.View> views, int direction, int focusableMode) {
+        if (views == null || !isFocusable() || !isEnabled()
+                || (mViewFlags & F_VISIBILITY_MASK) != VISIBLE) {
+            return;
+        }
+        if ((focusableMode & FOCUSABLES_TOUCH_MODE) == FOCUSABLES_TOUCH_MODE
+                && !isFocusableInTouchMode()) {
+            return;
+        }
+        views.add(this);
+    }
+
+    public boolean hasWindowFocus() {
+        return mAttachInfo != null && mAttachInfo.hasWindowFocus;
+    }
+
+    public void dispatchWindowFocusChanged(boolean hasFocus) {
+        onWindowFocusChanged(hasFocus);
+    }
+
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        if (!hasWindowFocus) {
+            if (isPressed()) {
+                setPressed(false);
+            }
+            removeLongPressCallback();
+            removeTapCallback();
+        }
+        refreshDrawableState();
+    }
+
+    public android.view.KeyEvent.DispatcherState getKeyDispatcherState() {
+        return mAttachInfo != null ? mAttachInfo.keyDispatchState : null;
+    }
+
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        ListenerInfo li = mListenerInfo;
+        if (li != null && li.mOnKeyListener != null
+                && (mViewFlags & F_ENABLED_MASK) != F_DISABLED
+                && li.mOnKeyListener.onKey(this, event.getKeyCode(), event)) {
+            return true;
+        }
+        return event.dispatch(this, mAttachInfo != null ? mAttachInfo.keyDispatchState : null,
+                this);
+    }
+
+    public boolean dispatchKeyEventPreIme(android.view.KeyEvent event) {
+        return onKeyPreIme(event.getKeyCode(), event);
+    }
+
+    public boolean onKeyPreIme(int keyCode, android.view.KeyEvent event) {
+        return false;
+    }
+
+    public boolean onKeyDown(int keyCode, android.view.KeyEvent event) {
+        if (KeyEvent.isConfirmKey(keyCode) && event.hasNoModifiers()) {
+            if ((mViewFlags & F_ENABLED_MASK) == F_DISABLED) {
+                return true;
+            }
+            if (event.getRepeatCount() == 0) {
+                // Long clickable items don't necessarily have to be clickable.
+                final boolean clickable = (mViewFlags & F_CLICKABLE) == F_CLICKABLE
+                        || (mViewFlags & F_LONG_CLICKABLE) == F_LONG_CLICKABLE;
+                if (clickable || (mViewFlags & F_CONTEXT_CLICKABLE) == F_CONTEXT_CLICKABLE) {
+                    setPressed(true);
+                    checkForLongClick(ViewConfiguration.getLongPressTimeout());
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public boolean onKeyLongPress(int keyCode, android.view.KeyEvent event) {
+        return false;
+    }
+
+    public boolean onKeyMultiple(int keyCode, int repeatCount, android.view.KeyEvent event) {
+        return false;
+    }
+
+    public boolean onKeyUp(int keyCode, android.view.KeyEvent event) {
+        if (KeyEvent.isConfirmKey(keyCode) && event.hasNoModifiers()) {
+            if ((mViewFlags & F_ENABLED_MASK) == F_DISABLED) {
+                return true;
+            }
+            if ((mViewFlags & F_CLICKABLE) == F_CLICKABLE && isPressed()) {
+                setPressed(false);
+                if (!mHasPerformedLongPress) {
+                    // This is a tap, so remove the longpress check.
+                    removeLongPressCallback();
+                    if (!event.isCanceled()) {
+                        return performClick();
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    public boolean onKeyShortcut(int keyCode, android.view.KeyEvent event) {
+        return false;
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Interfaces and nested types
+
+    private static final class Access extends droiduin.view.ViewAccess {
+        @Override
+        public void assignParent(View view, ViewParent parent) {
+            view.assignParent(parent);
+        }
+
+        @Override
+        public void dispatchAttachedToWindow(View root, AttachInfo info) {
+            root.dispatchAttachedToWindow(info, VISIBLE);
+        }
+
+        @Override
+        public void dispatchDetachedFromWindow(View root) {
+            root.dispatchDetachedFromWindow();
+        }
+    }
+
+    public static interface OnAttachStateChangeListener {
+        public void onViewAttachedToWindow(android.view.View v);
+        public void onViewDetachedFromWindow(android.view.View v);
+    }
+
+    public static interface OnClickListener {
+        public void onClick(android.view.View v);
+    }
+
+    public static interface OnFocusChangeListener {
+        public void onFocusChange(android.view.View v, boolean hasFocus);
+    }
+
+    public static interface OnKeyListener {
+        public boolean onKey(android.view.View v, int keyCode, android.view.KeyEvent event);
+    }
+
+    public static interface OnLayoutChangeListener {
+        public void onLayoutChange(android.view.View v, int left, int top, int right, int bottom, int oldLeft, int oldTop, int oldRight, int oldBottom);
+    }
+
+    public static interface OnScrollChangeListener {
+        public void onScrollChange(android.view.View v, int scrollX, int scrollY, int oldScrollX, int oldScrollY);
+    }
+
+    public static interface OnTouchListener {
+        public boolean onTouch(android.view.View v, android.view.MotionEvent event);
+    }
+    public void addChildrenForAccessibility(java.util.ArrayList<android.view.View> p0) {
+        throw new droiduin.NotImplemented("android.view.View#addChildrenForAccessibility(java.util.ArrayList)");
+    }
+    public void addExtraDataToAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo p0, String p1, android.os.Bundle p2) {
+        throw new droiduin.NotImplemented("android.view.View#addExtraDataToAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo,java.lang.String,android.os.Bundle)");
+    }
+    public void addKeyboardNavigationClusters(java.util.Collection<android.view.View> p0, int p1) {
+        throw new droiduin.NotImplemented("android.view.View#addKeyboardNavigationClusters(java.util.Collection,int)");
+    }
+    public void addOnUnhandledKeyEventListener(android.view.View.OnUnhandledKeyEventListener p0) {
+        throw new droiduin.NotImplemented("android.view.View#addOnUnhandledKeyEventListener(android.view.View.OnUnhandledKeyEventListener)");
+    }
+    public void addTouchables(java.util.ArrayList<android.view.View> p0) {
+        throw new droiduin.NotImplemented("android.view.View#addTouchables(java.util.ArrayList)");
+    }
+    public android.view.ViewPropertyAnimator animate() {
+        throw new droiduin.NotImplemented("android.view.View#animate()");
+    }
+    public void autofill(android.view.autofill.AutofillValue p0) {
+        throw new droiduin.NotImplemented("android.view.View#autofill(android.view.autofill.AutofillValue)");
+    }
+    public void autofill(android.util.SparseArray<android.view.autofill.AutofillValue> p0) {
+        throw new droiduin.NotImplemented("android.view.View#autofill(android.util.SparseArray)");
+    }
+    protected boolean awakenScrollBars() {
+        throw new droiduin.NotImplemented("android.view.View#awakenScrollBars()");
+    }
+    protected boolean awakenScrollBars(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#awakenScrollBars(int)");
+    }
+    protected boolean awakenScrollBars(int p0, boolean p1) {
+        throw new droiduin.NotImplemented("android.view.View#awakenScrollBars(int,boolean)");
+    }
+    public void bringToFront() {
+        throw new droiduin.NotImplemented("android.view.View#bringToFront()");
+    }
+    @Deprecated public void buildDrawingCache() {
+        throw new droiduin.NotImplemented("android.view.View#buildDrawingCache()");
+    }
+    @Deprecated public void buildDrawingCache(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#buildDrawingCache(boolean)");
+    }
+    public void buildLayer() {
+        throw new droiduin.NotImplemented("android.view.View#buildLayer()");
+    }
+    public boolean canResolveLayoutDirection() {
+        throw new droiduin.NotImplemented("android.view.View#canResolveLayoutDirection()");
+    }
+    public boolean canResolveTextAlignment() {
+        throw new droiduin.NotImplemented("android.view.View#canResolveTextAlignment()");
+    }
+    public boolean canResolveTextDirection() {
+        throw new droiduin.NotImplemented("android.view.View#canResolveTextDirection()");
+    }
+    public boolean canScrollHorizontally(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#canScrollHorizontally(int)");
+    }
+    public boolean canScrollVertically(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#canScrollVertically(int)");
+    }
+    public final void cancelDragAndDrop() {
+        throw new droiduin.NotImplemented("android.view.View#cancelDragAndDrop()");
+    }
+    public boolean checkInputConnectionProxy(android.view.View p0) {
+        throw new droiduin.NotImplemented("android.view.View#checkInputConnectionProxy(android.view.View)");
+    }
+    public void clearAnimation() {
+        throw new droiduin.NotImplemented("android.view.View#clearAnimation()");
+    }
+    public void clearPendingCredentialRequest() {
+        throw new droiduin.NotImplemented("android.view.View#clearPendingCredentialRequest()");
+    }
+    public void clearViewTranslationCallback() {
+        throw new droiduin.NotImplemented("android.view.View#clearViewTranslationCallback()");
+    }
+    protected int computeHorizontalScrollExtent() {
+        throw new droiduin.NotImplemented("android.view.View#computeHorizontalScrollExtent()");
+    }
+    protected int computeHorizontalScrollOffset() {
+        throw new droiduin.NotImplemented("android.view.View#computeHorizontalScrollOffset()");
+    }
+    protected int computeHorizontalScrollRange() {
+        throw new droiduin.NotImplemented("android.view.View#computeHorizontalScrollRange()");
+    }
+    public void computeScroll() {
+        throw new droiduin.NotImplemented("android.view.View#computeScroll()");
+    }
+    public android.view.WindowInsets computeSystemWindowInsets(android.view.WindowInsets p0, android.graphics.Rect p1) {
+        throw new droiduin.NotImplemented("android.view.View#computeSystemWindowInsets(android.view.WindowInsets,android.graphics.Rect)");
+    }
+    protected int computeVerticalScrollExtent() {
+        throw new droiduin.NotImplemented("android.view.View#computeVerticalScrollExtent()");
+    }
+    protected int computeVerticalScrollOffset() {
+        throw new droiduin.NotImplemented("android.view.View#computeVerticalScrollOffset()");
+    }
+    protected int computeVerticalScrollRange() {
+        throw new droiduin.NotImplemented("android.view.View#computeVerticalScrollRange()");
+    }
+    public android.view.accessibility.AccessibilityNodeInfo createAccessibilityNodeInfo() {
+        throw new droiduin.NotImplemented("android.view.View#createAccessibilityNodeInfo()");
+    }
+    public void createContextMenu(android.view.ContextMenu p0) {
+        throw new droiduin.NotImplemented("android.view.View#createContextMenu(android.view.ContextMenu)");
+    }
+    @Deprecated public void destroyDrawingCache() {
+        throw new droiduin.NotImplemented("android.view.View#destroyDrawingCache()");
+    }
+    public android.view.WindowInsets dispatchApplyWindowInsets(android.view.WindowInsets p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchApplyWindowInsets(android.view.WindowInsets)");
+    }
+    public boolean dispatchCapturedPointerEvent(android.view.MotionEvent p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchCapturedPointerEvent(android.view.MotionEvent)");
+    }
+    public void dispatchConfigurationChanged(android.content.res.Configuration p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchConfigurationChanged(android.content.res.Configuration)");
+    }
+    public void dispatchCreateViewTranslationRequest(java.util.Map<android.view.autofill.AutofillId, long[]> p0, int[] p1, android.view.translation.TranslationCapability p2, java.util.List<android.view.translation.ViewTranslationRequest> p3) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchCreateViewTranslationRequest(java.util.Map,int[],android.view.translation.TranslationCapability,java.util.List)");
+    }
+    public void dispatchDisplayHint(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchDisplayHint(int)");
+    }
+    public boolean dispatchDragEvent(android.view.DragEvent p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchDragEvent(android.view.DragEvent)");
+    }
+    public void dispatchDrawableHotspotChanged(float p0, float p1) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchDrawableHotspotChanged(float,float)");
+    }
+    public void dispatchFinishTemporaryDetach() {
+        throw new droiduin.NotImplemented("android.view.View#dispatchFinishTemporaryDetach()");
+    }
+    protected boolean dispatchGenericFocusedEvent(android.view.MotionEvent p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchGenericFocusedEvent(android.view.MotionEvent)");
+    }
+    public boolean dispatchGenericMotionEvent(android.view.MotionEvent p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchGenericMotionEvent(android.view.MotionEvent)");
+    }
+    protected boolean dispatchGenericPointerEvent(android.view.MotionEvent p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchGenericPointerEvent(android.view.MotionEvent)");
+    }
+    protected boolean dispatchHoverEvent(android.view.MotionEvent p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchHoverEvent(android.view.MotionEvent)");
+    }
+    public boolean dispatchKeyShortcutEvent(android.view.KeyEvent p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchKeyShortcutEvent(android.view.KeyEvent)");
+    }
+    public boolean dispatchNestedFling(float p0, float p1, boolean p2) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchNestedFling(float,float,boolean)");
+    }
+    public boolean dispatchNestedPreFling(float p0, float p1) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchNestedPreFling(float,float)");
+    }
+    public boolean dispatchNestedPrePerformAccessibilityAction(int p0, android.os.Bundle p1) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchNestedPrePerformAccessibilityAction(int,android.os.Bundle)");
+    }
+    public boolean dispatchNestedPreScroll(int p0, int p1, int[] p2, int[] p3) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchNestedPreScroll(int,int,int[],int[])");
+    }
+    public boolean dispatchNestedScroll(int p0, int p1, int p2, int p3, int[] p4) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchNestedScroll(int,int,int,int,int[])");
+    }
+    public void dispatchPointerCaptureChanged(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchPointerCaptureChanged(boolean)");
+    }
+    public boolean dispatchPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent)");
+    }
+    public void dispatchProvideAutofillStructure(android.view.ViewStructure p0, int p1) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchProvideAutofillStructure(android.view.ViewStructure,int)");
+    }
+    public void dispatchProvideStructure(android.view.ViewStructure p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchProvideStructure(android.view.ViewStructure)");
+    }
+    protected void dispatchRestoreInstanceState(android.util.SparseArray<android.os.Parcelable> p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchRestoreInstanceState(android.util.SparseArray)");
+    }
+    protected void dispatchSaveInstanceState(android.util.SparseArray<android.os.Parcelable> p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchSaveInstanceState(android.util.SparseArray)");
+    }
+    public void dispatchScrollCaptureSearch(android.graphics.Rect p0, android.graphics.Point p1, java.util.function.Consumer<android.view.ScrollCaptureTarget> p2) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchScrollCaptureSearch(android.graphics.Rect,android.graphics.Point,java.util.function.Consumer)");
+    }
+    public void dispatchStartTemporaryDetach() {
+        throw new droiduin.NotImplemented("android.view.View#dispatchStartTemporaryDetach()");
+    }
+    @Deprecated public void dispatchSystemUiVisibilityChanged(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchSystemUiVisibilityChanged(int)");
+    }
+    public boolean dispatchTrackballEvent(android.view.MotionEvent p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchTrackballEvent(android.view.MotionEvent)");
+    }
+    public boolean dispatchUnhandledMove(android.view.View p0, int p1) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchUnhandledMove(android.view.View,int)");
+    }
+    protected void dispatchVisibilityChanged(android.view.View p0, int p1) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchVisibilityChanged(android.view.View,int)");
+    }
+    public void dispatchWindowInsetsAnimationEnd(android.view.WindowInsetsAnimation p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchWindowInsetsAnimationEnd(android.view.WindowInsetsAnimation)");
+    }
+    public void dispatchWindowInsetsAnimationPrepare(android.view.WindowInsetsAnimation p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchWindowInsetsAnimationPrepare(android.view.WindowInsetsAnimation)");
+    }
+    public android.view.WindowInsets dispatchWindowInsetsAnimationProgress(android.view.WindowInsets p0, java.util.List<android.view.WindowInsetsAnimation> p1) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchWindowInsetsAnimationProgress(android.view.WindowInsets,java.util.List)");
+    }
+    public android.view.WindowInsetsAnimation.Bounds dispatchWindowInsetsAnimationStart(android.view.WindowInsetsAnimation p0, android.view.WindowInsetsAnimation.Bounds p1) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchWindowInsetsAnimationStart(android.view.WindowInsetsAnimation,android.view.WindowInsetsAnimation.Bounds)");
+    }
+    @Deprecated public void dispatchWindowSystemUiVisiblityChanged(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchWindowSystemUiVisiblityChanged(int)");
+    }
+    public void dispatchWindowVisibilityChanged(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#dispatchWindowVisibilityChanged(int)");
+    }
+    public void drawableHotspotChanged(float p0, float p1) {
+        throw new droiduin.NotImplemented("android.view.View#drawableHotspotChanged(float,float)");
+    }
+    public final android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcher() {
+        throw new droiduin.NotImplemented("android.view.View#findOnBackInvokedDispatcher()");
+    }
+    public void findViewsWithText(java.util.ArrayList<android.view.View> p0, CharSequence p1, int p2) {
+        throw new droiduin.NotImplemented("android.view.View#findViewsWithText(java.util.ArrayList,java.lang.CharSequence,int)");
+    }
+    @Deprecated protected boolean fitSystemWindows(android.graphics.Rect p0) {
+        throw new droiduin.NotImplemented("android.view.View#fitSystemWindows(android.graphics.Rect)");
+    }
+    public void forceHasOverlappingRendering(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#forceHasOverlappingRendering(boolean)");
+    }
+    public boolean gatherTransparentRegion(android.graphics.Region p0) {
+        throw new droiduin.NotImplemented("android.view.View#gatherTransparentRegion(android.graphics.Region)");
+    }
+    public void generateDisplayHash(String p0, android.graphics.Rect p1, java.util.concurrent.Executor p2, android.view.displayhash.DisplayHashResultCallback p3) {
+        throw new droiduin.NotImplemented("android.view.View#generateDisplayHash(java.lang.String,android.graphics.Rect,java.util.concurrent.Executor,android.view.displayhash.DisplayHashResultCallback)");
+    }
+    public android.view.View.AccessibilityDelegate getAccessibilityDelegate() {
+        throw new droiduin.NotImplemented("android.view.View#getAccessibilityDelegate()");
+    }
+    public int getAccessibilityLiveRegion() {
+        throw new droiduin.NotImplemented("android.view.View#getAccessibilityLiveRegion()");
+    }
+    public android.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider() {
+        throw new droiduin.NotImplemented("android.view.View#getAccessibilityNodeProvider()");
+    }
+    public CharSequence getAccessibilityPaneTitle() {
+        throw new droiduin.NotImplemented("android.view.View#getAccessibilityPaneTitle()");
+    }
+    public int getAccessibilityTraversalAfter() {
+        throw new droiduin.NotImplemented("android.view.View#getAccessibilityTraversalAfter()");
+    }
+    public int getAccessibilityTraversalBefore() {
+        throw new droiduin.NotImplemented("android.view.View#getAccessibilityTraversalBefore()");
+    }
+    public String getAllowedHandwritingDelegatePackageName() {
+        throw new droiduin.NotImplemented("android.view.View#getAllowedHandwritingDelegatePackageName()");
+    }
+    public String getAllowedHandwritingDelegatorPackageName() {
+        throw new droiduin.NotImplemented("android.view.View#getAllowedHandwritingDelegatorPackageName()");
+    }
+    public android.view.animation.Animation getAnimation() {
+        throw new droiduin.NotImplemented("android.view.View#getAnimation()");
+    }
+    public android.graphics.Matrix getAnimationMatrix() {
+        throw new droiduin.NotImplemented("android.view.View#getAnimationMatrix()");
+    }
+    public android.os.IBinder getApplicationWindowToken() {
+        throw new droiduin.NotImplemented("android.view.View#getApplicationWindowToken()");
+    }
+    public int[] getAttributeResolutionStack(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#getAttributeResolutionStack(int)");
+    }
+    public java.util.Map<java.lang.Integer, java.lang.Integer> getAttributeSourceResourceMap() {
+        throw new droiduin.NotImplemented("android.view.View#getAttributeSourceResourceMap()");
+    }
+    public String[] getAutofillHints() {
+        throw new droiduin.NotImplemented("android.view.View#getAutofillHints()");
+    }
+    public final android.view.autofill.AutofillId getAutofillId() {
+        throw new droiduin.NotImplemented("android.view.View#getAutofillId()");
+    }
+    public int getAutofillType() {
+        throw new droiduin.NotImplemented("android.view.View#getAutofillType()");
+    }
+    public android.view.autofill.AutofillValue getAutofillValue() {
+        throw new droiduin.NotImplemented("android.view.View#getAutofillValue()");
+    }
+    public android.graphics.BlendMode getBackgroundTintBlendMode() {
+        throw new droiduin.NotImplemented("android.view.View#getBackgroundTintBlendMode()");
+    }
+    public android.content.res.ColorStateList getBackgroundTintList() {
+        throw new droiduin.NotImplemented("android.view.View#getBackgroundTintList()");
+    }
+    public android.graphics.PorterDuff.Mode getBackgroundTintMode() {
+        throw new droiduin.NotImplemented("android.view.View#getBackgroundTintMode()");
+    }
+    protected float getBottomFadingEdgeStrength() {
+        throw new droiduin.NotImplemented("android.view.View#getBottomFadingEdgeStrength()");
+    }
+    protected int getBottomPaddingOffset() {
+        throw new droiduin.NotImplemented("android.view.View#getBottomPaddingOffset()");
+    }
+    public float getCameraDistance() {
+        throw new droiduin.NotImplemented("android.view.View#getCameraDistance()");
+    }
+    public android.graphics.Rect getClipBounds() {
+        throw new droiduin.NotImplemented("android.view.View#getClipBounds()");
+    }
+    public boolean getClipBounds(android.graphics.Rect p0) {
+        throw new droiduin.NotImplemented("android.view.View#getClipBounds(android.graphics.Rect)");
+    }
+    public final boolean getClipToOutline() {
+        throw new droiduin.NotImplemented("android.view.View#getClipToOutline()");
+    }
+    public final android.view.contentcapture.ContentCaptureSession getContentCaptureSession() {
+        throw new droiduin.NotImplemented("android.view.View#getContentCaptureSession()");
+    }
+    public final int getContentSensitivity() {
+        throw new droiduin.NotImplemented("android.view.View#getContentSensitivity()");
+    }
+    protected android.view.ContextMenu.ContextMenuInfo getContextMenuInfo() {
+        throw new droiduin.NotImplemented("android.view.View#getContextMenuInfo()");
+    }
+    public final boolean getDefaultFocusHighlightEnabled() {
+        throw new droiduin.NotImplemented("android.view.View#getDefaultFocusHighlightEnabled()");
+    }
+    public android.view.Display getDisplay() {
+        throw new droiduin.NotImplemented("android.view.View#getDisplay()");
+    }
+    @Deprecated public android.graphics.Bitmap getDrawingCache() {
+        throw new droiduin.NotImplemented("android.view.View#getDrawingCache()");
+    }
+    @Deprecated public android.graphics.Bitmap getDrawingCache(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#getDrawingCache(boolean)");
+    }
+    @Deprecated public int getDrawingCacheBackgroundColor() {
+        throw new droiduin.NotImplemented("android.view.View#getDrawingCacheBackgroundColor()");
+    }
+    @Deprecated public int getDrawingCacheQuality() {
+        throw new droiduin.NotImplemented("android.view.View#getDrawingCacheQuality()");
+    }
+    public int getExplicitStyle() {
+        throw new droiduin.NotImplemented("android.view.View#getExplicitStyle()");
+    }
+    public boolean getFilterTouchesWhenObscured() {
+        throw new droiduin.NotImplemented("android.view.View#getFilterTouchesWhenObscured()");
+    }
+    public boolean getFitsSystemWindows() {
+        throw new droiduin.NotImplemented("android.view.View#getFitsSystemWindows()");
+    }
+    public java.util.ArrayList<android.view.View> getFocusables(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#getFocusables(int)");
+    }
+    public android.graphics.drawable.Drawable getForeground() {
+        throw new droiduin.NotImplemented("android.view.View#getForeground()");
+    }
+    public int getForegroundGravity() {
+        throw new droiduin.NotImplemented("android.view.View#getForegroundGravity()");
+    }
+    public android.graphics.BlendMode getForegroundTintBlendMode() {
+        throw new droiduin.NotImplemented("android.view.View#getForegroundTintBlendMode()");
+    }
+    public android.content.res.ColorStateList getForegroundTintList() {
+        throw new droiduin.NotImplemented("android.view.View#getForegroundTintList()");
+    }
+    public android.graphics.PorterDuff.Mode getForegroundTintMode() {
+        throw new droiduin.NotImplemented("android.view.View#getForegroundTintMode()");
+    }
+    public float getFrameContentVelocity() {
+        throw new droiduin.NotImplemented("android.view.View#getFrameContentVelocity()");
+    }
+    public boolean getGlobalVisibleRect(android.graphics.Rect p0, android.graphics.Point p1) {
+        throw new droiduin.NotImplemented("android.view.View#getGlobalVisibleRect(android.graphics.Rect,android.graphics.Point)");
+    }
+    public final boolean getGlobalVisibleRect(android.graphics.Rect p0) {
+        throw new droiduin.NotImplemented("android.view.View#getGlobalVisibleRect(android.graphics.Rect)");
+    }
+    public float getHandwritingBoundsOffsetBottom() {
+        throw new droiduin.NotImplemented("android.view.View#getHandwritingBoundsOffsetBottom()");
+    }
+    public float getHandwritingBoundsOffsetLeft() {
+        throw new droiduin.NotImplemented("android.view.View#getHandwritingBoundsOffsetLeft()");
+    }
+    public float getHandwritingBoundsOffsetRight() {
+        throw new droiduin.NotImplemented("android.view.View#getHandwritingBoundsOffsetRight()");
+    }
+    public float getHandwritingBoundsOffsetTop() {
+        throw new droiduin.NotImplemented("android.view.View#getHandwritingBoundsOffsetTop()");
+    }
+    public int getHandwritingDelegateFlags() {
+        throw new droiduin.NotImplemented("android.view.View#getHandwritingDelegateFlags()");
+    }
+    public Runnable getHandwritingDelegatorCallback() {
+        throw new droiduin.NotImplemented("android.view.View#getHandwritingDelegatorCallback()");
+    }
+    public final boolean getHasOverlappingRendering() {
+        throw new droiduin.NotImplemented("android.view.View#getHasOverlappingRendering()");
+    }
+    public int getHorizontalFadingEdgeLength() {
+        throw new droiduin.NotImplemented("android.view.View#getHorizontalFadingEdgeLength()");
+    }
+    protected int getHorizontalScrollbarHeight() {
+        throw new droiduin.NotImplemented("android.view.View#getHorizontalScrollbarHeight()");
+    }
+    public android.graphics.drawable.Drawable getHorizontalScrollbarThumbDrawable() {
+        throw new droiduin.NotImplemented("android.view.View#getHorizontalScrollbarThumbDrawable()");
+    }
+    public android.graphics.drawable.Drawable getHorizontalScrollbarTrackDrawable() {
+        throw new droiduin.NotImplemented("android.view.View#getHorizontalScrollbarTrackDrawable()");
+    }
+    public int getImportantForAccessibility() {
+        throw new droiduin.NotImplemented("android.view.View#getImportantForAccessibility()");
+    }
+    public int getImportantForAutofill() {
+        throw new droiduin.NotImplemented("android.view.View#getImportantForAutofill()");
+    }
+    public int getImportantForContentCapture() {
+        throw new droiduin.NotImplemented("android.view.View#getImportantForContentCapture()");
+    }
+    public boolean getKeepScreenOn() {
+        throw new droiduin.NotImplemented("android.view.View#getKeepScreenOn()");
+    }
+    public int getLabelFor() {
+        throw new droiduin.NotImplemented("android.view.View#getLabelFor()");
+    }
+    public int getLayerType() {
+        throw new droiduin.NotImplemented("android.view.View#getLayerType()");
+    }
+    protected float getLeftFadingEdgeStrength() {
+        throw new droiduin.NotImplemented("android.view.View#getLeftFadingEdgeStrength()");
+    }
+    protected int getLeftPaddingOffset() {
+        throw new droiduin.NotImplemented("android.view.View#getLeftPaddingOffset()");
+    }
+    public final boolean getLocalVisibleRect(android.graphics.Rect p0) {
+        throw new droiduin.NotImplemented("android.view.View#getLocalVisibleRect(android.graphics.Rect)");
+    }
+    public void getLocationInSurface(int[] p0) {
+        throw new droiduin.NotImplemented("android.view.View#getLocationInSurface(int[])");
+    }
+    public android.graphics.Matrix getMatrix() {
+        throw new droiduin.NotImplemented("android.view.View#getMatrix()");
+    }
+    public int getNextClusterForwardId() {
+        throw new droiduin.NotImplemented("android.view.View#getNextClusterForwardId()");
+    }
+    public int getNextFocusDownId() {
+        throw new droiduin.NotImplemented("android.view.View#getNextFocusDownId()");
+    }
+    public int getNextFocusForwardId() {
+        throw new droiduin.NotImplemented("android.view.View#getNextFocusForwardId()");
+    }
+    public int getNextFocusLeftId() {
+        throw new droiduin.NotImplemented("android.view.View#getNextFocusLeftId()");
+    }
+    public int getNextFocusRightId() {
+        throw new droiduin.NotImplemented("android.view.View#getNextFocusRightId()");
+    }
+    public int getNextFocusUpId() {
+        throw new droiduin.NotImplemented("android.view.View#getNextFocusUpId()");
+    }
+    public int getOutlineAmbientShadowColor() {
+        throw new droiduin.NotImplemented("android.view.View#getOutlineAmbientShadowColor()");
+    }
+    public android.view.ViewOutlineProvider getOutlineProvider() {
+        throw new droiduin.NotImplemented("android.view.View#getOutlineProvider()");
+    }
+    public int getOutlineSpotShadowColor() {
+        throw new droiduin.NotImplemented("android.view.View#getOutlineSpotShadowColor()");
+    }
+    public int getOverScrollMode() {
+        throw new droiduin.NotImplemented("android.view.View#getOverScrollMode()");
+    }
+    public android.view.ViewOverlay getOverlay() {
+        throw new droiduin.NotImplemented("android.view.View#getOverlay()");
+    }
+    public android.view.ViewParent getParentForAccessibility() {
+        throw new droiduin.NotImplemented("android.view.View#getParentForAccessibility()");
+    }
+    public final android.os.OutcomeReceiver<android.credentials.GetCredentialResponse, android.credentials.GetCredentialException> getPendingCredentialCallback() {
+        throw new droiduin.NotImplemented("android.view.View#getPendingCredentialCallback()");
+    }
+    public final android.credentials.GetCredentialRequest getPendingCredentialRequest() {
+        throw new droiduin.NotImplemented("android.view.View#getPendingCredentialRequest()");
+    }
+    public float getPivotX() {
+        throw new droiduin.NotImplemented("android.view.View#getPivotX()");
+    }
+    public float getPivotY() {
+        throw new droiduin.NotImplemented("android.view.View#getPivotY()");
+    }
+    public android.view.PointerIcon getPointerIcon() {
+        throw new droiduin.NotImplemented("android.view.View#getPointerIcon()");
+    }
+    public final java.util.List<android.graphics.Rect> getPreferKeepClearRects() {
+        throw new droiduin.NotImplemented("android.view.View#getPreferKeepClearRects()");
+    }
+    public String[] getReceiveContentMimeTypes() {
+        throw new droiduin.NotImplemented("android.view.View#getReceiveContentMimeTypes()");
+    }
+    public float getRequestedFrameRate() {
+        throw new droiduin.NotImplemented("android.view.View#getRequestedFrameRate()");
+    }
+    public final boolean getRevealOnFocusHint() {
+        throw new droiduin.NotImplemented("android.view.View#getRevealOnFocusHint()");
+    }
+    protected float getRightFadingEdgeStrength() {
+        throw new droiduin.NotImplemented("android.view.View#getRightFadingEdgeStrength()");
+    }
+    protected int getRightPaddingOffset() {
+        throw new droiduin.NotImplemented("android.view.View#getRightPaddingOffset()");
+    }
+    public android.view.AttachedSurfaceControl getRootSurfaceControl() {
+        throw new droiduin.NotImplemented("android.view.View#getRootSurfaceControl()");
+    }
+    public android.view.WindowInsets getRootWindowInsets() {
+        throw new droiduin.NotImplemented("android.view.View#getRootWindowInsets()");
+    }
+    public float getRotationX() {
+        throw new droiduin.NotImplemented("android.view.View#getRotationX()");
+    }
+    public float getRotationY() {
+        throw new droiduin.NotImplemented("android.view.View#getRotationY()");
+    }
+    public int getScrollBarDefaultDelayBeforeFade() {
+        throw new droiduin.NotImplemented("android.view.View#getScrollBarDefaultDelayBeforeFade()");
+    }
+    public int getScrollBarFadeDuration() {
+        throw new droiduin.NotImplemented("android.view.View#getScrollBarFadeDuration()");
+    }
+    public int getScrollBarSize() {
+        throw new droiduin.NotImplemented("android.view.View#getScrollBarSize()");
+    }
+    public int getScrollBarStyle() {
+        throw new droiduin.NotImplemented("android.view.View#getScrollBarStyle()");
+    }
+    public int getScrollCaptureHint() {
+        throw new droiduin.NotImplemented("android.view.View#getScrollCaptureHint()");
+    }
+    public int getScrollIndicators() {
+        throw new droiduin.NotImplemented("android.view.View#getScrollIndicators()");
+    }
+    public int getSolidColor() {
+        throw new droiduin.NotImplemented("android.view.View#getSolidColor()");
+    }
+    public int getSourceLayoutResId() {
+        throw new droiduin.NotImplemented("android.view.View#getSourceLayoutResId()");
+    }
+    public final CharSequence getStateDescription() {
+        throw new droiduin.NotImplemented("android.view.View#getStateDescription()");
+    }
+    public android.animation.StateListAnimator getStateListAnimator() {
+        throw new droiduin.NotImplemented("android.view.View#getStateListAnimator()");
+    }
+    public CharSequence getSupplementalDescription() {
+        throw new droiduin.NotImplemented("android.view.View#getSupplementalDescription()");
+    }
+    public java.util.List<android.graphics.Rect> getSystemGestureExclusionRects() {
+        throw new droiduin.NotImplemented("android.view.View#getSystemGestureExclusionRects()");
+    }
+    @Deprecated public int getSystemUiVisibility() {
+        throw new droiduin.NotImplemented("android.view.View#getSystemUiVisibility()");
+    }
+    public CharSequence getTooltipText() {
+        throw new droiduin.NotImplemented("android.view.View#getTooltipText()");
+    }
+    protected float getTopFadingEdgeStrength() {
+        throw new droiduin.NotImplemented("android.view.View#getTopFadingEdgeStrength()");
+    }
+    protected int getTopPaddingOffset() {
+        throw new droiduin.NotImplemented("android.view.View#getTopPaddingOffset()");
+    }
+    public android.view.TouchDelegate getTouchDelegate() {
+        throw new droiduin.NotImplemented("android.view.View#getTouchDelegate()");
+    }
+    public java.util.ArrayList<android.view.View> getTouchables() {
+        throw new droiduin.NotImplemented("android.view.View#getTouchables()");
+    }
+    public float getTransitionAlpha() {
+        throw new droiduin.NotImplemented("android.view.View#getTransitionAlpha()");
+    }
+    public String getTransitionName() {
+        throw new droiduin.NotImplemented("android.view.View#getTransitionName()");
+    }
+    public long getUniqueDrawingId() {
+        throw new droiduin.NotImplemented("android.view.View#getUniqueDrawingId()");
+    }
+    public int getVerticalFadingEdgeLength() {
+        throw new droiduin.NotImplemented("android.view.View#getVerticalFadingEdgeLength()");
+    }
+    public int getVerticalScrollbarPosition() {
+        throw new droiduin.NotImplemented("android.view.View#getVerticalScrollbarPosition()");
+    }
+    public android.graphics.drawable.Drawable getVerticalScrollbarThumbDrawable() {
+        throw new droiduin.NotImplemented("android.view.View#getVerticalScrollbarThumbDrawable()");
+    }
+    public android.graphics.drawable.Drawable getVerticalScrollbarTrackDrawable() {
+        throw new droiduin.NotImplemented("android.view.View#getVerticalScrollbarTrackDrawable()");
+    }
+    public int getVerticalScrollbarWidth() {
+        throw new droiduin.NotImplemented("android.view.View#getVerticalScrollbarWidth()");
+    }
+    public android.view.translation.ViewTranslationResponse getViewTranslationResponse() {
+        throw new droiduin.NotImplemented("android.view.View#getViewTranslationResponse()");
+    }
+    public android.view.ViewTreeObserver getViewTreeObserver() {
+        throw new droiduin.NotImplemented("android.view.View#getViewTreeObserver()");
+    }
+    public android.view.WindowId getWindowId() {
+        throw new droiduin.NotImplemented("android.view.View#getWindowId()");
+    }
+    public android.view.WindowInsetsController getWindowInsetsController() {
+        throw new droiduin.NotImplemented("android.view.View#getWindowInsetsController()");
+    }
+    @Deprecated public int getWindowSystemUiVisibility() {
+        throw new droiduin.NotImplemented("android.view.View#getWindowSystemUiVisibility()");
+    }
+    public android.os.IBinder getWindowToken() {
+        throw new droiduin.NotImplemented("android.view.View#getWindowToken()");
+    }
+    public int getWindowVisibility() {
+        throw new droiduin.NotImplemented("android.view.View#getWindowVisibility()");
+    }
+    public void getWindowVisibleDisplayFrame(android.graphics.Rect p0) {
+        throw new droiduin.NotImplemented("android.view.View#getWindowVisibleDisplayFrame(android.graphics.Rect)");
+    }
+    public boolean hasExplicitFocusable() {
+        throw new droiduin.NotImplemented("android.view.View#hasExplicitFocusable()");
+    }
+    public boolean hasNestedScrollingParent() {
+        throw new droiduin.NotImplemented("android.view.View#hasNestedScrollingParent()");
+    }
+    public boolean hasOverlappingRendering() {
+        throw new droiduin.NotImplemented("android.view.View#hasOverlappingRendering()");
+    }
+    public boolean hasPointerCapture() {
+        throw new droiduin.NotImplemented("android.view.View#hasPointerCapture()");
+    }
+    public boolean hasTransientState() {
+        throw new droiduin.NotImplemented("android.view.View#hasTransientState()");
+    }
+    public void invalidateOutline() {
+        throw new droiduin.NotImplemented("android.view.View#invalidateOutline()");
+    }
+    public boolean isAccessibilityDataSensitive() {
+        throw new droiduin.NotImplemented("android.view.View#isAccessibilityDataSensitive()");
+    }
+    public boolean isAccessibilityFocused() {
+        throw new droiduin.NotImplemented("android.view.View#isAccessibilityFocused()");
+    }
+    public boolean isAccessibilityHeading() {
+        throw new droiduin.NotImplemented("android.view.View#isAccessibilityHeading()");
+    }
+    public boolean isAutoHandwritingEnabled() {
+        throw new droiduin.NotImplemented("android.view.View#isAutoHandwritingEnabled()");
+    }
+    public final boolean isContentSensitive() {
+        throw new droiduin.NotImplemented("android.view.View#isContentSensitive()");
+    }
+    public boolean isCredential() {
+        throw new droiduin.NotImplemented("android.view.View#isCredential()");
+    }
+    public boolean isDirty() {
+        throw new droiduin.NotImplemented("android.view.View#isDirty()");
+    }
+    @Deprecated public boolean isDrawingCacheEnabled() {
+        throw new droiduin.NotImplemented("android.view.View#isDrawingCacheEnabled()");
+    }
+    public final boolean isFocusedByDefault() {
+        throw new droiduin.NotImplemented("android.view.View#isFocusedByDefault()");
+    }
+    public boolean isForceDarkAllowed() {
+        throw new droiduin.NotImplemented("android.view.View#isForceDarkAllowed()");
+    }
+    public boolean isHandwritingDelegate() {
+        throw new droiduin.NotImplemented("android.view.View#isHandwritingDelegate()");
+    }
+    public boolean isHapticFeedbackEnabled() {
+        throw new droiduin.NotImplemented("android.view.View#isHapticFeedbackEnabled()");
+    }
+    public boolean isHardwareAccelerated() {
+        throw new droiduin.NotImplemented("android.view.View#isHardwareAccelerated()");
+    }
+    public boolean isHorizontalFadingEdgeEnabled() {
+        throw new droiduin.NotImplemented("android.view.View#isHorizontalFadingEdgeEnabled()");
+    }
+    public boolean isHorizontalScrollBarEnabled() {
+        throw new droiduin.NotImplemented("android.view.View#isHorizontalScrollBarEnabled()");
+    }
+    public boolean isHovered() {
+        throw new droiduin.NotImplemented("android.view.View#isHovered()");
+    }
+    public boolean isImportantForAccessibility() {
+        throw new droiduin.NotImplemented("android.view.View#isImportantForAccessibility()");
+    }
+    public final boolean isImportantForAutofill() {
+        throw new droiduin.NotImplemented("android.view.View#isImportantForAutofill()");
+    }
+    public final boolean isImportantForContentCapture() {
+        throw new droiduin.NotImplemented("android.view.View#isImportantForContentCapture()");
+    }
+    public boolean isInEditMode() {
+        throw new droiduin.NotImplemented("android.view.View#isInEditMode()");
+    }
+    public final boolean isKeyboardNavigationCluster() {
+        throw new droiduin.NotImplemented("android.view.View#isKeyboardNavigationCluster()");
+    }
+    public boolean isNestedScrollingEnabled() {
+        throw new droiduin.NotImplemented("android.view.View#isNestedScrollingEnabled()");
+    }
+    public boolean isOpaque() {
+        throw new droiduin.NotImplemented("android.view.View#isOpaque()");
+    }
+    protected boolean isPaddingOffsetRequired() {
+        throw new droiduin.NotImplemented("android.view.View#isPaddingOffsetRequired()");
+    }
+    public boolean isPivotSet() {
+        throw new droiduin.NotImplemented("android.view.View#isPivotSet()");
+    }
+    public final boolean isPreferKeepClear() {
+        throw new droiduin.NotImplemented("android.view.View#isPreferKeepClear()");
+    }
+    public boolean isSaveEnabled() {
+        throw new droiduin.NotImplemented("android.view.View#isSaveEnabled()");
+    }
+    public boolean isSaveFromParentEnabled() {
+        throw new droiduin.NotImplemented("android.view.View#isSaveFromParentEnabled()");
+    }
+    public boolean isScreenReaderFocusable() {
+        throw new droiduin.NotImplemented("android.view.View#isScreenReaderFocusable()");
+    }
+    public boolean isScrollContainer() {
+        throw new droiduin.NotImplemented("android.view.View#isScrollContainer()");
+    }
+    public boolean isScrollbarFadingEnabled() {
+        throw new droiduin.NotImplemented("android.view.View#isScrollbarFadingEnabled()");
+    }
+    public final boolean isShowingLayoutBounds() {
+        throw new droiduin.NotImplemented("android.view.View#isShowingLayoutBounds()");
+    }
+    public boolean isSoundEffectsEnabled() {
+        throw new droiduin.NotImplemented("android.view.View#isSoundEffectsEnabled()");
+    }
+    public final boolean isTemporarilyDetached() {
+        throw new droiduin.NotImplemented("android.view.View#isTemporarilyDetached()");
+    }
+    public boolean isTextAlignmentResolved() {
+        throw new droiduin.NotImplemented("android.view.View#isTextAlignmentResolved()");
+    }
+    public boolean isTextDirectionResolved() {
+        throw new droiduin.NotImplemented("android.view.View#isTextDirectionResolved()");
+    }
+    public boolean isVerticalFadingEdgeEnabled() {
+        throw new droiduin.NotImplemented("android.view.View#isVerticalFadingEdgeEnabled()");
+    }
+    public boolean isVerticalScrollBarEnabled() {
+        throw new droiduin.NotImplemented("android.view.View#isVerticalScrollBarEnabled()");
+    }
+    public boolean isVisibleToUserForAutofill(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#isVisibleToUserForAutofill(int)");
+    }
+    public android.view.View keyboardNavigationClusterSearch(android.view.View p0, int p1) {
+        throw new droiduin.NotImplemented("android.view.View#keyboardNavigationClusterSearch(android.view.View,int)");
+    }
+    protected void onAnimationEnd() {
+        throw new droiduin.NotImplemented("android.view.View#onAnimationEnd()");
+    }
+    protected void onAnimationStart() {
+        throw new droiduin.NotImplemented("android.view.View#onAnimationStart()");
+    }
+    public android.view.WindowInsets onApplyWindowInsets(android.view.WindowInsets p0) {
+        throw new droiduin.NotImplemented("android.view.View#onApplyWindowInsets(android.view.WindowInsets)");
+    }
+    public void onCancelPendingInputEvents() {
+        throw new droiduin.NotImplemented("android.view.View#onCancelPendingInputEvents()");
+    }
+    public boolean onCapturedPointerEvent(android.view.MotionEvent p0) {
+        throw new droiduin.NotImplemented("android.view.View#onCapturedPointerEvent(android.view.MotionEvent)");
+    }
+    public boolean onCheckIsTextEditor() {
+        throw new droiduin.NotImplemented("android.view.View#onCheckIsTextEditor()");
+    }
+    protected void onConfigurationChanged(android.content.res.Configuration p0) {
+        throw new droiduin.NotImplemented("android.view.View#onConfigurationChanged(android.content.res.Configuration)");
+    }
+    protected void onCreateContextMenu(android.view.ContextMenu p0) {
+        throw new droiduin.NotImplemented("android.view.View#onCreateContextMenu(android.view.ContextMenu)");
+    }
+    public android.view.inputmethod.InputConnection onCreateInputConnection(android.view.inputmethod.EditorInfo p0) {
+        throw new droiduin.NotImplemented("android.view.View#onCreateInputConnection(android.view.inputmethod.EditorInfo)");
+    }
+    public void onCreateViewTranslationRequest(int[] p0, java.util.function.Consumer<android.view.translation.ViewTranslationRequest> p1) {
+        throw new droiduin.NotImplemented("android.view.View#onCreateViewTranslationRequest(int[],java.util.function.Consumer)");
+    }
+    public void onCreateVirtualViewTranslationRequests(long[] p0, int[] p1, java.util.function.Consumer<android.view.translation.ViewTranslationRequest> p2) {
+        throw new droiduin.NotImplemented("android.view.View#onCreateVirtualViewTranslationRequests(long[],int[],java.util.function.Consumer)");
+    }
+    protected void onDisplayHint(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#onDisplayHint(int)");
+    }
+    public boolean onDragEvent(android.view.DragEvent p0) {
+        throw new droiduin.NotImplemented("android.view.View#onDragEvent(android.view.DragEvent)");
+    }
+    public void onDrawForeground(android.graphics.Canvas p0) {
+        throw new droiduin.NotImplemented("android.view.View#onDrawForeground(android.graphics.Canvas)");
+    }
+    protected final void onDrawScrollBars(android.graphics.Canvas p0) {
+        throw new droiduin.NotImplemented("android.view.View#onDrawScrollBars(android.graphics.Canvas)");
+    }
+    public void onFinishTemporaryDetach() {
+        throw new droiduin.NotImplemented("android.view.View#onFinishTemporaryDetach()");
+    }
+    public boolean onGenericMotionEvent(android.view.MotionEvent p0) {
+        throw new droiduin.NotImplemented("android.view.View#onGenericMotionEvent(android.view.MotionEvent)");
+    }
+    public void onHoverChanged(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#onHoverChanged(boolean)");
+    }
+    public boolean onHoverEvent(android.view.MotionEvent p0) {
+        throw new droiduin.NotImplemented("android.view.View#onHoverEvent(android.view.MotionEvent)");
+    }
+    public void onInitializeAccessibilityEvent(android.view.accessibility.AccessibilityEvent p0) {
+        throw new droiduin.NotImplemented("android.view.View#onInitializeAccessibilityEvent(android.view.accessibility.AccessibilityEvent)");
+    }
+    public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo p0) {
+        throw new droiduin.NotImplemented("android.view.View#onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo)");
+    }
+    protected void onOverScrolled(int p0, int p1, boolean p2, boolean p3) {
+        throw new droiduin.NotImplemented("android.view.View#onOverScrolled(int,int,boolean,boolean)");
+    }
+    public void onPointerCaptureChange(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#onPointerCaptureChange(boolean)");
+    }
+    public void onPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent p0) {
+        throw new droiduin.NotImplemented("android.view.View#onPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent)");
+    }
+    public void onProvideAutofillStructure(android.view.ViewStructure p0, int p1) {
+        throw new droiduin.NotImplemented("android.view.View#onProvideAutofillStructure(android.view.ViewStructure,int)");
+    }
+    public void onProvideAutofillVirtualStructure(android.view.ViewStructure p0, int p1) {
+        throw new droiduin.NotImplemented("android.view.View#onProvideAutofillVirtualStructure(android.view.ViewStructure,int)");
+    }
+    public void onProvideContentCaptureStructure(android.view.ViewStructure p0, int p1) {
+        throw new droiduin.NotImplemented("android.view.View#onProvideContentCaptureStructure(android.view.ViewStructure,int)");
+    }
+    public void onProvideStructure(android.view.ViewStructure p0) {
+        throw new droiduin.NotImplemented("android.view.View#onProvideStructure(android.view.ViewStructure)");
+    }
+    public void onProvideVirtualStructure(android.view.ViewStructure p0) {
+        throw new droiduin.NotImplemented("android.view.View#onProvideVirtualStructure(android.view.ViewStructure)");
+    }
+    public android.view.ContentInfo onReceiveContent(android.view.ContentInfo p0) {
+        throw new droiduin.NotImplemented("android.view.View#onReceiveContent(android.view.ContentInfo)");
+    }
+    public android.view.PointerIcon onResolvePointerIcon(android.view.MotionEvent p0, int p1) {
+        throw new droiduin.NotImplemented("android.view.View#onResolvePointerIcon(android.view.MotionEvent,int)");
+    }
+    protected void onRestoreInstanceState(android.os.Parcelable p0) {
+        throw new droiduin.NotImplemented("android.view.View#onRestoreInstanceState(android.os.Parcelable)");
+    }
+    public void onRtlPropertiesChanged(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#onRtlPropertiesChanged(int)");
+    }
+    protected android.os.Parcelable onSaveInstanceState() {
+        throw new droiduin.NotImplemented("android.view.View#onSaveInstanceState()");
+    }
+    public void onScreenStateChanged(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#onScreenStateChanged(int)");
+    }
+    public void onScrollCaptureSearch(android.graphics.Rect p0, android.graphics.Point p1, java.util.function.Consumer<android.view.ScrollCaptureTarget> p2) {
+        throw new droiduin.NotImplemented("android.view.View#onScrollCaptureSearch(android.graphics.Rect,android.graphics.Point,java.util.function.Consumer)");
+    }
+    protected boolean onSetAlpha(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#onSetAlpha(int)");
+    }
+    public void onStartTemporaryDetach() {
+        throw new droiduin.NotImplemented("android.view.View#onStartTemporaryDetach()");
+    }
+    public boolean onTrackballEvent(android.view.MotionEvent p0) {
+        throw new droiduin.NotImplemented("android.view.View#onTrackballEvent(android.view.MotionEvent)");
+    }
+    public void onViewTranslationResponse(android.view.translation.ViewTranslationResponse p0) {
+        throw new droiduin.NotImplemented("android.view.View#onViewTranslationResponse(android.view.translation.ViewTranslationResponse)");
+    }
+    public void onVirtualViewTranslationResponses(android.util.LongSparseArray<android.view.translation.ViewTranslationResponse> p0) {
+        throw new droiduin.NotImplemented("android.view.View#onVirtualViewTranslationResponses(android.util.LongSparseArray)");
+    }
+    public void onVisibilityAggregated(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#onVisibilityAggregated(boolean)");
+    }
+    @Deprecated public void onWindowSystemUiVisibilityChanged(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#onWindowSystemUiVisibilityChanged(int)");
+    }
+    protected void onWindowVisibilityChanged(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#onWindowVisibilityChanged(int)");
+    }
+    protected boolean overScrollBy(int p0, int p1, int p2, int p3, int p4, int p5, int p6, int p7, boolean p8) {
+        throw new droiduin.NotImplemented("android.view.View#overScrollBy(int,int,int,int,int,int,int,int,boolean)");
+    }
+    public boolean performAccessibilityAction(int p0, android.os.Bundle p1) {
+        throw new droiduin.NotImplemented("android.view.View#performAccessibilityAction(int,android.os.Bundle)");
+    }
+    public boolean performContextClick(float p0, float p1) {
+        throw new droiduin.NotImplemented("android.view.View#performContextClick(float,float)");
+    }
+    public boolean performContextClick() {
+        throw new droiduin.NotImplemented("android.view.View#performContextClick()");
+    }
+    public android.view.ContentInfo performReceiveContent(android.view.ContentInfo p0) {
+        throw new droiduin.NotImplemented("android.view.View#performReceiveContent(android.view.ContentInfo)");
+    }
+    public void postInvalidate(int p0, int p1, int p2, int p3) {
+        throw new droiduin.NotImplemented("android.view.View#postInvalidate(int,int,int,int)");
+    }
+    public void postInvalidateDelayed(long p0, int p1, int p2, int p3, int p4) {
+        throw new droiduin.NotImplemented("android.view.View#postInvalidateDelayed(long,int,int,int,int)");
+    }
+    public void postInvalidateOnAnimation(int p0, int p1, int p2, int p3) {
+        throw new droiduin.NotImplemented("android.view.View#postInvalidateOnAnimation(int,int,int,int)");
+    }
+    public void releasePointerCapture() {
+        throw new droiduin.NotImplemented("android.view.View#releasePointerCapture()");
+    }
+    public void removeOnUnhandledKeyEventListener(android.view.View.OnUnhandledKeyEventListener p0) {
+        throw new droiduin.NotImplemented("android.view.View#removeOnUnhandledKeyEventListener(android.view.View.OnUnhandledKeyEventListener)");
+    }
+    public void reportAppJankStats(android.app.jank.AppJankStats p0) {
+        throw new droiduin.NotImplemented("android.view.View#reportAppJankStats(android.app.jank.AppJankStats)");
+    }
+    public void requestApplyInsets() {
+        throw new droiduin.NotImplemented("android.view.View#requestApplyInsets()");
+    }
+    @Deprecated public void requestFitSystemWindows() {
+        throw new droiduin.NotImplemented("android.view.View#requestFitSystemWindows()");
+    }
+    public final boolean requestFocusFromTouch() {
+        throw new droiduin.NotImplemented("android.view.View#requestFocusFromTouch()");
+    }
+    public void requestPointerCapture() {
+        throw new droiduin.NotImplemented("android.view.View#requestPointerCapture()");
+    }
+    public boolean requestRectangleOnScreen(android.graphics.Rect p0) {
+        throw new droiduin.NotImplemented("android.view.View#requestRectangleOnScreen(android.graphics.Rect)");
+    }
+    public boolean requestRectangleOnScreen(android.graphics.Rect p0, boolean p1) {
+        throw new droiduin.NotImplemented("android.view.View#requestRectangleOnScreen(android.graphics.Rect,boolean)");
+    }
+    public final void requestUnbufferedDispatch(android.view.MotionEvent p0) {
+        throw new droiduin.NotImplemented("android.view.View#requestUnbufferedDispatch(android.view.MotionEvent)");
+    }
+    public final void requestUnbufferedDispatch(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#requestUnbufferedDispatch(int)");
+    }
+    public void resetPivot() {
+        throw new droiduin.NotImplemented("android.view.View#resetPivot()");
+    }
+    public boolean restoreDefaultFocus() {
+        throw new droiduin.NotImplemented("android.view.View#restoreDefaultFocus()");
+    }
+    public void restoreHierarchyState(android.util.SparseArray<android.os.Parcelable> p0) {
+        throw new droiduin.NotImplemented("android.view.View#restoreHierarchyState(android.util.SparseArray)");
+    }
+    public final void saveAttributeDataForStyleable(android.content.Context p0, int[] p1, android.util.AttributeSet p2, android.content.res.TypedArray p3, int p4, int p5) {
+        throw new droiduin.NotImplemented("android.view.View#saveAttributeDataForStyleable(android.content.Context,int[],android.util.AttributeSet,android.content.res.TypedArray,int,int)");
+    }
+    public void saveHierarchyState(android.util.SparseArray<android.os.Parcelable> p0) {
+        throw new droiduin.NotImplemented("android.view.View#saveHierarchyState(android.util.SparseArray)");
+    }
+    public void setAccessibilityDataSensitive(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setAccessibilityDataSensitive(int)");
+    }
+    public void setAccessibilityDelegate(android.view.View.AccessibilityDelegate p0) {
+        throw new droiduin.NotImplemented("android.view.View#setAccessibilityDelegate(android.view.View.AccessibilityDelegate)");
+    }
+    public void setAccessibilityHeading(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setAccessibilityHeading(boolean)");
+    }
+    public void setAccessibilityLiveRegion(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setAccessibilityLiveRegion(int)");
+    }
+    public void setAccessibilityPaneTitle(CharSequence p0) {
+        throw new droiduin.NotImplemented("android.view.View#setAccessibilityPaneTitle(java.lang.CharSequence)");
+    }
+    public void setAccessibilityTraversalAfter(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setAccessibilityTraversalAfter(int)");
+    }
+    public void setAccessibilityTraversalBefore(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setAccessibilityTraversalBefore(int)");
+    }
+    public void setAllowClickWhenDisabled(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setAllowClickWhenDisabled(boolean)");
+    }
+    public void setAllowedHandwritingDelegatePackage(String p0) {
+        throw new droiduin.NotImplemented("android.view.View#setAllowedHandwritingDelegatePackage(java.lang.String)");
+    }
+    public void setAllowedHandwritingDelegatorPackage(String p0) {
+        throw new droiduin.NotImplemented("android.view.View#setAllowedHandwritingDelegatorPackage(java.lang.String)");
+    }
+    public void setAnimation(android.view.animation.Animation p0) {
+        throw new droiduin.NotImplemented("android.view.View#setAnimation(android.view.animation.Animation)");
+    }
+    public void setAnimationMatrix(android.graphics.Matrix p0) {
+        throw new droiduin.NotImplemented("android.view.View#setAnimationMatrix(android.graphics.Matrix)");
+    }
+    public void setAutoHandwritingEnabled(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setAutoHandwritingEnabled(boolean)");
+    }
+    public void setAutofillHints(java.lang.String... p0) {
+        throw new droiduin.NotImplemented("android.view.View#setAutofillHints(java.lang.String...)");
+    }
+    public void setAutofillId(android.view.autofill.AutofillId p0) {
+        throw new droiduin.NotImplemented("android.view.View#setAutofillId(android.view.autofill.AutofillId)");
+    }
+    public void setBackgroundTintBlendMode(android.graphics.BlendMode p0) {
+        throw new droiduin.NotImplemented("android.view.View#setBackgroundTintBlendMode(android.graphics.BlendMode)");
+    }
+    public void setBackgroundTintList(android.content.res.ColorStateList p0) {
+        throw new droiduin.NotImplemented("android.view.View#setBackgroundTintList(android.content.res.ColorStateList)");
+    }
+    public void setBackgroundTintMode(android.graphics.PorterDuff.Mode p0) {
+        throw new droiduin.NotImplemented("android.view.View#setBackgroundTintMode(android.graphics.PorterDuff.Mode)");
+    }
+    public void setCameraDistance(float p0) {
+        throw new droiduin.NotImplemented("android.view.View#setCameraDistance(float)");
+    }
+    public void setClipBounds(android.graphics.Rect p0) {
+        throw new droiduin.NotImplemented("android.view.View#setClipBounds(android.graphics.Rect)");
+    }
+    public void setClipToOutline(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setClipToOutline(boolean)");
+    }
+    public void setContentCaptureSession(android.view.contentcapture.ContentCaptureSession p0) {
+        throw new droiduin.NotImplemented("android.view.View#setContentCaptureSession(android.view.contentcapture.ContentCaptureSession)");
+    }
+    public final void setContentSensitivity(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setContentSensitivity(int)");
+    }
+    public void setDefaultFocusHighlightEnabled(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setDefaultFocusHighlightEnabled(boolean)");
+    }
+    @Deprecated public void setDrawingCacheBackgroundColor(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setDrawingCacheBackgroundColor(int)");
+    }
+    @Deprecated public void setDrawingCacheEnabled(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setDrawingCacheEnabled(boolean)");
+    }
+    @Deprecated public void setDrawingCacheQuality(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setDrawingCacheQuality(int)");
+    }
+    public void setElevation(float p0) {
+        throw new droiduin.NotImplemented("android.view.View#setElevation(float)");
+    }
+    public void setFadingEdgeLength(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setFadingEdgeLength(int)");
+    }
+    public void setFilterTouchesWhenObscured(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setFilterTouchesWhenObscured(boolean)");
+    }
+    public void setFitsSystemWindows(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setFitsSystemWindows(boolean)");
+    }
+    public void setFocusedByDefault(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setFocusedByDefault(boolean)");
+    }
+    public void setForceDarkAllowed(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setForceDarkAllowed(boolean)");
+    }
+    public void setForeground(android.graphics.drawable.Drawable p0) {
+        throw new droiduin.NotImplemented("android.view.View#setForeground(android.graphics.drawable.Drawable)");
+    }
+    public void setForegroundGravity(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setForegroundGravity(int)");
+    }
+    public void setForegroundTintBlendMode(android.graphics.BlendMode p0) {
+        throw new droiduin.NotImplemented("android.view.View#setForegroundTintBlendMode(android.graphics.BlendMode)");
+    }
+    public void setForegroundTintList(android.content.res.ColorStateList p0) {
+        throw new droiduin.NotImplemented("android.view.View#setForegroundTintList(android.content.res.ColorStateList)");
+    }
+    public void setForegroundTintMode(android.graphics.PorterDuff.Mode p0) {
+        throw new droiduin.NotImplemented("android.view.View#setForegroundTintMode(android.graphics.PorterDuff.Mode)");
+    }
+    public void setFrameContentVelocity(float p0) {
+        throw new droiduin.NotImplemented("android.view.View#setFrameContentVelocity(float)");
+    }
+    public void setHandwritingBoundsOffsets(float p0, float p1, float p2, float p3) {
+        throw new droiduin.NotImplemented("android.view.View#setHandwritingBoundsOffsets(float,float,float,float)");
+    }
+    public void setHandwritingDelegateFlags(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setHandwritingDelegateFlags(int)");
+    }
+    public void setHandwritingDelegatorCallback(Runnable p0) {
+        throw new droiduin.NotImplemented("android.view.View#setHandwritingDelegatorCallback(java.lang.Runnable)");
+    }
+    public void setHapticFeedbackEnabled(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setHapticFeedbackEnabled(boolean)");
+    }
+    public void setHasTransientState(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setHasTransientState(boolean)");
+    }
+    public void setHorizontalFadingEdgeEnabled(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setHorizontalFadingEdgeEnabled(boolean)");
+    }
+    public void setHorizontalScrollBarEnabled(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setHorizontalScrollBarEnabled(boolean)");
+    }
+    public void setHorizontalScrollbarThumbDrawable(android.graphics.drawable.Drawable p0) {
+        throw new droiduin.NotImplemented("android.view.View#setHorizontalScrollbarThumbDrawable(android.graphics.drawable.Drawable)");
+    }
+    public void setHorizontalScrollbarTrackDrawable(android.graphics.drawable.Drawable p0) {
+        throw new droiduin.NotImplemented("android.view.View#setHorizontalScrollbarTrackDrawable(android.graphics.drawable.Drawable)");
+    }
+    public void setHovered(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setHovered(boolean)");
+    }
+    public void setImportantForAccessibility(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setImportantForAccessibility(int)");
+    }
+    public void setImportantForAutofill(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setImportantForAutofill(int)");
+    }
+    public void setImportantForContentCapture(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setImportantForContentCapture(int)");
+    }
+    public void setIsCredential(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setIsCredential(boolean)");
+    }
+    public void setIsHandwritingDelegate(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setIsHandwritingDelegate(boolean)");
+    }
+    public void setKeepScreenOn(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setKeepScreenOn(boolean)");
+    }
+    public void setKeyboardNavigationCluster(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setKeyboardNavigationCluster(boolean)");
+    }
+    public void setLabelFor(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setLabelFor(int)");
+    }
+    public void setLayerPaint(android.graphics.Paint p0) {
+        throw new droiduin.NotImplemented("android.view.View#setLayerPaint(android.graphics.Paint)");
+    }
+    public void setLayerType(int p0, android.graphics.Paint p1) {
+        throw new droiduin.NotImplemented("android.view.View#setLayerType(int,android.graphics.Paint)");
+    }
+    public final void setLeftTopRightBottom(int p0, int p1, int p2, int p3) {
+        throw new droiduin.NotImplemented("android.view.View#setLeftTopRightBottom(int,int,int,int)");
+    }
+    public void setNestedScrollingEnabled(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setNestedScrollingEnabled(boolean)");
+    }
+    public void setNextClusterForwardId(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setNextClusterForwardId(int)");
+    }
+    public void setNextFocusDownId(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setNextFocusDownId(int)");
+    }
+    public void setNextFocusForwardId(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setNextFocusForwardId(int)");
+    }
+    public void setNextFocusLeftId(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setNextFocusLeftId(int)");
+    }
+    public void setNextFocusRightId(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setNextFocusRightId(int)");
+    }
+    public void setNextFocusUpId(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setNextFocusUpId(int)");
+    }
+    public void setOnApplyWindowInsetsListener(android.view.View.OnApplyWindowInsetsListener p0) {
+        throw new droiduin.NotImplemented("android.view.View#setOnApplyWindowInsetsListener(android.view.View.OnApplyWindowInsetsListener)");
+    }
+    public void setOnCapturedPointerListener(android.view.View.OnCapturedPointerListener p0) {
+        throw new droiduin.NotImplemented("android.view.View#setOnCapturedPointerListener(android.view.View.OnCapturedPointerListener)");
+    }
+    public void setOnContextClickListener(android.view.View.OnContextClickListener p0) {
+        throw new droiduin.NotImplemented("android.view.View#setOnContextClickListener(android.view.View.OnContextClickListener)");
+    }
+    public void setOnCreateContextMenuListener(android.view.View.OnCreateContextMenuListener p0) {
+        throw new droiduin.NotImplemented("android.view.View#setOnCreateContextMenuListener(android.view.View.OnCreateContextMenuListener)");
+    }
+    public void setOnDragListener(android.view.View.OnDragListener p0) {
+        throw new droiduin.NotImplemented("android.view.View#setOnDragListener(android.view.View.OnDragListener)");
+    }
+    public void setOnGenericMotionListener(android.view.View.OnGenericMotionListener p0) {
+        throw new droiduin.NotImplemented("android.view.View#setOnGenericMotionListener(android.view.View.OnGenericMotionListener)");
+    }
+    public void setOnHoverListener(android.view.View.OnHoverListener p0) {
+        throw new droiduin.NotImplemented("android.view.View#setOnHoverListener(android.view.View.OnHoverListener)");
+    }
+    public void setOnReceiveContentListener(String[] p0, android.view.OnReceiveContentListener p1) {
+        throw new droiduin.NotImplemented("android.view.View#setOnReceiveContentListener(java.lang.String[],android.view.OnReceiveContentListener)");
+    }
+    @Deprecated public void setOnSystemUiVisibilityChangeListener(android.view.View.OnSystemUiVisibilityChangeListener p0) {
+        throw new droiduin.NotImplemented("android.view.View#setOnSystemUiVisibilityChangeListener(android.view.View.OnSystemUiVisibilityChangeListener)");
+    }
+    public void setOutlineAmbientShadowColor(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setOutlineAmbientShadowColor(int)");
+    }
+    public void setOutlineProvider(android.view.ViewOutlineProvider p0) {
+        throw new droiduin.NotImplemented("android.view.View#setOutlineProvider(android.view.ViewOutlineProvider)");
+    }
+    public void setOutlineSpotShadowColor(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setOutlineSpotShadowColor(int)");
+    }
+    public void setOverScrollMode(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setOverScrollMode(int)");
+    }
+    public void setPendingCredentialRequest(android.credentials.GetCredentialRequest p0, android.os.OutcomeReceiver<android.credentials.GetCredentialResponse, android.credentials.GetCredentialException> p1) {
+        throw new droiduin.NotImplemented("android.view.View#setPendingCredentialRequest(android.credentials.GetCredentialRequest,android.os.OutcomeReceiver)");
+    }
+    public void setPivotX(float p0) {
+        throw new droiduin.NotImplemented("android.view.View#setPivotX(float)");
+    }
+    public void setPivotY(float p0) {
+        throw new droiduin.NotImplemented("android.view.View#setPivotY(float)");
+    }
+    public void setPointerIcon(android.view.PointerIcon p0) {
+        throw new droiduin.NotImplemented("android.view.View#setPointerIcon(android.view.PointerIcon)");
+    }
+    public final void setPreferKeepClear(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setPreferKeepClear(boolean)");
+    }
+    public final void setPreferKeepClearRects(java.util.List<android.graphics.Rect> p0) {
+        throw new droiduin.NotImplemented("android.view.View#setPreferKeepClearRects(java.util.List)");
+    }
+    public void setRenderEffect(android.graphics.RenderEffect p0) {
+        throw new droiduin.NotImplemented("android.view.View#setRenderEffect(android.graphics.RenderEffect)");
+    }
+    public void setRequestedFrameRate(float p0) {
+        throw new droiduin.NotImplemented("android.view.View#setRequestedFrameRate(float)");
+    }
+    public final void setRevealOnFocusHint(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setRevealOnFocusHint(boolean)");
+    }
+    public void setRotation(float p0) {
+        throw new droiduin.NotImplemented("android.view.View#setRotation(float)");
+    }
+    public void setRotationX(float p0) {
+        throw new droiduin.NotImplemented("android.view.View#setRotationX(float)");
+    }
+    public void setRotationY(float p0) {
+        throw new droiduin.NotImplemented("android.view.View#setRotationY(float)");
+    }
+    public void setSaveEnabled(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setSaveEnabled(boolean)");
+    }
+    public void setSaveFromParentEnabled(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setSaveFromParentEnabled(boolean)");
+    }
+    public void setScaleX(float p0) {
+        throw new droiduin.NotImplemented("android.view.View#setScaleX(float)");
+    }
+    public void setScaleY(float p0) {
+        throw new droiduin.NotImplemented("android.view.View#setScaleY(float)");
+    }
+    public void setScreenReaderFocusable(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setScreenReaderFocusable(boolean)");
+    }
+    public void setScrollBarDefaultDelayBeforeFade(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setScrollBarDefaultDelayBeforeFade(int)");
+    }
+    public void setScrollBarFadeDuration(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setScrollBarFadeDuration(int)");
+    }
+    public void setScrollBarSize(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setScrollBarSize(int)");
+    }
+    public void setScrollBarStyle(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setScrollBarStyle(int)");
+    }
+    public final void setScrollCaptureCallback(android.view.ScrollCaptureCallback p0) {
+        throw new droiduin.NotImplemented("android.view.View#setScrollCaptureCallback(android.view.ScrollCaptureCallback)");
+    }
+    public void setScrollCaptureHint(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setScrollCaptureHint(int)");
+    }
+    public void setScrollContainer(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setScrollContainer(boolean)");
+    }
+    public void setScrollIndicators(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setScrollIndicators(int)");
+    }
+    public void setScrollIndicators(int p0, int p1) {
+        throw new droiduin.NotImplemented("android.view.View#setScrollIndicators(int,int)");
+    }
+    public void setScrollbarFadingEnabled(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setScrollbarFadingEnabled(boolean)");
+    }
+    public void setSoundEffectsEnabled(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setSoundEffectsEnabled(boolean)");
+    }
+    public void setStateDescription(CharSequence p0) {
+        throw new droiduin.NotImplemented("android.view.View#setStateDescription(java.lang.CharSequence)");
+    }
+    public void setStateListAnimator(android.animation.StateListAnimator p0) {
+        throw new droiduin.NotImplemented("android.view.View#setStateListAnimator(android.animation.StateListAnimator)");
+    }
+    public void setSupplementalDescription(CharSequence p0) {
+        throw new droiduin.NotImplemented("android.view.View#setSupplementalDescription(java.lang.CharSequence)");
+    }
+    public void setSystemGestureExclusionRects(java.util.List<android.graphics.Rect> p0) {
+        throw new droiduin.NotImplemented("android.view.View#setSystemGestureExclusionRects(java.util.List)");
+    }
+    @Deprecated public void setSystemUiVisibility(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setSystemUiVisibility(int)");
+    }
+    public void setTextAlignment(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setTextAlignment(int)");
+    }
+    public void setTextDirection(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setTextDirection(int)");
+    }
+    public void setTooltipText(CharSequence p0) {
+        throw new droiduin.NotImplemented("android.view.View#setTooltipText(java.lang.CharSequence)");
+    }
+    public void setTouchDelegate(android.view.TouchDelegate p0) {
+        throw new droiduin.NotImplemented("android.view.View#setTouchDelegate(android.view.TouchDelegate)");
+    }
+    public void setTransitionAlpha(float p0) {
+        throw new droiduin.NotImplemented("android.view.View#setTransitionAlpha(float)");
+    }
+    public final void setTransitionName(String p0) {
+        throw new droiduin.NotImplemented("android.view.View#setTransitionName(java.lang.String)");
+    }
+    public void setTransitionVisibility(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setTransitionVisibility(int)");
+    }
+    public void setTranslationZ(float p0) {
+        throw new droiduin.NotImplemented("android.view.View#setTranslationZ(float)");
+    }
+    public void setVerticalFadingEdgeEnabled(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setVerticalFadingEdgeEnabled(boolean)");
+    }
+    public void setVerticalScrollBarEnabled(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setVerticalScrollBarEnabled(boolean)");
+    }
+    public void setVerticalScrollbarPosition(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#setVerticalScrollbarPosition(int)");
+    }
+    public void setVerticalScrollbarThumbDrawable(android.graphics.drawable.Drawable p0) {
+        throw new droiduin.NotImplemented("android.view.View#setVerticalScrollbarThumbDrawable(android.graphics.drawable.Drawable)");
+    }
+    public void setVerticalScrollbarTrackDrawable(android.graphics.drawable.Drawable p0) {
+        throw new droiduin.NotImplemented("android.view.View#setVerticalScrollbarTrackDrawable(android.graphics.drawable.Drawable)");
+    }
+    public void setViewTranslationCallback(android.view.translation.ViewTranslationCallback p0) {
+        throw new droiduin.NotImplemented("android.view.View#setViewTranslationCallback(android.view.translation.ViewTranslationCallback)");
+    }
+    @Deprecated public void setWillNotCacheDrawing(boolean p0) {
+        throw new droiduin.NotImplemented("android.view.View#setWillNotCacheDrawing(boolean)");
+    }
+    public void setWindowInsetsAnimationCallback(android.view.WindowInsetsAnimation.Callback p0) {
+        throw new droiduin.NotImplemented("android.view.View#setWindowInsetsAnimationCallback(android.view.WindowInsetsAnimation.Callback)");
+    }
+    public void setZ(float p0) {
+        throw new droiduin.NotImplemented("android.view.View#setZ(float)");
+    }
+    public boolean showContextMenu() {
+        throw new droiduin.NotImplemented("android.view.View#showContextMenu()");
+    }
+    public boolean showContextMenu(float p0, float p1) {
+        throw new droiduin.NotImplemented("android.view.View#showContextMenu(float,float)");
+    }
+    public android.view.ActionMode startActionMode(android.view.ActionMode.Callback p0) {
+        throw new droiduin.NotImplemented("android.view.View#startActionMode(android.view.ActionMode.Callback)");
+    }
+    public android.view.ActionMode startActionMode(android.view.ActionMode.Callback p0, int p1) {
+        throw new droiduin.NotImplemented("android.view.View#startActionMode(android.view.ActionMode.Callback,int)");
+    }
+    public void startAnimation(android.view.animation.Animation p0) {
+        throw new droiduin.NotImplemented("android.view.View#startAnimation(android.view.animation.Animation)");
+    }
+    @Deprecated public final boolean startDrag(android.content.ClipData p0, android.view.View.DragShadowBuilder p1, Object p2, int p3) {
+        throw new droiduin.NotImplemented("android.view.View#startDrag(android.content.ClipData,android.view.View.DragShadowBuilder,java.lang.Object,int)");
+    }
+    public final boolean startDragAndDrop(android.content.ClipData p0, android.view.View.DragShadowBuilder p1, Object p2, int p3) {
+        throw new droiduin.NotImplemented("android.view.View#startDragAndDrop(android.content.ClipData,android.view.View.DragShadowBuilder,java.lang.Object,int)");
+    }
+    public boolean startNestedScroll(int p0) {
+        throw new droiduin.NotImplemented("android.view.View#startNestedScroll(int)");
+    }
+    public void stopNestedScroll() {
+        throw new droiduin.NotImplemented("android.view.View#stopNestedScroll()");
+    }
+    public void transformMatrixToGlobal(android.graphics.Matrix p0) {
+        throw new droiduin.NotImplemented("android.view.View#transformMatrixToGlobal(android.graphics.Matrix)");
+    }
+    public void transformMatrixToLocal(android.graphics.Matrix p0) {
+        throw new droiduin.NotImplemented("android.view.View#transformMatrixToLocal(android.graphics.Matrix)");
+    }
+    public final void updateDragShadow(android.view.View.DragShadowBuilder p0) {
+        throw new droiduin.NotImplemented("android.view.View#updateDragShadow(android.view.View.DragShadowBuilder)");
+    }
+    protected boolean verifyDrawable(android.graphics.drawable.Drawable p0) {
+        throw new droiduin.NotImplemented("android.view.View#verifyDrawable(android.graphics.drawable.Drawable)");
+    }
+    @Deprecated public boolean willNotCacheDrawing() {
+        throw new droiduin.NotImplemented("android.view.View#willNotCacheDrawing()");
+    }
+    public static class AccessibilityDelegate {
+        public AccessibilityDelegate() {
+            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#<init>()");
+        }
+        public void addExtraDataToAccessibilityNodeInfo(android.view.View p0, android.view.accessibility.AccessibilityNodeInfo p1, String p2, android.os.Bundle p3) {
+            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#addExtraDataToAccessibilityNodeInfo(android.view.View,android.view.accessibility.AccessibilityNodeInfo,java.lang.String,android.os.Bundle)");
+        }
+        public boolean dispatchPopulateAccessibilityEvent(android.view.View p0, android.view.accessibility.AccessibilityEvent p1) {
+            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#dispatchPopulateAccessibilityEvent(android.view.View,android.view.accessibility.AccessibilityEvent)");
+        }
+        public android.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider(android.view.View p0) {
+            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#getAccessibilityNodeProvider(android.view.View)");
+        }
+        public void onInitializeAccessibilityEvent(android.view.View p0, android.view.accessibility.AccessibilityEvent p1) {
+            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#onInitializeAccessibilityEvent(android.view.View,android.view.accessibility.AccessibilityEvent)");
+        }
+        public void onInitializeAccessibilityNodeInfo(android.view.View p0, android.view.accessibility.AccessibilityNodeInfo p1) {
+            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#onInitializeAccessibilityNodeInfo(android.view.View,android.view.accessibility.AccessibilityNodeInfo)");
+        }
+        public void onPopulateAccessibilityEvent(android.view.View p0, android.view.accessibility.AccessibilityEvent p1) {
+            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#onPopulateAccessibilityEvent(android.view.View,android.view.accessibility.AccessibilityEvent)");
+        }
+        public boolean onRequestSendAccessibilityEvent(android.view.ViewGroup p0, android.view.View p1, android.view.accessibility.AccessibilityEvent p2) {
+            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#onRequestSendAccessibilityEvent(android.view.ViewGroup,android.view.View,android.view.accessibility.AccessibilityEvent)");
+        }
+        public boolean performAccessibilityAction(android.view.View p0, int p1, android.os.Bundle p2) {
+            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#performAccessibilityAction(android.view.View,int,android.os.Bundle)");
+        }
+        public void sendAccessibilityEvent(android.view.View p0, int p1) {
+            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#sendAccessibilityEvent(android.view.View,int)");
+        }
+        public void sendAccessibilityEventUnchecked(android.view.View p0, android.view.accessibility.AccessibilityEvent p1) {
+            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#sendAccessibilityEventUnchecked(android.view.View,android.view.accessibility.AccessibilityEvent)");
+        }
+    }
+    public static class BaseSavedState extends android.view.AbsSavedState {
+        public static final android.os.Parcelable.Creator<android.view.View.BaseSavedState> CREATOR = null;
+        public BaseSavedState(android.os.Parcel p0) {
+            super(droiduin.NotImplemented.<android.os.Parcelable>fail("android.view.View.BaseSavedState#<init>(android.os.Parcel)"));
+            throw new droiduin.NotImplemented("android.view.View.BaseSavedState#<init>(android.os.Parcel)");
+        }
+        public BaseSavedState(android.os.Parcel p0, ClassLoader p1) {
+            super(droiduin.NotImplemented.<android.os.Parcelable>fail("android.view.View.BaseSavedState#<init>(android.os.Parcel,java.lang.ClassLoader)"));
+            throw new droiduin.NotImplemented("android.view.View.BaseSavedState#<init>(android.os.Parcel,java.lang.ClassLoader)");
+        }
+        public BaseSavedState(android.os.Parcelable p0) {
+            super(droiduin.NotImplemented.<android.os.Parcelable>fail("android.view.View.BaseSavedState#<init>(android.os.Parcelable)"));
+            throw new droiduin.NotImplemented("android.view.View.BaseSavedState#<init>(android.os.Parcelable)");
+        }
+    }
+    public static class DragShadowBuilder {
+        public DragShadowBuilder(android.view.View p0) {
+            throw new droiduin.NotImplemented("android.view.View.DragShadowBuilder#<init>(android.view.View)");
+        }
+        public DragShadowBuilder() {
+            throw new droiduin.NotImplemented("android.view.View.DragShadowBuilder#<init>()");
+        }
+        public final android.view.View getView() {
+            throw new droiduin.NotImplemented("android.view.View.DragShadowBuilder#getView()");
+        }
+        public void onDrawShadow(android.graphics.Canvas p0) {
+            throw new droiduin.NotImplemented("android.view.View.DragShadowBuilder#onDrawShadow(android.graphics.Canvas)");
+        }
+        public void onProvideShadowMetrics(android.graphics.Point p0, android.graphics.Point p1) {
+            throw new droiduin.NotImplemented("android.view.View.DragShadowBuilder#onProvideShadowMetrics(android.graphics.Point,android.graphics.Point)");
+        }
+    }
+    public static interface OnApplyWindowInsetsListener {
+        public android.view.WindowInsets onApplyWindowInsets(android.view.View p0, android.view.WindowInsets p1);
+    }
+    public static interface OnCapturedPointerListener {
+        public boolean onCapturedPointer(android.view.View p0, android.view.MotionEvent p1);
+    }
+    public static interface OnContextClickListener {
+        public boolean onContextClick(android.view.View p0);
+    }
+    public static interface OnCreateContextMenuListener {
+        public void onCreateContextMenu(android.view.ContextMenu p0, android.view.View p1, android.view.ContextMenu.ContextMenuInfo p2);
+    }
+    public static interface OnDragListener {
+        public boolean onDrag(android.view.View p0, android.view.DragEvent p1);
+    }
+    public static interface OnGenericMotionListener {
+        public boolean onGenericMotion(android.view.View p0, android.view.MotionEvent p1);
+    }
+    public static interface OnHoverListener {
+        public boolean onHover(android.view.View p0, android.view.MotionEvent p1);
+    }
+    public static interface OnLongClickListener {
+        public boolean onLongClick(android.view.View p0);
+        public default boolean onLongClickUseDefaultHapticFeedback(android.view.View p0) {
+            throw new droiduin.NotImplemented("android.view.View.OnLongClickListener#onLongClickUseDefaultHapticFeedback(android.view.View)");
+        }
+    }
+    @Deprecated public static interface OnSystemUiVisibilityChangeListener {
+        @Deprecated public void onSystemUiVisibilityChange(int p0);
+    }
+    public static interface OnUnhandledKeyEventListener {
+        public boolean onUnhandledKeyEvent(android.view.View p0, android.view.KeyEvent p1);
+    }
+}

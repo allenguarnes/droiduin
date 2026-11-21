@@ -1,0 +1,249 @@
+package droiduin.view;
+
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Message;
+import android.os.SystemClock;
+import android.view.Choreographer;
+
+/**
+ * The frame clock of one Looper thread, behind {@link Choreographer}. Callbacks are queued
+ * by type and run once per frame in AOSP's order: input, animation ({@code FrameCallback}s),
+ * then traversal (measure, layout, draw). A callback posted while a frame runs waits for the
+ * next frame.
+ *
+ * <p>Frames come from a driver: the display bridge calls {@link #setDriver} with a request
+ * hook (it asks the compositor for a frame callback) and then {@link #doFrame} on each
+ * Wayland frame callback. Without a driver, a Handler fallback produces frames at 60 Hz, and
+ * only while callbacks are pending, so an idle app does not wake up.
+ */
+public final class Frames {
+    public static final int CALLBACK_INPUT = 0;
+    public static final int CALLBACK_ANIMATION = 1;
+    public static final int CALLBACK_TRAVERSAL = 2;
+    private static final int CALLBACK_COUNT = 3;
+
+    private static final long FALLBACK_FRAME_NANOS = 1_000_000_000L / 60;
+    private static final int MSG_DO_FRAME = 0;
+    private static final int MSG_REQUEST_FRAME = 1;
+
+    private static final ThreadLocal<Frames> sThreadInstance = new ThreadLocal<>();
+
+    private final Handler mHandler;
+    private final Queue[] mQueues = new Queue[CALLBACK_COUNT];
+    /** Callbacks taken from a queue for the frame being run; reused across frames. */
+    private Object[] mRunActions = new Object[8];
+    private Runnable mDriver;
+    private boolean mFrameScheduled;
+    private boolean mInFrame;
+    private long mLastFrameTimeNanos;
+
+    private Frames(Looper looper) {
+        mHandler = new Handler(looper, new Handler.Callback() {
+            @Override
+            public boolean handleMessage(Message msg) {
+                if (msg.what == MSG_DO_FRAME) {
+                    runFrame(System.nanoTime());
+                } else {
+                    scheduleFrame(SystemClock.uptimeMillis());
+                }
+                return true;
+            }
+        });
+        for (int i = 0; i < CALLBACK_COUNT; i++) {
+            mQueues[i] = new Queue();
+        }
+    }
+
+    /** The frame clock of the calling thread, which must have a Looper. */
+    public static Frames current() {
+        Frames frames = sThreadInstance.get();
+        if (frames == null) {
+            Looper looper = Looper.myLooper();
+            if (looper == null) {
+                throw new IllegalStateException("The current thread must have a looper!");
+            }
+            frames = new Frames(looper);
+            sThreadInstance.set(frames);
+        }
+        return frames;
+    }
+
+    /**
+     * Driver entry: runs one frame on the calling (main) thread. The display bridge calls it
+     * on each Wayland frame callback, with {@code System.nanoTime()}-based time.
+     */
+    public static void doFrame(long frameTimeNanos) {
+        current().runFrame(frameTimeNanos);
+    }
+
+    /**
+     * Installs the calling thread's frame driver. {@code requestFrame} runs whenever a frame
+     * is wanted and none is requested yet; the driver answers with {@link #doFrame}. Null
+     * returns to the 60 Hz Handler fallback.
+     */
+    public static void setDriver(Runnable requestFrame) {
+        Frames frames = current();
+        frames.mDriver = requestFrame;
+        frames.mHandler.removeMessages(MSG_DO_FRAME);
+        if (frames.mFrameScheduled) {
+            frames.mFrameScheduled = false;
+            frames.scheduleFrame(SystemClock.uptimeMillis());
+        }
+    }
+
+    /** Time of the frame being run, or of the last one. */
+    public long getFrameTimeNanos() {
+        return mLastFrameTimeNanos;
+    }
+
+    /**
+     * Queues {@code action} (a {@code Runnable} or a {@code Choreographer.FrameCallback})
+     * for the first frame at least {@code delayMillis} from now.
+     */
+    public void post(int type, Object action, Object token, long delayMillis) {
+        if (action == null) {
+            throw new IllegalArgumentException("action must not be null");
+        }
+        final long now = SystemClock.uptimeMillis();
+        final long due = now + Math.max(0, delayMillis);
+        mQueues[type].add(action, token, due);
+        if (due <= now) {
+            scheduleFrame(now);
+        } else {
+            mHandler.sendMessageAtTime(mHandler.obtainMessage(MSG_REQUEST_FRAME), due);
+        }
+    }
+
+    /** Removes queued callbacks matching {@code action} and {@code token} (null matches any). */
+    public void remove(int type, Object action, Object token) {
+        mQueues[type].remove(action, token);
+    }
+
+    private void scheduleFrame(long now) {
+        if (mFrameScheduled || mInFrame) {
+            return; // runFrame reschedules when it ends.
+        }
+        if (!hasDue(now)) {
+            return;
+        }
+        mFrameScheduled = true;
+        if (mDriver != null) {
+            mDriver.run();
+        } else {
+            long next = (mLastFrameTimeNanos + FALLBACK_FRAME_NANOS - System.nanoTime())
+                    / 1_000_000;
+            mHandler.sendMessageAtTime(mHandler.obtainMessage(MSG_DO_FRAME),
+                    now + Math.max(0, next));
+        }
+    }
+
+    private boolean hasDue(long now) {
+        for (Queue q : mQueues) {
+            if (q.hasDue(now)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void runFrame(long frameTimeNanos) {
+        mFrameScheduled = false;
+        mHandler.removeMessages(MSG_DO_FRAME);
+        mLastFrameTimeNanos = frameTimeNanos;
+        mInFrame = true;
+        try {
+            final long now = SystemClock.uptimeMillis();
+            for (int type = 0; type < CALLBACK_COUNT; type++) {
+                Queue q = mQueues[type];
+                if (mRunActions.length < q.count) {
+                    mRunActions = new Object[q.count];
+                }
+                final int n = q.takeDue(now, mRunActions);
+                for (int i = 0; i < n; i++) {
+                    Object action = mRunActions[i];
+                    mRunActions[i] = null;
+                    if (action instanceof Choreographer.FrameCallback) {
+                        ((Choreographer.FrameCallback) action).doFrame(frameTimeNanos);
+                    } else {
+                        ((Runnable) action).run();
+                    }
+                }
+            }
+        } finally {
+            mInFrame = false;
+        }
+        scheduleFrame(SystemClock.uptimeMillis());
+    }
+
+    /** Callbacks of one type, in post order, as parallel arrays. */
+    private static final class Queue {
+        Object[] actions = new Object[4];
+        Object[] tokens = new Object[4];
+        long[] due = new long[4];
+        int count;
+
+        void add(Object action, Object token, long dueTime) {
+            if (count == actions.length) {
+                int n = count * 2;
+                actions = java.util.Arrays.copyOf(actions, n);
+                tokens = java.util.Arrays.copyOf(tokens, n);
+                due = java.util.Arrays.copyOf(due, n);
+            }
+            actions[count] = action;
+            tokens[count] = token;
+            due[count] = dueTime;
+            count++;
+        }
+
+        void remove(Object action, Object token) {
+            int w = 0;
+            for (int r = 0; r < count; r++) {
+                boolean match = (action == null || actions[r] == action)
+                        && (token == null || tokens[r] == token);
+                if (!match) {
+                    actions[w] = actions[r];
+                    tokens[w] = tokens[r];
+                    due[w] = due[r];
+                    w++;
+                }
+            }
+            clearFrom(w);
+        }
+
+        boolean hasDue(long now) {
+            for (int i = 0; i < count; i++) {
+                if (due[i] <= now) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** Moves the callbacks due by {@code now} into {@code out}, in order; returns their count. */
+        int takeDue(long now, Object[] out) {
+            int n = 0;
+            int w = 0;
+            for (int r = 0; r < count; r++) {
+                if (due[r] <= now) {
+                    out[n++] = actions[r];
+                } else {
+                    actions[w] = actions[r];
+                    tokens[w] = tokens[r];
+                    due[w] = due[r];
+                    w++;
+                }
+            }
+            clearFrom(w);
+            return n;
+        }
+
+        private void clearFrom(int newCount) {
+            for (int i = newCount; i < count; i++) {
+                actions[i] = null;
+                tokens[i] = null;
+            }
+            count = newCount;
+        }
+    }
+}

@@ -8,9 +8,10 @@ import java.io.File;
 /**
  * The base {@link Context} of an app: package identity, data directories under the app's
  * data dir ({@code ~/.droiduin/data/data/<pkg>/}), main looper and class loader. System
- * services are not available yet ({@link #getSystemService} returns null). Resources load
- * lazily on first use and are shared by every context of the app. Members without a body
- * here throw {@link droiduin.NotImplemented}.
+ * services other than the {@code LayoutInflater} are not available yet
+ * ({@link #getSystemService} returns null). Resources load lazily on first use and are
+ * shared by every context of the app. Members without a body here throw
+ * {@link droiduin.NotImplemented}.
  */
 public final class ContextImpl extends Context {
     private final String mPackageName;
@@ -22,6 +23,7 @@ public final class ContextImpl extends Context {
     private Context mApplication;
     private int mThemeResource;
     private android.content.res.Resources.Theme mTheme;
+    private android.view.LayoutInflater mInflater;
 
     ContextImpl(String packageName, String apkPath, File dataDir, ClassLoader classLoader,
             Looper mainLooper, SharedResources resources) {
@@ -355,12 +357,18 @@ public final class ContextImpl extends Context {
 
     @Override
     public Object getSystemService(String name) {
+        if (LAYOUT_INFLATER_SERVICE.equals(name)) {
+            if (mInflater == null) {
+                mInflater = new droiduin.view.PhoneLayoutInflater(this);
+            }
+            return mInflater;
+        }
         return null;
     }
 
     @Override
     public String getSystemServiceName(Class<?> serviceClass) {
-        return null;
+        return serviceClass == android.view.LayoutInflater.class ? LAYOUT_INFLATER_SERVICE : null;
     }
 
     @Override

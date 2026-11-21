@@ -1,0 +1,240 @@
+package android.view;
+
+/**
+ * UI timeouts, sizes and distances, with AOSP's default values ({@code core/res} config
+ * defaults at android-15.0.0_r36). Scaled values are the dp defaults times the display
+ * density of the context.
+ */
+public class ViewConfiguration {
+    private static final int TAP_TIMEOUT = 100;
+    private static final int DEFAULT_LONG_PRESS_TIMEOUT = 400;
+    private static final int DOUBLE_TAP_TIMEOUT = 300;
+    private static final int JUMP_TAP_TIMEOUT = 500;
+    private static final int PRESSED_STATE_DURATION = 64;
+    private static final int KEY_REPEAT_DELAY = 50;
+    private static final int MULTI_PRESS_TIMEOUT = 300;
+    private static final int SCROLL_BAR_FADE_DURATION = 250;
+    private static final int SCROLL_BAR_DEFAULT_DELAY = 300;
+    private static final int TOUCH_SLOP_DP = 8;
+    private static final int DOUBLE_TAP_SLOP_DP = 100;
+    private static final int WINDOW_TOUCH_SLOP_DP = 16;
+    private static final int MINIMUM_FLING_VELOCITY_DP = 50;
+    private static final int MAXIMUM_FLING_VELOCITY_DP = 8000;
+    private static final int EDGE_SLOP_DP = 12;
+    private static final int FADING_EDGE_LENGTH_DP = 12;
+    private static final int SCROLL_BAR_SIZE_DP = 4;
+    private static final int OVERFLING_DISTANCE_DP = 6;
+    private static final int HOVER_SLOP_DP = 4;
+
+    private static final java.util.HashMap<Float, ViewConfiguration> sConfigurations =
+            new java.util.HashMap<>();
+
+    private final int mTouchSlop;
+    private final int mDoubleTapSlop;
+    private final int mWindowTouchSlop;
+    private final int mMinimumFlingVelocity;
+    private final int mMaximumFlingVelocity;
+    private final int mEdgeSlop;
+    private final int mFadingEdgeLength;
+    private final int mScrollbarSize;
+    private final int mOverflingDistance;
+    private final int mHoverSlop;
+
+    @Deprecated public ViewConfiguration() {
+        this(1.0f);
+    }
+
+    private ViewConfiguration(float density) {
+        mTouchSlop = (int) (density * TOUCH_SLOP_DP + 0.5f);
+        mDoubleTapSlop = (int) (density * DOUBLE_TAP_SLOP_DP + 0.5f);
+        mWindowTouchSlop = (int) (density * WINDOW_TOUCH_SLOP_DP + 0.5f);
+        mMinimumFlingVelocity = (int) (density * MINIMUM_FLING_VELOCITY_DP + 0.5f);
+        mMaximumFlingVelocity = (int) (density * MAXIMUM_FLING_VELOCITY_DP + 0.5f);
+        mEdgeSlop = (int) (density * EDGE_SLOP_DP + 0.5f);
+        mFadingEdgeLength = (int) (density * FADING_EDGE_LENGTH_DP + 0.5f);
+        mScrollbarSize = (int) (density * SCROLL_BAR_SIZE_DP + 0.5f);
+        mOverflingDistance = (int) (density * OVERFLING_DISTANCE_DP + 0.5f);
+        mHoverSlop = (int) (density * HOVER_SLOP_DP + 0.5f);
+    }
+
+    public static android.view.ViewConfiguration get(android.content.Context context) {
+        final float density = context.getResources().getDisplayMetrics().density;
+        synchronized (sConfigurations) {
+            ViewConfiguration c = sConfigurations.get(density);
+            if (c == null) {
+                c = new ViewConfiguration(density);
+                sConfigurations.put(density, c);
+            }
+            return c;
+        }
+    }
+
+    public static int getDoubleTapTimeout() {
+        return DOUBLE_TAP_TIMEOUT;
+    }
+
+    @Deprecated public static int getEdgeSlop() {
+        return EDGE_SLOP_DP;
+    }
+
+    @Deprecated public static int getFadingEdgeLength() {
+        return FADING_EDGE_LENGTH_DP;
+    }
+
+    public static int getJumpTapTimeout() {
+        return JUMP_TAP_TIMEOUT;
+    }
+
+    public static int getKeyRepeatDelay() {
+        return KEY_REPEAT_DELAY;
+    }
+
+    public static int getKeyRepeatTimeout() {
+        return getLongPressTimeout();
+    }
+
+    public static int getLongPressTimeout() {
+        return DEFAULT_LONG_PRESS_TIMEOUT;
+    }
+
+    @Deprecated public static int getMaximumFlingVelocity() {
+        return MAXIMUM_FLING_VELOCITY_DP;
+    }
+
+    @Deprecated public static int getMinimumFlingVelocity() {
+        return MINIMUM_FLING_VELOCITY_DP;
+    }
+
+    public static int getMultiPressTimeout() {
+        return MULTI_PRESS_TIMEOUT;
+    }
+
+    public static int getPressedStateDuration() {
+        return PRESSED_STATE_DURATION;
+    }
+
+    public int getScaledDoubleTapSlop() {
+        return mDoubleTapSlop;
+    }
+
+    public int getScaledEdgeSlop() {
+        return mEdgeSlop;
+    }
+
+    public int getScaledFadingEdgeLength() {
+        return mFadingEdgeLength;
+    }
+
+    public int getScaledHoverSlop() {
+        return mHoverSlop;
+    }
+
+    public int getScaledMaximumFlingVelocity() {
+        return mMaximumFlingVelocity;
+    }
+
+    public int getScaledMinimumFlingVelocity() {
+        return mMinimumFlingVelocity;
+    }
+
+    public int getScaledOverflingDistance() {
+        return mOverflingDistance;
+    }
+
+    public int getScaledOverscrollDistance() {
+        return 0;
+    }
+
+    public int getScaledPagingTouchSlop() {
+        return mTouchSlop * 2;
+    }
+
+    public int getScaledScrollBarSize() {
+        return mScrollbarSize;
+    }
+
+    public int getScaledTouchSlop() {
+        return mTouchSlop;
+    }
+
+    public int getScaledWindowTouchSlop() {
+        return mWindowTouchSlop;
+    }
+
+    public static int getScrollBarFadeDuration() {
+        return SCROLL_BAR_FADE_DURATION;
+    }
+
+    public static int getScrollDefaultDelay() {
+        return SCROLL_BAR_DEFAULT_DELAY;
+    }
+
+    @Deprecated public static int getScrollBarSize() {
+        return SCROLL_BAR_SIZE_DP;
+    }
+
+    public static float getScrollFriction() {
+        return 0.015f;
+    }
+
+    public static int getTapTimeout() {
+        return TAP_TIMEOUT;
+    }
+
+    @Deprecated public static int getTouchSlop() {
+        return TOUCH_SLOP_DP;
+    }
+
+    @Deprecated public static int getWindowTouchSlop() {
+        return WINDOW_TOUCH_SLOP_DP;
+    }
+
+    public boolean hasPermanentMenuKey() {
+        return false;
+    }
+    @Deprecated public static float getAmbiguousGestureMultiplier() {
+        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getAmbiguousGestureMultiplier()");
+    }
+    public static long getDefaultActionModeHideDuration() {
+        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getDefaultActionModeHideDuration()");
+    }
+    @Deprecated public static long getGlobalActionKeyTimeout() {
+        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getGlobalActionKeyTimeout()");
+    }
+    @Deprecated public static int getMaximumDrawingCacheSize() {
+        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getMaximumDrawingCacheSize()");
+    }
+    public float getScaledAmbiguousGestureMultiplier() {
+        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledAmbiguousGestureMultiplier()");
+    }
+    public int getScaledHandwritingGestureLineMargin() {
+        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledHandwritingGestureLineMargin()");
+    }
+    public int getScaledHandwritingSlop() {
+        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledHandwritingSlop()");
+    }
+    public float getScaledHorizontalScrollFactor() {
+        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledHorizontalScrollFactor()");
+    }
+    public int getScaledMaximumDrawingCacheSize() {
+        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledMaximumDrawingCacheSize()");
+    }
+    public int getScaledMaximumFlingVelocity(int p0, int p1, int p2) {
+        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledMaximumFlingVelocity(int,int,int)");
+    }
+    public int getScaledMinimumFlingVelocity(int p0, int p1, int p2) {
+        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledMinimumFlingVelocity(int,int,int)");
+    }
+    public int getScaledMinimumScalingSpan() {
+        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledMinimumScalingSpan()");
+    }
+    public float getScaledVerticalScrollFactor() {
+        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledVerticalScrollFactor()");
+    }
+    public static long getZoomControlsTimeout() {
+        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getZoomControlsTimeout()");
+    }
+    public boolean shouldShowMenuShortcutsWhenKeyboardPresent() {
+        throw new droiduin.NotImplemented("android.view.ViewConfiguration#shouldShowMenuShortcutsWhenKeyboardPresent()");
+    }
+}

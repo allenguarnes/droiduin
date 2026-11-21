@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fixed dp sizes so the dumped bounds can be checked exactly (see tests/framework/views.sh). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="10dp">
+
+    <!-- Horizontal weights and margins, layout_gravity across the row. -->
+    <LinearLayout
+        android:id="@+id/row"
+        android:layout_width="match_parent"
+        android:layout_height="50dp"
+        android:orientation="horizontal">
+        <View
+            android:id="@+id/w1"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:layout_marginRight="10dp"
+            android:background="#ffff0000" />
+        <View
+            android:id="@+id/w2"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="2"
+            android:background="#ff00ff00" />
+        <View
+            android:id="@+id/fixed"
+            android:layout_width="40dp"
+            android:layout_height="20dp"
+            android:layout_gravity="bottom"
+            android:layout_marginStart="5dp" />
+    </LinearLayout>
+
+    <!-- FrameLayout gravity with padding and margins; android:theme on a view. -->
+    <FrameLayout
+        android:id="@+id/frame"
+        android:layout_width="match_parent"
+        android:layout_height="100dp"
+        android:layout_marginTop="8dp"
+        android:paddingLeft="4dp"
+        android:paddingTop="6dp"
+        android:theme="@android:style/Theme.DeviceDefault">
+        <View
+            android:id="@+id/tl"
+            android:layout_width="30dp"
+            android:layout_height="30dp" />
+        <View
+            android:id="@+id/center"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_gravity="center" />
+        <View
+            android:id="@+id/br"
+            android:layout_width="10dp"
+            android:layout_height="10dp"
+            android:layout_gravity="bottom|right"
+            android:layout_margin="2dp" />
+    </FrameLayout>
+
+    <include
+        android:id="@+id/inc"
+        layout="@layout/included"
+        android:layout_width="match_parent"
+        android:layout_height="40dp" />
+
+    <LinearLayout
+        android:id="@+id/merge_row"
+        android:layout_width="match_parent"
+        android:layout_height="15dp"
+        android:orientation="horizontal">
+        <include layout="@layout/merge_part" />
+    </LinearLayout>
+
+    <!-- A wrap_content column centered in its parent. -->
+    <LinearLayout
+        android:id="@+id/col"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal"
+        android:orientation="vertical"
+        android:padding="3dp">
+        <View
+            android:id="@+id/c1"
+            android:layout_width="60dp"
+            android:layout_height="10dp" />
+        <View
+            android:id="@+id/c2"
+            android:layout_width="30dp"
+            android:layout_height="10dp"
+            android:layout_gravity="right"
+            android:layout_marginTop="4dp" />
+    </LinearLayout>
+
+    <Button
+        android:id="@+id/button"
+        android:layout_width="120dp"
+        android:layout_height="48dp"
+        android:layout_gravity="center_horizontal"
+        android:layout_marginTop="10dp"
+        android:text="@string/tap" />
+
+    <!-- Vertical weight takes the remaining height. -->
+    <View
+        android:id="@+id/filler"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+
+    <View
+        android:id="@+id/bottom"
+        android:layout_width="match_parent"
+        android:layout_height="20dp">
+        <requestFocus />
+    </View>
+</LinearLayout>

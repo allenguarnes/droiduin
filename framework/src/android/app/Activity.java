@@ -23,7 +23,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public Activity() {
     }
     public void addContentView(android.view.View p0, android.view.ViewGroup.LayoutParams p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#addContentView(android.view.View,android.view.ViewGroup.LayoutParams)");
+        getWindow().addContentView(p0, p1);
     }
     public void clearOverrideActivityTransition(int p0) {
         throw new droiduin.NotImplemented("android.app.Activity#clearOverrideActivityTransition(int)");
@@ -47,7 +47,12 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#dispatchGenericMotionEvent(android.view.MotionEvent)");
     }
     public boolean dispatchKeyEvent(android.view.KeyEvent p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#dispatchKeyEvent(android.view.KeyEvent)");
+        onUserInteraction();
+        if (getWindow().superDispatchKeyEvent(p0)) {
+            return true;
+        }
+        android.view.View decor = mWindow.peekDecorView();
+        return p0.dispatch(this, decor != null ? decor.getKeyDispatcherState() : null, this);
     }
     public boolean dispatchKeyShortcutEvent(android.view.KeyEvent p0) {
         throw new droiduin.NotImplemented("android.app.Activity#dispatchKeyShortcutEvent(android.view.KeyEvent)");
@@ -56,7 +61,13 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#dispatchPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent)");
     }
     public boolean dispatchTouchEvent(android.view.MotionEvent p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#dispatchTouchEvent(android.view.MotionEvent)");
+        if (p0.getAction() == android.view.MotionEvent.ACTION_DOWN) {
+            onUserInteraction();
+        }
+        if (getWindow().superDispatchTouchEvent(p0)) {
+            return true;
+        }
+        return onTouchEvent(p0);
     }
     public boolean dispatchTrackballEvent(android.view.MotionEvent p0) {
         throw new droiduin.NotImplemented("android.app.Activity#dispatchTrackballEvent(android.view.MotionEvent)");
@@ -71,7 +82,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#enterPictureInPictureMode(android.app.PictureInPictureParams)");
     }
     public <T extends android.view.View> T findViewById(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#findViewById(int)");
+        return getWindow().findViewById(p0);
     }
     public void finish() {
         // One finish request per activity: the launcher tears it down once.
@@ -132,7 +143,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#getCurrentCaller()");
     }
     public android.view.View getCurrentFocus() {
-        throw new droiduin.NotImplemented("android.app.Activity#getCurrentFocus()");
+        return mWindow != null ? mWindow.getCurrentFocus() : null;
     }
     @Deprecated public android.app.FragmentManager getFragmentManager() {
         throw new droiduin.NotImplemented("android.app.Activity#getFragmentManager()");
@@ -153,7 +164,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#getLaunchedFromUid()");
     }
     public android.view.LayoutInflater getLayoutInflater() {
-        throw new droiduin.NotImplemented("android.app.Activity#getLayoutInflater()");
+        return getWindow().getLayoutInflater();
     }
     @Deprecated public android.app.LoaderManager getLoaderManager() {
         throw new droiduin.NotImplemented("android.app.Activity#getLoaderManager()");
@@ -216,13 +227,14 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#getVolumeControlStream()");
     }
     public android.view.Window getWindow() {
-        throw new droiduin.NotImplemented("android.app.Activity#getWindow()");
+        return mWindow;
     }
     public android.view.WindowManager getWindowManager() {
         throw new droiduin.NotImplemented("android.app.Activity#getWindowManager()");
     }
     public boolean hasWindowFocus() {
-        throw new droiduin.NotImplemented("android.app.Activity#hasWindowFocus()");
+        android.view.View decor = mWindow != null ? mWindow.peekDecorView() : null;
+        return decor != null && decor.hasWindowFocus();
     }
     public void invalidateOptionsMenu() {
         throw new droiduin.NotImplemented("android.app.Activity#invalidateOptionsMenu()");
@@ -299,7 +311,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void onAttachedToWindow() {
     }
     @Deprecated public void onBackPressed() {
-        throw new droiduin.NotImplemented("android.app.Activity#onBackPressed()");
+        // No fragments or back-invoked callbacks yet: going back finishes the Activity.
+        finish();
     }
     protected void onChildTitleChanged(android.app.Activity p0, CharSequence p1) {
         throw new droiduin.NotImplemented("android.app.Activity#onChildTitleChanged(android.app.Activity,java.lang.CharSequence)");
@@ -350,10 +363,13 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#onCreateThumbnail(android.graphics.Bitmap,android.graphics.Canvas)");
     }
     public android.view.View onCreateView(String p0, android.content.Context p1, android.util.AttributeSet p2) {
-        throw new droiduin.NotImplemented("android.app.Activity#onCreateView(java.lang.String,android.content.Context,android.util.AttributeSet)");
+        return null;
     }
     public android.view.View onCreateView(android.view.View p0, String p1, android.content.Context p2, android.util.AttributeSet p3) {
-        throw new droiduin.NotImplemented("android.app.Activity#onCreateView(android.view.View,java.lang.String,android.content.Context,android.util.AttributeSet)");
+        if (!"fragment".equals(p1)) {
+            return onCreateView(p1, p2, p3);
+        }
+        throw new droiduin.NotImplemented("android.app.Activity#onCreateView: <fragment> tags");
     }
     protected void onDestroy() {
         mCalled = true;
@@ -371,19 +387,27 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#onGetDirectActions(android.os.CancellationSignal,java.util.function.Consumer)");
     }
     public boolean onKeyDown(int p0, android.view.KeyEvent p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onKeyDown(int,android.view.KeyEvent)");
+        if (p0 == android.view.KeyEvent.KEYCODE_BACK) {
+            p1.startTracking();
+            return true;
+        }
+        return false;
     }
     public boolean onKeyLongPress(int p0, android.view.KeyEvent p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onKeyLongPress(int,android.view.KeyEvent)");
+        return false;
     }
     public boolean onKeyMultiple(int p0, int p1, android.view.KeyEvent p2) {
-        throw new droiduin.NotImplemented("android.app.Activity#onKeyMultiple(int,int,android.view.KeyEvent)");
+        return false;
     }
     public boolean onKeyShortcut(int p0, android.view.KeyEvent p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onKeyShortcut(int,android.view.KeyEvent)");
+        return false;
     }
     public boolean onKeyUp(int p0, android.view.KeyEvent p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onKeyUp(int,android.view.KeyEvent)");
+        if (p0 == android.view.KeyEvent.KEYCODE_BACK && p1.isTracking() && !p1.isCanceled()) {
+            onBackPressed();
+            return true;
+        }
+        return false;
     }
     public void onLocalVoiceInteractionStarted() {
         throw new droiduin.NotImplemented("android.app.Activity#onLocalVoiceInteractionStarted()");
@@ -532,7 +556,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void onTopResumedActivityChanged(boolean p0) {
     }
     public boolean onTouchEvent(android.view.MotionEvent p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onTouchEvent(android.view.MotionEvent)");
+        return false;
     }
     public boolean onTrackballEvent(android.view.MotionEvent p0) {
         throw new droiduin.NotImplemented("android.app.Activity#onTrackballEvent(android.view.MotionEvent)");
@@ -541,7 +565,6 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#onTrimMemory(int)");
     }
     public void onUserInteraction() {
-        throw new droiduin.NotImplemented("android.app.Activity#onUserInteraction()");
     }
     protected void onUserLeaveHint() {
     }
@@ -628,7 +651,11 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#requestWindowFeature(int)");
     }
     public final <T extends android.view.View> T requireViewById(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#requireViewById(int)");
+        T view = findViewById(p0);
+        if (view == null) {
+            throw new IllegalArgumentException("ID does not reference a View inside this Activity");
+        }
+        return view;
     }
     public final void runOnUiThread(Runnable action) {
         if (Thread.currentThread() != mUiThread) {
@@ -647,13 +674,13 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#setContentTransitionManager(android.transition.TransitionManager)");
     }
     public void setContentView(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setContentView(int)");
+        getWindow().setContentView(p0);
     }
     public void setContentView(android.view.View p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setContentView(android.view.View)");
+        getWindow().setContentView(p0);
     }
     public void setContentView(android.view.View p0, android.view.ViewGroup.LayoutParams p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#setContentView(android.view.View,android.view.ViewGroup.LayoutParams)");
+        getWindow().setContentView(p0, p1);
     }
     public final void setDefaultKeyMode(int p0) {
         throw new droiduin.NotImplemented("android.app.Activity#setDefaultKeyMode(int)");
@@ -897,6 +924,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private Runnable mFinishRequest;
     private Thread mUiThread;
     private android.os.Handler mHandler;
+    /** The window; its decor view is added to a ViewRoot when the Activity first resumes. */
+    private droiduin.view.PhoneWindow mWindow;
+    private droiduin.view.ViewRoot mViewRoot;
     private CharSequence mTitle;
     private int mTitleColor;
     private int mResultCode = RESULT_CANCELED;
@@ -921,6 +951,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mFinishRequest = finishRequest;
         mUiThread = Thread.currentThread();
         mHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+        mWindow = new droiduin.view.PhoneWindow(this);
+        mWindow.setCallback(this);
     }
 
     final void performCreate(android.os.Bundle icicle) {
@@ -956,6 +988,17 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         onPostResume();
         checkCalled("onPostResume()");
         dispatch(POST_RESUMED, null);
+        if (mViewRoot == null) {
+            makeVisible();
+        }
+    }
+
+    /** Adds the decor view to a window root (AOSP: WindowManager.addView after resume). */
+    private void makeVisible() {
+        android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
+        mViewRoot = new droiduin.view.ViewRoot(mWindow.getDecorView(), metrics.widthPixels,
+                metrics.heightPixels);
+        mViewRoot.attach();
     }
 
     final void performPause() {
@@ -983,6 +1026,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         onDestroy();
         checkCalled("onDestroy()");
         dispatch(POST_DESTROYED, null);
+        if (mViewRoot != null) {
+            mViewRoot.die();
+            mViewRoot = null;
+        }
     }
 
     /** Runs whatever of onPause, onStop and onDestroy the current state still needs. */
