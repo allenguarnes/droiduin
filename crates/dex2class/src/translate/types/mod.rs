@@ -358,13 +358,11 @@ pub fn can_throw(insn: &Insn) -> bool {
 /// `Lcom/Foo;->bar(IJ)V`.
 pub fn method_name(dex: &Dex, method: u32) -> String {
     let m = dex.methods[method as usize];
-    let p = &dex.protos[m.proto as usize];
-    let params: String = p.params.iter().map(|&t| dex.type_desc(t)).collect();
     format!(
-        "{}->{}({params}){}",
+        "{}->{}{}",
         dex.type_desc(m.class),
         dex.str(m.name),
-        dex.type_desc(p.return_type)
+        dex.proto_desc(m.proto).unwrap_or_default()
     )
 }
 

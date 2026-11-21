@@ -6,9 +6,7 @@
 //! <https://source.android.com/docs/core/runtime/dex-format>.
 //!
 //! All indices (`u32`) refer to the tables of [`Dex`]: string, type, proto,
-//! field, method. Access flags are raw dex values (they match JVM flags for
-//! the shared bits; dex adds `ACC_CONSTRUCTOR` 0x10000 and
-//! `ACC_DECLARED_SYNCHRONIZED` 0x20000).
+//! field, method. Access flags are raw dex values; see [`access`].
 
 mod decode;
 mod insn;
@@ -20,6 +18,19 @@ pub use insn::*;
 use std::borrow::Cow;
 
 use crate::Result;
+
+/// Dex access flags (`access_flags` of classes, fields and methods). They match
+/// the JVM flags for the shared bits; the dex-only bits live above 0xFFFF.
+pub mod access {
+    pub const PUBLIC: u32 = 0x0001;
+    pub const STATIC: u32 = 0x0008;
+    pub const INTERFACE: u32 = 0x0200;
+    pub const ABSTRACT: u32 = 0x0400;
+    pub const ANNOTATION: u32 = 0x2000;
+    /// Methods: `synchronized` in the source but not marked `ACC_SYNCHRONIZED`
+    /// (dex marks only native methods that way).
+    pub const DECLARED_SYNCHRONIZED: u32 = 0x20000;
+}
 
 /// A parsed dex file. Owned and fully decoded, for random access by the translator.
 #[derive(Debug, Clone, Default)]
@@ -230,6 +241,19 @@ impl Dex {
     /// Descriptor of type `idx`, e.g. `Ljava/lang/String;`.
     pub fn type_desc(&self, idx: u32) -> Cow<'_, str> {
         self.str(self.types[idx as usize])
+    }
+
+    /// Method descriptor of proto `idx`, e.g. `(ILjava/lang/String;)V`; `None`
+    /// if `idx` is out of range.
+    pub fn proto_desc(&self, idx: u32) -> Option<String> {
+        let p = self.protos.get(idx as usize)?;
+        let mut d = String::from("(");
+        for &t in &p.params {
+            d.push_str(&self.type_desc(t));
+        }
+        d.push(')');
+        d.push_str(&self.type_desc(p.return_type));
+        Some(d)
     }
 }
 

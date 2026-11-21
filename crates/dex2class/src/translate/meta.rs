@@ -18,9 +18,6 @@ use crate::dex::{
 };
 use crate::{Error, Result};
 
-/// Dex-only access bits (`ACC_CONSTRUCTOR`, `ACC_DECLARED_SYNCHRONIZED`) live above 0xFFFF.
-const ACC_DECLARED_SYNCHRONIZED: u32 = 0x20000;
-
 /// Annotation visibilities in dex `annotation_item`.
 const VISIBILITY_BUILD: u8 = 0;
 const VISIBILITY_RUNTIME: u8 = 1;
@@ -118,7 +115,7 @@ pub(crate) fn class_file(t: &Translator, def: &ClassDef) -> Result<ClassFile> {
 pub(crate) fn method(t: &Translator, def: &ClassDef, method: &Method) -> Result<JMethod> {
     let dex = t.dex;
     let mut acc = method.access as u16;
-    if method.access & ACC_DECLARED_SYNCHRONIZED != 0 {
+    if method.access & crate::dex::access::DECLARED_SYNCHRONIZED != 0 {
         acc |= access::SYNCHRONIZED;
     }
     let r = dex
@@ -183,7 +180,7 @@ fn method_attributes(
 
     // An annotation interface keeps all its defaults in one class-level
     // AnnotationDefault, an instance of itself with one element per method.
-    if def.access as u16 & access::ANNOTATION != 0 {
+    if def.access & crate::dex::access::ANNOTATION != 0 {
         let defaults = system_annotations(dex, &def.annotations)
             .find(|(k, _)| *k == System::AnnotationDefault);
         if let Some((_, a)) = defaults {
@@ -545,17 +542,8 @@ pub(crate) fn internal_name(dex: &Dex, ty: u32) -> Result<String> {
 
 /// JVM method descriptor of proto `idx`, e.g. `(ILjava/lang/String;)V`.
 pub(crate) fn method_descriptor(dex: &Dex, proto: u32) -> Result<String> {
-    let p = dex
-        .protos
-        .get(proto as usize)
-        .ok_or_else(|| Error(format!("proto index {proto} out of range")))?;
-    let mut d = String::from("(");
-    for &t in &p.params {
-        d.push_str(&dex.type_desc(t));
-    }
-    d.push(')');
-    d.push_str(&dex.type_desc(p.return_type));
-    Ok(d)
+    dex.proto_desc(proto)
+        .ok_or_else(|| Error(format!("proto index {proto} out of range")))
 }
 
 fn field_ref(dex: &Dex, idx: u32) -> Result<&FieldRef> {
@@ -952,7 +940,7 @@ mod tests {
 
         let m = Method {
             method: text,
-            access: 0x401,
+            access: crate::dex::access::PUBLIC | crate::dex::access::ABSTRACT,
             annotations,
             param_annotations: params,
             ..Method::default()
@@ -975,7 +963,7 @@ mod tests {
 
         let m = Method {
             method: number,
-            access: 0x401,
+            access: crate::dex::access::PUBLIC | crate::dex::access::ABSTRACT,
             ..Method::default()
         };
         let jm = method(&t, &info, &m).unwrap();

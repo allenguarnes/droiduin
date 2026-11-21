@@ -145,7 +145,7 @@ impl Body<'_> {
 
         // Parameters first: they take the JVM parameter slots in order.
         let mut r = code.registers - code.ins;
-        if self.method.access & crate::class::access::STATIC as u32 == 0 {
+        if self.method.access & access::STATIC == 0 {
             g.locals.slot(r, REF);
             r += 1;
         }

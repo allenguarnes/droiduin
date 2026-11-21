@@ -67,7 +67,7 @@ impl<'a> Translator<'a> {
             .collect();
         for def in &dex.classes {
             if let Some(k) = kinds.get(def.ty as usize) {
-                let interface = def.access as u16 & crate::class::access::INTERFACE != 0;
+                let interface = def.access & crate::dex::access::INTERFACE != 0;
                 k.store(if interface { INTERFACE } else { CLASS }, Relaxed);
             }
         }

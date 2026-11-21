@@ -363,7 +363,7 @@ pub fn infer(
     let mut r = n
         .checked_sub(code.ins as usize)
         .ok_or_else(|| fail(0, "ins exceeds registers".into()))?;
-    let is_static = method.access & 0x8 != 0;
+    let is_static = method.access & access::STATIC != 0;
     let recv = (!is_static).then(|| {
         RegType::reference(if dex.strings[mref.name as usize] == b"<init>" {
             RefType::UninitThis
@@ -549,7 +549,7 @@ mod tests {
         };
         let m = Method {
             method: 0,
-            access: 0x8,
+            access: access::STATIC,
             code: Some(code),
             ..Method::default()
         };

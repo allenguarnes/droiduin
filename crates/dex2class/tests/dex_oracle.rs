@@ -13,14 +13,12 @@ use dex2class::dex::*;
 /// `Class.name:(params)ret`, the method header format of `dexdump -d`.
 fn method_key(dex: &Dex, idx: u32) -> String {
     let m = dex.methods[idx as usize];
-    let p = &dex.protos[m.proto as usize];
     let class = dex.type_desc(m.class);
     let class = class[1..class.len() - 1].replace('/', ".");
-    let params: String = p.params.iter().map(|&t| dex.type_desc(t)).collect();
     format!(
-        "{class}.{}:({params}){}",
+        "{class}.{}:{}",
         dex.str(m.name),
-        dex.type_desc(p.return_type)
+        dex.proto_desc(m.proto).unwrap()
     )
 }
 
