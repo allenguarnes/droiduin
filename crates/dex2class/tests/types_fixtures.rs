@@ -13,8 +13,8 @@ fn infer_all(name: &str) -> usize {
             let Some(code) = &m.code else { continue };
             let insns = decode(&code.insns).unwrap();
             let t = infer(&dex, c.ty, m, &insns).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert_eq!(t.frames.len(), insns.len());
-            assert!(t.frames[0].is_some());
+            assert_eq!(t.len(), insns.len());
+            assert!(t.frame(0).is_some());
             n += 1;
         }
     }

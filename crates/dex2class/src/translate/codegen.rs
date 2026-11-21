@@ -16,8 +16,8 @@ use crate::class::{ArithOp, ClassFile, Code, CodeBuilder, Cond, JStr, JType, Lab
 use crate::dex::*;
 use crate::translate::meta;
 use crate::translate::types::{
-    DOUBLE, FLOAT, Frame, INT, LONG, REF, RefType, WIDE, array_elem, can_throw, cat_of_desc, infer,
-    kind_mask, method_name, num_cat, unary_cats,
+    DOUBLE, FLOAT, INT, LONG, MethodTypes, REF, RefType, RegType, WIDE, can_throw, cat_of_desc,
+    infer, kind_mask, method_name, num_cat, unary_cats,
 };
 use crate::{Error, Result};
 
@@ -56,7 +56,7 @@ pub(crate) fn method_code(
         dex,
         def,
         insns: &insns,
-        frames: &types.frames,
+        types: &types,
         index,
         labels,
         locals: Locals::new(code.registers),
@@ -80,7 +80,7 @@ pub(crate) fn method_code(
     let mut emitted = vec![false; insns.len()];
     for i in 0..insns.len() {
         g.c.bind(g.labels[i]);
-        if let Some(pre) = &types.frames[i] {
+        if let Some(pre) = types.frame(i) {
             emitted[i] = g.insn(i, pre, ret).map_err(|e| fail(Some(insns[i].0), e))?;
         }
     }
@@ -174,7 +174,7 @@ struct Gen<'a, 'c> {
     dex: &'a Dex,
     def: &'a ClassDef,
     insns: &'a [(Addr, Insn)],
-    frames: &'a [Option<Frame>],
+    types: &'a MethodTypes,
     /// Instruction index by address; `u32::MAX` inside an instruction.
     index: Vec<u32>,
     /// One label per instruction, bound at its first emitted byte.
@@ -197,10 +197,7 @@ impl Gen<'_, '_> {
     /// Categories `r` is valid in after instruction `i` (the pre-frame of `i + 1`,
     /// its only normal successor when `i` defines a register).
     fn post(&self, i: usize, r: Reg) -> u8 {
-        match self.frames.get(i + 1) {
-            Some(Some(f)) => f.regs[r as usize].cats,
-            _ => 0,
-        }
+        self.types.frame(i + 1).map_or(0, |f| f[r as usize].cats)
     }
 
     /// Stores the value of category `cat` on the stack into `dst`, or drops it when
@@ -232,15 +229,12 @@ impl Gen<'_, '_> {
         self.labels[self.index[addr as usize] as usize]
     }
 
-    fn ref_type(pre: &Frame, r: Reg) -> &RefType {
-        pre.regs[r as usize]
-            .ref_type
-            .as_ref()
-            .unwrap_or(&RefType::Unknown)
+    fn ref_type(pre: &[RegType], r: Reg) -> RefType {
+        pre[r as usize].ref_type.unwrap_or(RefType::Unknown)
     }
 
     /// Emits instruction `i`. Returns whether it emitted any code.
-    fn insn(&mut self, i: usize, pre: &Frame, ret: u8) -> Result<bool> {
+    fn insn(&mut self, i: usize, pre: &[RegType], ret: u8) -> Result<bool> {
         use Insn::*;
         let d = self.dex;
         match &self.insns[i].1 {
@@ -396,7 +390,7 @@ impl Gen<'_, '_> {
             }
             If { op, a, b, target } => {
                 let l = self.label(*target);
-                let common = pre.regs[*a as usize].cats & pre.regs[*b as usize].cats;
+                let common = pre[*a as usize].cats & pre[*b as usize].cats;
                 if common & INT != 0 {
                     self.load(INT, *a);
                     self.load(INT, *b);
@@ -413,7 +407,7 @@ impl Gen<'_, '_> {
             }
             IfZ { op, reg, target } => {
                 let l = self.label(*target);
-                if pre.regs[*reg as usize].cats & INT != 0 {
+                if pre[*reg as usize].cats & INT != 0 {
                     self.load(INT, *reg);
                     self.c.if_zero(cond(*op), l);
                 } else {
@@ -543,23 +537,30 @@ impl Gen<'_, '_> {
 
     /// Element (category, JVM type) of an array access, or `None` after emitting a
     /// `throw null` when the array is always null (the access throws an NPE).
-    fn elem(&mut self, pre: &Frame, kind: MemberKind, array: Reg) -> Result<Option<(u8, JType)>> {
+    fn elem(
+        &mut self,
+        pre: &[RegType],
+        kind: MemberKind,
+        array: Reg,
+    ) -> Result<Option<(u8, JType)>> {
         let t = Self::ref_type(pre, array);
-        if *t == RefType::Null {
+        if t == RefType::Null {
             self.c.aconst_null();
             self.c.athrow();
             return Ok(None);
         }
-        let v = array_elem(t, kind)
+        let cat = self
+            .types
+            .elem_cat(self.dex, t, kind)
             .ok_or_else(|| Error(format!("v{array} is an array of unknown type")))?;
         let et = match kind {
             MemberKind::Boolean => JType::Boolean,
             MemberKind::Byte => JType::Byte,
             MemberKind::Char => JType::Char,
             MemberKind::Short => JType::Short,
-            _ => jt(v.cats),
+            _ => jt(cat),
         };
-        Ok(Some((v.cats, et)))
+        Ok(Some((cat, et)))
     }
 
     /// Emits a field access (`opcode` is get/putstatic or get/putfield) and returns
@@ -611,16 +612,22 @@ impl Gen<'_, '_> {
         Ok(())
     }
 
-    fn fill_array_data(&mut self, pre: &Frame, array: Reg, w: u16, data: &[u8]) -> Result<()> {
+    fn fill_array_data(&mut self, pre: &[RegType], array: Reg, w: u16, data: &[u8]) -> Result<()> {
         // ponytail: unrolled, hits the 64 KB method limit on huge tables; move to a static data decode helper if the corpus shows it
-        let elem = match Self::ref_type(pre, array) {
+        let t = Self::ref_type(pre, array);
+        let desc = match t {
             RefType::Null => {
                 self.c.aconst_null();
                 self.c.athrow();
                 return Ok(());
             }
-            RefType::Known(t) if t.starts_with('[') => jtype_of_desc(&t[1..]),
-            t => return Err(Error(format!("fill-array-data on v{array} of type {t:?}"))),
+            RefType::Known(id) => self.types.desc(self.dex, id),
+            _ => "".into(),
+        };
+        let Some(elem) = desc.strip_prefix('[').map(jtype_of_desc) else {
+            return Err(Error(format!(
+                "fill-array-data on v{array} of type {t:?} {desc}"
+            )));
         };
         let ok = match elem {
             JType::Boolean | JType::Byte => w == 1,
