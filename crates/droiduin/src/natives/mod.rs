@@ -5,8 +5,11 @@ use std::{ffi::c_void, ptr};
 
 use jni::{JNIEnv, NativeMethod, objects::JClass, sys};
 
+mod message_queue;
+
 /// Binds the `native` methods of `droiduin.Native` (framework/src) to Rust.
 pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    message_queue::register(env)?;
     env.register_native_methods(
         "droiduin/Native",
         &[NativeMethod {

@@ -1,0 +1,573 @@
+package droiduin.app;
+
+import android.content.Context;
+import android.os.Looper;
+
+import java.io.File;
+
+/**
+ * The base {@link Context} of an app: package identity, data directories under the app's
+ * data dir ({@code ~/.droiduin/data/data/<pkg>/}), main looper and class loader. System
+ * services are not available yet ({@link #getSystemService} returns null), and resources
+ * are not wired yet. Members without a body here throw {@link droiduin.NotImplemented}.
+ */
+public final class ContextImpl extends Context {
+    private final String mPackageName;
+    private final String mApkPath;
+    private final File mDataDir;
+    private final ClassLoader mClassLoader;
+    private final Looper mMainLooper;
+    private Context mApplication;
+
+    ContextImpl(String packageName, String apkPath, File dataDir, ClassLoader classLoader,
+            Looper mainLooper) {
+        mPackageName = packageName;
+        mApkPath = apkPath;
+        mDataDir = dataDir;
+        mClassLoader = classLoader;
+        mMainLooper = mainLooper;
+    }
+
+    /** What {@link #getApplicationContext} returns, once the Application exists. */
+    void setApplication(Context application) {
+        mApplication = application;
+    }
+
+    /** {@code dir}, created if missing (as Android creates app directories on first use). */
+    private static File ensureDir(File dir) {
+        if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
+            android.util.Log.w("ContextImpl", "Unable to create directory " + dir);
+            return null;
+        }
+        return dir;
+    }
+
+    @Override
+    public boolean bindService(android.content.Intent p0, android.content.ServiceConnection p1, int p2) {
+        throw new droiduin.NotImplemented("android.content.Context#bindService(android.content.Intent,android.content.ServiceConnection,int)");
+    }
+
+    @Override
+    public int checkCallingOrSelfPermission(String p0) {
+        throw new droiduin.NotImplemented("android.content.Context#checkCallingOrSelfPermission(java.lang.String)");
+    }
+
+    @Override
+    public int checkCallingOrSelfUriPermission(android.net.Uri p0, int p1) {
+        throw new droiduin.NotImplemented("android.content.Context#checkCallingOrSelfUriPermission(android.net.Uri,int)");
+    }
+
+    @Override
+    public int checkCallingPermission(String p0) {
+        throw new droiduin.NotImplemented("android.content.Context#checkCallingPermission(java.lang.String)");
+    }
+
+    @Override
+    public int checkCallingUriPermission(android.net.Uri p0, int p1) {
+        throw new droiduin.NotImplemented("android.content.Context#checkCallingUriPermission(android.net.Uri,int)");
+    }
+
+    @Override
+    public int checkPermission(String p0, int p1, int p2) {
+        throw new droiduin.NotImplemented("android.content.Context#checkPermission(java.lang.String,int,int)");
+    }
+
+    @Override
+    public int checkSelfPermission(String p0) {
+        throw new droiduin.NotImplemented("android.content.Context#checkSelfPermission(java.lang.String)");
+    }
+
+    @Override
+    public int checkUriPermission(android.net.Uri p0, int p1, int p2, int p3) {
+        throw new droiduin.NotImplemented("android.content.Context#checkUriPermission(android.net.Uri,int,int,int)");
+    }
+
+    @Override
+    public int checkUriPermission(android.net.Uri p0, String p1, String p2, int p3, int p4, int p5) {
+        throw new droiduin.NotImplemented("android.content.Context#checkUriPermission(android.net.Uri,java.lang.String,java.lang.String,int,int,int)");
+    }
+
+    @Override
+    @Deprecated
+    public void clearWallpaper() throws java.io.IOException {
+        throw new droiduin.NotImplemented("android.content.Context#clearWallpaper()");
+    }
+
+    @Override
+    public android.content.Context createConfigurationContext(android.content.res.Configuration p0) {
+        throw new droiduin.NotImplemented("android.content.Context#createConfigurationContext(android.content.res.Configuration)");
+    }
+
+    @Override
+    public android.content.Context createContextForSplit(String p0) throws android.content.pm.PackageManager.NameNotFoundException {
+        throw new droiduin.NotImplemented("android.content.Context#createContextForSplit(java.lang.String)");
+    }
+
+    @Override
+    public android.content.Context createDeviceProtectedStorageContext() {
+        throw new droiduin.NotImplemented("android.content.Context#createDeviceProtectedStorageContext()");
+    }
+
+    @Override
+    public android.content.Context createDisplayContext(android.view.Display p0) {
+        throw new droiduin.NotImplemented("android.content.Context#createDisplayContext(android.view.Display)");
+    }
+
+    @Override
+    public android.content.Context createPackageContext(String p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException {
+        throw new droiduin.NotImplemented("android.content.Context#createPackageContext(java.lang.String,int)");
+    }
+
+    @Override
+    public String[] databaseList() {
+        throw new droiduin.NotImplemented("android.content.Context#databaseList()");
+    }
+
+    @Override
+    public boolean deleteDatabase(String p0) {
+        throw new droiduin.NotImplemented("android.content.Context#deleteDatabase(java.lang.String)");
+    }
+
+    @Override
+    public boolean deleteFile(String p0) {
+        throw new droiduin.NotImplemented("android.content.Context#deleteFile(java.lang.String)");
+    }
+
+    @Override
+    public boolean deleteSharedPreferences(String p0) {
+        throw new droiduin.NotImplemented("android.content.Context#deleteSharedPreferences(java.lang.String)");
+    }
+
+    @Override
+    public void enforceCallingOrSelfPermission(String p0, String p1) {
+        throw new droiduin.NotImplemented("android.content.Context#enforceCallingOrSelfPermission(java.lang.String,java.lang.String)");
+    }
+
+    @Override
+    public void enforceCallingOrSelfUriPermission(android.net.Uri p0, int p1, String p2) {
+        throw new droiduin.NotImplemented("android.content.Context#enforceCallingOrSelfUriPermission(android.net.Uri,int,java.lang.String)");
+    }
+
+    @Override
+    public void enforceCallingPermission(String p0, String p1) {
+        throw new droiduin.NotImplemented("android.content.Context#enforceCallingPermission(java.lang.String,java.lang.String)");
+    }
+
+    @Override
+    public void enforceCallingUriPermission(android.net.Uri p0, int p1, String p2) {
+        throw new droiduin.NotImplemented("android.content.Context#enforceCallingUriPermission(android.net.Uri,int,java.lang.String)");
+    }
+
+    @Override
+    public void enforcePermission(String p0, int p1, int p2, String p3) {
+        throw new droiduin.NotImplemented("android.content.Context#enforcePermission(java.lang.String,int,int,java.lang.String)");
+    }
+
+    @Override
+    public void enforceUriPermission(android.net.Uri p0, int p1, int p2, int p3, String p4) {
+        throw new droiduin.NotImplemented("android.content.Context#enforceUriPermission(android.net.Uri,int,int,int,java.lang.String)");
+    }
+
+    @Override
+    public void enforceUriPermission(android.net.Uri p0, String p1, String p2, int p3, int p4, int p5, String p6) {
+        throw new droiduin.NotImplemented("android.content.Context#enforceUriPermission(android.net.Uri,java.lang.String,java.lang.String,int,int,int,java.lang.String)");
+    }
+
+    @Override
+    public String[] fileList() {
+        throw new droiduin.NotImplemented("android.content.Context#fileList()");
+    }
+
+    @Override
+    public android.content.Context getApplicationContext() {
+        return mApplication;
+    }
+
+    @Override
+    public android.content.pm.ApplicationInfo getApplicationInfo() {
+        throw new droiduin.NotImplemented("android.content.Context#getApplicationInfo()");
+    }
+
+    @Override
+    public android.content.res.AssetManager getAssets() {
+        throw new droiduin.NotImplemented("android.content.Context#getAssets()");
+    }
+
+    @Override
+    public java.io.File getCacheDir() {
+        return ensureDir(new java.io.File(mDataDir, "cache"));
+    }
+
+    @Override
+    public ClassLoader getClassLoader() {
+        return mClassLoader;
+    }
+
+    @Override
+    public java.io.File getCodeCacheDir() {
+        return ensureDir(new java.io.File(mDataDir, "code_cache"));
+    }
+
+    @Override
+    public android.content.ContentResolver getContentResolver() {
+        throw new droiduin.NotImplemented("android.content.Context#getContentResolver()");
+    }
+
+    @Override
+    public java.io.File getDataDir() {
+        return mDataDir;
+    }
+
+    @Override
+    public java.io.File getDatabasePath(String p0) {
+        throw new droiduin.NotImplemented("android.content.Context#getDatabasePath(java.lang.String)");
+    }
+
+    @Override
+    public java.io.File getDir(String p0, int p1) {
+        throw new droiduin.NotImplemented("android.content.Context#getDir(java.lang.String,int)");
+    }
+
+    @Override
+    public java.io.File getExternalCacheDir() {
+        throw new droiduin.NotImplemented("android.content.Context#getExternalCacheDir()");
+    }
+
+    @Override
+    public java.io.File[] getExternalCacheDirs() {
+        throw new droiduin.NotImplemented("android.content.Context#getExternalCacheDirs()");
+    }
+
+    @Override
+    public java.io.File getExternalFilesDir(String p0) {
+        throw new droiduin.NotImplemented("android.content.Context#getExternalFilesDir(java.lang.String)");
+    }
+
+    @Override
+    public java.io.File[] getExternalFilesDirs(String p0) {
+        throw new droiduin.NotImplemented("android.content.Context#getExternalFilesDirs(java.lang.String)");
+    }
+
+    @Override
+    @Deprecated
+    public java.io.File[] getExternalMediaDirs() {
+        throw new droiduin.NotImplemented("android.content.Context#getExternalMediaDirs()");
+    }
+
+    @Override
+    public java.io.File getFileStreamPath(String p0) {
+        throw new droiduin.NotImplemented("android.content.Context#getFileStreamPath(java.lang.String)");
+    }
+
+    @Override
+    public java.io.File getFilesDir() {
+        return ensureDir(new java.io.File(mDataDir, "files"));
+    }
+
+    @Override
+    public android.os.Looper getMainLooper() {
+        return mMainLooper;
+    }
+
+    @Override
+    public java.io.File getNoBackupFilesDir() {
+        return ensureDir(new java.io.File(mDataDir, "no_backup"));
+    }
+
+    @Override
+    public java.io.File getObbDir() {
+        throw new droiduin.NotImplemented("android.content.Context#getObbDir()");
+    }
+
+    @Override
+    public java.io.File[] getObbDirs() {
+        throw new droiduin.NotImplemented("android.content.Context#getObbDirs()");
+    }
+
+    @Override
+    public String getPackageCodePath() {
+        return mApkPath;
+    }
+
+    @Override
+    public android.content.pm.PackageManager getPackageManager() {
+        throw new droiduin.NotImplemented("android.content.Context#getPackageManager()");
+    }
+
+    @Override
+    public String getPackageName() {
+        return mPackageName;
+    }
+
+    @Override
+    public String getPackageResourcePath() {
+        return mApkPath;
+    }
+
+    @Override
+    public android.content.res.Resources getResources() {
+        throw new droiduin.NotImplemented("android.content.Context#getResources()");
+    }
+
+    @Override
+    public android.content.SharedPreferences getSharedPreferences(String p0, int p1) {
+        throw new droiduin.NotImplemented("android.content.Context#getSharedPreferences(java.lang.String,int)");
+    }
+
+    @Override
+    public Object getSystemService(String name) {
+        return null;
+    }
+
+    @Override
+    public String getSystemServiceName(Class<?> serviceClass) {
+        return null;
+    }
+
+    @Override
+    public android.content.res.Resources.Theme getTheme() {
+        throw new droiduin.NotImplemented("android.content.Context#getTheme()");
+    }
+
+    @Override
+    @Deprecated
+    public android.graphics.drawable.Drawable getWallpaper() {
+        throw new droiduin.NotImplemented("android.content.Context#getWallpaper()");
+    }
+
+    @Override
+    @Deprecated
+    public int getWallpaperDesiredMinimumHeight() {
+        throw new droiduin.NotImplemented("android.content.Context#getWallpaperDesiredMinimumHeight()");
+    }
+
+    @Override
+    @Deprecated
+    public int getWallpaperDesiredMinimumWidth() {
+        throw new droiduin.NotImplemented("android.content.Context#getWallpaperDesiredMinimumWidth()");
+    }
+
+    @Override
+    public void grantUriPermission(String p0, android.net.Uri p1, int p2) {
+        throw new droiduin.NotImplemented("android.content.Context#grantUriPermission(java.lang.String,android.net.Uri,int)");
+    }
+
+    @Override
+    public boolean isDeviceProtectedStorage() {
+        throw new droiduin.NotImplemented("android.content.Context#isDeviceProtectedStorage()");
+    }
+
+    @Override
+    public boolean moveDatabaseFrom(android.content.Context p0, String p1) {
+        throw new droiduin.NotImplemented("android.content.Context#moveDatabaseFrom(android.content.Context,java.lang.String)");
+    }
+
+    @Override
+    public boolean moveSharedPreferencesFrom(android.content.Context p0, String p1) {
+        throw new droiduin.NotImplemented("android.content.Context#moveSharedPreferencesFrom(android.content.Context,java.lang.String)");
+    }
+
+    @Override
+    public java.io.FileInputStream openFileInput(String p0) throws java.io.FileNotFoundException {
+        throw new droiduin.NotImplemented("android.content.Context#openFileInput(java.lang.String)");
+    }
+
+    @Override
+    public java.io.FileOutputStream openFileOutput(String p0, int p1) throws java.io.FileNotFoundException {
+        throw new droiduin.NotImplemented("android.content.Context#openFileOutput(java.lang.String,int)");
+    }
+
+    @Override
+    public android.database.sqlite.SQLiteDatabase openOrCreateDatabase(String p0, int p1, android.database.sqlite.SQLiteDatabase.CursorFactory p2) {
+        throw new droiduin.NotImplemented("android.content.Context#openOrCreateDatabase(java.lang.String,int,android.database.sqlite.SQLiteDatabase.CursorFactory)");
+    }
+
+    @Override
+    public android.database.sqlite.SQLiteDatabase openOrCreateDatabase(String p0, int p1, android.database.sqlite.SQLiteDatabase.CursorFactory p2, android.database.DatabaseErrorHandler p3) {
+        throw new droiduin.NotImplemented("android.content.Context#openOrCreateDatabase(java.lang.String,int,android.database.sqlite.SQLiteDatabase.CursorFactory,android.database.DatabaseErrorHandler)");
+    }
+
+    @Override
+    @Deprecated
+    public android.graphics.drawable.Drawable peekWallpaper() {
+        throw new droiduin.NotImplemented("android.content.Context#peekWallpaper()");
+    }
+
+    @Override
+    public android.content.Intent registerReceiver(android.content.BroadcastReceiver p0, android.content.IntentFilter p1) {
+        throw new droiduin.NotImplemented("android.content.Context#registerReceiver(android.content.BroadcastReceiver,android.content.IntentFilter)");
+    }
+
+    @Override
+    public android.content.Intent registerReceiver(android.content.BroadcastReceiver p0, android.content.IntentFilter p1, int p2) {
+        throw new droiduin.NotImplemented("android.content.Context#registerReceiver(android.content.BroadcastReceiver,android.content.IntentFilter,int)");
+    }
+
+    @Override
+    public android.content.Intent registerReceiver(android.content.BroadcastReceiver p0, android.content.IntentFilter p1, String p2, android.os.Handler p3) {
+        throw new droiduin.NotImplemented("android.content.Context#registerReceiver(android.content.BroadcastReceiver,android.content.IntentFilter,java.lang.String,android.os.Handler)");
+    }
+
+    @Override
+    public android.content.Intent registerReceiver(android.content.BroadcastReceiver p0, android.content.IntentFilter p1, String p2, android.os.Handler p3, int p4) {
+        throw new droiduin.NotImplemented("android.content.Context#registerReceiver(android.content.BroadcastReceiver,android.content.IntentFilter,java.lang.String,android.os.Handler,int)");
+    }
+
+    @Override
+    @Deprecated
+    public void removeStickyBroadcast(android.content.Intent p0) {
+        throw new droiduin.NotImplemented("android.content.Context#removeStickyBroadcast(android.content.Intent)");
+    }
+
+    @Override
+    @Deprecated
+    public void removeStickyBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1) {
+        throw new droiduin.NotImplemented("android.content.Context#removeStickyBroadcastAsUser(android.content.Intent,android.os.UserHandle)");
+    }
+
+    @Override
+    public void revokeUriPermission(android.net.Uri p0, int p1) {
+        throw new droiduin.NotImplemented("android.content.Context#revokeUriPermission(android.net.Uri,int)");
+    }
+
+    @Override
+    public void revokeUriPermission(String p0, android.net.Uri p1, int p2) {
+        throw new droiduin.NotImplemented("android.content.Context#revokeUriPermission(java.lang.String,android.net.Uri,int)");
+    }
+
+    @Override
+    public void sendBroadcast(android.content.Intent p0) {
+        throw new droiduin.NotImplemented("android.content.Context#sendBroadcast(android.content.Intent)");
+    }
+
+    @Override
+    public void sendBroadcast(android.content.Intent p0, String p1) {
+        throw new droiduin.NotImplemented("android.content.Context#sendBroadcast(android.content.Intent,java.lang.String)");
+    }
+
+    @Override
+    public void sendBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1) {
+        throw new droiduin.NotImplemented("android.content.Context#sendBroadcastAsUser(android.content.Intent,android.os.UserHandle)");
+    }
+
+    @Override
+    public void sendBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, String p2) {
+        throw new droiduin.NotImplemented("android.content.Context#sendBroadcastAsUser(android.content.Intent,android.os.UserHandle,java.lang.String)");
+    }
+
+    @Override
+    public void sendOrderedBroadcast(android.content.Intent p0, String p1) {
+        throw new droiduin.NotImplemented("android.content.Context#sendOrderedBroadcast(android.content.Intent,java.lang.String)");
+    }
+
+    @Override
+    public void sendOrderedBroadcast(android.content.Intent p0, String p1, android.content.BroadcastReceiver p2, android.os.Handler p3, int p4, String p5, android.os.Bundle p6) {
+        throw new droiduin.NotImplemented("android.content.Context#sendOrderedBroadcast(android.content.Intent,java.lang.String,android.content.BroadcastReceiver,android.os.Handler,int,java.lang.String,android.os.Bundle)");
+    }
+
+    @Override
+    public void sendOrderedBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, String p2, android.content.BroadcastReceiver p3, android.os.Handler p4, int p5, String p6, android.os.Bundle p7) {
+        throw new droiduin.NotImplemented("android.content.Context#sendOrderedBroadcastAsUser(android.content.Intent,android.os.UserHandle,java.lang.String,android.content.BroadcastReceiver,android.os.Handler,int,java.lang.String,android.os.Bundle)");
+    }
+
+    @Override
+    @Deprecated
+    public void sendStickyBroadcast(android.content.Intent p0) {
+        throw new droiduin.NotImplemented("android.content.Context#sendStickyBroadcast(android.content.Intent)");
+    }
+
+    @Override
+    @Deprecated
+    public void sendStickyBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1) {
+        throw new droiduin.NotImplemented("android.content.Context#sendStickyBroadcastAsUser(android.content.Intent,android.os.UserHandle)");
+    }
+
+    @Override
+    @Deprecated
+    public void sendStickyOrderedBroadcast(android.content.Intent p0, android.content.BroadcastReceiver p1, android.os.Handler p2, int p3, String p4, android.os.Bundle p5) {
+        throw new droiduin.NotImplemented("android.content.Context#sendStickyOrderedBroadcast(android.content.Intent,android.content.BroadcastReceiver,android.os.Handler,int,java.lang.String,android.os.Bundle)");
+    }
+
+    @Override
+    @Deprecated
+    public void sendStickyOrderedBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, android.content.BroadcastReceiver p2, android.os.Handler p3, int p4, String p5, android.os.Bundle p6) {
+        throw new droiduin.NotImplemented("android.content.Context#sendStickyOrderedBroadcastAsUser(android.content.Intent,android.os.UserHandle,android.content.BroadcastReceiver,android.os.Handler,int,java.lang.String,android.os.Bundle)");
+    }
+
+    @Override
+    public void setTheme(int p0) {
+        throw new droiduin.NotImplemented("android.content.Context#setTheme(int)");
+    }
+
+    @Override
+    @Deprecated
+    public void setWallpaper(android.graphics.Bitmap p0) throws java.io.IOException {
+        throw new droiduin.NotImplemented("android.content.Context#setWallpaper(android.graphics.Bitmap)");
+    }
+
+    @Override
+    @Deprecated
+    public void setWallpaper(java.io.InputStream p0) throws java.io.IOException {
+        throw new droiduin.NotImplemented("android.content.Context#setWallpaper(java.io.InputStream)");
+    }
+
+    @Override
+    public void startActivities(android.content.Intent[] p0) {
+        throw new droiduin.NotImplemented("android.content.Context#startActivities(android.content.Intent[])");
+    }
+
+    @Override
+    public void startActivities(android.content.Intent[] p0, android.os.Bundle p1) {
+        throw new droiduin.NotImplemented("android.content.Context#startActivities(android.content.Intent[],android.os.Bundle)");
+    }
+
+    @Override
+    public void startActivity(android.content.Intent p0) {
+        throw new droiduin.NotImplemented("android.content.Context#startActivity(android.content.Intent)");
+    }
+
+    @Override
+    public void startActivity(android.content.Intent p0, android.os.Bundle p1) {
+        throw new droiduin.NotImplemented("android.content.Context#startActivity(android.content.Intent,android.os.Bundle)");
+    }
+
+    @Override
+    public android.content.ComponentName startForegroundService(android.content.Intent p0) {
+        throw new droiduin.NotImplemented("android.content.Context#startForegroundService(android.content.Intent)");
+    }
+
+    @Override
+    public boolean startInstrumentation(android.content.ComponentName p0, String p1, android.os.Bundle p2) {
+        throw new droiduin.NotImplemented("android.content.Context#startInstrumentation(android.content.ComponentName,java.lang.String,android.os.Bundle)");
+    }
+
+    @Override
+    public void startIntentSender(android.content.IntentSender p0, android.content.Intent p1, int p2, int p3, int p4) throws android.content.IntentSender.SendIntentException {
+        throw new droiduin.NotImplemented("android.content.Context#startIntentSender(android.content.IntentSender,android.content.Intent,int,int,int)");
+    }
+
+    @Override
+    public void startIntentSender(android.content.IntentSender p0, android.content.Intent p1, int p2, int p3, int p4, android.os.Bundle p5) throws android.content.IntentSender.SendIntentException {
+        throw new droiduin.NotImplemented("android.content.Context#startIntentSender(android.content.IntentSender,android.content.Intent,int,int,int,android.os.Bundle)");
+    }
+
+    @Override
+    public android.content.ComponentName startService(android.content.Intent p0) {
+        throw new droiduin.NotImplemented("android.content.Context#startService(android.content.Intent)");
+    }
+
+    @Override
+    public boolean stopService(android.content.Intent p0) {
+        throw new droiduin.NotImplemented("android.content.Context#stopService(android.content.Intent)");
+    }
+
+    @Override
+    public void unbindService(android.content.ServiceConnection p0) {
+        throw new droiduin.NotImplemented("android.content.Context#unbindService(android.content.ServiceConnection)");
+    }
+
+    @Override
+    public void unregisterReceiver(android.content.BroadcastReceiver p0) {
+        throw new droiduin.NotImplemented("android.content.Context#unregisterReceiver(android.content.BroadcastReceiver)");
+    }
+}

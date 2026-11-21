@@ -19,6 +19,10 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::{Result, USAGE, jvm::JvmClassInfo};
 
+/// Version of the translator's output. Bump it when translated classes change, so
+/// cached translations (`droiduin run`) are redone.
+pub(crate) const VERSION: u32 = 1;
+
 pub fn run(args: &[String]) -> Result<()> {
     let [input, output] = args else {
         return Err(USAGE.into());

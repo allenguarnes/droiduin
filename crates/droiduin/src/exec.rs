@@ -33,7 +33,8 @@ pub fn run(args: &[String]) -> Result<()> {
     run_main(&mut env, &main_class, &main_args)
 }
 
-fn run_main(env: &mut JNIEnv, class: &str, args: &[&String]) -> Result<()> {
+/// Registers the natives, then calls `class.main(args)` (`class` in internal form).
+pub(crate) fn run_main(env: &mut JNIEnv, class: &str, args: &[&String]) -> Result<()> {
     let result = (|| -> jni::errors::Result<()> {
         natives::register(env)?;
         let cls = env.find_class(class)?;

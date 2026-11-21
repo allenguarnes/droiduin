@@ -1,0 +1,1118 @@
+package android.app;
+
+/**
+ * An activity: one focused thing the user can do. Its lifecycle is driven by
+ * {@code droiduin.app.Launcher}. Each lifecycle method sets {@code mCalled}; an override
+ * that does not call through to super fails with {@link android.util.SuperNotCalledException},
+ * as on Android. Members without a body here throw {@link droiduin.NotImplemented}.
+ */
+public class Activity extends android.view.ContextThemeWrapper implements android.content.ComponentCallbacks2, android.view.KeyEvent.Callback, android.view.LayoutInflater.Factory2, android.view.View.OnCreateContextMenuListener, android.view.Window.Callback {
+    public static final int DEFAULT_KEYS_DIALER = 1;
+    public static final int DEFAULT_KEYS_DISABLE = 0;
+    public static final int DEFAULT_KEYS_SEARCH_GLOBAL = 4;
+    public static final int DEFAULT_KEYS_SEARCH_LOCAL = 3;
+    public static final int DEFAULT_KEYS_SHORTCUT = 2;
+    protected static final int[] FOCUSED_STATE_SET = null;
+    public static final int FULLSCREEN_MODE_REQUEST_ENTER = 1;
+    public static final int FULLSCREEN_MODE_REQUEST_EXIT = 0;
+    public static final int OVERRIDE_TRANSITION_CLOSE = 1;
+    public static final int OVERRIDE_TRANSITION_OPEN = 0;
+    public static final int RESULT_CANCELED = 0;
+    public static final int RESULT_FIRST_USER = 1;
+    public static final int RESULT_OK = -1;
+    public Activity() {
+    }
+    public void addContentView(android.view.View p0, android.view.ViewGroup.LayoutParams p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#addContentView(android.view.View,android.view.ViewGroup.LayoutParams)");
+    }
+    public void clearOverrideActivityTransition(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#clearOverrideActivityTransition(int)");
+    }
+    public void closeContextMenu() {
+        throw new droiduin.NotImplemented("android.app.Activity#closeContextMenu()");
+    }
+    public void closeOptionsMenu() {
+        throw new droiduin.NotImplemented("android.app.Activity#closeOptionsMenu()");
+    }
+    public android.app.PendingIntent createPendingResult(int p0, android.content.Intent p1, int p2) {
+        throw new droiduin.NotImplemented("android.app.Activity#createPendingResult(int,android.content.Intent,int)");
+    }
+    @Deprecated public final void dismissDialog(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#dismissDialog(int)");
+    }
+    public final void dismissKeyboardShortcutsHelper() {
+        throw new droiduin.NotImplemented("android.app.Activity#dismissKeyboardShortcutsHelper()");
+    }
+    public boolean dispatchGenericMotionEvent(android.view.MotionEvent p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#dispatchGenericMotionEvent(android.view.MotionEvent)");
+    }
+    public boolean dispatchKeyEvent(android.view.KeyEvent p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#dispatchKeyEvent(android.view.KeyEvent)");
+    }
+    public boolean dispatchKeyShortcutEvent(android.view.KeyEvent p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#dispatchKeyShortcutEvent(android.view.KeyEvent)");
+    }
+    public boolean dispatchPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#dispatchPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent)");
+    }
+    public boolean dispatchTouchEvent(android.view.MotionEvent p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#dispatchTouchEvent(android.view.MotionEvent)");
+    }
+    public boolean dispatchTrackballEvent(android.view.MotionEvent p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#dispatchTrackballEvent(android.view.MotionEvent)");
+    }
+    public void dump(String p0, java.io.FileDescriptor p1, java.io.PrintWriter p2, String[] p3) {
+        throw new droiduin.NotImplemented("android.app.Activity#dump(java.lang.String,java.io.FileDescriptor,java.io.PrintWriter,java.lang.String[])");
+    }
+    @Deprecated public void enterPictureInPictureMode() {
+        throw new droiduin.NotImplemented("android.app.Activity#enterPictureInPictureMode()");
+    }
+    public boolean enterPictureInPictureMode(android.app.PictureInPictureParams p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#enterPictureInPictureMode(android.app.PictureInPictureParams)");
+    }
+    public <T extends android.view.View> T findViewById(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#findViewById(int)");
+    }
+    public void finish() {
+        // One finish request per activity: the launcher tears it down once.
+        if (mFinished) {
+            return;
+        }
+        mFinished = true;
+        if (mFinishRequest != null) {
+            mFinishRequest.run();
+        }
+    }
+    public void finishActivity(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#finishActivity(int)");
+    }
+    @Deprecated public void finishActivityFromChild(android.app.Activity p0, int p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#finishActivityFromChild(android.app.Activity,int)");
+    }
+    public void finishAffinity() {
+        finish();
+    }
+    public void finishAfterTransition() {
+        finish();
+    }
+    public void finishAndRemoveTask() {
+        finish();
+    }
+    @Deprecated public void finishFromChild(android.app.Activity p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#finishFromChild(android.app.Activity)");
+    }
+    public android.app.ActionBar getActionBar() {
+        throw new droiduin.NotImplemented("android.app.Activity#getActionBar()");
+    }
+    public final android.app.Application getApplication() {
+        return mApplication;
+    }
+    public android.app.ComponentCaller getCaller() {
+        throw new droiduin.NotImplemented("android.app.Activity#getCaller()");
+    }
+    public android.content.ComponentName getCallingActivity() {
+        return null;
+    }
+    public String getCallingPackage() {
+        return null;
+    }
+    public int getChangingConfigurations() {
+        return 0;
+    }
+    public android.content.ComponentName getComponentName() {
+        return mComponent;
+    }
+    public android.transition.Scene getContentScene() {
+        throw new droiduin.NotImplemented("android.app.Activity#getContentScene()");
+    }
+    public android.transition.TransitionManager getContentTransitionManager() {
+        throw new droiduin.NotImplemented("android.app.Activity#getContentTransitionManager()");
+    }
+    public android.app.ComponentCaller getCurrentCaller() {
+        throw new droiduin.NotImplemented("android.app.Activity#getCurrentCaller()");
+    }
+    public android.view.View getCurrentFocus() {
+        throw new droiduin.NotImplemented("android.app.Activity#getCurrentFocus()");
+    }
+    @Deprecated public android.app.FragmentManager getFragmentManager() {
+        throw new droiduin.NotImplemented("android.app.Activity#getFragmentManager()");
+    }
+    public android.app.ComponentCaller getInitialCaller() {
+        throw new droiduin.NotImplemented("android.app.Activity#getInitialCaller()");
+    }
+    public android.content.Intent getIntent() {
+        return mIntent;
+    }
+    public Object getLastNonConfigurationInstance() {
+        throw new droiduin.NotImplemented("android.app.Activity#getLastNonConfigurationInstance()");
+    }
+    public String getLaunchedFromPackage() {
+        throw new droiduin.NotImplemented("android.app.Activity#getLaunchedFromPackage()");
+    }
+    public int getLaunchedFromUid() {
+        throw new droiduin.NotImplemented("android.app.Activity#getLaunchedFromUid()");
+    }
+    public android.view.LayoutInflater getLayoutInflater() {
+        throw new droiduin.NotImplemented("android.app.Activity#getLayoutInflater()");
+    }
+    @Deprecated public android.app.LoaderManager getLoaderManager() {
+        throw new droiduin.NotImplemented("android.app.Activity#getLoaderManager()");
+    }
+    public String getLocalClassName() {
+        final String pkg = getPackageName();
+        final String cls = mComponent.getClassName();
+        int packageLen = pkg.length();
+        if (!cls.startsWith(pkg) || cls.length() <= packageLen || cls.charAt(packageLen) != '.') {
+            return cls;
+        }
+        return cls.substring(packageLen + 1);
+    }
+    public int getMaxNumPictureInPictureActions() {
+        throw new droiduin.NotImplemented("android.app.Activity#getMaxNumPictureInPictureActions()");
+    }
+    public final android.media.session.MediaController getMediaController() {
+        throw new droiduin.NotImplemented("android.app.Activity#getMediaController()");
+    }
+    public android.view.MenuInflater getMenuInflater() {
+        throw new droiduin.NotImplemented("android.app.Activity#getMenuInflater()");
+    }
+    public android.window.OnBackInvokedDispatcher getOnBackInvokedDispatcher() {
+        throw new droiduin.NotImplemented("android.app.Activity#getOnBackInvokedDispatcher()");
+    }
+    @Deprecated public final android.app.Activity getParent() {
+        return null;
+    }
+    public android.content.Intent getParentActivityIntent() {
+        throw new droiduin.NotImplemented("android.app.Activity#getParentActivityIntent()");
+    }
+    public android.content.SharedPreferences getPreferences(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#getPreferences(int)");
+    }
+    public android.net.Uri getReferrer() {
+        throw new droiduin.NotImplemented("android.app.Activity#getReferrer()");
+    }
+    public int getRequestedOrientation() {
+        throw new droiduin.NotImplemented("android.app.Activity#getRequestedOrientation()");
+    }
+    public final android.view.SearchEvent getSearchEvent() {
+        throw new droiduin.NotImplemented("android.app.Activity#getSearchEvent()");
+    }
+    public final android.window.SplashScreen getSplashScreen() {
+        throw new droiduin.NotImplemented("android.app.Activity#getSplashScreen()");
+    }
+    public int getTaskId() {
+        throw new droiduin.NotImplemented("android.app.Activity#getTaskId()");
+    }
+    public final CharSequence getTitle() {
+        return mTitle;
+    }
+    public final int getTitleColor() {
+        return mTitleColor;
+    }
+    public android.app.VoiceInteractor getVoiceInteractor() {
+        throw new droiduin.NotImplemented("android.app.Activity#getVoiceInteractor()");
+    }
+    public final int getVolumeControlStream() {
+        throw new droiduin.NotImplemented("android.app.Activity#getVolumeControlStream()");
+    }
+    public android.view.Window getWindow() {
+        throw new droiduin.NotImplemented("android.app.Activity#getWindow()");
+    }
+    public android.view.WindowManager getWindowManager() {
+        throw new droiduin.NotImplemented("android.app.Activity#getWindowManager()");
+    }
+    public boolean hasWindowFocus() {
+        throw new droiduin.NotImplemented("android.app.Activity#hasWindowFocus()");
+    }
+    public void invalidateOptionsMenu() {
+        throw new droiduin.NotImplemented("android.app.Activity#invalidateOptionsMenu()");
+    }
+    public boolean isActivityTransitionRunning() {
+        throw new droiduin.NotImplemented("android.app.Activity#isActivityTransitionRunning()");
+    }
+    public boolean isChangingConfigurations() {
+        return false;
+    }
+    @Deprecated public final boolean isChild() {
+        return false;
+    }
+    public boolean isDestroyed() {
+        return mDestroyed;
+    }
+    public boolean isFinishing() {
+        return mFinished;
+    }
+    public boolean isImmersive() {
+        throw new droiduin.NotImplemented("android.app.Activity#isImmersive()");
+    }
+    public boolean isInMultiWindowMode() {
+        throw new droiduin.NotImplemented("android.app.Activity#isInMultiWindowMode()");
+    }
+    public boolean isInPictureInPictureMode() {
+        throw new droiduin.NotImplemented("android.app.Activity#isInPictureInPictureMode()");
+    }
+    public boolean isLaunchedFromBubble() {
+        throw new droiduin.NotImplemented("android.app.Activity#isLaunchedFromBubble()");
+    }
+    public boolean isLocalVoiceInteractionSupported() {
+        throw new droiduin.NotImplemented("android.app.Activity#isLocalVoiceInteractionSupported()");
+    }
+    public boolean isTaskRoot() {
+        return true;
+    }
+    public boolean isVoiceInteraction() {
+        throw new droiduin.NotImplemented("android.app.Activity#isVoiceInteraction()");
+    }
+    public boolean isVoiceInteractionRoot() {
+        throw new droiduin.NotImplemented("android.app.Activity#isVoiceInteractionRoot()");
+    }
+    @Deprecated public final android.database.Cursor managedQuery(android.net.Uri p0, String[] p1, String p2, String[] p3, String p4) {
+        throw new droiduin.NotImplemented("android.app.Activity#managedQuery(android.net.Uri,java.lang.String[],java.lang.String,java.lang.String[],java.lang.String)");
+    }
+    public boolean moveTaskToBack(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#moveTaskToBack(boolean)");
+    }
+    public boolean navigateUpTo(android.content.Intent p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#navigateUpTo(android.content.Intent)");
+    }
+    @Deprecated public boolean navigateUpToFromChild(android.app.Activity p0, android.content.Intent p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#navigateUpToFromChild(android.app.Activity,android.content.Intent)");
+    }
+    public void onActionModeFinished(android.view.ActionMode p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onActionModeFinished(android.view.ActionMode)");
+    }
+    public void onActionModeStarted(android.view.ActionMode p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onActionModeStarted(android.view.ActionMode)");
+    }
+    public void onActivityReenter(int p0, android.content.Intent p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onActivityReenter(int,android.content.Intent)");
+    }
+    protected void onActivityResult(int p0, int p1, android.content.Intent p2) {
+        throw new droiduin.NotImplemented("android.app.Activity#onActivityResult(int,int,android.content.Intent)");
+    }
+    public void onActivityResult(int p0, int p1, android.content.Intent p2, android.app.ComponentCaller p3) {
+        throw new droiduin.NotImplemented("android.app.Activity#onActivityResult(int,int,android.content.Intent,android.app.ComponentCaller)");
+    }
+    @Deprecated public void onAttachFragment(android.app.Fragment p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onAttachFragment(android.app.Fragment)");
+    }
+    public void onAttachedToWindow() {
+    }
+    @Deprecated public void onBackPressed() {
+        throw new droiduin.NotImplemented("android.app.Activity#onBackPressed()");
+    }
+    protected void onChildTitleChanged(android.app.Activity p0, CharSequence p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onChildTitleChanged(android.app.Activity,java.lang.CharSequence)");
+    }
+    public void onConfigurationChanged(android.content.res.Configuration p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onConfigurationChanged(android.content.res.Configuration)");
+    }
+    public void onContentChanged() {
+    }
+    public boolean onContextItemSelected(android.view.MenuItem p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onContextItemSelected(android.view.MenuItem)");
+    }
+    public void onContextMenuClosed(android.view.Menu p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onContextMenuClosed(android.view.Menu)");
+    }
+    protected void onCreate(android.os.Bundle savedInstanceState) {
+        dispatch(CREATED, savedInstanceState);
+        mCalled = true;
+    }
+    public void onCreate(android.os.Bundle savedInstanceState, android.os.PersistableBundle persistentState) {
+        onCreate(savedInstanceState);
+    }
+    public void onCreateContextMenu(android.view.ContextMenu p0, android.view.View p1, android.view.ContextMenu.ContextMenuInfo p2) {
+        throw new droiduin.NotImplemented("android.app.Activity#onCreateContextMenu(android.view.ContextMenu,android.view.View,android.view.ContextMenu.ContextMenuInfo)");
+    }
+    public CharSequence onCreateDescription() {
+        throw new droiduin.NotImplemented("android.app.Activity#onCreateDescription()");
+    }
+    @Deprecated protected android.app.Dialog onCreateDialog(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onCreateDialog(int)");
+    }
+    @Deprecated protected android.app.Dialog onCreateDialog(int p0, android.os.Bundle p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onCreateDialog(int,android.os.Bundle)");
+    }
+    public void onCreateNavigateUpTaskStack(android.app.TaskStackBuilder p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onCreateNavigateUpTaskStack(android.app.TaskStackBuilder)");
+    }
+    public boolean onCreateOptionsMenu(android.view.Menu p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onCreateOptionsMenu(android.view.Menu)");
+    }
+    public boolean onCreatePanelMenu(int p0, android.view.Menu p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onCreatePanelMenu(int,android.view.Menu)");
+    }
+    public android.view.View onCreatePanelView(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onCreatePanelView(int)");
+    }
+    @Deprecated public boolean onCreateThumbnail(android.graphics.Bitmap p0, android.graphics.Canvas p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onCreateThumbnail(android.graphics.Bitmap,android.graphics.Canvas)");
+    }
+    public android.view.View onCreateView(String p0, android.content.Context p1, android.util.AttributeSet p2) {
+        throw new droiduin.NotImplemented("android.app.Activity#onCreateView(java.lang.String,android.content.Context,android.util.AttributeSet)");
+    }
+    public android.view.View onCreateView(android.view.View p0, String p1, android.content.Context p2, android.util.AttributeSet p3) {
+        throw new droiduin.NotImplemented("android.app.Activity#onCreateView(android.view.View,java.lang.String,android.content.Context,android.util.AttributeSet)");
+    }
+    protected void onDestroy() {
+        mCalled = true;
+        dispatch(DESTROYED, null);
+    }
+    public void onDetachedFromWindow() {
+    }
+    public void onEnterAnimationComplete() {
+        throw new droiduin.NotImplemented("android.app.Activity#onEnterAnimationComplete()");
+    }
+    public boolean onGenericMotionEvent(android.view.MotionEvent p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onGenericMotionEvent(android.view.MotionEvent)");
+    }
+    public void onGetDirectActions(android.os.CancellationSignal p0, java.util.function.Consumer<java.util.List<android.app.DirectAction>> p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onGetDirectActions(android.os.CancellationSignal,java.util.function.Consumer)");
+    }
+    public boolean onKeyDown(int p0, android.view.KeyEvent p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onKeyDown(int,android.view.KeyEvent)");
+    }
+    public boolean onKeyLongPress(int p0, android.view.KeyEvent p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onKeyLongPress(int,android.view.KeyEvent)");
+    }
+    public boolean onKeyMultiple(int p0, int p1, android.view.KeyEvent p2) {
+        throw new droiduin.NotImplemented("android.app.Activity#onKeyMultiple(int,int,android.view.KeyEvent)");
+    }
+    public boolean onKeyShortcut(int p0, android.view.KeyEvent p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onKeyShortcut(int,android.view.KeyEvent)");
+    }
+    public boolean onKeyUp(int p0, android.view.KeyEvent p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onKeyUp(int,android.view.KeyEvent)");
+    }
+    public void onLocalVoiceInteractionStarted() {
+        throw new droiduin.NotImplemented("android.app.Activity#onLocalVoiceInteractionStarted()");
+    }
+    public void onLocalVoiceInteractionStopped() {
+        throw new droiduin.NotImplemented("android.app.Activity#onLocalVoiceInteractionStopped()");
+    }
+    public void onLowMemory() {
+        throw new droiduin.NotImplemented("android.app.Activity#onLowMemory()");
+    }
+    public boolean onMenuItemSelected(int p0, android.view.MenuItem p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onMenuItemSelected(int,android.view.MenuItem)");
+    }
+    public boolean onMenuOpened(int p0, android.view.Menu p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onMenuOpened(int,android.view.Menu)");
+    }
+    public void onMultiWindowModeChanged(boolean p0, android.content.res.Configuration p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onMultiWindowModeChanged(boolean,android.content.res.Configuration)");
+    }
+    @Deprecated public void onMultiWindowModeChanged(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onMultiWindowModeChanged(boolean)");
+    }
+    public boolean onNavigateUp() {
+        throw new droiduin.NotImplemented("android.app.Activity#onNavigateUp()");
+    }
+    @Deprecated public boolean onNavigateUpFromChild(android.app.Activity p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onNavigateUpFromChild(android.app.Activity)");
+    }
+    protected void onNewIntent(android.content.Intent p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onNewIntent(android.content.Intent)");
+    }
+    public void onNewIntent(android.content.Intent p0, android.app.ComponentCaller p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onNewIntent(android.content.Intent,android.app.ComponentCaller)");
+    }
+    public boolean onOptionsItemSelected(android.view.MenuItem p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onOptionsItemSelected(android.view.MenuItem)");
+    }
+    public void onOptionsMenuClosed(android.view.Menu p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onOptionsMenuClosed(android.view.Menu)");
+    }
+    public void onPanelClosed(int p0, android.view.Menu p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onPanelClosed(int,android.view.Menu)");
+    }
+    protected void onPause() {
+        dispatch(PAUSED, null);
+        mCalled = true;
+    }
+    public void onPerformDirectAction(String p0, android.os.Bundle p1, android.os.CancellationSignal p2, java.util.function.Consumer<android.os.Bundle> p3) {
+        throw new droiduin.NotImplemented("android.app.Activity#onPerformDirectAction(java.lang.String,android.os.Bundle,android.os.CancellationSignal,java.util.function.Consumer)");
+    }
+    public void onPictureInPictureModeChanged(boolean p0, android.content.res.Configuration p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onPictureInPictureModeChanged(boolean,android.content.res.Configuration)");
+    }
+    @Deprecated public void onPictureInPictureModeChanged(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onPictureInPictureModeChanged(boolean)");
+    }
+    public boolean onPictureInPictureRequested() {
+        throw new droiduin.NotImplemented("android.app.Activity#onPictureInPictureRequested()");
+    }
+    public void onPictureInPictureUiStateChanged(android.app.PictureInPictureUiState p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onPictureInPictureUiStateChanged(android.app.PictureInPictureUiState)");
+    }
+    protected void onPostCreate(android.os.Bundle savedInstanceState) {
+        mCalled = true;
+    }
+    public void onPostCreate(android.os.Bundle savedInstanceState, android.os.PersistableBundle persistentState) {
+        onPostCreate(savedInstanceState);
+    }
+    protected void onPostResume() {
+        mCalled = true;
+    }
+    @Deprecated protected void onPrepareDialog(int p0, android.app.Dialog p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onPrepareDialog(int,android.app.Dialog)");
+    }
+    @Deprecated protected void onPrepareDialog(int p0, android.app.Dialog p1, android.os.Bundle p2) {
+        throw new droiduin.NotImplemented("android.app.Activity#onPrepareDialog(int,android.app.Dialog,android.os.Bundle)");
+    }
+    public void onPrepareNavigateUpTaskStack(android.app.TaskStackBuilder p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onPrepareNavigateUpTaskStack(android.app.TaskStackBuilder)");
+    }
+    public boolean onPrepareOptionsMenu(android.view.Menu p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onPrepareOptionsMenu(android.view.Menu)");
+    }
+    public boolean onPreparePanel(int p0, android.view.View p1, android.view.Menu p2) {
+        throw new droiduin.NotImplemented("android.app.Activity#onPreparePanel(int,android.view.View,android.view.Menu)");
+    }
+    public void onProvideAssistContent(android.app.assist.AssistContent p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onProvideAssistContent(android.app.assist.AssistContent)");
+    }
+    public void onProvideAssistData(android.os.Bundle p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onProvideAssistData(android.os.Bundle)");
+    }
+    public void onProvideKeyboardShortcuts(java.util.List<android.view.KeyboardShortcutGroup> p0, android.view.Menu p1, int p2) {
+        throw new droiduin.NotImplemented("android.app.Activity#onProvideKeyboardShortcuts(java.util.List,android.view.Menu,int)");
+    }
+    public android.net.Uri onProvideReferrer() {
+        throw new droiduin.NotImplemented("android.app.Activity#onProvideReferrer()");
+    }
+    public void onRequestPermissionsResult(int p0, String[] p1, int[] p2) {
+        throw new droiduin.NotImplemented("android.app.Activity#onRequestPermissionsResult(int,java.lang.String[],int[])");
+    }
+    public void onRequestPermissionsResult(int p0, String[] p1, int[] p2, int p3) {
+        throw new droiduin.NotImplemented("android.app.Activity#onRequestPermissionsResult(int,java.lang.String[],int[],int)");
+    }
+    protected void onRestart() {
+        mCalled = true;
+    }
+    protected void onRestoreInstanceState(android.os.Bundle p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onRestoreInstanceState(android.os.Bundle)");
+    }
+    public void onRestoreInstanceState(android.os.Bundle p0, android.os.PersistableBundle p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onRestoreInstanceState(android.os.Bundle,android.os.PersistableBundle)");
+    }
+    protected void onResume() {
+        dispatch(RESUMED, null);
+        mCalled = true;
+    }
+    public Object onRetainNonConfigurationInstance() {
+        throw new droiduin.NotImplemented("android.app.Activity#onRetainNonConfigurationInstance()");
+    }
+    protected void onSaveInstanceState(android.os.Bundle p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onSaveInstanceState(android.os.Bundle)");
+    }
+    public void onSaveInstanceState(android.os.Bundle p0, android.os.PersistableBundle p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onSaveInstanceState(android.os.Bundle,android.os.PersistableBundle)");
+    }
+    public boolean onSearchRequested(android.view.SearchEvent p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onSearchRequested(android.view.SearchEvent)");
+    }
+    public boolean onSearchRequested() {
+        throw new droiduin.NotImplemented("android.app.Activity#onSearchRequested()");
+    }
+    protected void onStart() {
+        dispatch(STARTED, null);
+        mCalled = true;
+    }
+    @Deprecated public void onStateNotSaved() {
+        throw new droiduin.NotImplemented("android.app.Activity#onStateNotSaved()");
+    }
+    protected void onStop() {
+        dispatch(STOPPED, null);
+        mCalled = true;
+    }
+    protected void onTitleChanged(CharSequence p0, int p1) {
+    }
+    public void onTopResumedActivityChanged(boolean p0) {
+    }
+    public boolean onTouchEvent(android.view.MotionEvent p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onTouchEvent(android.view.MotionEvent)");
+    }
+    public boolean onTrackballEvent(android.view.MotionEvent p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onTrackballEvent(android.view.MotionEvent)");
+    }
+    public void onTrimMemory(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onTrimMemory(int)");
+    }
+    public void onUserInteraction() {
+        throw new droiduin.NotImplemented("android.app.Activity#onUserInteraction()");
+    }
+    protected void onUserLeaveHint() {
+    }
+    @Deprecated public void onVisibleBehindCanceled() {
+        throw new droiduin.NotImplemented("android.app.Activity#onVisibleBehindCanceled()");
+    }
+    public void onWindowAttributesChanged(android.view.WindowManager.LayoutParams p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onWindowAttributesChanged(android.view.WindowManager.LayoutParams)");
+    }
+    public void onWindowFocusChanged(boolean p0) {
+    }
+    public android.view.ActionMode onWindowStartingActionMode(android.view.ActionMode.Callback p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#onWindowStartingActionMode(android.view.ActionMode.Callback)");
+    }
+    public android.view.ActionMode onWindowStartingActionMode(android.view.ActionMode.Callback p0, int p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#onWindowStartingActionMode(android.view.ActionMode.Callback,int)");
+    }
+    public void openContextMenu(android.view.View p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#openContextMenu(android.view.View)");
+    }
+    public void openOptionsMenu() {
+        throw new droiduin.NotImplemented("android.app.Activity#openOptionsMenu()");
+    }
+    public void overrideActivityTransition(int p0, int p1, int p2) {
+        throw new droiduin.NotImplemented("android.app.Activity#overrideActivityTransition(int,int,int)");
+    }
+    public void overrideActivityTransition(int p0, int p1, int p2, int p3) {
+        throw new droiduin.NotImplemented("android.app.Activity#overrideActivityTransition(int,int,int,int)");
+    }
+    @Deprecated public void overridePendingTransition(int p0, int p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#overridePendingTransition(int,int)");
+    }
+    @Deprecated public void overridePendingTransition(int p0, int p1, int p2) {
+        throw new droiduin.NotImplemented("android.app.Activity#overridePendingTransition(int,int,int)");
+    }
+    public void postponeEnterTransition() {
+        throw new droiduin.NotImplemented("android.app.Activity#postponeEnterTransition()");
+    }
+    public void recreate() {
+        throw new droiduin.NotImplemented("android.app.Activity#recreate()");
+    }
+    public void registerActivityLifecycleCallbacks(android.app.Application.ActivityLifecycleCallbacks callback) {
+        synchronized (mActivityLifecycleCallbacks) {
+            mActivityLifecycleCallbacks.add(callback);
+        }
+    }
+    public void registerForContextMenu(android.view.View p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#registerForContextMenu(android.view.View)");
+    }
+    public void registerScreenCaptureCallback(java.util.concurrent.Executor p0, android.app.Activity.ScreenCaptureCallback p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#registerScreenCaptureCallback(java.util.concurrent.Executor,android.app.Activity.ScreenCaptureCallback)");
+    }
+    public boolean releaseInstance() {
+        throw new droiduin.NotImplemented("android.app.Activity#releaseInstance()");
+    }
+    @Deprecated public final void removeDialog(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#removeDialog(int)");
+    }
+    public void reportFullyDrawn() {
+        throw new droiduin.NotImplemented("android.app.Activity#reportFullyDrawn()");
+    }
+    public android.view.DragAndDropPermissions requestDragAndDropPermissions(android.view.DragEvent p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#requestDragAndDropPermissions(android.view.DragEvent)");
+    }
+    public void requestFullscreenMode(int p0, android.os.OutcomeReceiver<java.lang.Void, java.lang.Throwable> p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#requestFullscreenMode(int,android.os.OutcomeReceiver)");
+    }
+    public final void requestOpenInBrowserEducation() {
+        throw new droiduin.NotImplemented("android.app.Activity#requestOpenInBrowserEducation()");
+    }
+    public final void requestPermissions(String[] p0, int p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#requestPermissions(java.lang.String[],int)");
+    }
+    public final void requestPermissions(String[] p0, int p1, int p2) {
+        throw new droiduin.NotImplemented("android.app.Activity#requestPermissions(java.lang.String[],int,int)");
+    }
+    public final void requestShowKeyboardShortcuts() {
+        throw new droiduin.NotImplemented("android.app.Activity#requestShowKeyboardShortcuts()");
+    }
+    @Deprecated public boolean requestVisibleBehind(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#requestVisibleBehind(boolean)");
+    }
+    public final boolean requestWindowFeature(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#requestWindowFeature(int)");
+    }
+    public final <T extends android.view.View> T requireViewById(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#requireViewById(int)");
+    }
+    public final void runOnUiThread(Runnable action) {
+        if (Thread.currentThread() != mUiThread) {
+            mHandler.post(action);
+        } else {
+            action.run();
+        }
+    }
+    public void setActionBar(android.widget.Toolbar p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setActionBar(android.widget.Toolbar)");
+    }
+    public void setAllowCrossUidActivitySwitchFromBelow(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setAllowCrossUidActivitySwitchFromBelow(boolean)");
+    }
+    public void setContentTransitionManager(android.transition.TransitionManager p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setContentTransitionManager(android.transition.TransitionManager)");
+    }
+    public void setContentView(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setContentView(int)");
+    }
+    public void setContentView(android.view.View p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setContentView(android.view.View)");
+    }
+    public void setContentView(android.view.View p0, android.view.ViewGroup.LayoutParams p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#setContentView(android.view.View,android.view.ViewGroup.LayoutParams)");
+    }
+    public final void setDefaultKeyMode(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setDefaultKeyMode(int)");
+    }
+    public void setEnterSharedElementCallback(android.app.SharedElementCallback p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setEnterSharedElementCallback(android.app.SharedElementCallback)");
+    }
+    public void setExitSharedElementCallback(android.app.SharedElementCallback p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setExitSharedElementCallback(android.app.SharedElementCallback)");
+    }
+    public final void setFeatureDrawable(int p0, android.graphics.drawable.Drawable p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#setFeatureDrawable(int,android.graphics.drawable.Drawable)");
+    }
+    public final void setFeatureDrawableAlpha(int p0, int p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#setFeatureDrawableAlpha(int,int)");
+    }
+    public final void setFeatureDrawableResource(int p0, int p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#setFeatureDrawableResource(int,int)");
+    }
+    public final void setFeatureDrawableUri(int p0, android.net.Uri p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#setFeatureDrawableUri(int,android.net.Uri)");
+    }
+    public void setFinishOnTouchOutside(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setFinishOnTouchOutside(boolean)");
+    }
+    public void setImmersive(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setImmersive(boolean)");
+    }
+    public void setInheritShowWhenLocked(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setInheritShowWhenLocked(boolean)");
+    }
+    public void setIntent(android.content.Intent newIntent) {
+        mIntent = newIntent;
+    }
+    public void setIntent(android.content.Intent p0, android.app.ComponentCaller p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#setIntent(android.content.Intent,android.app.ComponentCaller)");
+    }
+    public void setLocusContext(android.content.LocusId p0, android.os.Bundle p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#setLocusContext(android.content.LocusId,android.os.Bundle)");
+    }
+    public final void setMediaController(android.media.session.MediaController p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setMediaController(android.media.session.MediaController)");
+    }
+    public void setPictureInPictureParams(android.app.PictureInPictureParams p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setPictureInPictureParams(android.app.PictureInPictureParams)");
+    }
+    @Deprecated public final void setProgress(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setProgress(int)");
+    }
+    @Deprecated public final void setProgressBarIndeterminate(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setProgressBarIndeterminate(boolean)");
+    }
+    @Deprecated public final void setProgressBarIndeterminateVisibility(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setProgressBarIndeterminateVisibility(boolean)");
+    }
+    @Deprecated public final void setProgressBarVisibility(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setProgressBarVisibility(boolean)");
+    }
+    public void setRecentsScreenshotEnabled(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setRecentsScreenshotEnabled(boolean)");
+    }
+    public void setRequestedOrientation(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setRequestedOrientation(int)");
+    }
+    public final void setResult(int resultCode) {
+        setResult(resultCode, null);
+    }
+    public final void setResult(int resultCode, android.content.Intent data) {
+        synchronized (this) {
+            mResultCode = resultCode;
+            mResultData = data;
+        }
+    }
+    @Deprecated public final void setSecondaryProgress(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setSecondaryProgress(int)");
+    }
+    public void setShouldDockBigOverlays(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setShouldDockBigOverlays(boolean)");
+    }
+    public void setShowWhenLocked(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setShowWhenLocked(boolean)");
+    }
+    public void setTaskDescription(android.app.ActivityManager.TaskDescription p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setTaskDescription(android.app.ActivityManager.TaskDescription)");
+    }
+    public void setTitle(CharSequence title) {
+        mTitle = title;
+        onTitleChanged(title, mTitleColor);
+    }
+    public void setTitle(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setTitle(int)");
+    }
+    @Deprecated public void setTitleColor(int textColor) {
+        mTitleColor = textColor;
+        onTitleChanged(mTitle, textColor);
+    }
+    public boolean setTranslucent(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setTranslucent(boolean)");
+    }
+    public void setTurnScreenOn(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setTurnScreenOn(boolean)");
+    }
+    public void setVisible(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setVisible(boolean)");
+    }
+    public final void setVolumeControlStream(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#setVolumeControlStream(int)");
+    }
+    public void setVrModeEnabled(boolean p0, android.content.ComponentName p1) throws android.content.pm.PackageManager.NameNotFoundException {
+        throw new droiduin.NotImplemented("android.app.Activity#setVrModeEnabled(boolean,android.content.ComponentName)");
+    }
+    public boolean shouldDockBigOverlays() {
+        throw new droiduin.NotImplemented("android.app.Activity#shouldDockBigOverlays()");
+    }
+    public boolean shouldShowRequestPermissionRationale(String p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#shouldShowRequestPermissionRationale(java.lang.String)");
+    }
+    public boolean shouldShowRequestPermissionRationale(String p0, int p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#shouldShowRequestPermissionRationale(java.lang.String,int)");
+    }
+    public boolean shouldUpRecreateTask(android.content.Intent p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#shouldUpRecreateTask(android.content.Intent)");
+    }
+    public boolean showAssist(android.os.Bundle p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#showAssist(android.os.Bundle)");
+    }
+    @Deprecated public final void showDialog(int p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#showDialog(int)");
+    }
+    @Deprecated public final boolean showDialog(int p0, android.os.Bundle p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#showDialog(int,android.os.Bundle)");
+    }
+    public void showLockTaskEscapeMessage() {
+        throw new droiduin.NotImplemented("android.app.Activity#showLockTaskEscapeMessage()");
+    }
+    public android.view.ActionMode startActionMode(android.view.ActionMode.Callback p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#startActionMode(android.view.ActionMode.Callback)");
+    }
+    public android.view.ActionMode startActionMode(android.view.ActionMode.Callback p0, int p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#startActionMode(android.view.ActionMode.Callback,int)");
+    }
+    public void startActivityForResult(android.content.Intent p0, int p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#startActivityForResult(android.content.Intent,int)");
+    }
+    public void startActivityForResult(android.content.Intent p0, int p1, android.os.Bundle p2) {
+        throw new droiduin.NotImplemented("android.app.Activity#startActivityForResult(android.content.Intent,int,android.os.Bundle)");
+    }
+    @Deprecated public void startActivityFromChild(android.app.Activity p0, android.content.Intent p1, int p2) {
+        throw new droiduin.NotImplemented("android.app.Activity#startActivityFromChild(android.app.Activity,android.content.Intent,int)");
+    }
+    @Deprecated public void startActivityFromChild(android.app.Activity p0, android.content.Intent p1, int p2, android.os.Bundle p3) {
+        throw new droiduin.NotImplemented("android.app.Activity#startActivityFromChild(android.app.Activity,android.content.Intent,int,android.os.Bundle)");
+    }
+    @Deprecated public void startActivityFromFragment(android.app.Fragment p0, android.content.Intent p1, int p2) {
+        throw new droiduin.NotImplemented("android.app.Activity#startActivityFromFragment(android.app.Fragment,android.content.Intent,int)");
+    }
+    @Deprecated public void startActivityFromFragment(android.app.Fragment p0, android.content.Intent p1, int p2, android.os.Bundle p3) {
+        throw new droiduin.NotImplemented("android.app.Activity#startActivityFromFragment(android.app.Fragment,android.content.Intent,int,android.os.Bundle)");
+    }
+    public boolean startActivityIfNeeded(android.content.Intent p0, int p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#startActivityIfNeeded(android.content.Intent,int)");
+    }
+    public boolean startActivityIfNeeded(android.content.Intent p0, int p1, android.os.Bundle p2) {
+        throw new droiduin.NotImplemented("android.app.Activity#startActivityIfNeeded(android.content.Intent,int,android.os.Bundle)");
+    }
+    public void startIntentSenderForResult(android.content.IntentSender p0, int p1, android.content.Intent p2, int p3, int p4, int p5) throws android.content.IntentSender.SendIntentException {
+        throw new droiduin.NotImplemented("android.app.Activity#startIntentSenderForResult(android.content.IntentSender,int,android.content.Intent,int,int,int)");
+    }
+    public void startIntentSenderForResult(android.content.IntentSender p0, int p1, android.content.Intent p2, int p3, int p4, int p5, android.os.Bundle p6) throws android.content.IntentSender.SendIntentException {
+        throw new droiduin.NotImplemented("android.app.Activity#startIntentSenderForResult(android.content.IntentSender,int,android.content.Intent,int,int,int,android.os.Bundle)");
+    }
+    @Deprecated public void startIntentSenderFromChild(android.app.Activity p0, android.content.IntentSender p1, int p2, android.content.Intent p3, int p4, int p5, int p6) throws android.content.IntentSender.SendIntentException {
+        throw new droiduin.NotImplemented("android.app.Activity#startIntentSenderFromChild(android.app.Activity,android.content.IntentSender,int,android.content.Intent,int,int,int)");
+    }
+    @Deprecated public void startIntentSenderFromChild(android.app.Activity p0, android.content.IntentSender p1, int p2, android.content.Intent p3, int p4, int p5, int p6, android.os.Bundle p7) throws android.content.IntentSender.SendIntentException {
+        throw new droiduin.NotImplemented("android.app.Activity#startIntentSenderFromChild(android.app.Activity,android.content.IntentSender,int,android.content.Intent,int,int,int,android.os.Bundle)");
+    }
+    public void startLocalVoiceInteraction(android.os.Bundle p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#startLocalVoiceInteraction(android.os.Bundle)");
+    }
+    public void startLockTask() {
+        throw new droiduin.NotImplemented("android.app.Activity#startLockTask()");
+    }
+    @Deprecated public void startManagingCursor(android.database.Cursor p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#startManagingCursor(android.database.Cursor)");
+    }
+    public boolean startNextMatchingActivity(android.content.Intent p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#startNextMatchingActivity(android.content.Intent)");
+    }
+    public boolean startNextMatchingActivity(android.content.Intent p0, android.os.Bundle p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#startNextMatchingActivity(android.content.Intent,android.os.Bundle)");
+    }
+    public void startPostponedEnterTransition() {
+        throw new droiduin.NotImplemented("android.app.Activity#startPostponedEnterTransition()");
+    }
+    public void startSearch(String p0, boolean p1, android.os.Bundle p2, boolean p3) {
+        throw new droiduin.NotImplemented("android.app.Activity#startSearch(java.lang.String,boolean,android.os.Bundle,boolean)");
+    }
+    public void stopLocalVoiceInteraction() {
+        throw new droiduin.NotImplemented("android.app.Activity#stopLocalVoiceInteraction()");
+    }
+    public void stopLockTask() {
+        throw new droiduin.NotImplemented("android.app.Activity#stopLockTask()");
+    }
+    @Deprecated public void stopManagingCursor(android.database.Cursor p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#stopManagingCursor(android.database.Cursor)");
+    }
+    public void takeKeyEvents(boolean p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#takeKeyEvents(boolean)");
+    }
+    public void triggerSearch(String p0, android.os.Bundle p1) {
+        throw new droiduin.NotImplemented("android.app.Activity#triggerSearch(java.lang.String,android.os.Bundle)");
+    }
+    public void unregisterActivityLifecycleCallbacks(android.app.Application.ActivityLifecycleCallbacks callback) {
+        synchronized (mActivityLifecycleCallbacks) {
+            mActivityLifecycleCallbacks.remove(callback);
+        }
+    }
+    public void unregisterForContextMenu(android.view.View p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#unregisterForContextMenu(android.view.View)");
+    }
+    public void unregisterScreenCaptureCallback(android.app.Activity.ScreenCaptureCallback p0) {
+        throw new droiduin.NotImplemented("android.app.Activity#unregisterScreenCaptureCallback(android.app.Activity.ScreenCaptureCallback)");
+    }
+    public static interface ScreenCaptureCallback {
+        public void onScreenCaptured();
+    }
+
+    // ---- Launcher-driven state. droiduin.app.Launcher drives the lifecycle through
+    // droiduin.app.AppAccess, which Access (below) implements with package access.
+
+    static {
+        droiduin.app.AppAccess.install(new Access());
+    }
+
+    private static final Object[] NO_CALLBACKS = {};
+
+    private Application mApplication;
+    private android.content.Intent mIntent;
+    private android.content.ComponentName mComponent;
+    private Runnable mFinishRequest;
+    private Thread mUiThread;
+    private android.os.Handler mHandler;
+    private CharSequence mTitle;
+    private int mTitleColor;
+    private int mResultCode = RESULT_CANCELED;
+    private android.content.Intent mResultData;
+    private final java.util.ArrayList<Application.ActivityLifecycleCallbacks> mActivityLifecycleCallbacks =
+            new java.util.ArrayList<>();
+
+    /** Set by each lifecycle method of this class; overrides must call through to them. */
+    boolean mCalled;
+    private boolean mStarted;
+    private boolean mResumed;
+    private boolean mFinished;
+    private boolean mDestroyed;
+
+    final void attach(android.content.Context base, Application application,
+            android.content.Intent intent, android.content.ComponentName component,
+            Runnable finishRequest) {
+        attachBaseContext(base);
+        mApplication = application;
+        mIntent = intent;
+        mComponent = component;
+        mFinishRequest = finishRequest;
+        mUiThread = Thread.currentThread();
+        mHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    }
+
+    final void performCreate(android.os.Bundle icicle) {
+        dispatch(PRE_CREATED, icicle);
+        mCalled = false;
+        onCreate(icicle);
+        checkCalled("onCreate()");
+        dispatch(POST_CREATED, icicle);
+    }
+
+    final void performStart() {
+        dispatch(PRE_STARTED, null);
+        mCalled = false;
+        onStart();
+        checkCalled("onStart()");
+        mStarted = true;
+        dispatch(POST_STARTED, null);
+    }
+
+    final void performPostCreate(android.os.Bundle icicle) {
+        mCalled = false;
+        onPostCreate(icicle);
+        checkCalled("onPostCreate()");
+    }
+
+    final void performResume() {
+        dispatch(PRE_RESUMED, null);
+        mCalled = false;
+        onResume();
+        checkCalled("onResume()");
+        mResumed = true;
+        mCalled = false;
+        onPostResume();
+        checkCalled("onPostResume()");
+        dispatch(POST_RESUMED, null);
+    }
+
+    final void performPause() {
+        dispatch(PRE_PAUSED, null);
+        mCalled = false;
+        onPause();
+        checkCalled("onPause()");
+        mResumed = false;
+        dispatch(POST_PAUSED, null);
+    }
+
+    final void performStop() {
+        dispatch(PRE_STOPPED, null);
+        mCalled = false;
+        onStop();
+        checkCalled("onStop()");
+        mStarted = false;
+        dispatch(POST_STOPPED, null);
+    }
+
+    final void performDestroy() {
+        dispatch(PRE_DESTROYED, null);
+        mDestroyed = true;
+        mCalled = false;
+        onDestroy();
+        checkCalled("onDestroy()");
+        dispatch(POST_DESTROYED, null);
+    }
+
+    /** Runs whatever of onPause, onStop and onDestroy the current state still needs. */
+    final void performTeardown() {
+        if (mResumed) {
+            performPause();
+        }
+        if (mStarted) {
+            performStop();
+        }
+        if (!mDestroyed) {
+            performDestroy();
+        }
+    }
+
+    private void checkCalled(String method) {
+        if (!mCalled) {
+            throw new android.util.SuperNotCalledException("Activity " + mComponent.toShortString()
+                    + " did not call through to super." + method);
+        }
+    }
+
+    // Activity lifecycle callback events. Setup events (before PRE_PAUSED) go to the
+    // Application's callbacks first, then this Activity's in registration order; teardown
+    // events go to this Activity's in reverse order, then the Application's, as in AOSP.
+    private static final int PRE_CREATED = 0;
+    private static final int CREATED = 1;
+    private static final int POST_CREATED = 2;
+    private static final int PRE_STARTED = 3;
+    private static final int STARTED = 4;
+    private static final int POST_STARTED = 5;
+    private static final int PRE_RESUMED = 6;
+    private static final int RESUMED = 7;
+    private static final int POST_RESUMED = 8;
+    private static final int PRE_PAUSED = 9;
+    private static final int PAUSED = 10;
+    private static final int POST_PAUSED = 11;
+    private static final int PRE_STOPPED = 12;
+    private static final int STOPPED = 13;
+    private static final int POST_STOPPED = 14;
+    private static final int PRE_DESTROYED = 15;
+    private static final int DESTROYED = 16;
+    private static final int POST_DESTROYED = 17;
+
+    private void dispatch(int event, android.os.Bundle state) {
+        Object[] own;
+        synchronized (mActivityLifecycleCallbacks) {
+            own = mActivityLifecycleCallbacks.isEmpty()
+                    ? NO_CALLBACKS : mActivityLifecycleCallbacks.toArray();
+        }
+        Object[] app = mApplication != null
+                ? mApplication.collectActivityLifecycleCallbacks() : NO_CALLBACKS;
+        if (event < PRE_PAUSED) {
+            for (Object c : app) {
+                deliver((Application.ActivityLifecycleCallbacks) c, event, state);
+            }
+            for (Object c : own) {
+                deliver((Application.ActivityLifecycleCallbacks) c, event, state);
+            }
+        } else {
+            for (int i = own.length - 1; i >= 0; i--) {
+                deliver((Application.ActivityLifecycleCallbacks) own[i], event, state);
+            }
+            for (Object c : app) {
+                deliver((Application.ActivityLifecycleCallbacks) c, event, state);
+            }
+        }
+    }
+
+    private void deliver(Application.ActivityLifecycleCallbacks c, int event,
+            android.os.Bundle state) {
+        switch (event) {
+            case PRE_CREATED -> c.onActivityPreCreated(this, state);
+            case CREATED -> c.onActivityCreated(this, state);
+            case POST_CREATED -> c.onActivityPostCreated(this, state);
+            case PRE_STARTED -> c.onActivityPreStarted(this);
+            case STARTED -> c.onActivityStarted(this);
+            case POST_STARTED -> c.onActivityPostStarted(this);
+            case PRE_RESUMED -> c.onActivityPreResumed(this);
+            case RESUMED -> c.onActivityResumed(this);
+            case POST_RESUMED -> c.onActivityPostResumed(this);
+            case PRE_PAUSED -> c.onActivityPrePaused(this);
+            case PAUSED -> c.onActivityPaused(this);
+            case POST_PAUSED -> c.onActivityPostPaused(this);
+            case PRE_STOPPED -> c.onActivityPreStopped(this);
+            case STOPPED -> c.onActivityStopped(this);
+            case POST_STOPPED -> c.onActivityPostStopped(this);
+            case PRE_DESTROYED -> c.onActivityPreDestroyed(this);
+            case DESTROYED -> c.onActivityDestroyed(this);
+            case POST_DESTROYED -> c.onActivityPostDestroyed(this);
+            default -> throw new IllegalArgumentException("event " + event);
+        }
+    }
+
+    private static final class Access extends droiduin.app.AppAccess {
+        @Override
+        public void attachApplication(Application app, android.content.Context base) {
+            app.attach(base);
+        }
+
+        @Override
+        public void attachActivity(Activity activity, android.content.Context base,
+                Application application, android.content.Intent intent,
+                android.content.ComponentName component, Runnable finishRequest) {
+            activity.attach(base, application, intent, component, finishRequest);
+        }
+
+        @Override
+        public void performCreate(Activity activity, android.os.Bundle icicle) {
+            activity.performCreate(icicle);
+        }
+
+        @Override
+        public void performStart(Activity activity) {
+            activity.performStart();
+        }
+
+        @Override
+        public void performPostCreate(Activity activity, android.os.Bundle icicle) {
+            activity.performPostCreate(icicle);
+        }
+
+        @Override
+        public void performResume(Activity activity) {
+            activity.performResume();
+        }
+
+        @Override
+        public void performTeardown(Activity activity) {
+            activity.performTeardown();
+        }
+    }
+}
