@@ -33,3 +33,9 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/graphics/RectF.java                 frameworks/base graphics/java/android/graphics/RectF.java
   framework/src/android/graphics/Point.java                 frameworks/base graphics/java/android/graphics/Point.java
   framework/src/android/graphics/PointF.java                frameworks/base graphics/java/android/graphics/PointF.java
+  framework/src/android/util/StateSet.java                  frameworks/base core/java/android/util/StateSet.java
+  framework/src/android/graphics/Bitmap.java                frameworks/base graphics/java/android/graphics/Bitmap.java
+  framework/src/android/graphics/BitmapFactory.java         frameworks/base graphics/java/android/graphics/BitmapFactory.java
+  framework/src/android/graphics/drawable/*.java            frameworks/base graphics/java/android/graphics/drawable/ (Drawable, ColorDrawable,
+                                                            GradientDrawable, DrawableContainer, StateListDrawable, DrawableWrapper,
+                                                            InsetDrawable, LayerDrawable, RippleDrawable, BitmapDrawable, NinePatchDrawable)
