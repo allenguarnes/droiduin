@@ -1,9 +1,10 @@
-//! Constant pool builder (JVMS §4.4). Entries are deduplicated.
+//! Constant pool builder (JVMS §4.4) plus the bootstrap method table it
+//! references (`BootstrapMethods`, §4.7.23). Entries are deduplicated.
 
 use std::collections::HashMap;
 
-use super::Constant;
 use super::mutf8::JStr;
+use super::{BootstrapArg, Constant, HandleKind, MethodHandle};
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -19,6 +20,9 @@ enum Entry {
     Methodref(u16, u16),
     InterfaceMethodref(u16, u16),
     NameAndType(u16, u16),
+    MethodHandle(u8, u16),
+    MethodType(u16),
+    InvokeDynamic(u16, u16),
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +33,9 @@ pub(crate) struct ConstantPool {
     next: u32,
     /// First error hit while interning; reported by `check`.
     error: Option<Error>,
+    /// `BootstrapMethods` entries: method handle index and static argument indices.
+    bootstrap: Vec<(u16, Vec<u16>)>,
+    bootstrap_index: HashMap<(u16, Vec<u16>), u16>,
 }
 
 impl Default for ConstantPool {
@@ -38,6 +45,8 @@ impl Default for ConstantPool {
             index: HashMap::new(),
             next: 1,
             error: None,
+            bootstrap: Vec::new(),
+            bootstrap_index: HashMap::new(),
         }
     }
 }
@@ -147,6 +156,85 @@ impl ConstantPool {
         self.add(Entry::Double(v.to_bits()))
     }
 
+    /// `CONSTANT_MethodHandle` (§4.4.8). `interface` selects `InterfaceMethodref`
+    /// for the static/special kinds; `InvokeInterface` always uses it.
+    pub(crate) fn method_handle(
+        &mut self,
+        kind: HandleKind,
+        owner: &str,
+        name: &str,
+        desc: &str,
+        interface: bool,
+    ) -> u16 {
+        let r = match kind {
+            HandleKind::GetField
+            | HandleKind::GetStatic
+            | HandleKind::PutField
+            | HandleKind::PutStatic => self.field_ref(owner, name, desc),
+            HandleKind::InvokeVirtual | HandleKind::NewInvokeSpecial => {
+                self.method_ref(owner, name, desc, false)
+            }
+            HandleKind::InvokeStatic | HandleKind::InvokeSpecial => {
+                self.method_ref(owner, name, desc, interface)
+            }
+            HandleKind::InvokeInterface => self.method_ref(owner, name, desc, true),
+        };
+        self.add(Entry::MethodHandle(kind as u8, r))
+    }
+
+    pub(crate) fn handle(&mut self, h: &MethodHandle) -> u16 {
+        self.method_handle(h.kind, &h.owner, &h.name, &h.desc, h.interface)
+    }
+
+    /// `CONSTANT_MethodType` (§4.4.9) from a method descriptor.
+    pub(crate) fn method_type(&mut self, desc: &str) -> u16 {
+        let d = self.utf8(desc);
+        self.add(Entry::MethodType(d))
+    }
+
+    /// `CONSTANT_InvokeDynamic` (§4.4.10), adding its bootstrap method entry.
+    pub(crate) fn invoke_dynamic(
+        &mut self,
+        name: &str,
+        desc: &str,
+        bootstrap: &MethodHandle,
+        args: &[BootstrapArg],
+    ) -> u16 {
+        if args.len() > 0xFFFF {
+            self.fail("more than 65535 bootstrap arguments".into());
+            return 0;
+        }
+        let bsm = self.handle(bootstrap);
+        let args: Vec<u16> = args
+            .iter()
+            .map(|a| match a {
+                BootstrapArg::Const(c) => self.constant(c),
+                BootstrapArg::MethodHandle(h) => self.handle(h),
+                BootstrapArg::MethodType(d) => self.method_type(d),
+            })
+            .collect();
+        let key = (bsm, args);
+        let b = match self.bootstrap_index.get(&key) {
+            Some(&b) => b,
+            None => {
+                let Ok(b) = u16::try_from(self.bootstrap.len()) else {
+                    self.fail("more than 65535 bootstrap methods".into());
+                    return 0;
+                };
+                self.bootstrap.push(key.clone());
+                self.bootstrap_index.insert(key, b);
+                b
+            }
+        };
+        let nt = self.name_and_type(name, desc);
+        self.add(Entry::InvokeDynamic(b, nt))
+    }
+
+    /// The `BootstrapMethods` table, empty when no `invokedynamic` was emitted.
+    pub(crate) fn bootstrap_methods(&self) -> &[(u16, Vec<u16>)] {
+        &self.bootstrap
+    }
+
     /// The loadable constant entry for `c` (what `ldc` and `ConstantValue` reference).
     pub(crate) fn constant(&mut self, c: &Constant) -> u16 {
         match c {
@@ -197,6 +285,16 @@ impl ConstantPool {
                 Entry::Methodref(a, b) => write2(out, 10, *a, *b),
                 Entry::InterfaceMethodref(a, b) => write2(out, 11, *a, *b),
                 Entry::NameAndType(a, b) => write2(out, 12, *a, *b),
+                Entry::MethodHandle(k, r) => {
+                    out.push(15);
+                    out.push(*k);
+                    out.extend_from_slice(&r.to_be_bytes());
+                }
+                Entry::MethodType(d) => {
+                    out.push(16);
+                    out.extend_from_slice(&d.to_be_bytes());
+                }
+                Entry::InvokeDynamic(b, nt) => write2(out, 18, *b, *nt),
             }
         }
     }
@@ -221,6 +319,25 @@ mod tests {
         let next = p.integer(1);
         assert_eq!(next, l + 2);
         assert_eq!(p.long(7), l);
+    }
+
+    #[test]
+    fn dedups_bootstrap_methods() {
+        let mut p = ConstantPool::default();
+        let bsm = MethodHandle {
+            kind: HandleKind::InvokeStatic,
+            owner: "B".into(),
+            name: "bsm".into(),
+            desc: "()V".into(),
+            interface: false,
+        };
+        let args = [BootstrapArg::Const(Constant::Int(1))];
+        let a = p.invoke_dynamic("run", "()V", &bsm, &args);
+        assert_eq!(p.invoke_dynamic("run", "()V", &bsm, &args), a);
+        p.invoke_dynamic("other", "()V", &bsm, &args);
+        assert_eq!(p.bootstrap_methods().len(), 1);
+        p.invoke_dynamic("run", "()V", &bsm, &[]);
+        assert_eq!(p.bootstrap_methods().len(), 2);
     }
 
     #[test]

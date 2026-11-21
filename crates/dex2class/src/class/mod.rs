@@ -31,7 +31,7 @@ mod code;
 mod mutf8;
 mod pool;
 
-pub use code::{ArithOp, Code, CodeBuilder, Cond, JType, Label};
+pub use code::{ArithOp, Code, CodeBuilder, Cond, JType, Label, VType};
 pub use mutf8::{JStr, encode as mutf8_encode};
 
 use crate::{Error, Result};
@@ -70,6 +70,42 @@ pub enum Constant {
     String(JStr),
     /// Internal name or array descriptor. Not valid as a `ConstantValue`.
     Class(String),
+}
+
+/// `reference_kind` of a method handle constant (JVMS §4.4.8, §5.4.3.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HandleKind {
+    GetField = 1,
+    GetStatic = 2,
+    PutField = 3,
+    PutStatic = 4,
+    InvokeVirtual = 5,
+    InvokeStatic = 6,
+    InvokeSpecial = 7,
+    NewInvokeSpecial = 8,
+    InvokeInterface = 9,
+}
+
+/// A method handle constant: kind plus the field or method it refers to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MethodHandle {
+    pub kind: HandleKind,
+    pub owner: String,
+    pub name: String,
+    /// Field or method descriptor.
+    pub desc: String,
+    /// The owner is an interface (`InterfaceMethodref` for `InvokeStatic` and
+    /// `InvokeSpecial`; implied for `InvokeInterface`, ignored for the rest).
+    pub interface: bool,
+}
+
+/// A static argument of a bootstrap method (§4.7.23).
+#[derive(Debug, Clone, PartialEq)]
+pub enum BootstrapArg {
+    Const(Constant),
+    MethodHandle(MethodHandle),
+    /// Method descriptor.
+    MethodType(String),
 }
 
 /// An annotation (§4.7.16): type descriptor (`Lcom/example/Anno;`) and named elements.
@@ -181,7 +217,9 @@ impl Method {
 
 #[derive(Debug, Clone)]
 pub struct ClassFile {
-    /// `(major, minor)`. Default `(49, 0)`: no `StackMapTable` needed.
+    /// `(major, minor)`. Default `(49, 0)`: no `StackMapTable` needed. From 50
+    /// on, method bodies carry the frames registered with [`CodeBuilder::frame`];
+    /// set the version before calling [`code`](Self::code).
     pub version: (u16, u16),
     pub access: u16,
     pub this_class: String,
@@ -220,9 +258,10 @@ impl ClassFile {
         }
     }
 
-    /// Start a method body. The resulting [`Code`] must be attached to a method of this class.
+    /// Start a method body for the current [`version`](Self::version). The
+    /// resulting [`Code`] must be attached to a method of this class.
     pub fn code(&mut self) -> CodeBuilder<'_> {
-        CodeBuilder::new(&mut self.pool)
+        CodeBuilder::new(&mut self.pool, self.version.0)
     }
 
     /// Serialize the class file, building the constant pool.
@@ -248,7 +287,7 @@ impl ClassFile {
         }
         w.len16(self.methods.len(), "methods")?;
         for m in &self.methods {
-            w.method(m)?;
+            w.method(m, self.version.0)?;
         }
         w.class_attributes(self)?;
         let body = w.out;
@@ -406,7 +445,13 @@ impl Writer<'_> {
         self.annotations(&f.visible_annotations, &f.invisible_annotations)
     }
 
-    fn method(&mut self, m: &Method) -> Result<()> {
+    fn method(&mut self, m: &Method, major: u16) -> Result<()> {
+        if major >= 50 && m.code.as_ref().is_some_and(|c| c.stack_map.is_none()) {
+            return Err(Error(format!(
+                "method {}: code built without frames for class version {major}",
+                m.name
+            )));
+        }
         self.u16(m.access);
         self.utf8(&m.name);
         self.utf8(&m.descriptor);
@@ -428,7 +473,16 @@ impl Writer<'_> {
                 for e in &code.exception_table {
                     e.iter().for_each(|&v| w.u16(v));
                 }
-                w.attr_count(0)
+                match code.stack_map.as_deref() {
+                    Some(table) if !table.is_empty() => {
+                        w.attr_count(1)?;
+                        w.attr("StackMapTable", |w| {
+                            w.out.extend_from_slice(table);
+                            Ok(())
+                        })
+                    }
+                    _ => w.attr_count(0),
+                }
             })?;
         }
         if !m.exceptions.is_empty() {
@@ -464,8 +518,23 @@ impl Writer<'_> {
             + !cf.inner_classes.is_empty() as usize
             + cf.enclosing_method.is_some() as usize
             + !cf.visible_annotations.is_empty() as usize
-            + !cf.invisible_annotations.is_empty() as usize;
+            + !cf.invisible_annotations.is_empty() as usize
+            + !self.pool.bootstrap_methods().is_empty() as usize;
         self.attr_count(n)?;
+        if !self.pool.bootstrap_methods().is_empty() {
+            self.attr("BootstrapMethods", |w| {
+                let table = w.pool.bootstrap_methods();
+                let out = &mut w.out;
+                out.extend_from_slice(&(table.len() as u16).to_be_bytes());
+                for (bsm, args) in table {
+                    out.extend_from_slice(&bsm.to_be_bytes());
+                    out.extend_from_slice(&(args.len() as u16).to_be_bytes());
+                    args.iter()
+                        .for_each(|a| out.extend_from_slice(&a.to_be_bytes()));
+                }
+                Ok(())
+            })?;
+        }
         if let Some(s) = &cf.source_file {
             self.attr("SourceFile", |w| {
                 w.utf8(s);

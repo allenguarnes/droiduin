@@ -1,13 +1,17 @@
 //! Bytecode assembler for one method body (JVMS chapter 6, `Code` attribute §4.7.3):
 //! the [`CodeBuilder`] emission API with symbolic labels, per-instruction stack
 //! effects, and descriptor slot counting. Label resolution, `max_stack`, branch
-//! widening and encoding run in [`CodeBuilder::finish`] via `assemble`.
+//! widening and encoding run in [`CodeBuilder::finish`] via `assemble`; frame
+//! validation and `StackMapTable` encoding (class version 50+) via `frames`.
 
 mod assemble;
+mod frames;
 
-use super::Constant;
+pub use frames::VType;
+
 use super::mutf8::JStr;
 use super::pool::ConstantPool;
+use super::{BootstrapArg, Constant, HandleKind, MethodHandle};
 use crate::{Error, Result};
 
 /// A branch target. Create with [`CodeBuilder::new_label`], place with [`CodeBuilder::bind`].
@@ -90,6 +94,9 @@ pub struct Code {
     pub(crate) max_locals: u16,
     /// `[start_pc, end_pc, handler_pc, catch_type]`.
     pub(crate) exception_table: Vec<[u16; 4]>,
+    /// `StackMapTable` body (empty when no frames are needed), or `None` when
+    /// built for a class version below 50.
+    pub(crate) stack_map: Option<Vec<u8>>,
 }
 
 impl Code {
@@ -147,22 +154,27 @@ const WIDE: u8 = 0xc4;
 /// twice, wrong type for an instruction) is recorded and reported by [`finish`](Self::finish).
 pub struct CodeBuilder<'a> {
     pool: &'a mut ConstantPool,
+    /// Class file major version; frames are kept and encoded from 50 on.
+    version: u16,
     insns: Vec<Insn>,
     /// Instruction index each label is bound to.
     labels: Vec<Option<usize>>,
     handlers: Vec<Handler>,
     locals_used: u32,
+    frames: frames::Frames,
     error: Option<Error>,
 }
 
 impl<'a> CodeBuilder<'a> {
-    pub(crate) fn new(pool: &'a mut ConstantPool) -> Self {
+    pub(crate) fn new(pool: &'a mut ConstantPool, version: u16) -> Self {
         CodeBuilder {
             pool,
+            version,
             insns: Vec::new(),
             labels: Vec::new(),
             handlers: Vec::new(),
             locals_used: 0,
+            frames: frames::Frames::default(),
             error: None,
         }
     }
@@ -307,6 +319,31 @@ impl<'a> CodeBuilder<'a> {
     /// Push a `java.lang.Class` constant (internal name or array descriptor).
     pub fn ldc_class(&mut self, name: &str) {
         let i = self.pool.class(name);
+        self.ldc_index(i, 1);
+    }
+
+    /// Push a `java.lang.invoke.MethodHandle` constant (class version 51+).
+    /// `is_interface` marks an interface owner for the static/special kinds.
+    pub fn ldc_method_handle(
+        &mut self,
+        kind: HandleKind,
+        owner: &str,
+        name: &str,
+        desc: &str,
+        is_interface: bool,
+    ) {
+        let i = self
+            .pool
+            .method_handle(kind, owner, name, desc, is_interface);
+        self.ldc_index(i, 1);
+    }
+
+    /// Push a `java.lang.invoke.MethodType` constant (class version 51+).
+    pub fn ldc_method_type(&mut self, desc: &str) {
+        if method_slots(desc).is_none() {
+            return self.fail(format!("bad method descriptor {desc:?}"));
+        }
+        let i = self.pool.method_type(desc);
         self.ldc_index(i, 1);
     }
 
@@ -541,12 +578,12 @@ impl<'a> CodeBuilder<'a> {
         self.field(0xb5, owner, name, desc);
     }
 
-    fn invoke(&mut self, opcode: u8, owner: &str, name: &str, desc: &str) {
+    fn invoke(&mut self, opcode: u8, owner: &str, name: &str, desc: &str, interface: bool) {
         let Some((args, ret)) = method_slots(desc) else {
             return self.fail(format!("bad method descriptor {desc:?}"));
         };
         let receiver = u16::from(opcode != 0xb8);
-        let idx = self.pool.method_ref(owner, name, desc, opcode == 0xb9);
+        let idx = self.pool.method_ref(owner, name, desc, interface);
         let pops = args + receiver;
         let [hi, lo] = idx.to_be_bytes();
         if opcode == 0xb9 {
@@ -560,16 +597,45 @@ impl<'a> CodeBuilder<'a> {
     }
 
     pub fn invokevirtual(&mut self, owner: &str, name: &str, desc: &str) {
-        self.invoke(0xb6, owner, name, desc);
+        self.invoke(0xb6, owner, name, desc, false);
     }
     pub fn invokespecial(&mut self, owner: &str, name: &str, desc: &str) {
-        self.invoke(0xb7, owner, name, desc);
+        self.invoke(0xb7, owner, name, desc, false);
     }
     pub fn invokestatic(&mut self, owner: &str, name: &str, desc: &str) {
-        self.invoke(0xb8, owner, name, desc);
+        self.invoke(0xb8, owner, name, desc, false);
     }
     pub fn invokeinterface(&mut self, owner: &str, name: &str, desc: &str) {
-        self.invoke(0xb9, owner, name, desc);
+        self.invoke(0xb9, owner, name, desc, true);
+    }
+    /// `invokestatic` of an interface method, through an `InterfaceMethodref`
+    /// (class version 52+).
+    pub fn invokestatic_interface(&mut self, owner: &str, name: &str, desc: &str) {
+        self.invoke(0xb8, owner, name, desc, true);
+    }
+    /// `invokespecial` of an interface method (private or `super` call), through
+    /// an `InterfaceMethodref` (class version 52+).
+    pub fn invokespecial_interface(&mut self, owner: &str, name: &str, desc: &str) {
+        self.invoke(0xb7, owner, name, desc, true);
+    }
+
+    /// `invokedynamic` (class version 51+). The call site's bootstrap method and
+    /// static arguments go into the class's deduplicated `BootstrapMethods`.
+    pub fn invokedynamic(
+        &mut self,
+        name: &str,
+        desc: &str,
+        bootstrap: &MethodHandle,
+        args: &[BootstrapArg],
+    ) {
+        let Some((args_slots, ret)) = method_slots(desc) else {
+            return self.fail(format!("bad method descriptor {desc:?}"));
+        };
+        let [hi, lo] = self
+            .pool
+            .invoke_dynamic(name, desc, bootstrap, args)
+            .to_be_bytes();
+        self.plain(&[0xba, hi, lo, 0, 0], args_slots, ret);
     }
 
     // ---- objects and arrays ----
@@ -675,11 +741,14 @@ impl<'a> CodeBuilder<'a> {
 
     // ---- finish ----
 
-    /// Resolve labels, compute `max_stack`, and encode the method body.
+    /// Resolve labels, compute `max_stack`, and encode the method body, with its
+    /// `StackMapTable` at class version 50+.
     ///
     /// Fails on recorded misuse, unbound labels, stack underflow or inconsistent
     /// stack depth at a merge point, control falling off the end, local slots
-    /// beyond `max_locals`, or code longer than 65535 bytes.
+    /// beyond `max_locals`, or code longer than 65535 bytes. At version 50+ it
+    /// also fails when an instruction that needs a frame has none (see
+    /// [`frame`](Self::frame)).
     pub fn finish(self, max_locals: u16) -> Result<Code> {
         if let Some(e) = self.error {
             return Err(e);
@@ -712,9 +781,14 @@ impl<'a> CodeBuilder<'a> {
             }
             handlers.push((s, e, t, h.catch_type));
         }
-        let max_stack = self.max_stack(&pos, &handlers)?;
+        let (max_stack, depth) = self.max_stack(&pos, &handlers)?;
         let (offsets, wide) = self.layout(&pos)?;
         let bytes = self.encode(&pos, &offsets, &wide)?;
+        let stack_map = if self.version >= 50 {
+            Some(self.stack_map(&pos, &handlers, &offsets, &wide, &depth, max_locals)?)
+        } else {
+            None
+        };
         let exception_table = handlers
             .iter()
             .map(|&(s, e, t, c)| [offsets[s] as u16, offsets[e] as u16, offsets[t] as u16, c])
@@ -724,6 +798,7 @@ impl<'a> CodeBuilder<'a> {
             max_stack,
             max_locals,
             exception_table,
+            stack_map,
         })
     }
 }
@@ -812,7 +887,7 @@ mod tests {
     #[test]
     fn short_forms() {
         let mut pool = ConstantPool::default();
-        let mut c = CodeBuilder::new(&mut pool);
+        let mut c = CodeBuilder::new(&mut pool, 49);
         c.iconst(5);
         c.store(JType::Int, 0);
         c.iconst(100);

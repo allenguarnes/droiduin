@@ -8,8 +8,9 @@ use std::process::Command;
 
 use common::run_java;
 use dex2class::class::{
-    Annotation, ArithOp, ClassFile, CodeBuilder, Cond, Constant, ElementValue, EnclosingMethod,
-    Field, InnerClass, JStr, JType, Method, access,
+    Annotation, ArithOp, BootstrapArg, ClassFile, CodeBuilder, Cond, Constant, ElementValue,
+    EnclosingMethod, Field, HandleKind, InnerClass, JStr, JType, Method, MethodHandle, VType,
+    access,
 };
 
 const OUT: &str = "Ljava/io/PrintStream;";
@@ -76,6 +77,41 @@ fn main_class(name: &str) -> ClassFile {
     )
 }
 
+/// A class at version 52, where methods need `StackMapTable` frames.
+fn class52(access: u16, name: &str, super_class: &str) -> ClassFile {
+    let mut cf = ClassFile::new(access, name, Some(super_class));
+    cf.version = (52, 0);
+    cf
+}
+
+fn main52(name: &str) -> ClassFile {
+    class52(access::PUBLIC | access::SUPER, name, "java/lang/Object")
+}
+
+fn obj(name: &str) -> VType {
+    VType::Object(name.into())
+}
+
+/// The `String[] args` local of `main`.
+fn args() -> VType {
+    obj("[Ljava/lang/String;")
+}
+
+fn add_method(
+    cf: &mut ClassFile,
+    access: u16,
+    name: &str,
+    desc: &str,
+    max_locals: u16,
+    body: impl FnOnce(&mut CodeBuilder),
+) {
+    let mut c = cf.code();
+    body(&mut c);
+    let mut m = Method::new(access, name, desc);
+    m.code = Some(c.finish(max_locals).unwrap());
+    cf.methods.push(m);
+}
+
 fn add_main(cf: &mut ClassFile, max_locals: u16, body: impl FnOnce(&mut CodeBuilder)) {
     let mut c = cf.code();
     body(&mut c);
@@ -127,10 +163,13 @@ fn hello_world() {
 #[test]
 fn loop_with_labels() {
     let dir = test_dir("loop");
-    let mut cf = main_class("Loop");
+    let mut cf = main52("Loop");
     add_main(&mut cf, 3, |c| {
         // sum = 0; for (i = 1; i <= 10; i++) sum += i; print(sum)
         let (top, end) = (c.new_label(), c.new_label());
+        let locals = [args(), VType::Int, VType::Int];
+        c.frame(top, &locals, &[]);
+        c.frame(end, &locals, &[]);
         c.iconst(0);
         c.store(JType::Int, 1);
         c.iconst(1);
@@ -150,22 +189,35 @@ fn loop_with_labels() {
         print_top(c, "I");
         c.return_void();
     });
-    write(&dir, &cf);
+    let javap = write(&dir, &cf);
+    assert!(javap.contains("major version: 52"));
+    assert!(
+        javap.contains("StackMapTable: number_of_entries = 2"),
+        "{javap}"
+    );
+    assert!(javap.contains("/* full_frame */") && javap.contains("/* same */"));
     assert_eq!(run_java(&dir, "Loop"), "55\n");
 }
 
 #[test]
 fn far_branches_use_goto_w() {
     let dir = test_dir("goto_w");
-    let mut cf = main_class("Far");
-    add_main(&mut cf, 2, |c| {
-        let (top, end) = (c.new_label(), c.new_label());
+    let mut cf = main52("Far");
+    let body = |c: &mut CodeBuilder, fallthrough_frame: bool| {
+        let (top, next, end) = (c.new_label(), c.new_label(), c.new_label());
+        let locals = [args(), VType::Int];
+        c.frame(top, &locals, &[]);
+        c.frame(end, &locals, &[]);
+        if fallthrough_frame {
+            c.frame(next, &locals, &[]);
+        }
         c.iconst(0);
         c.store(JType::Int, 1);
         c.bind(top);
         c.load(JType::Int, 1);
         c.iconst(3);
         c.if_icmp(Cond::Ge, end); // forward, > 32 KB: inverted branch + goto_w
+        c.bind(next);
         for _ in 0..40_000 {
             c.nop();
         }
@@ -175,7 +227,12 @@ fn far_branches_use_goto_w() {
         c.load(JType::Int, 1);
         print_top(c, "I");
         c.return_void();
-    });
+    };
+    let mut c = cf.code();
+    body(&mut c, false);
+    let err = c.finish(2).unwrap_err();
+    assert!(err.0.contains("widened to goto_w"), "{err}");
+    add_main(&mut cf, 2, |c| body(c, true));
     let javap = write(&dir, &cf);
     assert_eq!(javap.matches(": goto_w").count(), 2);
     assert!(javap.contains("if_icmplt"));
@@ -191,6 +248,9 @@ fn switch_method(cf: &mut ClassFile, name: &str, pad: usize, lookup: bool) {
     }
     let dflt = c.new_label();
     let cases: Vec<_> = (0..4).map(|_| c.new_label()).collect();
+    for l in cases.iter().chain([&dflt]) {
+        c.frame(*l, &[VType::Int], &[]);
+    }
     c.load(JType::Int, 0);
     if lookup {
         let keys = [70_000, -1000, 5, 0];
@@ -216,7 +276,7 @@ fn switch_method(cf: &mut ClassFile, name: &str, pad: usize, lookup: bool) {
 #[test]
 fn table_and_lookup_switch() {
     let dir = test_dir("switch");
-    let mut cf = main_class("Switch");
+    let mut cf = main52("Switch");
     let keys = [-2, -1, 0, 1, 2, 3, 5, -1000, 70_000];
     let mut expected = String::new();
     for pad in 0..4 {
@@ -247,10 +307,13 @@ fn table_and_lookup_switch() {
 #[test]
 fn try_catch_and_catch_all() {
     let dir = test_dir("trycatch");
-    let mut cf = main_class("Try");
+    let mut cf = main52("Try");
     add_main(&mut cf, 2, |c| {
         let (s1, e1, h1) = (c.new_label(), c.new_label(), c.new_label());
         let (s2, e2, h2, done) = (c.new_label(), c.new_label(), c.new_label(), c.new_label());
+        c.frame(h1, &[args()], &[obj("java/lang/RuntimeException")]);
+        c.frame(h2, &[args()], &[obj("java/lang/Throwable")]);
+        c.frame(done, &[args()], &[]);
         c.try_catch(s1, e1, h1, Some("java/lang/RuntimeException"));
         c.try_catch(s2, e2, h2, None);
         // try { throw new RuntimeException("boom"); } catch (RuntimeException e) { print(e.getMessage()); }
@@ -291,7 +354,7 @@ fn try_catch_and_catch_all() {
 #[test]
 fn long_double_and_wide_locals() {
     let dir = test_dir("wide");
-    let mut cf = main_class("Wide");
+    let mut cf = main52("Wide");
     add_main(&mut cf, 400, |c| {
         c.lconst(1_234_567_890_123);
         c.store(JType::Long, 1); // lstore_1
@@ -320,10 +383,23 @@ fn long_double_and_wide_locals() {
         c.load(JType::Float, 270);
         c.convert(JType::Float, JType::Double);
         print_top2(c, "D");
+        // A branch with every long/double local live: slot-indexed frame locals.
+        let skip = c.new_label();
+        let mut locals = vec![VType::Top; 352];
+        locals[0] = args();
+        locals[1] = VType::Long;
+        locals[3] = VType::Double;
+        locals[260] = VType::Int;
+        locals[270] = VType::Float;
+        locals[300] = VType::Long;
+        locals[350] = VType::Double;
+        c.frame(skip, &locals, &[]);
         c.load(JType::Long, 1);
         c.lconst(5);
         c.lcmp();
-        print_top(c, "I");
+        c.if_zero(Cond::Le, skip);
+        print_str(c, "gt");
+        c.bind(skip);
         c.return_void();
     });
     let javap = write(&dir, &cf);
@@ -334,7 +410,7 @@ fn long_double_and_wide_locals() {
     );
     assert_eq!(
         run_java(&dir, "Wide"),
-        "1234567890124\n-0.0\n1007\n1.5\n1\n"
+        "1234567890124\n-0.0\n1007\n1.5\ngt\n"
     );
 }
 
@@ -581,6 +657,281 @@ public class StrDriver {
         run_java(&dir, "StrDriver"),
         "6 61 0 62 d83d de00 63\ntrue\n2 d800 78\n"
     );
+}
+
+#[test]
+fn uninitialized_values_in_frames() {
+    let dir = test_dir("uninit");
+
+    // class Ctor extends RuntimeException { Ctor(boolean b) { super(b ? "yes" : "no"); } }
+    let mut ctor = class52(
+        access::PUBLIC | access::SUPER,
+        "Ctor",
+        "java/lang/RuntimeException",
+    );
+    add_method(&mut ctor, access::PUBLIC, "<init>", "(Z)V", 2, |c| {
+        let (no, join) = (c.new_label(), c.new_label());
+        let locals = [VType::UninitializedThis, VType::Int];
+        c.frame(no, &locals, &[VType::UninitializedThis]);
+        c.frame(
+            join,
+            &locals,
+            &[VType::UninitializedThis, obj("java/lang/String")],
+        );
+        c.load(JType::Ref, 0);
+        c.load(JType::Int, 1);
+        c.if_zero(Cond::Eq, no);
+        c.ldc_str("yes");
+        c.goto(join);
+        c.bind(no);
+        c.ldc_str("no");
+        c.bind(join);
+        c.invokespecial(
+            "java/lang/RuntimeException",
+            "<init>",
+            "(Ljava/lang/String;)V",
+        );
+        c.return_void();
+    });
+
+    let mut cf = main52("Uninit");
+    add_main(&mut cf, 1, |c| {
+        // print(new StringBuilder(args.length == 0 ? "none" : "args").toString())
+        let (new, other, join) = (c.new_label(), c.new_label(), c.new_label());
+        let u = VType::Uninitialized(new);
+        c.frame(other, &[args()], &[u.clone(), u.clone()]);
+        c.frame(join, &[args()], &[u.clone(), u, obj("java/lang/String")]);
+        c.bind(new);
+        c.new_("java/lang/StringBuilder");
+        c.dup();
+        c.load(JType::Ref, 0);
+        c.arraylength();
+        c.if_zero(Cond::Eq, other);
+        c.ldc_str("args");
+        c.goto(join);
+        c.bind(other);
+        c.ldc_str("none");
+        c.bind(join);
+        c.invokespecial("java/lang/StringBuilder", "<init>", "(Ljava/lang/String;)V");
+        c.invokevirtual(
+            "java/lang/StringBuilder",
+            "toString",
+            "()Ljava/lang/String;",
+        );
+        print_top(c, "Ljava/lang/String;");
+
+        c.new_("Ctor");
+        c.dup();
+        c.iconst(0);
+        c.invokespecial("Ctor", "<init>", "(Z)V");
+        c.invokevirtual("java/lang/Throwable", "getMessage", "()Ljava/lang/String;");
+        print_top(c, "Ljava/lang/String;");
+        c.return_void();
+    });
+    write(&dir, &ctor);
+    let javap = write(&dir, &cf);
+    assert!(javap.contains("uninitialized"), "{javap}");
+    assert_eq!(run_java(&dir, "Uninit"), "none\nno\n");
+}
+
+#[test]
+fn interface_calls_invokedynamic_and_handle_constants() {
+    let dir = test_dir("dynamic");
+
+    // interface Iface { private int p() { return 41; } default int d() { return p() + 1; }
+    //                   static int s() { return 7; } }
+    let mut iface = class52(
+        access::PUBLIC | access::INTERFACE | access::ABSTRACT,
+        "Iface",
+        "java/lang/Object",
+    );
+    add_method(&mut iface, access::PRIVATE, "p", "()I", 1, |c| {
+        c.iconst(41);
+        c.return_value(JType::Int);
+    });
+    add_method(&mut iface, access::PUBLIC, "d", "()I", 1, |c| {
+        c.load(JType::Ref, 0);
+        c.invokespecial_interface("Iface", "p", "()I");
+        c.iconst(1);
+        c.arith(ArithOp::Add, JType::Int);
+        c.return_value(JType::Int);
+    });
+    add_method(
+        &mut iface,
+        access::PUBLIC | access::STATIC,
+        "s",
+        "()I",
+        0,
+        |c| {
+            c.iconst(7);
+            c.return_value(JType::Int);
+        },
+    );
+    let mut imp = main52("Impl");
+    imp.interfaces.push("Iface".into());
+    add_method(&mut imp, access::PUBLIC, "<init>", "()V", 1, |c| {
+        c.load(JType::Ref, 0);
+        c.invokespecial("java/lang/Object", "<init>", "()V");
+        c.return_void();
+    });
+
+    let mut cf = main52("Dyn");
+    let flags = access::PRIVATE | access::STATIC | access::SYNTHETIC;
+    add_method(&mut cf, flags, "lambda$0", "()V", 0, |c| {
+        print_str(c, "lambda");
+        c.return_void();
+    });
+    let metafactory = MethodHandle {
+        kind: HandleKind::InvokeStatic,
+        owner: "java/lang/invoke/LambdaMetafactory".into(),
+        name: "metafactory".into(),
+        desc: "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;\
+               Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;\
+               Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)\
+               Ljava/lang/invoke/CallSite;"
+            .into(),
+        interface: false,
+    };
+    let lambda_args = [
+        BootstrapArg::MethodType("()V".into()),
+        BootstrapArg::MethodHandle(MethodHandle {
+            kind: HandleKind::InvokeStatic,
+            owner: "Dyn".into(),
+            name: "lambda$0".into(),
+            desc: "()V".into(),
+            interface: false,
+        }),
+        BootstrapArg::MethodType("()V".into()),
+    ];
+    add_main(&mut cf, 1, |c| {
+        // Comparator.naturalOrder().compare("a", "b")
+        c.invokestatic_interface(
+            "java/util/Comparator",
+            "naturalOrder",
+            "()Ljava/util/Comparator;",
+        );
+        c.ldc_str("a");
+        c.ldc_str("b");
+        c.invokeinterface(
+            "java/util/Comparator",
+            "compare",
+            "(Ljava/lang/Object;Ljava/lang/Object;)I",
+        );
+        print_top(c, "I");
+        c.invokestatic_interface("Iface", "s", "()I");
+        print_top(c, "I");
+        c.new_("Impl");
+        c.dup();
+        c.invokespecial("Impl", "<init>", "()V");
+        c.invokeinterface("Iface", "d", "()I");
+        print_top(c, "I");
+        // Two call sites sharing one bootstrap method.
+        for _ in 0..2 {
+            c.invokedynamic("run", "()Ljava/lang/Runnable;", &metafactory, &lambda_args);
+            c.invokeinterface("java/lang/Runnable", "run", "()V");
+        }
+        c.ldc_method_type("(I)Ljava/lang/String;");
+        print_top(c, "Ljava/lang/Object;");
+        c.ldc_method_handle(
+            HandleKind::InvokeStatic,
+            "java/lang/Integer",
+            "toString",
+            "(I)Ljava/lang/String;",
+            false,
+        );
+        c.iconst(42);
+        c.invokevirtual(
+            "java/lang/invoke/MethodHandle",
+            "invokeExact",
+            "(I)Ljava/lang/String;",
+        );
+        print_top(c, "Ljava/lang/String;");
+        c.ldc_method_handle(
+            HandleKind::InvokeStatic,
+            "java/util/Comparator",
+            "naturalOrder",
+            "()Ljava/util/Comparator;",
+            true,
+        );
+        c.invokevirtual(
+            "java/lang/invoke/MethodHandle",
+            "type",
+            "()Ljava/lang/invoke/MethodType;",
+        );
+        print_top(c, "Ljava/lang/Object;");
+        c.return_void();
+    });
+    write(&dir, &iface);
+    write(&dir, &imp);
+    let javap = write(&dir, &cf);
+    assert!(javap.contains("InterfaceMethodref") && javap.contains("BootstrapMethods:"));
+    assert!(
+        javap.contains("#0:run") && !javap.contains("#1:"),
+        "{javap}"
+    );
+    assert!(javap.contains("MethodHandle") && javap.contains("MethodType"));
+    assert_eq!(
+        run_java(&dir, "Dyn"),
+        "-1\n7\n42\nlambda\nlambda\n(int)String\n42\n()Comparator\n"
+    );
+}
+
+#[test]
+fn missing_frames_are_errors() {
+    let mut cf = main52("NoFrames");
+    let mut c = cf.code();
+    let l = c.new_label();
+    c.goto(l);
+    c.bind(l);
+    c.return_void();
+    let err = c.finish(1).unwrap_err();
+    assert!(err.0.contains("branch target label 0"), "{err}");
+
+    // Dead code after a return still needs a frame.
+    let mut c = cf.code();
+    c.return_void();
+    c.return_void();
+    let err = c.finish(1).unwrap_err();
+    assert!(err.0.contains("unconditional transfer"), "{err}");
+
+    let mut c = cf.code();
+    let (s, e, h) = (c.new_label(), c.new_label(), c.new_label());
+    c.try_catch(s, e, h, None);
+    c.frame(h, &[args()], &[obj("java/lang/Throwable")]);
+    c.bind(s);
+    c.nop();
+    c.bind(e);
+    c.return_void();
+    c.bind(h);
+    c.athrow();
+    assert!(c.finish(1).is_ok());
+    let mut c = cf.code();
+    let (s, e, h) = (c.new_label(), c.new_label(), c.new_label());
+    c.try_catch(s, e, h, None);
+    c.bind(s);
+    c.nop();
+    c.bind(e);
+    c.return_void();
+    c.bind(h);
+    c.athrow();
+    let err = c.finish(1).unwrap_err();
+    assert!(err.0.contains("exception handler label 2"), "{err}");
+
+    // The frame's stack must match the computed depth.
+    let mut c = cf.code();
+    let l = c.new_label();
+    c.frame(l, &[], &[VType::Int]);
+    c.goto(l);
+    c.bind(l);
+    c.return_void();
+    let err = c.finish(1).unwrap_err();
+    assert!(err.0.contains("stack depth is 0"), "{err}");
+
+    // Code built for version 49 cannot go into a version 52 class.
+    let mut old = main_class("Old");
+    add_main(&mut old, 1, |c| c.return_void());
+    old.version = (52, 0);
+    assert!(old.to_bytes().unwrap_err().0.contains("without frames"));
 }
 
 #[test]

@@ -51,12 +51,13 @@ impl CodeBuilder<'_> {
     }
 
     /// Data-flow over the instruction graph: the stack depth at every reachable
-    /// instruction must be unique; handlers are entered with depth 1.
+    /// instruction must be unique; handlers are entered with depth 1. Returns
+    /// `max_stack` and the depth before each instruction (`None` if unreachable).
     pub(super) fn max_stack(
         &self,
         pos: &impl Fn(Label) -> Result<usize>,
         handlers: &[(usize, usize, usize, u16)],
-    ) -> Result<u16> {
+    ) -> Result<(u16, Vec<Option<u32>>)> {
         let mut depth: Vec<Option<u32>> = vec![None; self.insns.len()];
         let mut work = Vec::new();
         let mut succ = Vec::new();
@@ -106,7 +107,9 @@ impl CodeBuilder<'_> {
             // Includes the pushed values even when nothing follows (e.g. `athrow`).
             max = max.max(d).max(nd);
         }
-        u16::try_from(max).map_err(|_| Error(format!("max_stack {max} exceeds 65535")))
+        let max =
+            u16::try_from(max).map_err(|_| Error(format!("max_stack {max} exceeds 65535")))?;
+        Ok((max, depth))
     }
 
     fn size(&self, i: usize, offset: usize, wide: bool) -> usize {
@@ -258,7 +261,7 @@ mod tests {
     #[test]
     fn stack_underflow_is_an_error() {
         let mut pool = ConstantPool::default();
-        let mut c = CodeBuilder::new(&mut pool);
+        let mut c = CodeBuilder::new(&mut pool, 49);
         c.pop();
         c.return_void();
         assert!(c.finish(0).is_err());
