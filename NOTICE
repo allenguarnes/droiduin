@@ -39,3 +39,6 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/graphics/drawable/*.java            frameworks/base graphics/java/android/graphics/drawable/ (Drawable, ColorDrawable,
                                                             GradientDrawable, DrawableContainer, StateListDrawable, DrawableWrapper,
                                                             InsetDrawable, LayerDrawable, RippleDrawable, BitmapDrawable, NinePatchDrawable)
+  framework/src/android/widget/GridLayout.java              frameworks/base core/java/android/widget/GridLayout.java
+  framework/src/android/widget/Space.java                   frameworks/base core/java/android/widget/Space.java
+  framework/src/android/view/ViewTreeObserver.java          frameworks/base core/java/android/view/ViewTreeObserver.java

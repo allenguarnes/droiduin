@@ -7,9 +7,9 @@ import android.view.Window;
 import android.widget.FrameLayout;
 
 /**
- * The root view of an Activity window (AOSP {@code DecorView}). Touch and key events go
- * first to the window callback (the Activity), which hands them back to the tree through
- * {@link PhoneWindow#superDispatchTouchEvent}. Attach and focus changes are reported to the
+ * The root view of an Activity window (AOSP {@code DecorView}). Touch, generic motion and
+ * key events go first to the window callback (the Activity), which hands them back to the
+ * tree through {@link PhoneWindow}'s {@code superDispatch*} methods. Attach and focus changes are reported to the
  * callback too. There is no action bar or system bar area: the content view fills it.
  */
 public final class DecorView extends FrameLayout {
@@ -30,6 +30,16 @@ public final class DecorView extends FrameLayout {
     public boolean dispatchKeyEvent(KeyEvent event) {
         final Window.Callback cb = mWindow.getCallback();
         return cb != null ? cb.dispatchKeyEvent(event) : super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent ev) {
+        final Window.Callback cb = mWindow.getCallback();
+        return cb != null ? cb.dispatchGenericMotionEvent(ev) : super.dispatchGenericMotionEvent(ev);
+    }
+
+    boolean superDispatchGenericMotionEvent(MotionEvent event) {
+        return super.dispatchGenericMotionEvent(event);
     }
 
     boolean superDispatchTouchEvent(MotionEvent event) {

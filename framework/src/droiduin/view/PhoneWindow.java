@@ -126,7 +126,7 @@ public final class PhoneWindow extends Window {
 
     @Override
     public boolean superDispatchGenericMotionEvent(MotionEvent event) {
-        return false;
+        return mDecor != null && mDecor.superDispatchGenericMotionEvent(event);
     }
 
     @Override

@@ -44,7 +44,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#dismissKeyboardShortcutsHelper()");
     }
     public boolean dispatchGenericMotionEvent(android.view.MotionEvent p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#dispatchGenericMotionEvent(android.view.MotionEvent)");
+        if (getWindow().superDispatchGenericMotionEvent(p0)) {
+            return true;
+        }
+        return onGenericMotionEvent(p0);
     }
     public boolean dispatchKeyEvent(android.view.KeyEvent p0) {
         onUserInteraction();
@@ -381,7 +384,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#onEnterAnimationComplete()");
     }
     public boolean onGenericMotionEvent(android.view.MotionEvent p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onGenericMotionEvent(android.view.MotionEvent)");
+        return false;
     }
     public void onGetDirectActions(android.os.CancellationSignal p0, java.util.function.Consumer<java.util.List<android.app.DirectAction>> p1) {
         throw new droiduin.NotImplemented("android.app.Activity#onGetDirectActions(android.os.CancellationSignal,java.util.function.Consumer)");

@@ -301,7 +301,8 @@ public abstract class Context {
     public abstract void grantUriPermission(String p0, android.net.Uri p1, int p2);
     public abstract boolean isDeviceProtectedStorage();
     public boolean isRestricted() {
-        throw new droiduin.NotImplemented("android.content.Context#isRestricted()");
+        // Restricted contexts (createPackageContext with CONTEXT_RESTRICTED) don't exist here.
+        return false;
     }
     public boolean isUiContext() {
         throw new droiduin.NotImplemented("android.content.Context#isUiContext()");
