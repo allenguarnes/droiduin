@@ -1,12 +1,12 @@
 //! Seat input: `wl_pointer`, `wl_touch` and `wl_keyboard` (xkbcommon via sctk) translated to
 //! [`Event`]s in buffer pixels.
 //!
-//! Key repeat is not synthesized here (sctk only does it with calloop); the framework can
-//! generate repeats from `wl_keyboard.repeat_info` when it maps `KeyEvent`s.
+//! Key repeat is not synthesized here (sctk only does it with calloop); the framework
+//! generates repeats from `wl_keyboard.repeat_info` ([`Event::RepeatInfo`]).
 
 use smithay_client_toolkit::seat::{
     Capability, SeatHandler, SeatState,
-    keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+    keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers, RepeatInfo},
     pointer::{AxisScroll, PointerEvent, PointerEventKind, PointerHandler},
     touch::TouchHandler,
 };
@@ -30,17 +30,15 @@ impl State {
         if let Some(window) = self.key_focus {
             self.events.push_back(Event::Key {
                 window,
-                time_ms: e.time,
                 pressed,
                 code: e.raw_code,
-                keysym: e.keysym.raw(),
                 utf8: e.utf8,
                 modifiers: self.modifiers,
             });
         }
     }
 
-    fn touch(&mut self, time_ms: u32, id: i32, pos: Option<(f64, f64)>, kind: TouchKind) {
+    fn touch(&mut self, id: i32, pos: Option<(f64, f64)>, kind: TouchKind) {
         let Some(i) = self.touches.iter().position(|t| t.0 == id) else {
             return;
         };
@@ -54,7 +52,6 @@ impl State {
         }
         self.events.push_back(Event::Touch {
             window,
-            time_ms,
             id,
             x,
             y,
@@ -85,38 +82,24 @@ impl PointerHandler for State {
             };
             let (x, y) = self.px(window, e.position);
             let s = self.windows[window as usize].size;
-            let (time_ms, kind) = match e.kind {
-                PointerEventKind::Enter { .. } => (0, PointerKind::Enter),
-                PointerEventKind::Leave { .. } => (0, PointerKind::Leave),
-                PointerEventKind::Motion { time } => (time, PointerKind::Motion),
-                PointerEventKind::Press { time, button, .. } => {
-                    (time, PointerKind::Down { button })
-                }
-                PointerEventKind::Release { time, button, .. } => {
-                    (time, PointerKind::Up { button })
-                }
+            let kind = match e.kind {
+                PointerEventKind::Enter { .. } => PointerKind::Enter,
+                PointerEventKind::Leave { .. } => PointerKind::Leave,
+                PointerEventKind::Motion { .. } => PointerKind::Motion,
+                PointerEventKind::Press { button, .. } => PointerKind::Down { button },
+                PointerEventKind::Release { button, .. } => PointerKind::Up { button },
                 PointerEventKind::Axis {
-                    time,
                     horizontal,
                     vertical,
                     ..
-                } => (
-                    time,
-                    PointerKind::Axis {
-                        dx: s.to_px(horizontal.absolute),
-                        dy: s.to_px(vertical.absolute),
-                        steps_x: steps(&horizontal),
-                        steps_y: steps(&vertical),
-                    },
-                ),
+                } => PointerKind::Axis {
+                    dx: s.to_px(horizontal.absolute),
+                    dy: s.to_px(vertical.absolute),
+                    steps_x: steps(&horizontal),
+                    steps_y: steps(&vertical),
+                },
             };
-            self.events.push_back(Event::Pointer {
-                window,
-                time_ms,
-                x,
-                y,
-                kind,
-            });
+            self.events.push_back(Event::Pointer { window, x, y, kind });
         }
     }
 }
@@ -128,27 +111,19 @@ impl TouchHandler for State {
         _: &QueueHandle<Self>,
         _: &WlTouch,
         _: u32,
-        time: u32,
+        _: u32,
         surface: WlSurface,
         id: i32,
         position: (f64, f64),
     ) {
         if let Some(window) = self.window_of(&surface) {
             self.touches.push((id, window, 0.0, 0.0));
-            self.touch(time, id, Some(position), TouchKind::Down);
+            self.touch(id, Some(position), TouchKind::Down);
         }
     }
 
-    fn up(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlTouch,
-        _: u32,
-        time: u32,
-        id: i32,
-    ) {
-        self.touch(time, id, None, TouchKind::Up);
+    fn up(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch, _: u32, _: u32, id: i32) {
+        self.touch(id, None, TouchKind::Up);
     }
 
     fn motion(
@@ -156,11 +131,11 @@ impl TouchHandler for State {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &WlTouch,
-        time: u32,
+        _: u32,
         id: i32,
         position: (f64, f64),
     ) {
-        self.touch(time, id, Some(position), TouchKind::Motion);
+        self.touch(id, Some(position), TouchKind::Motion);
     }
 
     fn shape(
@@ -265,6 +240,20 @@ impl KeyboardHandler for State {
         _: u32,
     ) {
         self.modifiers = modifiers;
+    }
+
+    fn update_repeat_info(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        info: RepeatInfo,
+    ) {
+        let (rate, delay_ms) = match info {
+            RepeatInfo::Repeat { rate, delay } => (rate.get(), delay),
+            RepeatInfo::Disable => (0, 0),
+        };
+        self.events.push_back(Event::RepeatInfo { rate, delay_ms });
     }
 }
 

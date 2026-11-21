@@ -17,7 +17,7 @@ cargo build -q
 root=target/framework-tests/views
 rm -rf "$root"
 log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
-    -J-Ddroiduin.dump_views=1 -J-Ddroiduin.density=2 \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.dump_views=1 -J-Ddroiduin.density=2 \
     tests/apks/views/build/views.apk 2>&1) || {
     echo "FAIL: droiduin run exited nonzero:" >&2
     echo "$log" >&2

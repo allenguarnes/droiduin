@@ -1,0 +1,520 @@
+//! `droiduin.display.Bridge` natives: the Wayland [`Display`] on the main Looper thread.
+//!
+//! `nConnect` opens the display and registers its fd in the Looper's epoll
+//! ([`EventLoop::add_fd`](super::message_queue::EventLoop::add_fd)), plus a before-wait hook
+//! that dispatches events another thread (the GPU WSI) already read and flushes requests, so
+//! nothing is left queued when the Looper sleeps. Events become static upcalls into
+//! `droiduin.display.Bridge` with primitive arguments only, made from inside
+//! `nativePollOnce`; key codes are mapped evdev to Android here ([`android_keycode`]).
+//! Frames arrive as `Box<Picture>` handles from `DisplayList.recordPicture` (`nSubmit`).
+
+use std::{cell::RefCell, ffi::c_void, os::fd::AsRawFd};
+
+use jni::{
+    JNIEnv, NativeMethod,
+    objects::{GlobalRef, JClass, JObject, JStaticMethodID, JString, JValue},
+    signature::{Primitive, ReturnType},
+    sys::{jboolean, jint, jlong, jvalue},
+};
+use skia_safe::Picture;
+
+use super::message_queue::event_loop;
+use crate::display::{Display, Event, PointerKind, TouchKind};
+
+const BRIDGE: &str = "droiduin/display/Bridge";
+
+thread_local! {
+    /// The main thread's display connection, between `nConnect` and `nDisconnect`.
+    static CONN: RefCell<Option<Conn>> = const { RefCell::new(None) };
+}
+
+struct Conn {
+    display: Display,
+    up: Upcalls,
+    /// The Looper's `EventLoop` handle and the display fd's watch id in it.
+    looper: jlong,
+    watch: usize,
+}
+
+impl Conn {
+    /// Stops the Looper from watching the display.
+    fn unwatch(&self) {
+        // SAFETY: `looper` is the live loop of this (its) thread: the Bridge disconnects
+        // before the Looper quits and disposes of it.
+        let lp = unsafe { event_loop(self.looper) };
+        let _ = lp.remove_fd(self.watch);
+        lp.set_before_wait(None);
+    }
+}
+
+/// `Bridge`'s static callbacks, resolved once at connect.
+#[derive(Clone)]
+struct Upcalls {
+    class: GlobalRef,
+    configure: JStaticMethodID,
+    frame: JStaticMethodID,
+    close: JStaticMethodID,
+    focus: JStaticMethodID,
+    pointer: JStaticMethodID,
+    touch: JStaticMethodID,
+    key: JStaticMethodID,
+    repeat: JStaticMethodID,
+}
+
+fn i(v: impl TryInto<i32>) -> jvalue {
+    JValue::Int(v.try_into().unwrap_or(i32::MAX)).as_jni()
+}
+
+fn f(v: f32) -> jvalue {
+    JValue::Float(v).as_jni()
+}
+
+fn z(v: bool) -> jvalue {
+    JValue::Bool(v.into()).as_jni()
+}
+
+impl Upcalls {
+    fn new(env: &mut JNIEnv, class: &JClass) -> jni::errors::Result<Upcalls> {
+        let mut id = |name: &str, sig: &str| env.get_static_method_id(class, name, sig);
+        Ok(Upcalls {
+            configure: id("onConfigure", "(IIIFZ)V")?,
+            frame: id("onFrame", "(I)V")?,
+            close: id("onClose", "(I)V")?,
+            focus: id("onFocus", "(IZ)V")?,
+            pointer: id("onPointer", "(IIFFI)V")?,
+            touch: id("onTouch", "(IIIFF)V")?,
+            key: id("onKey", "(IZIIII)V")?,
+            repeat: id("onRepeatInfo", "(II)V")?,
+            class: env.new_global_ref(class)?,
+        })
+    }
+
+    /// Calls a void upcall; a Java exception stays pending for the caller to see.
+    fn call(&self, env: &mut JNIEnv, method: JStaticMethodID, args: &[jvalue]) {
+        let class: &JClass = self.class.as_obj().into();
+        // SAFETY: `method` is a static method of `class`, and every call site passes the
+        // argument types of the signature it was resolved with in `new`.
+        let _ = unsafe {
+            env.call_static_method_unchecked(
+                class,
+                method,
+                ReturnType::Primitive(Primitive::Void),
+                args,
+            )
+        };
+    }
+
+    fn deliver(&self, env: &mut JNIEnv, event: Event) {
+        match event {
+            Event::Configure {
+                window,
+                size,
+                activated,
+            } => self.call(
+                env,
+                self.configure,
+                &[
+                    i(window),
+                    i(size.width_px),
+                    i(size.height_px),
+                    f(size.density),
+                    z(activated),
+                ],
+            ),
+            Event::Frame { window, .. } => self.call(env, self.frame, &[i(window)]),
+            Event::Close { window } => self.call(env, self.close, &[i(window)]),
+            Event::Focus { window, focused } => {
+                self.call(env, self.focus, &[i(window), z(focused)])
+            }
+            Event::Pointer {
+                window, x, y, kind, ..
+            } => {
+                let (kind, button) = match kind {
+                    PointerKind::Enter => (0, 0),
+                    PointerKind::Leave => (1, 0),
+                    PointerKind::Motion => (2, 0),
+                    PointerKind::Down { button } => (3, button),
+                    PointerKind::Up { button } => (4, button),
+                    PointerKind::Axis { .. } => (5, 0),
+                };
+                self.call(
+                    env,
+                    self.pointer,
+                    &[i(window), i(kind), f(x), f(y), i(button)],
+                )
+            }
+            Event::Touch {
+                window,
+                id,
+                x,
+                y,
+                kind,
+                ..
+            } => {
+                let kind = match kind {
+                    TouchKind::Down => 0,
+                    TouchKind::Motion => 1,
+                    TouchKind::Up => 2,
+                };
+                self.call(env, self.touch, &[i(window), i(kind), i(id), f(x), f(y)])
+            }
+            Event::TouchCancel { window } => {
+                self.call(env, self.touch, &[i(window), i(3), i(0), f(0.0), f(0.0)])
+            }
+            Event::Key {
+                window,
+                pressed,
+                code,
+                utf8,
+                modifiers: m,
+                ..
+            } => {
+                let meta = [
+                    (m.shift, META_SHIFT),
+                    (m.ctrl, META_CTRL),
+                    (m.alt, META_ALT),
+                    (m.logo, META_META),
+                    (m.caps_lock, META_CAPS_LOCK),
+                    (m.num_lock, META_NUM_LOCK),
+                ]
+                .iter()
+                .filter(|(on, _)| *on)
+                .fold(0, |acc, (_, bits)| acc | bits);
+                self.call(
+                    env,
+                    self.key,
+                    &[
+                        i(window),
+                        z(pressed),
+                        i(android_keycode(code)),
+                        i(code),
+                        i(meta),
+                        i(unicode(utf8.as_deref())),
+                    ],
+                )
+            }
+            Event::RepeatInfo { rate, delay_ms } => {
+                self.call(env, self.repeat, &[i(rate), i(delay_ms)])
+            }
+        }
+    }
+}
+
+// KeyEvent meta bits: the generic flag plus the left-side one (Wayland does not say which).
+const META_SHIFT: i32 = 0x1 | 0x40;
+const META_ALT: i32 = 0x2 | 0x10;
+const META_CTRL: i32 = 0x1000 | 0x2000;
+const META_META: i32 = 0x10000 | 0x20000;
+const META_CAPS_LOCK: i32 = 0x100000;
+const META_NUM_LOCK: i32 = 0x200000;
+
+/// The typed character, or -1 when there is none (or it is a control character): the
+/// framework then derives it from the key code.
+fn unicode(utf8: Option<&str>) -> i32 {
+    let mut chars = utf8.unwrap_or("").chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if !c.is_control() => c as i32,
+        _ => -1,
+    }
+}
+
+/// Android `KeyEvent.KEYCODE_*` for a Linux evdev key code (`input-event-codes.h`), 0
+/// (`KEYCODE_UNKNOWN`) when unmapped. Escape is Back, as on Android keyboards.
+fn android_keycode(evdev: u32) -> i32 {
+    // Letter rows in evdev order: Q..P (16..25), A..L (30..38), Z..M (44..50).
+    const QWERTY: [i32; 10] = [45, 51, 33, 46, 48, 53, 49, 37, 43, 44];
+    const ASDF: [i32; 9] = [29, 47, 32, 34, 35, 36, 38, 39, 40];
+    const ZXCV: [i32; 7] = [54, 52, 31, 50, 30, 42, 41];
+    match evdev {
+        1 => 4,                     // ESC -> BACK
+        2..=10 => evdev as i32 + 6, // 1..9 -> KEYCODE_1..9 (8..16)
+        11 => 7,                    // 0
+        12 => 69,                   // MINUS
+        13 => 70,                   // EQUAL -> EQUALS
+        14 => 67,                   // BACKSPACE -> DEL
+        15 => 61,                   // TAB
+        16..=25 => QWERTY[evdev as usize - 16],
+        26 => 71,  // LEFTBRACE
+        27 => 72,  // RIGHTBRACE
+        28 => 66,  // ENTER
+        29 => 113, // LEFTCTRL
+        30..=38 => ASDF[evdev as usize - 30],
+        39 => 74, // SEMICOLON
+        40 => 75, // APOSTROPHE
+        41 => 68, // GRAVE
+        42 => 59, // LEFTSHIFT
+        43 => 73, // BACKSLASH
+        44..=50 => ZXCV[evdev as usize - 44],
+        51 => 55,                     // COMMA
+        52 => 56,                     // DOT -> PERIOD
+        53 => 76,                     // SLASH
+        54 => 60,                     // RIGHTSHIFT
+        55 => 155,                    // KPASTERISK -> NUMPAD_MULTIPLY
+        56 => 57,                     // LEFTALT
+        57 => 62,                     // SPACE
+        58 => 115,                    // CAPSLOCK
+        59..=68 => evdev as i32 + 72, // F1..F10 -> 131..140
+        69 => 143,                    // NUMLOCK
+        70 => 116,                    // SCROLLLOCK
+        71..=73 => evdev as i32 + 80, // KP7..KP9 -> NUMPAD_7..9 (151..153)
+        74 => 156,                    // KPMINUS -> NUMPAD_SUBTRACT
+        75..=77 => evdev as i32 + 73, // KP4..KP6 -> 148..150
+        78 => 157,                    // KPPLUS -> NUMPAD_ADD
+        79..=81 => evdev as i32 + 66, // KP1..KP3 -> 145..147
+        82 => 144,                    // KP0
+        83 => 158,                    // KPDOT
+        87 => 141,                    // F11
+        88 => 142,                    // F12
+        96 => 160,                    // KPENTER
+        97 => 114,                    // RIGHTCTRL
+        98 => 154,                    // KPSLASH -> NUMPAD_DIVIDE
+        99 => 120,                    // SYSRQ
+        100 => 58,                    // RIGHTALT
+        102 => 122,                   // HOME -> MOVE_HOME
+        103 => 19,                    // UP -> DPAD_UP
+        104 => 92,                    // PAGEUP
+        105 => 21,                    // LEFT
+        106 => 22,                    // RIGHT
+        107 => 123,                   // END -> MOVE_END
+        108 => 20,                    // DOWN
+        109 => 93,                    // PAGEDOWN
+        110 => 124,                   // INSERT
+        111 => 112,                   // DELETE -> FORWARD_DEL
+        113 => 164,                   // MUTE -> VOLUME_MUTE
+        114 => 25,                    // VOLUMEDOWN
+        115 => 24,                    // VOLUMEUP
+        117 => 161,                   // KPEQUAL -> NUMPAD_EQUALS
+        119 => 121,                   // PAUSE -> BREAK
+        125 => 117,                   // LEFTMETA
+        126 => 118,                   // RIGHTMETA
+        127 => 82,                    // COMPOSE -> MENU
+        _ => 0,
+    }
+}
+
+/// Dispatches display events (reading the socket if `read`), makes their upcalls, then
+/// flushes. Borrows the connection only between upcalls, which may call back into it.
+fn pump(env: &mut JNIEnv, read: bool) {
+    let Some((up, result)) = CONN.with_borrow_mut(|c| {
+        let c = c.as_mut()?;
+        let result = if read {
+            c.display.dispatch()
+        } else {
+            c.display.dispatch_pending()
+        };
+        Some((c.up.clone(), result))
+    }) else {
+        return;
+    };
+    while let Some(event) = CONN.with_borrow_mut(|c| c.as_mut()?.display.next_event()) {
+        up.deliver(env, event);
+        if env.exception_check().unwrap_or(true) {
+            return;
+        }
+    }
+    if let Err(e) = result {
+        eprintln!("E/droiduin: Wayland connection lost: {e}");
+        if let Some(c) = CONN.take() {
+            c.unwatch();
+        }
+        // Window -1: every window is gone.
+        up.call(env, up.close, &[i(-1)]);
+        return;
+    }
+    CONN.with_borrow(|c| {
+        if let Some(c) = c
+            && let Err(e) = c.display.flush()
+        {
+            eprintln!("E/droiduin: Wayland flush failed: {e}");
+        }
+    });
+}
+
+/// Binds the natives, if `droiduin.display.Bridge` is on the classpath.
+pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    let class = match env.find_class(BRIDGE) {
+        Ok(class) => class,
+        Err(jni::errors::Error::JavaException) => return env.exception_clear(),
+        Err(e) => return Err(e),
+    };
+    let native = |name: &str, sig: &str, fn_ptr: *mut c_void| NativeMethod {
+        name: name.into(),
+        sig: sig.into(),
+        fn_ptr,
+    };
+    env.register_native_methods(
+        class,
+        &[
+            native(
+                "nConnect",
+                "(Landroid/os/MessageQueue;)Z",
+                connect as *mut c_void,
+            ),
+            native("nDisconnect", "()V", disconnect as *mut c_void),
+            native(
+                "nCreateWindow",
+                "(Ljava/lang/String;Ljava/lang/String;II)I",
+                create_window as *mut c_void,
+            ),
+            native("nPoll", "(I)V", poll as *mut c_void),
+            native("nSubmit", "(IJ)Z", submit as *mut c_void),
+        ],
+    )
+}
+
+extern "system" fn connect(mut env: JNIEnv, class: JClass, queue: JObject) -> jboolean {
+    if CONN.with_borrow(Option::is_some) {
+        return 1;
+    }
+    let looper = match env.get_field(&queue, "mPtr", "J").and_then(|v| v.j()) {
+        Ok(ptr) if ptr != 0 => ptr,
+        _ => {
+            let _ = env.exception_clear();
+            eprintln!("E/droiduin: display: MessageQueue has no native loop");
+            return 0;
+        }
+    };
+    let up = match Upcalls::new(&mut env, &class) {
+        Ok(up) => up,
+        Err(_) => return 0, // NoSuchMethodError pending
+    };
+    let display = match Display::connect() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("W/droiduin: no Wayland display ({e}); running headless");
+            return 0;
+        }
+    };
+    // SAFETY: the handle comes from the calling thread's own live MessageQueue.
+    let lp = unsafe { event_loop(looper) };
+    let fd = display.fd().as_raw_fd();
+    let watch = match lp.add_fd(fd, libc::EPOLLIN as u32, Box::new(|env, _| pump(env, true))) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("E/droiduin: display: epoll registration failed: {e}");
+            return 0;
+        }
+    };
+    // ponytail: a WSI thread that reads the socket after this hook but before epoll_wait
+    // leaves our events queued until the next wake. Wake the Looper from the render thread
+    // if frames ever stall.
+    lp.set_before_wait(Some(Box::new(|env, _| pump(env, false))));
+    CONN.set(Some(Conn {
+        display,
+        up,
+        looper,
+        watch,
+    }));
+    1
+}
+
+extern "system" fn disconnect(_: JNIEnv, _: JClass) {
+    if let Some(c) = CONN.take() {
+        c.unwatch();
+        c.display.log_render_stats();
+    }
+}
+
+extern "system" fn create_window(
+    mut env: JNIEnv,
+    _: JClass,
+    title: JString,
+    app_id: JString,
+    width_dp: jint,
+    height_dp: jint,
+) -> jint {
+    let (Ok(title), Ok(app_id)) = (env.get_string(&title), env.get_string(&app_id)) else {
+        return -1;
+    };
+    let (title, app_id) = (String::from(title), String::from(app_id));
+    CONN.with_borrow_mut(|c| {
+        let c = c.as_mut()?;
+        let id = c
+            .display
+            .create_window(
+                &title,
+                &app_id,
+                width_dp.max(1) as u32,
+                height_dp.max(1) as u32,
+            )
+            .inspect_err(|e| eprintln!("E/droiduin: create window: {e}"))
+            .ok()?;
+        Some(id as jint)
+    })
+    .unwrap_or(-1)
+}
+
+/// Waits up to `timeout_ms` for display events and delivers them (startup, before the
+/// Looper runs).
+extern "system" fn poll(mut env: JNIEnv, _: JClass, timeout_ms: jint) {
+    let fd = CONN.with_borrow(|c| {
+        let c = c.as_ref()?;
+        let _ = c.display.flush();
+        Some(c.display.fd().as_raw_fd())
+    });
+    let Some(fd) = fd else {
+        return;
+    };
+    let mut p = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd; the fd stays open while the connection is held.
+    unsafe { libc::poll(&mut p, 1, timeout_ms) };
+    pump(&mut env, true);
+}
+
+/// Presents a `Box<Picture>` handle from `DisplayList.recordPicture`, taking ownership.
+extern "system" fn submit(_: JNIEnv, _: JClass, window: jint, picture: jlong) -> jboolean {
+    if picture == 0 {
+        return 0;
+    }
+    // SAFETY: the handle is a `Box<Picture>` from `nRecordPicture` whose ownership the
+    // caller hands over; it is never used again on the Java side.
+    let picture = *unsafe { Box::from_raw(picture as *mut Picture) };
+    CONN.with_borrow_mut(|c| {
+        let c = c.as_mut()?;
+        c.display
+            .submit_picture(window as u32, picture, &[])
+            .inspect_err(|e| eprintln!("E/droiduin: submit frame: {e}"))
+            .ok()
+    })
+    .is_some()
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keycodes() {
+        // Letters (A, M, Q, Z), digits, navigation and function keys.
+        assert_eq!(android_keycode(30), 29);
+        assert_eq!(android_keycode(50), 41);
+        assert_eq!(android_keycode(16), 45);
+        assert_eq!(android_keycode(44), 54);
+        assert_eq!(android_keycode(2), 8);
+        assert_eq!(android_keycode(10), 16);
+        assert_eq!(android_keycode(11), 7);
+        assert_eq!(android_keycode(1), 4);
+        assert_eq!(android_keycode(28), 66);
+        assert_eq!(android_keycode(103), 19);
+        assert_eq!(android_keycode(59), 131);
+        assert_eq!(android_keycode(88), 142);
+        assert_eq!(android_keycode(71), 151);
+        assert_eq!(android_keycode(75), 148);
+        assert_eq!(android_keycode(79), 145);
+        assert_eq!(android_keycode(500), 0);
+    }
+
+    #[test]
+    fn unicode_is_one_printable_char() {
+        assert_eq!(unicode(Some("a")), 'a' as i32);
+        assert_eq!(unicode(Some("é")), 'é' as i32);
+        assert_eq!(unicode(Some("\r")), -1);
+        assert_eq!(unicode(Some("ab")), -1);
+        assert_eq!(unicode(None), -1);
+    }
+}

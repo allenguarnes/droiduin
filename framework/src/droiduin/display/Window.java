@@ -1,0 +1,285 @@
+package droiduin.display;
+
+import android.content.res.Resources;
+import android.graphics.Canvas;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.DisplayMetrics;
+import android.util.Log;
+
+import droiduin.graphics.Debug;
+import droiduin.graphics.DisplayList;
+import droiduin.res.AppResources;
+import droiduin.view.FrameSink;
+import droiduin.view.Frames;
+import droiduin.view.ViewRoot;
+
+/**
+ * An Activity's window: a Wayland toplevel, or nothing when headless, that its
+ * {@link ViewRoot} draws into. As the root's {@link FrameSink}, each frame is recorded into a
+ * {@link DisplayList}, turned into a Skia Picture and handed to the render thread. As the
+ * {@link Frames} driver, it runs frames on Wayland frame callbacks: a request while a submitted
+ * frame's callback is outstanding waits for it; otherwise the frame runs right away. Nothing
+ * is drawn without a request.
+ *
+ * <p>Configure events resize the root and update the Resources' {@code DisplayMetrics} and
+ * {@code Configuration}; close finishes the Activity. With {@code -Ddroiduin.snapshot=<png>},
+ * the first drawn frame is also rasterized to that file and the Activity finishes (this works
+ * headless too).
+ */
+public final class Window implements FrameSink {
+    private static final String TAG = "Window";
+    /** Initial window size in dp: a phone-sized portrait window. */
+    public static final int DEFAULT_WIDTH_DP = 420;
+    public static final int DEFAULT_HEIGHT_DP = 900;
+    /** How long startup waits for the compositor's first configure. */
+    private static final int CONFIGURE_TIMEOUT_MS = 2000;
+    /** Minimum spacing of frames run without a frame callback (after frames that drew nothing). */
+    private static final long MIN_UNPACED_FRAME_MS = 16;
+
+    /** Toplevel id; -1 when headless. */
+    private int mId = -1;
+    private final Resources mResources;
+    private final String mSnapshot = System.getProperty("droiduin.snapshot");
+    private final Handler mHandler = new Handler(Looper.myLooper());
+    private final DisplayList mList = new DisplayList();
+    private final Input mInput = new Input();
+    private ViewRoot mRoot;
+    private Runnable mFinish;
+    private boolean mCloseRequested;
+
+    private boolean mConfigured;
+    private int mWidth;
+    private int mHeight;
+    private int mFrameWidth;
+    private int mFrameHeight;
+    /** A submitted frame's callback has not fired yet. */
+    private boolean mCallbackPending;
+    /** Frames asked for a frame that has not run yet. */
+    private boolean mWanted;
+    private boolean mUnpacedPosted;
+    private long mLastFrameMs;
+
+    // Stats: first frame on screen, per-frame main-thread time.
+    private boolean mFirstSubmitted;
+    private boolean mFirstShown;
+    private int mFrames;
+    private long mFrameNanos;
+    private long mMaxFrameNanos;
+
+    private final Runnable mRequestFrame = new Runnable() {
+        @Override
+        public void run() {
+            mWanted = true;
+            maybeRunUnpaced();
+        }
+    };
+
+    private final Runnable mUnpacedFrame = new Runnable() {
+        @Override
+        public void run() {
+            mUnpacedPosted = false;
+            runFrame();
+        }
+    };
+
+    private Window(Resources resources) {
+        mResources = resources;
+    }
+
+    /**
+     * Connects to the Wayland display, opens a toplevel titled {@code title} and waits for
+     * its first configure, which sets {@code resources}' metrics to the window's size and
+     * density. Returns null when there is no display.
+     */
+    public static Window open(String title, String appId, Resources resources) {
+        if (!Bridge.connect()) {
+            return null;
+        }
+        Window w = new Window(resources);
+        w.mId = Bridge.createWindow(w, title, appId, DEFAULT_WIDTH_DP, DEFAULT_HEIGHT_DP);
+        if (w.mId < 0) {
+            Bridge.disconnect();
+            return null;
+        }
+        final long deadline = SystemClock.uptimeMillis() + CONFIGURE_TIMEOUT_MS;
+        while (!w.mConfigured) {
+            long left = deadline - SystemClock.uptimeMillis();
+            if (left <= 0) {
+                Log.w(TAG, "No configure from the compositor in " + CONFIGURE_TIMEOUT_MS
+                        + " ms; using default metrics");
+                break;
+            }
+            Bridge.poll((int) left);
+        }
+        return w;
+    }
+
+    /** A window with no display, for {@code droiduin.snapshot}; null when that is not set. */
+    public static Window headless(Resources resources) {
+        Window w = new Window(resources);
+        return w.mSnapshot != null ? w : null;
+    }
+
+    /**
+     * Makes {@code root} this window's content: it draws through this window, which drives
+     * its frames and delivers input to it. {@code finish} finishes the Activity.
+     */
+    public void attach(ViewRoot root, Runnable finish) {
+        mRoot = root;
+        mFinish = finish;
+        if (mId >= 0) {
+            Frames.setDriver(mRequestFrame);
+            if (mConfigured) {
+                root.setWindowSize(mWidth, mHeight);
+            }
+        }
+        root.setFrameSink(this);
+        if (mCloseRequested) {
+            finish.run();
+        }
+    }
+
+    /** Destroys the window and closes the display connection; before the Looper quits. */
+    public void close() {
+        mInput.reset();
+        if (mId >= 0) {
+            Frames.setDriver(null);
+            Bridge.disconnect();
+            if (mFrames > 0) {
+                Log.i(TAG, String.format("%d frames, main thread avg %.3f ms, max %.3f ms "
+                        + "(traverse + record + submit)", mFrames,
+                        mFrameNanos / 1e6 / mFrames, mMaxFrameNanos / 1e6));
+            }
+            mId = -1;
+        }
+    }
+
+    ViewRoot root() {
+        return mRoot;
+    }
+
+    Input input() {
+        return mInput;
+    }
+
+    // ---- FrameSink ----
+
+    @Override
+    public Canvas begin(int width, int height) {
+        mFrameWidth = width;
+        mFrameHeight = height;
+        return mList.beginRecording(width, height);
+    }
+
+    @Override
+    public void end(Canvas canvas) {
+        mList.endRecording();
+        if (mId >= 0 && mConfigured) {
+            // The display owns the picture from here, even if the submit fails.
+            if (Bridge.submit(mId, mList.recordPicture())) {
+                mCallbackPending = true;
+                mFirstSubmitted = true;
+            }
+        }
+        if (mSnapshot != null && mFinish != null) {
+            Debug.renderPng(mList, mFrameWidth, mFrameHeight, mSnapshot);
+            Log.i(TAG, "Snapshot " + mFrameWidth + "x" + mFrameHeight + " written to "
+                    + mSnapshot);
+            Runnable finish = mFinish;
+            mFinish = null;
+            finish.run();
+        }
+    }
+
+    // ---- frames ----
+
+    private void maybeRunUnpaced() {
+        if (!mWanted || !mConfigured || mCallbackPending || mUnpacedPosted || mId < 0) {
+            return;
+        }
+        mUnpacedPosted = true;
+        // ponytail: frames that draw nothing get no callback, so they are paced by this floor.
+        mHandler.postAtTime(mUnpacedFrame,
+                Math.max(SystemClock.uptimeMillis(), mLastFrameMs + MIN_UNPACED_FRAME_MS));
+    }
+
+    private void runFrame() {
+        if (!mWanted) {
+            return;
+        }
+        mWanted = false;
+        if (mUnpacedPosted) {
+            mHandler.removeCallbacks(mUnpacedFrame);
+            mUnpacedPosted = false;
+        }
+        mLastFrameMs = SystemClock.uptimeMillis();
+        final long start = System.nanoTime();
+        Frames.doFrame(start);
+        if (mCallbackPending) {
+            long took = System.nanoTime() - start;
+            mFrames++;
+            mFrameNanos += took;
+            mMaxFrameNanos = Math.max(mMaxFrameNanos, took);
+        }
+    }
+
+    // ---- display events (Bridge upcalls) ----
+
+    void onConfigure(int width, int height, float density) {
+        mConfigured = true;
+        DisplayMetrics old = mResources.getDisplayMetrics();
+        if (width != mWidth || height != mHeight || density != old.density) {
+            mWidth = width;
+            mHeight = height;
+            DisplayMetrics m = new DisplayMetrics();
+            m.setTo(old);
+            m.density = density;
+            m.scaledDensity = density;
+            m.densityDpi = Math.round(DisplayMetrics.DENSITY_DEFAULT * density);
+            m.xdpi = m.ydpi = DisplayMetrics.DENSITY_DEFAULT * density;
+            m.widthPixels = width;
+            m.heightPixels = height;
+            mResources.updateConfiguration(AppResources.configuration(m), m);
+            if (mRoot != null) {
+                mRoot.setWindowSize(width, height);
+            }
+        }
+        maybeRunUnpaced();
+    }
+
+    void onFrame() {
+        if (mFirstSubmitted && !mFirstShown) {
+            mFirstShown = true;
+            String launched = System.getProperty("droiduin.launch_ms");
+            if (launched != null) {
+                Log.i(TAG, "First frame on screen "
+                        + (System.currentTimeMillis() - Long.parseLong(launched))
+                        + " ms after launch");
+            }
+        }
+        mCallbackPending = false;
+        runFrame();
+    }
+
+    void onClose() {
+        mInput.reset();
+        if (mFinish != null) {
+            Runnable finish = mFinish;
+            mFinish = null;
+            finish.run();
+        } else {
+            mCloseRequested = true;
+        }
+    }
+
+    void onFocus(boolean focused) {
+        if (!focused) {
+            mInput.reset();
+        }
+        if (mRoot != null) {
+            mRoot.setWindowFocus(focused);
+        }
+    }
+}

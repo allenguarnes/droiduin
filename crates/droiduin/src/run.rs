@@ -23,7 +23,10 @@ use zip::ZipArchive;
 use crate::{Result, USAGE, exec, jvm, translate};
 
 const ANDROID_NS: &str = "http://schemas.android.com/apk/res/android";
-/// `android:name`, `android:enabled`, `android:targetActivity` (AOSP `public.xml`).
+/// `android:theme`, `android:label`, `android:name`, `android:enabled`,
+/// `android:targetActivity` (AOSP `public.xml`).
+const ATTR_THEME: u32 = 0x0101_0000;
+const ATTR_LABEL: u32 = 0x0101_0001;
 const ATTR_NAME: u32 = 0x0101_0003;
 const ATTR_ENABLED: u32 = 0x0101_000e;
 const ATTR_TARGET_ACTIVITY: u32 = 0x0101_0202;
@@ -32,6 +35,9 @@ const CATEGORY_LAUNCHER: &str = "android.intent.category.LAUNCHER";
 const LAUNCHER_CLASS: &str = "droiduin/app/Launcher";
 
 pub fn run(args: &[String]) -> Result<()> {
+    let launched = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
     let mut framework_dir = None;
     let mut vm_lib = None;
     let mut vm_opts = Vec::new();
@@ -84,6 +90,8 @@ pub fn run(args: &[String]) -> Result<()> {
         1,
         format!("-Ddroiduin.framework_res={}", framework_res.display()),
     );
+    // Wall-clock launch time, for the framework's time-to-first-frame log.
+    vm_opts.push(format!("-Ddroiduin.launch_ms={}", launched.as_millis()));
     let vm_lib = match vm_lib {
         Some(lib) => lib,
         None => jvm::find_libjvm()?,
@@ -103,6 +111,8 @@ pub fn run(args: &[String]) -> Result<()> {
         apk_path.canonicalize()?.display().to_string(),
         data_dir.display().to_string(),
         manifest.application.unwrap_or_default(),
+        format!("0x{:08x}", manifest.theme),
+        manifest.label,
     ];
     let launcher_args: Vec<&String> = launcher_args.iter().collect();
     exec::run_main(&mut env, LAUNCHER_CLASS, &launcher_args)
@@ -164,6 +174,37 @@ struct Manifest {
     /// The first enabled `<activity>` with a MAIN/LAUNCHER intent filter, or the
     /// `targetActivity` of such an `<activity-alias>`.
     activity: String,
+    /// `android:theme` style id of that activity, else of the application; 0 if neither.
+    theme: u32,
+    /// `android:label` of that activity, else of the application, as the Launcher takes it:
+    /// `@0x<id>` for a string resource, else the literal text (empty if none).
+    label: String,
+}
+
+/// `android:theme` and `android:label` of an `<application>` or `<activity>`.
+#[derive(Default)]
+struct Looks {
+    theme: Option<u32>,
+    label: Option<String>,
+}
+
+impl Looks {
+    fn read(p: &XmlParser) -> Result<Looks> {
+        let theme = attr_index(p, ATTR_THEME, "theme")?
+            .and_then(|i| p.attribute(i))
+            .and_then(|a| match a.value.typed() {
+                Typed::Reference(id) if id != 0 => Some(id),
+                _ => None,
+            });
+        let label = match attr_index(p, ATTR_LABEL, "label")?.and_then(|i| p.attribute(i)) {
+            Some(a) => match a.value.typed() {
+                Typed::Reference(id) if id != 0 => Some(format!("@0x{id:08x}")),
+                _ => string_attr(p, ATTR_LABEL, "label")?,
+            },
+            None => None,
+        };
+        Ok(Looks { theme, label })
+    }
 }
 
 impl Manifest {
@@ -182,9 +223,11 @@ impl Manifest {
         let mut p = XmlParser::new(axml)?;
         let mut package = None;
         let mut application = None;
-        let mut activity = None;
-        // The <activity> or <activity-alias> being read: (launch target, enabled, is launcher).
-        let mut component: Option<(String, bool, bool)> = None;
+        let mut app_looks = Looks::default();
+        let mut activity: Option<(String, Looks)> = None;
+        // The <activity> or <activity-alias> being read: (launch target, enabled, is
+        // launcher, looks).
+        let mut component: Option<(String, bool, bool, Looks)> = None;
         let (mut has_main, mut has_launcher) = (false, false);
         loop {
             match p.next()? {
@@ -199,7 +242,10 @@ impl Manifest {
                                 .transpose()?
                                 .flatten()
                         }
-                        (2, "application") => application = string_attr(&p, ATTR_NAME, "name")?,
+                        (2, "application") => {
+                            application = string_attr(&p, ATTR_NAME, "name")?;
+                            app_looks = Looks::read(&p)?;
+                        }
                         (3, "activity" | "activity-alias") => {
                             let pkg = package.as_deref().ok_or("<manifest> has no package")?;
                             let attr = if name == "activity" {
@@ -209,7 +255,12 @@ impl Manifest {
                             };
                             let target = string_attr(&p, attr.0, attr.1)?
                                 .ok_or_else(|| format!("<{name}> without android:{}", attr.1))?;
-                            component = Some((qualify(pkg, &target), enabled(&p)?, false));
+                            component = Some((
+                                qualify(pkg, &target),
+                                enabled(&p)?,
+                                false,
+                                Looks::read(&p)?,
+                            ));
                         }
                         (4, "intent-filter") => (has_main, has_launcher) = (false, false),
                         (5, "action") => {
@@ -230,10 +281,10 @@ impl Manifest {
                         }
                     }
                     (3, Some("activity" | "activity-alias")) => {
-                        if let Some((target, true, true)) = component.take()
+                        if let Some((target, true, true, looks)) = component.take()
                             && activity.is_none()
                         {
-                            activity = Some(target);
+                            activity = Some((target, looks));
                         }
                     }
                     _ => {}
@@ -242,21 +293,32 @@ impl Manifest {
             }
         }
         let package = package.ok_or("<manifest> has no package")?;
+        let (activity, looks) =
+            activity.ok_or("no enabled activity with a MAIN/LAUNCHER intent filter")?;
         Ok(Manifest {
             application: application.map(|a| qualify(&package, &a)),
-            activity: activity.ok_or("no enabled activity with a MAIN/LAUNCHER intent filter")?,
+            activity,
+            theme: looks.theme.or(app_looks.theme).unwrap_or(0),
+            label: looks.label.or(app_looks.label).unwrap_or_default(),
             package,
         })
     }
 }
 
-/// The string value of `android:<name>` (found by resource id, else by name).
-fn string_attr(p: &XmlParser, res_id: u32, name: &str) -> Result<Option<String>> {
-    let i = match p.find_attribute_by_id(res_id) {
+/// The index of `android:<name>` (found by resource id, else by name).
+fn attr_index(p: &XmlParser, res_id: u32, name: &str) -> Result<Option<usize>> {
+    Ok(match p.find_attribute_by_id(res_id) {
         Some(i) => Some(i),
         None => p.find_attribute(Some(ANDROID_NS), name)?,
-    };
-    Ok(i.map(|i| attr_string(p, i)).transpose()?.flatten())
+    })
+}
+
+/// The string value of `android:<name>`.
+fn string_attr(p: &XmlParser, res_id: u32, name: &str) -> Result<Option<String>> {
+    Ok(attr_index(p, res_id, name)?
+        .map(|i| attr_string(p, i))
+        .transpose()?
+        .flatten())
 }
 
 fn attr_string(p: &XmlParser, i: usize) -> Result<Option<String>> {
@@ -274,11 +336,7 @@ fn attr_string(p: &XmlParser, i: usize) -> Result<Option<String>> {
 
 /// `android:enabled`: false only for a literal `false` (a resource reference counts as enabled).
 fn enabled(p: &XmlParser) -> Result<bool> {
-    let i = match p.find_attribute_by_id(ATTR_ENABLED) {
-        Some(i) => Some(i),
-        None => p.find_attribute(Some(ANDROID_NS), "enabled")?,
-    };
-    Ok(!i
+    Ok(!attr_index(p, ATTR_ENABLED, "enabled")?
         .and_then(|i| p.attribute(i))
         .is_some_and(|a| a.value.typed() == Typed::Boolean(false)))
 }

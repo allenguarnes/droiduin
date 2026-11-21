@@ -6,7 +6,9 @@
 //! `Box<EventLoop>` pointer. Other fds (the Wayland display) register with
 //! [`EventLoop::add_fd`]; their callbacks run on the looper thread from inside
 //! `nativePollOnce`, so they can call into Java with the poller's `JNIEnv`.
-//! Polling allocates nothing.
+//! A before-wait hook ([`EventLoop::set_before_wait`]) runs ahead of every
+//! wait, for work that must happen before sleeping (Wayland's flush and
+//! dispatch of events another thread already read). Polling allocates nothing.
 
 use std::{
     cell::RefCell,
@@ -48,6 +50,8 @@ pub(crate) struct EventLoop {
     epoll: OwnedFd,
     waker: Waker,
     watches: RefCell<Vec<Watch>>,
+    /// Runs before each wait (mask 0); taken out while it runs.
+    before_wait: RefCell<Option<FdCallback>>,
 }
 
 /// The part of an [`EventLoop`] that any thread may use.
@@ -68,6 +72,7 @@ impl EventLoop {
                 polling: AtomicBool::new(false),
             },
             watches: RefCell::new(Vec::new()),
+            before_wait: RefCell::new(None),
         };
         let wake_fd = lp.waker.wake_fd.as_raw_fd();
         lp.ctl(
@@ -82,13 +87,6 @@ impl EventLoop {
     /// Watches `fd` for `events` (`EPOLLIN`, ...) and runs `callback` when it is
     /// ready. Returns the id for [`EventLoop::remove_fd`]. The caller keeps `fd` open
     /// until it is removed.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "API for the Wayland fd; first caller is the display module"
-        )
-    )]
     pub(crate) fn add_fd(&self, fd: RawFd, events: u32, callback: FdCallback) -> io::Result<usize> {
         let mut watches = self.watches.borrow_mut();
         let slot = watches
@@ -110,13 +108,6 @@ impl EventLoop {
     }
 
     /// Stops watching the fd registered as `id`. Safe to call from its own callback.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "API for the Wayland fd; first caller is the display module"
-        )
-    )]
     pub(crate) fn remove_fd(&self, id: usize) -> io::Result<()> {
         let mut watches = self.watches.borrow_mut();
         let w = watches
@@ -131,10 +122,28 @@ impl EventLoop {
         self.ctl(libc::EPOLL_CTL_DEL, fd, 0, 0)
     }
 
+    /// Sets the hook run (with mask 0) before every wait; `None` removes it.
+    pub(crate) fn set_before_wait(&self, hook: Option<FdCallback>) {
+        *self.before_wait.borrow_mut() = hook;
+    }
+
     /// Waits up to `timeout_ms` (`-1`: forever, `0`: don't block) for a wake or a
     /// watched fd, then runs the callbacks of ready fds. Stops early if a callback
     /// leaves a Java exception pending, so it propagates out of `nativePollOnce`.
     pub(crate) fn poll_once(&self, env: &mut JNIEnv<'_>, timeout_ms: i32) {
+        // Taken out while it runs, so it may install a replacement.
+        let hook = self.before_wait.borrow_mut().take();
+        if let Some(mut hook) = hook {
+            hook(env, 0);
+            let mut slot = self.before_wait.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(hook);
+            }
+            drop(slot);
+            if env.exception_check().unwrap_or(true) {
+                return;
+            }
+        }
         let mut events = [EMPTY_EVENT; MAX_EVENTS];
         for ev in self.wait(timeout_ms, &mut events) {
             let (token, mask) = (ev.u64, ev.events);

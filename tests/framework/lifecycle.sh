@@ -14,6 +14,7 @@ cargo build -q
 root=target/framework-tests/lifecycle
 rm -rf "$root"
 log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 \
     tests/apks/lifecycle/build/lifecycle.apk 2>&1) || {
     echo "FAIL: droiduin run exited nonzero:" >&2
     echo "$log" >&2

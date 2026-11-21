@@ -1,8 +1,9 @@
-//! Events the display layer hands to its caller (later: the Java framework over JNI).
+//! Events the display layer hands to its caller (the Java framework, through
+//! `natives::display`).
 //!
-//! Coordinates are buffer pixels (Android `px`). Times are the compositor's millisecond
-//! timestamps (`CLOCK_MONOTONIC`-based on common compositors, base unspecified by the protocol).
-//! Raw values (evdev button and key codes, keysyms) are kept for the later mapping to Android
+//! Coordinates are buffer pixels (Android `px`). Input carries no compositor timestamps: the
+//! framework stamps events with `uptimeMillis` when it dispatches them.
+//! Raw values (evdev button and key codes) are kept for the mapping to Android
 //! `MotionEvent` / `KeyEvent` codes.
 
 pub use smithay_client_toolkit::seat::keyboard::Modifiers;
@@ -13,10 +14,6 @@ use super::metrics::WindowSize;
 pub type WindowId = u32;
 
 #[derive(Debug)]
-#[expect(
-    dead_code,
-    reason = "fields are read by the JNI bridge, which is not written yet"
-)]
 pub enum Event {
     /// New size, scale or activation state. Redraw at `size` before the next present.
     Configure {
@@ -30,15 +27,12 @@ pub enum Event {
     Close { window: WindowId },
     Pointer {
         window: WindowId,
-        /// 0 for `Enter`/`Leave`, which carry no timestamp.
-        time_ms: u32,
         x: f32,
         y: f32,
         kind: PointerKind,
     },
     Touch {
         window: WindowId,
-        time_ms: u32,
         /// Touch point id, stable from `Down` to `Up`.
         id: i32,
         x: f32,
@@ -49,18 +43,18 @@ pub enum Event {
     TouchCancel { window: WindowId },
     Key {
         window: WindowId,
-        time_ms: u32,
         pressed: bool,
         /// Linux evdev key code (`wl_keyboard.key`).
         code: u32,
-        /// xkbcommon keysym.
-        keysym: u32,
         /// Text produced by the press, after compose; `None` on release.
         utf8: Option<String>,
         modifiers: Modifiers,
     },
     /// Keyboard focus changed (Android `onWindowFocusChanged`).
     Focus { window: WindowId, focused: bool },
+    /// Key repeat settings of the seat (`wl_keyboard.repeat_info`); the framework synthesizes
+    /// repeats. `rate` 0 disables repeat.
+    RepeatInfo { rate: u32, delay_ms: u32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

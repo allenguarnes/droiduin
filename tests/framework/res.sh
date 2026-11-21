@@ -24,5 +24,5 @@ blue=$(value "$fw/framework-res.apk" color/holo_blue_light | sed 's/^#/0x/')
 rm -rf "$out" && mkdir -p "$out"
 javac --release 21 -cp "$fw/framework.jar" -d "$out" tests/framework/res/ResTest.java
 cargo build -q --release -p droiduin
-target/release/droiduin exec "-J-Djava.class.path=$fw/framework.jar:$out" ResTest \
+target/release/droiduin exec -J-Ddroiduin.headless=1 "-J-Djava.class.path=$fw/framework.jar:$out" ResTest \
     "$fw/framework-res.apk" tests/apks/hello/build/hello.apk "$hello" "$blue"

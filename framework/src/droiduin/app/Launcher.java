@@ -16,8 +16,13 @@ import java.io.File;
  * Activity finishes. There is no ActivityThread or system server: this class is both.
  *
  * <p>Called by {@code droiduin run} with the arguments {@code <package> <activity-class>
- * <apk-path> <data-dir> <application-class>}, class names fully qualified, the application
- * class empty when the manifest names none.
+ * <apk-path> <data-dir> <application-class> <theme> <label>}: class names fully qualified, the
+ * application class empty when the manifest names none, the theme a style resource id (0 for
+ * none), the label {@code @<id>} for a string resource, else literal text (empty for none).
+ *
+ * <p>The Activity gets a Wayland window ({@link droiduin.display.Window}) unless
+ * {@code -Ddroiduin.headless=1} is set or there is no {@code WAYLAND_DISPLAY}; then nothing is
+ * shown, and frames are drawn only for {@code -Ddroiduin.snapshot=<png>}.
  */
 public final class Launcher {
     private static final String TAG = "Launcher";
@@ -25,9 +30,9 @@ public final class Launcher {
     private Launcher() {}
 
     public static void main(String[] args) throws ReflectiveOperationException {
-        if (args.length != 5) {
-            throw new IllegalArgumentException(
-                    "usage: Launcher <package> <activity> <apk> <data-dir> <application-class|''>");
+        if (args.length != 7) {
+            throw new IllegalArgumentException("usage: Launcher <package> <activity> <apk> "
+                    + "<data-dir> <application-class|''> <theme> <label>");
         }
         final long start = System.nanoTime();
         final String packageName = args[0];
@@ -35,6 +40,8 @@ public final class Launcher {
         final String apkPath = args[2];
         final File dataDir = new File(args[3]);
         final String applicationClass = args[4].isEmpty() ? null : args[4];
+        final int theme = Integer.decode(args[5]);
+        final String label = args[6];
 
         // The main looper must be quittable so the process can end when the last Activity
         // finishes; prepareMainLooper() would forbid that.
@@ -46,6 +53,16 @@ public final class Launcher {
 
         ContextImpl.SharedResources resources = new ContextImpl.SharedResources(apkPath,
                 System.getProperty("droiduin.framework_res"), defaultMetrics());
+        // The window comes first: its configure sets the density that inflation uses.
+        final boolean headless = "1".equals(System.getProperty("droiduin.headless"))
+                || System.getenv("WAYLAND_DISPLAY") == null;
+        droiduin.display.Window window = headless ? null
+                : droiduin.display.Window.open(title(label, packageName, resources),
+                        packageName, resources.get());
+        if (window == null && System.getProperty("droiduin.snapshot") != null) {
+            window = droiduin.display.Window.headless(resources.get());
+        }
+        final droiduin.display.Window activityWindow = window;
         ContextImpl appContext =
                 new ContextImpl(packageName, apkPath, dataDir, loader, mainLooper, resources);
         Application app = applicationClass == null ? new Application()
@@ -72,6 +89,9 @@ public final class Launcher {
             @Override
             public void run() {
                 access.performTeardown(activity);
+                if (activityWindow != null) {
+                    activityWindow.close();
+                }
                 mainLooper.quitSafely();
             }
         };
@@ -83,6 +103,9 @@ public final class Launcher {
         };
 
         access.attachActivity(activity, activityContext, app, intent, component, finishRequest);
+        if (theme != 0) {
+            activity.setTheme(theme);
+        }
         access.performCreate(activity, null);
         if (!activity.isFinishing()) {
             access.performStart(activity);
@@ -93,8 +116,33 @@ public final class Launcher {
             Log.i(TAG, new StringBuilder("Resumed ").append(component.flattenToShortString())
                     .append(" in ").append((System.nanoTime() - start) / 1_000_000).append(" ms")
                     .toString());
+            // Activity.performResume attached the decor to its window root.
+            android.view.View decor = activity.getWindow().peekDecorView();
+            if (window != null && decor != null
+                    && decor.getParent() instanceof droiduin.view.ViewRoot) {
+                window.attach((droiduin.view.ViewRoot) decor.getParent(), new Runnable() {
+                    @Override
+                    public void run() {
+                        activity.finish();
+                    }
+                });
+            }
         }
         Looper.loop();
+    }
+
+    /** The window title: the label (resolving {@code @<id>}), else the package name. */
+    private static String title(String label, String packageName,
+            ContextImpl.SharedResources resources) {
+        if (label.startsWith("@")) {
+            try {
+                return resources.get().getText(Integer.decode(label.substring(1))).toString();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Cannot resolve the label " + label + ": " + e);
+                return packageName;
+            }
+        }
+        return label.isEmpty() ? packageName : label;
     }
 
     /**

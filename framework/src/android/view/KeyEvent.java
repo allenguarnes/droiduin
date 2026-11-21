@@ -19,9 +19,10 @@
 package android.view;
 
 /**
- * A key event. Dispatch, tracking and meta-state logic follow AOSP. Characters come from a
- * built-in US QWERTY map ({@link #getUnicodeChar}); {@code KeyCharacterMap} objects are not
- * implemented yet.
+ * A key event. Dispatch, tracking and meta-state logic follow AOSP. Characters come from the
+ * host keyboard layout when the display bridge supplies one ({@link #setUnicodeChar}), else
+ * from a built-in US QWERTY map ({@link #getUnicodeChar}); {@code KeyCharacterMap} objects
+ * are not implemented yet.
  */
 public class KeyEvent extends android.view.InputEvent implements android.os.Parcelable {
     public static final int ACTION_DOWN = 0;
@@ -432,6 +433,8 @@ public class KeyEvent extends android.view.InputEvent implements android.os.Parc
     private long mDownTime;
     private long mEventTime;
     private String mCharacters;
+    /** The character the keyboard layout produced at {@link #mMetaState}; -1: use the US map. */
+    private int mUnicodeChar = -1;
 
     public KeyEvent(int action, int code) {
         mAction = action;
@@ -494,6 +497,17 @@ public class KeyEvent extends android.view.InputEvent implements android.os.Parc
         mDownTime = origEvent.mDownTime;
         mEventTime = origEvent.mEventTime;
         mCharacters = origEvent.mCharacters;
+        mUnicodeChar = origEvent.mUnicodeChar;
+    }
+
+    /**
+     * Sets the character the host keyboard layout produced for this event (its current meta
+     * state); {@link #getUnicodeChar(int)} returns it for that meta state instead of the
+     * built-in US map. Used by the display bridge.
+     */
+    @droiduin.Internal
+    public void setUnicodeChar(int c) {
+        mUnicodeChar = c;
     }
 
     @Deprecated public KeyEvent(android.view.KeyEvent origEvent, long eventTime, int newRepeat) {
@@ -662,7 +676,11 @@ public class KeyEvent extends android.view.InputEvent implements android.os.Parc
     }
 
     public int getUnicodeChar(int metaState) {
-        return usChar(mKeyCode, normalizeMetaState(metaState));
+        metaState = normalizeMetaState(metaState);
+        if (mUnicodeChar >= 0 && metaState == normalizeMetaState(mMetaState)) {
+            return mUnicodeChar;
+        }
+        return usChar(mKeyCode, metaState);
     }
 
     private static final String DIGIT_SHIFTED = ")!@#$%^&*(";

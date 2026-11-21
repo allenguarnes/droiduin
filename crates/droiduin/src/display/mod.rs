@@ -26,7 +26,7 @@ use std::{
     os::fd::{AsRawFd, BorrowedFd},
 };
 
-use skia_safe::{Canvas, PictureRecorder, Rect};
+use skia_safe::{Canvas, Picture, PictureRecorder, Rect};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_dispatch2, delegate_registry,
@@ -251,6 +251,44 @@ impl Display {
         self.recording = Some((window, s));
         let bounds = Rect::from_iwh(s.width_px as i32, s.height_px as i32);
         Ok(Some(self.recorder.begin_recording(bounds, false)))
+    }
+
+    /// Hands a frame recorded elsewhere (the framework's display list) to the render thread,
+    /// like [`Self::present`]. Fails, dropping `picture`, before the window's first configure.
+    pub fn submit_picture(
+        &mut self,
+        window: WindowId,
+        picture: Picture,
+        damage: &[[i32; 4]],
+    ) -> io::Result<()> {
+        match self.state.windows.get(window as usize) {
+            Some(w) if w.configured => self.renderer.submit(window, picture, w.size, damage),
+            _ => Err(io::Error::other("window not configured")),
+        }
+    }
+
+    /// Runs the handlers for events already read (by any thread), without reading the socket.
+    /// Call before sleeping: another thread's read may have queued events without the fd
+    /// staying readable.
+    pub fn dispatch_pending(&mut self) -> io::Result<()> {
+        self.queue
+            .dispatch_pending(&mut self.state)
+            .map(drop)
+            .map_err(io_err)
+    }
+
+    /// Logs render-thread frame timings since the last call (stderr).
+    pub fn log_render_stats(&self) {
+        let s = self.renderer.take_stats();
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
+        eprintln!(
+            "I/droiduin: render thread: {} frames, replay+present avg {:.3} ms, max {:.3} ms, \
+             first frame {:.1} ms after connect",
+            s.frames,
+            ms(s.total) / s.frames.max(1) as f64,
+            ms(s.max),
+            s.first_frame.map_or(f64::NAN, ms)
+        );
     }
 
     /// Hands the frame from [`Self::begin_frame`] to the render thread with `damage` (px rects
