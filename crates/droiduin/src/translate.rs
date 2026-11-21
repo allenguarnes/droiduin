@@ -4,13 +4,17 @@
 //! the jar is still written, and the command exits nonzero.
 
 use std::{
+    collections::HashMap,
     fs::File,
     io::{Read, Write},
     path::Path,
     thread,
 };
 
-use dex2class::{dex::Dex, translate::Translator};
+use dex2class::{
+    dex::{Dex, access},
+    translate::{ClassInfo, Translator},
+};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::{Result, USAGE, jvm::JvmClassInfo};
@@ -23,7 +27,8 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let mut jar = ZipWriter::new(File::create(output)?);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let info = JvmClassInfo::new();
+    let host = JvmClassInfo::new();
+    let info = AppClassInfo::new(&dexes, &host);
     let mut failed = 0usize;
     for dex in &dexes {
         for result in translate_all(&Translator::new(dex, &info), dex.classes.len()) {
@@ -40,10 +45,42 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
     jar.finish()?;
-    info.save();
+    host.save();
     match failed {
         0 => Ok(()),
         n => Err(format!("translate: {n} class(es) failed").into()),
+    }
+}
+
+/// Answers for classes defined in any dex of the app first (a multidex app calls
+/// across its dex files), then asks the host JVM, which cannot see app classes.
+struct AppClassInfo<'a> {
+    app: HashMap<String, bool>,
+    host: &'a JvmClassInfo,
+}
+
+impl<'a> AppClassInfo<'a> {
+    fn new(dexes: &[Dex], host: &'a JvmClassInfo) -> Self {
+        let app = dexes
+            .iter()
+            .flat_map(|dex| {
+                dex.classes.iter().filter_map(|def| {
+                    let desc = dex.type_desc(def.ty);
+                    let name = desc.strip_prefix('L')?.strip_suffix(';')?.to_owned();
+                    Some((name, def.access & access::INTERFACE != 0))
+                })
+            })
+            .collect();
+        AppClassInfo { app, host }
+    }
+}
+
+impl ClassInfo for AppClassInfo<'_> {
+    fn is_interface(&self, internal_name: &str) -> bool {
+        match self.app.get(internal_name) {
+            Some(&interface) => interface,
+            None => self.host.is_interface(internal_name),
+        }
     }
 }
 
