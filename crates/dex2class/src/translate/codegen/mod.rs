@@ -15,16 +15,18 @@
 //!   its result (the verifier also merges the locals after a store). Handlers
 //!   enter through a trampoline after the body that stores or pops the
 //!   exception, then jumps to the handler instruction, so a handler that is also
-//!   a branch target sees an empty stack.
+//!   a branch target sees an empty stack. See [`exceptions`].
 //! - **Frames** ([`frames`]) are registered after the whole method is emitted, at
 //!   every instruction the type checker needs one: branch and switch targets,
 //!   code after an unconditional transfer, handler instructions, trampolines.
 
+mod exceptions;
 mod frames;
 mod invoke;
 
+use exceptions::Trampoline;
 pub(crate) use frames::FrameBuf;
-use frames::{Locals, merge_catch, width};
+use frames::{Locals, width};
 
 use crate::class::{ArithOp, ClassFile, Code, CodeBuilder, Cond, JStr, JType, Label};
 use crate::desc::{self, internal};
@@ -94,16 +96,6 @@ enum Emitted {
     Falls,
     /// Code ending in an unconditional transfer (goto, return, throw, switch).
     Ends,
-}
-
-/// An exception handler's entry: binds `label`, stores or pops the exception, jumps to `handler`.
-#[derive(Debug, Clone, Copy)]
-struct Trampoline {
-    /// Instruction index of the handler.
-    handler: usize,
-    label: Label,
-    /// Shared catch type of the try entries targeting it; `None` = `java/lang/Throwable`.
-    catch: Option<u32>,
 }
 
 impl Body<'_> {
@@ -752,81 +744,6 @@ impl Gen<'_, '_> {
                 _ => self.c.dconst(f64::from_bits(v)),
             }
             self.c.array_store(elem);
-        }
-        Ok(())
-    }
-
-    /// Exception table and handler trampolines, after the body.
-    ///
-    /// Each dex try becomes one JVM range per run of throwing instructions (code-free
-    /// instructions don't break a run; non-throwing ones and result stores do), with
-    /// the try's catches in order, then its catch-all.
-    fn exceptions(&mut self, tries: &[Try], emitted: &[Emitted]) -> Result<()> {
-        if tries.is_empty() {
-            return Ok(());
-        }
-        let end = self.c.new_label();
-        self.c.bind(end);
-        let mut runs: Vec<(Label, Label)> = Vec::new();
-        let n = self.insns.len();
-        for t in tries {
-            let a = self.insns.partition_point(|(x, _)| *x < t.start);
-            let b = self.insns.partition_point(|(x, _)| *x < t.end);
-            runs.clear();
-            let mut open = false;
-            for (i, &e) in emitted.iter().enumerate().take(b).skip(a) {
-                if e == Emitted::Nothing {
-                    continue;
-                }
-                if !can_throw(&self.insns[i].1) {
-                    open = false;
-                    continue;
-                }
-                let stop = match self.store_at[i] {
-                    Some(l) => l,
-                    None if i + 1 < n => self.labels[i + 1],
-                    None => end,
-                };
-                match runs.last_mut() {
-                    Some(r) if open => r.1 = stop,
-                    _ => runs.push((self.labels[i], stop)),
-                }
-                open = self.store_at[i].is_none();
-            }
-            for &(s, e) in &runs {
-                let handlers = t.catches.iter().map(|&(ty, h)| (Some(ty), h));
-                for (ty, h) in handlers.chain(t.catch_all.map(|h| (None, h))) {
-                    let hi = self.at(h);
-                    let k = match self.tramps.iter().position(|x| x.handler == hi) {
-                        Some(k) => {
-                            let x = &mut self.tramps[k];
-                            x.catch = merge_catch(Some(x.catch), ty);
-                            k
-                        }
-                        None => {
-                            let label = self.c.new_label();
-                            self.tramps.push(Trampoline {
-                                handler: hi,
-                                label,
-                                catch: ty,
-                            });
-                            self.tramps.len() - 1
-                        }
-                    };
-                    let desc = ty.map(|ty| self.dex.type_desc(ty));
-                    let tramp = self.tramps[k].label;
-                    self.c.try_catch(s, e, tramp, desc.as_deref().map(internal));
-                }
-            }
-        }
-        for k in 0..self.tramps.len() {
-            let Trampoline { handler, label, .. } = self.tramps[k];
-            self.c.bind(label);
-            match self.insns[handler].1 {
-                Insn::MoveException { dst } => self.store(REF, dst),
-                _ => self.c.pop(),
-            }
-            self.c.goto(self.labels[handler]);
         }
         Ok(())
     }

@@ -142,17 +142,6 @@ impl FrameBuf {
     }
 }
 
-/// The catch type a handler trampoline sees: the type of every try entry that
-/// targets the handler when they agree, else `None` (`java/lang/Throwable`).
-/// `entry` is `None` for a catch-all. `prev` is the result so far (`None` for the first entry).
-pub(super) fn merge_catch(prev: Option<Option<u32>>, entry: Option<u32>) -> Option<u32> {
-    match prev {
-        None => entry,
-        Some(p) if p == entry => p,
-        Some(_) => None,
-    }
-}
-
 impl Gen<'_, '_> {
     /// Registers every frame the type checker needs, now that the slot map is final.
     ///
@@ -303,21 +292,5 @@ mod tests {
                 Top
             ]
         );
-    }
-
-    #[test]
-    fn catch_type_shared_or_throwable() {
-        let all = |es: &[Option<u32>]| {
-            es.iter()
-                .fold(None, |acc, &e| Some(merge_catch(acc, e)))
-                .unwrap()
-        };
-        assert_eq!(all(&[Some(3)]), Some(3));
-        assert_eq!(all(&[Some(3), Some(3)]), Some(3));
-        assert_eq!(all(&[Some(3), Some(4)]), None);
-        assert_eq!(all(&[Some(3), None]), None);
-        assert_eq!(all(&[None]), None);
-        // Mixed then agreeing again stays mixed.
-        assert_eq!(all(&[Some(3), Some(4), Some(3)]), None);
     }
 }
