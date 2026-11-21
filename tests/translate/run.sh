@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+# Differential tests for the dex2class translator (PLAN.md section 3, "Testing").
+#
+# usage: tests/translate/run.sh [options] [case...]
+#
+#   case...          run only these cases (file stems in tests/translate/cases,
+#                    e.g. `run.sh NullOrZero Shifts`); default: all cases
+#   --min-api N      d8 --min-api level (default 21)
+#   --no-desugaring  pass --no-desugaring to d8 (needs --min-api >= 26 for
+#                    cases with lambdas)
+#   --api26          --min-api 26 --no-desugaring: lambdas and method
+#                    references stay invoke-custom (d8 desugars them at every
+#                    API level unless desugaring is off)
+#   --d8-release     run d8 with --release (more aggressive register reuse,
+#                    no debug info): a harder input for type inference
+#   --dexdump        also write `dexdump -d` disassembly (dexdump.txt) per case
+#   --strict         report a missing `droiduin translate` as FAIL, not SKIP
+#   -j N             run N cases in parallel (default: nproc)
+#   -v, --verbose    show logs and diffs for SKIP cases as well as FAIL cases
+#   -h, --help       show this help
+#
+# For each case tests/translate/cases/<Name>.java (default package, own main):
+#   1. expected:   javac --release 8 -> classes -> java <Name>
+#                  (run twice; the outputs must match, so the case is
+#                  deterministic; it must exit 0 and print something)
+#   2. translated: d8 --min-api N -> in.dex.jar
+#                  -> target/debug/droiduin translate in.dex.jar out.jar
+#                  -> java -XX:+UnlockDiagnosticVMOptions
+#                     -XX:+BytecodeVerificationLocal -cp out.jar <Name>
+#   3. compare stdout and exit code (stderr is not compared: stack traces
+#      legitimately differ). PASS, FAIL or SKIP per case, then a summary.
+# Both halves run with -XX:-ShowCodeDetailsInExceptionMessages, since helpful
+# NPE messages name bytecodes and locals that differ after translation.
+#
+# Until `droiduin translate` exists (the CLI answers with a usage message that
+# does not mention it), the translated half is SKIPped; the expected half
+# still runs, so the harness and the cases are verified.
+#
+# Work files: target/translate/api<N>[-nodesugar][-release]/<Name>/ (classes/, in.dex.jar,
+# out.jar, expected.out, actual.out, *.log, *.err).
+#
+# Environment: ANDROID_HOME (default ~/Android/Sdk), BUILD_TOOLS (default
+# 36.0.0), JAVA_HOME (else the JDK of `java` on PATH; JDK 21 expected),
+# DROIDUIN (use this binary instead of building target/debug/droiduin; handy
+# for testing the harness itself with a stand-in translator).
+#
+# Exit status: 0 if no case FAILed, 1 if any did, 2 on usage or setup errors.
+set -uo pipefail
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+cases_dir=$root/tests/translate/cases
+
+min_api=21 d8_release=0 desugar=1 dexdump=0 strict=0 verbose=0
+jobs=$(nproc 2>/dev/null || echo 4)
+selected=()
+usage() { sed -n '3,/^# For each case/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; }
+while [ $# -gt 0 ]; do
+    case $1 in
+    --min-api) min_api=${2:?--min-api needs a value}; shift ;;
+    --min-api=*) min_api=${1#*=} ;;
+    --api26) min_api=26 desugar=0 ;;
+    --no-desugaring) desugar=0 ;;
+    --d8-release) d8_release=1 ;;
+    --dexdump) dexdump=1 ;;
+    --strict) strict=1 ;;
+    -j) jobs=${2:?-j needs a value}; shift ;;
+    -j*) jobs=${1#-j} ;;
+    -v | --verbose) verbose=1 ;;
+    -h | --help) usage; exit 0 ;;
+    -*) echo "run.sh: unknown option $1" >&2; usage >&2; exit 2 ;;
+    *) selected+=("$1") ;;
+    esac
+    shift
+done
+
+die() { echo "run.sh: $*" >&2; exit 2; }
+
+# --- tools ------------------------------------------------------------------
+if [ -z "${JAVA_HOME:-}" ]; then
+    java_bin=$(command -v java) || die "no java on PATH and JAVA_HOME unset"
+    JAVA_HOME=$(dirname "$(dirname "$(readlink -f "$java_bin")")")
+fi
+java=$JAVA_HOME/bin/java javac=$JAVA_HOME/bin/javac
+[ -x "$java" ] && [ -x "$javac" ] || die "no java/javac in $JAVA_HOME/bin"
+sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
+bt=$sdk/build-tools/${BUILD_TOOLS:-36.0.0}
+d8=$bt/d8
+[ -x "$d8" ] || die "d8 not found at $d8 (set ANDROID_HOME / BUILD_TOOLS)"
+[ "$dexdump" = 0 ] || [ -x "$bt/dexdump" ] || die "dexdump not found at $bt/dexdump"
+timeout_cmd=()
+command -v timeout >/dev/null && timeout_cmd=(timeout 120)
+
+if [ -n "${DROIDUIN:-}" ]; then
+    droiduin=$DROIDUIN
+else
+    (cd "$root" && cargo build -q -p droiduin) || die "cargo build -p droiduin failed"
+    droiduin=$root/target/debug/droiduin
+fi
+
+# Does the CLI know `translate` yet? An unknown subcommand gets the top-level
+# usage message, which (today) does not mention translate.
+translate_ready=1
+probe=$("$droiduin" translate 2>&1) || true
+case $probe in *translate*) ;; *) translate_ready=0 ;; esac
+
+# --- cases ------------------------------------------------------------------
+if [ ${#selected[@]} -eq 0 ]; then
+    for f in "$cases_dir"/*.java; do
+        n=${f##*/}; selected+=("${n%.java}")
+    done
+fi
+for c in "${selected[@]}"; do
+    [ -f "$cases_dir/$c.java" ] || die "no such case: $c ($cases_dir/$c.java)"
+done
+
+variant=api$min_api
+[ "$desugar" = 0 ] && variant+=-nodesugar
+[ "$d8_release" = 1 ] && variant+=-release
+work=$root/target/translate/$variant
+mkdir -p "$work"
+
+jvm_flags=(-XX:-ShowCodeDetailsInExceptionMessages -Xss2m)
+d8_flags=(--min-api "$min_api" --lib "$JAVA_HOME")
+[ "$desugar" = 0 ] && d8_flags+=(--no-desugaring)
+[ "$d8_release" = 1 ] && d8_flags+=(--release)
+
+# run_java <outfile> <errfile> <classpath> <main> [extra vm flags...]; echoes rc
+run_java() {
+    local out=$1 err=$2 cp=$3 main=$4; shift 4
+    "${timeout_cmd[@]}" "$java" "${jvm_flags[@]}" "$@" -cp "$cp" "$main" \
+        >"$out" 2>"$err" </dev/null
+    echo $?
+}
+
+# show <file>...: indented tail of each non-empty file
+show() {
+    local f
+    for f; do
+        [ -s "$f" ] || continue
+        echo "    --- ${f#"$root"/}"
+        tail -n 25 "$f" | sed 's/^/    /'
+    done
+}
+
+# run_case <Name>: prints "STATUS Name [reason]" then optional details.
+run_case() {
+    local name=$1 dir=$work/$1 rc rc2 rc_t
+    rm -rf "$dir" && mkdir -p "$dir/classes"
+
+    # 1. expected half
+    if ! "$javac" --release 8 -Xlint:-options -encoding UTF-8 -d "$dir/classes" \
+        "$cases_dir/$name.java" >"$dir/javac.log" 2>&1; then
+        echo "FAIL $name javac failed"; show "$dir/javac.log"; return
+    fi
+    rc=$(run_java "$dir/expected.out" "$dir/expected.err" "$dir/classes" "$name")
+    echo "$rc" >"$dir/expected.rc"
+    if [ "$rc" != 0 ]; then
+        echo "FAIL $name expected half exited $rc"; show "$dir/expected.out" "$dir/expected.err"; return
+    fi
+    if [ ! -s "$dir/expected.out" ]; then
+        echo "FAIL $name expected half printed nothing"; return
+    fi
+    rc2=$(run_java "$dir/expected2.out" "$dir/expected2.err" "$dir/classes" "$name")
+    if [ "$rc2" != "$rc" ] || ! cmp -s "$dir/expected.out" "$dir/expected2.out"; then
+        echo "FAIL $name expected half is nondeterministic (two runs differ)"
+        diff "$dir/expected.out" "$dir/expected2.out" | head -n 20 | sed 's/^/    /'
+        return
+    fi
+
+    # 2. translated half
+    local classes=()
+    mapfile -t classes < <(find "$dir/classes" -name '*.class' | sort)
+    if ! "$d8" "${d8_flags[@]}" --output "$dir/in.dex.jar" "${classes[@]}" \
+        >"$dir/d8.log" 2>&1; then
+        echo "FAIL $name d8 failed"; show "$dir/d8.log"; return
+    fi
+    if [ "$dexdump" = 1 ]; then
+        "$bt/dexdump" -d "$dir/in.dex.jar" >"$dir/dexdump.txt" 2>&1
+    fi
+    if [ "$translate_ready" = 0 ]; then
+        if [ "$strict" = 1 ]; then
+            echo "FAIL $name droiduin translate not implemented (--strict)"
+        else
+            echo "SKIP $name translated half: droiduin translate not implemented"
+        fi
+        return
+    fi
+    "${timeout_cmd[@]}" "$droiduin" translate "$dir/in.dex.jar" "$dir/out.jar" \
+        >"$dir/translate.log" 2>&1 </dev/null
+    rc_t=$?
+    if [ "$rc_t" != 0 ] || [ ! -s "$dir/out.jar" ]; then
+        echo "FAIL $name droiduin translate exited $rc_t"; show "$dir/translate.log"; return
+    fi
+    rc=$(run_java "$dir/actual.out" "$dir/actual.err" "$dir/out.jar" "$name" \
+        -XX:+UnlockDiagnosticVMOptions -XX:+BytecodeVerificationLocal)
+    echo "$rc" >"$dir/actual.rc"
+
+    # 3. compare
+    if [ "$rc" != "$(cat "$dir/expected.rc")" ]; then
+        echo "FAIL $name exit code: expected $(cat "$dir/expected.rc"), translated $rc"
+        diff "$dir/expected.out" "$dir/actual.out" | head -n 20 | sed 's/^/    /'
+        show "$dir/actual.err"
+    elif ! cmp -s "$dir/expected.out" "$dir/actual.out"; then
+        echo "FAIL $name stdout differs (< expected, > translated)"
+        diff "$dir/expected.out" "$dir/actual.out" | head -n 40 | sed 's/^/    /'
+        show "$dir/actual.err"
+    else
+        echo "PASS $name"
+    fi
+}
+
+echo "dex2class differential tests: ${#selected[@]} case(s), d8 ${d8_flags[*]:0:2}${d8_flags[4]:+ ${d8_flags[*]:4}}, work dir ${work#"$root"/}"
+[ "$translate_ready" = 1 ] || echo "note: droiduin translate is not implemented yet; translated halves will $([ "$strict" = 1 ] && echo FAIL || echo SKIP)"
+
+for c in "${selected[@]}"; do
+    while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
+    run_case "$c" >"$work/$c.result" 2>&1 &
+done
+wait
+
+pass=0 fail=0 skip=0 failed=()
+for c in "${selected[@]}"; do
+    res=$work/$c.result
+    status=$(head -c 4 "$res")
+    case $status in
+    PASS) pass=$((pass + 1)); head -n 1 "$res" ;;
+    SKIP) skip=$((skip + 1))
+        if [ "$verbose" = 1 ]; then cat "$res"; else head -n 1 "$res"; fi ;;
+    *) fail=$((fail + 1)); failed+=("$c"); cat "$res" ;;
+    esac
+done
+echo "summary: $pass passed, $fail failed, $skip skipped (of ${#selected[@]})"
+[ $fail -eq 0 ] || { echo "failed: ${failed[*]}"; exit 1; }
+exit 0
