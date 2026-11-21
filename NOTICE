@@ -42,3 +42,9 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/widget/GridLayout.java              frameworks/base core/java/android/widget/GridLayout.java
   framework/src/android/widget/Space.java                   frameworks/base core/java/android/widget/Space.java
   framework/src/android/view/ViewTreeObserver.java          frameworks/base core/java/android/view/ViewTreeObserver.java
+  framework/src/android/text/{TextPaint,Layout,StaticLayout,BoringLayout}.java   frameworks/base core/java/android/text/
+
+Fonts fetched at build time by framework/fonts/build.sh (not committed) are AOSP's
+Roboto (Apache-2.0, external/roboto-fonts) and Droid Sans Mono (Apache-2.0,
+frameworks/base/data/fonts); their NOTICE files are fetched alongside them and must
+ship with any distribution that includes the fonts.

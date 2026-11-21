@@ -512,7 +512,7 @@ mod tests {
         assert_eq!(android_keycode(2), 8);
         assert_eq!(android_keycode(10), 16);
         assert_eq!(android_keycode(11), 7);
-        assert_eq!(android_keycode(1), 4);
+        assert_eq!(android_keycode(1), 111); // Escape -> KEYCODE_ESCAPE (Back is a framework fallback)
         assert_eq!(android_keycode(28), 66);
         assert_eq!(android_keycode(103), 19);
         assert_eq!(android_keycode(59), 131);

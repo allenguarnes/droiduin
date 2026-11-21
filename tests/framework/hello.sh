@@ -13,6 +13,7 @@ sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
 bt=$sdk/build-tools/${BUILD_TOOLS:-36.0.0}
 fw=target/framework
 [ -f "$fw/framework.jar" ] || sh framework/build.sh
+[ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
 [ -f "$fw/framework-res.apk" ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/hello/build.sh > /dev/null
 sh tests/apks/views/build.sh > /dev/null

@@ -14,6 +14,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 fw=target/framework
 [ -f "$fw/framework.jar" ] || sh framework/build.sh
+[ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
 [ -f "$fw/framework-res.apk" ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/calc/build.sh > /dev/null
 cargo build -q
@@ -65,11 +66,11 @@ D/Calc: [8NEG*2=] display=-16 expr=-8 × 2 =
 D/Calc: hover digit5 handled=true hovered: 5 state_hovered=true
 D/Calc: hover digit6 handled=true hovered: 6 state_hovered=true
 D/Calc: hover display handled=false hovered: none
-D/Calc: scroll handled=true display got ACTION_SCROLL vscroll=-1.0 at 396,82
+D/Calc: scroll handled=true display got ACTION_SCROLL vscroll=-1.0 at 396,75
 D/Calc: drawn after 2 pre-draws
-D/Calc: layout keypad [24,268][816,1776] clear [32,276][214,511] divide [626,276][808,511] digit7 [32,527][214,762] negate [32,1281][214,1517] digit0 [230,1281][610,1517] point [626,1281][808,1517] equals [32,1533][808,1768]
+D/Calc: layout keypad [24,249][816,1776] clear [32,257][214,495] divide [626,257][808,495] digit7 [32,511][214,749] negate [32,1275][214,1514] digit0 [230,1275][610,1514] point [626,1275][808,1514] equals [32,1530][808,1768]
 D/Calc: resized to 1200x700 display=-16
-D/Calc: layout keypad [24,268][1176,676] clear [32,276][304,328] divide [896,276][1168,328] digit7 [32,344][304,396] negate [32,548][304,600] digit0 [320,548][880,600] point [896,548][1168,600] equals [32,616][1168,668]
+D/Calc: layout keypad [24,249][1176,676] clear [32,257][304,312] divide [896,257][1168,312] digit7 [32,328][304,383] negate [32,541][304,597] digit0 [320,541][880,597] point [896,541][1168,597] equals [32,613][1168,668]
 D/Calc: [] display=-16 expr=-8 × 2 =
 D/Calc: [k:ESCAPE ] display=0 expr=
 D/Calc: touchModeChanges=2

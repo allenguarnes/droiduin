@@ -9,6 +9,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 [ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/views/build.sh > /dev/null
 cargo build -q
