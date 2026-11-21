@@ -2,10 +2,11 @@
 //!
 //! - [`dex`]: dex file parser and instruction decoder (input side).
 //! - [`class`]: JVM class file writer and bytecode assembler (output side).
-//! - `translate` (added later): type inference and dex-to-JVM instruction mapping.
+//! - [`translate`]: register type inference, then (later) dex-to-JVM instruction mapping.
 
 pub mod class;
 pub mod dex;
+pub mod translate;
 
 use std::fmt;
 
