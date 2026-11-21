@@ -1,0 +1,80 @@
+package droiduin.graphics;
+
+/**
+ * Op codes of a {@link DisplayList}; must match {@code natives/graphics/ops.rs}. Words after the
+ * header are 4-byte ints (i) or floats (f). "slot" is the header arg.
+ *
+ * <pre>
+ * SAVE                -
+ * SAVE_LAYER          f l t r b, i hasBounds; slot = paint slot + 1, 0 for none
+ * SAVE_LAYER_ALPHA    f l t r b, i hasBounds, i alpha
+ * RESTORE             -
+ * RESTORE_TO_COUNT    i count
+ * TRANSLATE / SCALE / SKEW   f x y
+ * ROTATE              f degrees
+ * CONCAT / SET_MATRIX f[9] (Android order)
+ * CLIP_RECT           f l t r b, i clipOp (0 difference, 1 intersect)
+ * CLIP_PATH           i clipOp, path
+ * DRAW_COLOR          i argb, i blendMode
+ * DRAW_PAINT          -
+ * DRAW_RECT / DRAW_OVAL       f l t r b
+ * DRAW_RRECT          f l t r b rx ry
+ * DRAW_CIRCLE         f cx cy r
+ * DRAW_ARC            f l t r b start sweep, i useCenter
+ * DRAW_LINE           f x0 y0 x1 y1
+ * DRAW_POINTS         i mode (0 points, 1 lines), i n, f[n] (x, y pairs)
+ * DRAW_PATH           path
+ * DRAW_TEXT           f x y, i n, u16[n] padded to 4
+ * PAINT               paint record, defines slot:
+ *                     i argb, i flags (Paint flags), i style | cap << 2 | join << 4 | align << 6
+ *                     | (blendMode + 1) << 8, f strokeWidth miter textSize textScaleX textSkewX
+ *                     letterSpacing, i typeface, shader, colorFilter
+ * shader: i kind (0 none, SHADER_*), then i tile, i n, f[4] geometry (linear x0 y0 x1 y1,
+ *         radial cx cy r -, sweep cx cy - -), i hasMatrix [f[9]], i[n] colors, i hasPos [f[n]]
+ * colorFilter: i kind (0 none, 1 blend), then i argb, i blendMode
+ *
+ * path:  i fillType, i nVerbs, i nCoords, u8[nVerbs] padded to 4, f[nCoords]
+ *        verbs MOVE(x y) LINE(x y) QUAD(x1 y1 x2 y2) CONIC(x1 y1 x2 y2 w) CUBIC(6) CLOSE
+ * </pre>
+ */
+public final class Op {
+    private Op() {}
+
+    public static final int SAVE = 1;
+    public static final int SAVE_LAYER = 2;
+    public static final int SAVE_LAYER_ALPHA = 3;
+    public static final int RESTORE = 4;
+    public static final int RESTORE_TO_COUNT = 5;
+    public static final int TRANSLATE = 6;
+    public static final int SCALE = 7;
+    public static final int ROTATE = 8;
+    public static final int SKEW = 9;
+    public static final int CONCAT = 10;
+    public static final int SET_MATRIX = 11;
+    public static final int CLIP_RECT = 12;
+    public static final int CLIP_PATH = 13;
+    public static final int DRAW_COLOR = 14;
+    public static final int DRAW_PAINT = 15;
+    public static final int DRAW_RECT = 16;
+    public static final int DRAW_RRECT = 17;
+    public static final int DRAW_OVAL = 18;
+    public static final int DRAW_CIRCLE = 19;
+    public static final int DRAW_ARC = 20;
+    public static final int DRAW_LINE = 21;
+    public static final int DRAW_POINTS = 22;
+    public static final int DRAW_PATH = 23;
+    public static final int DRAW_TEXT = 24;
+    public static final int PAINT = 25;
+
+    public static final int VERB_MOVE = 0;
+    public static final int VERB_LINE = 1;
+    public static final int VERB_QUAD = 2;
+    public static final int VERB_CONIC = 3;
+    public static final int VERB_CUBIC = 4;
+    public static final int VERB_CLOSE = 5;
+
+    public static final int SHADER_NONE = 0;
+    public static final int SHADER_LINEAR = 1;
+    public static final int SHADER_RADIAL = 2;
+    public static final int SHADER_SWEEP = 3;
+}

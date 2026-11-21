@@ -1,0 +1,300 @@
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
+import android.graphics.Rect;
+import android.graphics.Shader;
+import android.graphics.Typeface;
+import droiduin.graphics.Debug;
+import droiduin.graphics.DisplayList;
+import java.awt.image.BufferedImage;
+import java.io.File;
+import javax.imageio.ImageIO;
+
+/**
+ * Records shapes, a path, a gradient, clipped content and text through android.graphics.Canvas,
+ * renders the list to a PNG through the debug entry, and probes pixels at known coordinates.
+ * Also checks Java-side canvas state and text measurement, and prints timings.
+ * Args: output directory.
+ */
+public class GraphicsTest {
+    static int failures;
+
+    public static void main(String[] args) throws Exception {
+        File out = new File(args[0], "graphics.png");
+        DisplayList dl = new DisplayList();
+        Canvas c = dl.beginRecording(200, 200);
+        check("size", c.getWidth() == 200 && c.getHeight() == 200);
+        check("save count starts at 1", c.getSaveCount() == 1);
+
+        c.drawColor(Color.WHITE);
+        Paint red = new Paint();
+        red.setColor(Color.RED);
+        c.drawRect(10, 10, 60, 60, red);
+
+        Paint blue = new Paint();
+        blue.setColor(0xFF0000FF);
+        c.drawCircle(150, 40, 30, blue);
+
+        Path tri = new Path();
+        tri.moveTo(10, 110);
+        tri.lineTo(60, 110);
+        tri.lineTo(10, 160);
+        tri.close();
+        Paint green = new Paint();
+        green.setColor(Color.GREEN);
+        c.drawPath(tri, green);
+
+        Path oval = new Path();
+        oval.addOval(110, 110, 190, 150, Path.Direction.CW);
+        Paint magenta = new Paint();
+        magenta.setColor(Color.MAGENTA);
+        c.drawPath(oval, magenta);
+
+        Paint grad = new Paint();
+        grad.setShader(new LinearGradient(0, 0, 100, 0, Color.RED, Color.BLUE,
+                Shader.TileMode.CLAMP));
+        c.drawRect(0, 170, 100, 200, grad);
+
+        int saved = c.save();
+        check("save returns previous count", saved == 1 && c.getSaveCount() == 2);
+        c.clipRect(120, 160, 160, 200);
+        Rect clip = rect();
+        check("clip bounds after clipRect", c.getClipBounds(clip)
+                && clip.left == 120 && clip.top == 160 && clip.right == 160 && clip.bottom == 200);
+        Paint black = new Paint();
+        black.setColor(Color.BLACK);
+        c.drawRect(100, 160, 200, 200, black);
+        c.restore();
+        c.getClipBounds(clip);
+        check("clip restored", c.getSaveCount() == 1 && clip.left == 0 && clip.right == 200);
+
+        c.save();
+        c.translate(10, 20);
+        c.getClipBounds(clip);
+        check("clip bounds are local", clip.left == -10 && clip.top == -20
+                && clip.right == 190 && clip.bottom == 180);
+        check("quickReject", c.quickReject(-100, -100, -20, -30)
+                && !c.quickReject(0, 0, 5, 5));
+        c.restore();
+
+        // A filtered paint: blue tinted to yellow with SRC_IN.
+        Paint tinted = new Paint();
+        tinted.setColor(0xFF0000FF);
+        tinted.setColorFilter(new PorterDuffColorFilter(Color.YELLOW, PorterDuff.Mode.SRC_IN));
+        c.drawRect(180, 80, 195, 95, tinted);
+
+        Paint text = new Paint();
+        text.setColor(Color.BLACK);
+        text.setTextSize(30);
+        c.drawText("Hi", 70, 95, text);
+        dl.endRecording();
+
+        Debug.renderPng(dl, 200, 200, out.getPath());
+        BufferedImage img = ImageIO.read(out);
+        probe(img, 35, 35, Color.RED, "rect");
+        probe(img, 5, 5, Color.WHITE, "background");
+        probe(img, 150, 40, 0xFF0000FF, "circle center");
+        probe(img, 150 + 28, 40 + 28, Color.WHITE, "outside circle");
+        probe(img, 20, 120, Color.GREEN, "triangle");
+        probe(img, 55, 155, Color.WHITE, "outside triangle");
+        probe(img, 150, 130, Color.MAGENTA, "oval");
+        probe(img, 112, 112, Color.WHITE, "oval corner");
+        probe(img, 140, 180, Color.BLACK, "clipped rect inside clip");
+        probe(img, 110, 180, Color.WHITE, "clipped rect left of clip");
+        probe(img, 180, 180, Color.WHITE, "clipped rect right of clip");
+        probe(img, 187, 87, Color.YELLOW, "color filter");
+        int left = img.getRGB(2, 185), right = img.getRGB(97, 185);
+        check("gradient red to blue " + hex(left) + " " + hex(right),
+                Color.red(left) > 200 && Color.blue(left) < 50
+                        && Color.blue(right) > 200 && Color.red(right) < 50);
+
+        // Text: ink inside getTextBounds at the origin, none just outside.
+        Rect tb = rect();
+        text.getTextBounds("Hi", 0, 2, tb);
+        int ink = 0, stray = 0;
+        for (int y = 60; y < 105; y++) {
+            for (int x = 65; x < 130; x++) {
+                int px = img.getRGB(x, y);
+                boolean dark = Color.red(px) < 128 && Color.blue(px) < 128;
+                boolean inside = x >= 70 + tb.left - 1 && x < 70 + tb.right + 1
+                        && y >= 95 + tb.top - 1 && y < 95 + tb.bottom + 1;
+                if (dark && inside) {
+                    ink++;
+                } else if (dark) {
+                    stray++;
+                }
+            }
+        }
+        check("text ink " + ink + " stray " + stray + " bounds " + tb.left + "," + tb.top + ","
+                + tb.right + "," + tb.bottom, ink > 50 && stray == 0);
+
+        checkMeasurement(text);
+        checkHelpers();
+        bench();
+
+        if (failures > 0) {
+            System.out.println(failures + " FAILED");
+            System.exit(1);
+        }
+        System.out.println("graphics: all checks passed");
+    }
+
+    static void checkMeasurement(Paint p) {
+        float hi = p.measureText("Hi");
+        float hihi = p.measureText("HiHi");
+        check("measureText > 0: " + hi, hi > 10 && hi < 60);
+        check("measureText additive", Math.abs(hihi - 2 * hi) < 0.01f);
+        check("measureText ranges agree", p.measureText("xHiHix", 1, 5) == hihi
+                && p.measureText("HiHi".toCharArray(), 0, 4) == hihi
+                && p.measureText(new StringBuilder("HiHi"), 0, 4) == hihi);
+        float[] w = new float[4];
+        p.getTextWidths("HiHi", w);
+        check("getTextWidths sums to measureText",
+                Math.abs(w[0] + w[1] + w[2] + w[3] - hihi) < 0.01f && w[0] == w[2]);
+        float[] measured = new float[1];
+        int n = p.breakText("HiHiHi", true, hihi + 0.01f, measured);
+        check("breakText fits 4: " + n, n == 4 && Math.abs(measured[0] - hihi) < 0.01f);
+        check("breakText backwards", p.breakText("HiHiHi", false, hi + 0.01f, null) == 2);
+        Rect b = rect();
+        p.getTextBounds("Hi", 0, 2, b);
+        check("getTextBounds sane", b.left >= 0 && b.top < -15 && b.bottom <= 1
+                && b.right > b.left && b.right <= Math.ceil(hi) + 1);
+        Paint.FontMetrics fm = p.getFontMetrics();
+        check("font metrics", fm.top < 0 && fm.ascent < 0 && fm.descent > 0
+                && fm.bottom > 0);
+        Paint.FontMetricsInt fmi = p.getFontMetricsInt();
+        check("font metrics int", fmi.ascent == Math.round(fm.ascent)
+                && p.getFontSpacing() == fm.descent - fm.ascent + fm.leading
+                && p.getFontSpacing() > 25);
+        p.setLetterSpacing(0.1f);
+        check("letter spacing", Math.abs(p.measureText("Hi") - hi - 2 * 0.1f * 30) < 0.01f);
+        p.setLetterSpacing(0);
+        Typeface bold = Typeface.create(Typeface.DEFAULT, Typeface.BOLD);
+        check("typeface identity", bold == Typeface.DEFAULT_BOLD && bold.isBold()
+                && Typeface.create("sans-serif", Typeface.NORMAL) == Typeface.DEFAULT
+                && Typeface.MONOSPACE != Typeface.DEFAULT);
+        Paint mono = new Paint(p);
+        mono.setTypeface(Typeface.MONOSPACE);
+        check("monospace widths equal", mono.measureText("iiii") == mono.measureText("WWWW"));
+    }
+
+    static void checkHelpers() {
+        check("parseColor", Color.parseColor("#80ff0000") == 0x80FF0000
+                && Color.parseColor("#00ff00") == Color.GREEN
+                && Color.parseColor("navy") == 0xFF000080);
+        float[] hsv = new float[3];
+        Color.colorToHSV(0xFF336699, hsv);
+        check("hsv round trip", Color.HSVToColor(hsv) == 0xFF336699);
+        Matrix m = new Matrix();
+        m.setRotate(90);
+        m.postTranslate(10, 0);
+        float[] pt = {1, 0};
+        m.mapPoints(pt);
+        Matrix inv = new Matrix();
+        check("matrix map " + pt[0] + "," + pt[1], Math.abs(pt[0] - 10) < 1e-5
+                && Math.abs(pt[1] - 1) < 1e-5 && m.invert(inv));
+        inv.mapPoints(pt);
+        check("matrix invert", Math.abs(pt[0] - 1) < 1e-5 && Math.abs(pt[1]) < 1e-5);
+    }
+
+    /** One frame of mixed ops: ~1000 ops over a 1080x2000 surface. */
+    static void frame(Canvas c, Paint[] paints, Path path) {
+        c.drawColor(Color.WHITE);
+        for (int k = 0; k < 125; k++) {
+            float x = (k % 10) * 108, y = (k / 10) * 160;
+            Paint p = paints[k & 3];
+            c.save();
+            c.translate(x, y);
+            c.clipRect(0, 0, 100, 150);
+            c.drawRect(2, 2, 98, 40, p);
+            c.drawRoundRect(2, 44, 98, 80, 8, 8, paints[(k + 1) & 3]);
+            c.drawPath(path, paints[(k + 2) & 3]);
+            c.drawText("Label", 4, 140, paints[4]);
+            c.restore();
+        }
+    }
+
+    static void bench() {
+        Paint[] paints = new Paint[5];
+        int[] colors = {0xFF2196F3, 0xFFE91E63, 0xFF4CAF50, 0xFFFFC107};
+        for (int k = 0; k < 4; k++) {
+            paints[k] = new Paint();
+            paints[k].setColor(colors[k]);
+        }
+        paints[2].setStyle(Paint.Style.STROKE);
+        paints[2].setStrokeWidth(3);
+        paints[4] = new Paint();
+        paints[4].setTextSize(28);
+        Path path = new Path();
+        path.addCircle(50, 110, 20, Path.Direction.CW);
+        DisplayList dl = new DisplayList();
+        int ops = 1 + 125 * 8;
+        for (int warm = 0; warm < 2000; warm++) {
+            frame(dl.beginRecording(1080, 2000), paints, path);
+            dl.endRecording();
+        }
+        int frames = 2000;
+        long t = System.nanoTime();
+        for (int f = 0; f < frames; f++) {
+            frame(dl.beginRecording(1080, 2000), paints, path);
+            dl.endRecording();
+        }
+        double nsPerOp = (System.nanoTime() - t) / (double) frames / ops;
+        System.out.printf("record: %.1f ns/op, %d ops, %d bytes (%.1f bytes/op)%n", nsPerOp, ops,
+                dl.size(), dl.size() / (double) ops);
+        long replay = Debug.rasterReplayNanos(dl, 1080, 2000, 50);
+        System.out.printf("raster replay 1080x2000: %.2f ms/frame%n", replay / 1e6);
+        long t2 = System.nanoTime();
+        for (int k = 0; k < 50; k++) {
+            DisplayList.freePicture(dl.recordPicture());
+        }
+        System.out.printf("recordPicture: %.3f ms/frame%n", (System.nanoTime() - t2) / 50 / 1e6);
+        Paint p = paints[4];
+        float sink = 0;
+        for (int k = 0; k < 100_000; k++) {
+            sink += p.measureText("Hello, world");
+        }
+        long t3 = System.nanoTime();
+        for (int k = 0; k < 1_000_000; k++) {
+            sink += p.measureText("Hello, world");
+        }
+        System.out.printf("measureText(12 chars): %.0f ns (%s)%n",
+                (System.nanoTime() - t3) / 1e6, sink > 0 ? "ok" : "?");
+    }
+
+    /** A Rect, even while android.graphics.Rect is still a generated stub. */
+    static Rect rect() {
+        try {
+            return new Rect();
+        } catch (droiduin.NotImplemented e) {
+            try {
+                java.lang.reflect.Field f = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+                f.setAccessible(true);
+                return (Rect) ((sun.misc.Unsafe) f.get(null)).allocateInstance(Rect.class);
+            } catch (ReflectiveOperationException r) {
+                throw new AssertionError(r);
+            }
+        }
+    }
+
+    static void probe(BufferedImage img, int x, int y, int want, String what) {
+        int got = img.getRGB(x, y);
+        check(what + " at " + x + "," + y + ": " + hex(got) + " want " + hex(want), got == want);
+    }
+
+    static String hex(int c) {
+        return String.format("%08x", c);
+    }
+
+    static void check(String what, boolean ok) {
+        if (!ok) {
+            failures++;
+            System.out.println("FAIL " + what);
+        }
+    }
+}

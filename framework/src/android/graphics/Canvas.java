@@ -1,0 +1,872 @@
+package android.graphics;
+
+import droiduin.Internal;
+import droiduin.graphics.DisplayList;
+import droiduin.graphics.Op;
+import java.util.Arrays;
+
+/**
+ * A recording canvas: every op appends to its {@link DisplayList} with no native call. The
+ * matrix, save stack and a conservative device clip rectangle are mirrored in Java so
+ * {@link #getClipBounds}, {@link #quickReject} and {@link #getSaveCount} answer without a
+ * round trip. Clips that are not rectangle intersections (difference, paths) leave the mirrored
+ * bounds as a superset of the real clip.
+ */
+public class Canvas {
+    public static final int ALL_SAVE_FLAG = 31;
+
+    private final DisplayList mList;
+    private int mWidth;
+    private int mHeight;
+    private int mDensity;
+
+    /** Current matrix, Android order. */
+    private final float[] mMatrix = new float[9];
+    /** Device clip bounds, integer-valued as Skia's device clip. */
+    private float mClipL, mClipT, mClipR, mClipB;
+    /** Saved states: matrix (9) and clip (4) per level. */
+    private float[] mStack = new float[13 * 8];
+    private int mSaveCount;
+    private final float[] mTmp = new float[9];
+
+    /** A canvas recording into {@code list}; created once per list by {@link DisplayList}. */
+    @Internal
+    public Canvas(DisplayList list) {
+        mList = list;
+    }
+
+    /** Resets the state for a new recording of {@code width x height}. */
+    @Internal
+    public void beginList(int width, int height) {
+        mWidth = width;
+        mHeight = height;
+        mSaveCount = 1;
+        resetMatrix(mMatrix);
+        mClipL = 0;
+        mClipT = 0;
+        mClipR = width;
+        mClipB = height;
+    }
+
+    public int getWidth() {
+        return mWidth;
+    }
+
+    public int getHeight() {
+        return mHeight;
+    }
+
+    public boolean isOpaque() {
+        return false;
+    }
+
+    public boolean isHardwareAccelerated() {
+        return false;
+    }
+
+    public int getDensity() {
+        return mDensity;
+    }
+
+    public void setDensity(int density) {
+        mDensity = density;
+    }
+
+    // ---- save stack ----
+
+    public int save() {
+        push();
+        mList.op(Op.SAVE, 0, 0);
+        return mSaveCount - 1;
+    }
+
+    public int saveLayer(RectF bounds, Paint paint) {
+        return bounds == null
+                ? layer(false, 0, 0, 0, 0, paint)
+                : layer(true, bounds.left, bounds.top, bounds.right, bounds.bottom, paint);
+    }
+
+    @Deprecated
+    public int saveLayer(RectF bounds, Paint paint, int saveFlags) {
+        return saveLayer(bounds, paint);
+    }
+
+    public int saveLayer(float left, float top, float right, float bottom, Paint paint) {
+        return layer(true, left, top, right, bottom, paint);
+    }
+
+    @Deprecated
+    public int saveLayer(float left, float top, float right, float bottom, Paint paint,
+            int saveFlags) {
+        return layer(true, left, top, right, bottom, paint);
+    }
+
+    public int saveLayerAlpha(RectF bounds, int alpha) {
+        return bounds == null
+                ? layerAlpha(false, 0, 0, 0, 0, alpha)
+                : layerAlpha(true, bounds.left, bounds.top, bounds.right, bounds.bottom, alpha);
+    }
+
+    @Deprecated
+    public int saveLayerAlpha(RectF bounds, int alpha, int saveFlags) {
+        return saveLayerAlpha(bounds, alpha);
+    }
+
+    public int saveLayerAlpha(float left, float top, float right, float bottom, int alpha) {
+        return layerAlpha(true, left, top, right, bottom, alpha);
+    }
+
+    @Deprecated
+    public int saveLayerAlpha(float left, float top, float right, float bottom, int alpha,
+            int saveFlags) {
+        return layerAlpha(true, left, top, right, bottom, alpha);
+    }
+
+    private int layer(boolean hasBounds, float l, float t, float r, float b, Paint paint) {
+        int slot = paint == null ? 0 : slot(paint) + 1;
+        push();
+        if (hasBounds) {
+            clipDevice(l, t, r, b, true);
+        }
+        DisplayList dl = mList;
+        dl.op(Op.SAVE_LAYER, slot, 20);
+        dl.f(l);
+        dl.f(t);
+        dl.f(r);
+        dl.f(b);
+        dl.i(hasBounds ? 1 : 0);
+        return mSaveCount - 1;
+    }
+
+    private int layerAlpha(boolean hasBounds, float l, float t, float r, float b, int alpha) {
+        push();
+        if (hasBounds) {
+            clipDevice(l, t, r, b, true);
+        }
+        DisplayList dl = mList;
+        dl.op(Op.SAVE_LAYER_ALPHA, 0, 24);
+        dl.f(l);
+        dl.f(t);
+        dl.f(r);
+        dl.f(b);
+        dl.i(hasBounds ? 1 : 0);
+        dl.i(Math.min(Math.max(alpha, 0), 255));
+        return mSaveCount - 1;
+    }
+
+    public void restore() {
+        if (mSaveCount <= 1) {
+            throw new IllegalStateException("Underflow in restore - more restores than saves");
+        }
+        pop(mSaveCount - 1);
+        mList.op(Op.RESTORE, 0, 0);
+    }
+
+    public void restoreToCount(int saveCount) {
+        if (saveCount < 1) {
+            throw new IllegalArgumentException(
+                    "Underflow in restoreToCount - more restores than saves");
+        }
+        if (saveCount >= mSaveCount) {
+            return;
+        }
+        pop(saveCount);
+        mList.op(Op.RESTORE_TO_COUNT, 0, 4);
+        mList.i(saveCount);
+    }
+
+    public int getSaveCount() {
+        return mSaveCount;
+    }
+
+    private void push() {
+        int at = (mSaveCount - 1) * 13;
+        if (at + 13 > mStack.length) {
+            mStack = Arrays.copyOf(mStack, mStack.length * 2);
+        }
+        System.arraycopy(mMatrix, 0, mStack, at, 9);
+        mStack[at + 9] = mClipL;
+        mStack[at + 10] = mClipT;
+        mStack[at + 11] = mClipR;
+        mStack[at + 12] = mClipB;
+        mSaveCount++;
+    }
+
+    /** Restores the state saved when the save count was {@code saveCount}. */
+    private void pop(int saveCount) {
+        int at = (saveCount - 1) * 13;
+        System.arraycopy(mStack, at, mMatrix, 0, 9);
+        mClipL = mStack[at + 9];
+        mClipT = mStack[at + 10];
+        mClipR = mStack[at + 11];
+        mClipB = mStack[at + 12];
+        mSaveCount = saveCount;
+    }
+
+    // ---- matrix ----
+
+    public void translate(float dx, float dy) {
+        if (dx == 0 && dy == 0) {
+            return;
+        }
+        float[] m = mMatrix;
+        m[2] += m[0] * dx + m[1] * dy;
+        m[5] += m[3] * dx + m[4] * dy;
+        m[8] += m[6] * dx + m[7] * dy;
+        DisplayList dl = mList;
+        dl.op(Op.TRANSLATE, 0, 8);
+        dl.f(dx);
+        dl.f(dy);
+    }
+
+    public void scale(float sx, float sy) {
+        if (sx == 1 && sy == 1) {
+            return;
+        }
+        float[] m = mMatrix;
+        m[0] *= sx;
+        m[3] *= sx;
+        m[6] *= sx;
+        m[1] *= sy;
+        m[4] *= sy;
+        m[7] *= sy;
+        DisplayList dl = mList;
+        dl.op(Op.SCALE, 0, 8);
+        dl.f(sx);
+        dl.f(sy);
+    }
+
+    public final void scale(float sx, float sy, float px, float py) {
+        if (sx == 1 && sy == 1) {
+            return;
+        }
+        translate(px, py);
+        scale(sx, sy);
+        translate(-px, -py);
+    }
+
+    public void rotate(float degrees) {
+        if (degrees == 0) {
+            return;
+        }
+        double r = Math.toRadians(degrees);
+        float c = (float) Math.cos(r), s = (float) Math.sin(r);
+        preConcat(c, -s, 0, s, c, 0);
+        DisplayList dl = mList;
+        dl.op(Op.ROTATE, 0, 4);
+        dl.f(degrees);
+    }
+
+    public final void rotate(float degrees, float px, float py) {
+        if (degrees == 0) {
+            return;
+        }
+        translate(px, py);
+        rotate(degrees);
+        translate(-px, -py);
+    }
+
+    public void skew(float sx, float sy) {
+        if (sx == 0 && sy == 0) {
+            return;
+        }
+        preConcat(1, sx, 0, sy, 1, 0);
+        DisplayList dl = mList;
+        dl.op(Op.SKEW, 0, 8);
+        dl.f(sx);
+        dl.f(sy);
+    }
+
+    public void concat(Matrix matrix) {
+        if (matrix == null || matrix.isIdentity()) {
+            return;
+        }
+        Matrix.multiply(mMatrix, matrix.mValues, mMatrix);
+        DisplayList dl = mList;
+        dl.op(Op.CONCAT, 0, 36);
+        dl.floats(matrix.mValues, 0, 9);
+    }
+
+    /** Replaces the matrix (relative to the list's origin, as in a RenderNode). */
+    public void setMatrix(Matrix matrix) {
+        float[] v = matrix == null ? Matrix.IDENTITY_MATRIX.mValues : matrix.mValues;
+        System.arraycopy(v, 0, mMatrix, 0, 9);
+        DisplayList dl = mList;
+        dl.op(Op.SET_MATRIX, 0, 36);
+        dl.floats(v, 0, 9);
+    }
+
+    public void getMatrix(Matrix ctm) {
+        System.arraycopy(mMatrix, 0, ctm.mValues, 0, 9);
+    }
+
+    @Deprecated
+    public final Matrix getMatrix() {
+        Matrix m = new Matrix();
+        getMatrix(m);
+        return m;
+    }
+
+    private void preConcat(float a, float b, float c, float d, float e, float f) {
+        float[] t = mTmp;
+        t[0] = a; t[1] = b; t[2] = c; t[3] = d; t[4] = e; t[5] = f; t[6] = 0; t[7] = 0; t[8] = 1;
+        Matrix.multiply(mMatrix, t, mMatrix);
+    }
+
+    private static void resetMatrix(float[] m) {
+        Arrays.fill(m, 0);
+        m[0] = m[4] = m[8] = 1;
+    }
+
+    // ---- clips ----
+
+    public boolean clipRect(RectF rect) {
+        return clipRect(rect.left, rect.top, rect.right, rect.bottom);
+    }
+
+    public boolean clipRect(Rect rect) {
+        return clipRect(rect.left, rect.top, rect.right, rect.bottom);
+    }
+
+    public boolean clipRect(int left, int top, int right, int bottom) {
+        return clipRect((float) left, top, right, bottom);
+    }
+
+    public boolean clipRect(float left, float top, float right, float bottom) {
+        return clip(left, top, right, bottom, true);
+    }
+
+    @Deprecated
+    public boolean clipRect(RectF rect, Region.Op op) {
+        return clip(rect.left, rect.top, rect.right, rect.bottom, intersect(op));
+    }
+
+    @Deprecated
+    public boolean clipRect(Rect rect, Region.Op op) {
+        return clip(rect.left, rect.top, rect.right, rect.bottom, intersect(op));
+    }
+
+    @Deprecated
+    public boolean clipRect(float left, float top, float right, float bottom, Region.Op op) {
+        return clip(left, top, right, bottom, intersect(op));
+    }
+
+    public boolean clipOutRect(RectF rect) {
+        return clip(rect.left, rect.top, rect.right, rect.bottom, false);
+    }
+
+    public boolean clipOutRect(Rect rect) {
+        return clip(rect.left, rect.top, rect.right, rect.bottom, false);
+    }
+
+    public boolean clipOutRect(float left, float top, float right, float bottom) {
+        return clip(left, top, right, bottom, false);
+    }
+
+    public boolean clipOutRect(int left, int top, int right, int bottom) {
+        return clip(left, top, right, bottom, false);
+    }
+
+    public boolean clipPath(Path path) {
+        return clipPath(path, true);
+    }
+
+    @Deprecated
+    public boolean clipPath(Path path, Region.Op op) {
+        return clipPath(path, intersect(op));
+    }
+
+    public boolean clipOutPath(Path path) {
+        return clipPath(path, false);
+    }
+
+    private boolean clipPath(Path path, boolean intersect) {
+        if (intersect && !path.isInverseFillType()) {
+            float[] b = path.bounds(mTmp);
+            clipDevice(b[0], b[1], b[2], b[3], false);
+        }
+        DisplayList dl = mList;
+        dl.op(Op.CLIP_PATH, 0, 4);
+        dl.i(intersect ? 1 : 0);
+        path.write(dl);
+        return !clipEmpty();
+    }
+
+    private boolean clip(float l, float t, float r, float b, boolean intersect) {
+        if (intersect) {
+            clipDevice(l, t, r, b, true);
+        }
+        DisplayList dl = mList;
+        dl.op(Op.CLIP_RECT, 0, 20);
+        dl.f(l);
+        dl.f(t);
+        dl.f(r);
+        dl.f(b);
+        dl.i(intersect ? 1 : 0);
+        return !clipEmpty();
+    }
+
+    private static boolean intersect(Region.Op op) {
+        if (op == Region.Op.INTERSECT) {
+            return true;
+        }
+        if (op == Region.Op.DIFFERENCE) {
+            return false;
+        }
+        throw new IllegalArgumentException("Invalid Region.Op - only INTERSECT and DIFFERENCE are"
+                + " allowed");
+    }
+
+    /**
+     * Intersects the mirrored device clip with the local rect's device bounds: rounded for a
+     * non-antialiased rect clip (as Skia), rounded out otherwise.
+     */
+    private void clipDevice(float l, float t, float r, float b, boolean round) {
+        float[] p = mapCorners(mMatrix, l, t, r, b);
+        float dl = p[0], dt = p[1], dr = p[2], db = p[3];
+        if (round) {
+            dl = Math.round(dl);
+            dt = Math.round(dt);
+            dr = Math.round(dr);
+            db = Math.round(db);
+        } else {
+            dl = (float) Math.floor(dl);
+            dt = (float) Math.floor(dt);
+            dr = (float) Math.ceil(dr);
+            db = (float) Math.ceil(db);
+        }
+        mClipL = Math.max(mClipL, dl);
+        mClipT = Math.max(mClipT, dt);
+        mClipR = Math.min(mClipR, dr);
+        mClipB = Math.min(mClipB, db);
+    }
+
+    private boolean clipEmpty() {
+        return !(mClipL < mClipR && mClipT < mClipB);
+    }
+
+    /** Device bounds of a local rect as {@code mTmp[0..4]} = l, t, r, b. */
+    private float[] mapCorners(float[] m, float l, float t, float r, float b) {
+        float[] o = mTmp;
+        float minX = Float.POSITIVE_INFINITY, minY = minX;
+        float maxX = Float.NEGATIVE_INFINITY, maxY = maxX;
+        for (int k = 0; k < 4; k++) {
+            float x = (k & 1) == 0 ? l : r, y = k < 2 ? t : b;
+            float w = m[6] * x + m[7] * y + m[8];
+            float iw = w == 0 ? 0 : 1 / w;
+            float dx = (m[0] * x + m[1] * y + m[2]) * iw, dy = (m[3] * x + m[4] * y + m[5]) * iw;
+            minX = Math.min(minX, dx);
+            minY = Math.min(minY, dy);
+            maxX = Math.max(maxX, dx);
+            maxY = Math.max(maxY, dy);
+        }
+        o[0] = minX;
+        o[1] = minY;
+        o[2] = maxX;
+        o[3] = maxY;
+        return o;
+    }
+
+    /** The clip's bounds in local coordinates, rounded; false if the clip is empty. */
+    public boolean getClipBounds(Rect bounds) {
+        boolean empty = clipEmpty();
+        Matrix inv = new Matrix();
+        System.arraycopy(mMatrix, 0, inv.mValues, 0, 9);
+        if (empty || !inv.invert(inv)) {
+            if (bounds != null) {
+                bounds.left = bounds.top = bounds.right = bounds.bottom = 0;
+            }
+            return false;
+        }
+        if (bounds != null) {
+            float[] p = mapCorners(inv.mValues, mClipL, mClipT, mClipR, mClipB);
+            bounds.left = Math.round(p[0]);
+            bounds.top = Math.round(p[1]);
+            bounds.right = Math.round(p[2]);
+            bounds.bottom = Math.round(p[3]);
+        }
+        return true;
+    }
+
+    public final Rect getClipBounds() {
+        Rect r = new Rect();
+        getClipBounds(r);
+        return r;
+    }
+
+    public boolean quickReject(RectF rect) {
+        return quickReject(rect.left, rect.top, rect.right, rect.bottom);
+    }
+
+    public boolean quickReject(Path path) {
+        float[] b = path.bounds(mTmp);
+        return quickReject(b[0], b[1], b[2], b[3]);
+    }
+
+    public boolean quickReject(float left, float top, float right, float bottom) {
+        if (clipEmpty() || !(left < right && top < bottom)) {
+            return true;
+        }
+        float[] p = mapCorners(mMatrix, left, top, right, bottom);
+        return p[2] <= mClipL || p[0] >= mClipR || p[3] <= mClipT || p[1] >= mClipB;
+    }
+
+    // ---- fills ----
+
+    public void drawColor(int color) {
+        color(color, BlendMode.SRC_OVER);
+    }
+
+    public void drawColor(int color, PorterDuff.Mode mode) {
+        color(color, mode.blend);
+    }
+
+    public void drawColor(int color, BlendMode mode) {
+        color(color, mode);
+    }
+
+    public void drawARGB(int a, int r, int g, int b) {
+        drawColor((a & 0xFF) << 24 | (r & 0xFF) << 16 | (g & 0xFF) << 8 | (b & 0xFF));
+    }
+
+    public void drawRGB(int r, int g, int b) {
+        drawARGB(0xFF, r, g, b);
+    }
+
+    private void color(int color, BlendMode mode) {
+        DisplayList dl = mList;
+        dl.op(Op.DRAW_COLOR, 0, 8);
+        dl.i(color);
+        dl.i(mode.ordinal());
+    }
+
+    public void drawPaint(Paint paint) {
+        int s = slot(paint);
+        mList.op(Op.DRAW_PAINT, s, 0);
+    }
+
+    // ---- shapes ----
+
+    public void drawRect(RectF rect, Paint paint) {
+        rect(Op.DRAW_RECT, rect.left, rect.top, rect.right, rect.bottom, paint);
+    }
+
+    public void drawRect(Rect r, Paint paint) {
+        rect(Op.DRAW_RECT, r.left, r.top, r.right, r.bottom, paint);
+    }
+
+    public void drawRect(float left, float top, float right, float bottom, Paint paint) {
+        rect(Op.DRAW_RECT, left, top, right, bottom, paint);
+    }
+
+    public void drawOval(RectF oval, Paint paint) {
+        rect(Op.DRAW_OVAL, oval.left, oval.top, oval.right, oval.bottom, paint);
+    }
+
+    public void drawOval(float left, float top, float right, float bottom, Paint paint) {
+        rect(Op.DRAW_OVAL, left, top, right, bottom, paint);
+    }
+
+    private void rect(int op, float l, float t, float r, float b, Paint paint) {
+        int s = slot(paint);
+        DisplayList dl = mList;
+        dl.op(op, s, 16);
+        dl.f(l);
+        dl.f(t);
+        dl.f(r);
+        dl.f(b);
+    }
+
+    public void drawRoundRect(RectF rect, float rx, float ry, Paint paint) {
+        drawRoundRect(rect.left, rect.top, rect.right, rect.bottom, rx, ry, paint);
+    }
+
+    public void drawRoundRect(float left, float top, float right, float bottom, float rx,
+            float ry, Paint paint) {
+        int s = slot(paint);
+        DisplayList dl = mList;
+        dl.op(Op.DRAW_RRECT, s, 24);
+        dl.f(left);
+        dl.f(top);
+        dl.f(right);
+        dl.f(bottom);
+        dl.f(rx);
+        dl.f(ry);
+    }
+
+    public void drawCircle(float cx, float cy, float radius, Paint paint) {
+        int s = slot(paint);
+        DisplayList dl = mList;
+        dl.op(Op.DRAW_CIRCLE, s, 12);
+        dl.f(cx);
+        dl.f(cy);
+        dl.f(radius);
+    }
+
+    public void drawArc(RectF oval, float startAngle, float sweepAngle, boolean useCenter,
+            Paint paint) {
+        drawArc(oval.left, oval.top, oval.right, oval.bottom, startAngle, sweepAngle, useCenter,
+                paint);
+    }
+
+    public void drawArc(float left, float top, float right, float bottom, float startAngle,
+            float sweepAngle, boolean useCenter, Paint paint) {
+        int s = slot(paint);
+        DisplayList dl = mList;
+        dl.op(Op.DRAW_ARC, s, 28);
+        dl.f(left);
+        dl.f(top);
+        dl.f(right);
+        dl.f(bottom);
+        dl.f(startAngle);
+        dl.f(sweepAngle);
+        dl.i(useCenter ? 1 : 0);
+    }
+
+    public void drawLine(float startX, float startY, float stopX, float stopY, Paint paint) {
+        int s = slot(paint);
+        DisplayList dl = mList;
+        dl.op(Op.DRAW_LINE, s, 16);
+        dl.f(startX);
+        dl.f(startY);
+        dl.f(stopX);
+        dl.f(stopY);
+    }
+
+    /** {@code count} floats from {@code offset}, each 4 a line. */
+    public void drawLines(float[] pts, int offset, int count, Paint paint) {
+        points(1, pts, offset, count & ~3, paint);
+    }
+
+    public void drawLines(float[] pts, Paint paint) {
+        drawLines(pts, 0, pts.length, paint);
+    }
+
+    public void drawPoint(float x, float y, Paint paint) {
+        points(0, new float[] {x, y}, 0, 2, paint);
+    }
+
+    public void drawPoints(float[] pts, int offset, int count, Paint paint) {
+        points(0, pts, offset, count & ~1, paint);
+    }
+
+    public void drawPoints(float[] pts, Paint paint) {
+        drawPoints(pts, 0, pts.length, paint);
+    }
+
+    private void points(int mode, float[] pts, int offset, int n, Paint paint) {
+        if ((offset | n | (pts.length - offset - n)) < 0) {
+            throw new ArrayIndexOutOfBoundsException();
+        }
+        if (n == 0) {
+            return;
+        }
+        int s = slot(paint);
+        DisplayList dl = mList;
+        dl.op(Op.DRAW_POINTS, s, 8 + 4 * n);
+        dl.i(mode);
+        dl.i(n);
+        dl.floats(pts, offset, n);
+    }
+
+    public void drawPath(Path path, Paint paint) {
+        int s = slot(paint);
+        mList.op(Op.DRAW_PATH, s, 0);
+        path.write(mList);
+    }
+
+    // ---- text ----
+
+    public void drawText(char[] text, int index, int count, float x, float y, Paint paint) {
+        if ((index | count | (text.length - index - count)) < 0) {
+            throw new IndexOutOfBoundsException();
+        }
+        DisplayList dl = textOp(count, x, y, paint);
+        dl.chars(text, index, count);
+    }
+
+    public void drawText(String text, float x, float y, Paint paint) {
+        drawText((CharSequence) text, 0, text.length(), x, y, paint);
+    }
+
+    public void drawText(String text, int start, int end, float x, float y, Paint paint) {
+        drawText((CharSequence) text, start, end, x, y, paint);
+    }
+
+    public void drawText(CharSequence text, int start, int end, float x, float y, Paint paint) {
+        if ((start | end | (end - start) | (text.length() - end)) < 0) {
+            throw new IndexOutOfBoundsException();
+        }
+        DisplayList dl = textOp(end - start, x, y, paint);
+        dl.chars(text, start, end - start);
+    }
+
+    /** Context and direction are ignored until text shaping lands. */
+    public void drawTextRun(char[] text, int index, int count, int contextIndex,
+            int contextCount, float x, float y, boolean isRtl, Paint paint) {
+        drawText(text, index, count, x, y, paint);
+    }
+
+    /** Context and direction are ignored until text shaping lands. */
+    public void drawTextRun(CharSequence text, int start, int end, int contextStart,
+            int contextEnd, float x, float y, boolean isRtl, Paint paint) {
+        drawText(text, start, end, x, y, paint);
+    }
+
+    private DisplayList textOp(int n, float x, float y, Paint paint) {
+        int s = slot(paint);
+        DisplayList dl = mList;
+        dl.op(Op.DRAW_TEXT, s, 12 + ((2 * n + 3) & ~3));
+        dl.f(x);
+        dl.f(y);
+        dl.i(n);
+        return dl;
+    }
+
+    // ---- paints ----
+
+    /** The list's slot for {@code paint}, writing a PAINT op first when it is new or changed. */
+    private int slot(Paint paint) {
+        DisplayList dl = mList;
+        int s = dl.paintSlot(paint, paint.version());
+        if (s < 0) {
+            s = -1 - s;
+            dl.op(Op.PAINT, s, 0);
+            paint.write(dl);
+        }
+        return s;
+    }
+
+    // Not implemented yet.
+    public Canvas() {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#<init>()");
+    }
+    public Canvas(android.graphics.Bitmap p0) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#<init>(android.graphics.Bitmap)");
+    }
+    public void clipOutShader(android.graphics.Shader p0) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#clipOutShader(android.graphics.Shader)");
+    }
+    public void clipShader(android.graphics.Shader p0) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#clipShader(android.graphics.Shader)");
+    }
+    public void concat(android.graphics.Matrix44 p0) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#concat(android.graphics.Matrix44)");
+    }
+    public void disableZ() {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#disableZ()");
+    }
+    public void drawBitmap(android.graphics.Bitmap p0, float p1, float p2, android.graphics.Paint p3) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawBitmap(android.graphics.Bitmap,float,float,android.graphics.Paint)");
+    }
+    public void drawBitmap(android.graphics.Bitmap p0, android.graphics.Rect p1, android.graphics.RectF p2, android.graphics.Paint p3) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawBitmap(android.graphics.Bitmap,android.graphics.Rect,android.graphics.RectF,android.graphics.Paint)");
+    }
+    public void drawBitmap(android.graphics.Bitmap p0, android.graphics.Rect p1, android.graphics.Rect p2, android.graphics.Paint p3) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawBitmap(android.graphics.Bitmap,android.graphics.Rect,android.graphics.Rect,android.graphics.Paint)");
+    }
+    public void drawBitmap(android.graphics.Bitmap p0, android.graphics.Matrix p1, android.graphics.Paint p2) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawBitmap(android.graphics.Bitmap,android.graphics.Matrix,android.graphics.Paint)");
+    }
+    public void drawBitmapMesh(android.graphics.Bitmap p0, int p1, int p2, float[] p3, int p4, int[] p5, int p6, android.graphics.Paint p7) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawBitmapMesh(android.graphics.Bitmap,int,int,float[],int,int[],int,android.graphics.Paint)");
+    }
+    public void drawColor(long p0) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawColor(long)");
+    }
+    public void drawColor(long p0, android.graphics.BlendMode p1) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawColor(long,android.graphics.BlendMode)");
+    }
+    public void drawDoubleRoundRect(android.graphics.RectF p0, float p1, float p2, android.graphics.RectF p3, float p4, float p5, android.graphics.Paint p6) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawDoubleRoundRect(android.graphics.RectF,float,float,android.graphics.RectF,float,float,android.graphics.Paint)");
+    }
+    public void drawDoubleRoundRect(android.graphics.RectF p0, float[] p1, android.graphics.RectF p2, float[] p3, android.graphics.Paint p4) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawDoubleRoundRect(android.graphics.RectF,float[],android.graphics.RectF,float[],android.graphics.Paint)");
+    }
+    public void drawGlyphs(int[] p0, int p1, float[] p2, int p3, int p4, android.graphics.fonts.Font p5, android.graphics.Paint p6) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawGlyphs(int[],int,float[],int,int,android.graphics.fonts.Font,android.graphics.Paint)");
+    }
+    public void drawMesh(android.graphics.Mesh p0, android.graphics.BlendMode p1, android.graphics.Paint p2) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawMesh(android.graphics.Mesh,android.graphics.BlendMode,android.graphics.Paint)");
+    }
+    public void drawPatch(android.graphics.NinePatch p0, android.graphics.Rect p1, android.graphics.Paint p2) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawPatch(android.graphics.NinePatch,android.graphics.Rect,android.graphics.Paint)");
+    }
+    public void drawPatch(android.graphics.NinePatch p0, android.graphics.RectF p1, android.graphics.Paint p2) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawPatch(android.graphics.NinePatch,android.graphics.RectF,android.graphics.Paint)");
+    }
+    public void drawPicture(android.graphics.Picture p0) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawPicture(android.graphics.Picture)");
+    }
+    public void drawPicture(android.graphics.Picture p0, android.graphics.RectF p1) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawPicture(android.graphics.Picture,android.graphics.RectF)");
+    }
+    public void drawPicture(android.graphics.Picture p0, android.graphics.Rect p1) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawPicture(android.graphics.Picture,android.graphics.Rect)");
+    }
+    public void drawRegion(android.graphics.Region p0, android.graphics.Paint p1) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawRegion(android.graphics.Region,android.graphics.Paint)");
+    }
+    public void drawRenderNode(android.graphics.RenderNode p0) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawRenderNode(android.graphics.RenderNode)");
+    }
+    public void drawTextOnPath(char[] p0, int p1, int p2, android.graphics.Path p3, float p4, float p5, android.graphics.Paint p6) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawTextOnPath(char[],int,int,android.graphics.Path,float,float,android.graphics.Paint)");
+    }
+    public void drawTextOnPath(String p0, android.graphics.Path p1, float p2, float p3, android.graphics.Paint p4) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawTextOnPath(java.lang.String,android.graphics.Path,float,float,android.graphics.Paint)");
+    }
+    public void drawTextRun(android.graphics.text.MeasuredText p0, int p1, int p2, int p3, int p4, float p5, float p6, boolean p7, android.graphics.Paint p8) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawTextRun(android.graphics.text.MeasuredText,int,int,int,int,float,float,boolean,android.graphics.Paint)");
+    }
+    public void drawVertices(android.graphics.Canvas.VertexMode p0, int p1, float[] p2, int p3, float[] p4, int p5, int[] p6, int p7, short[] p8, int p9, int p10, android.graphics.Paint p11) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawVertices(android.graphics.Canvas.VertexMode,int,float[],int,float[],int,int[],int,short[],int,int,android.graphics.Paint)");
+    }
+    public void enableZ() {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#enableZ()");
+    }
+    public android.graphics.DrawFilter getDrawFilter() {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#getDrawFilter()");
+    }
+    public int getMaximumBitmapHeight() {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#getMaximumBitmapHeight()");
+    }
+    public int getMaximumBitmapWidth() {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#getMaximumBitmapWidth()");
+    }
+    public void setBitmap(android.graphics.Bitmap p0) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#setBitmap(android.graphics.Bitmap)");
+    }
+    public void setDrawFilter(android.graphics.DrawFilter p0) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#setDrawFilter(android.graphics.DrawFilter)");
+    }
+    public enum VertexMode {
+        TRIANGLES, TRIANGLE_FAN, TRIANGLE_STRIP;
+    }
+
+    // Not implemented yet.
+    @Deprecated public void drawBitmap(int[] p0, int p1, int p2, float p3, float p4, int p5, int p6, boolean p7, android.graphics.Paint p8) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawBitmap(int[],int,int,float,float,int,int,boolean,android.graphics.Paint)");
+    }
+    @Deprecated public void drawBitmap(int[] p0, int p1, int p2, int p3, int p4, int p5, int p6, boolean p7, android.graphics.Paint p8) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawBitmap(int[],int,int,int,int,int,int,boolean,android.graphics.Paint)");
+    }
+    @Deprecated public void drawPosText(char[] p0, int p1, int p2, float[] p3, android.graphics.Paint p4) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawPosText(char[],int,int,float[],android.graphics.Paint)");
+    }
+    @Deprecated public void drawPosText(String p0, float[] p1, android.graphics.Paint p2) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#drawPosText(java.lang.String,float[],android.graphics.Paint)");
+    }
+    @Deprecated public boolean quickReject(android.graphics.RectF p0, android.graphics.Canvas.EdgeType p1) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#quickReject(android.graphics.RectF,android.graphics.Canvas.EdgeType)");
+    }
+    @Deprecated public boolean quickReject(android.graphics.Path p0, android.graphics.Canvas.EdgeType p1) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#quickReject(android.graphics.Path,android.graphics.Canvas.EdgeType)");
+    }
+    @Deprecated public boolean quickReject(float p0, float p1, float p2, float p3, android.graphics.Canvas.EdgeType p4) {
+        throw new droiduin.NotImplemented("android.graphics.Canvas#quickReject(float,float,float,float,android.graphics.Canvas.EdgeType)");
+    }
+    @Deprecated public enum EdgeType {
+        @Deprecated AA, @Deprecated BW;
+    }
+}

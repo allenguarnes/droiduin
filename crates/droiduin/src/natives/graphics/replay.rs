@@ -1,0 +1,760 @@
+//! Replays a `droiduin.graphics.DisplayList` op buffer into a Skia canvas.
+//!
+//! The format is defined in `framework/src/droiduin/graphics/Op.java` (op layouts) and
+//! `Paint.write` / `Shader.writeGradient` / `Path.write` (records). Every read is bounds- and
+//! range-checked, so a malformed buffer yields [`Malformed`] and never a panic. Replay allocates
+//! nothing besides Skia objects (paths, shaders); paint slots and scratch buffers are reused.
+
+use std::cell::RefCell;
+use std::fmt;
+
+use skia_safe::canvas::{PointMode, SaveLayerRec};
+use skia_safe::gradient::{Colors, Gradient, Interpolation, shaders};
+use skia_safe::{
+    BlendMode, Canvas, ClipOp, Color, Color4f, ColorFilter, Font, M44, Matrix, Paint, PaintCap,
+    PaintJoin, PaintStyle, Path, PathBuilder, PathFillType, Point, RRect, Rect, Shader, TileMode,
+    color_filters,
+};
+
+use super::text::{self, FontKey, Layout};
+
+/// Paint slots a list may use (`DisplayList.PAINT_SLOTS`).
+const SLOTS: usize = 16;
+
+mod op {
+    pub const SAVE: u8 = 1;
+    pub const SAVE_LAYER: u8 = 2;
+    pub const SAVE_LAYER_ALPHA: u8 = 3;
+    pub const RESTORE: u8 = 4;
+    pub const RESTORE_TO_COUNT: u8 = 5;
+    pub const TRANSLATE: u8 = 6;
+    pub const SCALE: u8 = 7;
+    pub const ROTATE: u8 = 8;
+    pub const SKEW: u8 = 9;
+    pub const CONCAT: u8 = 10;
+    pub const SET_MATRIX: u8 = 11;
+    pub const CLIP_RECT: u8 = 12;
+    pub const CLIP_PATH: u8 = 13;
+    pub const DRAW_COLOR: u8 = 14;
+    pub const DRAW_PAINT: u8 = 15;
+    pub const DRAW_RECT: u8 = 16;
+    pub const DRAW_RRECT: u8 = 17;
+    pub const DRAW_OVAL: u8 = 18;
+    pub const DRAW_CIRCLE: u8 = 19;
+    pub const DRAW_ARC: u8 = 20;
+    pub const DRAW_LINE: u8 = 21;
+    pub const DRAW_POINTS: u8 = 22;
+    pub const DRAW_PATH: u8 = 23;
+    pub const DRAW_TEXT: u8 = 24;
+    pub const PAINT: u8 = 25;
+}
+
+/// `SkBlendMode` by ordinal (`android.graphics.BlendMode` uses the same order).
+const BLEND_MODES: [BlendMode; 29] = [
+    BlendMode::Clear,
+    BlendMode::Src,
+    BlendMode::Dst,
+    BlendMode::SrcOver,
+    BlendMode::DstOver,
+    BlendMode::SrcIn,
+    BlendMode::DstIn,
+    BlendMode::SrcOut,
+    BlendMode::DstOut,
+    BlendMode::SrcATop,
+    BlendMode::DstATop,
+    BlendMode::Xor,
+    BlendMode::Plus,
+    BlendMode::Modulate,
+    BlendMode::Screen,
+    BlendMode::Overlay,
+    BlendMode::Darken,
+    BlendMode::Lighten,
+    BlendMode::ColorDodge,
+    BlendMode::ColorBurn,
+    BlendMode::HardLight,
+    BlendMode::SoftLight,
+    BlendMode::Difference,
+    BlendMode::Exclusion,
+    BlendMode::Multiply,
+    BlendMode::Hue,
+    BlendMode::Saturation,
+    BlendMode::Color,
+    BlendMode::Luminosity,
+];
+
+/// A malformed op buffer: the byte offset of the op that failed to decode.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Malformed {
+    pub offset: usize,
+}
+
+impl fmt::Display for Malformed {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "malformed display list at byte {}", self.offset)
+    }
+}
+
+/// A decode failure inside the current op; [`replay`] turns it into [`Malformed`].
+struct Bad;
+
+type R<T> = Result<T, Bad>;
+
+struct Reader<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn word(&mut self) -> R<[u8; 4]> {
+        let w = self.buf.get(self.pos..self.pos + 4).ok_or(Bad)?;
+        self.pos += 4;
+        Ok([w[0], w[1], w[2], w[3]])
+    }
+
+    fn i(&mut self) -> R<i32> {
+        self.word().map(i32::from_le_bytes)
+    }
+
+    fn f(&mut self) -> R<f32> {
+        self.word().map(f32::from_le_bytes)
+    }
+
+    fn bool(&mut self) -> R<bool> {
+        match self.i()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Bad),
+        }
+    }
+
+    fn rect(&mut self) -> R<Rect> {
+        Ok(Rect::new(self.f()?, self.f()?, self.f()?, self.f()?))
+    }
+
+    fn point(&mut self) -> R<Point> {
+        Ok(Point::new(self.f()?, self.f()?))
+    }
+
+    fn matrix(&mut self) -> R<Matrix> {
+        let mut v = [0.0; 9];
+        for x in &mut v {
+            *x = self.f()?;
+        }
+        Ok(Matrix::new_all(
+            v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8],
+        ))
+    }
+
+    /// A count of `elem`-byte items that must fit in the rest of the buffer.
+    fn count(&mut self, elem: usize) -> R<usize> {
+        let n = usize::try_from(self.i()?).map_err(|_| Bad)?;
+        if n.checked_mul(elem).ok_or(Bad)? > self.buf.len() - self.pos {
+            return Err(Bad);
+        }
+        Ok(n)
+    }
+
+    /// `n` bytes, then padding to 4.
+    fn bytes(&mut self, n: usize) -> R<&'a [u8]> {
+        let padded = n.checked_add(3).ok_or(Bad)? & !3;
+        let end = self.pos.checked_add(padded).ok_or(Bad)?;
+        let b = self.buf.get(self.pos..end).ok_or(Bad)?;
+        self.pos = end;
+        Ok(&b[..n])
+    }
+}
+
+fn pick<T: Copy>(table: &[T], i: i32) -> R<T> {
+    usize::try_from(i)
+        .ok()
+        .and_then(|i| table.get(i))
+        .copied()
+        .ok_or(Bad)
+}
+
+struct Slot {
+    paint: Paint,
+    font: Option<Font>,
+    /// 0 left, 1 center, 2 right.
+    align: u8,
+    /// Letter spacing in pixels.
+    spacing: f32,
+}
+
+/// Paint slots and scratch buffers, reused across replays on a thread.
+struct Replayer {
+    slots: [Slot; SLOTS],
+    defined: u16,
+    colors: Vec<Color4f>,
+    floats: Vec<f32>,
+    points: Vec<Point>,
+    layout: Layout,
+}
+
+impl Default for Replayer {
+    fn default() -> Self {
+        Replayer {
+            slots: std::array::from_fn(|_| Slot {
+                paint: Paint::default(),
+                font: None,
+                align: 0,
+                spacing: 0.0,
+            }),
+            defined: 0,
+            colors: Vec::new(),
+            floats: Vec::new(),
+            points: Vec::new(),
+            layout: Layout::default(),
+        }
+    }
+}
+
+thread_local! {
+    static REPLAYER: RefCell<Replayer> = RefCell::default();
+}
+
+/// Replays `ops` into `canvas`. The list's save count 1 and identity matrix map to the canvas
+/// state on entry, which is restored on return, success or not.
+pub(crate) fn replay(ops: &[u8], canvas: &Canvas) -> Result<(), Malformed> {
+    REPLAYER.with_borrow_mut(|r| {
+        r.defined = 0;
+        let base = canvas.save();
+        let initial = canvas.local_to_device();
+        let mut rd = Reader { buf: ops, pos: 0 };
+        let mut result = Ok(());
+        while rd.pos < ops.len() {
+            let at = rd.pos;
+            if r.op(&mut rd, canvas, base, &initial).is_err() {
+                result = Err(Malformed { offset: at });
+                break;
+            }
+        }
+        canvas.restore_to_count(base);
+        result
+    })
+}
+
+impl Replayer {
+    fn slot(&self, s: usize) -> R<&Slot> {
+        if s < SLOTS && self.defined & (1 << s) != 0 {
+            Ok(&self.slots[s])
+        } else {
+            Err(Bad)
+        }
+    }
+
+    fn op(&mut self, rd: &mut Reader, canvas: &Canvas, base: usize, initial: &M44) -> R<()> {
+        let header = rd.i()? as u32;
+        let code = header as u8;
+        let arg = (header >> 8) as usize;
+        match code {
+            op::SAVE => {
+                canvas.save();
+            }
+            op::SAVE_LAYER => {
+                let bounds = rd.rect()?;
+                let has_bounds = rd.bool()?;
+                let mut rec = SaveLayerRec::default();
+                if has_bounds {
+                    rec = rec.bounds(&bounds);
+                }
+                if arg > 0 {
+                    rec = rec.paint(&self.slot(arg - 1)?.paint);
+                }
+                canvas.save_layer(&rec);
+            }
+            op::SAVE_LAYER_ALPHA => {
+                let bounds = rd.rect()?;
+                let has_bounds = rd.bool()?;
+                let alpha = rd.i()?;
+                if !(0..=255).contains(&alpha) {
+                    return Err(Bad);
+                }
+                canvas.save_layer_alpha(has_bounds.then_some(bounds), alpha as u32);
+            }
+            op::RESTORE => {
+                if canvas.save_count() > base + 1 {
+                    canvas.restore();
+                }
+            }
+            op::RESTORE_TO_COUNT => {
+                let n = usize::try_from(rd.i()?).map_err(|_| Bad)?;
+                canvas.restore_to_count(base + n.max(1));
+            }
+            op::TRANSLATE => {
+                canvas.translate(rd.point()?);
+            }
+            op::SCALE => {
+                let (sx, sy) = (rd.f()?, rd.f()?);
+                canvas.scale((sx, sy));
+            }
+            op::ROTATE => {
+                canvas.rotate(rd.f()?, None);
+            }
+            op::SKEW => {
+                let (sx, sy) = (rd.f()?, rd.f()?);
+                canvas.skew((sx, sy));
+            }
+            op::CONCAT => {
+                canvas.concat(&rd.matrix()?);
+            }
+            op::SET_MATRIX => {
+                let m = M44::from(rd.matrix()?);
+                canvas.set_matrix(&M44::concat(initial, &m));
+            }
+            op::CLIP_RECT => {
+                let r = rd.rect()?;
+                let op = clip_op(rd)?;
+                canvas.clip_rect(r, op, false);
+            }
+            op::CLIP_PATH => {
+                let op = clip_op(rd)?;
+                canvas.clip_path(&read_path(rd)?, op, true);
+            }
+            op::DRAW_COLOR => {
+                let color = Color::new(rd.i()? as u32);
+                let mode = pick(&BLEND_MODES, rd.i()?)?;
+                canvas.draw_color(color, mode);
+            }
+            op::DRAW_PAINT => {
+                canvas.draw_paint(&self.slot(arg)?.paint);
+            }
+            op::DRAW_RECT => {
+                let r = rd.rect()?;
+                canvas.draw_rect(r, &self.slot(arg)?.paint);
+            }
+            op::DRAW_OVAL => {
+                let r = rd.rect()?;
+                canvas.draw_oval(r, &self.slot(arg)?.paint);
+            }
+            op::DRAW_RRECT => {
+                let r = rd.rect()?;
+                let (rx, ry) = (rd.f()?, rd.f()?);
+                canvas.draw_rrect(RRect::new_rect_xy(r, rx, ry), &self.slot(arg)?.paint);
+            }
+            op::DRAW_CIRCLE => {
+                let c = rd.point()?;
+                let radius = rd.f()?;
+                canvas.draw_circle(c, radius, &self.slot(arg)?.paint);
+            }
+            op::DRAW_ARC => {
+                let r = rd.rect()?;
+                let (start, sweep) = (rd.f()?, rd.f()?);
+                let center = rd.bool()?;
+                canvas.draw_arc(r, start, sweep, center, &self.slot(arg)?.paint);
+            }
+            op::DRAW_LINE => {
+                let (a, b) = (rd.point()?, rd.point()?);
+                canvas.draw_line(a, b, &self.slot(arg)?.paint);
+            }
+            op::DRAW_POINTS => {
+                let mode = pick(&[PointMode::Points, PointMode::Lines], rd.i()?)?;
+                let n = rd.count(4)?;
+                if n % 2 != 0 {
+                    return Err(Bad);
+                }
+                self.points.clear();
+                for _ in 0..n / 2 {
+                    self.points.push(rd.point()?);
+                }
+                canvas.draw_points(mode, &self.points, &self.slot(arg)?.paint);
+            }
+            op::DRAW_PATH => {
+                let path = read_path(rd)?;
+                canvas.draw_path(&path, &self.slot(arg)?.paint);
+            }
+            op::DRAW_TEXT => {
+                let origin = rd.point()?;
+                let n = rd.count(2)?;
+                let units = rd.bytes(2 * n)?;
+                let l = &mut self.layout;
+                l.units.clear();
+                l.units.extend(
+                    units
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]])),
+                );
+                if arg >= SLOTS || self.defined & (1 << arg) == 0 {
+                    return Err(Bad);
+                }
+                let slot = &self.slots[arg];
+                let Some(font) = &slot.font else {
+                    return Err(Bad);
+                };
+                let advance = l.run(font, slot.spacing, false);
+                let dx = match slot.align {
+                    1 => -advance / 2.0,
+                    2 => -advance,
+                    _ => 0.0,
+                };
+                canvas.draw_glyphs_at(
+                    &l.glyphs,
+                    l.pos.as_slice(),
+                    origin + Point::new(dx, 0.0),
+                    font,
+                    &slot.paint,
+                );
+            }
+            op::PAINT => {
+                if arg >= SLOTS {
+                    return Err(Bad);
+                }
+                self.read_paint(rd, arg)?;
+                self.defined |= 1 << arg;
+            }
+            _ => return Err(Bad),
+        }
+        Ok(())
+    }
+
+    /// Decodes a paint record (`Paint.write`) into slot `s`.
+    fn read_paint(&mut self, rd: &mut Reader, s: usize) -> R<()> {
+        let color = rd.i()? as u32;
+        let flags = rd.i()?;
+        let packed = rd.i()?;
+        let stroke_width = rd.f()?;
+        let miter = rd.f()?;
+        let key = FontKey {
+            size: rd.f()?,
+            scale_x: rd.f()?,
+            skew_x: rd.f()?,
+            typeface: {
+                let spacing = rd.f()?;
+                self.slots[s].spacing = spacing;
+                rd.i()?
+            },
+            flags,
+        };
+        let style = pick(
+            &[
+                PaintStyle::Fill,
+                PaintStyle::Stroke,
+                PaintStyle::StrokeAndFill,
+            ],
+            packed & 3,
+        )?;
+        let cap = pick(
+            &[PaintCap::Butt, PaintCap::Round, PaintCap::Square],
+            packed >> 2 & 3,
+        )?;
+        let join = pick(
+            &[PaintJoin::Miter, PaintJoin::Round, PaintJoin::Bevel],
+            packed >> 4 & 3,
+        )?;
+        let align = packed >> 6 & 3;
+        if align > 2 || packed >> 16 != 0 {
+            return Err(Bad);
+        }
+        let blend = match packed >> 8 & 0xFF {
+            0 => BlendMode::SrcOver,
+            b => pick(&BLEND_MODES, b - 1)?,
+        };
+        let shader = self.read_shader(rd)?;
+        let filter = read_color_filter(rd)?;
+        let font = text::font(key).ok_or(Bad)?;
+
+        let slot = &mut self.slots[s];
+        slot.spacing *= key.size * key.scale_x;
+        slot.align = align as u8;
+        slot.font = Some(font);
+        let p = &mut slot.paint;
+        p.reset();
+        p.set_color(Color::new(color))
+            .set_anti_alias(flags & 1 != 0)
+            .set_dither(flags & 4 != 0)
+            .set_style(style)
+            .set_stroke_cap(cap)
+            .set_stroke_join(join)
+            .set_stroke_width(stroke_width)
+            .set_stroke_miter(miter)
+            .set_blend_mode(blend)
+            .set_shader(shader)
+            .set_color_filter(filter);
+        Ok(())
+    }
+
+    /// Decodes a shader record (`Shader.writeGradient`, or kind 0 for none).
+    fn read_shader(&mut self, rd: &mut Reader) -> R<Option<Shader>> {
+        let kind = rd.i()?;
+        if kind == 0 {
+            return Ok(None);
+        }
+        let tile = pick(
+            &[
+                TileMode::Clamp,
+                TileMode::Repeat,
+                TileMode::Mirror,
+                TileMode::Decal,
+            ],
+            rd.i()?,
+        )?;
+        let n = rd.count(4)?;
+        let g = [rd.f()?, rd.f()?, rd.f()?, rd.f()?];
+        let matrix = if rd.bool()? { Some(rd.matrix()?) } else { None };
+        self.colors.clear();
+        for _ in 0..n {
+            self.colors.push(Color4f::from(Color::new(rd.i()? as u32)));
+        }
+        let has_pos = rd.bool()?;
+        self.floats.clear();
+        if has_pos {
+            if rd.buf.len() - rd.pos < 4 * n {
+                return Err(Bad);
+            }
+            for _ in 0..n {
+                self.floats.push(rd.f()?);
+            }
+        }
+        if n < 2 {
+            return Err(Bad);
+        }
+        let pos = has_pos.then_some(self.floats.as_slice());
+        let g2 = Gradient::new(
+            Colors::new(&self.colors, pos, tile, None),
+            Interpolation::default(),
+        );
+        let m = matrix.as_ref();
+        Ok(match kind {
+            1 => shaders::linear_gradient((Point::new(g[0], g[1]), Point::new(g[2], g[3])), &g2, m),
+            2 => shaders::radial_gradient(((g[0], g[1]), g[2]), &g2, m),
+            3 => shaders::sweep_gradient((g[0], g[1]), (0.0, 360.0), &g2, m),
+            _ => return Err(Bad),
+        })
+    }
+}
+
+fn clip_op(rd: &mut Reader) -> R<ClipOp> {
+    pick(&[ClipOp::Difference, ClipOp::Intersect], rd.i()?)
+}
+
+/// Decodes a path record (`Path.write`).
+fn read_path(rd: &mut Reader) -> R<Path> {
+    let fill = pick(
+        &[
+            PathFillType::Winding,
+            PathFillType::EvenOdd,
+            PathFillType::InverseWinding,
+            PathFillType::InverseEvenOdd,
+        ],
+        rd.i()?,
+    )?;
+    let n_verbs = rd.count(1)?;
+    let n_coords = rd.i()?;
+    let verbs = rd.bytes(n_verbs)?;
+    let coords_start = rd.pos;
+    let mut b = PathBuilder::new();
+    b.set_fill_type(fill);
+    for &v in verbs {
+        match v {
+            0 => {
+                b.move_to(rd.point()?);
+            }
+            1 => {
+                b.line_to(rd.point()?);
+            }
+            2 => {
+                let (p1, p2) = (rd.point()?, rd.point()?);
+                b.quad_to(p1, p2);
+            }
+            3 => {
+                let (p1, p2, w) = (rd.point()?, rd.point()?, rd.f()?);
+                b.conic_to(p1, p2, w);
+            }
+            4 => {
+                let (p1, p2, p3) = (rd.point()?, rd.point()?, rd.point()?);
+                b.cubic_to(p1, p2, p3);
+            }
+            5 => {
+                b.close();
+            }
+            _ => return Err(Bad),
+        }
+    }
+    if i64::from(n_coords) * 4 != (rd.pos - coords_start) as i64 {
+        return Err(Bad);
+    }
+    Ok(b.detach())
+}
+
+/// Decodes a color filter record (kind 0 none, 1 blend color + mode).
+fn read_color_filter(rd: &mut Reader) -> R<Option<ColorFilter>> {
+    match rd.i()? {
+        0 => Ok(None),
+        1 => {
+            let color = Color::new(rd.i()? as u32);
+            let mode = pick(&BLEND_MODES, rd.i()?)?;
+            Ok(color_filters::blend(color, mode))
+        }
+        _ => Err(Bad),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skia_safe::surfaces;
+
+    /// Builds op buffers the way `DisplayList` does.
+    #[derive(Default)]
+    struct Ops(Vec<u8>);
+
+    impl Ops {
+        fn op(&mut self, code: u8, arg: u32) -> &mut Self {
+            self.i((code as u32 | arg << 8) as i32)
+        }
+        fn i(&mut self, v: i32) -> &mut Self {
+            self.0.extend(v.to_le_bytes());
+            self
+        }
+        fn f(&mut self, v: f32) -> &mut Self {
+            self.0.extend(v.to_le_bytes());
+            self
+        }
+        /// A plain fill paint with `color` in `slot`, optionally with a 2-stop linear gradient.
+        fn paint(&mut self, slot: u32, color: u32, gradient: Option<[f32; 4]>) -> &mut Self {
+            let typeface = text::typeface_id("sans-serif", 400, false).unwrap();
+            self.op(op::PAINT, slot)
+                .i(color as i32)
+                .i(1)
+                .i(0)
+                .f(0.0)
+                .f(4.0);
+            self.f(20.0).f(1.0).f(0.0).f(0.0).i(typeface);
+            match gradient {
+                None => self.i(0),
+                Some(g) => {
+                    self.i(1).i(0).i(2);
+                    for v in g {
+                        self.f(v);
+                    }
+                    self.i(0)
+                        .i(0xFFFF0000u32 as i32)
+                        .i(0xFF0000FFu32 as i32)
+                        .i(0)
+                }
+            };
+            self.i(0)
+        }
+    }
+
+    /// Replays `ops` onto a 64x64 surface; returns the result and ARGB pixels.
+    fn render(ops: &[u8]) -> (Result<(), Malformed>, Vec<u32>) {
+        let mut s = surfaces::raster_n32_premul((64, 64)).unwrap();
+        let r = replay(ops, s.canvas());
+        assert_eq!(s.canvas().save_count(), 1, "replay must restore the canvas");
+        let pm = s.peek_pixels().unwrap();
+        let px = (0..64 * 64)
+            .map(|i| {
+                let c = pm.get_color((i % 64, i / 64));
+                u32::from(c.a()) << 24
+                    | u32::from(c.r()) << 16
+                    | u32::from(c.g()) << 8
+                    | u32::from(c.b())
+            })
+            .collect();
+        (r, px)
+    }
+
+    fn sample() -> Ops {
+        let mut o = Ops::default();
+        o.op(op::DRAW_COLOR, 0).i(0xFFFFFFFFu32 as i32).i(3);
+        o.paint(0, 0xFF00FF00, None);
+        o.op(op::SAVE, 0);
+        o.op(op::CLIP_RECT, 0).f(0.0).f(0.0).f(32.0).f(64.0).i(1);
+        o.op(op::DRAW_RECT, 0).f(0.0).f(0.0).f(64.0).f(32.0);
+        o.op(op::RESTORE, 0);
+        o.op(op::TRANSLATE, 0).f(32.0).f(32.0);
+        // A triangle path: move, line, line, close.
+        o.paint(1, 0xFF0000FF, None);
+        o.op(op::DRAW_PATH, 1).i(0).i(4).i(6);
+        o.0.extend([0, 1, 1, 5]);
+        for v in [0.0, 0.0, 32.0, 0.0, 0.0, 32.0] {
+            o.f(v);
+        }
+        o.paint(2, 0xFF000000, Some([-32.0, 0.0, 0.0, 0.0]));
+        o.op(op::DRAW_RECT, 2).f(-32.0).f(16.0).f(0.0).f(32.0);
+        o.op(op::DRAW_TEXT, 1).f(-30.0).f(-20.0).i(1).i(0x41);
+        o
+    }
+
+    #[test]
+    fn round_trip() {
+        let (r, pixels) = render(&sample().0);
+        assert_eq!(r, Ok(()));
+        let px = |x: usize, y: usize| pixels[y * 64 + x];
+        assert_eq!(px(10, 10), 0xFF00FF00, "clipped green rect, inside");
+        assert_eq!(
+            px(50, 10),
+            0xFFFFFFFF,
+            "clipped green rect, outside the clip"
+        );
+        assert_eq!(px(36, 36), 0xFF0000FF, "translated path");
+        assert_eq!(px(60, 60), 0xFFFFFFFF, "outside the path");
+        let left = px(1, 56);
+        let right = px(30, 56);
+        assert!(
+            left >> 16 & 0xFF > 0xC0 && right & 0xFF > 0xC0,
+            "{left:08x} {right:08x}"
+        );
+    }
+
+    #[test]
+    fn rejects_malformed() {
+        let typeface = text::typeface_id("sans-serif", 400, false).unwrap();
+        let cases: Vec<Vec<u8>> = vec![
+            Ops::default().op(99, 0).0.clone(),
+            Ops::default()
+                .op(op::DRAW_RECT, 3)
+                .f(0.0)
+                .f(0.0)
+                .f(1.0)
+                .f(1.0)
+                .0
+                .clone(),
+            Ops::default().op(op::DRAW_COLOR, 0).i(0).i(29).0.clone(),
+            Ops::default()
+                .op(op::DRAW_POINTS, 0)
+                .i(0)
+                .i(i32::MAX)
+                .0
+                .clone(),
+            Ops::default()
+                .op(op::CLIP_PATH, 0)
+                .i(1)
+                .i(0)
+                .i(1)
+                .i(0)
+                .i(9)
+                .0
+                .clone(),
+            Ops::default().op(op::PAINT, 16).0.clone(),
+            {
+                let mut o = Ops::default();
+                o.op(op::PAINT, 0).i(0).i(0).i(3).f(0.0).f(4.0);
+                o.f(12.0).f(1.0).f(0.0).f(0.0).i(typeface).i(0).i(0);
+                o.0
+            },
+        ];
+        for (k, c) in cases.iter().enumerate() {
+            assert_eq!(render(c).0, Err(Malformed { offset: 0 }), "case {k}");
+        }
+    }
+
+    #[test]
+    fn truncation_and_noise_never_panic() {
+        let ops = sample().0;
+        for n in 0..ops.len() {
+            let _ = render(&ops[..n]);
+        }
+        let mut x = 0x2545F491u32;
+        let mut noisy = ops.clone();
+        for _ in 0..500 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            let i = x as usize % noisy.len();
+            noisy[i] = (x >> 8) as u8;
+            let _ = render(&noisy);
+        }
+    }
+}
