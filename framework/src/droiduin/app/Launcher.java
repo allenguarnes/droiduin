@@ -44,7 +44,10 @@ public final class Launcher {
         final AppAccess access = AppAccess.get();
         final ClassLoader loader = Launcher.class.getClassLoader();
 
-        ContextImpl appContext = new ContextImpl(packageName, apkPath, dataDir, loader, mainLooper);
+        ContextImpl.SharedResources resources = new ContextImpl.SharedResources(apkPath,
+                System.getProperty("droiduin.framework_res"), defaultMetrics());
+        ContextImpl appContext =
+                new ContextImpl(packageName, apkPath, dataDir, loader, mainLooper, resources);
         Application app = applicationClass == null ? new Application()
                 : (Application) loader.loadClass(applicationClass).getDeclaredConstructor()
                         .newInstance();
@@ -53,7 +56,7 @@ public final class Launcher {
         app.onCreate();
 
         ContextImpl activityContext =
-                new ContextImpl(packageName, apkPath, dataDir, loader, mainLooper);
+                new ContextImpl(packageName, apkPath, dataDir, loader, mainLooper, resources);
         activityContext.setApplication(app);
         ComponentName component = new ComponentName(packageName, activityClass);
         Intent intent = new Intent(Intent.ACTION_MAIN)
@@ -92,5 +95,21 @@ public final class Launcher {
                     .toString());
         }
         Looper.loop();
+    }
+
+    /**
+     * Display metrics until a window reports its real size: a phone-sized 420x900 dp
+     * window at density {@code droiduin.density} (default 1.0, i.e. 160 dpi).
+     */
+    private static android.util.DisplayMetrics defaultMetrics() {
+        float density = Float.parseFloat(System.getProperty("droiduin.density", "1.0"));
+        android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+        m.density = density;
+        m.scaledDensity = density;
+        m.densityDpi = Math.round(160 * density);
+        m.xdpi = m.ydpi = 160 * density;
+        m.widthPixels = Math.round(420 * density);
+        m.heightPixels = Math.round(900 * density);
+        return m;
     }
 }

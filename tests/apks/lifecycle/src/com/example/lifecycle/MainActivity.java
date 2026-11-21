@@ -20,6 +20,9 @@ public class MainActivity extends Activity {
                 + getComponentName().flattenToShortString()
                 + " app=" + getApplication().getClass().getSimpleName()
                 + " files=" + getFilesDir().getName());
+        android.util.TypedValue background = new android.util.TypedValue();
+        Log.d(TAG, "resources " + getString(android.R.string.ok) + " theme="
+                + getTheme().resolveAttribute(android.R.attr.windowBackground, background, true));
         new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
             @Override
             public void run() {

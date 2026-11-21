@@ -78,6 +78,12 @@ pub fn run(args: &[String]) -> Result<()> {
             app_jar.display()
         ),
     );
+    // Resources load lazily; a missing framework-res.apk only fails apps that use them.
+    let framework_res = framework_jar.with_file_name("framework-res.apk");
+    vm_opts.insert(
+        1,
+        format!("-Ddroiduin.framework_res={}", framework_res.display()),
+    );
     let vm_lib = match vm_lib {
         Some(lib) => lib,
         None => jvm::find_libjvm()?,

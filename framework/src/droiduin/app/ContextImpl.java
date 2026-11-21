@@ -8,8 +8,9 @@ import java.io.File;
 /**
  * The base {@link Context} of an app: package identity, data directories under the app's
  * data dir ({@code ~/.droiduin/data/data/<pkg>/}), main looper and class loader. System
- * services are not available yet ({@link #getSystemService} returns null), and resources
- * are not wired yet. Members without a body here throw {@link droiduin.NotImplemented}.
+ * services are not available yet ({@link #getSystemService} returns null). Resources load
+ * lazily on first use and are shared by every context of the app. Members without a body
+ * here throw {@link droiduin.NotImplemented}.
  */
 public final class ContextImpl extends Context {
     private final String mPackageName;
@@ -17,15 +18,53 @@ public final class ContextImpl extends Context {
     private final File mDataDir;
     private final ClassLoader mClassLoader;
     private final Looper mMainLooper;
+    private final SharedResources mResources;
     private Context mApplication;
+    private int mThemeResource;
+    private android.content.res.Resources.Theme mTheme;
 
     ContextImpl(String packageName, String apkPath, File dataDir, ClassLoader classLoader,
-            Looper mainLooper) {
+            Looper mainLooper, SharedResources resources) {
         mPackageName = packageName;
         mApkPath = apkPath;
         mDataDir = dataDir;
         mClassLoader = classLoader;
         mMainLooper = mainLooper;
+        mResources = resources;
+    }
+
+    /**
+     * The app's {@link android.content.res.Resources} (framework-res + the APK), loaded
+     * on first use: apps that never touch resources skip the load.
+     */
+    static final class SharedResources {
+        private final String mApkPath;
+        private final String mFrameworkResPath;
+        private final android.util.DisplayMetrics mMetrics;
+        private android.content.res.Resources mResources;
+
+        SharedResources(String apkPath, String frameworkResPath,
+                android.util.DisplayMetrics metrics) {
+            mApkPath = apkPath;
+            mFrameworkResPath = frameworkResPath;
+            mMetrics = metrics;
+        }
+
+        synchronized android.content.res.Resources get() {
+            if (mResources == null) {
+                if (mFrameworkResPath == null) {
+                    throw new IllegalStateException(
+                            "no framework-res.apk: droiduin.framework_res is not set");
+                }
+                try {
+                    mResources = droiduin.res.AppResources.load(mApkPath, mFrameworkResPath,
+                            mMetrics);
+                } catch (java.io.IOException e) {
+                    throw new IllegalStateException("loading resources of " + mApkPath, e);
+                }
+            }
+            return mResources;
+        }
     }
 
     /** What {@link #getApplicationContext} returns, once the Application exists. */
@@ -306,7 +345,7 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.res.Resources getResources() {
-        throw new droiduin.NotImplemented("android.content.Context#getResources()");
+        return mResources.get();
     }
 
     @Override
@@ -326,7 +365,13 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.res.Resources.Theme getTheme() {
-        throw new droiduin.NotImplemented("android.content.Context#getTheme()");
+        if (mTheme == null) {
+            mTheme = getResources().newTheme();
+            // Android's default for targetSdk >= 24 when the manifest names no theme.
+            mTheme.applyStyle(mThemeResource != 0 ? mThemeResource
+                    : android.R.style.Theme_DeviceDefault_Light_DarkActionBar, true);
+        }
+        return mTheme;
     }
 
     @Override
@@ -495,8 +540,11 @@ public final class ContextImpl extends Context {
     }
 
     @Override
-    public void setTheme(int p0) {
-        throw new droiduin.NotImplemented("android.content.Context#setTheme(int)");
+    public void setTheme(int resid) {
+        if (resid != mThemeResource) {
+            mThemeResource = resid;
+            mTheme = null;
+        }
     }
 
     @Override

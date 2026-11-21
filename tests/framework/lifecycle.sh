@@ -1,11 +1,12 @@
 #!/bin/sh
-# End-to-end lifecycle test: builds framework.jar (if missing) and the
+# End-to-end lifecycle test: builds framework.jar and framework-res.apk (if missing) and the
 # lifecycle test APK, runs it with `droiduin run`, and checks the app's log
 # lines: Application and Activity lifecycle in order, a Handler.postDelayed
 # that calls finish(), then teardown and a clean exit.
 set -eu
 cd "$(dirname "$0")/../.."
 [ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/lifecycle/build.sh > /dev/null
 cargo build -q
 
@@ -22,6 +23,7 @@ log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework
 got=$(echo "$log" | grep '^D/Lifecycle: ' || true)
 want='D/Lifecycle: Application.onCreate com.example.lifecycle main=true
 D/Lifecycle: onCreate android.intent.action.MAIN true com.example.lifecycle/.MainActivity app=LifecycleApp files=files
+D/Lifecycle: resources OK theme=true
 D/Lifecycle: onStart
 D/Lifecycle: onPostCreate
 D/Lifecycle: onResume

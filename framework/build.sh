@@ -64,7 +64,8 @@ done
 # shellcheck disable=SC2086 # one path per line, no spaces
 (IFS=$nl; cargo run -q -p apigen --release -- gen framework/src framework/gen $files)
 
-rm -rf "$out" && mkdir -p "$out/classes"
+# Keep other build outputs here (framework-res.apk).
+rm -rf "$out/classes" "$out/framework.jar" && mkdir -p "$out/classes"
 find framework/src framework/gen -name '*.java' > "$out/sources.txt"
 javac --release 21 -XDstringConcat=inline -encoding UTF-8 -implicit:none -Xmaxerrs 100000 \
     -d "$out/classes" "@$out/sources.txt"

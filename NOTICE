@@ -15,3 +15,8 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/os/Message.java                     frameworks/base core/java/android/os/Message.java
   framework/src/android/os/MessageQueue.java                frameworks/base core/java/android/os/LegacyMessageQueue/MessageQueue.java
   framework/src/android/util/SuperNotCalledException.java   frameworks/base core/java/android/util/SuperNotCalledException.java
+  framework/src/android/util/TypedValue.java                frameworks/base core/java/android/util/TypedValue.java
+  framework/src/android/util/DisplayMetrics.java            frameworks/base core/java/android/util/DisplayMetrics.java
+  framework/src/android/content/res/TypedArray.java         frameworks/base core/java/android/content/res/TypedArray.java (+ XmlUtils helpers)
+  framework/src/android/content/res/XmlBlock.java           frameworks/base core/java/android/content/res/XmlBlock.java
+  framework/src/android/content/res/ColorStateList.java     frameworks/base core/java/android/content/res/ColorStateList.java (+ StateSet)
