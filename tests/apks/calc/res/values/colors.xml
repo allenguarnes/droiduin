@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="operator">#ffffd8a8</color>
+    <color name="equals">#ffe8710a</color>
+    <color name="display">#ff202124</color>
+    <color name="expression">#ff5f6368</color>
+</resources>

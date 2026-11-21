@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A keypad key: fills its GridLayout cell; every row and column weighs the same.
+         Keys are not focusable, so the keyboard drives the calculator directly instead of
+         moving focus between keys (and Enter means "=", not "click the focused key"). -->
+    <style name="Key" parent="@android:style/Widget.Material.Button">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">0dp</item>
+        <item name="android:layout_columnWeight">1</item>
+        <item name="android:layout_rowWeight">1</item>
+        <item name="android:layout_gravity">fill</item>
+        <item name="android:textSize">24sp</item>
+        <item name="android:focusable">false</item>
+    </style>
+
+    <style name="Key.Operator">
+        <item name="android:backgroundTint">@color/operator</item>
+    </style>
+
+    <style name="Key.Equals">
+        <item name="android:backgroundTint">@color/equals</item>
+        <item name="android:textColor">#ffffffff</item>
+    </style>
+</resources>

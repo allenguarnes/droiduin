@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The expression line and the result above a 4 x 6 GridLayout keypad; "0" spans two
+     columns and "=" the whole bottom row. Backspace is "DEL": the default font has no
+     U+232B and there is no font fallback yet. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <TextView
+        android:id="@+id/expression"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="end"
+        android:maxLines="1"
+        android:textColor="@color/expression"
+        android:textSize="22sp" />
+
+    <TextView
+        android:id="@+id/display"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="end"
+        android:maxLines="1"
+        android:text="0"
+        android:textColor="@color/display"
+        android:textSize="56sp" />
+
+    <GridLayout
+        android:id="@+id/keypad"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="8dp"
+        android:layout_weight="1"
+        android:columnCount="4"
+        android:rowCount="6"
+        android:useDefaultMargins="true">
+
+        <Button android:id="@+id/clear" style="@style/Key.Operator" android:text="C" />
+        <Button android:id="@+id/backspace" style="@style/Key.Operator" android:text="DEL" />
+        <Button android:id="@+id/percent" style="@style/Key.Operator" android:text="%" />
+        <Button android:id="@+id/divide" style="@style/Key.Operator" android:text="÷" />
+
+        <Button android:id="@+id/digit7" style="@style/Key" android:text="7" />
+        <Button android:id="@+id/digit8" style="@style/Key" android:text="8" />
+        <Button android:id="@+id/digit9" style="@style/Key" android:text="9" />
+        <Button android:id="@+id/multiply" style="@style/Key.Operator" android:text="×" />
+
+        <Button android:id="@+id/digit4" style="@style/Key" android:text="4" />
+        <Button android:id="@+id/digit5" style="@style/Key" android:text="5" />
+        <Button android:id="@+id/digit6" style="@style/Key" android:text="6" />
+        <Button android:id="@+id/subtract" style="@style/Key.Operator" android:text="−" />
+
+        <Button android:id="@+id/digit1" style="@style/Key" android:text="1" />
+        <Button android:id="@+id/digit2" style="@style/Key" android:text="2" />
+        <Button android:id="@+id/digit3" style="@style/Key" android:text="3" />
+        <Button android:id="@+id/add" style="@style/Key.Operator" android:text="+" />
+
+        <Button android:id="@+id/negate" style="@style/Key" android:text="±" />
+        <Button android:id="@+id/digit0" style="@style/Key" android:layout_columnSpan="2"
+            android:text="0" />
+        <Button android:id="@+id/point" style="@style/Key" android:text="." />
+
+        <Button android:id="@+id/equals" style="@style/Key.Equals" android:layout_columnSpan="4"
+            android:text="=" />
+    </GridLayout>
+</LinearLayout>
