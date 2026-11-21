@@ -23,7 +23,7 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let mut jar = ZipWriter::new(File::create(output)?);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let info = JvmClassInfo::default();
+    let info = JvmClassInfo::new();
     let mut failed = 0usize;
     for dex in &dexes {
         for result in translate_all(&Translator::new(dex, &info), dex.classes.len()) {
@@ -40,6 +40,7 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
     jar.finish()?;
+    info.save();
     match failed {
         0 => Ok(()),
         n => Err(format!("translate: {n} class(es) failed").into()),

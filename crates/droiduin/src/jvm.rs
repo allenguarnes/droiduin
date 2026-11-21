@@ -5,9 +5,15 @@ use std::{
     collections::HashMap,
     env,
     ffi::{CString, c_void},
+    fmt::Write as _,
+    fs,
     path::{Path, PathBuf},
     ptr,
-    sync::{Mutex, OnceLock},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    time::UNIX_EPOCH,
 };
 
 use dex2class::translate::ClassInfo;
@@ -23,7 +29,16 @@ type CreateJavaVm =
 
 /// The host JVM: `$JAVA_HOME/lib/server/libjvm.so`, else the JDK that `java` on `PATH` belongs to.
 pub fn find_libjvm() -> Result<PathBuf> {
-    let java_home = match env::var_os("JAVA_HOME") {
+    let lib = find_java_home()?.join("lib/server/libjvm.so");
+    if !lib.is_file() {
+        return Err(format!("{} not found", lib.display()).into());
+    }
+    Ok(lib)
+}
+
+/// `$JAVA_HOME`, else the JDK that `java` on `PATH` belongs to.
+fn find_java_home() -> Result<PathBuf> {
+    Ok(match env::var_os("JAVA_HOME") {
         Some(home) => PathBuf::from(home),
         None => {
             let java = env::split_paths(&env::var_os("PATH").unwrap_or_default())
@@ -37,12 +52,7 @@ pub fn find_libjvm() -> Result<PathBuf> {
                 .ok_or("unexpected java path")?
                 .to_owned()
         }
-    };
-    let lib = java_home.join("lib/server/libjvm.so");
-    if !lib.is_file() {
-        return Err(format!("{} not found", lib.display()).into());
-    }
-    Ok(lib)
+    })
 }
 
 /// Loads `lib` and calls its `JNI_CreateJavaVM`. A process can create only one VM.
@@ -81,14 +91,71 @@ pub fn create_vm(lib: &Path, opts: &[String]) -> Result<JavaVM> {
 }
 
 /// [`ClassInfo`] answered by the host JVM's system class loader. The VM starts on
-/// the first question, so translations that never ask cost nothing. Answers are cached.
-#[derive(Default)]
+/// the first question not answered from the on-disk cache, so translations whose
+/// answers are all cached never start it.
+///
+/// The disk cache holds one file per JDK, named by a hash of the JDK's identity
+/// (home path, `release` file, `lib/modules` mtime), under
+/// `$XDG_CACHE_HOME/droiduin/` (default `~/.cache/droiduin/`). Each line is
+/// `I <name>` for an interface or `C <name>` for anything else, including
+/// classes the JDK does not have. Call [`JvmClassInfo::save`] to write new answers.
 pub struct JvmClassInfo {
     vm: OnceLock<Option<JavaVM>>,
     cache: Mutex<HashMap<String, bool>>,
+    /// Disk cache file for this JDK; `None` when no JDK or cache directory is found.
+    path: Option<PathBuf>,
+    /// Whether `cache` holds answers the disk cache lacks.
+    dirty: AtomicBool,
 }
 
 impl JvmClassInfo {
+    /// Loads the disk cache for the host JDK, if any.
+    pub fn new() -> Self {
+        let path = cache_path();
+        let cache = path
+            .as_deref()
+            .and_then(|p| fs::read_to_string(p).ok())
+            .map(|text| {
+                text.lines()
+                    .filter_map(|l| match l.split_at_checked(2)? {
+                        ("I ", name) => Some((name.to_owned(), true)),
+                        ("C ", name) => Some((name.to_owned(), false)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        JvmClassInfo {
+            vm: OnceLock::new(),
+            cache: Mutex::new(cache),
+            path,
+            dirty: AtomicBool::new(false),
+        }
+    }
+
+    /// Writes the cache to disk if it gained answers. Failures only warn: the
+    /// cache is an optimization.
+    pub fn save(&self) {
+        let (Some(path), true) = (&self.path, self.dirty.load(Relaxed)) else {
+            return;
+        };
+        let mut text = String::new();
+        for (name, &interface) in self.cache.lock().unwrap().iter() {
+            let _ = writeln!(text, "{} {name}", if interface { 'I' } else { 'C' });
+        }
+        // Write then rename, so concurrent runs never read a partial file.
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        let result = path
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(&tmp, text))
+            .and_then(|()| fs::rename(&tmp, path));
+        if let Err(e) = result {
+            let _ = fs::remove_file(&tmp);
+            eprintln!("droiduin: cannot write {}: {e}", path.display());
+        }
+    }
+
     fn vm(&self) -> Option<&JavaVM> {
         self.vm
             .get_or_init(
@@ -103,6 +170,8 @@ impl JvmClassInfo {
             .as_ref()
     }
 
+    /// The JVM's answer; `None` when no JVM could be started. Classes the JVM
+    /// cannot find are not interfaces.
     fn query(&self, internal_name: &str) -> Option<bool> {
         let mut env = self.vm()?.attach_current_thread_permanently().ok()?;
         // FindClass loads and links without running static initializers.
@@ -112,7 +181,7 @@ impl JvmClassInfo {
         if answer.is_err() {
             let _ = env.exception_clear();
         }
-        answer.ok()
+        Some(answer.unwrap_or(false))
     }
 }
 
@@ -121,11 +190,42 @@ impl ClassInfo for JvmClassInfo {
         if let Some(&known) = self.cache.lock().unwrap().get(internal_name) {
             return known;
         }
-        let answer = self.query(internal_name).unwrap_or(false);
+        let Some(answer) = self.query(internal_name) else {
+            return false;
+        };
         self.cache
             .lock()
             .unwrap()
             .insert(internal_name.to_owned(), answer);
+        self.dirty.store(true, Relaxed);
         answer
     }
+}
+
+/// The disk cache file for the host JDK.
+fn cache_path() -> Option<PathBuf> {
+    let home = find_java_home().ok()?.canonicalize().ok()?;
+    let dir = match env::var_os("XDG_CACHE_HOME").filter(|d| !d.is_empty()) {
+        Some(d) => PathBuf::from(d),
+        None => PathBuf::from(env::var_os("HOME")?).join(".cache"),
+    };
+    let modules = fs::metadata(home.join("lib/modules"))
+        .and_then(|m| m.modified())
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    let release = fs::read(home.join("release")).unwrap_or_default();
+    let mut id = home.into_os_string().into_encoded_bytes();
+    id.push(0);
+    id.extend_from_slice(&release);
+    id.extend_from_slice(&modules.to_le_bytes());
+    Some(dir.join(format!("droiduin/classinfo-{:016x}", fnv1a(&id))))
+}
+
+/// 64-bit FNV-1a: a hash that stays stable across Rust releases, for file names.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
+    })
 }
