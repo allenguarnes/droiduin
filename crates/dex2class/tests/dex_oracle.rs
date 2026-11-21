@@ -1,25 +1,14 @@
 //! Checks the parser and decoder against `dexdump -d` on the checked-in fixtures,
 //! plus structural checks that need no external tool.
 
+mod common;
+
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
+use common::{fixture, methods};
 use dex2class::dex::*;
-
-fn fixture(name: &str) -> (PathBuf, Dex) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name);
-    let dex = Dex::parse(&std::fs::read(&path).unwrap()).unwrap();
-    (path, dex)
-}
-
-fn dexdump() -> Option<PathBuf> {
-    let p =
-        PathBuf::from(std::env::var("HOME").ok()?).join("Android/Sdk/build-tools/36.0.0/dexdump");
-    p.exists().then_some(p)
-}
 
 /// `Class.name:(params)ret`, the method header format of `dexdump -d`.
 fn method_key(dex: &Dex, idx: u32) -> String {
@@ -117,7 +106,7 @@ fn mnemonic(insn: &Insn) -> String {
 type Listing = Vec<(u32, String, Option<u32>)>;
 
 fn parse_dexdump(path: &Path) -> HashMap<String, Listing> {
-    let out = Command::new(dexdump().unwrap())
+    let out = Command::new(common::build_tool("dexdump").unwrap())
         .arg("-d")
         .arg(path)
         .output()
@@ -163,7 +152,7 @@ fn parse_dexdump(path: &Path) -> HashMap<String, Listing> {
 }
 
 fn check_against_dexdump(name: &str) {
-    let Some(_) = dexdump() else {
+    let Some(_) = common::build_tool("dexdump") else {
         eprintln!("dexdump not found, skipping oracle check");
         return;
     };
@@ -171,7 +160,7 @@ fn check_against_dexdump(name: &str) {
     let want = parse_dexdump(&path);
     let mut checked = 0;
     for c in &dex.classes {
-        for m in c.direct_methods.iter().chain(&c.virtual_methods) {
+        for m in methods(c) {
             let Some(code) = &m.code else { continue };
             let key = method_key(&dex, m.method);
             let got: Listing = decode(&code.insns)
@@ -217,9 +206,7 @@ fn class<'a>(dex: &'a Dex, desc: &str) -> &'a ClassDef {
 }
 
 fn method<'a>(dex: &'a Dex, c: &'a ClassDef, name: &str) -> &'a Method {
-    c.direct_methods
-        .iter()
-        .chain(&c.virtual_methods)
+    methods(c)
         .find(|m| dex.str(dex.methods[m.method as usize].name) == name)
         .unwrap()
 }
@@ -387,9 +374,7 @@ fn lambda_call_sites_and_handles() {
 
 #[test]
 fn truncated_and_corrupted_never_panic() {
-    let data =
-        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/basic.dex"))
-            .unwrap();
+    let data = std::fs::read(common::fixture_path("basic.dex")).unwrap();
     // Every truncation must fail cleanly (file_size no longer fits).
     for len in (0..data.len()).step_by(7) {
         assert!(Dex::parse(&data[..len]).is_err());
@@ -407,7 +392,7 @@ fn truncated_and_corrupted_never_panic() {
         }
         if let Ok(dex) = Dex::parse(&d) {
             for c in &dex.classes {
-                for m in c.direct_methods.iter().chain(&c.virtual_methods) {
+                for m in methods(c) {
                     if let Some(code) = &m.code {
                         let _ = decode(&code.insns);
                     }

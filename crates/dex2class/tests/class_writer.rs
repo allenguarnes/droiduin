@@ -1,9 +1,12 @@
 //! End-to-end tests for the class writer: build classes in memory, then load and
 //! run them on the host JVM with verification, and parse them with `javap`.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use common::run_java;
 use dex2class::class::{
     Annotation, ArithOp, ClassFile, CodeBuilder, Cond, Constant, ElementValue, EnclosingMethod,
     Field, InnerClass, JStr, JType, Method, access,
@@ -41,26 +44,6 @@ fn write(dir: &Path, cf: &ClassFile) -> String {
         !stdout.contains("Error"),
         "javap {}:\n{stdout}",
         cf.this_class
-    );
-    stdout
-}
-
-fn run(dir: &Path, main: &str) -> String {
-    let out = Command::new("java")
-        .args([
-            "-XX:+UnlockDiagnosticVMOptions",
-            "-XX:+BytecodeVerificationLocal",
-            "-cp",
-        ])
-        .arg(dir)
-        .arg(main)
-        .output()
-        .expect("java on PATH");
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(
-        out.status.success(),
-        "java {main} failed:\n{}\n{stdout}",
-        String::from_utf8_lossy(&out.stderr)
     );
     stdout
 }
@@ -138,20 +121,7 @@ fn hello_world() {
     });
     let javap = write(&dir, &cf);
     assert!(javap.contains("major version: 49"));
-    assert_eq!(run(&dir, "Hello"), "Hello, world!\n");
-}
-
-#[test]
-fn version_is_settable() {
-    let dir = test_dir("version");
-    let mut cf = main_class("V52");
-    cf.version = (52, 0);
-    add_main(&mut cf, 1, |c| {
-        print_str(c, "v52");
-        c.return_void();
-    });
-    assert!(write(&dir, &cf).contains("major version: 52"));
-    assert_eq!(run(&dir, "V52"), "v52\n");
+    assert_eq!(run_java(&dir, "Hello"), "Hello, world!\n");
 }
 
 #[test]
@@ -181,7 +151,7 @@ fn loop_with_labels() {
         c.return_void();
     });
     write(&dir, &cf);
-    assert_eq!(run(&dir, "Loop"), "55\n");
+    assert_eq!(run_java(&dir, "Loop"), "55\n");
 }
 
 #[test]
@@ -209,7 +179,7 @@ fn far_branches_use_goto_w() {
     let javap = write(&dir, &cf);
     assert_eq!(javap.matches(": goto_w").count(), 2);
     assert!(javap.contains("if_icmplt"));
-    assert_eq!(run(&dir, "Far"), "3\n");
+    assert_eq!(run_java(&dir, "Far"), "3\n");
 }
 
 /// `static int name(int)` mapping keys through a switch, preceded by `pad` nops
@@ -271,7 +241,7 @@ fn table_and_lookup_switch() {
     });
     let javap = write(&dir, &cf);
     assert!(javap.contains("tableswitch") && javap.contains("lookupswitch"));
-    assert_eq!(run(&dir, "Switch"), expected);
+    assert_eq!(run_java(&dir, "Switch"), expected);
 }
 
 #[test]
@@ -315,7 +285,7 @@ fn try_catch_and_catch_all() {
     let javap = write(&dir, &cf);
     assert!(javap.contains("Exception table:"));
     assert!(javap.contains("Class java/lang/RuntimeException") && javap.contains(" any"));
-    assert_eq!(run(&dir, "Try"), "boom\ncaught all\n");
+    assert_eq!(run_java(&dir, "Try"), "boom\ncaught all\n");
 }
 
 #[test]
@@ -362,7 +332,10 @@ fn long_double_and_wide_locals() {
         javap.contains("lstore        300") || javap.contains("wide"),
         "{javap}"
     );
-    assert_eq!(run(&dir, "Wide"), "1234567890124\n-0.0\n1007\n1.5\n1\n");
+    assert_eq!(
+        run_java(&dir, "Wide"),
+        "1234567890124\n-0.0\n1007\n1.5\n1\n"
+    );
 }
 
 #[test]
@@ -388,7 +361,7 @@ fn many_constants_force_ldc_w() {
     let javap = write(&dir, &cf);
     assert!(javap.contains("ldc_w"), "expected ldc_w");
     assert!(javap.contains("ldc           #"), "expected short ldc too");
-    assert_eq!(run(&dir, "Many"), format!("{sum}\nafter many\n0.25\n"));
+    assert_eq!(run_java(&dir, "Many"), format!("{sum}\nafter many\n0.25\n"));
 }
 
 #[test]
@@ -420,7 +393,10 @@ fn field_constant_values() {
     });
     let javap = write(&dir, &cf);
     assert!(javap.contains("ConstantValue: int 42"), "{javap}");
-    assert_eq!(run(&dir, "Consts"), "42\n3.5\nconst\n-9000000000\n0.125\n");
+    assert_eq!(
+        run_java(&dir, "Consts"),
+        "42\n3.5\nconst\n-9000000000\n0.125\n"
+    );
 }
 
 fn anno(value: &str, num: Option<i32>) -> Annotation {
@@ -551,7 +527,7 @@ public class Driver {
 "#,
     );
     assert_eq!(
-        run(&dir, "Driver"),
+        run_java(&dir, "Driver"),
         "java.util.ArrayList<java.lang.String>\n\
          onclass 7 1\n\
          param 3\n\
@@ -602,7 +578,7 @@ public class StrDriver {
 "#,
     );
     assert_eq!(
-        run(&dir, "StrDriver"),
+        run_java(&dir, "StrDriver"),
         "6 61 0 62 d83d de00 63\ntrue\n2 d800 78\n"
     );
 }

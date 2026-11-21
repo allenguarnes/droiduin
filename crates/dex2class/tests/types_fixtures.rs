@@ -1,18 +1,15 @@
 //! Every method of the checked-in fixtures infers without error.
 
-use std::path::Path;
+mod common;
 
-use dex2class::dex::{Dex, decode};
+use dex2class::dex::decode;
 use dex2class::translate::types::infer;
 
 fn infer_all(name: &str) -> usize {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name);
-    let dex = Dex::parse(&std::fs::read(&path).unwrap()).unwrap();
+    let (_, dex) = common::fixture(name);
     let mut n = 0;
     for c in &dex.classes {
-        for m in c.direct_methods.iter().chain(&c.virtual_methods) {
+        for m in common::methods(c) {
             let Some(code) = &m.code else { continue };
             let insns = decode(&code.insns).unwrap();
             let t = infer(&dex, c.ty, m, &insns).unwrap_or_else(|e| panic!("{name}: {e}"));
