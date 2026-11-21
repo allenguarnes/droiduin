@@ -93,9 +93,20 @@ impl RegType {
     }
 
     fn join(self, o: RegType) -> RegType {
-        let cats = self.cats & o.cats;
+        let mut cats = self.cats & o.cats;
         let ref_type = match (self.ref_type, o.ref_type) {
-            (Some(a), Some(b)) if cats & REF != 0 => Some(a.join(b)),
+            (Some(a), Some(b)) if cats & REF != 0 => {
+                let j = a.join(b);
+                let uninit = |t| matches!(t, RefType::Uninit(_) | RefType::UninitThis);
+                // An uninitialized object merged with anything else is unusable, as
+                // in ART; the JVM assigns it only to itself and top (JVMS §4.10.1.2).
+                if j == RefType::Unknown && (uninit(a) || uninit(b)) {
+                    cats &= !REF;
+                    None
+                } else {
+                    Some(j)
+                }
+            }
             _ => None,
         };
         RegType { cats, ref_type }
@@ -370,6 +381,15 @@ mod tests {
         assert_eq!(Uninit(2).join(Uninit(5)), Unknown);
         assert_eq!(Uninit(2).join(Null), Unknown);
         assert_eq!(UninitThis.join(k), Unknown);
+        // As register types, a merged uninitialized object is no reference at all.
+        let r = |t| RegType {
+            cats: INT | REF,
+            ref_type: Some(t),
+        };
+        assert_eq!(r(Uninit(2)).join(r(k)), RegType::prim(INT));
+        assert_eq!(r(Null).join(r(UninitThis)), RegType::prim(INT));
+        assert_eq!(r(Uninit(2)).join(r(Uninit(2))), r(Uninit(2)));
+        assert_eq!(r(k).join(r(Known(TypeId(4)))), r(Unknown));
     }
 
     #[test]
