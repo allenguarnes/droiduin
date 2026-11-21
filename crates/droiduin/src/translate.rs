@@ -10,7 +10,7 @@ use std::{
     thread,
 };
 
-use dex2class::{dex::Dex, translate::translate_class};
+use dex2class::{dex::Dex, translate::Translator};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::{Result, USAGE};
@@ -78,12 +78,13 @@ fn read_dexes(path: &Path) -> Result<Vec<Dex>> {
 /// Translates every class of `dex` across all cores, in class order.
 fn translate_all(dex: &Dex) -> Vec<dex2class::Result<(String, Vec<u8>)>> {
     let n = dex.classes.len();
+    let translator = &Translator::new(dex);
     let workers = thread::available_parallelism().map_or(1, |p| p.get()).min(n.max(1));
     let mut results: Vec<_> = thread::scope(|s| {
         let handles: Vec<_> = (0..workers)
             .map(|w| {
                 s.spawn(move || {
-                    (w..n).step_by(workers).map(|i| (i, translate_class(dex, i))).collect::<Vec<_>>()
+                    (w..n).step_by(workers).map(|i| (i, translator.translate_class(i))).collect::<Vec<_>>()
                 })
             })
             .collect();
