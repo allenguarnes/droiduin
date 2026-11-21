@@ -47,7 +47,7 @@ pub(crate) enum Kind {
 }
 
 /// A Java annotation kept verbatim, e.g. `@java.lang.annotation.Retention(...)`.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Annotation<'a> {
     pub name: &'a str,
     /// Full source text including `@` and arguments.
@@ -70,20 +70,20 @@ pub(crate) enum TypeArg<'a> {
     Super(Type<'a>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct TypeParam<'a> {
     pub name: &'a str,
     pub bounds: Vec<Type<'a>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Param<'a> {
     pub ty: Type<'a>,
     pub varargs: bool,
 }
 
 /// A method or constructor.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Method<'a> {
     pub annotations: Vec<Annotation<'a>>,
     pub mods: Mods,
@@ -97,7 +97,7 @@ pub(crate) struct Method<'a> {
     pub default: Option<&'a str>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Field<'a> {
     pub annotations: Vec<Annotation<'a>>,
     pub mods: Mods,
@@ -109,6 +109,8 @@ pub(crate) struct Field<'a> {
 
 #[derive(Debug)]
 pub(crate) struct Class<'a> {
+    /// Signature file the class comes from, as given on the command line.
+    pub file: &'a str,
     pub line: u32,
     pub annotations: Vec<Annotation<'a>>,
     pub mods: Mods,
@@ -130,6 +132,27 @@ impl Class<'_> {
     pub fn simple_name(&self) -> &str {
         self.name.rsplit('.').next().unwrap_or(self.name)
     }
+
+    /// Whether `o` declares the same class with the same members; where
+    /// each comes from does not matter.
+    pub fn same_declaration(&self, o: &Class<'_>) -> bool {
+        self.annotations == o.annotations
+            && self.mods == o.mods
+            && self.kind == o.kind
+            && self.name == o.name
+            && self.type_params == o.type_params
+            && self.extends == o.extends
+            && self.interfaces == o.interfaces
+            && self.ctors == o.ctors
+            && self.methods == o.methods
+            && self.fields == o.fields
+            && self.enum_constants == o.enum_constants
+    }
+
+    /// `file:line` of the declaration, for error messages.
+    pub fn origin(&self) -> String {
+        format!("{}:{}", self.file, self.line)
+    }
 }
 
 #[derive(Debug)]
@@ -140,7 +163,11 @@ pub(crate) struct Package<'a> {
 
 #[derive(Debug, Default)]
 pub(crate) struct Api<'a> {
+    /// Packages we generate.
     pub packages: Vec<Package<'a>>,
+    /// Packages the host JDK supplies: never generated, but their
+    /// constructors are known for chaining subclass constructors.
+    pub host: Vec<Package<'a>>,
 }
 
 pub(crate) const PRIMITIVES: [&str; 9] = [

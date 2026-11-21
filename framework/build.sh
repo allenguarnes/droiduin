@@ -1,21 +1,68 @@
 #!/bin/sh
 # Builds target/framework/framework.jar: handwritten framework/src plus the
-# android.* stubs apigen generates into framework/gen from AOSP current.txt.
+# stubs apigen generates into framework/gen from the AOSP API files that
+# make up the public SDK (android.jar). Files are cached in target/aosp.
 set -eu
 cd "$(dirname "$0")/.."
 tag=android-15.0.0_r36
-api=target/aosp/current.txt
 out=target/framework
 start=$(date +%s%N)
 
-if [ ! -s "$api" ]; then
-    mkdir -p "$(dirname "$api")"
-    curl -sSfL "https://android.googlesource.com/platform/frameworks/base/+/refs/tags/$tag/core/api/current.txt?format=TEXT" \
-        | base64 -d > "$api.tmp"
-    mv "$api.tmp" "$api"
-fi
+# "<project> <path>" of every non-empty public API file in android.jar:
+# frameworks/base api/Android.bp `frameworks-base-api` bootclasspath modules
+# plus the non-updatable framework. libcore's java.*/javax.* packages are
+# left out by apigen in favor of the host JDK. framework-graphics has no
+# source at this tag; its file comes from the finalized SDK 35 prebuilts.
+apis='
+platform/frameworks/base core/api/current.txt
+platform/frameworks/base location/api/current.txt
+platform/frameworks/base nfc/api/current.txt
+platform/libcore api/current.txt
+platform/external/icu android_icu4j/api/public/current.txt
+platform/external/conscrypt api/public/current.txt
+platform/packages/modules/IPsec api/current.txt
+platform/packages/modules/AdServices adservices/framework/api/current.txt
+platform/packages/modules/AdServices sdksandbox/framework/api/current.txt
+platform/packages/modules/AppSearch framework/api/current.txt
+platform/packages/modules/Bluetooth framework/api/current.txt
+platform/packages/modules/ConfigInfrastructure framework/api/current.txt
+platform/packages/modules/Connectivity framework/api/current.txt
+platform/packages/modules/Connectivity framework-t/api/current.txt
+platform/packages/modules/Connectivity Tethering/common/TetheringLib/api/current.txt
+platform/packages/modules/DeviceLock framework/api/current.txt
+platform/packages/modules/HealthFitness framework/api/current.txt
+platform/packages/modules/Media apex/framework/api/current.txt
+platform/packages/modules/OnDevicePersonalization framework/api/current.txt
+platform/packages/modules/Permission framework-s/api/current.txt
+platform/packages/modules/Profiling framework/api/current.txt
+platform/packages/modules/SdkExtensions java/android/os/ext/api/current.txt
+platform/packages/modules/StatsD framework/api/current.txt
+platform/packages/modules/Wifi framework/api/current.txt
+platform/packages/providers/MediaProvider apex/framework/api/current.txt
+platform/packages/providers/MediaProvider pdf/framework/api/current.txt
+platform/packages/providers/MediaProvider pdf/framework-v/api/current.txt
+platform/packages/providers/MediaProvider photopicker/framework/api/current.txt
+platform/prebuilts/sdk 35/public/api/framework-graphics.txt
+'
 
-cargo run -q -p apigen --release -- gen "$api" framework/src framework/gen
+files=
+nl='
+'
+for entry in $apis; do
+    case $entry in platform/*) project=$entry; continue ;; esac
+    file=target/aosp/$project/$entry
+    files="$files$file$nl"
+    [ -s "$file" ] && continue
+    mkdir -p "$(dirname "$file")"
+    curl -sSfL --retry 5 -o "$file.b64" \
+        "https://android.googlesource.com/$project/+/refs/tags/$tag/$entry?format=TEXT"
+    base64 -d "$file.b64" > "$file.tmp"
+    rm "$file.b64"
+    mv "$file.tmp" "$file"
+done
+
+# shellcheck disable=SC2086 # one path per line, no spaces
+(IFS=$nl; cargo run -q -p apigen --release -- gen framework/src framework/gen $files)
 
 rm -rf "$out" && mkdir -p "$out/classes"
 find framework/src framework/gen -name '*.java' > "$out/sources.txt"

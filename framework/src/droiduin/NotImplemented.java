@@ -10,6 +10,15 @@ public final class NotImplemented extends RuntimeException {
         this.member = member;
     }
 
+    /**
+     * Throws {@code NotImplemented(member)}. Generated constructors pass this
+     * as their first {@code super(...)} argument, typed as that parameter, so
+     * they fail before the superclass constructor runs.
+     */
+    public static <T> T fail(String member) {
+        throw new NotImplemented(member);
+    }
+
     /** The member's erased signature. */
     public String member() {
         return member;

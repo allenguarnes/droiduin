@@ -1,13 +1,17 @@
-//! `apigen`: generates Droiduin's `android.*` API stubs from AOSP
-//! `frameworks/base/core/api/current.txt` (metalava signature format 2.0).
+//! `apigen`: generates Droiduin's `android.*` API stubs from AOSP API
+//! signature files (metalava signature format 2.0): the non-updatable
+//! framework's `frameworks/base/core/api/current.txt` plus the files of
+//! libcore, ICU and the mainline modules that make up the public SDK.
 //!
-//! `apigen gen <current.txt> <framework/src> <out_dir>` writes one Java file
-//! per top-level class into `out_dir` (recreated on every run), skipping
+//! `apigen gen <framework/src> <out_dir> <api.txt>...` merges the files,
+//! leaves out packages the host JDK supplies, and writes one Java file per
+//! top-level class into `out_dir` (recreated on every run), skipping
 //! classes that have a handwritten file under `framework/src`.
 
 mod emit;
 mod hierarchy;
 mod lexer;
+mod merge;
 mod model;
 mod parser;
 mod prune;
@@ -16,19 +20,19 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
-const USAGE: &str = "usage: apigen gen <current.txt> <framework/src> <out_dir>";
+const USAGE: &str = "usage: apigen gen <framework/src> <out_dir> <api.txt>...";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [cmd, input, src, out] = args.as_slice() else {
+    let [cmd, src, out, inputs @ ..] = args.as_slice() else {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     };
-    if cmd != "gen" {
+    if cmd != "gen" || inputs.is_empty() {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     }
-    match generate(Path::new(input), Path::new(src), Path::new(out)) {
+    match generate(inputs, Path::new(src), Path::new(out)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("apigen: {e}");
@@ -37,22 +41,32 @@ fn main() -> ExitCode {
     }
 }
 
-fn generate(input: &Path, src_dir: &Path, out_dir: &Path) -> Result<(), String> {
+fn generate(inputs: &[String], src_dir: &Path, out_dir: &Path) -> Result<(), String> {
     let t0 = Instant::now();
-    let text = std::fs::read_to_string(input).map_err(|e| format!("{}: {e}", input.display()))?;
-    let mut api = parser::parse(&text).map_err(|e| format!("{}: {e}", input.display()))?;
+    let texts = inputs
+        .iter()
+        .map(|f| std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let apis = texts
+        .iter()
+        .zip(inputs)
+        .map(|(text, f)| parser::parse(text, f).map_err(|e| format!("{f}: {e}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut api = merge::merge(apis)?;
     let t_parse = t0.elapsed();
     let dropped = prune::prune(&mut api);
     let stats = emit::emit(&api, src_dir, out_dir)?;
     let t_total = t0.elapsed();
 
     println!(
-        "apigen: {} packages, {} classes in {} files ({} handwritten skipped), \
-         {} constructors, {} methods, {} fields",
+        "apigen: {} files, {} packages, {} classes in {} files ({} handwritten skipped, \
+         {} host JDK classes left out), {} constructors, {} methods, {} fields",
+        inputs.len(),
         api.packages.len(),
         stats.classes,
         stats.files,
         stats.handwritten,
+        dropped.host_classes,
         stats.ctors,
         stats.methods,
         stats.fields
@@ -69,7 +83,7 @@ fn generate(input: &Path, src_dir: &Path, out_dir: &Path) -> Result<(), String> 
         }
     }
     println!(
-        "apigen: parse {:.0} ms, total {:.0} ms",
+        "apigen: parse+merge {:.0} ms, total {:.0} ms",
         t_parse.as_secs_f64() * 1e3,
         t_total.as_secs_f64() * 1e3
     );

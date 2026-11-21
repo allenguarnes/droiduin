@@ -10,14 +10,16 @@ use crate::model::{
 
 const HEADER: &str = "// Signature format: 2.0\n";
 
-pub(crate) fn parse(src: &str) -> Result<Api<'_>, ParseError> {
+/// Parses one signature file. `file` labels its classes for diagnostics
+/// and generated headers.
+pub(crate) fn parse<'a>(src: &'a str, file: &'a str) -> Result<Api<'a>, ParseError> {
     if !src.starts_with(HEADER) {
         return Err(ParseError {
             line: 1,
             msg: format!("expected header {:?}", HEADER.trim_end()),
         });
     }
-    let mut p = Parser::new(src)?;
+    let mut p = Parser::new(src, file)?;
     let mut api = Api::default();
     while p.tok.kind != Tok::Eof {
         p.keyword("package")?;
@@ -34,15 +36,21 @@ pub(crate) fn parse(src: &str) -> Result<Api<'_>, ParseError> {
 
 struct Parser<'a> {
     src: &'a str,
+    file: &'a str,
     lex: Lexer<'a>,
     tok: Token,
 }
 
 impl<'a> Parser<'a> {
-    fn new(src: &'a str) -> Result<Self, ParseError> {
+    fn new(src: &'a str, file: &'a str) -> Result<Self, ParseError> {
         let mut lex = Lexer::new(src);
         let tok = lex.next()?;
-        Ok(Parser { src, lex, tok })
+        Ok(Parser {
+            src,
+            file,
+            lex,
+            tok,
+        })
     }
 
     fn bump(&mut self) -> Result<Token, ParseError> {
@@ -215,6 +223,7 @@ impl<'a> Parser<'a> {
         }
         self.expect(b'{')?;
         let mut class = Class {
+            file: self.file,
             line,
             annotations,
             mods,
@@ -461,7 +470,7 @@ mod tests {
     use super::*;
 
     fn one_class(body: &str) -> Api<'_> {
-        parse(body).unwrap()
+        parse(body, "t.txt").unwrap()
     }
 
     fn src(classes: &str) -> String {
@@ -556,12 +565,12 @@ mod tests {
     #[test]
     fn malformed_input_reports_line() {
         let s = src("  public class K {\n    method public void f(int;\n  }");
-        let e = parse(&s).unwrap_err();
+        let e = parse(&s, "t.txt").unwrap_err();
         assert_eq!(e.line, 4);
         assert!(e.msg.contains("expected"), "{e}");
 
         let s = src("  public class K {\n    property public int x;\n  }");
-        assert_eq!(parse(&s).unwrap_err().line, 4);
-        assert!(parse("package a {}").is_err());
+        assert_eq!(parse(&s, "t.txt").unwrap_err().line, 4);
+        assert!(parse("package a {}", "t.txt").is_err());
     }
 }

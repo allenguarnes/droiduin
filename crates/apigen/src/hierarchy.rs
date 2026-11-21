@@ -2,23 +2,16 @@
 //!
 //! Every generated constructor must call an accessible superclass
 //! constructor. When the superclass has no accessible no-arg constructor we
-//! pick one of its listed constructors and pass default arguments. Classes
-//! that list no constructor get a hidden synthetic one, protected when a
-//! listed subclass lives in another package.
+//! pick one of its listed constructors and pass default arguments; the
+//! first argument is a failing call (see [`SuperArgs`]) so the stub throws
+//! before a real superclass constructor runs. Classes that list no
+//! constructor get a hidden synthetic one, protected when a listed subclass
+//! lives in another package.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::model::{Api, Class, Mods, Type, TypeArg};
-
-/// JDK superclasses without an accessible no-arg constructor, with the
-/// arguments we pass them.
-const JDK_SUPER_ARGS: [(&str, &str); 4] = [
-    ("java.io.FileInputStream", "(java.io.FileDescriptor) null"),
-    ("java.io.FileOutputStream", "(java.io.FileDescriptor) null"),
-    ("java.io.FilterInputStream", "null"),
-    ("java.io.FilterOutputStream", "null"),
-];
 
 #[derive(Clone, Copy)]
 pub(crate) struct Entry<'m, 'a> {
@@ -37,16 +30,51 @@ pub(crate) struct Hierarchy<'m, 'a> {
 #[derive(Default)]
 pub(crate) struct SuperCall {
     /// Arguments for an explicit `super(...)`; `None` means implicit `super()`.
-    pub args: Option<String>,
+    pub args: Option<SuperArgs>,
     /// Checked exceptions the chosen superclass constructor declares.
     pub throws: Vec<String>,
 }
 
+/// Default arguments for an explicit `super(...)`. The first argument is
+/// `droiduin.NotImplemented.fail(member)`, typed as the first parameter,
+/// so the subclass stub throws its own `NotImplemented` before the
+/// superclass constructor runs; the rest are typed defaults.
+pub(crate) struct SuperArgs {
+    first: FirstArg,
+    /// Remaining arguments, each preceded by `", "`.
+    rest: String,
+}
+
+enum FirstArg {
+    /// `(int) droiduin.NotImplemented.fail(..)`: a primitive parameter.
+    Cast(String),
+    /// `droiduin.NotImplemented.<T>fail(..)`: exact type for overload resolution.
+    Witness(String),
+    /// `droiduin.NotImplemented.fail(..)`: the type names a type variable
+    /// of the (generic) superclass constructor itself.
+    Inferred,
+}
+
+impl SuperArgs {
+    /// Writes the argument list (without parentheses); `member` is the
+    /// subclass constructor's erased signature.
+    pub fn write(&self, member: &str, out: &mut String) {
+        match &self.first {
+            FirstArg::Cast(p) => write!(out, "({p}) droiduin.NotImplemented.fail(\"{member}\")"),
+            FirstArg::Witness(t) => write!(out, "droiduin.NotImplemented.<{t}>fail(\"{member}\")"),
+            FirstArg::Inferred => write!(out, "droiduin.NotImplemented.fail(\"{member}\")"),
+        }
+        .unwrap();
+        out.push_str(&self.rest);
+    }
+}
+
 impl<'m, 'a> Hierarchy<'m, 'a> {
-    /// Indexes all classes. Fails if a nested class has no enclosing class.
+    /// Indexes all classes, host ones included. Fails if a nested class
+    /// has no enclosing class.
     pub fn new(api: &'m Api<'a>) -> Result<Self, String> {
         let mut classes = HashMap::new();
-        for pkg in &api.packages {
+        for pkg in api.packages.iter().chain(&api.host) {
             for class in &pkg.classes {
                 classes.insert(
                     format!("{}.{}", pkg.name, class.name),
@@ -65,8 +93,10 @@ impl<'m, 'a> Hierarchy<'m, 'a> {
                     let outer = format!("{}.{outer}", pkg.name);
                     if !classes.contains_key(&outer) {
                         return Err(format!(
-                            "line {}: {}.{} has no enclosing class {outer}",
-                            class.line, pkg.name, class.name
+                            "{}: {}.{} has no enclosing class {outer}",
+                            class.origin(),
+                            pkg.name,
+                            class.name
                         ));
                     }
                     children.entry(outer).or_default().push(class);
@@ -113,14 +143,7 @@ impl<'m, 'a> Hierarchy<'m, 'a> {
             return SuperCall::default();
         };
         let Some(sup) = self.get(ext.name) else {
-            let args = JDK_SUPER_ARGS
-                .iter()
-                .find(|(n, _)| *n == ext.name)
-                .map(|(_, a)| a.to_string());
-            return SuperCall {
-                args,
-                throws: Vec::new(),
-            };
+            return SuperCall::default();
         };
         let s = sup.class;
         let accessible = s
@@ -144,26 +167,43 @@ impl<'m, 'a> Hierarchy<'m, 'a> {
             .filter(|m| m.params.len() == best.params.len())
             .count()
             > 1;
-        let mut args = String::new();
-        for (i, p) in best.params.iter().enumerate() {
-            if i > 0 {
-                args.push_str(", ");
-            }
-            if p.ty.is_primitive() && !p.varargs {
-                args.push_str(default_value(p.ty.name));
-            } else if cast {
-                args.push('(');
-                substitute(&p.ty, s, ext, &mut args);
-                if p.varargs {
-                    args.push_str("[]");
-                }
-                args.push_str(") null");
+        let first = &best.params[0];
+        let first = if first.ty.is_primitive() && !first.varargs {
+            FirstArg::Cast(first.ty.name.to_string())
+        } else {
+            let mut own_var = false;
+            first.ty.for_each_name(&mut |n| {
+                own_var |= best.type_params.iter().any(|tp| tp.name == n);
+            });
+            if own_var {
+                FirstArg::Inferred
             } else {
-                args.push_str("null");
+                let mut ty = String::new();
+                substitute(&first.ty, s, ext, &mut ty);
+                if first.varargs {
+                    ty.push_str("[]");
+                }
+                FirstArg::Witness(ty)
+            }
+        };
+        let mut rest = String::new();
+        for p in &best.params[1..] {
+            rest.push_str(", ");
+            if p.ty.is_primitive() && !p.varargs {
+                rest.push_str(default_value(p.ty.name));
+            } else if cast {
+                rest.push('(');
+                substitute(&p.ty, s, ext, &mut rest);
+                if p.varargs {
+                    rest.push_str("[]");
+                }
+                rest.push_str(") null");
+            } else {
+                rest.push_str("null");
             }
         }
         SuperCall {
-            args: Some(args),
+            args: Some(SuperArgs { first, rest }),
             throws,
         }
     }
