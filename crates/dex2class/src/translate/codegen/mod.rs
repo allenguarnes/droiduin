@@ -24,9 +24,10 @@ mod frames;
 mod invoke;
 
 pub(crate) use frames::FrameBuf;
-use frames::{Locals, internal, merge_catch, width};
+use frames::{Locals, merge_catch, width};
 
 use crate::class::{ArithOp, ClassFile, Code, CodeBuilder, Cond, JStr, JType, Label};
+use crate::desc::{self, internal};
 use crate::dex::*;
 use crate::translate::types::{
     DOUBLE, FLOAT, INT, LONG, MethodTypes, REF, RefType, RegType, WIDE, can_throw, cat_of_desc,
@@ -841,18 +842,9 @@ fn jt(cat: u8) -> JType {
     }
 }
 
+/// Kind of the value field descriptor `desc` names.
 fn jtype_of_desc(desc: &str) -> JType {
-    match desc.as_bytes().first() {
-        Some(b'Z') => JType::Boolean,
-        Some(b'B') => JType::Byte,
-        Some(b'C') => JType::Char,
-        Some(b'S') => JType::Short,
-        Some(b'I') => JType::Int,
-        Some(b'J') => JType::Long,
-        Some(b'F') => JType::Float,
-        Some(b'D') => JType::Double,
-        _ => JType::Ref,
-    }
+    desc::kind(desc.as_bytes()).unwrap_or(JType::Ref)
 }
 
 /// Single-category bits of `cats`, lowest first.

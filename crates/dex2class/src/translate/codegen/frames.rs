@@ -9,6 +9,7 @@ use std::borrow::Cow;
 
 use super::{Emitted, Gen};
 use crate::class::{Label, VType};
+use crate::desc::internal;
 use crate::dex::{Addr, Insn};
 use crate::translate::types::{DOUBLE, FLOAT, INT, LONG, RefType, RegType, TypeId, WIDE};
 use crate::{Error, Result};
@@ -16,13 +17,6 @@ use crate::{Error, Result};
 /// Register count a value of category `cat` occupies, and JVM slots it takes.
 pub(super) fn width(cat: u8) -> u16 {
     if cat & WIDE != 0 { 2 } else { 1 }
-}
-
-/// `Lcom/Foo;` to `com/Foo`; array descriptors stay as they are (JVM class refs use them).
-pub(super) fn internal(desc: &str) -> &str {
-    desc.strip_prefix('L')
-        .and_then(|d| d.strip_suffix(';'))
-        .unwrap_or(desc)
 }
 
 /// JVM local slots: one per (dex register, category), assigned on first use.

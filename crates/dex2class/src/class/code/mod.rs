@@ -12,6 +12,7 @@ pub use frames::VType;
 use super::mutf8::JStr;
 use super::pool::ConstantPool;
 use super::{BootstrapArg, Constant, HandleKind, MethodHandle};
+use crate::desc::{field_slots, method_slots};
 use crate::{Error, Result};
 
 /// A branch target. Create with [`CodeBuilder::new_label`], place with [`CodeBuilder::bind`].
@@ -816,73 +817,9 @@ fn array_family(elem: JType) -> u8 {
     }
 }
 
-/// Parse one field type at `b[*i..]`, returning its slot count.
-fn parse_type(b: &[u8], i: &mut usize) -> Option<u16> {
-    let c = *b.get(*i)?;
-    *i += 1;
-    match c {
-        b'B' | b'C' | b'F' | b'I' | b'S' | b'Z' => Some(1),
-        b'J' | b'D' => Some(2),
-        b'L' => {
-            let end = b[*i..].iter().position(|&x| x == b';')?;
-            if end == 0 {
-                return None;
-            }
-            *i += end + 1;
-            Some(1)
-        }
-        b'[' => {
-            while b.get(*i) == Some(&b'[') {
-                *i += 1;
-            }
-            parse_type(b, i)?;
-            Some(1)
-        }
-        _ => None,
-    }
-}
-
-fn field_slots(desc: &str) -> Option<u16> {
-    let b = desc.as_bytes();
-    let mut i = 0;
-    let w = parse_type(b, &mut i)?;
-    (i == b.len()).then_some(w)
-}
-
-/// `(argument slots, return slots)` of a method descriptor.
-fn method_slots(desc: &str) -> Option<(u16, u16)> {
-    let b = desc.as_bytes();
-    if b.first() != Some(&b'(') {
-        return None;
-    }
-    let mut i = 1;
-    let mut args = 0u16;
-    while *b.get(i)? != b')' {
-        args = args.checked_add(parse_type(b, &mut i)?)?;
-    }
-    i += 1;
-    if b.get(i) == Some(&b'V') && i + 1 == b.len() {
-        return Some((args, 0));
-    }
-    let ret = parse_type(b, &mut i)?;
-    (i == b.len()).then_some((args, ret))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn descriptors() {
-        assert_eq!(method_slots("()V"), Some((0, 0)));
-        assert_eq!(method_slots("(IJ[DLjava/lang/String;)D"), Some((5, 2)));
-        assert_eq!(method_slots("([[J)[J"), Some((1, 1)));
-        assert_eq!(method_slots("(I"), None);
-        assert_eq!(method_slots("(L;)V"), None);
-        assert_eq!(method_slots("()VV"), None);
-        assert_eq!(field_slots("J"), Some(2));
-        assert_eq!(field_slots("V"), None);
-    }
 
     #[test]
     fn short_forms() {

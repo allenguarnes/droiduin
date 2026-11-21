@@ -6,8 +6,8 @@
 //! §6.5 `invokedynamic`; dex `call_site_item` and `method_handle_item`.
 
 use super::Gen;
-use super::frames::internal;
 use crate::class::{BootstrapArg, Constant, HandleKind, JStr, MethodHandle as JHandle};
+use crate::desc::internal;
 use crate::dex::*;
 use crate::translate::meta;
 use crate::translate::types::{REF, RegType, cat_of_desc};

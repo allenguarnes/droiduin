@@ -20,6 +20,7 @@ mod infer;
 
 use std::borrow::Cow;
 
+use crate::class::JType;
 use crate::dex::*;
 
 pub use infer::infer;
@@ -263,13 +264,13 @@ impl MethodTypes {
 }
 
 fn cat_of_bytes(desc: &[u8]) -> u8 {
-    match desc.first() {
-        Some(b'Z' | b'B' | b'S' | b'C' | b'I') => INT,
-        Some(b'F') => FLOAT,
-        Some(b'J') => LONG,
-        Some(b'D') => DOUBLE,
-        Some(b'L' | b'[') => REF,
-        _ => 0,
+    match crate::desc::kind(desc) {
+        Some(JType::Boolean | JType::Byte | JType::Char | JType::Short | JType::Int) => INT,
+        Some(JType::Float) => FLOAT,
+        Some(JType::Long) => LONG,
+        Some(JType::Double) => DOUBLE,
+        Some(JType::Ref) => REF,
+        None => 0,
     }
 }
 

@@ -5,6 +5,7 @@
 //! - [`translate`]: register type inference, then (later) dex-to-JVM instruction mapping.
 
 pub mod class;
+mod desc;
 pub mod dex;
 pub mod translate;
 
