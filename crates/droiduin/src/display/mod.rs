@@ -1,0 +1,413 @@
+//! Wayland display layer: `xdg_toplevel` windows drawn with Skia raster into `wl_shm` buffers,
+//! paced by `wl_surface.frame`, with pointer/touch/keyboard input surfaced as [`Event`]s.
+//!
+//! The caller owns the event loop: register [`Display::fd`] with epoll, call [`Display::flush`]
+//! before sleeping and [`Display::dispatch`] when the fd is readable, then drain
+//! [`Display::next_event`]. Nothing here blocks.
+//!
+//! Scaling: with `wp_fractional_scale_v1` + `wp_viewporter`, buffers are rendered at the
+//! fractional scale and mapped to the logical size by the viewport; otherwise the integer
+//! `wl_surface` buffer scale is used. See `metrics` for the density formula.
+
+pub mod demo;
+mod event;
+mod input;
+mod metrics;
+mod swapchain;
+
+use std::{
+    collections::VecDeque,
+    io,
+    os::fd::{AsRawFd, BorrowedFd},
+};
+
+use skia_safe::Canvas;
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
+    delegate_dispatch2, delegate_registry,
+    dispatch2::Dispatch2,
+    output::{OutputHandler, OutputState},
+    reexports::protocols::wp::{
+        fractional_scale::v1::client::{
+            wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+            wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+        },
+        viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+    },
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::{SeatState, keyboard::Modifiers},
+    shell::{
+        WaylandSurface,
+        xdg::{
+            XdgShell,
+            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
+        },
+    },
+    shm::{Shm, ShmHandler},
+};
+use wayland_client::{
+    Connection, EventQueue, Proxy, QueueHandle,
+    backend::WaylandError,
+    globals::registry_queue_init,
+    protocol::{wl_keyboard, wl_output, wl_pointer, wl_surface::WlSurface, wl_touch},
+};
+
+pub use event::{Event, PointerKind, TouchKind, WindowId};
+pub use metrics::WindowSize;
+use metrics::{SCALE_DENOM, dp_to_logical, user_factor};
+use swapchain::Swapchain;
+
+/// A Wayland connection and the windows created on it.
+pub struct Display {
+    conn: Connection,
+    queue: EventQueue<State>,
+    state: State,
+}
+
+struct State {
+    registry: RegistryState,
+    seat: SeatState,
+    output: OutputState,
+    compositor: CompositorState,
+    xdg: XdgShell,
+    shm: Shm,
+    /// Both present, or neither: fractional scaling needs the viewport to map the buffer.
+    fractional: Option<(WpFractionalScaleManagerV1, WpViewporter)>,
+    factor: f32,
+    windows: Vec<Win>,
+    events: VecDeque<Event>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    pointer: Option<wl_pointer::WlPointer>,
+    touch: Option<wl_touch::WlTouch>,
+    key_focus: Option<WindowId>,
+    modifiers: Modifiers,
+    /// Active touch points: id, window, last position in px.
+    touches: Vec<(i32, WindowId, f32, f32)>,
+}
+
+struct Win {
+    window: Window,
+    /// Kept alive for `preferred_scale` events.
+    _fractional_scale: Option<WpFractionalScaleV1>,
+    viewport: Option<WpViewport>,
+    size: WindowSize,
+    configured: bool,
+    activated: bool,
+    /// `(logical size, scale)` last applied to the surface (viewport or buffer scale).
+    applied: (u32, u32, u32),
+    swapchain: Swapchain,
+}
+
+/// User data for protocol objects whose events carry nothing we use.
+struct NoEvents;
+
+/// User data for a window's `wp_fractional_scale_v1`.
+struct ScaleOf(WindowId);
+
+fn io_err(e: impl std::error::Error + Send + Sync + 'static) -> io::Error {
+    io::Error::other(e)
+}
+
+impl Display {
+    pub fn connect() -> io::Result<Display> {
+        let conn = Connection::connect_to_env().map_err(io_err)?;
+        let (globals, queue) = registry_queue_init::<State>(&conn).map_err(io_err)?;
+        let qh = queue.handle();
+        let fractional = globals
+            .bind(&qh, 1..=1, NoEvents)
+            .and_then(|m| Ok((m, globals.bind(&qh, 1..=1, NoEvents)?)))
+            .ok();
+        let state = State {
+            registry: RegistryState::new(&globals),
+            seat: SeatState::new(&globals, &qh),
+            output: OutputState::new(&globals, &qh),
+            compositor: CompositorState::bind(&globals, &qh).map_err(io_err)?,
+            xdg: XdgShell::bind(&globals, &qh).map_err(io_err)?,
+            shm: Shm::bind(&globals, &qh).map_err(io_err)?,
+            fractional,
+            factor: user_factor(),
+            windows: Vec::new(),
+            events: VecDeque::with_capacity(64),
+            keyboard: None,
+            pointer: None,
+            touch: None,
+            key_focus: None,
+            modifiers: Modifiers::default(),
+            touches: Vec::with_capacity(10),
+        };
+        Ok(Display { conn, queue, state })
+    }
+
+    /// Opens a toplevel. It becomes drawable after its first [`Event::Configure`].
+    pub fn create_window(
+        &mut self,
+        title: &str,
+        app_id: &str,
+        width_dp: u32,
+        height_dp: u32,
+    ) -> io::Result<WindowId> {
+        let qh = self.queue.handle();
+        let s = &mut self.state;
+        let id = s.windows.len() as WindowId;
+        let surface = s.compositor.create_surface(&qh);
+        let (fractional_scale, viewport) = match &s.fractional {
+            Some((manager, viewporter)) => (
+                Some(manager.get_fractional_scale(&surface, &qh, ScaleOf(id))),
+                Some(viewporter.get_viewport(&surface, &qh, NoEvents)),
+            ),
+            None => (None, None),
+        };
+        let window = s
+            .xdg
+            .create_window(surface, WindowDecorations::RequestServer, &qh);
+        window.set_title(title);
+        window.set_app_id(app_id);
+        window.commit();
+        let (w, h) = (
+            dp_to_logical(width_dp, s.factor),
+            dp_to_logical(height_dp, s.factor),
+        );
+        s.windows.push(Win {
+            window,
+            _fractional_scale: fractional_scale,
+            viewport,
+            size: WindowSize::new(w, h, SCALE_DENOM, s.factor),
+            configured: false,
+            activated: false,
+            applied: (0, 0, 0),
+            swapchain: Swapchain::new(&s.shm)?,
+        });
+        Ok(id)
+    }
+
+    /// The connection fd, for the caller's epoll set (readable = call [`Self::dispatch`]).
+    pub fn fd(&self) -> BorrowedFd<'_> {
+        let fd = self.conn.backend().poll_fd().as_raw_fd();
+        // SAFETY: the socket is owned by the connection, which lives as long as `self`.
+        unsafe { BorrowedFd::borrow_raw(fd) }
+    }
+
+    /// Reads whatever the socket has without blocking and runs the handlers, queueing events.
+    pub fn dispatch(&mut self) -> io::Result<()> {
+        self.queue
+            .dispatch_pending(&mut self.state)
+            .map_err(io_err)?;
+        if let Some(guard) = self.queue.prepare_read() {
+            match guard.read() {
+                Ok(_) => {}
+                Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(io_err(e)),
+            }
+        }
+        self.queue
+            .dispatch_pending(&mut self.state)
+            .map_err(io_err)?;
+        Ok(())
+    }
+
+    /// Sends queued requests. Call before the epoll wait.
+    pub fn flush(&self) -> io::Result<()> {
+        match self.conn.flush() {
+            // ponytail: socket full; the next flush retries. Poll for EPOLLOUT if this shows up.
+            Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            r => r.map_err(io_err),
+        }
+    }
+
+    pub fn next_event(&mut self) -> Option<Event> {
+        self.state.events.pop_front()
+    }
+
+    pub fn size(&self, window: WindowId) -> Option<WindowSize> {
+        self.state.windows.get(window as usize).map(|w| w.size)
+    }
+
+    /// A canvas over a free buffer at the window's current pixel size. `None` until the first
+    /// configure, or while the compositor holds every buffer (retry on the next frame event).
+    pub fn begin_frame(&mut self, window: WindowId) -> io::Result<Option<&Canvas>> {
+        let Some(w) = self.state.windows.get_mut(window as usize) else {
+            return Ok(None);
+        };
+        if !w.configured {
+            return Ok(None);
+        }
+        w.swapchain
+            .acquire(w.size.width_px as i32, w.size.height_px as i32)
+    }
+
+    /// Presents the frame from [`Self::begin_frame`] with `damage` (px rects `[x, y, w, h]`,
+    /// empty = everything) and requests the next [`Event::Frame`].
+    pub fn present(&mut self, window: WindowId, damage: &[[i32; 4]]) -> io::Result<()> {
+        let qh = self.queue.handle();
+        let w = &mut self.state.windows[window as usize];
+        let surface = w.window.wl_surface();
+        let s = w.size;
+        let wanted = (s.width_logical, s.height_logical, s.scale_120);
+        if w.applied != wanted {
+            match &w.viewport {
+                Some(v) => v.set_destination(s.width_logical as i32, s.height_logical as i32),
+                None => surface.set_buffer_scale((s.scale_120 / SCALE_DENOM) as i32),
+            }
+            w.applied = wanted;
+        }
+        w.swapchain.attach(surface, damage)?;
+        surface.frame(&qh, FrameCallbackData(surface.clone()));
+        surface.commit();
+        Ok(())
+    }
+}
+
+impl State {
+    fn window_of(&self, surface: &WlSurface) -> Option<WindowId> {
+        self.windows
+            .iter()
+            .position(|w| w.window.wl_surface() == surface)
+            .map(|i| i as WindowId)
+    }
+
+    /// Recomputes the window's size after a configure or scale change.
+    fn resize(&mut self, id: WindowId, logical: (u32, u32), scale_120: u32) {
+        let factor = self.factor;
+        let w = &mut self.windows[id as usize];
+        w.size = WindowSize::new(logical.0, logical.1, scale_120, factor);
+        if w.configured {
+            let (size, activated) = (w.size, w.activated);
+            self.events.push_back(Event::Configure {
+                window: id,
+                size,
+                activated,
+            });
+        }
+    }
+}
+
+impl CompositorHandler for State {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: &WlSurface,
+        factor: i32,
+    ) {
+        if self.fractional.is_some() {
+            return;
+        }
+        if let Some(id) = self.window_of(surface) {
+            let s = self.windows[id as usize].size;
+            let scale = factor.max(1) as u32 * SCALE_DENOM;
+            self.resize(id, (s.width_logical, s.height_logical), scale);
+        }
+    }
+
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &WlSurface, time: u32) {
+        if let Some(window) = self.window_of(surface) {
+            self.events.push_back(Event::Frame {
+                window,
+                time_ms: time,
+            });
+        }
+    }
+
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+}
+
+impl WindowHandler for State {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window) {
+        if let Some(window) = self.window_of(window.wl_surface()) {
+            self.events.push_back(Event::Close { window });
+        }
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        window: &Window,
+        configure: WindowConfigure,
+        _: u32,
+    ) {
+        let Some(id) = self.window_of(window.wl_surface()) else {
+            return;
+        };
+        let w = &mut self.windows[id as usize];
+        let s = w.size;
+        let logical = (
+            configure.new_size.0.map_or(s.width_logical, |v| v.get()),
+            configure.new_size.1.map_or(s.height_logical, |v| v.get()),
+        );
+        w.configured = true;
+        w.activated = configure.is_activated();
+        self.resize(id, logical, s.scale_120);
+    }
+}
+
+impl Dispatch2<WpFractionalScaleV1, State> for ScaleOf {
+    fn event(
+        &self,
+        state: &mut State,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<State>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            let s = state.windows[self.0 as usize].size;
+            state.resize(self.0, (s.width_logical, s.height_logical), scale);
+        }
+    }
+}
+
+impl<I: Proxy> Dispatch2<I, State> for NoEvents {
+    fn event(&self, _: &mut State, _: &I, _: I::Event, _: &Connection, _: &QueueHandle<State>) {}
+}
+
+impl OutputHandler for State {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
+
+impl ShmHandler for State {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+impl ProvidesRegistryState for State {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+    registry_handlers![OutputState, SeatState];
+}
+
+delegate_registry!(State);
+delegate_dispatch2!(State);

@@ -1,0 +1,121 @@
+//! Window size and density math: dp, Wayland logical units and buffer pixels.
+//!
+//! Android density is `dpi / 160`. We set `dpi = 160 × compositor scale × user factor`, so
+//! `density = scale × factor`. One Wayland logical unit is `scale` buffer pixels, which makes
+//! one dp equal to `factor` logical units. Fractional scales come from `wp_fractional_scale_v1`
+//! in 120ths; integer `wl_surface` buffer scales are expressed in the same unit (`n × 120`).
+
+/// Fixed-point denominator of `wp_fractional_scale_v1.preferred_scale`.
+pub(crate) const SCALE_DENOM: u32 = 120;
+
+/// Android's baseline density (`DisplayMetrics.DENSITY_DEFAULT`).
+pub const BASE_DPI: f32 = 160.0;
+
+/// Current size and density of a window, as the framework sees it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowSize {
+    /// Buffer size in pixels (Android `px`).
+    pub width_px: u32,
+    pub height_px: u32,
+    /// Surface size in Wayland logical units.
+    pub width_logical: u32,
+    pub height_logical: u32,
+    /// Compositor scale in 120ths (120 = 1.0).
+    pub scale_120: u32,
+    /// Android density: px per dp.
+    pub density: f32,
+}
+
+impl WindowSize {
+    pub(crate) fn new(
+        width_logical: u32,
+        height_logical: u32,
+        scale_120: u32,
+        factor: f32,
+    ) -> Self {
+        WindowSize {
+            width_px: logical_to_px(width_logical, scale_120),
+            height_px: logical_to_px(height_logical, scale_120),
+            width_logical,
+            height_logical,
+            scale_120,
+            density: scale_120 as f32 / SCALE_DENOM as f32 * factor,
+        }
+    }
+
+    /// `densityDpi` for `DisplayMetrics`.
+    pub fn dpi(&self) -> f32 {
+        BASE_DPI * self.density
+    }
+
+    pub fn width_dp(&self) -> f32 {
+        self.width_px as f32 / self.density
+    }
+
+    pub fn height_dp(&self) -> f32 {
+        self.height_px as f32 / self.density
+    }
+
+    /// Converts a surface-local logical coordinate (input events) to buffer pixels.
+    pub(crate) fn to_px(self, logical: f64) -> f32 {
+        (logical * self.scale_120 as f64 / SCALE_DENOM as f64) as f32
+    }
+}
+
+/// Buffer pixels for a logical length, rounded half away from zero as
+/// `wp_fractional_scale_v1` requires.
+pub(crate) fn logical_to_px(logical: u32, scale_120: u32) -> u32 {
+    ((logical as u64 * scale_120 as u64 + SCALE_DENOM as u64 / 2) / SCALE_DENOM as u64) as u32
+}
+
+/// Logical surface length for a dp length at a user density factor.
+pub(crate) fn dp_to_logical(dp: u32, factor: f32) -> u32 {
+    ((dp as f32 * factor).round() as u32).max(1)
+}
+
+/// User density factor from `DROIDUIN_DENSITY_FACTOR` (default 1.0, invalid or
+/// non-positive values ignored).
+pub(crate) fn user_factor() -> f32 {
+    std::env::var("DROIDUIN_DENSITY_FACTOR")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|f| f.is_finite() && *f > 0.0)
+        .unwrap_or(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unscaled_dp_equals_px() {
+        let s = WindowSize::new(400, 300, 120, 1.0);
+        assert_eq!((s.width_px, s.height_px), (400, 300));
+        assert_eq!(s.density, 1.0);
+        assert_eq!(s.dpi(), 160.0);
+        assert_eq!(s.width_dp(), 400.0);
+    }
+
+    #[test]
+    fn fractional_scale_rounds_half_up() {
+        // 1.25 × 401 = 501.25 -> 501; 1.5 × 401 = 601.5 -> 602.
+        assert_eq!(logical_to_px(401, 150), 501);
+        assert_eq!(logical_to_px(401, 180), 602);
+        let s = WindowSize::new(800, 600, 180, 1.0);
+        assert_eq!((s.width_px, s.height_px), (1200, 900));
+        assert_eq!(s.density, 1.5);
+        assert_eq!(s.dpi(), 240.0);
+        assert_eq!(s.to_px(10.0), 15.0);
+    }
+
+    #[test]
+    fn user_factor_scales_density_and_logical_size() {
+        // factor 2 at scale 1.5: one dp is 2 logical units, 3 px.
+        assert_eq!(dp_to_logical(360, 2.0), 720);
+        let s = WindowSize::new(720, 1280, 180, 2.0);
+        assert_eq!(s.density, 3.0);
+        assert_eq!(s.width_px, 1080);
+        assert_eq!(s.width_dp(), 360.0);
+        assert_eq!(dp_to_logical(0, 1.0), 1);
+    }
+}
