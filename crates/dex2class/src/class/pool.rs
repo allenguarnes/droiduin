@@ -7,9 +7,15 @@ use super::mutf8::JStr;
 use super::{BootstrapArg, Constant, HandleKind, MethodHandle};
 use crate::{Error, Result};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// A pool entry. `Utf8` bytes live in [`ConstantPool::utf8_data`] so that
+/// entries stay small and lookups can compare borrowed bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Entry {
-    Utf8(Vec<u8>),
+    /// Byte range `start..start + len` of `utf8_data`.
+    Utf8 {
+        start: u32,
+        len: u16,
+    },
     Integer(i32),
     Float(u32),
     Long(i64),
@@ -27,8 +33,12 @@ enum Entry {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ConstantPool {
-    entries: Vec<Entry>,
-    index: HashMap<Entry, u16>,
+    /// Entries in pool order, each with its pool index.
+    entries: Vec<(Entry, u16)>,
+    utf8_data: Vec<u8>,
+    /// Open-addressed hash index over `entries`: position + 1, 0 when empty.
+    /// Its length is a power of two, kept at least twice `entries.len()`.
+    slots: Vec<u32>,
     /// Next free index (index 0 is unused; long/double take two slots).
     next: u32,
     /// First error hit while interning; reported by `check`.
@@ -42,7 +52,8 @@ impl Default for ConstantPool {
     fn default() -> Self {
         ConstantPool {
             entries: Vec::new(),
-            index: HashMap::new(),
+            utf8_data: Vec::new(),
+            slots: vec![0; 64],
             next: 1,
             error: None,
             bootstrap: Vec::new(),
@@ -51,12 +62,92 @@ impl Default for ConstantPool {
     }
 }
 
-impl ConstantPool {
-    fn add(&mut self, e: Entry) -> u16 {
-        if let Some(&i) = self.index.get(&e) {
-            return i;
+/// What a lookup is for: a `Utf8` entry by its bytes, or any other entry.
+#[derive(Clone, Copy)]
+enum Key<'a> {
+    Utf8(&'a [u8]),
+    Other(Entry),
+}
+
+const FX: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+
+/// FxHash-style mixing step: fast and good enough for an in-memory index.
+fn mix(h: u64, w: u64) -> u64 {
+    (h.rotate_left(5) ^ w).wrapping_mul(FX)
+}
+
+fn hash_bytes(b: &[u8]) -> u64 {
+    let mut h = mix(0, b.len() as u64);
+    let mut chunks = b.chunks_exact(8);
+    for c in &mut chunks {
+        h = mix(h, u64::from_le_bytes(c.try_into().unwrap()));
+    }
+    let mut tail = [0u8; 8];
+    tail[..chunks.remainder().len()].copy_from_slice(chunks.remainder());
+    mix(h, u64::from_le_bytes(tail))
+}
+
+fn hash_entry(e: Entry) -> u64 {
+    let (tag, a, b): (u64, u64, u64) = match e {
+        Entry::Utf8 { .. } => unreachable!("Utf8 entries hash by their bytes"),
+        Entry::Integer(v) => (3, v as u32 as u64, 0),
+        Entry::Float(v) => (4, v as u64, 0),
+        Entry::Long(v) => (5, v as u64, 0),
+        Entry::Double(v) => (6, v, 0),
+        Entry::Class(n) => (7, n as u64, 0),
+        Entry::String(n) => (8, n as u64, 0),
+        Entry::Fieldref(x, y) => (9, x as u64, y as u64),
+        Entry::Methodref(x, y) => (10, x as u64, y as u64),
+        Entry::InterfaceMethodref(x, y) => (11, x as u64, y as u64),
+        Entry::NameAndType(x, y) => (12, x as u64, y as u64),
+        Entry::MethodHandle(x, y) => (15, x as u64, y as u64),
+        Entry::MethodType(n) => (16, n as u64, 0),
+        Entry::InvokeDynamic(x, y) => (18, x as u64, y as u64),
+    };
+    mix(mix(mix(tag, a), b), 0)
+}
+
+impl Key<'_> {
+    fn hash(self) -> u64 {
+        match self {
+            Key::Utf8(b) => hash_bytes(b),
+            Key::Other(e) => hash_entry(e),
         }
-        let width = if matches!(e, Entry::Long(_) | Entry::Double(_)) {
+    }
+}
+
+/// Whether `s` is all ASCII without NUL, so its MUTF-8 bytes are its UTF-8 bytes.
+fn is_plain_ascii(s: &str) -> bool {
+    s.bytes().all(|b| b.wrapping_sub(1) < 0x7F)
+}
+
+impl ConstantPool {
+    fn matches(&self, pos: usize, key: Key) -> bool {
+        match (self.entries[pos].0, key) {
+            (Entry::Utf8 { start, len }, Key::Utf8(b)) => {
+                &self.utf8_data[start as usize..start as usize + len as usize] == b
+            }
+            (e, Key::Other(k)) => e == k,
+            _ => false,
+        }
+    }
+
+    fn add(&mut self, e: Entry) -> u16 {
+        self.intern(Key::Other(e))
+    }
+
+    /// The pool index of `key`, adding it if new. Hashes `key` once.
+    fn intern(&mut self, key: Key) -> u16 {
+        let mask = self.slots.len() - 1;
+        let mut s = key.hash() as usize & mask;
+        loop {
+            match self.slots[s] {
+                0 => break,
+                p if self.matches(p as usize - 1, key) => return self.entries[p as usize - 1].1,
+                _ => s = (s + 1) & mask,
+            }
+        }
+        let width = if matches!(key, Key::Other(Entry::Long(_) | Entry::Double(_))) {
             2
         } else {
             1
@@ -68,9 +159,43 @@ impl ConstantPool {
         }
         let i = self.next as u16;
         self.next += width;
-        self.entries.push(e.clone());
-        self.index.insert(e, i);
+        let e = match key {
+            Key::Utf8(b) => {
+                let start = self.utf8_data.len() as u32;
+                self.utf8_data.extend_from_slice(b);
+                Entry::Utf8 {
+                    start,
+                    len: b.len() as u16,
+                }
+            }
+            Key::Other(e) => e,
+        };
+        self.entries.push((e, i));
+        self.slots[s] = self.entries.len() as u32;
+        if self.entries.len() * 2 > self.slots.len() {
+            self.grow();
+        }
         i
+    }
+
+    /// Doubles the hash index and reinserts every entry.
+    fn grow(&mut self) {
+        let mut slots = vec![0u32; self.slots.len() * 2];
+        let mask = slots.len() - 1;
+        for (p, &(e, _)) in self.entries.iter().enumerate() {
+            let h = match e {
+                Entry::Utf8 { start, len } => {
+                    hash_bytes(&self.utf8_data[start as usize..start as usize + len as usize])
+                }
+                e => hash_entry(e),
+            };
+            let mut s = h as usize & mask;
+            while slots[s] != 0 {
+                s = (s + 1) & mask;
+            }
+            slots[s] = p as u32 + 1;
+        }
+        self.slots = slots;
     }
 
     fn fail(&mut self, msg: String) {
@@ -94,11 +219,15 @@ impl ConstantPool {
             ));
             return 0;
         }
-        self.add(Entry::Utf8(b.to_vec()))
+        self.intern(Key::Utf8(b))
     }
 
     pub(crate) fn utf8(&mut self, s: &str) -> u16 {
-        self.utf8_bytes(&super::mutf8::encode(s))
+        if is_plain_ascii(s) {
+            self.utf8_bytes(s.as_bytes())
+        } else {
+            self.utf8_bytes(&super::mutf8::encode(s))
+        }
     }
 
     /// `CONSTANT_Class` from an internal name (`java/lang/Object`) or array descriptor (`[I`).
@@ -250,12 +379,14 @@ impl ConstantPool {
     /// Serialize `constant_pool_count` followed by the entries.
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&(self.next as u16).to_be_bytes());
-        for e in &self.entries {
-            match e {
-                Entry::Utf8(b) => {
+        for (e, _) in &self.entries {
+            match *e {
+                Entry::Utf8 { start, len } => {
                     out.push(1);
-                    out.extend_from_slice(&(b.len() as u16).to_be_bytes());
-                    out.extend_from_slice(b);
+                    out.extend_from_slice(&len.to_be_bytes());
+                    out.extend_from_slice(
+                        &self.utf8_data[start as usize..start as usize + len as usize],
+                    );
                 }
                 Entry::Integer(v) => {
                     out.push(3);
@@ -281,20 +412,20 @@ impl ConstantPool {
                     out.push(8);
                     out.extend_from_slice(&n.to_be_bytes());
                 }
-                Entry::Fieldref(a, b) => write2(out, 9, *a, *b),
-                Entry::Methodref(a, b) => write2(out, 10, *a, *b),
-                Entry::InterfaceMethodref(a, b) => write2(out, 11, *a, *b),
-                Entry::NameAndType(a, b) => write2(out, 12, *a, *b),
+                Entry::Fieldref(a, b) => write2(out, 9, a, b),
+                Entry::Methodref(a, b) => write2(out, 10, a, b),
+                Entry::InterfaceMethodref(a, b) => write2(out, 11, a, b),
+                Entry::NameAndType(a, b) => write2(out, 12, a, b),
                 Entry::MethodHandle(k, r) => {
                     out.push(15);
-                    out.push(*k);
+                    out.push(k);
                     out.extend_from_slice(&r.to_be_bytes());
                 }
                 Entry::MethodType(d) => {
                     out.push(16);
                     out.extend_from_slice(&d.to_be_bytes());
                 }
-                Entry::InvokeDynamic(b, nt) => write2(out, 18, *b, *nt),
+                Entry::InvokeDynamic(b, nt) => write2(out, 18, b, nt),
             }
         }
     }
@@ -338,6 +469,15 @@ mod tests {
         assert_eq!(p.bootstrap_methods().len(), 1);
         p.invoke_dynamic("run", "()V", &bsm, &[]);
         assert_eq!(p.bootstrap_methods().len(), 2);
+    }
+
+    #[test]
+    fn utf8_encodes_only_when_needed() {
+        let mut p = ConstantPool::default();
+        assert_eq!(p.utf8("é"), p.utf8_bytes("é".as_bytes()));
+        let nul = p.utf8("a\0");
+        assert_ne!(nul, p.utf8_bytes(b"a\0"));
+        assert_eq!(nul, p.utf8_bytes(&[b'a', 0xC0, 0x80]));
     }
 
     #[test]
