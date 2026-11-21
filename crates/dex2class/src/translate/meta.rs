@@ -846,7 +846,7 @@ mod tests {
         let anon = b.class("La/Outer$1;", 0, anon_annos);
         b.0.classes = vec![anon, outer, member];
         let dex = b.0;
-        let t = Translator::new(&dex);
+        let t = Translator::new(&dex, &crate::translate::NoClassInfo);
 
         let cf = class_file(&t, &dex.classes[1]).unwrap();
         let entries: Vec<_> = cf
@@ -946,7 +946,7 @@ mod tests {
             vec![b.anno(VISIBILITY_RUNTIME, "LVisible;", vec![])],
         ];
         let dex = b.0;
-        let t = Translator::new(&dex);
+        let t = Translator::new(&dex, &crate::translate::NoClassInfo);
 
         let m = Method {
             method: text,

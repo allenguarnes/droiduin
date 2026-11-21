@@ -11,10 +11,36 @@ pub mod types;
 use crate::dex::{ClassDef, Dex};
 use crate::{Error, Result};
 
+/// What the translator needs to know about classes outside the dex being translated
+/// (the host JDK, the Droiduin framework, other dex files of the app).
+///
+/// Dex encodes `invoke-static` and `invoke-super` the same way for class and
+/// interface owners; the JVM needs `InterfaceMethodref` for interfaces.
+pub trait ClassInfo: Sync {
+    /// Whether the class with internal name `internal_name` (`java/util/Comparator`)
+    /// is an interface. Unknown classes answer `false`.
+    fn is_interface(&self, internal_name: &str) -> bool;
+}
+
+/// A [`ClassInfo`] that knows no external classes: every one is treated as a class.
+pub struct NoClassInfo;
+
+impl ClassInfo for NoClassInfo {
+    fn is_interface(&self, _: &str) -> bool {
+        false
+    }
+}
+
 /// Translates the classes of one dex. Build it once per dex and share it across
 /// threads: it holds the dex-wide tables that per-class translation needs.
 pub struct Translator<'a> {
     dex: &'a Dex,
+    /// Facts about classes defined outside `dex`.
+    #[expect(
+        dead_code,
+        reason = "codegen reads it for interface owners (in progress)"
+    )]
+    info: &'a dyn ClassInfo,
     /// `(enclosing type index, class def index)` of every nested class with an
     /// enclosing class or method, sorted. Dex records nesting only on the inner
     /// class; the JVM wants it on both sides.
@@ -22,7 +48,7 @@ pub struct Translator<'a> {
 }
 
 impl<'a> Translator<'a> {
-    pub fn new(dex: &'a Dex) -> Self {
+    pub fn new(dex: &'a Dex, info: &'a dyn ClassInfo) -> Self {
         let mut nested: Vec<(u32, u32)> = dex
             .classes
             .iter()
@@ -30,7 +56,7 @@ impl<'a> Translator<'a> {
             .filter_map(|(i, def)| Some((meta::enclosing_type(dex, def)?, i as u32)))
             .collect();
         nested.sort_unstable();
-        Translator { dex, nested }
+        Translator { dex, info, nested }
     }
 
     /// Translates class `class_idx` (index into `dex.classes`) to a JVM class file.

@@ -10,13 +10,18 @@ use std::{
     thread,
 };
 
-use dex2class::{dex::Dex, translate::Translator};
+use dex2class::{
+    dex::Dex,
+    translate::{NoClassInfo, Translator},
+};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::{Result, USAGE};
 
 pub fn run(args: &[String]) -> Result<()> {
-    let [input, output] = args else { return Err(USAGE.into()) };
+    let [input, output] = args else {
+        return Err(USAGE.into());
+    };
     let dexes = read_dexes(Path::new(input))?;
 
     let mut jar = ZipWriter::new(File::create(output)?);
@@ -78,17 +83,25 @@ fn read_dexes(path: &Path) -> Result<Vec<Dex>> {
 /// Translates every class of `dex` across all cores, in class order.
 fn translate_all(dex: &Dex) -> Vec<dex2class::Result<(String, Vec<u8>)>> {
     let n = dex.classes.len();
-    let translator = &Translator::new(dex);
-    let workers = thread::available_parallelism().map_or(1, |p| p.get()).min(n.max(1));
+    let translator = &Translator::new(dex, &NoClassInfo); // replaced by the JVM-backed ClassInfo next
+    let workers = thread::available_parallelism()
+        .map_or(1, |p| p.get())
+        .min(n.max(1));
     let mut results: Vec<_> = thread::scope(|s| {
         let handles: Vec<_> = (0..workers)
             .map(|w| {
                 s.spawn(move || {
-                    (w..n).step_by(workers).map(|i| (i, translator.translate_class(i))).collect::<Vec<_>>()
+                    (w..n)
+                        .step_by(workers)
+                        .map(|i| (i, translator.translate_class(i)))
+                        .collect::<Vec<_>>()
                 })
             })
             .collect();
-        handles.into_iter().flat_map(|h| h.join().expect("translate worker panicked")).collect()
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("translate worker panicked"))
+            .collect()
     });
     results.sort_unstable_by_key(|(i, _)| *i);
     results.into_iter().map(|(_, r)| r).collect()
