@@ -1,2 +1,12 @@
 Droiduin
 Copyright 2026 The Droiduin Authors
+
+This product includes software derived from the Android Open Source Project
+(https://source.android.com), licensed under the Apache License, Version 2.0.
+Derived files carry their original license header and a "Derived from AOSP"
+line naming the source path and tag (android-15.0.0_r36):
+
+  crates/apk/src/config/mod.rs          frameworks/base/libs/androidfw (ResourceTypes)
+  crates/apk/src/config/locale.rs       frameworks/base/libs/androidfw (LocaleData)
+  crates/apk/src/config/qualifiers.rs   frameworks/base/libs/androidfw (ResourceTypes)
+  crates/apk/src/config/locale_data.rs  frameworks/base/libs/androidfw (LocaleDataTables)
