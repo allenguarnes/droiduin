@@ -179,6 +179,27 @@ impl Type<'_> {
         self.dims == 0 && PRIMITIVES.contains(&self.name)
     }
 
+    /// Writes the erased, fully qualified name: type variables in `vars`
+    /// become their first bound, simple names become `java.lang` names.
+    pub fn erase(&self, vars: &[&TypeParam<'_>], out: &mut String) {
+        match vars.iter().find(|tp| tp.name == self.name) {
+            Some(tp) => match tp.bounds.first() {
+                Some(b) => b.erase(vars, out),
+                None => out.push_str("java.lang.Object"),
+            },
+            None if self.name.contains('.') || PRIMITIVES.contains(&self.name) => {
+                out.push_str(self.name)
+            }
+            None => {
+                out.push_str("java.lang.");
+                out.push_str(self.name);
+            }
+        }
+        for _ in 0..self.dims {
+            out.push_str("[]");
+        }
+    }
+
     /// Calls `f` on every type name inside this type, including type arguments.
     pub fn for_each_name<'s>(&'s self, f: &mut impl FnMut(&'s str)) {
         f(self.name);

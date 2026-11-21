@@ -1,7 +1,8 @@
 //! Generates stubs from three small signature files (a split package, an
 //! identical duplicate class, a host JDK package), compiles them with
-//! `javac`, and checks that a stub constructor fails before its handwritten
-//! superclass constructor runs. Skipped when `javac` is not on PATH.
+//! `javac`, checks that a stub constructor fails before its handwritten
+//! superclass constructor runs, and runs `apigen check` on the compiled
+//! handwritten class. Skipped when `javac` is not on PATH.
 
 use std::path::Path;
 use std::process::Command;
@@ -46,6 +47,7 @@ package a.base {
   public interface Listener extends java.util.EventListener {
     method public void on(@NonNull java.util.List<? extends java.lang.Number>, String...) throws java.io.IOException;
     method public default void off();
+    method public default int count();
     method public static a.base.Listener none();
     field public static final String NAME = "l\"é";
     field public static final a.base.Listener NONE;
@@ -53,6 +55,10 @@ package a.base {
 
   public class Handwritten {
     ctor public Handwritten(String);
+  }
+
+  public class Handwritten.Inner {
+    ctor public Handwritten.Inner(int);
   }
 
 }
@@ -133,7 +139,10 @@ fn generated_stubs_compile() {
     std::fs::write(
         src.join("a/base/Handwritten.java"),
         "package a.base;\npublic class Handwritten {\n    \
-         public Handwritten(String s) { System.out.print(\"super ran; \"); }\n}\n",
+         public Handwritten(String s) { System.out.print(\"super ran; \"); }\n    \
+         public void extra() {}\n    \
+         @droiduin.Internal public void internal() {}\n    \
+         public class Inner {\n        public Inner(int i) {}\n    }\n}\n",
     )
     .unwrap();
     let mut apigen = Command::new(env!("CARGO_BIN_EXE_apigen"));
@@ -166,8 +175,22 @@ fn generated_stubs_compile() {
         child.contains("throw new droiduin.NotImplemented(\"a.sub.Child#size()\");"),
         "{child}"
     );
+    // A void default is a no-op; a non-void default still throws.
+    let listener = std::fs::read_to_string(gen_dir.join("a/base/Listener.java")).unwrap();
+    assert!(
+        listener.contains("public default void off() {\n    }\n"),
+        "{listener}"
+    );
+    assert!(
+        listener.contains(
+            "public default int count() {\n        \
+             throw new droiduin.NotImplemented(\"a.base.Listener#count()\");"
+        ),
+        "{listener}"
+    );
     let hidden = std::fs::read_to_string(gen_dir.join("a/base/Hidden.java")).unwrap();
     assert!(hidden.contains("protected Hidden() {"), "{hidden}");
+    assert!(hidden.contains("public abstract int size();"), "{hidden}");
     let stream = std::fs::read_to_string(gen_dir.join("a/sub/Stream.java")).unwrap();
     assert!(
         stream.contains(
@@ -197,7 +220,8 @@ fn generated_stubs_compile() {
     ]);
     javac
         .arg(&classes)
-        .arg(not_impl)
+        .arg(&not_impl)
+        .arg(not_impl.with_file_name("Internal.java"))
         .arg(src.join("a/base/Handwritten.java"));
     for dir in ["a/base", "a/sub"] {
         for f in std::fs::read_dir(gen_dir.join(dir)).unwrap() {
@@ -225,5 +249,28 @@ fn generated_stubs_compile() {
         "a.sub.HandSub#<init>()",
         "{}",
         String::from_utf8_lossy(&out.stderr)
+    );
+
+    // The inner class constructor's enclosing instance is not a parameter;
+    // `extra()` is a warning, `internal()` is exempt.
+    let mut check = Command::new(env!("CARGO_BIN_EXE_apigen"));
+    check.arg("check").arg(&src).arg(&classes);
+    for name in ["base.txt", "sub.txt", "host.txt"] {
+        check.arg(root.join(name));
+    }
+    let out = check.output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.starts_with(
+            "  extra    a.base.Handwritten#extra()\n\
+             apigen check: 1 handwritten classes, 2 types, 2 members (0 inherited): \
+             0 missing, 0 mismatched, 1 extra (warning)"
+        ),
+        "{stdout}"
     );
 }

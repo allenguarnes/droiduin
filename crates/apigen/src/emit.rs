@@ -2,7 +2,9 @@
 //! inside their enclosing class. Method and constructor bodies throw
 //! `droiduin.NotImplemented` with the member's erased signature; a
 //! constructor that passes default arguments to `super(...)` throws it from
-//! the first argument instead. Files are rendered and written in parallel.
+//! the first argument instead. Interface default methods returning `void`
+//! get an empty body: callback interfaces rely on no-op defaults. Files are
+//! rendered and written in parallel.
 
 use std::fmt::Write as _;
 use std::io;
@@ -10,9 +12,7 @@ use std::ops::AddAssign;
 use std::path::Path;
 
 use crate::hierarchy::{Hierarchy, SuperCall, default_value};
-use crate::model::{
-    Annotation, Api, Class, Field, Kind, Method, Mods, PRIMITIVES, Type, TypeParam,
-};
+use crate::model::{Annotation, Api, Class, Field, Kind, Method, Mods, Type, TypeParam};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct Stats {
@@ -45,11 +45,7 @@ pub(crate) fn emit(api: &Api<'_>, src_dir: &Path, out_dir: &Path) -> Result<Stat
     for pkg in &api.packages {
         let rel = pkg.name.replace('.', "/");
         for class in pkg.classes.iter().filter(|c| !c.name.contains('.')) {
-            if src_dir
-                .join(&rel)
-                .join(format!("{}.java", class.name))
-                .exists()
-            {
+            if is_handwritten(src_dir, &rel, class.name) {
                 stats.handwritten += 1;
             } else {
                 work.push((pkg.name, class));
@@ -100,6 +96,12 @@ pub(crate) fn emit(api: &Api<'_>, src_dir: &Path, out_dir: &Path) -> Result<Stat
         stats += r.map_err(io_err)?;
     }
     Ok(stats)
+}
+
+/// Whether `src_dir` has a handwritten file for the top-level class
+/// `name` in the package directory `rel` (e.g. `android/app`).
+pub(crate) fn is_handwritten(src_dir: &Path, rel: &str, name: &str) -> bool {
+    src_dir.join(rel).join(format!("{name}.java")).exists()
 }
 
 struct Writer<'w, 'm, 'a> {
@@ -406,6 +408,16 @@ impl<'a> Writer<'_, '_, 'a> {
             return;
         }
         self.out.push_str(" {\n");
+        let void_default = owner.kind == Kind::Interface
+            && m.mods.has(Mods::DEFAULT)
+            && m.ret
+                .as_ref()
+                .is_some_and(|r| r.name == "void" && r.dims == 0);
+        if void_default {
+            self.indent(depth);
+            self.out.push_str("}\n");
+            return;
+        }
         let member = if m.ret.is_some() { m.name } else { "<init>" };
         let mut sig = format!("{qname}#{member}(");
         let mut vars: Vec<&TypeParam<'a>> = m.type_params.iter().collect();
@@ -414,7 +426,7 @@ impl<'a> Writer<'_, '_, 'a> {
             if i > 0 {
                 sig.push(',');
             }
-            erase(&p.ty, &vars, &mut sig);
+            p.ty.erase(&vars, &mut sig);
             if p.varargs {
                 sig.push_str("...");
             }
@@ -430,24 +442,5 @@ impl<'a> Writer<'_, '_, 'a> {
         writeln!(self.out, "throw new droiduin.NotImplemented(\"{sig}\");").unwrap();
         self.indent(depth);
         self.out.push_str("}\n");
-    }
-}
-
-/// Erased, fully qualified type name: type variables become their first
-/// bound, simple names become `java.lang` names.
-fn erase(t: &Type<'_>, vars: &[&TypeParam<'_>], out: &mut String) {
-    match vars.iter().find(|tp| tp.name == t.name) {
-        Some(tp) => match tp.bounds.first() {
-            Some(b) => erase(b, vars, out),
-            None => out.push_str("java.lang.Object"),
-        },
-        None if t.name.contains('.') || PRIMITIVES.contains(&t.name) => out.push_str(t.name),
-        None => {
-            out.push_str("java.lang.");
-            out.push_str(t.name);
-        }
-    }
-    for _ in 0..t.dims {
-        out.push_str("[]");
     }
 }

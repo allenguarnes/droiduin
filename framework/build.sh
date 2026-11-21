@@ -2,6 +2,8 @@
 # Builds target/framework/framework.jar: handwritten framework/src plus the
 # stubs apigen generates into framework/gen from the AOSP API files that
 # make up the public SDK (android.jar). Files are cached in target/aosp.
+# After javac, `apigen check` fails the build when a handwritten class lacks
+# or changes an API member, and warns about extra public members.
 set -eu
 cd "$(dirname "$0")/.."
 tag=android-15.0.0_r36
@@ -69,6 +71,8 @@ rm -rf "$out/classes" "$out/framework.jar" && mkdir -p "$out/classes"
 find framework/src framework/gen -name '*.java' > "$out/sources.txt"
 javac --release 21 -XDstringConcat=inline -encoding UTF-8 -implicit:none -Xmaxerrs 100000 \
     -d "$out/classes" "@$out/sources.txt"
+# shellcheck disable=SC2086
+(IFS=$nl; cargo run -q -p apigen --release -- check framework/src "$out/classes" $files)
 jar --create --file "$out/framework.jar" -C "$out/classes" .
 
 ms=$(( ($(date +%s%N) - start) / 1000000 ))
