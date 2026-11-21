@@ -27,6 +27,8 @@ pub(crate) struct Assets {
 }
 
 struct Apk {
+    /// The APK's path: the process-wide key of its decoded images.
+    path: Arc<str>,
     /// `resources.arsc`, borrowed by `Assets::tables`. Never mutated or replaced.
     arsc: Box<[u8]>,
     zip: Mutex<ZipArchive<File>>,
@@ -61,6 +63,7 @@ impl Assets {
                 bytes.into_boxed_slice()
             };
             apks.push(Apk {
+                path: path.as_str().into(),
                 arsc,
                 zip: Mutex::new(zip),
                 xml: Mutex::new(HashMap::new()),
@@ -100,25 +103,45 @@ impl Assets {
         t.bags.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
-    /// The bytes of file `path` in the APK with `cookie`, decompressed once
-    /// and cached.
-    pub fn file(&self, cookie: usize, path: &str) -> Result<Arc<[u8]>, String> {
-        let apk = self
-            .apks
+    fn apk(&self, cookie: usize) -> Result<&Apk, String> {
+        self.apks
             .get(cookie)
-            .ok_or_else(|| format!("bad asset cookie {cookie}"))?;
+            .ok_or_else(|| format!("bad asset cookie {cookie}"))
+    }
+
+    /// The bytes of XML file `path` in the APK with `cookie`, decompressed
+    /// once and cached.
+    pub fn file(&self, cookie: usize, path: &str) -> Result<Arc<[u8]>, String> {
+        let apk = self.apk(cookie)?;
         let mut cache = apk.xml.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(bytes) = cache.get(path) {
             return Ok(bytes.clone());
         }
-        let mut zip = apk.zip.lock().unwrap_or_else(|e| e.into_inner());
+        let bytes = apk.read(path)?;
+        cache.insert(path.to_owned(), bytes.clone());
+        Ok(bytes)
+    }
+
+    /// The bytes of file `path` in the APK with `cookie`, uncached (images
+    /// are cached decoded instead).
+    pub fn read(&self, cookie: usize, path: &str) -> Result<Arc<[u8]>, String> {
+        self.apk(cookie)?.read(path)
+    }
+
+    /// The path of the APK with `cookie`.
+    pub fn apk_path(&self, cookie: usize) -> Result<&Arc<str>, String> {
+        Ok(&self.apk(cookie)?.path)
+    }
+}
+
+impl Apk {
+    fn read(&self, path: &str) -> Result<Arc<[u8]>, String> {
+        let mut zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
         let mut f = zip.by_name(path).map_err(|e| format!("{path}: {e}"))?;
         let mut bytes = Vec::with_capacity(f.size() as usize);
         f.read_to_end(&mut bytes)
             .map_err(|e| format!("{path}: {e}"))?;
-        let bytes: Arc<[u8]> = bytes.into();
-        cache.insert(path.to_owned(), bytes.clone());
-        Ok(bytes)
+        Ok(bytes.into())
     }
 }
 

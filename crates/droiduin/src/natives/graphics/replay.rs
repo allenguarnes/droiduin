@@ -1,19 +1,24 @@
 //! Replays a `droiduin.graphics.DisplayList` op buffer into a Skia canvas.
 //!
 //! The format is defined in `framework/src/droiduin/graphics/Op.java` (op layouts) and
-//! `Paint.write` / `Shader.writeGradient` / `Path.write` (records). Every read is bounds- and
-//! range-checked, so a malformed buffer yields [`Malformed`] and never a panic. Replay allocates
-//! nothing besides Skia objects (paths, shaders); paint slots and scratch buffers are reused.
+//! `Paint.write` / `Shader.writeGradient` / `BitmapShader.write` / `Path.write` (records).
+//! Every read is bounds- and range-checked, so a malformed buffer yields [`Malformed`] and never
+//! a panic. Replay allocates nothing besides Skia objects (paths, shaders); paint slots and
+//! scratch buffers are reused.
+//!
+//! Bitmaps come from the list's object table: ops name an index into `images`, which the JNI
+//! entry fills from the bitmap handles once per replay (an image refcount each, no pixel copy).
+//! `None` is a bitmap recycled after recording; its draws are skipped.
 
 use std::cell::RefCell;
 use std::fmt;
 
-use skia_safe::canvas::{PointMode, SaveLayerRec};
+use skia_safe::canvas::{PointMode, SaveLayerRec, SrcRectConstraint, lattice::Lattice};
 use skia_safe::gradient::{Colors, Gradient, Interpolation, shaders};
 use skia_safe::{
-    BlendMode, Canvas, ClipOp, Color, Color4f, ColorFilter, Font, M44, Matrix, Paint, PaintCap,
-    PaintJoin, PaintStyle, Path, PathBuilder, PathFillType, Point, RRect, Rect, Shader, TileMode,
-    color_filters,
+    BlendMode, Canvas, ClipOp, Color, Color4f, ColorFilter, FilterMode, Font, Image, M44, Matrix,
+    MipmapMode, Paint, PaintCap, PaintJoin, PaintStyle, Path, PathBuilder, PathFillType, Point,
+    RRect, Rect, SamplingOptions, Shader, TileMode, color_filters,
 };
 
 use super::text::{self, FontKey, Layout};
@@ -47,7 +52,20 @@ mod op {
     pub const DRAW_PATH: u8 = 23;
     pub const DRAW_TEXT: u8 = 24;
     pub const PAINT: u8 = 25;
+    pub const DRAW_IMAGE_RECT: u8 = 26;
+    pub const DRAW_IMAGE_LATTICE: u8 = 27;
 }
+
+/// `Paint.FILTER_BITMAP_FLAG`.
+const FILTER_BITMAP_FLAG: i32 = 2;
+/// Shader record kind of `BitmapShader`.
+const SHADER_IMAGE: i32 = 4;
+const TILE_MODES: [TileMode; 4] = [
+    TileMode::Clamp,
+    TileMode::Repeat,
+    TileMode::Mirror,
+    TileMode::Decal,
+];
 
 /// `SkBlendMode` by ordinal (`android.graphics.BlendMode` uses the same order).
 const BLEND_MODES: [BlendMode; 29] = [
@@ -179,6 +197,17 @@ struct Slot {
     align: u8,
     /// Letter spacing in pixels.
     spacing: f32,
+    /// Bilinear bitmap sampling (`FILTER_BITMAP_FLAG`).
+    filter: bool,
+}
+
+fn sampling(filter: bool) -> SamplingOptions {
+    let mode = if filter {
+        FilterMode::Linear
+    } else {
+        FilterMode::Nearest
+    };
+    SamplingOptions::new(mode, MipmapMode::None)
 }
 
 /// Paint slots and scratch buffers, reused across replays on a thread.
@@ -188,6 +217,9 @@ struct Replayer {
     colors: Vec<Color4f>,
     floats: Vec<f32>,
     points: Vec<Point>,
+    divs: Vec<i32>,
+    /// The paint of image ops recorded without one.
+    plain: Paint,
     layout: Layout,
 }
 
@@ -199,11 +231,14 @@ impl Default for Replayer {
                 font: None,
                 align: 0,
                 spacing: 0.0,
+                filter: false,
             }),
             defined: 0,
             colors: Vec::new(),
             floats: Vec::new(),
             points: Vec::new(),
+            divs: Vec::new(),
+            plain: Paint::default(),
             layout: Layout::default(),
         }
     }
@@ -213,9 +248,14 @@ thread_local! {
     static REPLAYER: RefCell<Replayer> = RefCell::default();
 }
 
-/// Replays `ops` into `canvas`. The list's save count 1 and identity matrix map to the canvas
-/// state on entry, which is restored on return, success or not.
-pub(crate) fn replay(ops: &[u8], canvas: &Canvas) -> Result<(), Malformed> {
+/// Replays `ops` into `canvas`, with `images` as the list's object table. The list's save count 1
+/// and identity matrix map to the canvas state on entry, which is restored on return, success or
+/// not.
+pub(crate) fn replay(
+    ops: &[u8],
+    images: &[Option<Image>],
+    canvas: &Canvas,
+) -> Result<(), Malformed> {
     REPLAYER.with_borrow_mut(|r| {
         r.defined = 0;
         let base = canvas.save();
@@ -224,7 +264,7 @@ pub(crate) fn replay(ops: &[u8], canvas: &Canvas) -> Result<(), Malformed> {
         let mut result = Ok(());
         while rd.pos < ops.len() {
             let at = rd.pos;
-            if r.op(&mut rd, canvas, base, &initial).is_err() {
+            if r.op(&mut rd, images, canvas, base, &initial).is_err() {
                 result = Err(Malformed { offset: at });
                 break;
             }
@@ -243,7 +283,23 @@ impl Replayer {
         }
     }
 
-    fn op(&mut self, rd: &mut Reader, canvas: &Canvas, base: usize, initial: &M44) -> R<()> {
+    /// The paint of an image op's `slot + 1` header arg (0: none).
+    fn image_paint(&self, arg: usize) -> R<Option<&Slot>> {
+        if arg == 0 {
+            Ok(None)
+        } else {
+            self.slot(arg - 1).map(Some)
+        }
+    }
+
+    fn op(
+        &mut self,
+        rd: &mut Reader,
+        images: &[Option<Image>],
+        canvas: &Canvas,
+        base: usize,
+        initial: &M44,
+    ) -> R<()> {
         let header = rd.i()? as u32;
         let code = header as u8;
         let arg = (header >> 8) as usize;
@@ -395,11 +451,52 @@ impl Replayer {
                     &slot.paint,
                 );
             }
+            op::DRAW_IMAGE_RECT => {
+                let image = object(images, rd.i()?)?;
+                let (src, dst) = (rd.rect()?, rd.rect()?);
+                let slot = self.image_paint(arg)?;
+                if let Some(image) = image {
+                    canvas.draw_image_rect_with_sampling_options(
+                        image,
+                        Some((&src, SrcRectConstraint::Fast)),
+                        dst,
+                        sampling(slot.is_some_and(|s| s.filter)),
+                        slot.map_or(&self.plain, |s| &s.paint),
+                    );
+                }
+            }
+            op::DRAW_IMAGE_LATTICE => {
+                let image = object(images, rd.i()?)?;
+                let nx = rd.count(4)?;
+                let ny = rd.count(4)?;
+                let dst = rd.rect()?;
+                self.divs.clear();
+                for _ in 0..nx + ny {
+                    self.divs.push(rd.i()?);
+                }
+                let slot = self.image_paint(arg)?;
+                if let Some(image) = image {
+                    let (x_divs, y_divs) = self.divs.split_at(nx);
+                    let lattice = Lattice {
+                        x_divs,
+                        y_divs,
+                        rect_types: None,
+                        bounds: None,
+                        colors: None,
+                    };
+                    let filter = if slot.is_some_and(|s| s.filter) {
+                        FilterMode::Linear
+                    } else {
+                        FilterMode::Nearest
+                    };
+                    canvas.draw_image_lattice(image, &lattice, dst, filter, slot.map(|s| &s.paint));
+                }
+            }
             op::PAINT => {
                 if arg >= SLOTS {
                     return Err(Bad);
                 }
-                self.read_paint(rd, arg)?;
+                self.read_paint(rd, images, arg)?;
                 self.defined |= 1 << arg;
             }
             _ => return Err(Bad),
@@ -408,7 +505,7 @@ impl Replayer {
     }
 
     /// Decodes a paint record (`Paint.write`) into slot `s`.
-    fn read_paint(&mut self, rd: &mut Reader, s: usize) -> R<()> {
+    fn read_paint(&mut self, rd: &mut Reader, images: &[Option<Image>], s: usize) -> R<()> {
         let color = rd.i()? as u32;
         let flags = rd.i()?;
         let packed = rd.i()?;
@@ -449,13 +546,14 @@ impl Replayer {
             0 => BlendMode::SrcOver,
             b => pick(&BLEND_MODES, b - 1)?,
         };
-        let shader = self.read_shader(rd)?;
+        let shader = self.read_shader(rd, images)?;
         let filter = read_color_filter(rd)?;
         let font = text::font(key).ok_or(Bad)?;
 
         let slot = &mut self.slots[s];
         slot.spacing *= key.size * key.scale_x;
         slot.align = align as u8;
+        slot.filter = flags & FILTER_BITMAP_FLAG != 0;
         slot.font = Some(font);
         let p = &mut slot.paint;
         p.reset();
@@ -473,21 +571,21 @@ impl Replayer {
         Ok(())
     }
 
-    /// Decodes a shader record (`Shader.writeGradient`, or kind 0 for none).
-    fn read_shader(&mut self, rd: &mut Reader) -> R<Option<Shader>> {
+    /// Decodes a shader record (`Shader.writeGradient`, `BitmapShader.write`, or kind 0 for
+    /// none).
+    fn read_shader(&mut self, rd: &mut Reader, images: &[Option<Image>]) -> R<Option<Shader>> {
         let kind = rd.i()?;
         if kind == 0 {
             return Ok(None);
         }
-        let tile = pick(
-            &[
-                TileMode::Clamp,
-                TileMode::Repeat,
-                TileMode::Mirror,
-                TileMode::Decal,
-            ],
-            rd.i()?,
-        )?;
+        if kind == SHADER_IMAGE {
+            let image = object(images, rd.i()?)?;
+            let tiles = (pick(&TILE_MODES, rd.i()?)?, pick(&TILE_MODES, rd.i()?)?);
+            let filter = rd.bool()?;
+            let matrix = if rd.bool()? { Some(rd.matrix()?) } else { None };
+            return Ok(image.and_then(|i| i.to_shader(tiles, sampling(filter), matrix.as_ref())));
+        }
+        let tile = pick(&TILE_MODES, rd.i()?)?;
         let n = rd.count(4)?;
         let g = [rd.f()?, rd.f()?, rd.f()?, rd.f()?];
         let matrix = if rd.bool()? { Some(rd.matrix()?) } else { None };
@@ -521,6 +619,15 @@ impl Replayer {
             _ => return Err(Bad),
         })
     }
+}
+
+/// Entry `i` of the object table; `Ok(None)` for a recycled bitmap.
+fn object(images: &[Option<Image>], i: i32) -> R<Option<&Image>> {
+    usize::try_from(i)
+        .ok()
+        .and_then(|i| images.get(i))
+        .map(Option::as_ref)
+        .ok_or(Bad)
 }
 
 fn clip_op(rd: &mut Reader) -> R<ClipOp> {
@@ -639,8 +746,12 @@ mod tests {
 
     /// Replays `ops` onto a 64x64 surface; returns the result and ARGB pixels.
     fn render(ops: &[u8]) -> (Result<(), Malformed>, Vec<u32>) {
+        render_with(ops, &[])
+    }
+
+    fn render_with(ops: &[u8], images: &[Option<Image>]) -> (Result<(), Malformed>, Vec<u32>) {
         let mut s = surfaces::raster_n32_premul((64, 64)).unwrap();
-        let r = replay(ops, s.canvas());
+        let r = replay(ops, images, s.canvas());
         assert_eq!(s.canvas().save_count(), 1, "replay must restore the canvas");
         let pm = s.peek_pixels().unwrap();
         let px = (0..64 * 64)
@@ -696,6 +807,57 @@ mod tests {
             left >> 16 & 0xFF > 0xC0 && right & 0xFF > 0xC0,
             "{left:08x} {right:08x}"
         );
+    }
+
+    /// A 4x4 image: left half red, right half blue.
+    fn halves() -> Image {
+        let mut s = surfaces::raster_n32_premul((4, 4)).unwrap();
+        s.canvas().clear(Color::RED);
+        let mut p = Paint::default();
+        p.set_color(Color::BLUE);
+        s.canvas().draw_rect(Rect::new(2.0, 0.0, 4.0, 4.0), &p);
+        s.image_snapshot()
+    }
+
+    #[test]
+    fn draws_images_from_the_object_table() {
+        let mut o = Ops::default();
+        // Nearest-sampled 8x scale-up into the top-left quadrant.
+        o.op(op::DRAW_IMAGE_RECT, 0).i(0);
+        for v in [0.0, 0.0, 4.0, 4.0, 0.0, 0.0, 32.0, 32.0] {
+            o.f(v);
+        }
+        // A lattice with one stretchable column and row, 1 px fixed borders.
+        o.op(op::DRAW_IMAGE_LATTICE, 0).i(0).i(2).i(2);
+        o.f(32.0).f(32.0).f(64.0).f(64.0).i(1).i(3).i(1).i(3);
+        // A recycled bitmap draws nothing.
+        o.op(op::DRAW_IMAGE_RECT, 0).i(1);
+        for v in [0.0, 0.0, 4.0, 4.0, 0.0, 32.0, 32.0, 64.0] {
+            o.f(v);
+        }
+        let (red, blue) = (0xFFFF0000, 0xFF0000FF);
+        let (r, px) = render_with(&o.0, &[Some(halves()), None]);
+        assert_eq!(r, Ok(()));
+        let at = |x: usize, y: usize| px[y * 64 + x];
+        assert_eq!((at(4, 4), at(28, 28)), (red, blue));
+        assert_eq!(
+            (at(32, 32), at(63, 63)),
+            (red, blue),
+            "fixed lattice corners"
+        );
+        assert_eq!(
+            (at(40, 48), at(56, 48)),
+            (red, blue),
+            "stretched middle column halves"
+        );
+        assert_eq!(at(10, 40), 0, "recycled bitmap skipped");
+
+        let mut bad = Ops::default();
+        bad.op(op::DRAW_IMAGE_RECT, 0).i(2);
+        for _ in 0..8 {
+            bad.f(0.0);
+        }
+        assert_eq!(render_with(&bad.0, &[None]).0, Err(Malformed { offset: 0 }));
     }
 
     #[test]

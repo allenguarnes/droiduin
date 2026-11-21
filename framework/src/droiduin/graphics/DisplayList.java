@@ -1,5 +1,6 @@
 package droiduin.graphics;
 
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -16,17 +17,33 @@ import java.nio.ByteOrder;
  * {@link Op#PAINT} op (re)defines a slot only when the paint is new to the list or changed since
  * it was last written. Views reuse a handful of paints, so most draw ops carry no paint data.
  *
+ * <p>Bitmaps go into a per-recording object table: ops name an index, and replay receives the
+ * table as native bitmap handles in the same call, so a frame copies no pixels. A bitmap caches
+ * its index for the current recording, so drawing it again costs no lookup.
+ *
  * <p>Not thread-safe: record on one thread, then hand the buffer (or the Picture) over.
  */
 public final class DisplayList {
     /** Number of paint slots replay keeps. */
     public static final int PAINT_SLOTS = 16;
 
+    /**
+     * Guards native bitmap handles: held while a replay reads the object table and while a
+     * bitmap frees its handle, so a concurrent {@code recycle()} cannot free a handle in use.
+     */
+    public static final Object HANDLE_LOCK = new Object();
+
     private ByteBuffer mBuf;
     private final Canvas mCanvas;
     private boolean mRecording;
     private int mWidth;
     private int mHeight;
+
+    private Bitmap[] mObjects = new Bitmap[8];
+    private long[] mHandles = new long[8];
+    private int mObjectCount;
+    /** Bumped per recording; keys the bitmaps' cached object table indices. */
+    private int mGeneration;
 
     private final Object[] mSlotKey = new Object[PAINT_SLOTS];
     private final int[] mSlotVersion = new int[PAINT_SLOTS];
@@ -49,6 +66,9 @@ public final class DisplayList {
         mWidth = width;
         mHeight = height;
         mBuf.clear();
+        java.util.Arrays.fill(mObjects, 0, mObjectCount, null);
+        mObjectCount = 0;
+        mGeneration++;
         java.util.Arrays.fill(mSlotKey, null);
         mEvict = 0;
         mCanvas.beginList(width, height);
@@ -81,7 +101,48 @@ public final class DisplayList {
      * @throws IllegalArgumentException if the buffer is malformed
      */
     public long recordPicture() {
-        return nRecordPicture(mBuf, mBuf.position(), mWidth, mHeight);
+        synchronized (HANDLE_LOCK) {
+            int n = fillHandles();
+            return nRecordPicture(mBuf, mBuf.position(), mHandles, n, mWidth, mHeight);
+        }
+    }
+
+    /** Recorded object table entries. */
+    public int objectCount() {
+        return mObjectCount;
+    }
+
+    /**
+     * Writes the native handle of every object table entry into {@link #handles} (0 for a
+     * recycled bitmap) and returns the count. Call with {@link #HANDLE_LOCK} held, and keep it
+     * held until the replay that uses them returns.
+     */
+    public int fillHandles() {
+        for (int i = 0; i < mObjectCount; i++) {
+            mHandles[i] = mObjects[i].nativeHandle();
+        }
+        return mObjectCount;
+    }
+
+    /** The object table handles {@link #fillHandles} wrote. */
+    public long[] handles() {
+        return mHandles;
+    }
+
+    /** Object table index of {@code bitmap} in this recording, adding it if new. */
+    public int object(Bitmap bitmap) {
+        int i = bitmap.listIndex(this, mGeneration);
+        if (i >= 0) {
+            return i;
+        }
+        i = mObjectCount++;
+        if (i == mObjects.length) {
+            mObjects = java.util.Arrays.copyOf(mObjects, i * 2);
+            mHandles = new long[i * 2];
+        }
+        mObjects[i] = bitmap;
+        bitmap.setListIndex(this, mGeneration, i);
+        return i;
     }
 
     public static void freePicture(long picture) {
@@ -177,7 +238,8 @@ public final class DisplayList {
         return -1 - s;
     }
 
-    private static native long nRecordPicture(ByteBuffer ops, int size, int width, int height);
+    private static native long nRecordPicture(ByteBuffer ops, int size, long[] objects,
+            int objectCount, int width, int height);
 
     private static native void nFreePicture(long picture);
 }

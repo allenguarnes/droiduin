@@ -1,7 +1,7 @@
 package droiduin.graphics;
 
 /**
- * Op codes of a {@link DisplayList}; must match {@code natives/graphics/ops.rs}. Words after the
+ * Op codes of a {@link DisplayList}; must match {@code natives/graphics/replay.rs}. Words after the
  * header are 4-byte ints (i) or floats (f). "slot" is the header arg.
  *
  * <pre>
@@ -25,13 +25,21 @@ package droiduin.graphics;
  * DRAW_POINTS         i mode (0 points, 1 lines), i n, f[n] (x, y pairs)
  * DRAW_PATH           path
  * DRAW_TEXT           f x y, i n, u16[n] padded to 4
+ * DRAW_IMAGE_RECT     i object, f src l t r b, f dst l t r b; slot = paint slot + 1, 0 for none
+ * DRAW_IMAGE_LATTICE  i object, i nx, i ny, f dst l t r b, i[nx] xDivs, i[ny] yDivs (nine-patch
+ *                     stretch pairs, as Skia's lattice); slot = paint slot + 1, 0 for none
  * PAINT               paint record, defines slot:
  *                     i argb, i flags (Paint flags), i style | cap << 2 | join << 4 | align << 6
  *                     | (blendMode + 1) << 8, f strokeWidth miter textSize textScaleX textSkewX
  *                     letterSpacing, i typeface, shader, colorFilter
- * shader: i kind (0 none, SHADER_*), then i tile, i n, f[4] geometry (linear x0 y0 x1 y1,
- *         radial cx cy r -, sweep cx cy - -), i hasMatrix [f[9]], i[n] colors, i hasPos [f[n]]
+ * shader: i kind (0 none, SHADER_*), then for gradients i tile, i n, f[4] geometry (linear
+ *         x0 y0 x1 y1, radial cx cy r -, sweep cx cy - -), i hasMatrix [f[9]], i[n] colors,
+ *         i hasPos [f[n]]; for SHADER_IMAGE i object, i tileX, i tileY, i filter,
+ *         i hasMatrix [f[9]]
  * colorFilter: i kind (0 none, 1 blend), then i argb, i blendMode
+ *
+ * object: index into the list's object table (bitmaps), passed to replay as native handles;
+ *         images are drawn with nearest sampling unless the paint has FILTER_BITMAP_FLAG.
  *
  * path:  i fillType, i nVerbs, i nCoords, u8[nVerbs] padded to 4, f[nCoords]
  *        verbs MOVE(x y) LINE(x y) QUAD(x1 y1 x2 y2) CONIC(x1 y1 x2 y2 w) CUBIC(6) CLOSE
@@ -65,6 +73,8 @@ public final class Op {
     public static final int DRAW_PATH = 23;
     public static final int DRAW_TEXT = 24;
     public static final int PAINT = 25;
+    public static final int DRAW_IMAGE_RECT = 26;
+    public static final int DRAW_IMAGE_LATTICE = 27;
 
     public static final int VERB_MOVE = 0;
     public static final int VERB_LINE = 1;
@@ -77,4 +87,5 @@ public final class Op {
     public static final int SHADER_LINEAR = 1;
     public static final int SHADER_RADIAL = 2;
     public static final int SHADER_SWEEP = 3;
+    public static final int SHADER_IMAGE = 4;
 }

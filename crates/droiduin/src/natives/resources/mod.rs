@@ -22,6 +22,7 @@ use jni::objects::{JClass, JIntArray, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jlong, jsize, jstring};
 use jni::{JNIEnv, NativeMethod};
 
+use super::graphics::bitmap;
 use assets::Assets;
 use style::{STYLE_NUM_ENTRIES, Scratch, Selected, Theme};
 use xml::XmlState;
@@ -93,6 +94,11 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 get_identifier
             ),
             m!("nativeOpenXml", "(JILjava/lang/String;I)J", open_xml),
+            m!(
+                "nativeDecodeImage",
+                "(JILjava/lang/String;II[I)J",
+                decode_image
+            ),
             m!("nativeThemeCreate", "(J)J", theme_create),
             m!("nativeThemeDestroy", "(J)V", theme_destroy),
             m!("nativeThemeApplyStyle", "(JIZ)Z", theme_apply_style),
@@ -358,6 +364,55 @@ extern "system" fn open_xml(
             0
         }
     }
+}
+
+/// Decodes image file `path` of the APK with `cookie` through the process-wide
+/// image cache (`graphics::bitmap::decode_shared`). Returns a `Bitmap` handle
+/// and fills `out` as `BitmapFactory.nDecode`; throws `FileNotFoundException`
+/// if the file is missing, returns 0 if it is not a supported image.
+#[allow(clippy::too_many_arguments)]
+extern "system" fn decode_image(
+    mut env: JNIEnv,
+    _: JClass,
+    h: jlong,
+    cookie: jint,
+    path: JString,
+    in_density: jint,
+    target_density: jint,
+    out: JIntArray,
+) -> jlong {
+    let Ok(path) = env.get_string(&path).map(String::from) else {
+        return 0;
+    };
+    // SAFETY: Java passes its live AssetManager handle.
+    let assets = unsafe { assets(h) };
+    let Some(cookie) = usize::try_from(cookie - 1).ok() else {
+        throw(
+            &mut env,
+            "java/io/FileNotFoundException",
+            "bad asset cookie",
+        );
+        return 0;
+    };
+    let apk = match assets.apk_path(cookie) {
+        Ok(p) => p.clone(),
+        Err(e) => {
+            throw(&mut env, "java/io/FileNotFoundException", &e);
+            return 0;
+        }
+    };
+    let mut missing = None;
+    let decoded = bitmap::decode_shared(&apk, &path, in_density, target_density, || {
+        assets
+            .read(cookie, &path)
+            .map_err(|e| missing = Some(e))
+            .ok()
+    });
+    if let Some(e) = missing {
+        throw(&mut env, "java/io/FileNotFoundException", &e);
+        return 0;
+    }
+    bitmap::hand_over(&mut env, decoded, &out)
 }
 
 extern "system" fn theme_create(_: JNIEnv, _: JClass, h: jlong) -> jlong {

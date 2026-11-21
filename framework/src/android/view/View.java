@@ -34,8 +34,9 @@ import droiduin.view.AttachInfo;
 /**
  * The basic building block of the UI. A lean port of AOSP's View: measure, layout and draw
  * passes, padding, visibility and state flags, click, long click and touch handling, focus
- * basics, and {@code View.post}. Layout direction is always LTR. Backgrounds are colors (a
- * {@code Drawable} background is kept and drawn, but XML drawables are not loaded yet).
+ * basics, and {@code View.post}. Layout direction is always LTR. Backgrounds are plain colors
+ * (drawn without a Drawable) or Drawables that follow the drawable state and pad the view; a
+ * foreground Drawable fills the view.
  * Transforms are limited to translation and alpha; there is no RenderNode, so every frame
  * redraws the whole tree. Members without a body here throw {@link droiduin.NotImplemented}.
  */
@@ -294,6 +295,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         android.R.attr.onClick,
         android.R.attr.contentDescription,
         android.R.attr.duplicateParentState,
+        android.R.attr.foreground,
     };
     private static final int A_ID = 0;
     private static final int A_TAG = 1;
@@ -323,6 +325,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int A_ON_CLICK = 25;
     private static final int A_CONTENT_DESCRIPTION = 26;
     private static final int A_DUPLICATE_PARENT_STATE = 27;
+    private static final int A_FOREGROUND = 28;
 
     private static final java.util.concurrent.atomic.AtomicInteger sNextGeneratedId =
             new java.util.concurrent.atomic.AtomicInteger(1);
@@ -373,6 +376,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private android.graphics.drawable.Drawable mBackground;
     /** Background color, used when there is no background Drawable; 0 draws nothing. */
     private int mBackgroundColor;
+    private android.content.res.ColorStateList mBackgroundTint;
+    private android.graphics.PorterDuff.Mode mBackgroundTintMode;
+    private android.graphics.drawable.Drawable mForeground;
     private CharSequence mContentDescription;
     private int[] mDrawableState;
 
@@ -520,6 +526,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                 case A_DUPLICATE_PARENT_STATE:
                     setFlagBit(F_DUPLICATE_PARENT_STATE, a.getBoolean(attr, false));
                     break;
+                case A_FOREGROUND:
+                    setForeground(a.getDrawable(attr));
+                    break;
                 default:
                     break;
             }
@@ -552,24 +561,20 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
     }
 
-    /** {@code android:background}: colors only until Drawables are implemented. */
+    /**
+     * {@code android:background}: a plain color is kept as a color (no Drawable); anything
+     * else becomes the background Drawable, whose padding becomes the view's (the padding
+     * attributes, applied after, override it per side, as AOSP).
+     */
     private void readBackground(TypedArray a, int index) {
         TypedValue v = a.peekValue(index);
-        if (v == null) {
+        if (v == null || v.type == TypedValue.TYPE_NULL) {
             return;
         }
         if (v.type >= TypedValue.TYPE_FIRST_COLOR_INT && v.type <= TypedValue.TYPE_LAST_COLOR_INT) {
             mBackgroundColor = v.data;
-        } else if (v.type != TypedValue.TYPE_NULL) {
-            android.content.res.ColorStateList csl = null;
-            if (v.string != null && v.string.toString().startsWith("res/color")) {
-                csl = a.getColorStateList(index);
-            }
-            if (csl != null) {
-                mBackgroundColor = csl.getDefaultColor();
-            } else {
-                droiduin.view.ViewRoot.logUnsupportedOnce("drawable backgrounds", v.string);
-            }
+        } else {
+            setBackground(a.getDrawable(index));
         }
     }
 
@@ -1402,6 +1407,19 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         drawBackground(canvas);
         onDraw(canvas);
         dispatchDraw(canvas);
+        if (mForeground != null) {
+            onDrawForeground(canvas);
+        }
+    }
+
+    /** Draws the foreground Drawable over the whole view (scroll bars are not drawn). */
+    public void onDrawForeground(android.graphics.Canvas canvas) {
+        final android.graphics.drawable.Drawable foreground = mForeground;
+        if (foreground != null) {
+            foreground.setBounds(mScrollX, mScrollY, mScrollX + mRight - mLeft,
+                    mScrollY + mBottom - mTop);
+            foreground.draw(canvas);
+        }
     }
 
     private void drawBackground(Canvas canvas) {
@@ -1450,7 +1468,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             canvas.clipRect(sx, sy, sx + w, sy + h);
         }
         if ((mViewFlags & F_WILL_NOT_DRAW) != 0 && mBackground == null
-                && (mBackgroundColor >>> 24) == 0) {
+                && (mBackgroundColor >>> 24) == 0 && mForeground == null) {
             mPrivateFlags |= PFLAG_DRAWN;
             dispatchDraw(canvas);
         } else {
@@ -1466,23 +1484,54 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     public void setBackgroundColor(int color) {
-        mBackground = null;
+        if (mBackground != null) {
+            setBackground(null);
+        }
         if (mBackgroundColor != color) {
             mBackgroundColor = color;
             invalidate();
         }
     }
 
+    /**
+     * Sets the background Drawable (AOSP {@code setBackgroundDrawable}): its padding replaces
+     * the view's when it has any, it gets the drawable state, and it calls back this view.
+     */
     public void setBackground(android.graphics.drawable.Drawable background) {
         if (background == mBackground) {
             return;
         }
-        mBackground = background;
+        boolean requestLayout = false;
+        final android.graphics.drawable.Drawable old = mBackground;
+        if (old != null) {
+            old.setCallback(null);
+            unscheduleDrawable(old);
+        }
         mBackgroundColor = 0;
         if (background != null) {
+            final android.graphics.Rect padding = new android.graphics.Rect();
+            if (background.getPadding(padding)) {
+                mUserPaddingStart = UNDEFINED_PADDING;
+                mUserPaddingEnd = UNDEFINED_PADDING;
+                internalSetPadding(padding.left, padding.top, padding.right, padding.bottom);
+            }
+            if (old == null || old.getMinimumHeight() != background.getMinimumHeight()
+                    || old.getMinimumWidth() != background.getMinimumWidth()) {
+                requestLayout = true;
+            }
+            mBackground = background;
+            if (background.isStateful()) {
+                background.setState(getDrawableState());
+            }
+            applyBackgroundTint();
             background.setCallback(this);
+        } else {
+            mBackground = null;
+            requestLayout = true;
         }
-        requestLayout();
+        if (requestLayout) {
+            requestLayout();
+        }
         invalidate();
     }
 
@@ -1490,9 +1539,83 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         setBackground(background);
     }
 
-    /** The background Drawable; null when the background is a plain color (unlike AOSP). */
+    /** The background Drawable; a plain color background becomes a ColorDrawable on request. */
     public android.graphics.drawable.Drawable getBackground() {
+        if (mBackground == null && (mBackgroundColor >>> 24) != 0) {
+            setBackground(new android.graphics.drawable.ColorDrawable(mBackgroundColor));
+        }
         return mBackground;
+    }
+
+    public void setBackgroundTintList(android.content.res.ColorStateList tint) {
+        mBackgroundTint = tint;
+        if (mBackgroundTintMode == null) {
+            mBackgroundTintMode = android.graphics.PorterDuff.Mode.SRC_IN;
+        }
+        getBackground();
+        applyBackgroundTint();
+    }
+
+    public android.content.res.ColorStateList getBackgroundTintList() {
+        return mBackgroundTint;
+    }
+
+    public void setBackgroundTintMode(android.graphics.PorterDuff.Mode tintMode) {
+        mBackgroundTintMode = tintMode;
+        applyBackgroundTint();
+    }
+
+    public android.graphics.PorterDuff.Mode getBackgroundTintMode() {
+        return mBackgroundTintMode;
+    }
+
+    private void applyBackgroundTint() {
+        if (mBackground != null && mBackgroundTint != null) {
+            mBackground = mBackground.mutate();
+            mBackground.setTintList(mBackgroundTint);
+            if (mBackgroundTintMode != null) {
+                mBackground.setTintMode(mBackgroundTintMode);
+            }
+            if (mBackground.isStateful()) {
+                mBackground.setState(getDrawableState());
+            }
+            invalidate();
+        }
+    }
+
+    public void setForeground(android.graphics.drawable.Drawable foreground) {
+        if (foreground == mForeground) {
+            return;
+        }
+        if (mForeground != null) {
+            mForeground.setCallback(null);
+            unscheduleDrawable(mForeground);
+        }
+        mForeground = foreground;
+        if (foreground != null) {
+            if (foreground.isStateful()) {
+                foreground.setState(getDrawableState());
+            }
+            foreground.setCallback(this);
+        }
+        invalidate();
+    }
+
+    public android.graphics.drawable.Drawable getForeground() {
+        return mForeground;
+    }
+
+    protected boolean verifyDrawable(android.graphics.drawable.Drawable who) {
+        return who == mBackground || who == mForeground;
+    }
+
+    public void drawableHotspotChanged(float x, float y) {
+        if (mBackground != null) {
+            mBackground.setHotspot(x, y);
+        }
+        if (mForeground != null) {
+            mForeground.setHotspot(x, y);
+        }
     }
 
     public void setBackgroundResource(int resid) {
@@ -1713,8 +1836,16 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
     protected void drawableStateChanged() {
         final int[] state = getDrawableState();
+        boolean changed = false;
         final android.graphics.drawable.Drawable bg = mBackground;
-        if (bg != null && bg.isStateful() && bg.setState(state)) {
+        if (bg != null && bg.isStateful()) {
+            changed = bg.setState(state);
+        }
+        final android.graphics.drawable.Drawable fg = mForeground;
+        if (fg != null && fg.isStateful()) {
+            changed |= fg.setState(state);
+        }
+        if (changed) {
             invalidate();
         }
     }
@@ -1770,6 +1901,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     public void jumpDrawablesToCurrentState() {
+        if (mBackground != null) {
+            mBackground.jumpToCurrentState();
+        }
+        if (mForeground != null) {
+            mForeground.jumpToCurrentState();
+        }
     }
 
     // ---------------------------------------------------------------------------------------
@@ -2874,9 +3011,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void dispatchWindowVisibilityChanged(int p0) {
         throw new droiduin.NotImplemented("android.view.View#dispatchWindowVisibilityChanged(int)");
     }
-    public void drawableHotspotChanged(float p0, float p1) {
-        throw new droiduin.NotImplemented("android.view.View#drawableHotspotChanged(float,float)");
-    }
     public final android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcher() {
         throw new droiduin.NotImplemented("android.view.View#findOnBackInvokedDispatcher()");
     }
@@ -2949,12 +3083,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public android.graphics.BlendMode getBackgroundTintBlendMode() {
         throw new droiduin.NotImplemented("android.view.View#getBackgroundTintBlendMode()");
     }
-    public android.content.res.ColorStateList getBackgroundTintList() {
-        throw new droiduin.NotImplemented("android.view.View#getBackgroundTintList()");
-    }
-    public android.graphics.PorterDuff.Mode getBackgroundTintMode() {
-        throw new droiduin.NotImplemented("android.view.View#getBackgroundTintMode()");
-    }
     protected float getBottomFadingEdgeStrength() {
         throw new droiduin.NotImplemented("android.view.View#getBottomFadingEdgeStrength()");
     }
@@ -3011,9 +3139,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
     public java.util.ArrayList<android.view.View> getFocusables(int p0) {
         throw new droiduin.NotImplemented("android.view.View#getFocusables(int)");
-    }
-    public android.graphics.drawable.Drawable getForeground() {
-        throw new droiduin.NotImplemented("android.view.View#getForeground()");
     }
     public int getForegroundGravity() {
         throw new droiduin.NotImplemented("android.view.View#getForegroundGravity()");
@@ -3462,9 +3587,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public boolean onDragEvent(android.view.DragEvent p0) {
         throw new droiduin.NotImplemented("android.view.View#onDragEvent(android.view.DragEvent)");
     }
-    public void onDrawForeground(android.graphics.Canvas p0) {
-        throw new droiduin.NotImplemented("android.view.View#onDrawForeground(android.graphics.Canvas)");
-    }
     protected final void onDrawScrollBars(android.graphics.Canvas p0) {
         throw new droiduin.NotImplemented("android.view.View#onDrawScrollBars(android.graphics.Canvas)");
     }
@@ -3675,12 +3797,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setBackgroundTintBlendMode(android.graphics.BlendMode p0) {
         throw new droiduin.NotImplemented("android.view.View#setBackgroundTintBlendMode(android.graphics.BlendMode)");
     }
-    public void setBackgroundTintList(android.content.res.ColorStateList p0) {
-        throw new droiduin.NotImplemented("android.view.View#setBackgroundTintList(android.content.res.ColorStateList)");
-    }
-    public void setBackgroundTintMode(android.graphics.PorterDuff.Mode p0) {
-        throw new droiduin.NotImplemented("android.view.View#setBackgroundTintMode(android.graphics.PorterDuff.Mode)");
-    }
     public void setCameraDistance(float p0) {
         throw new droiduin.NotImplemented("android.view.View#setCameraDistance(float)");
     }
@@ -3725,9 +3841,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
     public void setForceDarkAllowed(boolean p0) {
         throw new droiduin.NotImplemented("android.view.View#setForceDarkAllowed(boolean)");
-    }
-    public void setForeground(android.graphics.drawable.Drawable p0) {
-        throw new droiduin.NotImplemented("android.view.View#setForeground(android.graphics.drawable.Drawable)");
     }
     public void setForegroundGravity(int p0) {
         throw new droiduin.NotImplemented("android.view.View#setForegroundGravity(int)");
@@ -4052,9 +4165,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
     public final void updateDragShadow(android.view.View.DragShadowBuilder p0) {
         throw new droiduin.NotImplemented("android.view.View#updateDragShadow(android.view.View.DragShadowBuilder)");
-    }
-    protected boolean verifyDrawable(android.graphics.drawable.Drawable p0) {
-        throw new droiduin.NotImplemented("android.view.View#verifyDrawable(android.graphics.drawable.Drawable)");
     }
     @Deprecated public boolean willNotCacheDrawing() {
         throw new droiduin.NotImplemented("android.view.View#willNotCacheDrawing()");

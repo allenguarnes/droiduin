@@ -4,9 +4,14 @@ import android.util.DisplayMetrics;
 import android.util.TypedValue;
 
 /**
- * Droiduin's Resources: values, layouts, and themes from the app APK and
- * framework-res, resolved by Rust natives through {@link AssetManager}.
- * Drawables, fonts, arrays and plurals are not implemented yet.
+ * Droiduin's Resources: values, layouts, themes and drawables from the app APK
+ * and framework-res, resolved by Rust natives through {@link AssetManager}.
+ * Fonts, arrays and plurals are not implemented yet.
+ *
+ * <p>Drawables are cached as {@code ConstantState}s (weakly, as AOSP) by
+ * resource id and density; XML drawables also by theme, since they resolve
+ * theme attributes while inflating. Decoded images are additionally shared
+ * process-wide by the native decoder.
  */
 public class Resources {
     public static final int ID_NULL = 0;
@@ -16,6 +21,11 @@ public class Resources {
     private final DisplayMetrics mMetrics = new DisplayMetrics();
     private final Configuration mConfiguration = new Configuration();
     private TypedValue mTmpValue = new TypedValue();
+
+    /** Drawable states by theme key ("" for theme-independent) then id << 32 | density. */
+    private final java.util.HashMap<String, java.util.HashMap<Long,
+            java.lang.ref.WeakReference<android.graphics.drawable.Drawable.ConstantState>>>
+            mDrawableCache = new java.util.HashMap<>();
 
     /** Recycled TypedArrays (AOSP keeps a SynchronizedPool of 5). */
     private final TypedArray[] mTypedArrayPool = new TypedArray[5];
@@ -124,9 +134,142 @@ public class Resources {
         }
     }
 
+    /**
+     * The drawable {@code value} names (AOSP ResourcesImpl): a color, an XML
+     * drawable, or an image file decoded natively from the APK. {@code density}
+     * 0 means the display's.
+     */
     android.graphics.drawable.Drawable loadDrawable(TypedValue value, int id, int density,
             Theme theme) throws NotFoundException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#loadDrawable");
+        if (value.type >= TypedValue.TYPE_FIRST_COLOR_INT
+                && value.type <= TypedValue.TYPE_LAST_COLOR_INT) {
+            return new android.graphics.drawable.ColorDrawable(value.data);
+        }
+        if (value.string == null) {
+            throw new NotFoundException("Resource \"" + nameOf(id) + "\" (0x"
+                    + Integer.toHexString(id) + ") is not a Drawable (color or path): " + value);
+        }
+        final String file = value.string.toString();
+        final boolean xml = file.endsWith(".xml");
+        final String themeKey = xml && theme != null ? theme.key() : "";
+        final long key = (long) id << 32 | (density & 0xFFFFFFFFL);
+        if (id != 0) {
+            android.graphics.drawable.Drawable.ConstantState cs = cachedDrawable(themeKey, key);
+            if (cs != null) {
+                return cs.newDrawable(this, theme);
+            }
+        }
+        final android.graphics.drawable.Drawable dr;
+        if (xml && file.startsWith("res/color/")) {
+            ColorStateList csl = loadColorStateList(value, id, theme);
+            android.graphics.drawable.ColorDrawable cd =
+                    new android.graphics.drawable.ColorDrawable(0xFFFFFFFF);
+            cd.setTintList(csl);
+            dr = cd;
+        } else if (xml) {
+            try (XmlResourceParser rp = loadXmlResourceParser(file, id, value.assetCookie,
+                    "drawable")) {
+                dr = android.graphics.drawable.Drawable.createFromXml(this, rp, theme);
+            } catch (NotFoundException e) {
+                throw e;
+            } catch (Exception e) {
+                NotFoundException rnf = new NotFoundException("File " + file
+                        + " from drawable resource ID #0x" + Integer.toHexString(id));
+                rnf.initCause(e);
+                throw rnf;
+            }
+        } else {
+            dr = decodeImageDrawable(value, id, density, file);
+        }
+        final android.graphics.drawable.Drawable.ConstantState cs = dr.getConstantState();
+        if (id != 0 && cs != null) {
+            synchronized (mDrawableCache) {
+                java.util.HashMap<Long, java.lang.ref.WeakReference<
+                        android.graphics.drawable.Drawable.ConstantState>> m =
+                        mDrawableCache.get(themeKey);
+                if (m == null) {
+                    m = new java.util.HashMap<>();
+                    mDrawableCache.put(themeKey, m);
+                }
+                m.put(key, new java.lang.ref.WeakReference<>(cs));
+            }
+        }
+        return dr;
+    }
+
+    private android.graphics.drawable.Drawable.ConstantState cachedDrawable(String themeKey,
+            long key) {
+        synchronized (mDrawableCache) {
+            java.util.HashMap<Long, java.lang.ref.WeakReference<
+                    android.graphics.drawable.Drawable.ConstantState>> m =
+                    mDrawableCache.get(themeKey);
+            if (m == null) {
+                return null;
+            }
+            java.lang.ref.WeakReference<android.graphics.drawable.Drawable.ConstantState> ref =
+                    m.get(key);
+            android.graphics.drawable.Drawable.ConstantState cs = ref != null ? ref.get() : null;
+            if (ref != null && cs == null) {
+                m.remove(key);
+            }
+            return cs;
+        }
+    }
+
+    private String nameOf(int id) {
+        String name = id != 0 ? mAssets.getResourceName(id, 0) : null;
+        return name != null ? name : "?";
+    }
+
+    /** A bitmap or nine-patch drawable from image file {@code file}. */
+    private android.graphics.drawable.Drawable decodeImageDrawable(TypedValue value, int id,
+            int density, String file) {
+        final int target = density > 0 ? density : mMetrics.densityDpi;
+        final int inDensity = value.density == TypedValue.DENSITY_DEFAULT
+                ? android.util.DisplayMetrics.DENSITY_DEFAULT
+                : value.density == TypedValue.DENSITY_NONE ? 0 : value.density;
+        final int[] info = new int[4];
+        final long h = decodeImage(value, id, inDensity, target, info);
+        final android.graphics.Bitmap bitmap =
+                android.graphics.Bitmap.fromDecode(h, info, false, target);
+        final byte[] chunk = info[3] > 0 ? bitmap.getNinePatchChunk() : null;
+        if (chunk != null && android.graphics.NinePatch.isNinePatchChunk(chunk)) {
+            android.graphics.Rect padding = new android.graphics.Rect();
+            android.graphics.NinePatch.getPadding(bitmap, padding);
+            return new android.graphics.drawable.NinePatchDrawable(this, bitmap, chunk, padding,
+                    file);
+        }
+        return new android.graphics.drawable.BitmapDrawable(this, bitmap);
+    }
+
+    /**
+     * Decodes the image file resource {@code value} names (see
+     * {@code AssetManager.decodeImage}); returns the native bitmap handle.
+     *
+     * @throws NotFoundException if it is not a file or not a decodable image
+     */
+    @droiduin.Internal
+    public long decodeImage(TypedValue value, int id, int inDensity, int targetDensity,
+            int[] outInfo) throws NotFoundException {
+        if (value.string == null) {
+            throw new NotFoundException("Resource ID #0x" + Integer.toHexString(id)
+                    + " is not an image file: " + value);
+        }
+        final String file = value.string.toString();
+        long h;
+        try {
+            h = mAssets.decodeImage(value.assetCookie, file, inDensity, targetDensity, outInfo);
+        } catch (java.io.IOException e) {
+            NotFoundException rnf = new NotFoundException("File " + file
+                    + " from drawable resource ID #0x" + Integer.toHexString(id));
+            rnf.initCause(e);
+            throw rnf;
+        }
+        if (h == 0) {
+            throw new NotFoundException("File " + file + " from drawable resource ID #0x"
+                    + Integer.toHexString(id) + " is not a decodable image");
+        }
+        return h;
     }
 
     android.graphics.Typeface getFont(TypedValue value, int id) {
@@ -244,16 +387,26 @@ public class Resources {
         return mMetrics;
     }
     @Deprecated public android.graphics.drawable.Drawable getDrawable(int p0) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#getDrawable(int)");
+        return getDrawable(p0, null);
     }
     public android.graphics.drawable.Drawable getDrawable(int p0, android.content.res.Resources.Theme p1) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#getDrawable(int,android.content.res.Resources.Theme)");
+        return getDrawableForDensity(p0, 0, p1);
     }
     @Deprecated public android.graphics.drawable.Drawable getDrawableForDensity(int p0, int p1) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#getDrawableForDensity(int,int)");
+        return getDrawableForDensity(p0, p1, null);
     }
+    /**
+     * Droiduin: the variant chosen for the display density is decoded and scaled to
+     * {@code density}; the table is not re-matched for the override density.
+     */
     public android.graphics.drawable.Drawable getDrawableForDensity(int p0, int p1, android.content.res.Resources.Theme p2) {
-        throw new droiduin.NotImplemented("android.content.res.Resources#getDrawableForDensity(int,int,android.content.res.Resources.Theme)");
+        final TypedValue value = obtainTempTypedValue();
+        try {
+            getValueForDensity(p0, p1, value, true);
+            return loadDrawable(value, p0, p1, p2);
+        } finally {
+            releaseTempTypedValue(value);
+        }
     }
     public float getFloat(int p0) {
         final TypedValue value = obtainTempTypedValue();
@@ -478,6 +631,10 @@ public class Resources {
             mMetrics.scaledDensity = mMetrics.density
                     * (mConfiguration.fontScale != 0 ? mConfiguration.fontScale : 1.0f);
             mAssets.setConfiguration(mConfiguration, mMetrics);
+            android.graphics.Bitmap.setDefaultDensity(mMetrics.densityDpi);
+            synchronized (mDrawableCache) {
+                mDrawableCache.clear();
+            }
         }
     }
     public static class NotFoundException extends java.lang.RuntimeException {
@@ -496,6 +653,8 @@ public class Resources {
         private final Object mLock = new Object();
         /** Applied styles as [resId, force] pairs, for toString and equality. */
         private int[] mStyles = new int[0];
+        /** Drawable cache key: the applied styles, null until computed. */
+        private String mKey;
 
         Theme() {
             mTheme = mAssets.newTheme();
@@ -508,6 +667,7 @@ public class Resources {
                 mStyles = java.util.Arrays.copyOf(mStyles, n + 2);
                 mStyles[n] = p0;
                 mStyles[n + 1] = p1 ? 1 : 0;
+                mKey = null;
             }
         }
         public void dump(int p0, String p1, String p2) {
@@ -580,7 +740,19 @@ public class Resources {
                 synchronized (other.mLock) {
                     AssetManager.nativeThemeCopy(mTheme, other.mTheme);
                     mStyles = other.mStyles.clone();
+                    mKey = null;
                 }
+            }
+        }
+
+        /** Themes with the same applied styles share cached drawables (AOSP ThemeKey). */
+        String key() {
+            synchronized (mLock) {
+                String k = mKey;
+                if (k == null) {
+                    k = mKey = toString();
+                }
+                return k;
             }
         }
 

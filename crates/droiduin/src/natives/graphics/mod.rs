@@ -1,21 +1,24 @@
 //! Natives of `android.graphics` and `droiduin.graphics`: display list replay into a Skia
-//! `Picture` (the render thread's input) or a raster PNG, typeface matching, and synchronous
-//! `Paint` text measurement.
+//! `Picture` (the render thread's input) or a raster PNG, typeface matching, synchronous
+//! `Paint` text measurement, and bitmaps ([`bitmap`]).
 //!
 //! Drawing makes no JNI call per op: `Canvas` records into a direct `ByteBuffer`, and one call
-//! per frame ([`record_picture`]) replays it ([`replay`]). A Picture handle is a
-//! `Box<skia_safe::Picture>` pointer; whoever takes ownership frees it (`nFreePicture`).
+//! per frame ([`record_picture`]) replays it ([`replay`]). The list's object table arrives as a
+//! `long[]` of bitmap handles in the same call. A Picture handle is a `Box<skia_safe::Picture>`
+//! pointer; whoever takes ownership frees it (`nFreePicture`).
 
+pub(crate) mod bitmap;
+mod ninepatch;
 mod replay;
 mod text;
 
 use std::ffi::c_void;
 use std::time::Instant;
 
-use jni::objects::{JByteBuffer, JCharArray, JClass, JFloatArray, JString};
+use jni::objects::{JByteBuffer, JCharArray, JClass, JFloatArray, JLongArray, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::{JNIEnv, NativeMethod};
-use skia_safe::{Color, Picture, PictureRecorder, Rect, surfaces};
+use skia_safe::{Color, Image, Picture, PictureRecorder, Rect, surfaces};
 
 use replay::replay;
 use text::{FontKey, Layout};
@@ -25,6 +28,9 @@ const IAE: &str = "java/lang/IllegalArgumentException";
 
 thread_local! {
     static LAYOUT: std::cell::RefCell<Layout> = std::cell::RefCell::default();
+    /// Object table scratch: Java's handles, then their images for one replay.
+    static OBJECTS: std::cell::RefCell<(Vec<jlong>, Vec<Option<Image>>)> =
+        std::cell::RefCell::default();
 }
 
 /// Binds the graphics natives. A classpath without the framework has no `Paint`; registration
@@ -63,7 +69,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         &[
             m!(
                 "nRecordPicture",
-                "(Ljava/nio/ByteBuffer;III)J",
+                "(Ljava/nio/ByteBuffer;I[JIII)J",
                 record_picture
             ),
             m!("nFreePicture", "(J)V", free_picture),
@@ -74,16 +80,58 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         &[
             m!(
                 "nRenderPng",
-                "(Ljava/nio/ByteBuffer;IIILjava/lang/String;)V",
+                "(Ljava/nio/ByteBuffer;I[JIIILjava/lang/String;)V",
                 render_png
             ),
             m!(
                 "nRasterReplayNanos",
-                "(Ljava/nio/ByteBuffer;IIII)J",
+                "(Ljava/nio/ByteBuffer;I[JIIII)J",
                 raster_replay_nanos
             ),
         ],
+    )?;
+    env.register_native_methods(
+        "android/graphics/Bitmap",
+        &[
+            m!("nCreate", "(IIIZ)J", bitmap::create),
+            m!("nFree", "(J)V", bitmap::free),
+            m!("nCopy", "(JIIZ)J", bitmap::copy),
+            m!("nGetPixel", "(JII)I", bitmap::get_pixel),
+            m!("nSetPixel", "(JIII)V", bitmap::set_pixel),
+            m!("nGetPixels", "(J[IIIIIII)V", bitmap::get_pixels),
+            m!("nSetPixels", "(J[IIIIIII)V", bitmap::set_pixels),
+            m!("nErase", "(JI)V", bitmap::erase),
+            m!("nNinePatchChunk", "(J)[B", bitmap::ninepatch_chunk),
+        ],
+    )?;
+    env.register_native_methods(
+        "android/graphics/BitmapFactory",
+        &[m!("nDecode", "([BIIIIZZ[I)J", bitmap::decode_byte_array)],
     )
+}
+
+/// Replays `ops` into `canvas` with the object table `handles[..n]`; `Err` carries the message
+/// of a malformed buffer, or `None` if reading the handles raised a Java exception.
+fn replay_objects(
+    env: &mut JNIEnv,
+    ops: &[u8],
+    handles: &JLongArray,
+    n: jint,
+    canvas: &skia_safe::Canvas,
+) -> Result<(), Option<String>> {
+    OBJECTS.with_borrow_mut(|(raw, images)| {
+        raw.resize(usize::try_from(n).map_err(|_| None)?, 0);
+        if n > 0 {
+            env.get_long_array_region(handles, 0, raw)
+                .map_err(|_| None)?;
+        }
+        // SAFETY: Java holds the display list handle lock across this call, so no handle in
+        // the table is freed (recycled) meanwhile.
+        unsafe { bitmap::collect_images(raw, images) };
+        let r = replay(ops, images, canvas).map_err(|e| Some(e.to_string()));
+        images.clear();
+        r
+    })
 }
 
 fn throw(env: &mut JNIEnv, class: &str, msg: &str) {
@@ -116,11 +164,14 @@ fn ops<'b>(env: &mut JNIEnv, buf: &JByteBuffer, size: jint) -> Option<&'b [u8]> 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 extern "system" fn record_picture<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
     buf: JByteBuffer<'l>,
     size: jint,
+    objects: JLongArray<'l>,
+    n_objects: jint,
     width: jint,
     height: jint,
 ) -> jlong {
@@ -129,8 +180,10 @@ extern "system" fn record_picture<'l>(
     };
     let mut rec = PictureRecorder::new();
     let canvas = rec.begin_recording(Rect::from_wh(width as f32, height as f32), false);
-    if let Err(e) = replay(ops, canvas) {
-        throw(&mut env, IAE, &e.to_string());
+    if let Err(e) = replay_objects(&mut env, ops, &objects, n_objects, canvas) {
+        if let Some(e) = e {
+            throw(&mut env, IAE, &e);
+        }
         return 0;
     }
     match rec.finish_recording_as_picture(None) {
@@ -153,11 +206,14 @@ extern "system" fn free_picture<'l>(_: JNIEnv<'l>, _: JClass<'l>, handle: jlong)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 extern "system" fn render_png<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
     buf: JByteBuffer<'l>,
     size: jint,
+    objects: JLongArray<'l>,
+    n_objects: jint,
     width: jint,
     height: jint,
     path: JString<'l>,
@@ -171,8 +227,11 @@ extern "system" fn render_png<'l>(
     let Some(mut surface) = surfaces::raster_n32_premul((width, height)) else {
         return throw(&mut env, IAE, "bad surface size");
     };
-    if let Err(e) = replay(ops, surface.canvas()) {
-        return throw(&mut env, IAE, &e.to_string());
+    if let Err(e) = replay_objects(&mut env, ops, &objects, n_objects, surface.canvas()) {
+        if let Some(e) = e {
+            throw(&mut env, IAE, &e);
+        }
+        return;
     }
     let image = surface.image_snapshot();
     let Some(png) = skia_safe::png_encoder::encode_image(None, &image, &Default::default()) else {
@@ -191,11 +250,14 @@ extern "system" fn render_png<'l>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 extern "system" fn raster_replay_nanos<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
     buf: JByteBuffer<'l>,
     size: jint,
+    objects: JLongArray<'l>,
+    n_objects: jint,
     width: jint,
     height: jint,
     iterations: jint,
@@ -208,17 +270,23 @@ extern "system" fn raster_replay_nanos<'l>(
         return 0;
     };
     let canvas = surface.canvas();
-    if let Err(e) = replay(ops, canvas) {
-        throw(&mut env, IAE, &e.to_string());
-        return 0;
-    }
     let n = iterations.max(1);
-    let t = Instant::now();
-    for _ in 0..n {
+    let mut elapsed = 0;
+    // The first run is the warm-up; each timed run includes the object table conversion.
+    for k in 0..=n {
         canvas.clear(Color::TRANSPARENT);
-        let _ = replay(ops, canvas);
+        let t = Instant::now();
+        if let Err(e) = replay_objects(&mut env, ops, &objects, n_objects, canvas) {
+            if let Some(e) = e {
+                throw(&mut env, IAE, &e);
+            }
+            return 0;
+        }
+        if k > 0 {
+            elapsed += t.elapsed().as_nanos();
+        }
     }
-    (t.elapsed().as_nanos() / n as u128) as jlong
+    (elapsed / n as u128) as jlong
 }
 
 extern "system" fn typeface_create<'l>(

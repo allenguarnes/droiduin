@@ -723,6 +723,102 @@ public class Canvas {
         return dl;
     }
 
+    // ---- bitmaps ----
+
+    /**
+     * Draws at the bitmap's size, scaled from its density to the canvas density when both are
+     * set (AOSP).
+     */
+    public void drawBitmap(Bitmap bitmap, float left, float top, Paint paint) {
+        int w = bitmap.getWidth();
+        int h = bitmap.getHeight();
+        float dw = w;
+        float dh = h;
+        int bd = bitmap.getDensity();
+        if (mDensity != 0 && bd != 0 && bd != mDensity) {
+            dw = (float) w * mDensity / bd;
+            dh = (float) h * mDensity / bd;
+        }
+        image(bitmap, 0, 0, w, h, left, top, left + dw, top + dh, paint);
+    }
+
+    public void drawBitmap(Bitmap bitmap, Rect src, RectF dst, Paint paint) {
+        if (src == null) {
+            image(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), dst.left, dst.top,
+                    dst.right, dst.bottom, paint);
+        } else {
+            image(bitmap, src.left, src.top, src.right, src.bottom, dst.left, dst.top, dst.right,
+                    dst.bottom, paint);
+        }
+    }
+
+    public void drawBitmap(Bitmap bitmap, Rect src, Rect dst, Paint paint) {
+        if (src == null) {
+            image(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), dst.left, dst.top,
+                    dst.right, dst.bottom, paint);
+        } else {
+            image(bitmap, src.left, src.top, src.right, src.bottom, dst.left, dst.top, dst.right,
+                    dst.bottom, paint);
+        }
+    }
+
+    public void drawBitmap(Bitmap bitmap, Matrix matrix, Paint paint) {
+        int count = save();
+        concat(matrix);
+        image(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), 0, 0, bitmap.getWidth(),
+                bitmap.getHeight(), paint);
+        restoreToCount(count);
+    }
+
+    private void image(Bitmap bitmap, float sl, float st, float sr, float sb, float dl, float dt,
+            float dr, float db, Paint paint) {
+        bitmap.checkDrawable();
+        DisplayList list = mList;
+        int s = paint == null ? 0 : slot(paint) + 1;
+        int obj = list.object(bitmap);
+        list.op(Op.DRAW_IMAGE_RECT, s, 36);
+        list.i(obj);
+        list.f(sl);
+        list.f(st);
+        list.f(sr);
+        list.f(sb);
+        list.f(dl);
+        list.f(dt);
+        list.f(dr);
+        list.f(db);
+    }
+
+    public void drawPatch(NinePatch patch, Rect dst, Paint paint) {
+        patch.draw(this, dst, paint);
+    }
+
+    public void drawPatch(NinePatch patch, RectF dst, Paint paint) {
+        patch.draw(this, new Rect(Math.round(dst.left), Math.round(dst.top),
+                Math.round(dst.right), Math.round(dst.bottom)), paint);
+    }
+
+    /**
+     * Records a nine-patch draw: {@code divs[0, nx)} are the x stretch pairs and
+     * {@code divs[nx, nx + ny)} the y pairs of {@code bitmap}, stretched into the destination.
+     */
+    @Internal
+    public void drawLattice(Bitmap bitmap, int[] divs, int nx, int ny, float l, float t, float r,
+            float b, Paint paint) {
+        bitmap.checkDrawable();
+        DisplayList dl = mList;
+        int s = paint == null ? 0 : slot(paint) + 1;
+        int obj = dl.object(bitmap);
+        dl.op(Op.DRAW_IMAGE_LATTICE, s, 28 + 4 * (nx + ny));
+        dl.i(obj);
+        dl.i(nx);
+        dl.i(ny);
+        dl.f(l);
+        dl.f(t);
+        dl.f(r);
+        dl.f(b);
+        dl.ints(divs, nx + ny);
+    }
+
     // ---- paints ----
 
     /** The list's slot for {@code paint}, writing a PAINT op first when it is new or changed. */
@@ -756,18 +852,6 @@ public class Canvas {
     public void disableZ() {
         throw new droiduin.NotImplemented("android.graphics.Canvas#disableZ()");
     }
-    public void drawBitmap(android.graphics.Bitmap p0, float p1, float p2, android.graphics.Paint p3) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawBitmap(android.graphics.Bitmap,float,float,android.graphics.Paint)");
-    }
-    public void drawBitmap(android.graphics.Bitmap p0, android.graphics.Rect p1, android.graphics.RectF p2, android.graphics.Paint p3) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawBitmap(android.graphics.Bitmap,android.graphics.Rect,android.graphics.RectF,android.graphics.Paint)");
-    }
-    public void drawBitmap(android.graphics.Bitmap p0, android.graphics.Rect p1, android.graphics.Rect p2, android.graphics.Paint p3) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawBitmap(android.graphics.Bitmap,android.graphics.Rect,android.graphics.Rect,android.graphics.Paint)");
-    }
-    public void drawBitmap(android.graphics.Bitmap p0, android.graphics.Matrix p1, android.graphics.Paint p2) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawBitmap(android.graphics.Bitmap,android.graphics.Matrix,android.graphics.Paint)");
-    }
     public void drawBitmapMesh(android.graphics.Bitmap p0, int p1, int p2, float[] p3, int p4, int[] p5, int p6, android.graphics.Paint p7) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#drawBitmapMesh(android.graphics.Bitmap,int,int,float[],int,int[],int,android.graphics.Paint)");
     }
@@ -788,12 +872,6 @@ public class Canvas {
     }
     public void drawMesh(android.graphics.Mesh p0, android.graphics.BlendMode p1, android.graphics.Paint p2) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#drawMesh(android.graphics.Mesh,android.graphics.BlendMode,android.graphics.Paint)");
-    }
-    public void drawPatch(android.graphics.NinePatch p0, android.graphics.Rect p1, android.graphics.Paint p2) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawPatch(android.graphics.NinePatch,android.graphics.Rect,android.graphics.Paint)");
-    }
-    public void drawPatch(android.graphics.NinePatch p0, android.graphics.RectF p1, android.graphics.Paint p2) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawPatch(android.graphics.NinePatch,android.graphics.RectF,android.graphics.Paint)");
     }
     public void drawPicture(android.graphics.Picture p0) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#drawPicture(android.graphics.Picture)");

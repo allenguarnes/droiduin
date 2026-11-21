@@ -1,0 +1,319 @@
+package com.example.drawables;
+
+import android.app.Activity;
+import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Rect;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.NinePatchDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.os.Bundle;
+import android.util.Log;
+import android.util.TypedValue;
+import android.view.View;
+
+import droiduin.graphics.Debug;
+import droiduin.graphics.DisplayList;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.util.zip.ZipFile;
+
+/**
+ * Loads drawables from resources (density variants, XML shapes, selectors, layer lists, a
+ * nine-patch, a tiled bitmap), draws them and the theme's default Button (default and
+ * pressed) into a recording canvas, replays that to a PNG with {@link Debug#renderPng},
+ * decodes the PNG back and logs pixel probes. Then times decoding, the drawable cache and
+ * bitmap replay, and finishes. Expects density 2 (xhdpi).
+ */
+public class MainActivity extends Activity {
+    static final String TAG = "Drawables";
+    private static final int W = 500;
+    private static final int H = 260;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+        getWindow().getDecorView().post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    check();
+                    time();
+                } catch (Exception e) {
+                    Log.e(TAG, "failed", e);
+                }
+                finish();
+            }
+        });
+    }
+
+    private static String hex(int c) {
+        return String.format("%08x", c);
+    }
+
+    private static String size(Drawable d) {
+        return d.getIntrinsicWidth() + "x" + d.getIntrinsicHeight();
+    }
+
+    private void check() throws Exception {
+        final Resources res = getResources();
+        DisplayList dl = new DisplayList();
+        Canvas c = dl.beginRecording(W, H);
+        c.drawColor(Color.WHITE);
+
+        // Density selection (xhdpi variant) and scaling (mdpi-only, 2x).
+        BitmapDrawable dot = (BitmapDrawable) getDrawable(R.drawable.dot);
+        Log.d(TAG, "dot " + size(dot) + " density=" + dot.getBitmap().getDensity()
+                + " pixel=" + hex(dot.getBitmap().getPixel(3, 3)));
+        BitmapDrawable mdpi = (BitmapDrawable) getDrawable(R.drawable.only_mdpi);
+        Log.d(TAG, "only_mdpi " + size(mdpi) + " bitmap=" + mdpi.getBitmap().getWidth()
+                + "x" + mdpi.getBitmap().getHeight());
+        BitmapDrawable dot2 = (BitmapDrawable) getDrawable(R.drawable.dot);
+        Log.d(TAG, "cache shared state=" + (dot2.getConstantState() == dot.getConstantState())
+                + " bitmap=" + (dot2.getBitmap() == dot.getBitmap()) + " distinct="
+                + (dot2 != dot));
+        Bitmap unscaled = decodeUnscaled(res, R.drawable.only_mdpi);
+        Bitmap scaled = BitmapFactory.decodeResource(res, R.drawable.only_mdpi);
+        Log.d(TAG, "decodeResource scaled=" + scaled.getWidth() + " density="
+                + scaled.getDensity() + " unscaled=" + unscaled.getWidth() + " density="
+                + unscaled.getDensity());
+        dot.setBounds(0, 0, 8, 8);
+        dot.draw(c);
+        mdpi.setBounds(20, 0, 20 + mdpi.getIntrinsicWidth(), mdpi.getIntrinsicHeight());
+        mdpi.draw(c);
+
+        // <shape>: rounded corners, stroke, padding.
+        Drawable rounded = getDrawable(R.drawable.rounded);
+        Rect pad = new Rect();
+        rounded.getPadding(pad);
+        Log.d(TAG, "rounded " + rounded.getClass().getSimpleName() + " padding " + pad);
+        rounded.setBounds(40, 0, 120, 80);
+        rounded.draw(c);
+
+        // <selector>: two instances from one cached state keep separate states.
+        StateListDrawable normal = (StateListDrawable) getDrawable(R.drawable.selector);
+        StateListDrawable pressed = (StateListDrawable) getDrawable(R.drawable.selector);
+        pressed.setState(new int[] {android.R.attr.state_pressed, android.R.attr.state_enabled});
+        Log.d(TAG, "selector stateful=" + normal.isStateful() + " states="
+                + normal.getStateCount() + " current normal=" + current(normal) + " pressed="
+                + current(pressed));
+        normal.setBounds(130, 0, 150, 20);
+        normal.draw(c);
+        pressed.setBounds(160, 0, 180, 20);
+        pressed.draw(c);
+
+        // <layer-list> with item insets, a sized bottom-gravity layer, an id and ?attr color.
+        LayerDrawable layers = (LayerDrawable) getDrawable(R.drawable.layers);
+        TypedValue accent = new TypedValue();
+        getTheme().resolveAttribute(android.R.attr.colorAccent, accent, true);
+        Drawable strip = layers.findDrawableByLayerId(R.id.strip);
+        Log.d(TAG, "layers count=" + layers.getNumberOfLayers() + " strip found="
+                + (strip != null) + " accent resolved=" + (accent.data != 0));
+        layers.setBounds(190, 0, 230, 40);
+        layers.draw(c);
+
+        // Nine-patch: chunk padding and a stretched center.
+        NinePatchDrawable patch = (NinePatchDrawable) getDrawable(R.drawable.patch);
+        patch.getPadding(pad);
+        Log.d(TAG, "patch " + size(patch) + " padding " + pad);
+        patch.setBounds(240, 0, 280, 20);
+        patch.draw(c);
+
+        // A created bitmap, drawn scaled with the nearest sampling of a null paint.
+        Bitmap bm = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
+        bm.eraseColor(0xFF00FFFF);
+        bm.setPixel(0, 0, 0xFFFF00FF);
+        bm.setPixel(3, 3, 0x80000000);
+        int[] px = new int[16];
+        bm.getPixels(px, 0, 4, 0, 0, 4, 4);
+        Log.d(TAG, "bitmap pixel00=" + hex(bm.getPixel(0, 0)) + " pixel33=" + hex(px[15])
+                + " pixel12=" + hex(px[6]) + " bytes=" + bm.getByteCount());
+        c.drawBitmap(bm, null, new Rect(290, 0, 330, 40), null);
+
+        // <bitmap tileMode="repeat">: a 2x2 checker through a BitmapShader.
+        Drawable tiles = getDrawable(R.drawable.tiles);
+        tiles.setBounds(340, 0, 380, 40);
+        tiles.draw(c);
+
+        // The theme's Button: default, then pressed (static ripple highlight).
+        View button = findViewById(R.id.button);
+        Drawable bg = button.getBackground();
+        StringBuilder chain = new StringBuilder(bg.getClass().getSimpleName());
+        if (bg instanceof LayerDrawable && ((LayerDrawable) bg).getNumberOfLayers() > 0) {
+            Drawable inner = ((LayerDrawable) bg).getDrawable(0);
+            chain.append(" > ").append(inner.getClass().getSimpleName());
+            if (inner instanceof android.graphics.drawable.DrawableWrapper) {
+                chain.append(" > ").append(((android.graphics.drawable.DrawableWrapper) inner)
+                        .getDrawable().getClass().getSimpleName());
+            }
+        }
+        Log.d(TAG, "button background " + chain + " padding " + button.getPaddingLeft() + ","
+                + button.getPaddingTop() + "," + button.getPaddingRight() + ","
+                + button.getPaddingBottom() + " size " + button.getWidth() + "x"
+                + button.getHeight());
+        c.save();
+        c.translate(0, 100);
+        button.draw(c);
+        c.restore();
+        button.setPressed(true);
+        c.save();
+        c.translate(250, 100);
+        button.draw(c);
+        c.restore();
+        button.setPressed(false);
+
+        // A View with a selector background follows its pressed state.
+        View sel = findViewById(R.id.sel);
+        sel.setPressed(true);
+        String selPressed = current((StateListDrawable) sel.getBackground());
+        sel.setPressed(false);
+        Log.d(TAG, "view selector pressed=" + selPressed + " released="
+                + current((StateListDrawable) sel.getBackground()));
+        View padded = findViewById(R.id.padded);
+        Log.d(TAG, "view padding from background " + padded.getPaddingLeft() + ","
+                + padded.getPaddingTop() + "," + padded.getPaddingRight() + ","
+                + padded.getPaddingBottom());
+        dl.endRecording();
+
+        String out = System.getProperty("drawables.out");
+        Debug.renderPng(dl, W, H, out);
+        Bitmap png = BitmapFactory.decodeFile(out);
+        Log.d(TAG, "png " + png.getWidth() + "x" + png.getHeight());
+        probe(png, "dot", 4, 4);
+        probe(png, "only_mdpi inside", 29, 9);
+        probe(png, "only_mdpi outside", 31, 9);
+        probe(png, "rounded corner", 41, 1);
+        probe(png, "rounded stroke", 41, 40);
+        probe(png, "rounded fill", 80, 40);
+        probe(png, "selector normal", 140, 10);
+        probe(png, "selector pressed", 170, 10);
+        probe(png, "layers edge", 191, 1);
+        probe(png, "layers inset", 210, 20);
+        probe(png, "layers strip", 210, 39, accent.data);
+        probe(png, "patch corner", 241, 1);
+        probe(png, "patch fixed row", 241, 10);
+        probe(png, "patch center", 260, 10);
+        probe(png, "patch far corner", 278, 18);
+        probe(png, "bitmap 0,0", 295, 5);
+        probe(png, "bitmap 1,2", 305, 25);
+        probe(png, "tiles 0,0", 340, 0);
+        probe(png, "tiles 1,0", 341, 0);
+        probe(png, "tiles 1,1", 341, 1);
+        probe(png, "button inset", 4, 148);
+        int normalColor = png.getPixel(40, 148);
+        int pressedColor = png.getPixel(290, 148);
+        Log.d(TAG, "button normal=" + hex(normalColor) + " pressed=" + hex(pressedColor)
+                + " darker=" + (Color.red(pressedColor) < Color.red(normalColor)));
+    }
+
+    private static Bitmap decodeUnscaled(Resources res, int id) {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inScaled = false;
+        return BitmapFactory.decodeResource(res, id, o);
+    }
+
+    private static String current(StateListDrawable d) {
+        Drawable cur = d.getCurrent();
+        return cur instanceof android.graphics.drawable.ColorDrawable
+                ? hex(((android.graphics.drawable.ColorDrawable) cur).getColor())
+                : String.valueOf(cur);
+    }
+
+    private static void probe(Bitmap png, String name, int x, int y) {
+        Log.d(TAG, "probe " + name + " = " + hex(png.getPixel(x, y)));
+    }
+
+    private static void probe(Bitmap png, String name, int x, int y, int expected) {
+        Log.d(TAG, "probe " + name + " matches=" + (png.getPixel(x, y) == expected));
+    }
+
+    /** Timings (I/ lines): decode, cache hit, record and replay of bitmap draws. */
+    private void time() throws Exception {
+        final Resources res = getResources();
+        byte[] icon = readFromApk("res/drawable-nodpi-v4/icon.png");
+        BitmapFactory.decodeByteArray(icon, 0, icon.length);
+        int n = 50;
+        long t = System.nanoTime();
+        Bitmap decoded = null;
+        for (int i = 0; i < n; i++) {
+            decoded = BitmapFactory.decodeByteArray(icon, 0, icon.length);
+            decoded.recycle();
+        }
+        long decodeUs = (System.nanoTime() - t) / n / 1000;
+        decoded = BitmapFactory.decodeByteArray(icon, 0, icon.length);
+        Log.i(TAG, "decode " + decoded.getWidth() + "x" + decoded.getHeight() + " icon ("
+                + icon.length + " bytes PNG): " + decodeUs + " us, " + decoded.getByteCount()
+                + " bytes decoded");
+
+        t = System.nanoTime();
+        Drawable first = res.getDrawable(R.drawable.icon, getTheme());
+        long coldUs = (System.nanoTime() - t) / 1000;
+        int hits = 10000;
+        t = System.nanoTime();
+        for (int i = 0; i < hits; i++) {
+            res.getDrawable(R.drawable.icon, getTheme());
+        }
+        long hitNs = (System.nanoTime() - t) / hits;
+        t = System.nanoTime();
+        for (int i = 0; i < 1000; i++) {
+            res.getDrawable(R.drawable.rounded, getTheme());
+        }
+        long xmlHitNs = (System.nanoTime() - t) / 1000;
+        Log.i(TAG, "getDrawable icon: first " + coldUs + " us, cache hit " + hitNs
+                + " ns; rounded.xml cache hit " + xmlHitNs + " ns (" + first.getIntrinsicWidth()
+                + " px)");
+
+        // 100 bitmap draws: record cost, picture cost (no pixel copy, so independent of the
+        // bitmap size), and raster replay.
+        Bitmap big = Bitmap.createBitmap(1024, 1024, Bitmap.Config.ARGB_8888);
+        for (Bitmap b : new Bitmap[] {decoded, big}) {
+            DisplayList dl = new DisplayList();
+            Rect dst = new Rect();
+            int draws = 100;
+            long record = 0;
+            for (int k = 0; k < 400; k++) {
+                long r0 = System.nanoTime();
+                Canvas c = dl.beginRecording(1080, 2000);
+                for (int i = 0; i < draws; i++) {
+                    dst.set(i % 10 * 100, i / 10 * 100, i % 10 * 100 + 96, i / 10 * 100 + 96);
+                    c.drawBitmap(b, null, dst, null);
+                }
+                dl.endRecording();
+                if (k >= 200) {
+                    record += (System.nanoTime() - r0) / 200;
+                }
+            }
+            long p0 = System.nanoTime();
+            int pics = 200;
+            for (int i = 0; i < pics; i++) {
+                DisplayList.freePicture(dl.recordPicture());
+            }
+            long pictureNs = (System.nanoTime() - p0) / pics;
+            long replayNs = Debug.rasterReplayNanos(dl, 1080, 2000, 20);
+            Log.i(TAG, "drawBitmap x" + draws + " of " + b.getWidth() + "x" + b.getHeight()
+                    + ": record " + record / draws + " ns/op, recordPicture "
+                    + pictureNs / draws + " ns/op, raster replay " + replayNs / draws
+                    + " ns/op, " + dl.size() / draws + " bytes/op");
+        }
+    }
+
+    private byte[] readFromApk(String entry) throws Exception {
+        try (ZipFile zip = new ZipFile(System.getProperty("drawables.apk"));
+                InputStream in = zip.getInputStream(zip.getEntry(entry))) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
+    }
+}

@@ -153,6 +153,17 @@ public final class AssetManager implements java.lang.AutoCloseable {
         return new XmlBlock.Parser(nativeOpenXml(handle(), cookie, fileName, sourceResId));
     }
 
+    /**
+     * Decodes image file {@code fileName} of the APK with {@code cookie} through the
+     * process-wide decoded image cache, scaled by {@code targetDensity / inDensity} (no scaling
+     * if either is 0). Returns a native bitmap handle, 0 if the file is not a decodable image;
+     * {@code outInfo} gets {@code [width, height, opaque, nine-patch chunk length]}.
+     */
+    long decodeImage(int cookie, String fileName, int inDensity, int targetDensity,
+            int[] outInfo) throws IOException {
+        return nativeDecodeImage(handle(), cookie, fileName, inDensity, targetDensity, outInfo);
+    }
+
     long newTheme() {
         return nativeThemeCreate(handle());
     }
@@ -237,6 +248,8 @@ public final class AssetManager implements java.lang.AutoCloseable {
     private static native int nativeGetIdentifier(long ptr, String fullName);
     private static native long nativeOpenXml(long ptr, int cookie, String fileName,
             int sourceResId) throws IOException;
+    private static native long nativeDecodeImage(long ptr, int cookie, String fileName,
+            int inDensity, int targetDensity, int[] outInfo) throws IOException;
     private static native long nativeThemeCreate(long ptr);
     static native void nativeThemeDestroy(long theme);
     static native boolean nativeThemeApplyStyle(long theme, int resId, boolean force);
