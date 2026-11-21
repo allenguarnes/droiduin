@@ -2,7 +2,7 @@
 # End-to-end input test over real Wayland input: runs the interactive test APK
 # inside a headless cage through tools/wl-inject (1280x720 output, density 1)
 # and checks the app's log: two Button clicks, typed keys, BackSpace, key
-# repeat from a held key, the Button background in a screenshot, and Escape
+# repeat from a held key, the Button background (resting and hovered) in screenshots, and Escape
 # (BACK) finishing the Activity so the app and cage exit 0.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -20,10 +20,17 @@ log=$root/app.log
 # bounds are [540,358][740,414] (checked against the view dump below).
 cat > "$root/steps" <<'EOF'
 wait-log "^D/ViewRoot: first measure" 30000
+# cage starts its pointer at the output center, over the Button; move it away so
+# the screenshot shows the resting background, then hover to see the highlight.
+move 100 100
 wait 300
 screenshot target/framework-tests/input/before.png
 expect-pixel 560 370 #d5d7d6 8
 expect-pixel 100 100 #edecf3 8
+move 560 370
+wait 300
+screenshot target/framework-tests/input/hover.png
+expect-pixel 560 370 #abacac 8
 click 640 386
 wait-log "^D/Input: click 1$"
 click 640 386
