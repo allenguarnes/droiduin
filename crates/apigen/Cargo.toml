@@ -1,0 +1,8 @@
+[package]
+name = "apigen"
+description = "Generate Droiduin's android.* API stubs from AOSP current.txt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
