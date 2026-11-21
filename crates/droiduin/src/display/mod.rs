@@ -1,5 +1,10 @@
-//! Wayland display layer: `xdg_toplevel` windows drawn with Skia raster into `wl_shm` buffers,
-//! paced by `wl_surface.frame`, with pointer/touch/keyboard input surfaced as [`Event`]s.
+//! Wayland display layer: `xdg_toplevel` windows drawn with Skia, paced by `wl_surface.frame`,
+//! with pointer/touch/keyboard input surfaced as [`Event`]s.
+//!
+//! Drawing is record, then replay: [`Display::begin_frame`] hands out a recording canvas and
+//! [`Display::present`] passes the finished `Picture` to the render thread (see `render`), which
+//! replays it on the GPU (Vulkan, else GL) or into `wl_shm` buffers and commits. The main
+//! thread never waits for the GPU.
 //!
 //! The caller owns the event loop: register [`Display::fd`] with epoll, call [`Display::flush`]
 //! before sleeping and [`Display::dispatch`] when the fd is readable, then drain
@@ -13,7 +18,7 @@ pub mod demo;
 mod event;
 mod input;
 mod metrics;
-mod swapchain;
+mod render;
 
 use std::{
     collections::VecDeque,
@@ -21,9 +26,9 @@ use std::{
     os::fd::{AsRawFd, BorrowedFd},
 };
 
-use skia_safe::Canvas;
+use skia_safe::{Canvas, PictureRecorder, Rect};
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
+    compositor::{CompositorHandler, CompositorState},
     delegate_dispatch2, delegate_registry,
     dispatch2::Dispatch2,
     output::{OutputHandler, OutputState},
@@ -32,7 +37,7 @@ use smithay_client_toolkit::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
             wp_fractional_scale_v1::{self, WpFractionalScaleV1},
         },
-        viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+        viewporter::client::wp_viewporter::WpViewporter,
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -56,10 +61,15 @@ use wayland_client::{
 pub use event::{Event, PointerKind, TouchKind, WindowId};
 pub use metrics::WindowSize;
 use metrics::{SCALE_DENOM, dp_to_logical, user_factor};
-use swapchain::Swapchain;
+use render::{Renderer, Target};
 
 /// A Wayland connection and the windows created on it.
 pub struct Display {
+    /// First field: dropping it joins the render thread before any window is destroyed.
+    renderer: Renderer,
+    recorder: PictureRecorder,
+    /// Window and size of the frame between `begin_frame` and `present`.
+    recording: Option<(WindowId, WindowSize)>,
     conn: Connection,
     queue: EventQueue<State>,
     state: State,
@@ -90,13 +100,9 @@ struct Win {
     window: Window,
     /// Kept alive for `preferred_scale` events.
     _fractional_scale: Option<WpFractionalScaleV1>,
-    viewport: Option<WpViewport>,
     size: WindowSize,
     configured: bool,
     activated: bool,
-    /// `(logical size, scale)` last applied to the surface (viewport or buffer scale).
-    applied: (u32, u32, u32),
-    swapchain: Swapchain,
 }
 
 /// User data for protocol objects whose events carry nothing we use.
@@ -136,7 +142,15 @@ impl Display {
             modifiers: Modifiers::default(),
             touches: Vec::with_capacity(10),
         };
-        Ok(Display { conn, queue, state })
+        let renderer = Renderer::spawn(&conn, state.shm.wl_shm(), &qh);
+        Ok(Display {
+            renderer,
+            recorder: PictureRecorder::new(),
+            recording: None,
+            conn,
+            queue,
+            state,
+        })
     }
 
     /// Opens a toplevel. It becomes drawable after its first [`Event::Configure`].
@@ -168,15 +182,16 @@ impl Display {
             dp_to_logical(width_dp, s.factor),
             dp_to_logical(height_dp, s.factor),
         );
+        self.renderer.add_window(Target {
+            surface: window.wl_surface().clone(),
+            viewport,
+        });
         s.windows.push(Win {
             window,
             _fractional_scale: fractional_scale,
-            viewport,
             size: WindowSize::new(w, h, SCALE_DENOM, s.factor),
             configured: false,
             activated: false,
-            applied: (0, 0, 0),
-            swapchain: Swapchain::new(&s.shm)?,
         });
         Ok(id)
     }
@@ -223,38 +238,34 @@ impl Display {
         self.state.windows.get(window as usize).map(|w| w.size)
     }
 
-    /// A canvas over a free buffer at the window's current pixel size. `None` until the first
-    /// configure, or while the compositor holds every buffer (retry on the next frame event).
+    /// A recording canvas for the window's next frame at its current pixel size. `None` until
+    /// the first configure.
     pub fn begin_frame(&mut self, window: WindowId) -> io::Result<Option<&Canvas>> {
-        let Some(w) = self.state.windows.get_mut(window as usize) else {
+        let Some(w) = self.state.windows.get(window as usize) else {
             return Ok(None);
         };
         if !w.configured {
             return Ok(None);
         }
-        w.swapchain
-            .acquire(w.size.width_px as i32, w.size.height_px as i32)
+        let s = w.size;
+        self.recording = Some((window, s));
+        let bounds = Rect::from_iwh(s.width_px as i32, s.height_px as i32);
+        Ok(Some(self.recorder.begin_recording(bounds, false)))
     }
 
-    /// Presents the frame from [`Self::begin_frame`] with `damage` (px rects `[x, y, w, h]`,
-    /// empty = everything) and requests the next [`Event::Frame`].
+    /// Hands the frame from [`Self::begin_frame`] to the render thread with `damage` (px rects
+    /// `[x, y, w, h]`, empty = everything). The render thread presents it and requests the next
+    /// [`Event::Frame`]. Never blocks: an unstarted earlier frame is replaced.
     pub fn present(&mut self, window: WindowId, damage: &[[i32; 4]]) -> io::Result<()> {
-        let qh = self.queue.handle();
-        let w = &mut self.state.windows[window as usize];
-        let surface = w.window.wl_surface();
-        let s = w.size;
-        let wanted = (s.width_logical, s.height_logical, s.scale_120);
-        if w.applied != wanted {
-            match &w.viewport {
-                Some(v) => v.set_destination(s.width_logical as i32, s.height_logical as i32),
-                None => surface.set_buffer_scale((s.scale_120 / SCALE_DENOM) as i32),
-            }
-            w.applied = wanted;
+        let Some((id, size)) = self.recording.take() else {
+            return Err(io::Error::other("present without begin_frame"));
+        };
+        let picture = self.recorder.finish_recording_as_picture(None);
+        if id != window {
+            return Err(io::Error::other("present for a different window"));
         }
-        w.swapchain.attach(surface, damage)?;
-        surface.frame(&qh, FrameCallbackData(surface.clone()));
-        surface.commit();
-        Ok(())
+        let picture = picture.ok_or_else(|| io::Error::other("empty recording"))?;
+        self.renderer.submit(window, picture, size, damage)
     }
 }
 

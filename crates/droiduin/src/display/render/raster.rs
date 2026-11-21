@@ -1,4 +1,4 @@
-//! Per-window `wl_shm` swapchain with a Skia raster surface over each buffer.
+//! Raster backend: a per-window `wl_shm` swapchain with a Skia raster surface over each buffer.
 //!
 //! Buffers live in one `SlotPool` (a memfd shared with the compositor). A buffer is reused as
 //! soon as the compositor sends `wl_buffer.release`; a third buffer is added only when both are
@@ -14,10 +14,60 @@ use smithay_client_toolkit::shm::{
 };
 use wayland_client::protocol::{wl_shm, wl_surface::WlSurface};
 
+use super::Backend;
+
+/// The raster [`Backend`]: one [`Swapchain`] per window.
+pub(super) struct Raster {
+    shm: Shm,
+    windows: Vec<Option<Swapchain>>,
+}
+
+impl Raster {
+    pub(super) fn new(shm: Shm) -> Raster {
+        Raster {
+            shm,
+            windows: Vec::new(),
+        }
+    }
+}
+
+impl Backend for Raster {
+    fn canvas(
+        &mut self,
+        window: usize,
+        _: &WlSurface,
+        width: i32,
+        height: i32,
+    ) -> io::Result<Option<&Canvas>> {
+        if self.windows.len() <= window {
+            self.windows.resize_with(window + 1, || None);
+        }
+        let chain = match &mut self.windows[window] {
+            Some(chain) => chain,
+            slot => slot.insert(Swapchain::new(&self.shm)?),
+        };
+        chain.acquire(width, height)
+    }
+
+    fn present(
+        &mut self,
+        window: usize,
+        surface: &WlSurface,
+        damage: &[[i32; 4]],
+    ) -> io::Result<bool> {
+        let chain = self.windows[window]
+            .as_mut()
+            .ok_or_else(|| io::Error::other("present without canvas"))?;
+        chain.attach(surface, damage)?;
+        surface.commit();
+        Ok(true)
+    }
+}
+
 /// Upper bound on buffers per window. Two suffice when the compositor releases promptly.
 const MAX_BUFFERS: usize = 3;
 
-pub(crate) struct Swapchain {
+struct Swapchain {
     /// Declared before `pool` so the surfaces drop before the mapping goes away.
     slots: Vec<Slot>,
     pool: SlotPool,
@@ -59,7 +109,7 @@ fn choose(busy: impl Iterator<Item = bool>, max: usize) -> Choice {
 }
 
 impl Swapchain {
-    pub(crate) fn new(shm: &Shm) -> io::Result<Self> {
+    fn new(shm: &Shm) -> io::Result<Self> {
         let pool = SlotPool::new(4096, shm).map_err(io::Error::other)?;
         Ok(Swapchain {
             mapped_len: pool.len(),
@@ -72,7 +122,7 @@ impl Swapchain {
 
     /// Hands out a canvas over a free buffer of `width × height` px, or `None` if the
     /// compositor holds every buffer. Resizing drops the old buffers.
-    pub(crate) fn acquire(&mut self, width: i32, height: i32) -> io::Result<Option<&Canvas>> {
+    fn acquire(&mut self, width: i32, height: i32) -> io::Result<Option<&Canvas>> {
         let size = ISize::new(width, height);
         if size != self.size {
             self.slots.clear();
@@ -109,7 +159,7 @@ impl Swapchain {
 
     /// Attaches the acquired buffer and damages `damage` (buffer px, `[x, y, w, h]`; empty means
     /// the whole buffer). The caller commits.
-    pub(crate) fn attach(&mut self, surface: &WlSurface, damage: &[[i32; 4]]) -> io::Result<()> {
+    fn attach(&mut self, surface: &WlSurface, damage: &[[i32; 4]]) -> io::Result<()> {
         let Some(i) = self.current.take() else {
             return Err(io::Error::other("present without acquire"));
         };

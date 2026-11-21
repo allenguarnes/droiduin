@@ -1,5 +1,7 @@
 //! `droiduin demo-window`: an animated Skia scene driven by frame callbacks from an epoll
-//! loop shaped like the future Looper. Prints input events and frame timings to stderr.
+//! loop shaped like the future Looper. Prints input events and frame timings to stderr: main
+//! thread (record + handoff), render thread (replay + present) and frame callback intervals.
+//! `DROIDUIN_RENDERER` picks the backend.
 
 use std::{
     fs::File,
@@ -127,7 +129,7 @@ impl Scene {
             2,
             d,
             format_args!(
-                "draw+present avg {:.2} ms, max {:.2} ms",
+                "record+handoff avg {:.2} ms, max {:.2} ms",
                 stats.last_avg_ms, stats.last_max_ms
             ),
         );
@@ -152,10 +154,20 @@ struct Stats {
     since: Instant,
     last_avg_ms: f64,
     last_max_ms: f64,
+    /// Previous `Event::Frame`, and the longest gap between two.
+    last_callback: Option<Instant>,
+    max_interval: Duration,
 }
 
 impl Stats {
-    fn record(&mut self, d: Duration, s: &WindowSize) {
+    fn callback(&mut self) {
+        let now = Instant::now();
+        if let Some(last) = self.last_callback.replace(now) {
+            self.max_interval = self.max_interval.max(now - last);
+        }
+    }
+
+    fn record(&mut self, d: Duration, s: &WindowSize, display: &Display) {
         self.frames += 1;
         self.total += d;
         self.max = self.max.max(d);
@@ -163,19 +175,39 @@ impl Stats {
         if elapsed < Duration::from_secs(2) {
             return;
         }
-        self.last_avg_ms = self.total.as_secs_f64() * 1e3 / self.frames as f64;
-        self.last_max_ms = self.max.as_secs_f64() * 1e3;
+        let ms = |d: Duration| d.as_secs_f64() * 1e3;
+        let r = display.renderer.take_stats();
+        self.last_avg_ms = ms(self.total) / self.frames as f64;
+        self.last_max_ms = ms(self.max);
         eprintln!(
-            "frames: {} px x {} px, {:.1} fps, draw+present avg {:.3} ms max {:.3} ms, rss {} KiB",
+            "frames: {}x{} px, {:.1} fps, max callback gap {:.2} ms | main record+handoff avg {:.3} \
+             max {:.3} ms | render replay+present avg {:.3} max {:.3} ms ({} frames) | first frame \
+             {:.1} ms | rss {} KiB",
             s.width_px,
             s.height_px,
             self.frames as f64 / elapsed.as_secs_f64(),
+            ms(self.max_interval),
             self.last_avg_ms,
             self.last_max_ms,
+            ms(r.total) / r.frames.max(1) as f64,
+            ms(r.max),
+            r.frames,
+            r.first_frame.map_or(f64::NAN, ms),
             rss_kib()
         );
-        (self.frames, self.total, self.max, self.since) =
-            (0, Duration::ZERO, Duration::ZERO, Instant::now());
+        (
+            self.frames,
+            self.total,
+            self.max,
+            self.since,
+            self.max_interval,
+        ) = (
+            0,
+            Duration::ZERO,
+            Duration::ZERO,
+            Instant::now(),
+            Duration::ZERO,
+        );
     }
 }
 
@@ -218,6 +250,8 @@ pub fn run(args: &[String]) -> Result<()> {
         since: Instant::now(),
         last_avg_ms: 0.0,
         last_max_ms: 0.0,
+        last_callback: None,
+        max_interval: Duration::ZERO,
     };
     let mut dirty = false;
     let mut t_ms = 0;
@@ -226,6 +260,7 @@ pub fn run(args: &[String]) -> Result<()> {
         while let Some(event) = display.next_event() {
             match event {
                 Event::Frame { time_ms, .. } => {
+                    stats.callback();
                     t_ms = time_ms;
                     dirty = true;
                 }
@@ -255,11 +290,11 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         if dirty && let Some(size) = display.size(WIN) {
             let start = Instant::now();
-            // `None`: not configured yet or every buffer held; a later event retries.
+            // `None`: not configured yet; the configure event retries.
             if let Some(canvas) = display.begin_frame(WIN)? {
                 scene.draw(canvas, &size, t_ms, &stats);
                 display.present(WIN, &[])?;
-                stats.record(start.elapsed(), &size);
+                stats.record(start.elapsed(), &size, &display);
                 dirty = false;
             }
         }
