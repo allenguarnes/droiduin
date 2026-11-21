@@ -12,8 +12,14 @@ const GOTO_W: u8 = 0xc8;
 const MAX_CODE: usize = 65535;
 
 impl CodeBuilder<'_> {
-    fn successors(&self, i: usize, pos: &impl Fn(Label) -> Result<usize>) -> Result<Vec<usize>> {
-        let mut out = Vec::new();
+    /// Replaces `out` with the instructions control can reach from `i`.
+    fn successors(
+        &self,
+        i: usize,
+        pos: &impl Fn(Label) -> Result<usize>,
+        out: &mut Vec<usize>,
+    ) -> Result<()> {
+        out.clear();
         match &self.insns[i].op {
             Op::Plain { bytes, .. } => {
                 if !matches!(bytes[0], 0xac..=0xb1 | 0xbf) {
@@ -41,7 +47,7 @@ impl CodeBuilder<'_> {
                 }
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Data-flow over the instruction graph: the stack depth at every reachable
@@ -53,6 +59,7 @@ impl CodeBuilder<'_> {
     ) -> Result<u16> {
         let mut depth: Vec<Option<u32>> = vec![None; self.insns.len()];
         let mut work = Vec::new();
+        let mut succ = Vec::new();
         let mut max = 0u32;
         fn reach(
             depth: &mut [Option<u32>],
@@ -92,7 +99,8 @@ impl CodeBuilder<'_> {
                 )));
             }
             let nd = d - pops + insn.pushes as u32;
-            for s in self.successors(i, pos)? {
+            self.successors(i, pos, &mut succ)?;
+            for &s in &succ {
                 reach(&mut depth, &mut work, s, nd, i)?;
             }
             // Includes the pushed values even when nothing follows (e.g. `athrow`).

@@ -12,7 +12,8 @@ use crate::Result;
 /// Payload pseudo-instructions are consumed by the instructions that reference them.
 /// Every branch and switch target is checked to be the address of a decoded instruction.
 pub fn decode(insns: &[u16]) -> Result<Vec<(Addr, Insn)>> {
-    let mut out = Vec::new();
+    // Most instructions are 1-3 code units; this avoids regrowing `out` in typical methods.
+    let mut out = Vec::with_capacity(insns.len() / 2);
     let mut pc = 0usize;
     while pc < insns.len() {
         let w = insns[pc];

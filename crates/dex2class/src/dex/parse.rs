@@ -71,6 +71,7 @@ pub(super) fn parse(data: &[u8]) -> Result<Dex> {
     };
 
     let (n, mut t) = table(0x38, 4)?;
+    p.dex.strings.reserve_exact(n);
     for _ in 0..n {
         let mut s = r.at(t.u32()? as usize)?;
         s.uleb()?; // utf16_size
@@ -82,11 +83,13 @@ pub(super) fn parse(data: &[u8]) -> Result<Dex> {
         p.dex.strings.push(rest[..len].to_vec());
     }
     let (n, mut t) = table(0x40, 4)?;
+    p.dex.types.reserve_exact(n);
     for _ in 0..n {
         let s = p.string(t.u32()?)?;
         p.dex.types.push(s);
     }
     let (n, mut t) = table(0x48, 12)?;
+    p.dex.protos.reserve_exact(n);
     for _ in 0..n {
         let shorty = p.string(t.u32()?)?;
         let return_type = p.ty(t.u32()?)?;
@@ -98,6 +101,7 @@ pub(super) fn parse(data: &[u8]) -> Result<Dex> {
         });
     }
     let (n, mut t) = table(0x50, 8)?;
+    p.dex.fields.reserve_exact(n);
     for _ in 0..n {
         let class = p.ty(t.u16()? as u32)?;
         let ty = p.ty(t.u16()? as u32)?;
@@ -105,6 +109,7 @@ pub(super) fn parse(data: &[u8]) -> Result<Dex> {
         p.dex.fields.push(FieldRef { class, ty, name });
     }
     let (n, mut t) = table(0x58, 8)?;
+    p.dex.methods.reserve_exact(n);
     for _ in 0..n {
         let class = p.ty(t.u16()? as u32)?;
         let proto = check(t.u16()? as u32, p.dex.protos.len(), "proto")?;
@@ -147,6 +152,7 @@ pub(super) fn parse(data: &[u8]) -> Result<Dex> {
     }
 
     let (n, mut t) = table(0x60, 32)?;
+    p.dex.classes.reserve_exact(n);
     for _ in 0..n {
         let c = p.class_def(&mut t)?;
         p.dex.classes.push(c);
@@ -203,6 +209,12 @@ impl<'a> Reader<'a> {
         Ok(b)
     }
 
+    /// Capacity hint for `n` items read from here: `n`, capped by the bytes left
+    /// (every item takes at least one), so a corrupt count stays bounded by the input.
+    fn cap(&self, n: u32) -> usize {
+        (n as usize).min(self.data.len() - self.pos)
+    }
+
     fn u8(&mut self) -> Result<u8> {
         Ok(self.bytes(1)?[0])
     }
@@ -255,6 +267,15 @@ struct AnnotationsDir {
     params: HashMap<u32, Vec<Vec<Annotation>>>,
 }
 
+/// Removes and returns the annotations of `idx`. Skips hashing when the map is
+/// empty, the common case for members of a class with few annotations.
+fn take<T: Default>(map: &mut HashMap<u32, T>, idx: u32) -> T {
+    if map.is_empty() {
+        return T::default();
+    }
+    map.remove(&idx).unwrap_or_default()
+}
+
 /// Nesting limit for encoded values, so hostile input cannot overflow the stack.
 const MAX_DEPTH: u32 = 64;
 
@@ -281,7 +302,11 @@ impl Parser<'_> {
         }
         let mut r = self.r.at(off as usize)?;
         let n = r.u32()?;
-        (0..n).map(|_| self.ty(r.u16()? as u32)).collect()
+        let mut out = Vec::with_capacity(r.cap(n));
+        for _ in 0..n {
+            out.push(self.ty(r.u16()? as u32)?);
+        }
+        Ok(out)
     }
 
     fn class_def(&self, t: &mut Reader) -> Result<ClassDef> {
@@ -321,14 +346,14 @@ impl Parser<'_> {
 
     fn fields(&self, r: &mut Reader, n: u32, dir: &mut AnnotationsDir) -> Result<Vec<Field>> {
         let mut idx = 0u32;
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(r.cap(n));
         for _ in 0..n {
             idx = idx
                 .checked_add(r.uleb()?)
                 .ok_or_else(|| err("field index overflow"))?;
             let field = check(idx, self.dex.fields.len(), "field")?;
             let access = r.uleb()?;
-            let annotations = dir.fields.remove(&field).unwrap_or_default();
+            let annotations = take(&mut dir.fields, field);
             out.push(Field {
                 field,
                 access,
@@ -340,7 +365,7 @@ impl Parser<'_> {
 
     fn methods(&self, r: &mut Reader, n: u32, dir: &mut AnnotationsDir) -> Result<Vec<Method>> {
         let mut idx = 0u32;
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(r.cap(n));
         for _ in 0..n {
             idx = idx
                 .checked_add(r.uleb()?)
@@ -357,8 +382,8 @@ impl Parser<'_> {
                 method,
                 access,
                 code,
-                annotations: dir.methods.remove(&method).unwrap_or_default(),
-                param_annotations: dir.params.remove(&method).unwrap_or_default(),
+                annotations: take(&mut dir.methods, method),
+                param_annotations: take(&mut dir.params, method),
             });
         }
         Ok(out)
@@ -378,7 +403,7 @@ impl Parser<'_> {
             .chunks_exact(2)
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
-        let mut tries = Vec::new();
+        let mut tries = Vec::with_capacity(tries_size as usize);
         if tries_size > 0 {
             if n % 2 == 1 {
                 r.u16()?; // padding
@@ -399,7 +424,7 @@ impl Parser<'_> {
                     .ok_or_else(|| err(format!("code at {off:#x}: try range out of bounds")))?;
                 let mut h = handlers.at(handlers.pos + r.u16()? as usize)?;
                 let size = h.sleb()?;
-                let mut catches = Vec::new();
+                let mut catches = Vec::with_capacity(h.cap(size.unsigned_abs()));
                 for _ in 0..size.unsigned_abs() {
                     let ty = self.ty(h.uleb()?)?;
                     catches.push((ty, addr(h.uleb()?)?));
