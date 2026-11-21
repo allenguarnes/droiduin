@@ -36,11 +36,9 @@ impl ClassInfo for NoClassInfo {
 pub struct Translator<'a> {
     dex: &'a Dex,
     /// Facts about classes defined outside `dex`.
-    #[expect(
-        dead_code,
-        reason = "codegen reads it for interface owners (in progress)"
-    )]
     info: &'a dyn ClassInfo,
+    /// Class def index of each type defined in `dex`, by type index; `u32::MAX` if none.
+    class_defs: Vec<u32>,
     /// `(enclosing type index, class def index)` of every nested class with an
     /// enclosing class or method, sorted. Dex records nesting only on the inner
     /// class; the JVM wants it on both sides.
@@ -56,7 +54,18 @@ impl<'a> Translator<'a> {
             .filter_map(|(i, def)| Some((meta::enclosing_type(dex, def)?, i as u32)))
             .collect();
         nested.sort_unstable();
-        Translator { dex, info, nested }
+        let mut class_defs = vec![u32::MAX; dex.types.len()];
+        for (i, def) in dex.classes.iter().enumerate() {
+            if let Some(slot) = class_defs.get_mut(def.ty as usize) {
+                *slot = i as u32;
+            }
+        }
+        Translator {
+            dex,
+            info,
+            nested,
+            class_defs,
+        }
     }
 
     /// Translates class `class_idx` (index into `dex.classes`) to a JVM class file.
@@ -71,13 +80,34 @@ impl<'a> Translator<'a> {
         let in_class = |e: Error| Error(format!("{}: {}", dex.type_desc(def.ty), e.0));
 
         let mut cf = meta::class_file(self, def).map_err(in_class)?;
+        let mut frames = codegen::FrameBuf::default();
         for m in def.direct_methods.iter().chain(&def.virtual_methods) {
             let mut method = meta::method(self, def, m).map_err(in_class)?;
-            method.code = codegen::method_code(dex, def, m, &mut cf).map_err(in_class)?;
+            method.code =
+                codegen::method_code(self, def, m, &mut cf, &mut frames).map_err(in_class)?;
             cf.methods.push(method);
         }
         let bytes = cf.to_bytes().map_err(in_class)?;
         Ok((std::mem::take(&mut cf.this_class), bytes))
+    }
+
+    /// Whether dex type `ty` is an interface: from its class def when this dex
+    /// defines it, else from [`ClassInfo`]. Arrays and primitives are not.
+    fn is_interface(&self, ty: u32) -> bool {
+        match self.class_defs.get(ty as usize) {
+            Some(&i) if i != u32::MAX => {
+                self.dex.classes[i as usize].access as u16 & crate::class::access::INTERFACE != 0
+            }
+            _ => {
+                let desc = self.dex.type_desc(ty);
+                desc.starts_with('L')
+                    && self.info.is_interface(
+                        desc.strip_prefix('L')
+                            .and_then(|d| d.strip_suffix(';'))
+                            .unwrap_or(&desc),
+                    )
+            }
+        }
     }
 
     /// Classes of this dex whose enclosing class, or enclosing method's class, is type `ty`.

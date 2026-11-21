@@ -1,33 +1,49 @@
-//! Method bodies: dex instructions to JVM bytecode, guided by [`super::types::infer`].
+//! Method bodies: dex instructions to JVM bytecode (class file version 52), guided
+//! by [`super::types::infer`].
 //!
 //! - **Locals:** one JVM local per (dex register, category), allocated on first
 //!   use. Parameters are allocated first, in order, so they land in the JVM
 //!   parameter slots (receiver in slot 0).
 //! - **Defs** store into every category the value is still valid in at the next
 //!   instruction (from the inferred frames), so ambiguous constants get a typed
-//!   copy per category. **Uses** load the category the consumer needs.
+//!   copy per category. **Uses** load the category the consumer needs. A use
+//!   that needs a specific class of a reference whose type paths disagree on
+//!   (frames say `java/lang/Object`) gets a `checkcast`.
 //! - **Exceptions:** JVM ranges cover only the code of dex instructions that can
 //!   throw (the JVM verifier merges every covered instruction's locals into the
-//!   handler, dex only the throwing ones). Handlers enter through a trampoline
-//!   after the body that stores or pops the exception, then jumps to the handler
-//!   instruction, so a handler that is also a branch target sees an empty stack.
+//!   handler, dex only the throwing ones), and end before an instruction stores
+//!   its result (the verifier also merges the locals after a store). Handlers
+//!   enter through a trampoline after the body that stores or pops the
+//!   exception, then jumps to the handler instruction, so a handler that is also
+//!   a branch target sees an empty stack.
+//! - **Frames** ([`frames`]) are registered after the whole method is emitted, at
+//!   every instruction the type checker needs one: branch and switch targets,
+//!   code after an unconditional transfer, handler instructions, trampolines.
 
-use crate::class::{ArithOp, ClassFile, Code, CodeBuilder, Cond, JStr, JType, Label, access};
+mod frames;
+mod invoke;
+
+pub(crate) use frames::FrameBuf;
+use frames::{Locals, internal, merge_catch, width};
+
+use crate::class::{ArithOp, ClassFile, Code, CodeBuilder, Cond, JStr, JType, Label};
 use crate::dex::*;
-use crate::translate::meta;
 use crate::translate::types::{
     DOUBLE, FLOAT, INT, LONG, MethodTypes, REF, RefType, RegType, WIDE, can_throw, cat_of_desc,
     infer, kind_mask, method_name, num_cat, unary_cats,
 };
+use crate::translate::{Translator, meta};
 use crate::{Error, Result};
 
 /// The JVM `Code` for `method`, built with `cf.code()`. `None` for abstract and native methods.
 pub(crate) fn method_code(
-    dex: &Dex,
+    t: &Translator,
     def: &ClassDef,
     method: &Method,
     cf: &mut ClassFile,
+    buf: &mut FrameBuf,
 ) -> Result<Option<Code>> {
+    let dex = t.dex;
     let Some(code) = &method.code else {
         return Ok(None);
     };
@@ -39,138 +55,124 @@ pub(crate) fn method_code(
             e.0
         ))
     };
-    let mref = dex.methods[method.method as usize];
-    if def.access as u16 & access::INTERFACE != 0 && &*dex.str(mref.name) != "<clinit>" {
-        return Err(fail(None, unsupported("interface method with code")));
-    }
     let insns = decode(&code.insns).map_err(|e| fail(None, e))?;
     let types = infer(dex, def.ty, method, &insns)?;
-
-    let mut c = cf.code();
-    let labels: Vec<Label> = (0..insns.len()).map(|_| c.new_label()).collect();
-    let mut index = vec![u32::MAX; code.insns.len()];
-    for (i, (a, _)) in insns.iter().enumerate() {
-        index[*a as usize] = i as u32;
-    }
-    let mut g = Gen {
-        dex,
+    let body = Body {
+        t,
         def,
+        method,
+        code,
         insns: &insns,
         types: &types,
-        index,
-        labels,
-        locals: Locals::new(code.registers),
-        c,
     };
-
-    // Parameters first: they take the JVM parameter slots in order.
-    let proto = &dex.protos[mref.proto as usize];
-    let mut r = code.registers - code.ins;
-    if method.access & access::STATIC as u32 == 0 {
-        g.locals.slot(r, REF);
-        r += 1;
+    // Over 32 KB, a conditional branch may widen to `goto_w`, whose fallthrough
+    // then needs a frame. Rare, so only then rebuild with one after every branch.
+    match body.emit(cf, buf, false) {
+        Err((_, e)) if e.0.contains("widened to goto_w") => body.emit(cf, buf, true),
+        r => r,
     }
-    for &t in &proto.params {
-        let cat = cat_of_desc(&dex.type_desc(t));
-        g.locals.slot(r, cat);
-        r += width(cat);
-    }
-    let ret = cat_of_desc(&dex.type_desc(proto.return_type));
+    .map(Some)
+    .map_err(|(at, e)| fail(at, e))
+}
 
-    let mut emitted = vec![false; insns.len()];
-    for i in 0..insns.len() {
-        g.c.bind(g.labels[i]);
-        if let Some(pre) = types.frame(i) {
-            emitted[i] = g.insn(i, pre, ret).map_err(|e| fail(Some(insns[i].0), e))?;
+/// Everything one method's code generation reads.
+struct Body<'a> {
+    t: &'a Translator<'a>,
+    def: &'a ClassDef,
+    method: &'a Method,
+    code: &'a crate::dex::Code,
+    insns: &'a [(Addr, Insn)],
+    types: &'a MethodTypes,
+}
+
+/// What an instruction emitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Emitted {
+    Nothing,
+    /// Code that can continue to the next instruction.
+    Falls,
+    /// Code ending in an unconditional transfer (goto, return, throw, switch).
+    Ends,
+}
+
+/// An exception handler's entry: binds `label`, stores or pops the exception, jumps to `handler`.
+#[derive(Debug, Clone, Copy)]
+struct Trampoline {
+    /// Instruction index of the handler.
+    handler: usize,
+    label: Label,
+    /// Shared catch type of the try entries targeting it; `None` = `java/lang/Throwable`.
+    catch: Option<u32>,
+}
+
+impl Body<'_> {
+    /// Emits the method. `cond_frames` registers a frame after every conditional branch.
+    /// Errors carry the address of the failing instruction, if any.
+    fn emit(
+        &self,
+        cf: &mut ClassFile,
+        buf: &mut FrameBuf,
+        cond_frames: bool,
+    ) -> std::result::Result<Code, (Option<Addr>, Error)> {
+        let (dex, code, insns) = (self.t.dex, self.code, self.insns);
+        let mut c = cf.code();
+        let labels: Vec<Label> = (0..insns.len()).map(|_| c.new_label()).collect();
+        let mut index = vec![u32::MAX; code.insns.len()];
+        for (i, (a, _)) in insns.iter().enumerate() {
+            index[*a as usize] = i as u32;
         }
-    }
-    g.exceptions(&code.tries, &emitted)
-        .map_err(|e| fail(None, e))?;
-    let max_locals = g.locals.max().map_err(|e| fail(None, e))?;
-    g.c.finish(max_locals).map(Some).map_err(|e| fail(None, e))
-}
+        let mref = dex.methods[self.method.method as usize];
+        let proto = &dex.protos[mref.proto as usize];
+        let mut g = Gen {
+            t: self.t,
+            dex,
+            def: self.def,
+            insns,
+            types: self.types,
+            index,
+            labels,
+            locals: Locals::new(code.registers),
+            c,
+            ret: cat_of_desc(&dex.type_desc(proto.return_type)),
+            ret_ty: proto.return_type,
+            split: None,
+            store_at: vec![None; insns.len()],
+            news: Vec::new(),
+            ends: false,
+            tramps: Vec::new(),
+        };
 
-fn unsupported(what: &str) -> Error {
-    Error(format!("unsupported {what} (needs class file 52+)"))
-}
-
-/// Register count a value of category `cat` occupies.
-fn width(cat: u8) -> u16 {
-    if cat & WIDE != 0 { 2 } else { 1 }
-}
-
-fn jt(cat: u8) -> JType {
-    match cat {
-        INT => JType::Int,
-        FLOAT => JType::Float,
-        LONG => JType::Long,
-        DOUBLE => JType::Double,
-        _ => JType::Ref,
-    }
-}
-
-fn jtype_of_desc(desc: &str) -> JType {
-    match desc.as_bytes().first() {
-        Some(b'Z') => JType::Boolean,
-        Some(b'B') => JType::Byte,
-        Some(b'C') => JType::Char,
-        Some(b'S') => JType::Short,
-        Some(b'I') => JType::Int,
-        Some(b'J') => JType::Long,
-        Some(b'F') => JType::Float,
-        Some(b'D') => JType::Double,
-        _ => JType::Ref,
-    }
-}
-
-/// `Lcom/Foo;` to `com/Foo`; array descriptors stay as they are (JVM class refs use them).
-fn internal(desc: &str) -> &str {
-    desc.strip_prefix('L')
-        .and_then(|d| d.strip_suffix(';'))
-        .unwrap_or(desc)
-}
-
-/// Single-category bits of `cats`, lowest first.
-fn each_cat(cats: u8) -> impl Iterator<Item = u8> {
-    [INT, FLOAT, LONG, DOUBLE, REF]
-        .into_iter()
-        .filter(move |c| cats & c != 0)
-}
-
-/// JVM local slots: one per (dex register, category), assigned on first use.
-struct Locals {
-    /// `reg * 5 + category bit index`; `u16::MAX` = unassigned.
-    slots: Vec<u16>,
-    next: u32,
-}
-
-impl Locals {
-    fn new(registers: u16) -> Self {
-        Locals {
-            slots: vec![u16::MAX; registers as usize * 5],
-            next: 0,
+        // Parameters first: they take the JVM parameter slots in order.
+        let mut r = code.registers - code.ins;
+        if self.method.access & crate::class::access::STATIC as u32 == 0 {
+            g.locals.slot(r, REF);
+            r += 1;
         }
-    }
-
-    /// The slot of `r` in single category `cat`. Slots past 65535 wrap; [`Self::max`] reports them.
-    fn slot(&mut self, r: Reg, cat: u8) -> u16 {
-        let s = &mut self.slots[r as usize * 5 + cat.trailing_zeros() as usize];
-        if *s == u16::MAX {
-            *s = self.next as u16;
-            self.next += width(cat) as u32;
+        for &t in &proto.params {
+            let cat = cat_of_desc(&dex.type_desc(t));
+            g.locals.slot(r, cat);
+            r += width(cat);
         }
-        *s
-    }
 
-    fn max(&self) -> Result<u16> {
-        u16::try_from(self.next)
-            .ok()
-            .filter(|&n| n < u16::MAX)
-            .ok_or_else(|| Error(format!("{} local slots exceed the JVM limit", self.next)))
+        let mut emitted = vec![Emitted::Nothing; insns.len()];
+        for i in 0..insns.len() {
+            g.c.bind(g.labels[i]);
+            if let Some(pre) = self.types.frame(i) {
+                g.split = can_throw(&insns[i].1).then_some(i);
+                emitted[i] = g.insn(i, pre).map_err(|e| (Some(insns[i].0), e))?;
+            }
+        }
+        g.split = None;
+        let none = |e| (None, e);
+        g.exceptions(&code.tries, &emitted).map_err(none)?;
+        g.frames(&emitted, cond_frames, buf);
+        let max_locals = g.locals.max().map_err(none)?;
+        g.c.finish(max_locals).map_err(none)
     }
 }
 
 struct Gen<'a, 'c> {
+    t: &'a Translator<'a>,
     dex: &'a Dex,
     def: &'a ClassDef,
     insns: &'a [(Addr, Insn)],
@@ -181,6 +183,18 @@ struct Gen<'a, 'c> {
     labels: Vec<Label>,
     locals: Locals,
     c: CodeBuilder<'c>,
+    /// Category and dex type of the return value.
+    ret: u8,
+    ret_ty: u32,
+    /// The instruction being emitted, while it can throw and has stored nothing yet.
+    split: Option<usize>,
+    /// Per instruction: a label bound before its first store, which ends its try ranges.
+    store_at: Vec<Option<Label>>,
+    /// `(new-instance address, label at its `new`)`, by address.
+    news: Vec<(Addr, Label)>,
+    /// The current instruction ended in an unconditional transfer mid-way (`throw null`).
+    ends: bool,
+    tramps: Vec<Trampoline>,
 }
 
 impl Gen<'_, '_> {
@@ -190,8 +204,61 @@ impl Gen<'_, '_> {
     }
 
     fn store(&mut self, cat: u8, r: Reg) {
+        if let Some(i) = self.split.take() {
+            let l = self.c.new_label();
+            self.c.bind(l);
+            self.store_at[i] = Some(l);
+        }
         let s = self.locals.slot(r, cat);
         self.c.store(jt(cat), s);
+    }
+
+    /// Loads reference `r` for a use that needs it to be of dex type `ty`. When
+    /// paths disagree on its type, the frames say `java/lang/Object`, so it gets a
+    /// `checkcast` (not to interfaces: the verifier treats them as `Object`, and
+    /// dex does not guarantee the cast would succeed).
+    fn load_ref(&mut self, pre: &[RegType], r: Reg, ty: u32) {
+        self.load(REF, r);
+        if Self::ref_type(pre, r) == RefType::Unknown {
+            let desc = self.dex.type_desc(ty);
+            if desc != "Ljava/lang/Object;" && !self.t.is_interface(ty) {
+                self.c.checkcast(internal(&desc));
+            }
+        }
+    }
+
+    /// Loads array `r` for an access of `kind` (`None` for `arraylength`). An array
+    /// whose type paths disagree on is cast to the array type the access implies.
+    fn load_array(&mut self, pre: &[RegType], r: Reg, kind: Option<MemberKind>) -> Result<()> {
+        self.load(REF, r);
+        if Self::ref_type(pre, r) == RefType::Unknown {
+            // Disagreeing paths must still agree on the element kind; for a
+            // reference or `arraylength`, every reference array is an `Object[]`.
+            let to = match kind {
+                None | Some(MemberKind::Object) => "[Ljava/lang/Object;",
+                Some(MemberKind::Boolean) => "[Z",
+                Some(MemberKind::Byte) => "[B",
+                Some(MemberKind::Char) => "[C",
+                Some(MemberKind::Short) => "[S",
+                Some(k) => return Err(Error(format!("v{r} is an array of unknown type ({k:?})"))),
+            };
+            self.c.checkcast(to);
+        }
+        Ok(())
+    }
+
+    /// Loads invoke arguments `args` for parameter types `params`.
+    fn load_args(&mut self, pre: &[RegType], params: &[u32], args: &[Reg]) {
+        let mut a = 0;
+        for &t in params {
+            let cat = cat_of_desc(&self.dex.type_desc(t));
+            if cat == REF {
+                self.load_ref(pre, args[a], t);
+            } else {
+                self.load(cat, args[a]);
+            }
+            a += width(cat) as usize;
+        }
     }
 
     /// Categories `r` is valid in after instruction `i` (the pre-frame of `i + 1`,
@@ -225,33 +292,57 @@ impl Gen<'_, '_> {
         }
     }
 
+    /// Instruction index of `addr`.
+    fn at(&self, addr: Addr) -> usize {
+        self.index[addr as usize] as usize
+    }
+
     fn label(&self, addr: Addr) -> Label {
-        self.labels[self.index[addr as usize] as usize]
+        self.labels[self.at(addr)]
     }
 
     fn ref_type(pre: &[RegType], r: Reg) -> RefType {
         pre[r as usize].ref_type.unwrap_or(RefType::Unknown)
     }
 
-    /// Emits instruction `i`. Returns whether it emitted any code.
-    fn insn(&mut self, i: usize, pre: &[RegType], ret: u8) -> Result<bool> {
+    /// `throw null`: an access through an always-null reference.
+    fn throw_null(&mut self) {
+        self.c.aconst_null();
+        self.c.athrow();
+        self.ends = true;
+    }
+
+    /// Emits instruction `i`, whose pre-frame is `pre`.
+    fn insn(&mut self, i: usize, pre: &[RegType]) -> Result<Emitted> {
         use Insn::*;
         let d = self.dex;
-        match &self.insns[i].1 {
+        let code = |any: bool| {
+            if any {
+                Emitted::Falls
+            } else {
+                Emitted::Nothing
+            }
+        };
+        let insn = &self.insns[i].1;
+        match insn {
             // Consumed by the preceding invoke / filled-new-array, or by the handler trampoline.
-            Nop | MoveResult { .. } | MoveException { .. } => return Ok(false),
+            Nop | MoveResult { .. } | MoveException { .. } => return Ok(Emitted::Nothing),
             Move { kind, dst, src } => {
                 let cats = self.post(i, *dst) & kind_mask(*kind);
                 for cat in each_cat(cats) {
                     self.load(cat, *src);
                     self.store(cat, *dst);
                 }
-                return Ok(cats != 0);
+                return Ok(code(cats != 0));
             }
             ReturnVoid => self.c.return_void(),
             Return { src, .. } => {
-                self.load(ret, *src);
-                self.c.return_value(jt(ret));
+                if self.ret == REF {
+                    self.load_ref(pre, *src, self.ret_ty);
+                } else {
+                    self.load(self.ret, *src);
+                }
+                self.c.return_value(jt(self.ret));
             }
             Const { dst, value } => {
                 let cats = self.post(i, *dst);
@@ -263,7 +354,7 @@ impl Gen<'_, '_> {
                     }
                     self.store(cat, *dst);
                 }
-                return Ok(cats != 0);
+                return Ok(code(cats != 0));
             }
             ConstWide { dst, value } => {
                 let cats = self.post(i, *dst) & WIDE;
@@ -275,7 +366,7 @@ impl Gen<'_, '_> {
                     }
                     self.store(cat, *dst);
                 }
-                return Ok(cats != 0);
+                return Ok(code(cats != 0));
             }
             ConstString { dst, string } => {
                 self.c
@@ -286,8 +377,16 @@ impl Gen<'_, '_> {
                 self.c.ldc_class(internal(&d.type_desc(*ty)));
                 self.def(i, *dst, REF);
             }
-            ConstMethodHandle { .. } => return Err(unsupported("const-method-handle")),
-            ConstMethodType { .. } => return Err(unsupported("const-method-type")),
+            ConstMethodHandle { dst, handle } => {
+                let h = self.handle(*handle)?;
+                self.c
+                    .ldc_method_handle(h.kind, &h.owner, &h.name, &h.desc, h.interface);
+                self.def(i, *dst, REF);
+            }
+            ConstMethodType { dst, proto } => {
+                self.c.ldc_method_type(&meta::method_descriptor(d, *proto)?);
+                self.def(i, *dst, REF);
+            }
             MonitorEnter { reg } => {
                 self.load(REF, *reg);
                 self.c.monitorenter();
@@ -307,11 +406,14 @@ impl Gen<'_, '_> {
                 self.def(i, *dst, INT);
             }
             ArrayLength { dst, array } => {
-                self.load(REF, *array);
+                self.load_array(pre, *array, None)?;
                 self.c.arraylength();
                 self.def(i, *dst, INT);
             }
             NewInstance { dst, ty } => {
+                let l = self.c.new_label();
+                self.c.bind(l);
+                self.news.push((self.insns[i].0, l));
                 self.c.new_(internal(&d.type_desc(*ty)));
                 self.def(i, *dst, REF);
             }
@@ -344,6 +446,9 @@ impl Gen<'_, '_> {
             } => self.fill_array_data(pre, *array, *element_width, data)?,
             Throw { reg } => {
                 self.load(REF, *reg);
+                if Self::ref_type(pre, *reg) == RefType::Unknown {
+                    self.c.checkcast("java/lang/Throwable");
+                }
                 self.c.athrow();
             }
             Goto { target } => {
@@ -356,7 +461,7 @@ impl Gen<'_, '_> {
                 targets,
             } => {
                 if targets.is_empty() {
-                    return Ok(false);
+                    return Ok(Emitted::Nothing);
                 }
                 let ls: Vec<Label> = targets.iter().map(|&t| self.label(t)).collect();
                 self.load(INT, *reg);
@@ -364,7 +469,7 @@ impl Gen<'_, '_> {
             }
             SparseSwitch { reg, cases } => {
                 if cases.is_empty() {
-                    return Ok(false);
+                    return Ok(Emitted::Nothing);
                 }
                 let pairs: Vec<(i32, Label)> =
                     cases.iter().map(|&(k, t)| (k, self.label(t))).collect();
@@ -425,13 +530,12 @@ impl Gen<'_, '_> {
                 array,
                 index,
             } => {
-                let Some((cat, et)) = self.elem(pre, *kind, *array)? else {
-                    return Ok(true);
-                };
-                self.load(REF, *array);
-                self.load(INT, *index);
-                self.c.array_load(et);
-                self.def(i, *dst, cat);
+                if let Some((cat, et)) = self.elem(pre, *kind, *array)? {
+                    self.load_array(pre, *array, Some(*kind))?;
+                    self.load(INT, *index);
+                    self.c.array_load(et);
+                    self.def(i, *dst, cat);
+                }
             }
             ArrayPut {
                 kind,
@@ -439,27 +543,27 @@ impl Gen<'_, '_> {
                 array,
                 index,
             } => {
-                let Some((cat, et)) = self.elem(pre, *kind, *array)? else {
-                    return Ok(true);
-                };
-                self.load(REF, *array);
-                self.load(INT, *index);
-                self.load(cat, *src);
-                self.c.array_store(et);
+                if let Some((cat, et)) = self.elem(pre, *kind, *array)? {
+                    self.load_array(pre, *array, Some(*kind))?;
+                    self.load(INT, *index);
+                    self.load(cat, *src);
+                    self.c.array_store(et);
+                }
             }
             InstanceGet {
                 dst, object, field, ..
             } => {
-                self.load(REF, *object);
+                let f = d.fields[*field as usize];
+                self.load_ref(pre, *object, f.class);
                 let cat = self.field(0xb4, *field);
                 self.def(i, *dst, cat);
             }
             InstancePut {
                 src, object, field, ..
             } => {
-                self.load(REF, *object);
-                let cat = cat_of_desc(&d.type_desc(d.fields[*field as usize].ty));
-                self.load(cat, *src);
+                let f = d.fields[*field as usize];
+                self.load_ref(pre, *object, f.class);
+                self.load_args(pre, &[f.ty], &[*src]);
                 self.field(0xb5, *field);
             }
             StaticGet { dst, field, .. } => {
@@ -467,13 +571,28 @@ impl Gen<'_, '_> {
                 self.def(i, *dst, cat);
             }
             StaticPut { src, field, .. } => {
-                let cat = cat_of_desc(&d.type_desc(d.fields[*field as usize].ty));
-                self.load(cat, *src);
+                let ty = d.fields[*field as usize].ty;
+                self.load_args(pre, &[ty], &[*src]);
                 self.field(0xb3, *field);
             }
-            Invoke { kind, method, args } => self.invoke(i, *kind, *method, args)?,
-            InvokePolymorphic { .. } => return Err(unsupported("invoke-polymorphic")),
-            InvokeCustom { .. } => return Err(unsupported("invoke-custom")),
+            Invoke { kind, method, args } => self.invoke(i, pre, *kind, *method, args)?,
+            InvokePolymorphic {
+                method,
+                proto,
+                args,
+            } => {
+                // Signature polymorphic (JVMS §2.9.3): the call site's own descriptor.
+                let m = d.methods[*method as usize];
+                let p = &d.protos[*proto as usize];
+                self.load_ref(pre, args[0], m.class);
+                self.load_args(pre, &p.params, &args[1..]);
+                let owner = d.type_desc(m.class);
+                let desc = meta::method_descriptor(d, *proto)?;
+                self.c
+                    .invokevirtual(internal(&owner), &d.str(m.name), &desc);
+                self.result(i, cat_of_desc(&d.type_desc(p.return_type)));
+            }
+            InvokeCustom { call_site, args } => self.invoke_custom(i, pre, *call_site, args)?,
             Unary { op, dst, src } => {
                 let (s, r) = unary_cats(*op);
                 self.load(s, *src);
@@ -509,7 +628,7 @@ impl Gen<'_, '_> {
                         let s = self.locals.slot(*dst, INT);
                         self.c.iinc(s, *lit as i16);
                     }
-                    return Ok(true);
+                    return Ok(Emitted::Falls);
                 }
                 if *op == LitOp::Rsub {
                     self.c.iconst(*lit);
@@ -523,7 +642,17 @@ impl Gen<'_, '_> {
                 self.def(i, *dst, INT);
             }
         }
-        Ok(true)
+        let ends = std::mem::take(&mut self.ends)
+            || matches!(
+                insn,
+                Goto { .. }
+                    | Return { .. }
+                    | ReturnVoid
+                    | Throw { .. }
+                    | PackedSwitch { .. }
+                    | SparseSwitch { .. }
+            );
+        Ok(if ends { Emitted::Ends } else { Emitted::Falls })
     }
 
     /// `newarray`/`anewarray` for array type `desc`, size on the stack.
@@ -545,8 +674,7 @@ impl Gen<'_, '_> {
     ) -> Result<Option<(u8, JType)>> {
         let t = Self::ref_type(pre, array);
         if t == RefType::Null {
-            self.c.aconst_null();
-            self.c.athrow();
+            self.throw_null();
             return Ok(None);
         }
         let cat = self
@@ -579,46 +707,12 @@ impl Gen<'_, '_> {
         cat_of_desc(&desc)
     }
 
-    fn invoke(&mut self, i: usize, kind: InvokeKind, method: u32, args: &[Reg]) -> Result<()> {
-        let d = self.dex;
-        let m = d.methods[method as usize];
-        if kind == InvokeKind::Static
-            && m.class == self.def.ty
-            && self.def.access as u16 & access::INTERFACE != 0
-        {
-            return Err(unsupported("invoke-static on an interface method"));
-        }
-        let p = &d.protos[m.proto as usize];
-        let mut a = 0;
-        if kind != InvokeKind::Static {
-            self.load(REF, args[0]);
-            a = 1;
-        }
-        for &t in &p.params {
-            let cat = cat_of_desc(&d.type_desc(t));
-            self.load(cat, args[a]);
-            a += width(cat) as usize;
-        }
-        let owner = d.type_desc(m.class);
-        let (owner, name) = (internal(&owner), d.str(m.name));
-        let desc = meta::method_descriptor(d, m.proto)?;
-        match kind {
-            InvokeKind::Virtual => self.c.invokevirtual(owner, &name, &desc),
-            InvokeKind::Super | InvokeKind::Direct => self.c.invokespecial(owner, &name, &desc),
-            InvokeKind::Static => self.c.invokestatic(owner, &name, &desc),
-            InvokeKind::Interface => self.c.invokeinterface(owner, &name, &desc),
-        }
-        self.result(i, cat_of_desc(&d.type_desc(p.return_type)));
-        Ok(())
-    }
-
     fn fill_array_data(&mut self, pre: &[RegType], array: Reg, w: u16, data: &[u8]) -> Result<()> {
         // ponytail: unrolled, hits the 64 KB method limit on huge tables; move to a static data decode helper if the corpus shows it
         let t = Self::ref_type(pre, array);
         let desc = match t {
             RefType::Null => {
-                self.c.aconst_null();
-                self.c.athrow();
+                self.throw_null();
                 return Ok(());
             }
             RefType::Known(id) => self.types.desc(self.dex, id),
@@ -664,61 +758,108 @@ impl Gen<'_, '_> {
     /// Exception table and handler trampolines, after the body.
     ///
     /// Each dex try becomes one JVM range per run of throwing instructions (code-free
-    /// instructions don't break a run; non-throwing ones do), with the try's catches
-    /// in order, then its catch-all.
-    fn exceptions(&mut self, tries: &[Try], emitted: &[bool]) -> Result<()> {
+    /// instructions don't break a run; non-throwing ones and result stores do), with
+    /// the try's catches in order, then its catch-all.
+    fn exceptions(&mut self, tries: &[Try], emitted: &[Emitted]) -> Result<()> {
         if tries.is_empty() {
             return Ok(());
         }
         let end = self.c.new_label();
         self.c.bind(end);
-        let mut tramps: Vec<(Addr, Label)> = Vec::new();
-        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut runs: Vec<(Label, Label)> = Vec::new();
         let n = self.insns.len();
         for t in tries {
             let a = self.insns.partition_point(|(x, _)| *x < t.start);
             let b = self.insns.partition_point(|(x, _)| *x < t.end);
             runs.clear();
             let mut open = false;
-            for (i, &code) in emitted.iter().enumerate().take(b).skip(a) {
-                if code && can_throw(&self.insns[i].1) {
-                    match runs.last_mut() {
-                        Some(r) if open => r.1 = i + 1,
-                        _ => runs.push((i, i + 1)),
-                    }
-                    open = true;
-                } else if code {
-                    open = false;
+            for (i, &e) in emitted.iter().enumerate().take(b).skip(a) {
+                if e == Emitted::Nothing {
+                    continue;
                 }
+                if !can_throw(&self.insns[i].1) {
+                    open = false;
+                    continue;
+                }
+                let stop = match self.store_at[i] {
+                    Some(l) => l,
+                    None if i + 1 < n => self.labels[i + 1],
+                    None => end,
+                };
+                match runs.last_mut() {
+                    Some(r) if open => r.1 = stop,
+                    _ => runs.push((self.labels[i], stop)),
+                }
+                open = self.store_at[i].is_none();
             }
             for &(s, e) in &runs {
-                let (s, e) = (self.labels[s], if e < n { self.labels[e] } else { end });
                 let handlers = t.catches.iter().map(|&(ty, h)| (Some(ty), h));
                 for (ty, h) in handlers.chain(t.catch_all.map(|h| (None, h))) {
-                    let tramp = match tramps.iter().find(|x| x.0 == h) {
-                        Some(x) => x.1,
+                    let hi = self.at(h);
+                    let k = match self.tramps.iter().position(|x| x.handler == hi) {
+                        Some(k) => {
+                            let x = &mut self.tramps[k];
+                            x.catch = merge_catch(Some(x.catch), ty);
+                            k
+                        }
                         None => {
-                            let l = self.c.new_label();
-                            tramps.push((h, l));
-                            l
+                            let label = self.c.new_label();
+                            self.tramps.push(Trampoline {
+                                handler: hi,
+                                label,
+                                catch: ty,
+                            });
+                            self.tramps.len() - 1
                         }
                     };
                     let desc = ty.map(|ty| self.dex.type_desc(ty));
+                    let tramp = self.tramps[k].label;
                     self.c.try_catch(s, e, tramp, desc.as_deref().map(internal));
                 }
             }
         }
-        for (h, l) in tramps {
-            let hi = self.index[h as usize] as usize;
-            self.c.bind(l);
-            match self.insns[hi].1 {
+        for k in 0..self.tramps.len() {
+            let Trampoline { handler, label, .. } = self.tramps[k];
+            self.c.bind(label);
+            match self.insns[handler].1 {
                 Insn::MoveException { dst } => self.store(REF, dst),
                 _ => self.c.pop(),
             }
-            self.c.goto(self.labels[hi]);
+            self.c.goto(self.labels[handler]);
         }
         Ok(())
     }
+}
+
+fn jt(cat: u8) -> JType {
+    match cat {
+        INT => JType::Int,
+        FLOAT => JType::Float,
+        LONG => JType::Long,
+        DOUBLE => JType::Double,
+        _ => JType::Ref,
+    }
+}
+
+fn jtype_of_desc(desc: &str) -> JType {
+    match desc.as_bytes().first() {
+        Some(b'Z') => JType::Boolean,
+        Some(b'B') => JType::Byte,
+        Some(b'C') => JType::Char,
+        Some(b'S') => JType::Short,
+        Some(b'I') => JType::Int,
+        Some(b'J') => JType::Long,
+        Some(b'F') => JType::Float,
+        Some(b'D') => JType::Double,
+        _ => JType::Ref,
+    }
+}
+
+/// Single-category bits of `cats`, lowest first.
+fn each_cat(cats: u8) -> impl Iterator<Item = u8> {
+    [INT, FLOAT, LONG, DOUBLE, REF]
+        .into_iter()
+        .filter(move |c| cats & c != 0)
 }
 
 fn cond(op: IfOp) -> Cond {
@@ -761,26 +902,5 @@ fn lit_arith(op: LitOp) -> ArithOp {
         LitOp::Shl => ArithOp::Shl,
         LitOp::Shr => ArithOp::Shr,
         LitOp::Ushr => ArithOp::Ushr,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn locals_one_slot_per_register_and_category() {
-        // Static (JI)V with 5 registers: v2-v3 = long param, v4 = int param.
-        let mut l = Locals::new(5);
-        assert_eq!(l.slot(2, LONG), 0);
-        assert_eq!(l.slot(4, INT), 2);
-        // Other categories of a parameter register and other registers get fresh slots.
-        assert_eq!(l.slot(4, FLOAT), 3);
-        assert_eq!(l.slot(0, DOUBLE), 4);
-        assert_eq!(l.slot(0, REF), 6);
-        // Stable on reuse.
-        assert_eq!(l.slot(2, LONG), 0);
-        assert_eq!(l.slot(0, DOUBLE), 4);
-        assert_eq!(l.max().unwrap(), 7);
     }
 }

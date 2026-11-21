@@ -36,6 +36,8 @@ pub(crate) fn class_file(t: &Translator, def: &ClassDef) -> Result<ClassFile> {
     let this = internal_name(dex, def.ty)?;
     let sup = def.superclass.map(|t| internal_name(dex, t)).transpose()?;
     let mut cf = ClassFile::new(acc, &this, sup.as_deref());
+    // Java 8: StackMapTable frames, interface statics/privates, invokedynamic.
+    cf.version = (52, 0);
     cf.interfaces = def
         .interfaces
         .iter()
@@ -72,7 +74,7 @@ pub(crate) fn class_file(t: &Translator, def: &ClassDef) -> Result<ClassFile> {
             // InnerClass, EnclosingClass, EnclosingMethod: read through `nesting` below.
             // AnnotationDefault: read per method in `method`.
             // ponytail: SourceDebugExtension, NestHost/NestMembers, Record and
-            // PermittedSubclasses are dropped; class files stay at version 49.
+            // PermittedSubclasses are dropped (all but the first need class files past 52).
             _ => {}
         }
     }
@@ -156,7 +158,7 @@ fn method_attributes(
                     })
                     .collect::<Result<_>>()?;
             }
-            // ponytail: MethodParameters is dropped (needs class file version 52).
+            // ponytail: MethodParameters is dropped; emit it when reflection on parameter names needs it.
             _ => {}
         }
     }

@@ -1,5 +1,6 @@
 //! Corpus test: dexes d8.jar with d8, then parses every dex, decodes every method,
-//! and infers its register types, reporting counts and time per stage.
+//! infers its register types, and translates every class to a class file
+//! (knowing no classes outside the dex), reporting counts and time per stage.
 //! Run with `cargo test -p dex2class --release --test corpus -- --ignored --nocapture`.
 //!
 //! The corpus dex is built under `CARGO_TARGET_TMPDIR` and reused while it is
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use dex2class::dex::{Dex, decode};
 use dex2class::translate::types::infer;
+use dex2class::translate::{NoClassInfo, Translator};
 
 /// Directory holding d8's output for `jar`, rebuilt only when missing or stale.
 fn corpus_dir(d8: &Path, jar: &Path) -> PathBuf {
@@ -38,10 +40,25 @@ fn corpus_dir(d8: &Path, jar: &Path) -> PathBuf {
     dir
 }
 
-/// Infer error message without its address prefix, with register numbers erased.
+/// Error message without its stage and method prefix (`types: Lc;->m()V @0x0001: `),
+/// with register numbers erased.
 fn error_group(msg: &str) -> String {
     let msg = msg.split_once(": ").map_or(msg, |p| p.1);
     let msg = msg.split_once(": ").map_or(msg, |p| p.1);
+    erase_registers(msg)
+}
+
+/// Translate error message without its class prefix, grouped like [`error_group`].
+fn translate_group(msg: &str) -> String {
+    let msg = msg.split_once(": ").map_or(msg, |p| p.1);
+    if msg.starts_with("codegen: ") || msg.starts_with("types: ") {
+        error_group(msg)
+    } else {
+        erase_registers(msg)
+    }
+}
+
+fn erase_registers(msg: &str) -> String {
     msg.split(' ')
         .map(|w| {
             if w.starts_with('v') && w[1..].chars().all(|c| c.is_ascii_digit()) {
@@ -114,10 +131,38 @@ fn d8_jar_corpus() {
     eprintln!("  parse  {parse_time:>10.2?}");
     eprintln!("  decode {decode_time:>10.2?}");
     eprintln!("  infer  {infer_time:>10.2?}  ({failed} failed)");
+    print_groups(groups);
+
+    let (mut tr_failed, mut out_bytes) = (0, 0);
+    let mut groups: HashMap<String, (usize, String)> = HashMap::new();
+    let t = Instant::now();
+    for dex in &dexes {
+        let tr = Translator::new(dex, &NoClassInfo);
+        for i in 0..dex.classes.len() {
+            match tr.translate_class(i) {
+                Ok((_, bytes)) => out_bytes += bytes.len(),
+                Err(e) => {
+                    tr_failed += 1;
+                    groups.entry(translate_group(&e.0)).or_insert((0, e.0)).0 += 1;
+                }
+            }
+        }
+    }
+    let translate_time = t.elapsed();
+    eprintln!(
+        "  translate {translate_time:>7.2?}  ({classes} classes, {tr_failed} failed, {} KiB out)",
+        out_bytes / 1024
+    );
+    print_groups(groups);
+    assert_eq!(failed, 0);
+    assert_eq!(tr_failed, 0);
+}
+
+/// Error groups, most frequent first, each with one full example.
+fn print_groups(groups: HashMap<String, (usize, String)>) {
     let mut g: Vec<_> = groups.into_iter().collect();
     g.sort_by(|a, b| b.1.0.cmp(&a.1.0));
     for (k, (n, example)) in g.iter().take(20) {
         eprintln!("{n:6}  {k}\n        e.g. {example}");
     }
-    assert_eq!(failed, 0);
 }
