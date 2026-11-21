@@ -10,13 +10,10 @@ use std::{
     thread,
 };
 
-use dex2class::{
-    dex::Dex,
-    translate::{NoClassInfo, Translator},
-};
+use dex2class::{dex::Dex, translate::Translator};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use crate::{Result, USAGE};
+use crate::{Result, USAGE, jvm::JvmClassInfo};
 
 pub fn run(args: &[String]) -> Result<()> {
     let [input, output] = args else {
@@ -26,9 +23,10 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let mut jar = ZipWriter::new(File::create(output)?);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let info = JvmClassInfo::default();
     let mut failed = 0usize;
     for dex in &dexes {
-        for result in translate_all(dex) {
+        for result in translate_all(&Translator::new(dex, &info), dex.classes.len()) {
             match result {
                 Ok((name, bytes)) => {
                     jar.start_file(format!("{name}.class"), opts)?;
@@ -80,10 +78,8 @@ fn read_dexes(path: &Path) -> Result<Vec<Dex>> {
         .collect()
 }
 
-/// Translates every class of `dex` across all cores, in class order.
-fn translate_all(dex: &Dex) -> Vec<dex2class::Result<(String, Vec<u8>)>> {
-    let n = dex.classes.len();
-    let translator = &Translator::new(dex, &NoClassInfo); // replaced by the JVM-backed ClassInfo next
+/// Translates all `n` classes of `translator`'s dex across all cores, in class order.
+fn translate_all(translator: &Translator, n: usize) -> Vec<dex2class::Result<(String, Vec<u8>)>> {
     let workers = thread::available_parallelism()
         .map_or(1, |p| p.get())
         .min(n.max(1));

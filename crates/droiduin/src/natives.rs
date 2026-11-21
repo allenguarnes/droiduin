@@ -17,5 +17,6 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
 }
 
 extern "system" fn native_hello<'l>(env: JNIEnv<'l>, _: JClass<'l>) -> sys::jstring {
-    env.new_string("Hello from Rust").map_or(ptr::null_mut(), |s| s.into_raw())
+    env.new_string("Hello from Rust")
+        .map_or(ptr::null_mut(), |s| s.into_raw())
 }

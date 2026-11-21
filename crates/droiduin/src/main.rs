@@ -1,6 +1,7 @@
 //! droiduin: run Android apps natively on Linux/Wayland.
 
 mod exec;
+mod jvm;
 mod natives;
 mod translate;
 
