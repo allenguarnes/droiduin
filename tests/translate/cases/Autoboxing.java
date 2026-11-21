@@ -8,14 +8,15 @@ import java.util.Map;
 // collections, and equals across box types.
 public class Autoboxing {
     public static void main(String[] args) {
+        // Only cache-range identity is specified (JLS 5.1.7); d8 may merge equal boxes outside it.
         Integer a = 127, b = 127, c = 128, d = 128;
-        System.out.println((a == b) + " " + (c == d) + " " + c.equals(d) + " " + (c.intValue() == d));
+        System.out.println((a == b) + " " + c.equals(d) + " " + (c.intValue() == d));
         Integer e = -128, f = -128, g = -129, h = -129;
-        System.out.println((e == f) + " " + (g == h));
+        System.out.println((e == f));
         Long la = 127L, lb = 127L, lc = 128L, ld = 128L;
-        System.out.println((la == lb) + " " + (lc == ld) + " " + la.equals(127) + " " + la.equals(127L));
+        System.out.println((la == lb) + " " + la.equals(127) + " " + la.equals(127L));
         Character ca = 'a', cb = 'a', cc = '\u0080', cd = '\u0080';
-        System.out.println((ca == cb) + " " + (cc == cd));
+        System.out.println((ca == cb));
         Short sa = 100, sb = 100;
         Byte ba = -1, bb = -1;
         Boolean t1 = true, t2 = Boolean.valueOf("true");
