@@ -165,7 +165,7 @@ pub fn array_elem(array: &RefType, kind: MemberKind) -> Option<RegType> {
 }
 
 /// Categories a move or return of `kind` can carry.
-fn kind_mask(kind: ValueKind) -> u8 {
+pub(crate) fn kind_mask(kind: ValueKind) -> u8 {
     match kind {
         ValueKind::Single => INT | FLOAT,
         ValueKind::Wide => WIDE,
@@ -173,7 +173,7 @@ fn kind_mask(kind: ValueKind) -> u8 {
     }
 }
 
-fn num_cat(t: NumType) -> u8 {
+pub(crate) fn num_cat(t: NumType) -> u8 {
     match t {
         NumType::Int => INT,
         NumType::Long => LONG,
@@ -183,7 +183,7 @@ fn num_cat(t: NumType) -> u8 {
 }
 
 /// (source category, result category).
-fn unary_cats(op: UnaryOp) -> (u8, u8) {
+pub(crate) fn unary_cats(op: UnaryOp) -> (u8, u8) {
     use UnaryOp::*;
     match op {
         NegInt | NotInt | IntToByte | IntToChar | IntToShort => (INT, INT),
