@@ -210,6 +210,22 @@ impl<'a> XmlParser<'a> {
         }
     }
 
+    /// String-pool index of [`name`](Self::name), for callers that cache
+    /// decoded strings by index.
+    pub fn name_index(&self) -> Option<u32> {
+        (self.is_tag() && self.node.name != NO_STRING).then_some(self.node.name)
+    }
+
+    /// String-pool index of [`namespace`](Self::namespace).
+    pub fn namespace_index(&self) -> Option<u32> {
+        (self.is_tag() && self.node.ns != NO_STRING).then_some(self.node.ns)
+    }
+
+    /// String-pool index of [`text`](Self::text).
+    pub fn text_index(&self) -> Option<u32> {
+        (self.event == Event::Text && self.node.name != NO_STRING).then_some(self.node.name)
+    }
+
     /// Typed value of a [`Event::Text`] node (usually `TYPE_NULL`).
     pub fn text_value(&self) -> Option<Value> {
         (self.event == Event::Text).then_some(self.node.text_value)
@@ -371,6 +387,21 @@ impl<'p> Attribute<'p> {
         }
     }
 
+    /// String-pool index of [`namespace`](Self::namespace).
+    pub fn namespace_index(&self) -> Option<u32> {
+        (self.ns != NO_STRING).then_some(self.ns)
+    }
+
+    /// String-pool index of [`name`](Self::name).
+    pub fn name_index(&self) -> u32 {
+        self.name
+    }
+
+    /// String-pool index of [`raw_value`](Self::raw_value).
+    pub fn raw_value_index(&self) -> Option<u32> {
+        (self.raw != NO_STRING).then_some(self.raw)
+    }
+
     /// Attribute resource id from the resource map (e.g. `0x01010003` for
     /// `android:name`), when the name has one.
     pub fn resource_id(&self) -> Option<u32> {
@@ -459,8 +490,17 @@ mod tests {
         assert!(a.name().unwrap() == "name");
         assert!(a.raw_value().unwrap().unwrap() == "x");
         assert_eq!(a.resource_id(), Some(0x0101_0003));
+        assert_eq!(
+            (a.namespace_index(), a.name_index(), a.raw_value_index()),
+            (Some(1), 0, Some(3))
+        );
+        assert_eq!(
+            (p.name_index(), p.namespace_index(), p.text_index()),
+            (Some(2), None, None)
+        );
         let b = p.attribute(1).unwrap();
         assert!(b.namespace().unwrap().is_none());
+        assert_eq!((b.namespace_index(), b.raw_value_index()), (None, None));
         assert_eq!(b.resource_id(), None);
         assert_eq!(p.find_attribute(Some("u"), "name").unwrap(), Some(0));
         assert_eq!(p.find_attribute(None, "name").unwrap(), None);
@@ -476,6 +516,7 @@ mod tests {
 
         assert_eq!(p.next().unwrap(), Event::Text);
         assert!(p.text().unwrap().unwrap() == "hi");
+        assert_eq!((p.text_index(), p.name_index()), (Some(5), None));
         assert_eq!((p.attribute_count(), p.depth()), (0, 1));
         assert_eq!(p.next().unwrap(), Event::StartTag);
         assert_eq!(p.depth(), 2);

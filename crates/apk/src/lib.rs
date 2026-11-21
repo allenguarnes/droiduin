@@ -23,7 +23,8 @@ use std::fmt;
 pub use config::Config;
 pub use string_pool::{PoolStr, Span, Spans, StringPool};
 pub use table::{
-    Bag, BagItem, Entry, EntryData, PackageInfo, ResourceName, ResourceTable, TypeInfo,
+    Bag, BagItem, Entry, EntryData, PackageInfo, ResolvedBag, ResolvedBagEntry, ResourceName,
+    ResourceTable, TypeInfo,
 };
 pub use value::{Dimension, DimensionUnit, Fraction, FractionUnit, Typed, Value};
 pub use xml::{Attribute, Event, XmlParser};

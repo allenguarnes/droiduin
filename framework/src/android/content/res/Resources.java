@@ -1,0 +1,611 @@
+package android.content.res;
+
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
+
+/**
+ * Droiduin's Resources: values, layouts, and themes from the app APK and
+ * framework-res, resolved by Rust natives through {@link AssetManager}.
+ * Drawables, fonts, arrays and plurals are not implemented yet.
+ */
+public class Resources {
+    public static final int ID_NULL = 0;
+
+    private final Object mLock = new Object();
+    private final AssetManager mAssets;
+    private final DisplayMetrics mMetrics = new DisplayMetrics();
+    private final Configuration mConfiguration = new Configuration();
+    private TypedValue mTmpValue = new TypedValue();
+
+    /** Recycled TypedArrays (AOSP keeps a SynchronizedPool of 5). */
+    private final TypedArray[] mTypedArrayPool = new TypedArray[5];
+    private int mTypedArrayPoolSize;
+
+    TypedArray acquireTypedArray() {
+        synchronized (mTypedArrayPool) {
+            if (mTypedArrayPoolSize == 0) {
+                return null;
+            }
+            TypedArray a = mTypedArrayPool[--mTypedArrayPoolSize];
+            mTypedArrayPool[mTypedArrayPoolSize] = null;
+            return a;
+        }
+    }
+
+    void releaseTypedArray(TypedArray a) {
+        synchronized (mTypedArrayPool) {
+            if (mTypedArrayPoolSize < mTypedArrayPool.length) {
+                mTypedArrayPool[mTypedArrayPoolSize++] = a;
+            }
+        }
+    }
+
+    private TypedValue obtainTempTypedValue() {
+        TypedValue tmpValue = null;
+        synchronized (mLock) {
+            if (mTmpValue != null) {
+                tmpValue = mTmpValue;
+                mTmpValue = null;
+            }
+        }
+        if (tmpValue == null) {
+            return new TypedValue();
+        }
+        return tmpValue;
+    }
+
+    private void releaseTempTypedValue(TypedValue value) {
+        synchronized (mLock) {
+            if (mTmpValue == null) {
+                mTmpValue = value;
+            }
+        }
+    }
+
+    private static NotFoundException notValid(int id, TypedValue value) {
+        return new NotFoundException("Resource ID #0x" + Integer.toHexString(id)
+                + " type #0x" + Integer.toHexString(value.type) + " is not valid");
+    }
+
+    /** Opens the compiled XML file resource {@code id} names (AOSP ResourcesImpl). */
+    XmlResourceParser loadXmlResourceParser(int id, String type) throws NotFoundException {
+        final TypedValue value = obtainTempTypedValue();
+        try {
+            getValue(id, value, true);
+            if (value.type == TypedValue.TYPE_STRING) {
+                return loadXmlResourceParser(value.string.toString(), id, value.assetCookie, type);
+            }
+            throw new NotFoundException("Resource ID #0x" + Integer.toHexString(id)
+                    + " type #0x" + Integer.toHexString(value.type) + " is not valid");
+        } finally {
+            releaseTempTypedValue(value);
+        }
+    }
+
+    XmlResourceParser loadXmlResourceParser(String file, int id, int assetCookie, String type)
+            throws NotFoundException {
+        if (id != 0 && file.endsWith(".xml")) {
+            try {
+                return mAssets.openXml(assetCookie, file, id);
+            } catch (Exception e) {
+                throw new NotFoundException("File " + file + " from xml type " + type
+                        + " resource ID #0x" + Integer.toHexString(id), e);
+            }
+        }
+        throw new NotFoundException("File " + file + " from xml type " + type
+                + " resource ID #0x" + Integer.toHexString(id));
+    }
+
+    /** A color value, or the selector XML it names (AOSP ResourcesImpl). */
+    ColorStateList loadColorStateList(TypedValue value, int id, Theme theme)
+            throws NotFoundException {
+        if (value.type >= TypedValue.TYPE_FIRST_COLOR_INT
+                && value.type <= TypedValue.TYPE_LAST_COLOR_INT) {
+            return ColorStateList.valueOf(value.data);
+        }
+        if (value.string == null) {
+            throw new UnsupportedOperationException(
+                    "Can't convert to color state list: type=0x" + Integer.toHexString(value.type));
+        }
+        final String file = value.string.toString();
+        if (!file.endsWith(".xml")) {
+            throw new NotFoundException("File " + file + " from color state list resource ID #0x"
+                    + Integer.toHexString(id));
+        }
+        try (XmlResourceParser parser = loadXmlResourceParser(file, id, value.assetCookie,
+                "colorstatelist")) {
+            return ColorStateList.createFromXml(this, parser, theme);
+        } catch (Exception e) {
+            NotFoundException rnf = new NotFoundException(
+                    "File " + file + " from color state list resource ID #0x"
+                            + Integer.toHexString(id));
+            rnf.initCause(e);
+            throw rnf;
+        }
+    }
+
+    android.graphics.drawable.Drawable loadDrawable(TypedValue value, int id, int density,
+            Theme theme) throws NotFoundException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#loadDrawable");
+    }
+
+    android.graphics.Typeface getFont(TypedValue value, int id) {
+        throw new droiduin.NotImplemented("android.content.res.Resources#getFont(TypedValue,int)");
+    }
+    @Deprecated public Resources(android.content.res.AssetManager p0, android.util.DisplayMetrics p1, android.content.res.Configuration p2) {
+        mAssets = p0;
+        mMetrics.setToDefaults();
+        updateConfiguration(p2, p1);
+    }
+    public void addLoaders(android.content.res.loader.ResourcesLoader... p0) {
+        throw new droiduin.NotImplemented("android.content.res.Resources#addLoaders(android.content.res.loader.ResourcesLoader...)");
+    }
+    public final void finishPreloading() {
+        throw new droiduin.NotImplemented("android.content.res.Resources#finishPreloading()");
+    }
+    public final void flushLayoutCache() {
+        throw new droiduin.NotImplemented("android.content.res.Resources#flushLayoutCache()");
+    }
+    public android.content.res.XmlResourceParser getAnimation(int p0) throws android.content.res.Resources.NotFoundException {
+        return loadXmlResourceParser(p0, "anim");
+    }
+    public final android.content.res.AssetManager getAssets() {
+        return mAssets;
+    }
+    public static int getAttributeSetSourceResId(android.util.AttributeSet p0) {
+        if (p0 == null || !(p0 instanceof XmlBlock.Parser)) {
+            return ID_NULL;
+        }
+        return ((XmlBlock.Parser) p0).getSourceResId();
+    }
+    public boolean getBoolean(int p0) throws android.content.res.Resources.NotFoundException {
+        final TypedValue value = obtainTempTypedValue();
+        try {
+            getValue(p0, value, true);
+            if (value.type >= TypedValue.TYPE_FIRST_INT
+                    && value.type <= TypedValue.TYPE_LAST_INT) {
+                return value.data != 0;
+            }
+            throw notValid(p0, value);
+        } finally {
+            releaseTempTypedValue(value);
+        }
+    }
+    @Deprecated public int getColor(int p0) throws android.content.res.Resources.NotFoundException {
+        return getColor(p0, null);
+    }
+    public int getColor(int p0, android.content.res.Resources.Theme p1) throws android.content.res.Resources.NotFoundException {
+        final TypedValue value = obtainTempTypedValue();
+        try {
+            getValue(p0, value, true);
+            if (value.type >= TypedValue.TYPE_FIRST_INT
+                    && value.type <= TypedValue.TYPE_LAST_INT) {
+                return value.data;
+            } else if (value.type != TypedValue.TYPE_STRING) {
+                throw notValid(p0, value);
+            }
+            return loadColorStateList(value, p0, p1).getDefaultColor();
+        } finally {
+            releaseTempTypedValue(value);
+        }
+    }
+    @Deprecated public android.content.res.ColorStateList getColorStateList(int p0) throws android.content.res.Resources.NotFoundException {
+        return getColorStateList(p0, null);
+    }
+    public android.content.res.ColorStateList getColorStateList(int p0, android.content.res.Resources.Theme p1) throws android.content.res.Resources.NotFoundException {
+        final TypedValue value = obtainTempTypedValue();
+        try {
+            getValue(p0, value, true);
+            return loadColorStateList(value, p0, p1);
+        } finally {
+            releaseTempTypedValue(value);
+        }
+    }
+    public android.content.res.Configuration getConfiguration() {
+        return mConfiguration;
+    }
+    public float getDimension(int p0) throws android.content.res.Resources.NotFoundException {
+        final TypedValue value = obtainTempTypedValue();
+        try {
+            getValue(p0, value, true);
+            if (value.type == TypedValue.TYPE_DIMENSION) {
+                return TypedValue.complexToDimension(value.data, mMetrics);
+            }
+            throw notValid(p0, value);
+        } finally {
+            releaseTempTypedValue(value);
+        }
+    }
+    public int getDimensionPixelOffset(int p0) throws android.content.res.Resources.NotFoundException {
+        final TypedValue value = obtainTempTypedValue();
+        try {
+            getValue(p0, value, true);
+            if (value.type == TypedValue.TYPE_DIMENSION) {
+                return TypedValue.complexToDimensionPixelOffset(value.data, mMetrics);
+            }
+            throw notValid(p0, value);
+        } finally {
+            releaseTempTypedValue(value);
+        }
+    }
+    public int getDimensionPixelSize(int p0) throws android.content.res.Resources.NotFoundException {
+        final TypedValue value = obtainTempTypedValue();
+        try {
+            getValue(p0, value, true);
+            if (value.type == TypedValue.TYPE_DIMENSION) {
+                return TypedValue.complexToDimensionPixelSize(value.data, mMetrics);
+            }
+            throw notValid(p0, value);
+        } finally {
+            releaseTempTypedValue(value);
+        }
+    }
+    public android.util.DisplayMetrics getDisplayMetrics() {
+        return mMetrics;
+    }
+    @Deprecated public android.graphics.drawable.Drawable getDrawable(int p0) throws android.content.res.Resources.NotFoundException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#getDrawable(int)");
+    }
+    public android.graphics.drawable.Drawable getDrawable(int p0, android.content.res.Resources.Theme p1) throws android.content.res.Resources.NotFoundException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#getDrawable(int,android.content.res.Resources.Theme)");
+    }
+    @Deprecated public android.graphics.drawable.Drawable getDrawableForDensity(int p0, int p1) throws android.content.res.Resources.NotFoundException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#getDrawableForDensity(int,int)");
+    }
+    public android.graphics.drawable.Drawable getDrawableForDensity(int p0, int p1, android.content.res.Resources.Theme p2) {
+        throw new droiduin.NotImplemented("android.content.res.Resources#getDrawableForDensity(int,int,android.content.res.Resources.Theme)");
+    }
+    public float getFloat(int p0) {
+        final TypedValue value = obtainTempTypedValue();
+        try {
+            getValue(p0, value, true);
+            if (value.type == TypedValue.TYPE_FLOAT) {
+                return value.getFloat();
+            }
+            throw notValid(p0, value);
+        } finally {
+            releaseTempTypedValue(value);
+        }
+    }
+    public android.graphics.Typeface getFont(int p0) throws android.content.res.Resources.NotFoundException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#getFont(int)");
+    }
+    public float getFraction(int p0, int p1, int p2) {
+        final TypedValue value = obtainTempTypedValue();
+        try {
+            getValue(p0, value, true);
+            if (value.type == TypedValue.TYPE_FRACTION) {
+                return TypedValue.complexToFraction(value.data, p1, p2);
+            }
+            throw notValid(p0, value);
+        } finally {
+            releaseTempTypedValue(value);
+        }
+    }
+    public int getIdentifier(String p0, String p1, String p2) {
+        if (p0 == null) {
+            throw new NullPointerException("name is null");
+        }
+        try {
+            return Integer.parseInt(p0);
+        } catch (Exception e) {
+            // Ignore
+        }
+        // [@][package:][type/]entry, defaults from the arguments (AOSP ExtractResourceName).
+        String name = p0.startsWith("@") ? p0.substring(1) : p0;
+        String pkg = p2;
+        String type = p1;
+        int colon = name.indexOf(':');
+        if (colon >= 0) {
+            pkg = name.substring(0, colon);
+            name = name.substring(colon + 1);
+        }
+        int slash = name.indexOf('/');
+        if (slash >= 0) {
+            type = name.substring(0, slash);
+            name = name.substring(slash + 1);
+        }
+        if (pkg == null || pkg.isEmpty() || type == null || type.isEmpty()) {
+            return 0;
+        }
+        return mAssets.getResourceIdentifier(pkg + ":" + type + "/" + name);
+    }
+    public int[] getIntArray(int p0) throws android.content.res.Resources.NotFoundException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#getIntArray(int)");
+    }
+    public int getInteger(int p0) throws android.content.res.Resources.NotFoundException {
+        final TypedValue value = obtainTempTypedValue();
+        try {
+            getValue(p0, value, true);
+            if (value.type >= TypedValue.TYPE_FIRST_INT
+                    && value.type <= TypedValue.TYPE_LAST_INT) {
+                return value.data;
+            }
+            throw notValid(p0, value);
+        } finally {
+            releaseTempTypedValue(value);
+        }
+    }
+    public android.content.res.XmlResourceParser getLayout(int p0) throws android.content.res.Resources.NotFoundException {
+        return loadXmlResourceParser(p0, "layout");
+    }
+    @Deprecated public android.graphics.Movie getMovie(int p0) throws android.content.res.Resources.NotFoundException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#getMovie(int)");
+    }
+    public String getQuantityString(int p0, int p1, java.lang.Object... p2) throws android.content.res.Resources.NotFoundException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#getQuantityString(int,int,java.lang.Object...)");
+    }
+    public String getQuantityString(int p0, int p1) throws android.content.res.Resources.NotFoundException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#getQuantityString(int,int)");
+    }
+    public CharSequence getQuantityText(int p0, int p1) throws android.content.res.Resources.NotFoundException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#getQuantityText(int,int)");
+    }
+    public String getResourceEntryName(int p0) throws android.content.res.Resources.NotFoundException {
+        String str = mAssets.getResourceName(p0, 3);
+        if (str != null) return str;
+        throw new NotFoundException("Unable to find resource ID #0x" + Integer.toHexString(p0));
+    }
+    public String getResourceName(int p0) throws android.content.res.Resources.NotFoundException {
+        String str = mAssets.getResourceName(p0, 0);
+        if (str != null) return str;
+        throw new NotFoundException("Unable to find resource ID #0x" + Integer.toHexString(p0));
+    }
+    public String getResourcePackageName(int p0) throws android.content.res.Resources.NotFoundException {
+        String str = mAssets.getResourceName(p0, 1);
+        if (str != null) return str;
+        throw new NotFoundException("Unable to find resource ID #0x" + Integer.toHexString(p0));
+    }
+    public String getResourceTypeName(int p0) throws android.content.res.Resources.NotFoundException {
+        String str = mAssets.getResourceName(p0, 2);
+        if (str != null) return str;
+        throw new NotFoundException("Unable to find resource ID #0x" + Integer.toHexString(p0));
+    }
+    public String getString(int p0) throws android.content.res.Resources.NotFoundException {
+        return getText(p0).toString();
+    }
+    public String getString(int p0, java.lang.Object... p1) throws android.content.res.Resources.NotFoundException {
+        final String raw = getString(p0);
+        java.util.Locale locale = mConfiguration.locale;
+        return String.format(locale != null ? locale : java.util.Locale.getDefault(), raw, p1);
+    }
+    public String[] getStringArray(int p0) throws android.content.res.Resources.NotFoundException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#getStringArray(int)");
+    }
+    public static android.content.res.Resources getSystem() {
+        throw new droiduin.NotImplemented("android.content.res.Resources#getSystem()");
+    }
+    public CharSequence getText(int p0) throws android.content.res.Resources.NotFoundException {
+        final TypedValue value = obtainTempTypedValue();
+        try {
+            if (mAssets.getResourceValue(p0, value, true)) {
+                CharSequence res = value.type == TypedValue.TYPE_STRING
+                        ? value.string : value.coerceToString();
+                if (res != null) {
+                    return res;
+                }
+            }
+        } finally {
+            releaseTempTypedValue(value);
+        }
+        throw new NotFoundException("String resource ID #0x" + Integer.toHexString(p0));
+    }
+    public CharSequence getText(int p0, CharSequence p1) {
+        final TypedValue value = obtainTempTypedValue();
+        try {
+            if (p0 != 0 && mAssets.getResourceValue(p0, value, true)) {
+                CharSequence res = value.type == TypedValue.TYPE_STRING
+                        ? value.string : value.coerceToString();
+                if (res != null) {
+                    return res;
+                }
+            }
+        } finally {
+            releaseTempTypedValue(value);
+        }
+        return p1;
+    }
+    public CharSequence[] getTextArray(int p0) throws android.content.res.Resources.NotFoundException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#getTextArray(int)");
+    }
+    public void getValue(int p0, android.util.TypedValue p1, boolean p2) throws android.content.res.Resources.NotFoundException {
+        if (!mAssets.getResourceValue(p0, p1, p2)) {
+            throw new NotFoundException("Resource ID #0x" + Integer.toHexString(p0));
+        }
+    }
+    public void getValue(String p0, android.util.TypedValue p1, boolean p2) throws android.content.res.Resources.NotFoundException {
+        int id = getIdentifier(p0, "string", null);
+        if (id != 0) {
+            getValue(id, p1, p2);
+            return;
+        }
+        throw new NotFoundException("String resource name " + p0);
+    }
+    public void getValueForDensity(int p0, int p1, android.util.TypedValue p2, boolean p3) throws android.content.res.Resources.NotFoundException {
+        // Droiduin: density overrides are not supported; the device density applies.
+        getValue(p0, p2, p3);
+    }
+    public android.content.res.XmlResourceParser getXml(int p0) throws android.content.res.Resources.NotFoundException {
+        return loadXmlResourceParser(p0, "xml");
+    }
+    public final android.content.res.Resources.Theme newTheme() {
+        return new Theme();
+    }
+    public android.content.res.TypedArray obtainAttributes(android.util.AttributeSet p0, int[] p1) {
+        final int len = p1.length;
+        final TypedArray array = TypedArray.obtain(this, len);
+        final XmlBlock.Parser parser = (XmlBlock.Parser) p0;
+        mAssets.retrieveAttributes(parser, p1, array.mData, array.mIndices);
+        array.mXml = parser;
+        return array;
+    }
+    public android.content.res.TypedArray obtainTypedArray(int p0) throws android.content.res.Resources.NotFoundException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#obtainTypedArray(int)");
+    }
+    public java.io.InputStream openRawResource(int p0) throws android.content.res.Resources.NotFoundException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#openRawResource(int)");
+    }
+    public java.io.InputStream openRawResource(int p0, android.util.TypedValue p1) throws android.content.res.Resources.NotFoundException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#openRawResource(int,android.util.TypedValue)");
+    }
+    public android.content.res.AssetFileDescriptor openRawResourceFd(int p0) throws android.content.res.Resources.NotFoundException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#openRawResourceFd(int)");
+    }
+    public void parseBundleExtra(String p0, android.util.AttributeSet p1, android.os.Bundle p2) throws org.xmlpull.v1.XmlPullParserException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#parseBundleExtra(java.lang.String,android.util.AttributeSet,android.os.Bundle)");
+    }
+    public void parseBundleExtras(android.content.res.XmlResourceParser p0, android.os.Bundle p1) throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
+        throw new droiduin.NotImplemented("android.content.res.Resources#parseBundleExtras(android.content.res.XmlResourceParser,android.os.Bundle)");
+    }
+    public static void registerResourcePaths(String p0, android.content.pm.ApplicationInfo p1) {
+        throw new droiduin.NotImplemented("android.content.res.Resources#registerResourcePaths(java.lang.String,android.content.pm.ApplicationInfo)");
+    }
+    public void removeLoaders(android.content.res.loader.ResourcesLoader... p0) {
+        throw new droiduin.NotImplemented("android.content.res.Resources#removeLoaders(android.content.res.loader.ResourcesLoader...)");
+    }
+    @Deprecated public void updateConfiguration(android.content.res.Configuration p0, android.util.DisplayMetrics p1) {
+        synchronized (mLock) {
+            if (p0 != null) {
+                mConfiguration.setTo(p0);
+            }
+            if (p1 != null) {
+                mMetrics.setTo(p1);
+            }
+            if (mConfiguration.densityDpi != Configuration.DENSITY_DPI_UNDEFINED) {
+                mMetrics.densityDpi = mConfiguration.densityDpi;
+                mMetrics.density = mConfiguration.densityDpi * DisplayMetrics.DENSITY_DEFAULT_SCALE;
+            }
+            mMetrics.scaledDensity = mMetrics.density
+                    * (mConfiguration.fontScale != 0 ? mConfiguration.fontScale : 1.0f);
+            mAssets.setConfiguration(mConfiguration, mMetrics);
+        }
+    }
+    public static class NotFoundException extends java.lang.RuntimeException {
+        public NotFoundException() {
+        }
+        public NotFoundException(String name) {
+            super(name);
+        }
+        public NotFoundException(String name, Exception cause) {
+            super(name, cause);
+        }
+    }
+    public final class Theme {
+        /** Native theme handle. */
+        private long mTheme;
+        private final Object mLock = new Object();
+        /** Applied styles as [resId, force] pairs, for toString and equality. */
+        private int[] mStyles = new int[0];
+
+        Theme() {
+            mTheme = mAssets.newTheme();
+        }
+
+        public void applyStyle(int p0, boolean p1) {
+            synchronized (mLock) {
+                AssetManager.nativeThemeApplyStyle(mTheme, p0, p1);
+                int n = mStyles.length;
+                mStyles = java.util.Arrays.copyOf(mStyles, n + 2);
+                mStyles[n] = p0;
+                mStyles[n + 1] = p1 ? 1 : 0;
+            }
+        }
+        public void dump(int p0, String p1, String p2) {
+            throw new droiduin.NotImplemented("android.content.res.Resources.Theme#dump(int,java.lang.String,java.lang.String)");
+        }
+        public int[] getAttributeResolutionStack(int p0, int p1, int p2) {
+            throw new droiduin.NotImplemented("android.content.res.Resources.Theme#getAttributeResolutionStack(int,int,int)");
+        }
+        public int getChangingConfigurations() {
+            synchronized (mLock) {
+                return AssetManager.configNativeToJava(
+                        AssetManager.nativeThemeGetChangingConfigurations(mTheme));
+            }
+        }
+        public android.graphics.drawable.Drawable getDrawable(int p0) throws android.content.res.Resources.NotFoundException {
+            return Resources.this.getDrawable(p0, this);
+        }
+        public int getExplicitStyle(android.util.AttributeSet set) {
+            if (set == null) {
+                return ID_NULL;
+            }
+            int styleAttr = set.getStyleAttribute();
+            if (styleAttr == ID_NULL) {
+                return ID_NULL;
+            }
+            String styleAttrType = getResources().getResourceTypeName(styleAttr);
+            if ("attr".equals(styleAttrType)) {
+                TypedValue explicitStyle = new TypedValue();
+                boolean resolved = resolveAttribute(styleAttr, explicitStyle, true);
+                if (resolved) {
+                    return explicitStyle.resourceId;
+                }
+            } else if ("style".equals(styleAttrType)) {
+                return styleAttr;
+            }
+            return ID_NULL;
+        }
+        public android.content.res.Resources getResources() {
+            return Resources.this;
+        }
+        public android.content.res.TypedArray obtainStyledAttributes(int[] p0) {
+            return obtainStyledAttributes(null, p0, 0, 0);
+        }
+        public android.content.res.TypedArray obtainStyledAttributes(int p0, int[] p1) throws android.content.res.Resources.NotFoundException {
+            return obtainStyledAttributes(null, p1, 0, p0);
+        }
+        public android.content.res.TypedArray obtainStyledAttributes(android.util.AttributeSet set, int[] attrs, int defStyleAttr, int defStyleRes) {
+            synchronized (mLock) {
+                final int len = attrs.length;
+                final TypedArray array = TypedArray.obtain(Resources.this, len);
+                // Like AOSP, only compiled XML attribute sets are accepted.
+                final XmlBlock.Parser parser = (XmlBlock.Parser) set;
+                mAssets.applyStyle(mTheme, defStyleAttr, defStyleRes, parser, attrs,
+                        array.mData, array.mIndices);
+                array.mTheme = this;
+                array.mXml = parser;
+                return array;
+            }
+        }
+        public void rebase() {
+            // Native themes replay their styles after a configuration change on their own.
+        }
+        public boolean resolveAttribute(int p0, android.util.TypedValue p1, boolean p2) {
+            synchronized (mLock) {
+                return mAssets.getThemeValue(mTheme, p0, p1, p2);
+            }
+        }
+        public void setTo(android.content.res.Resources.Theme other) {
+            synchronized (mLock) {
+                synchronized (other.mLock) {
+                    AssetManager.nativeThemeCopy(mTheme, other.mTheme);
+                    mStyles = other.mStyles.clone();
+                }
+            }
+        }
+
+        @Override
+        public String toString() {
+            StringBuilder sb = new StringBuilder("Theme{");
+            for (int i = 0; i < mStyles.length; i += 2) {
+                if (i > 0) sb.append(", ");
+                sb.append("0x").append(Integer.toHexString(mStyles[i]));
+                if (mStyles[i + 1] != 0) sb.append('!');
+            }
+            return sb.append('}').toString();
+        }
+
+        @SuppressWarnings("deprecation")
+        @Override
+        protected void finalize() throws Throwable {
+            try {
+                if (mTheme != 0) {
+                    AssetManager.nativeThemeDestroy(mTheme);
+                    mTheme = 0;
+                }
+            } finally {
+                super.finalize();
+            }
+        }
+    }
+}

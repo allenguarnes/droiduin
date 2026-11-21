@@ -8,6 +8,7 @@
 //! in AOSP `ResourceTypes.h`, and `AssetManager2::FindEntry` for selection.
 
 mod entry;
+mod resolved_bag;
 
 use std::fmt;
 
@@ -20,6 +21,7 @@ use crate::string_pool::{PoolStr, StringPool};
 use crate::{Error, Result};
 use entry::TypeChunk;
 pub use entry::{Bag, BagItem, Entry, EntryData};
+pub use resolved_bag::{ResolvedBag, ResolvedBagEntry};
 
 /// Resource tables loaded together (e.g. framework `0x01` and app `0x7f`),
 /// borrowing the callers' `resources.arsc` bytes.
@@ -324,7 +326,12 @@ impl<'a> ResourceTable<'a> {
 
     fn make_entry<'t>(&'t self, t: &'t TypeChunk<'a>, off: usize) -> Result<Entry<'t>> {
         let c = &self.chunks[t.chunk as usize];
-        t.entry(off, &c.key_strings, &self.pools[c.pool as usize])
+        t.entry(off, &c.key_strings, &self.pools[c.pool as usize], c.pool)
+    }
+
+    /// Global string pool of the `index`-th `resources.arsc` passed to [`new`](Self::new).
+    pub fn string_pool(&self, index: u16) -> Option<&StringPool<'a>> {
+        self.pools.get(index as usize)
     }
 
     /// The value of resource `id` best matching the device configuration,
@@ -595,17 +602,95 @@ mod tests {
                 ],
             ))],
         ));
-        let mut header = le(&[0x7f]);
-        let mut name = [0u8; 256];
-        for (i, u) in "com.test".encode_utf16().enumerate() {
-            name[i * 2..i * 2 + 2].copy_from_slice(&u.to_le_bytes());
-        }
-        header.extend(name);
-        header.extend(le(&[288, 0, 288 + types.len() as u32, 0, 0]));
-        let package = chunk(RES_TABLE_PACKAGE_TYPE, &header, &body);
+        let package = package(0x7f, "com.test", types.len(), &body);
         let mut tbody = pool(&["day", "night", "jour"], true, &[]);
         tbody.extend(package);
         chunk(RES_TABLE_TYPE, &le(&[1]), &tbody)
+    }
+
+    /// A `ResTable_package` chunk whose body starts with its type pool
+    /// (`types_len` bytes) followed by its key pool.
+    fn package(id: u32, name: &str, types_len: usize, body: &[u8]) -> Vec<u8> {
+        let mut header = le(&[id]);
+        let mut name_utf16 = [0u8; 256];
+        for (i, u) in name.encode_utf16().enumerate() {
+            name_utf16[i * 2..i * 2 + 2].copy_from_slice(&u.to_le_bytes());
+        }
+        header.extend(name_utf16);
+        header.extend(le(&[288, 0, 288 + types_len as u32, 0, 0]));
+        chunk(RES_TABLE_PACKAGE_TYPE, &header, body)
+    }
+
+    /// Package 0x7f with styles (type 1): 0 Base, 1 Mid (parent Base),
+    /// 2 Leaf (parent Mid), 3 and 4 parents of each other, 5 parent missing.
+    fn styles() -> Vec<u8> {
+        let mut body = pool(&["style"], true, &[]);
+        let types_len = body.len();
+        body.extend(pool(
+            &["Base", "Mid", "Leaf", "A", "B", "Orphan"],
+            true,
+            &[],
+        ));
+        const S: u32 = 0x7f01_0000;
+        const INT: u8 = Value::TYPE_INT_DEC;
+        body.extend(type_chunk(
+            1,
+            0,
+            config(|_| {}),
+            &[
+                Some(E::Bag(
+                    0,
+                    0,
+                    &[(0x0101_0001, INT, 1), (0x0101_0003, INT, 3)],
+                )),
+                Some(E::Bag(
+                    1,
+                    S,
+                    &[(0x0101_0002, INT, 20), (0x0101_0003, INT, 30)],
+                )),
+                // Unsorted on purpose.
+                Some(E::Bag(
+                    2,
+                    S + 1,
+                    &[(0x0101_0004, INT, 400), (0x0101_0001, INT, 100)],
+                )),
+                Some(E::Bag(3, S + 4, &[(0x0101_0001, INT, 7)])),
+                Some(E::Bag(4, S + 3, &[(0x0101_0002, INT, 8)])),
+                Some(E::Bag(5, 0x7f01_0040, &[(0x0101_0001, INT, 9)])),
+            ],
+        ));
+        let package = package(0x7f, "com.test", types_len, &body);
+        let mut tbody = pool(&[], true, &[]);
+        tbody.extend(package);
+        chunk(RES_TABLE_TYPE, &le(&[1]), &tbody)
+    }
+
+    #[test]
+    fn resolved_bags_merge_parent_chains() {
+        let d = styles();
+        let t = ResourceTable::new(&[&d]).unwrap();
+        let items = |id| -> Option<Vec<(u32, u32, u32)>> {
+            let bag = t.resolved_bag(id).unwrap()?;
+            Some(
+                bag.entries
+                    .iter()
+                    .map(|e| (e.key & 0xff, e.value.data, e.style & 0xff))
+                    .collect(),
+            )
+        };
+        assert_eq!(items(0x7f01_0000).unwrap(), [(1, 1, 0), (3, 3, 0)]);
+        assert_eq!(
+            items(0x7f01_0002).unwrap(),
+            [(1, 100, 2), (2, 20, 1), (3, 30, 1), (4, 400, 2)]
+        );
+        // A cycle stops at the first repeated bag.
+        assert_eq!(items(0x7f01_0003).unwrap(), [(1, 7, 3), (2, 8, 4)]);
+        assert_eq!(items(0x7f01_0005), None);
+        assert_eq!(items(0x7f01_0006), None);
+        let leaf = t.resolved_bag(0x7f01_0002).unwrap().unwrap();
+        assert_eq!(leaf.find(0x0101_0003).map(|e| e.value.data), Some(30));
+        assert_eq!(leaf.find(0x0101_0005), None);
+        assert_eq!(leaf.entries[0].table, 0);
     }
 
     fn text(t: &ResourceTable<'_>, id: u32) -> Option<String> {

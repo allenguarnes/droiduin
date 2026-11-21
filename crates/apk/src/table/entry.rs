@@ -157,12 +157,14 @@ impl<'a> TypeChunk<'a> {
         key.ok_or(self.err("truncated entry", off))
     }
 
-    /// Decodes the entry at `off`.
+    /// Decodes the entry at `off`; `table` is the index of the arsc whose
+    /// global pool is `strings`.
     pub fn entry<'t>(
         &'t self,
         off: usize,
         keys: &'t StringPool<'t>,
         strings: &'t StringPool<'t>,
+        table: u16,
     ) -> Result<Entry<'t>> {
         let d = self.data;
         let trunc = || self.err("truncated entry", off);
@@ -202,6 +204,7 @@ impl<'a> TypeChunk<'a> {
             data,
             keys,
             strings,
+            table,
         })
     }
 }
@@ -215,6 +218,7 @@ pub struct Entry<'t> {
     data: EntryData<'t>,
     keys: &'t StringPool<'t>,
     strings: &'t StringPool<'t>,
+    table: u16,
 }
 
 /// An entry's payload: one value, or a bag (style, array, plurals, attr...).
@@ -271,6 +275,13 @@ impl<'t> Entry<'t> {
     /// The global string pool of the table this entry came from (for style spans).
     pub fn strings(&self) -> &'t StringPool<'t> {
         self.strings
+    }
+
+    /// Index, in [`ResourceTable::new`](super::ResourceTable::new) order, of
+    /// the `resources.arsc` this entry came from. Its `TYPE_STRING` values
+    /// index that table's [`string_pool`](super::ResourceTable::string_pool).
+    pub fn table_index(&self) -> u16 {
+        self.table
     }
 }
 
