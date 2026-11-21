@@ -66,7 +66,7 @@ done
 
 rm -rf "$out" && mkdir -p "$out/classes"
 find framework/src framework/gen -name '*.java' > "$out/sources.txt"
-javac --release 21 -encoding UTF-8 -implicit:none -Xmaxerrs 100000 \
+javac --release 21 -XDstringConcat=inline -encoding UTF-8 -implicit:none -Xmaxerrs 100000 \
     -d "$out/classes" "@$out/sources.txt"
 jar --create --file "$out/framework.jar" -C "$out/classes" .
 

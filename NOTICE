@@ -10,3 +10,8 @@ line naming the source path and tag (android-15.0.0_r36):
   crates/apk/src/config/locale.rs       frameworks/base/libs/androidfw (LocaleData)
   crates/apk/src/config/qualifiers.rs   frameworks/base/libs/androidfw (ResourceTypes)
   crates/apk/src/config/locale_data.rs  frameworks/base/libs/androidfw (LocaleDataTables)
+  framework/src/android/os/Looper.java                      frameworks/base core/java/android/os/Looper.java
+  framework/src/android/os/Handler.java                     frameworks/base core/java/android/os/Handler.java
+  framework/src/android/os/Message.java                     frameworks/base core/java/android/os/Message.java
+  framework/src/android/os/MessageQueue.java                frameworks/base core/java/android/os/LegacyMessageQueue/MessageQueue.java
+  framework/src/android/util/SuperNotCalledException.java   frameworks/base core/java/android/util/SuperNotCalledException.java
