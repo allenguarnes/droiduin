@@ -1,0 +1,69 @@
+#!/bin/sh
+# End-to-end input test over real Wayland input: runs the interactive test APK
+# inside a headless cage through tools/wl-inject (1280x720 output, density 1)
+# and checks the app's log: two Button clicks, typed keys, BackSpace, key
+# repeat from a held key, the Button background in a screenshot, and Escape
+# (BACK) finishing the Activity so the app and cage exit 0.
+set -eu
+cd "$(dirname "$0")/../.."
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+sh tests/apks/interactive/build.sh > /dev/null
+cargo build -q -p droiduin -p wl-inject
+
+# A fresh prefix, so the translation is never a stale cached one.
+root=target/framework-tests/input
+rm -rf "$root" && mkdir -p "$root"
+log=$root/app.log
+
+# The Button is 200x56 dp, centred below the status text: at density 1 its
+# bounds are [540,358][740,414] (checked against the view dump below).
+cat > "$root/steps" <<'EOF'
+wait-log "^D/ViewRoot: first measure" 30000
+wait 300
+screenshot target/framework-tests/input/before.png
+expect-pixel 560 370 #d5d7d6 8
+expect-pixel 100 100 #edecf3 8
+click 640 386
+wait-log "^D/Input: click 1$"
+click 640 386
+wait-log "^D/Input: click 2$"
+type "hi"
+wait-log "^D/Input: key KEYCODE_I "
+key BackSpace
+wait-log "^D/Input: key KEYCODE_DEL "
+hold a 700
+wait-log "^D/Input: key KEYCODE_A repeat=[1-9]"
+screenshot target/framework-tests/input/after.png
+key Escape
+wait-exit 10000
+EOF
+
+target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Ddroiduin.dump_views=1 \
+    tests/apks/interactive/build/interactive.apk || {
+    echo "FAIL: wl-inject failed; app log:" >&2
+    grep -v '\[INFO\]' "$log" >&2 || true
+    exit 1
+}
+
+# check <what> <regex>
+check() {
+    grep -q "$2" "$log" || {
+        echo "FAIL: $1: no line matches $2; app log:" >&2
+        grep -v '\[INFO\]' "$log" >&2
+        exit 1
+    }
+}
+check "button bounds" '^D/ViewRoot:       android.widget.Button app:id/button \[540,358\]\[740,414\]$'
+check "click 1" '^D/Input: click 1$'
+check "click 2" '^D/Input: click 2$'
+check "key h" '^D/Input: key KEYCODE_H repeat=0 char=104$'
+check "key i" '^D/Input: key KEYCODE_I repeat=0 char=105$'
+check "BackSpace" '^D/Input: key KEYCODE_DEL repeat=0 '
+check "key a" '^D/Input: key KEYCODE_A repeat=0 char=97$'
+check "key repeat" '^D/Input: key KEYCODE_A repeat=[1-9][0-9]* char=97$'
+
+repeats=$(grep -c '^D/Input: key KEYCODE_A repeat=[1-9]' "$log")
+echo "ok: input (2 clicks, typing, BackSpace, $repeats repeats, Escape exit)"

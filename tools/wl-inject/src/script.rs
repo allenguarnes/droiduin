@@ -1,0 +1,324 @@
+//! The step language: one command per line, whitespace-separated arguments,
+//! `"..."` quoting (with `\"`, `\\`, `\n`, `\t` escapes). Lines starting
+//! with `#` are comments.
+//! Coordinates are output pixels.
+
+use std::path::PathBuf;
+
+use regex::Regex;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+}
+
+impl Button {
+    /// The evdev button code (`linux/input-event-codes.h`).
+    pub fn code(self) -> u32 {
+        match self {
+            Button::Left => 0x110,
+            Button::Right => 0x111,
+            Button::Middle => 0x112,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Step {
+    Move(i32, i32),
+    Click(i32, i32, Button),
+    Down(i32, i32),
+    Up,
+    Drag {
+        from: (i32, i32),
+        to: (i32, i32),
+        ms: u64,
+    },
+    Scroll {
+        x: i32,
+        y: i32,
+        dx: i32,
+        dy: i32,
+    },
+    Key(String),
+    KeyDown(String),
+    KeyUp(String),
+    Hold(String, u64),
+    Type(String),
+    Wait(u64),
+    WaitLog(Regex, u64),
+    WaitExit(u64),
+    Screenshot(PathBuf),
+    ExpectPixel {
+        x: i32,
+        y: i32,
+        rgb: [u8; 3],
+        tol: u8,
+    },
+}
+
+/// A parsed step and the 1-based line it came from (for error messages).
+pub struct Line {
+    pub number: usize,
+    pub text: String,
+    pub step: Step,
+}
+
+/// Parses a script; blank lines and comments are skipped.
+pub fn parse(src: &str) -> Result<Vec<Line>, String> {
+    let mut out = Vec::new();
+    for (i, text) in src.lines().enumerate() {
+        if text.trim_start().starts_with('#') {
+            continue;
+        }
+        let words = split(text).map_err(|e| format!("line {}: {e}", i + 1))?;
+        if words.is_empty() {
+            continue;
+        }
+        let step = parse_step(&words).map_err(|e| format!("line {}: {e}: {text}", i + 1))?;
+        out.push(Line {
+            number: i + 1,
+            text: text.trim().to_string(),
+            step,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_step(w: &[String]) -> Result<Step, String> {
+    let args = &w[1..];
+    let n = |i: usize| -> Result<i32, String> {
+        let s = args.get(i).ok_or("missing argument")?;
+        s.parse().map_err(|_| format!("not an integer: {s}"))
+    };
+    let ms = |i: usize, default: Option<u64>| -> Result<u64, String> {
+        match (args.get(i), default) {
+            (Some(s), _) => s.parse().map_err(|_| format!("not a duration in ms: {s}")),
+            (None, Some(d)) => Ok(d),
+            (None, None) => Err("missing duration".into()),
+        }
+    };
+    let name = |i: usize| -> Result<String, String> {
+        args.get(i)
+            .cloned()
+            .ok_or_else(|| "missing key name".into())
+    };
+    let (min, max, step) = match w[0].as_str() {
+        "move" => (2, 2, Step::Move(n(0)?, n(1)?)),
+        "click" => {
+            let button = match args.get(2).map(String::as_str) {
+                None | Some("left") => Button::Left,
+                Some("right") => Button::Right,
+                Some("middle") => Button::Middle,
+                Some(b) => return Err(format!("unknown button: {b}")),
+            };
+            (2, 3, Step::Click(n(0)?, n(1)?, button))
+        }
+        "down" => (2, 2, Step::Down(n(0)?, n(1)?)),
+        "up" => (0, 0, Step::Up),
+        "drag" => (
+            4,
+            5,
+            Step::Drag {
+                from: (n(0)?, n(1)?),
+                to: (n(2)?, n(3)?),
+                ms: ms(4, Some(200))?,
+            },
+        ),
+        "scroll" => (
+            4,
+            4,
+            Step::Scroll {
+                x: n(0)?,
+                y: n(1)?,
+                dx: n(2)?,
+                dy: n(3)?,
+            },
+        ),
+        "key" => (1, 1, Step::Key(name(0)?)),
+        "keydown" => (1, 1, Step::KeyDown(name(0)?)),
+        "keyup" => (1, 1, Step::KeyUp(name(0)?)),
+        "hold" => (2, 2, Step::Hold(name(0)?, ms(1, None)?)),
+        "type" => (
+            1,
+            1,
+            Step::Type(args.first().cloned().ok_or("missing text")?),
+        ),
+        "wait" => (1, 1, Step::Wait(ms(0, None)?)),
+        "wait-log" => {
+            let re = args.first().ok_or("missing regex")?;
+            let re = Regex::new(re).map_err(|e| format!("bad regex: {e}"))?;
+            (1, 2, Step::WaitLog(re, ms(1, Some(10_000))?))
+        }
+        "wait-exit" => (0, 1, Step::WaitExit(ms(0, Some(10_000))?)),
+        "screenshot" => (
+            1,
+            1,
+            Step::Screenshot(args.first().ok_or("missing path")?.into()),
+        ),
+        "expect-pixel" => {
+            let hex = args.get(2).ok_or("missing color")?;
+            let rgb = parse_color(hex).ok_or_else(|| format!("not a #RRGGBB color: {hex}"))?;
+            let tol = match args.get(3) {
+                Some(t) => t
+                    .parse()
+                    .map_err(|_| format!("not a tolerance 0-255: {t}"))?,
+                None => 0,
+            };
+            (
+                3,
+                4,
+                Step::ExpectPixel {
+                    x: n(0)?,
+                    y: n(1)?,
+                    rgb,
+                    tol,
+                },
+            )
+        }
+        c => return Err(format!("unknown command {c}")),
+    };
+    if args.len() < min || args.len() > max {
+        return Err(format!("{} takes {min}..={max} arguments", w[0]));
+    }
+    Ok(step)
+}
+
+fn parse_color(s: &str) -> Option<[u8; 3]> {
+    let hex = s.strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let v = u32::from_str_radix(hex, 16).ok()?;
+    Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+}
+
+/// Splits a line into words; `"..."` is one word with escapes resolved.
+fn split(line: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut chars = line.chars().peekable();
+    loop {
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        match chars.peek() {
+            None => return Ok(words),
+            Some('"') => {
+                chars.next();
+                let mut w = String::new();
+                loop {
+                    match chars.next() {
+                        None => return Err("unterminated string".into()),
+                        Some('"') => break,
+                        Some('\\') => w.push(match chars.next() {
+                            Some('n') => '\n',
+                            Some('t') => '\t',
+                            Some(c @ ('"' | '\\')) => c,
+                            Some(c) => return Err(format!("unknown escape \\{c}")),
+                            None => return Err("unterminated string".into()),
+                        }),
+                        Some(c) => w.push(c),
+                    }
+                }
+                words.push(w);
+            }
+            Some(_) => {
+                let mut w = String::new();
+                while let Some(c) = chars.next_if(|c| !c.is_whitespace()) {
+                    w.push(c);
+                }
+                words.push(w);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(src: &str) -> Step {
+        let mut v = parse(src).unwrap();
+        assert_eq!(v.len(), 1);
+        v.pop().unwrap().step
+    }
+
+    #[test]
+    fn parses_every_command() {
+        let src = r##"
+            # comment
+            move 1 2
+            click 3 4
+            click 3 4 right
+            down 5 6
+            up
+            drag 1 2 3 4
+            drag 1 2 3 4 50
+            scroll 10 20 0 -3
+            key Return
+            keydown Shift_L
+            keyup Shift_L
+            hold a 600
+            type "say \"hi\"\n"
+            wait 100
+            wait-log "D/Input: click [0-9]+" 5000
+            wait-exit
+            screenshot out/a.png
+            expect-pixel 640 360 #1a2B3c 4
+        "##;
+        let lines = parse(src).unwrap();
+        assert_eq!(lines.len(), 18);
+        assert_eq!(lines[0].number, 3);
+        assert!(matches!(lines[2].step, Step::Click(3, 4, Button::Right)));
+        assert!(matches!(lines[5].step, Step::Drag { ms: 200, .. }));
+        assert!(matches!(lines[7].step, Step::Scroll { dx: 0, dy: -3, .. }));
+        assert!(matches!(&lines[11].step, Step::Hold(k, 600) if k == "a"));
+        assert!(matches!(&lines[12].step, Step::Type(t) if t == "say \"hi\"\n"));
+        assert!(
+            matches!(&lines[14].step, Step::WaitLog(re, 5000) if re.is_match("D/Input: click 12"))
+        );
+        assert!(matches!(lines[15].step, Step::WaitExit(10_000)));
+        assert!(matches!(
+            lines[17].step,
+            Step::ExpectPixel {
+                rgb: [0x1a, 0x2b, 0x3c],
+                tol: 4,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn defaults() {
+        assert!(matches!(one("click 1 2"), Step::Click(1, 2, Button::Left)));
+        assert!(matches!(one("wait-log x"), Step::WaitLog(_, 10_000)));
+        assert!(matches!(
+            one("expect-pixel 1 2 #ffffff"),
+            Step::ExpectPixel { tol: 0, .. }
+        ));
+        assert!(matches!(one("type \"# not a comment\""), Step::Type(t) if t == "# not a comment"));
+        assert!(parse("  # comment").unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        for bad in [
+            "jump 1 2",
+            "move 1",
+            "move 1 2 3",
+            "move x 2",
+            "click 1 2 side",
+            "up 1",
+            "hold a",
+            "type \"open",
+            "type \"bad \\q\"",
+            "wait-log \"(\"",
+            "expect-pixel 1 2 fff",
+            "expect-pixel 1 2 #ffffff 300",
+        ] {
+            assert!(parse(bad).is_err(), "accepted: {bad}");
+        }
+        let err = parse("move 1 2\nbogus").err().unwrap();
+        assert!(err.starts_with("line 2:"), "{err}");
+    }
+}
