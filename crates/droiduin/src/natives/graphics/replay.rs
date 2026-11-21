@@ -21,7 +21,7 @@ use skia_safe::{
     RRect, Rect, SamplingOptions, Shader, TileMode, color_filters,
 };
 
-use super::text::{self, FontKey, Layout};
+use super::text::{self, FontKey, Style};
 
 /// Paint slots a list may use (`DisplayList.PAINT_SLOTS`).
 const SLOTS: usize = 16;
@@ -58,6 +58,26 @@ mod op {
 
 /// `Paint.FILTER_BITMAP_FLAG`.
 const FILTER_BITMAP_FLAG: i32 = 2;
+const UNDERLINE_TEXT_FLAG: i32 = 8;
+const STRIKE_THRU_TEXT_FLAG: i32 = 16;
+
+/// Underline and strike-through of a text run `advance` px wide drawn at `at`, as filled
+/// rects in the text's paint (hwui `drawTextDecorations`).
+fn draw_decorations(canvas: &Canvas, slot: &Slot, font: &Font, at: Point, advance: f32) {
+    let [under_pos, under_thick, strike_pos, strike_thick] = text::decorations(font);
+    let mut paint = slot.paint.clone();
+    paint.set_style(PaintStyle::Fill);
+    let line = |pos: f32, thick: f32| {
+        let top = at.y + pos;
+        canvas.draw_rect(Rect::new(at.x, top, at.x + advance, top + thick), &paint);
+    };
+    if slot.decorations & UNDERLINE_TEXT_FLAG != 0 {
+        line(under_pos, under_thick);
+    }
+    if slot.decorations & STRIKE_THRU_TEXT_FLAG != 0 {
+        line(strike_pos, strike_thick);
+    }
+}
 /// Shader record kind of `BitmapShader`.
 const SHADER_IMAGE: i32 = 4;
 const TILE_MODES: [TileMode; 4] = [
@@ -193,10 +213,12 @@ fn pick<T: Copy>(table: &[T], i: i32) -> R<T> {
 struct Slot {
     paint: Paint,
     font: Option<Font>,
+    /// Shaping parameters; `bidi` is set per draw.
+    text: Style,
     /// 0 left, 1 center, 2 right.
     align: u8,
-    /// Letter spacing in pixels.
-    spacing: f32,
+    /// `UNDERLINE_TEXT_FLAG`, `STRIKE_THRU_TEXT_FLAG`.
+    decorations: i32,
     /// Bilinear bitmap sampling (`FILTER_BITMAP_FLAG`).
     filter: bool,
 }
@@ -220,7 +242,7 @@ struct Replayer {
     divs: Vec<i32>,
     /// The paint of image ops recorded without one.
     plain: Paint,
-    layout: Layout,
+    units: Vec<u16>,
 }
 
 impl Default for Replayer {
@@ -229,8 +251,20 @@ impl Default for Replayer {
             slots: std::array::from_fn(|_| Slot {
                 paint: Paint::default(),
                 font: None,
+                text: Style {
+                    font: FontKey {
+                        typeface: 0,
+                        size: 0.0,
+                        scale_x: 1.0,
+                        skew_x: 0.0,
+                        flags: 0,
+                    },
+                    spacing: 0.0,
+                    features: 0,
+                    bidi: 0,
+                },
                 align: 0,
-                spacing: 0.0,
+                decorations: 0,
                 filter: false,
             }),
             defined: 0,
@@ -239,7 +273,7 @@ impl Default for Replayer {
             points: Vec::new(),
             divs: Vec::new(),
             plain: Paint::default(),
-            layout: Layout::default(),
+            units: Vec::new(),
         }
     }
 }
@@ -421,35 +455,36 @@ impl Replayer {
             }
             op::DRAW_TEXT => {
                 let origin = rd.point()?;
+                let bidi = rd.i()?;
                 let n = rd.count(2)?;
                 let units = rd.bytes(2 * n)?;
-                let l = &mut self.layout;
-                l.units.clear();
-                l.units.extend(
+                self.units.clear();
+                self.units.extend(
                     units
                         .chunks_exact(2)
                         .map(|c| u16::from_le_bytes([c[0], c[1]])),
                 );
-                if arg >= SLOTS || self.defined & (1 << arg) == 0 {
+                if arg >= SLOTS || self.defined & (1 << arg) == 0 || !(0..=5).contains(&bidi) {
                     return Err(Bad);
                 }
                 let slot = &self.slots[arg];
                 let Some(font) = &slot.font else {
                     return Err(Bad);
                 };
-                let advance = l.run(font, slot.spacing, false);
+                let style = Style { bidi, ..slot.text };
+                let shaped = text::shape(&self.units, &style).ok_or(Bad)?;
                 let dx = match slot.align {
-                    1 => -advance / 2.0,
-                    2 => -advance,
+                    1 => -shaped.advance / 2.0,
+                    2 => -shaped.advance,
                     _ => 0.0,
                 };
-                canvas.draw_glyphs_at(
-                    &l.glyphs,
-                    l.pos.as_slice(),
-                    origin + Point::new(dx, 0.0),
-                    font,
-                    &slot.paint,
-                );
+                let at = origin + Point::new(dx, 0.0);
+                if let Some(blob) = shaped.blob() {
+                    canvas.draw_text_blob(blob, at, &slot.paint);
+                }
+                if slot.decorations != 0 {
+                    draw_decorations(canvas, slot, font, at, shaped.advance);
+                }
             }
             op::DRAW_IMAGE_RECT => {
                 let image = object(images, rd.i()?)?;
@@ -517,11 +552,12 @@ impl Replayer {
             skew_x: rd.f()?,
             typeface: {
                 let spacing = rd.f()?;
-                self.slots[s].spacing = spacing;
+                self.slots[s].text.spacing = spacing;
                 rd.i()?
             },
             flags,
         };
+        let features = rd.i()?;
         let style = pick(
             &[
                 PaintStyle::Fill,
@@ -551,7 +587,9 @@ impl Replayer {
         let font = text::font(key).ok_or(Bad)?;
 
         let slot = &mut self.slots[s];
-        slot.spacing *= key.size * key.scale_x;
+        slot.text.font = key;
+        slot.text.features = features;
+        slot.decorations = flags & (UNDERLINE_TEXT_FLAG | STRIKE_THRU_TEXT_FLAG);
         slot.align = align as u8;
         slot.filter = flags & FILTER_BITMAP_FLAG != 0;
         slot.font = Some(font);
@@ -726,7 +764,7 @@ mod tests {
                 .i(0)
                 .f(0.0)
                 .f(4.0);
-            self.f(20.0).f(1.0).f(0.0).f(0.0).i(typeface);
+            self.f(20.0).f(1.0).f(0.0).f(0.0).i(typeface).i(0);
             match gradient {
                 None => self.i(0),
                 Some(g) => {
@@ -784,7 +822,7 @@ mod tests {
         }
         o.paint(2, 0xFF000000, Some([-32.0, 0.0, 0.0, 0.0]));
         o.op(op::DRAW_RECT, 2).f(-32.0).f(16.0).f(0.0).f(32.0);
-        o.op(op::DRAW_TEXT, 1).f(-30.0).f(-20.0).i(1).i(0x41);
+        o.op(op::DRAW_TEXT, 1).f(-30.0).f(-20.0).i(2).i(1).i(0x41);
         o
     }
 
@@ -893,7 +931,7 @@ mod tests {
             {
                 let mut o = Ops::default();
                 o.op(op::PAINT, 0).i(0).i(0).i(3).f(0.0).f(4.0);
-                o.f(12.0).f(1.0).f(0.0).f(0.0).i(typeface).i(0).i(0);
+                o.f(12.0).f(1.0).f(0.0).f(0.0).i(typeface).i(0).i(0).i(0);
                 o.0
             },
         ];

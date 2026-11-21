@@ -1,0 +1,161 @@
+//! ICU line breaking (UAX #14) and bidi levels (UAX #9) for `android.text` layouts, the work
+//! AOSP hands to minikin and ICU.
+//!
+//! Calls the ICU C API that Skia's prebuilt `skunicode_icu` links statically (unrenamed
+//! symbols, the same ICU SkShaper and SkParagraph use), so there is no second ICU. The line
+//! break iterator is opened once per thread and re-pointed at each text.
+
+use std::cell::Cell;
+use std::ffi::c_char;
+
+#[repr(C)]
+struct UBreakIterator {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct UBiDi {
+    _private: [u8; 0],
+}
+
+const UBRK_LINE: i32 = 2;
+const UBRK_DONE: i32 = -1;
+
+unsafe extern "C" {
+    fn ubrk_open(
+        kind: i32,
+        locale: *const c_char,
+        text: *const u16,
+        len: i32,
+        status: *mut i32,
+    ) -> *mut UBreakIterator;
+    fn ubrk_setText(bi: *mut UBreakIterator, text: *const u16, len: i32, status: *mut i32);
+    fn ubrk_next(bi: *mut UBreakIterator) -> i32;
+    fn ubidi_open() -> *mut UBiDi;
+    fn ubidi_setPara(
+        bidi: *mut UBiDi,
+        text: *const u16,
+        len: i32,
+        para_level: u8,
+        embedding_levels: *mut u8,
+        status: *mut i32,
+    );
+    fn ubidi_getLevels(bidi: *mut UBiDi, status: *mut i32) -> *const u8;
+    fn ubidi_getParaLevel(bidi: *const UBiDi) -> u8;
+    fn ubidi_close(bidi: *mut UBiDi);
+}
+
+/// ICU error codes are > 0 (warnings < 0).
+fn failed(status: i32) -> bool {
+    status > 0
+}
+
+thread_local! {
+    // ponytail: one iterator per thread, never closed (threads that lay out text live long).
+    static LINE: Cell<*mut UBreakIterator> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+/// Appends to `out` every offset in `(0, text.len()]` where a line may break (the line before
+/// it ends there). Returns `false` if ICU failed, with `out` holding only `text.len()`.
+pub(crate) fn line_breaks(text: &[u16], out: &mut Vec<i32>) -> bool {
+    let Ok(len) = i32::try_from(text.len()) else {
+        return false;
+    };
+    let ok = LINE.with(|line| {
+        let mut status = 0;
+        let mut bi = line.get();
+        // SAFETY: `bi` is null or an iterator this thread opened; ICU reads `text[..len]` only
+        // during the calls below, while the slice is borrowed.
+        unsafe {
+            if bi.is_null() {
+                bi = ubrk_open(UBRK_LINE, c"en".as_ptr(), text.as_ptr(), len, &mut status);
+                if failed(status) || bi.is_null() {
+                    return false;
+                }
+                line.set(bi);
+            } else {
+                ubrk_setText(bi, text.as_ptr(), len, &mut status);
+                if failed(status) {
+                    return false;
+                }
+            }
+            loop {
+                let b = ubrk_next(bi);
+                if b == UBRK_DONE {
+                    break;
+                }
+                out.push(b);
+            }
+        }
+        true
+    });
+    if !ok || out.last() != Some(&len) {
+        out.push(len);
+    }
+    ok
+}
+
+/// Resolves bidi levels of a paragraph into `levels` (one per unit). `para` is the paragraph
+/// level: 0 LTR, 1 RTL, `0xFE`/`0xFF` from the first strong character defaulting to LTR/RTL.
+/// Returns the resolved paragraph level, or `None` if ICU failed.
+pub(crate) fn bidi_levels(text: &[u16], para: u8, levels: &mut Vec<u8>) -> Option<u8> {
+    let len = i32::try_from(text.len()).ok()?;
+    levels.clear();
+    // SAFETY: the UBiDi object is opened and closed here; ICU reads `text` during setPara and
+    // getLevels points into the object, copied out before closing.
+    unsafe {
+        let bidi = ubidi_open();
+        if bidi.is_null() {
+            return None;
+        }
+        let mut status = 0;
+        ubidi_setPara(
+            bidi,
+            text.as_ptr(),
+            len,
+            para,
+            std::ptr::null_mut(),
+            &mut status,
+        );
+        let mut level = None;
+        if !failed(status) {
+            let p = ubidi_getLevels(bidi, &mut status);
+            if !failed(status) && (!p.is_null() || len == 0) {
+                if len > 0 {
+                    levels.extend_from_slice(std::slice::from_raw_parts(p, text.len()));
+                }
+                level = Some(ubidi_getParaLevel(bidi));
+            }
+        }
+        ubidi_close(bidi);
+        level
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_break_opportunities() {
+        let text: Vec<u16> = "Hello world, again\nnext".encode_utf16().collect();
+        let mut out = Vec::new();
+        assert!(line_breaks(&text, &mut out));
+        // After "Hello ", "world, ", "again\n" and at the end.
+        assert_eq!(out, vec![6, 13, 19, 23]);
+        out.clear();
+        assert!(line_breaks(&[], &mut out));
+        assert_eq!(out, vec![0]);
+    }
+
+    #[test]
+    fn bidi_paragraph_levels() {
+        let text: Vec<u16> = "ab \u{05D0}\u{05D1}".encode_utf16().collect();
+        let mut levels = Vec::new();
+        assert_eq!(bidi_levels(&text, 0xFE, &mut levels), Some(0));
+        assert_eq!(levels, vec![0, 0, 0, 1, 1]);
+        let he: Vec<u16> = "\u{05D0} ab".encode_utf16().collect();
+        assert_eq!(bidi_levels(&he, 0xFE, &mut levels), Some(1));
+        assert_eq!(levels, vec![1, 1, 2, 2]);
+    }
+}

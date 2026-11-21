@@ -90,6 +90,9 @@ pub fn run(args: &[String]) -> Result<()> {
         1,
         format!("-Ddroiduin.framework_res={}", framework_res.display()),
     );
+    // Bundled fonts (framework/fonts/build.sh); without them text uses the system fonts.
+    let fonts = framework_jar.with_file_name("fonts");
+    vm_opts.insert(2, format!("-Ddroiduin.fonts={}", fonts.display()));
     // Wall-clock launch time, for the framework's time-to-first-frame log.
     vm_opts.push(format!("-Ddroiduin.launch_ms={}", launched.as_millis()));
     let vm_lib = match vm_lib {

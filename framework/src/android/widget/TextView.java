@@ -5,6 +5,10 @@ import android.content.res.ColorStateList;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.text.BoringLayout;
+import android.text.Layout;
+import android.text.StaticLayout;
+import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.util.TypedValue;
@@ -12,10 +16,10 @@ import android.view.Gravity;
 
 /**
  * Displays text. A lean TextView: text and hint, size, color state lists, gravity,
- * min/max lines, single line, end ellipsizing, line spacing and font padding, with text
- * appearance styles resolved as on Android. Lines are broken greedily at spaces with
- * {@link Paint#breakText}; spans, editing, compound drawables, typefaces, links and
- * selection are not supported (a full {@code StaticLayout} comes later).
+ * min/max lines, single line, ellipsizing, line spacing and font padding, with text
+ * appearance styles resolved as on Android. Text is laid out by {@link BoringLayout} (one
+ * left-to-right line that fits) or {@link StaticLayout} (high-quality line breaking, bidi);
+ * spans, editing, compound drawables, typefaces, links and selection are not supported.
  *
  * <p>Text is measured and laid out lazily: a TextView measured EXACTLY in both dimensions
  * never touches its {@link Paint} until it draws.
@@ -84,17 +88,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private boolean mIncludePad = true;
 
     /** Created on first text measurement, so EXACTLY-sized views never need one to lay out. */
-    private Paint mPaint;
-    private Paint.FontMetrics mFontMetrics;
+    private TextPaint mPaint;
     private boolean mPaintDirty = true;
 
-    // Line layout: [start, end) per line into the displayed text, for mLayoutWidth.
-    private int[] mLineStart = new int[4];
-    private int[] mLineEnd = new int[4];
-    private int mLineCount;
+    /** The text layout for content width {@link #mLayoutWidth}; null until needed. */
+    private Layout mLayout;
     private int mLayoutWidth = -1;
-    /** The last line with an ellipsis, or null. */
-    private String mEllipsizedLine;
+    private BoringLayout.Metrics mBoring;
 
     public TextView(android.content.Context context) {
         this(context, null);
@@ -401,7 +401,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return mEllipsize;
     }
 
-    /** Only {@code END} truncates; other modes are kept but lay out as no ellipsizing. */
+    /** START and MIDDLE apply to single-line text only, as on Android; MARQUEE does not scroll. */
     public void setEllipsize(android.text.TextUtils.TruncateAt where) {
         if (mEllipsize != where) {
             mEllipsize = where;
@@ -447,154 +447,111 @@ public class TextView extends android.view.View implements android.view.ViewTree
     }
 
     // ---------------------------------------------------------------------------------------
-    // Text measurement and line layout
+    // Text measurement and layout
 
     private CharSequence displayText() {
-        return mText.length() == 0 && mHint != null ? mHint : mText;
+        CharSequence t = mText.length() == 0 && mHint != null ? mHint : mText;
+        // SingleLineTransformationMethod: line feeds show as spaces.
+        return mSingleLine ? t.toString().replace('\n', ' ') : t;
     }
 
-    private Paint paint() {
+    private TextPaint paint() {
         if (mPaint == null) {
-            mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            mFontMetrics = new Paint.FontMetrics();
+            mPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         }
         if (mPaintDirty) {
             mPaint.setTextSize(mTextSize);
-            mPaint.getFontMetrics(mFontMetrics);
             mPaintDirty = false;
         }
         return mPaint;
     }
 
-    /** Height of one line without spacing (descent - ascent). */
-    private int baseLineHeight() {
-        paint();
-        return Math.round(mFontMetrics.descent - mFontMetrics.ascent);
+    public TextPaint getPaint() {
+        return paint();
+    }
+
+    /** The current layout, or null before the view is measured or after the text changed. */
+    public final Layout getLayout() {
+        return mLayoutWidth < 0 ? null : mLayout;
     }
 
     public int getLineHeight() {
-        return Math.round(baseLineHeight() * mSpacingMult + mSpacingAdd);
+        return Math.round(paint().getFontMetricsInt(null) * mSpacingMult + mSpacingAdd);
     }
 
     public int getLineCount() {
         if (mLayoutWidth < 0) {
             int width = getWidth() - getPaddingLeft() - getPaddingRight();
-            layoutLines(Math.max(0, width));
+            makeLayout(Math.max(0, width));
         }
-        return mLineCount;
+        return mLayout.getLineCount();
     }
 
     /** The widest paragraph of {@code text}, unwrapped. */
     private float desiredWidth(CharSequence text) {
-        final int len = text.length();
-        if (len == 0) {
+        if (text.length() == 0) {
             return 0;
         }
-        final Paint paint = paint();
-        float max = 0;
-        int start = 0;
-        while (start <= len) {
-            int end = mSingleLine ? len : indexOf(text, '\n', start, len);
-            if (end > start) {
-                max = Math.max(max, paint.measureText(text, start, end));
-            }
-            start = end + 1;
+        if (mSingleLine) {
+            return paint().measureText(text.toString().replace('\n', ' '));
         }
-        return max;
+        return Layout.getDesiredWidth(text, paint());
     }
 
-    private static int indexOf(CharSequence text, char c, int start, int end) {
-        for (int i = start; i < end; i++) {
-            if (text.charAt(i) == c) {
-                return i;
-            }
+    private Layout.Alignment alignment() {
+        int g = Gravity.getAbsoluteGravity(mGravity, getLayoutDirection())
+                & Gravity.HORIZONTAL_GRAVITY_MASK;
+        boolean rtlView = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+        switch (g) {
+            case Gravity.CENTER_HORIZONTAL:
+                return Layout.Alignment.ALIGN_CENTER;
+            case Gravity.RIGHT:
+                return rtlView ? Layout.Alignment.ALIGN_NORMAL : Layout.Alignment.ALIGN_OPPOSITE;
+            default:
+                return rtlView ? Layout.Alignment.ALIGN_OPPOSITE : Layout.Alignment.ALIGN_NORMAL;
         }
-        return end;
     }
 
-    private void addLine(int start, int end) {
-        if (mLineCount == mLineStart.length) {
-            mLineStart = java.util.Arrays.copyOf(mLineStart, mLineCount * 2);
-            mLineEnd = java.util.Arrays.copyOf(mLineEnd, mLineCount * 2);
-        }
-        mLineStart[mLineCount] = start;
-        mLineEnd[mLineCount] = end;
-        mLineCount++;
-    }
-
-    /** Breaks the displayed text into lines at most {@code width} px wide (greedy, at spaces). */
-    private void layoutLines(int width) {
-        mLineCount = 0;
-        mEllipsizedLine = null;
+    /** Lays out the displayed text for a content box {@code width} px wide. */
+    private void makeLayout(int width) {
         mLayoutWidth = width;
         final CharSequence text = displayText();
-        final int len = text.length();
-        if (len == 0) {
+        final TextPaint paint = paint();
+        final Layout.Alignment align = alignment();
+        // A single line scrolls rather than wraps, unless it ellipsizes.
+        int wantWidth = width;
+        final boolean ellipsize = mEllipsize != null && mEllipsize != TextUtils.TruncateAt.MARQUEE;
+        if (mSingleLine && !ellipsize) {
+            wantWidth = Math.max(width, (int) Math.ceil(desiredWidth(text)));
+        }
+        mBoring = BoringLayout.isBoring(text, paint, mBoring);
+        if (mBoring != null && (mBoring.width <= wantWidth || ellipsize && mMaxLines == 1)) {
+            mLayout = BoringLayout.make(text, paint, wantWidth, align, mSpacingMult,
+                    mSpacingAdd, mBoring, mIncludePad, ellipsize ? mEllipsize : null, width);
             return;
         }
-        final Paint paint = paint();
-        final float avail = Math.max(1, width);
-        int start = 0;
-        while (start <= len && mLineCount < mMaxLines) {
-            final int paraEnd = mSingleLine ? len : indexOf(text, '\n', start, len);
-            if (paraEnd == start) {
-                addLine(start, start);
-            }
-            int pos = start;
-            while (pos < paraEnd && mLineCount < mMaxLines) {
-                int end = mSingleLine ? paraEnd
-                        : pos + Math.max(1, paint.breakText(text, pos, paraEnd, true, avail, null));
-                if (end < paraEnd) {
-                    // Back off to the last space so words stay whole.
-                    int space = end;
-                    while (space > pos && text.charAt(space - 1) != ' ') {
-                        space--;
-                    }
-                    if (space > pos) {
-                        end = space;
-                    }
-                }
-                addLine(pos, end);
-                pos = end;
-            }
-            start = paraEnd + 1;
+        StaticLayout.Builder b = StaticLayout.Builder.obtain(text, 0, text.length(), paint,
+                wantWidth)
+                .setAlignment(align)
+                .setLineSpacing(mSpacingAdd, mSpacingMult)
+                .setIncludePad(mIncludePad)
+                .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
+                .setMaxLines(mMaxLines);
+        if (ellipsize) {
+            b.setEllipsize(mEllipsize).setEllipsizedWidth(width);
         }
-        final int last = mLineCount - 1;
-        final boolean truncated = mLineEnd[last] < len || mSingleLine
-                && paint.measureText(text, mLineStart[last], mLineEnd[last]) > avail;
-        if (truncated && mEllipsize == TextUtils.TruncateAt.END) {
-            final int s = mLineStart[last];
-            final int restEnd = mSingleLine ? len : indexOf(text, '\n', s, len);
-            final float room = avail - paint.measureText(ELLIPSIS);
-            int fit = room > 0 ? paint.breakText(text, s, restEnd, true, room, null) : 0;
-            int e = s + fit;
-            while (e > s && text.charAt(e - 1) == ' ') {
-                e--;
-            }
-            mEllipsizedLine = text.subSequence(s, e) + ELLIPSIS;
-        }
+        mLayout = b.build();
     }
 
-    /** Height of {@code lines} lines of text, with spacing and font padding. */
-    private int textHeight(int lines) {
-        if (lines <= 0) {
-            return 0;
-        }
-        final int lineHeight = baseLineHeight();
-        final int extra = Math.round(lineHeight * (mSpacingMult - 1) + mSpacingAdd);
-        int h = lines * lineHeight + (lines - 1) * extra;
-        if (mIncludePad) {
-            h += topPad() + bottomPad();
+    /** Height of the layout's first {@code maxLines} lines, at least {@code mMinLines}. */
+    private int desiredHeight() {
+        final Layout layout = mLayout;
+        final int count = layout.getLineCount();
+        int h = count > mMaxLines ? layout.getLineTop(mMaxLines) : layout.getHeight();
+        if (count < mMinLines) {
+            h += getLineHeight() * (mMinLines - count);
         }
         return h;
-    }
-
-    private int topPad() {
-        return Math.round(mFontMetrics.ascent - mFontMetrics.top);
-    }
-
-    private int bottomPad() {
-        return Math.round(mFontMetrics.bottom - mFontMetrics.descent);
     }
 
     @Override
@@ -626,9 +583,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
             height = heightSize;
             mLayoutWidth = -1; // Laid out when drawn or queried.
         } else {
-            layoutLines(width - hPad);
-            int lines = Math.max(Math.max(mLineCount, 1), Math.min(mMinLines, mMaxLines));
-            height = textHeight(lines) + vPad;
+            makeLayout(Math.max(0, width - hPad));
+            height = desiredHeight() + vPad;
             height = Math.max(height, getSuggestedMinimumHeight());
             if (heightMode == MeasureSpec.AT_MOST) {
                 height = Math.min(heightSize, height);
@@ -647,7 +603,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
     /** Offset of the text block from the top of the content box, per vertical gravity. */
     private int verticalOffset() {
         final int box = getHeight() - getPaddingTop() - getPaddingBottom();
-        final int textHeight = textHeight(Math.max(mLineCount, 1));
+        final int textHeight = mLayout.getHeight();
+        if (textHeight >= box) {
+            return 0;
+        }
         switch (mGravity & Gravity.VERTICAL_GRAVITY_MASK) {
             case Gravity.CENTER_VERTICAL:
                 return (box - textHeight) / 2;
@@ -661,56 +620,33 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private void ensureLayout() {
         final int width = Math.max(0, getWidth() - getPaddingLeft() - getPaddingRight());
         if (mLayoutWidth != width) {
-            layoutLines(width);
+            makeLayout(width);
         }
     }
 
     @Override
     public int getBaseline() {
         ensureLayout();
-        final int top = mIncludePad ? topPad() : 0;
-        return getPaddingTop() + verticalOffset() + top - Math.round(mFontMetrics.ascent);
+        return getPaddingTop() + verticalOffset() + mLayout.getLineBaseline(0);
     }
 
     @Override
     protected void onDraw(android.graphics.Canvas canvas) {
-        final CharSequence text = displayText();
-        if (text.length() == 0) {
+        if (displayText().length() == 0) {
             return;
         }
         ensureLayout();
-        final Paint paint = paint();
+        final TextPaint paint = paint();
         paint.setColor(mText.length() == 0 ? getCurrentHintTextColor() : mCurTextColor);
+        paint.drawableState = getDrawableState();
         final int left = getPaddingLeft();
         final int top = getPaddingTop();
-        final int contentWidth = getWidth() - left - getPaddingRight();
         final int saveCount = canvas.save();
         canvas.clipRect(getScrollX() + left, getScrollY() + top,
                 getScrollX() + getWidth() - getPaddingRight(),
                 getScrollY() + getHeight() - getPaddingBottom());
-        final int lineHeight = baseLineHeight();
-        final int step = lineHeight + Math.round(lineHeight * (mSpacingMult - 1) + mSpacingAdd);
-        float baseline = top + verticalOffset() + (mIncludePad ? topPad() : 0)
-                - mFontMetrics.ascent;
-        final int hGravity = Gravity.getAbsoluteGravity(mGravity, getLayoutDirection())
-                & Gravity.HORIZONTAL_GRAVITY_MASK;
-        for (int i = 0; i < mLineCount; i++) {
-            final boolean ellipsized = i == mLineCount - 1 && mEllipsizedLine != null;
-            final CharSequence lineText = ellipsized ? mEllipsizedLine : text;
-            final int s = ellipsized ? 0 : mLineStart[i];
-            int e = ellipsized ? mEllipsizedLine.length() : mLineEnd[i];
-            while (e > s && lineText.charAt(e - 1) == ' ') {
-                e--; // Trailing spaces take no room when aligning.
-            }
-            float x = left;
-            if (hGravity == Gravity.RIGHT) {
-                x += contentWidth - paint.measureText(lineText, s, e);
-            } else if (hGravity == Gravity.CENTER_HORIZONTAL) {
-                x += (contentWidth - paint.measureText(lineText, s, e)) / 2;
-            }
-            canvas.drawText(lineText, s, e, x, baseline, paint);
-            baseline += step;
-        }
+        canvas.translate(left, top + verticalOffset());
+        mLayout.draw(canvas);
         canvas.restoreToCount(saveCount);
     }
 
@@ -885,9 +821,6 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public int getLastBaselineToBottomHeight() {
         throw new droiduin.NotImplemented("android.widget.TextView#getLastBaselineToBottomHeight()");
     }
-    public final android.text.Layout getLayout() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getLayout()");
-    }
     public float getLetterSpacing() {
         throw new droiduin.NotImplemented("android.widget.TextView#getLetterSpacing()");
     }
@@ -935,9 +868,6 @@ public class TextView extends android.view.View implements android.view.ViewTree
     }
     public int getOffsetForPosition(float p0, float p1) {
         throw new droiduin.NotImplemented("android.widget.TextView#getOffsetForPosition(float,float)");
-    }
-    public android.text.TextPaint getPaint() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getPaint()");
     }
     public int getPaintFlags() {
         throw new droiduin.NotImplemented("android.widget.TextView#getPaintFlags()");

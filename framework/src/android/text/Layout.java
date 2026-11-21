@@ -1,0 +1,954 @@
+/*
+ * Copyright (C) 2006 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Derived from AOSP frameworks/base/core/java/android/text/Layout.java @ android-15.0.0_r36
+
+package android.text;
+
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
+
+/**
+ * Base of laid-out text: line metrics come from the subclass, and this class answers geometry
+ * queries and draws. A line is drawn as its bidi runs in visual order, each shaped and drawn with
+ * {@link Canvas#drawTextRun}; trailing whitespace takes no room. Spans are not styled yet: a
+ * {@link Spanned} text draws as plain text in the layout's paint. Tabs are not expanded.
+ *
+ * <p>Line directions use AOSP's encoding: pairs of (start relative to the line, length |
+ * level {@code << RUN_LEVEL_SHIFT}) in visual order.
+ */
+public abstract class Layout {
+    public static final int BREAK_STRATEGY_BALANCED = 2;
+    public static final int BREAK_STRATEGY_HIGH_QUALITY = 1;
+    public static final int BREAK_STRATEGY_SIMPLE = 0;
+    public static final float DEFAULT_LINESPACING_ADDITION = 0.0f;
+    public static final float DEFAULT_LINESPACING_MULTIPLIER = 1.0f;
+    public static final int DIR_LEFT_TO_RIGHT = 1;
+    public static final int DIR_RIGHT_TO_LEFT = -1;
+    public static final int HYPHENATION_FREQUENCY_FULL = 2;
+    public static final int HYPHENATION_FREQUENCY_FULL_FAST = 4;
+    public static final int HYPHENATION_FREQUENCY_NONE = 0;
+    public static final int HYPHENATION_FREQUENCY_NORMAL = 1;
+    public static final int HYPHENATION_FREQUENCY_NORMAL_FAST = 3;
+    public static final TextInclusionStrategy INCLUSION_STRATEGY_ANY_OVERLAP =
+            (segment, area) -> android.graphics.RectF.intersects(segment, area);
+    public static final TextInclusionStrategy INCLUSION_STRATEGY_CONTAINS_ALL =
+            (segment, area) -> area.contains(segment);
+    public static final TextInclusionStrategy INCLUSION_STRATEGY_CONTAINS_CENTER =
+            (segment, area) -> area.contains(segment.centerX(), segment.centerY());
+    public static final int JUSTIFICATION_MODE_INTER_CHARACTER = 2;
+    public static final int JUSTIFICATION_MODE_INTER_WORD = 1;
+    public static final int JUSTIFICATION_MODE_NONE = 0;
+
+    static final int RUN_LENGTH_MASK = 0x03ffffff;
+    static final int RUN_LEVEL_SHIFT = 26;
+    static final int RUN_LEVEL_MASK = 0x3f;
+    static final int RUN_RTL_FLAG = 1 << RUN_LEVEL_SHIFT;
+
+    static final Directions DIRS_ALL_LEFT_TO_RIGHT = new Directions(new int[] {0, RUN_LENGTH_MASK});
+    static final Directions DIRS_ALL_RIGHT_TO_LEFT =
+            new Directions(new int[] {0, RUN_LENGTH_MASK | RUN_RTL_FLAG});
+
+    static final char ELLIPSIS_NORMAL = '…';
+    static final char ELLIPSIS_FILLER = '﻿';
+    static final String ELLIPSIS_STRING = "…";
+
+    private CharSequence mText;
+    private TextPaint mPaint;
+    private int mWidth;
+    private Alignment mAlignment;
+    private float mSpacingMult;
+    private float mSpacingAdd;
+    private TextDirectionHeuristic mTextDir;
+    private boolean mSpannedText;
+    // Builder state reported by the getters; set by subclasses.
+    TextUtils.TruncateAt mEllipsize;
+    int mEllipsizedWidth;
+    int mMaxLines = Integer.MAX_VALUE;
+    int mBreakStrategy;
+    int mHyphenationFrequency;
+    int mJustificationMode;
+    boolean mIncludePad = true;
+    boolean mFallbackLineSpacing;
+    int[] mLeftIndents;
+    int[] mRightIndents;
+
+    protected Layout(CharSequence text, TextPaint paint, int width, Alignment align,
+            float spacingMult, float spacingAdd) {
+        this(text, paint, width, align, TextDirectionHeuristics.FIRSTSTRONG_LTR, spacingMult,
+                spacingAdd);
+    }
+
+    Layout(CharSequence text, TextPaint paint, int width, Alignment align,
+            TextDirectionHeuristic textDir, float spacingMult, float spacingAdd) {
+        if (width < 0) {
+            throw new IllegalArgumentException("Layout: " + width + " < 0");
+        }
+        mText = text;
+        mPaint = paint;
+        mWidth = width;
+        mAlignment = align;
+        mSpacingMult = spacingMult;
+        mSpacingAdd = spacingAdd;
+        mTextDir = textDir;
+        mSpannedText = text instanceof Spanned;
+        mEllipsizedWidth = width;
+    }
+
+    /** Replaces the text and parameters (BoringLayout.replaceOrMake). */
+    void replaceWith(CharSequence text, TextPaint paint, int width, Alignment align,
+            float spacingMult, float spacingAdd) {
+        if (width < 0) {
+            throw new IllegalArgumentException("Layout: " + width + " < 0");
+        }
+        mText = text;
+        mPaint = paint;
+        mWidth = width;
+        mAlignment = align;
+        mSpacingMult = spacingMult;
+        mSpacingAdd = spacingAdd;
+        mSpannedText = text instanceof Spanned;
+    }
+
+    // ---- line metrics the subclass provides ----
+
+    public abstract int getLineCount();
+
+    public abstract int getLineTop(int line);
+
+    public abstract int getLineDescent(int line);
+
+    public abstract int getLineStart(int line);
+
+    public abstract int getParagraphDirection(int line);
+
+    public abstract boolean getLineContainsTab(int line);
+
+    public abstract Directions getLineDirections(int line);
+
+    public abstract int getTopPadding();
+
+    public abstract int getBottomPadding();
+
+    public abstract int getEllipsisStart(int line);
+
+    public abstract int getEllipsisCount(int line);
+
+    /**
+     * Width of {@code line} from its start to its visible end (no trailing whitespace), with
+     * any ellipsis; measured from the line's runs unless a subclass knows it.
+     */
+    float lineExtent(int line) {
+        int start = getLineStart(line);
+        int end = getLineVisibleEnd(line);
+        if (end <= start) {
+            return 0;
+        }
+        int[] dirs = getLineDirections(line).mDirections;
+        float w = 0;
+        for (int i = 0; i < dirs.length; i += 2) {
+            int s = start + dirs[i];
+            int e = Math.min(s + (dirs[i + 1] & RUN_LENGTH_MASK), end);
+            if (s < e) {
+                w += runWidth(s, e, (dirs[i + 1] & RUN_RTL_FLAG) != 0);
+            }
+        }
+        return w;
+    }
+
+    private float runWidth(int start, int end, boolean rtl) {
+        return mPaint.getRunAdvance(mText, start, end, start, end, rtl, end);
+    }
+
+    // ---- simple getters ----
+
+    public final CharSequence getText() {
+        return mText;
+    }
+
+    public final TextPaint getPaint() {
+        return mPaint;
+    }
+
+    public final int getWidth() {
+        return mWidth;
+    }
+
+    public int getEllipsizedWidth() {
+        return mEllipsizedWidth;
+    }
+
+    public final void increaseWidthTo(int wid) {
+        if (wid < mWidth) {
+            throw new RuntimeException("attempted to reduce Layout width");
+        }
+        mWidth = wid;
+    }
+
+    public int getHeight() {
+        return getLineTop(getLineCount());
+    }
+
+    public final Alignment getAlignment() {
+        return mAlignment;
+    }
+
+    public final Alignment getParagraphAlignment(int line) {
+        return mAlignment;
+    }
+
+    public final float getSpacingMultiplier() {
+        return mSpacingMult;
+    }
+
+    public final float getLineSpacingMultiplier() {
+        return mSpacingMult;
+    }
+
+    public final float getSpacingAdd() {
+        return mSpacingAdd;
+    }
+
+    public final float getLineSpacingAmount() {
+        return mSpacingAdd;
+    }
+
+    public final TextDirectionHeuristic getTextDirectionHeuristic() {
+        return mTextDir;
+    }
+
+    public final TextUtils.TruncateAt getEllipsize() {
+        return mEllipsize;
+    }
+
+    public final int getMaxLines() {
+        return mMaxLines;
+    }
+
+    public final int getBreakStrategy() {
+        return mBreakStrategy;
+    }
+
+    public final int getHyphenationFrequency() {
+        return mHyphenationFrequency;
+    }
+
+    public final int getJustificationMode() {
+        return mJustificationMode;
+    }
+
+    public final boolean isFontPaddingIncluded() {
+        return mIncludePad;
+    }
+
+    public boolean isFallbackLineSpacingEnabled() {
+        return mFallbackLineSpacing;
+    }
+
+    public final int[] getLeftIndents() {
+        return mLeftIndents;
+    }
+
+    public final int[] getRightIndents() {
+        return mRightIndents;
+    }
+
+    public boolean getUseBoundsForWidth() {
+        return false;
+    }
+
+    public boolean getShiftDrawingOffsetForStartOverhang() {
+        return false;
+    }
+
+    protected final boolean isSpanned() {
+        return mSpannedText;
+    }
+
+    // ---- line geometry ----
+
+    public final int getLineEnd(int line) {
+        return getLineStart(line + 1);
+    }
+
+    public final int getLineBottom(int line) {
+        return getLineTop(line + 1);
+    }
+
+    public int getLineBottom(int line, boolean includeLineSpacing) {
+        // Line spacing is part of the descent; without it the bottom is the baseline plus the
+        // font descent, which plain text does not track separately.
+        return getLineTop(line + 1);
+    }
+
+    public final int getLineBaseline(int line) {
+        return getLineTop(line + 1) - getLineDescent(line);
+    }
+
+    public final int getLineAscent(int line) {
+        return getLineTop(line) - (getLineTop(line + 1) - getLineDescent(line));
+    }
+
+    public int getLineBounds(int line, Rect bounds) {
+        if (bounds != null) {
+            bounds.left = 0;
+            bounds.top = getLineTop(line);
+            bounds.right = mWidth;
+            bounds.bottom = getLineTop(line + 1);
+        }
+        return getLineBaseline(line);
+    }
+
+    /** The end of {@code line} without trailing whitespace or its line feed. */
+    public int getLineVisibleEnd(int line) {
+        int start = getLineStart(line);
+        int end = getLineStart(line + 1);
+        CharSequence text = mText;
+        for (; end > start; end--) {
+            char ch = text.charAt(end - 1);
+            if (ch == '\n') {
+                return end - 1;
+            }
+            if (!isLineEndSpace(ch)) {
+                break;
+            }
+        }
+        return end;
+    }
+
+    /** Whitespace that takes no room at the end of a line (AOSP TextLine.isLineEndSpace). */
+    static boolean isLineEndSpace(char ch) {
+        return ch == ' ' || ch == '\t' || ch == 0x1680
+                || (0x2000 <= ch && ch <= 0x200A && ch != 0x2007)
+                || ch == 0x205F || ch == 0x3000;
+    }
+
+    public float getLineWidth(int line) {
+        return lineExtent(line);
+    }
+
+    public float getLineMax(int line) {
+        return lineExtent(line);
+    }
+
+    /** Left edge of the line's visible text, per alignment and paragraph direction. */
+    public float getLineLeft(int line) {
+        float extent = lineExtent(line);
+        boolean rtl = getParagraphDirection(line) == DIR_RIGHT_TO_LEFT;
+        switch (mAlignment) {
+            case ALIGN_CENTER:
+                return (float) Math.floor((mWidth - extent) / 2);
+            case ALIGN_OPPOSITE:
+                return rtl ? 0 : mWidth - extent;
+            default:
+                return rtl ? mWidth - extent : 0;
+        }
+    }
+
+    public float getLineRight(int line) {
+        return getLineLeft(line) + lineExtent(line);
+    }
+
+    public final int getParagraphLeft(int line) {
+        return 0;
+    }
+
+    public final int getParagraphRight(int line) {
+        return mWidth;
+    }
+
+    public int getLineForVertical(int vertical) {
+        int high = getLineCount(), low = -1, guess;
+        while (high - low > 1) {
+            guess = (high + low) >>> 1;
+            if (getLineTop(guess) > vertical) {
+                high = guess;
+            } else {
+                low = guess;
+            }
+        }
+        return low < 0 ? 0 : low;
+    }
+
+    public int getLineForOffset(int offset) {
+        int high = getLineCount(), low = -1, guess;
+        while (high - low > 1) {
+            guess = (high + low) >>> 1;
+            if (getLineStart(guess) > offset) {
+                high = guess;
+            } else {
+                low = guess;
+            }
+        }
+        if (low < 0) {
+            return 0;
+        }
+        return Math.min(low, getLineCount() - 1);
+    }
+
+    public boolean isRtlCharAt(int offset) {
+        int line = getLineForOffset(offset);
+        int start = getLineStart(line);
+        int[] dirs = getLineDirections(line).mDirections;
+        for (int i = 0; i < dirs.length; i += 2) {
+            int s = start + dirs[i];
+            int e = s + (dirs[i + 1] & RUN_LENGTH_MASK);
+            if (offset >= s && offset < e) {
+                return ((dirs[i + 1] >>> RUN_LEVEL_SHIFT) & RUN_LEVEL_MASK & 1) != 0;
+            }
+        }
+        return getParagraphDirection(line) == DIR_RIGHT_TO_LEFT;
+    }
+
+    /** The x position of the cursor before the character at {@code offset}. */
+    public float getPrimaryHorizontal(int offset) {
+        int line = getLineForOffset(offset);
+        int start = getLineStart(line);
+        int end = getLineVisibleEnd(line);
+        float x = getLineLeft(line);
+        boolean paraRtl = getParagraphDirection(line) == DIR_RIGHT_TO_LEFT;
+        if (offset >= end) {
+            return paraRtl ? x : x + lineExtent(line);
+        }
+        int[] dirs = getLineDirections(line).mDirections;
+        for (int i = 0; i < dirs.length; i += 2) {
+            int s = start + dirs[i];
+            int e = Math.min(s + (dirs[i + 1] & RUN_LENGTH_MASK), end);
+            if (s >= e) {
+                continue;
+            }
+            boolean rtl = (dirs[i + 1] & RUN_RTL_FLAG) != 0;
+            float w = runWidth(s, e, rtl);
+            if (offset >= s && offset < e) {
+                float adv = mPaint.getRunAdvance(mText, s, e, s, e, rtl, offset);
+                return rtl ? x + w - adv : x + adv;
+            }
+            x += w;
+        }
+        return x;
+    }
+
+    public float getSecondaryHorizontal(int offset) {
+        return getPrimaryHorizontal(offset);
+    }
+
+    /** The character offset on {@code line} closest to {@code horiz}. */
+    public int getOffsetForHorizontal(int line, float horiz) {
+        int start = getLineStart(line);
+        int end = getLineVisibleEnd(line);
+        if (end <= start) {
+            return start;
+        }
+        float x = getLineLeft(line);
+        int[] dirs = getLineDirections(line).mDirections;
+        int lastS = start, lastE = end;
+        boolean lastRtl = false;
+        boolean first = true;
+        for (int i = 0; i < dirs.length; i += 2) {
+            int s = start + dirs[i];
+            int e = Math.min(s + (dirs[i + 1] & RUN_LENGTH_MASK), end);
+            if (s >= e) {
+                continue;
+            }
+            boolean rtl = (dirs[i + 1] & RUN_RTL_FLAG) != 0;
+            if (first && horiz < x) {
+                return rtl ? e : s;
+            }
+            first = false;
+            float w = runWidth(s, e, rtl);
+            if (horiz < x + w) {
+                float adv = rtl ? x + w - horiz : horiz - x;
+                return mPaint.getOffsetForAdvance(mText, s, e, s, e, rtl, adv);
+            }
+            x += w;
+            lastS = s;
+            lastE = e;
+            lastRtl = rtl;
+        }
+        return lastRtl ? lastS : lastE;
+    }
+
+    public int getOffsetToLeftOf(int offset) {
+        return moveOffset(offset, false);
+    }
+
+    public int getOffsetToRightOf(int offset) {
+        return moveOffset(offset, true);
+    }
+
+    /** One character visually left or right, by logical order within the run's direction. */
+    private int moveOffset(int offset, boolean right) {
+        int len = mText.length();
+        boolean forwards = right != isRtlCharAt(Math.min(offset, Math.max(0, len - 1)));
+        if (forwards) {
+            return offset >= len ? len
+                    : offset + Character.charCount(Character.codePointAt(mText, offset));
+        }
+        return offset <= 0 ? 0
+                : offset - Character.charCount(Character.codePointBefore(mText, offset));
+    }
+
+    public static float getDesiredWidth(CharSequence source, TextPaint paint) {
+        return getDesiredWidth(source, 0, source.length(), paint);
+    }
+
+    /** The widest paragraph of {@code source[start, end)}, unwrapped. */
+    public static float getDesiredWidth(CharSequence source, int start, int end, TextPaint paint) {
+        float need = 0;
+        for (int i = start; i <= end; i++) {
+            int next = indexOf(source, '\n', i, end);
+            need = Math.max(need, paint.measureText(source, i, next));
+            i = next;
+        }
+        return need;
+    }
+
+    static int indexOf(CharSequence text, char c, int start, int end) {
+        if (text instanceof String s) {
+            int i = s.indexOf(c, start);
+            return i < 0 || i > end ? end : i;
+        }
+        for (int i = start; i < end; i++) {
+            if (text.charAt(i) == c) {
+                return i;
+            }
+        }
+        return end;
+    }
+
+    // ---- drawing ----
+
+    public void draw(Canvas canvas) {
+        draw(canvas, null, null, 0);
+    }
+
+    public void draw(Canvas canvas, android.graphics.Path highlight, Paint highlightPaint,
+            int cursorOffsetVertical) {
+        if (highlight != null && highlightPaint != null) {
+            canvas.translate(0, cursorOffsetVertical);
+            canvas.drawPath(highlight, highlightPaint);
+            canvas.translate(0, -cursorOffsetVertical);
+        }
+        drawText(canvas);
+    }
+
+    public void draw(Canvas canvas, java.util.List<android.graphics.Path> highlightPaths,
+            java.util.List<Paint> highlightPaints, android.graphics.Path selectionPath,
+            Paint selectionPaint, int cursorOffsetVertical) {
+        if (highlightPaths != null && highlightPaints != null) {
+            for (int i = 0; i < highlightPaths.size(); i++) {
+                canvas.drawPath(highlightPaths.get(i), highlightPaints.get(i));
+            }
+        }
+        draw(canvas, selectionPath, selectionPaint, cursorOffsetVertical);
+    }
+
+    /** Backgrounds come from spans, which are not rendered yet. */
+    public void drawBackground(Canvas canvas) {}
+
+    /** Draws every line's runs at its baseline. */
+    public void drawText(Canvas canvas) {
+        int count = getLineCount();
+        CharSequence text = mText;
+        for (int line = 0; line < count; line++) {
+            int start = getLineStart(line);
+            int end = getLineVisibleEnd(line);
+            if (end <= start) {
+                continue;
+            }
+            float x = getLineLeft(line);
+            int baseline = getLineBaseline(line);
+            int[] dirs = getLineDirections(line).mDirections;
+            boolean single = dirs.length == 2;
+            for (int i = 0; i < dirs.length; i += 2) {
+                int s = start + dirs[i];
+                int e = Math.min(s + (dirs[i + 1] & RUN_LENGTH_MASK), end);
+                if (s >= e) {
+                    continue;
+                }
+                boolean rtl = (dirs[i + 1] & RUN_RTL_FLAG) != 0;
+                canvas.drawTextRun(text, s, e, s, e, x, baseline, rtl, mPaint);
+                if (!single) {
+                    x += runWidth(s, e, rtl);
+                }
+            }
+        }
+    }
+
+    // ---- bidi and ellipsis helpers for the subclasses ----
+
+    /**
+     * Visual runs of {@code levels[from, to)} (the line {@code [from, to)} of a paragraph whose
+     * levels start at index 0), with trailing whitespace at the paragraph level (UAX #9 L1),
+     * reordered per L2.
+     */
+    static Directions directions(CharSequence text, int paraStart, byte[] levels, int from,
+            int to, int paraLevel) {
+        int n = to - from;
+        if (n <= 0) {
+            return (paraLevel & 1) == 0 ? DIRS_ALL_LEFT_TO_RIGHT : DIRS_ALL_RIGHT_TO_LEFT;
+        }
+        int trail = to;
+        while (trail > from && isLineEndSpace(text.charAt(paraStart + trail - 1))
+                || trail > from && text.charAt(paraStart + trail - 1) == '\n') {
+            trail--;
+        }
+        int[] runs = new int[2 * n];
+        byte[] runLevel = new byte[n];
+        int count = 0;
+        int i = from;
+        while (i < to) {
+            int level = i >= trail ? paraLevel : levels[i];
+            int j = i + 1;
+            while (j < to && (j >= trail ? paraLevel : levels[j]) == level) {
+                j++;
+            }
+            runs[2 * count] = i - from;
+            runs[2 * count + 1] = j - i;
+            runLevel[count] = (byte) level;
+            count++;
+            i = j;
+        }
+        if (count == 1 && runLevel[0] == 0 && n > 0) {
+            return DIRS_ALL_LEFT_TO_RIGHT;
+        }
+        // L2: from the highest level down to the lowest odd level, reverse every maximal
+        // sequence of runs at that level or higher.
+        int max = 0, minOdd = 63;
+        for (int k = 0; k < count; k++) {
+            max = Math.max(max, runLevel[k]);
+            if ((runLevel[k] & 1) != 0) {
+                minOdd = Math.min(minOdd, runLevel[k]);
+            }
+        }
+        int[] order = new int[count];
+        for (int k = 0; k < count; k++) {
+            order[k] = k;
+        }
+        for (int lvl = max; lvl >= minOdd; lvl--) {
+            for (int k = 0; k < count; ) {
+                if (runLevel[order[k]] < lvl) {
+                    k++;
+                    continue;
+                }
+                int m = k;
+                while (m < count && runLevel[order[m]] >= lvl) {
+                    m++;
+                }
+                for (int a = k, b = m - 1; a < b; a++, b--) {
+                    int t = order[a];
+                    order[a] = order[b];
+                    order[b] = t;
+                }
+                k = m;
+            }
+        }
+        int[] dirs = new int[2 * count];
+        for (int k = 0; k < count; k++) {
+            int r = order[k];
+            dirs[2 * k] = runs[2 * r];
+            dirs[2 * k + 1] = runs[2 * r + 1] | (runLevel[r] & RUN_LEVEL_MASK) << RUN_LEVEL_SHIFT;
+        }
+        return new Directions(dirs);
+    }
+
+    /**
+     * Where to ellipsize a line of {@code len} chars with advances {@code widths[off, off + len)}
+     * that is {@code textWidth} wide, to fit {@code avail}: returns {start, count} relative to the
+     * line, {0, 0} for none. START and MIDDLE apply only to single-line layouts (AOSP
+     * StaticLayout.calculateEllipsis).
+     */
+    static int[] ellipsis(float[] widths, int off, int len, float textWidth, float avail,
+            float ellipsisWidth, TextUtils.TruncateAt where, boolean singleLine,
+            boolean forceEllipsis) {
+        if (textWidth <= avail && !forceEllipsis) {
+            return new int[] {0, 0};
+        }
+        int ellipsisStart = 0;
+        int ellipsisCount = 0;
+        if (where == TextUtils.TruncateAt.START) {
+            if (singleLine) {
+                float sum = 0;
+                int i;
+                for (i = len; i > 0; i--) {
+                    float w = widths[i - 1 + off];
+                    if (w + sum + ellipsisWidth > avail) {
+                        while (i < len && widths[i + off] == 0.0f) {
+                            i++;
+                        }
+                        break;
+                    }
+                    sum += w;
+                }
+                ellipsisCount = i;
+            }
+        } else if (where == TextUtils.TruncateAt.END || where == TextUtils.TruncateAt.MARQUEE) {
+            float sum = 0;
+            int i;
+            for (i = 0; i < len; i++) {
+                float w = widths[i + off];
+                if (w + sum + ellipsisWidth > avail) {
+                    break;
+                }
+                sum += w;
+            }
+            // Keep a cluster whole: its continuation chars carry no advance.
+            while (i > 0 && i < len && widths[i + off] == 0.0f) {
+                i--;
+            }
+            ellipsisStart = i;
+            ellipsisCount = len - i;
+            if (forceEllipsis && ellipsisCount == 0 && len > 0) {
+                ellipsisStart = len - 1;
+                ellipsisCount = 1;
+            }
+        } else if (singleLine) { // MIDDLE
+            float lsum = 0, rsum = 0;
+            int left, right;
+            float ravail = (avail - ellipsisWidth) / 2;
+            for (right = len; right > 0; right--) {
+                float w = widths[right - 1 + off];
+                if (w + rsum > ravail) {
+                    while (right < len && widths[right + off] == 0.0f) {
+                        right++;
+                    }
+                    break;
+                }
+                rsum += w;
+            }
+            float lavail = avail - ellipsisWidth - rsum;
+            for (left = 0; left < right; left++) {
+                float w = widths[left + off];
+                if (w + lsum > lavail) {
+                    break;
+                }
+                lsum += w;
+            }
+            ellipsisStart = left;
+            ellipsisCount = right - left;
+        }
+        return new int[] {ellipsisStart, ellipsisCount};
+    }
+
+    /**
+     * The text with each line's ellipsized range replaced: an ellipsis at its start and
+     * zero-width no-break spaces after it, so offsets keep their meaning (AOSP Ellipsizer).
+     */
+    static final class Ellipsizer implements CharSequence {
+        private final CharSequence mSource;
+        Layout mLayout;
+
+        Ellipsizer(CharSequence source) {
+            mSource = source;
+        }
+
+        @Override
+        public int length() {
+            return mSource.length();
+        }
+
+        @Override
+        public char charAt(int i) {
+            Layout l = mLayout;
+            if (l != null) {
+                int line = l.getLineForOffset(i);
+                int count = l.getEllipsisCount(line);
+                if (count > 0) {
+                    int es = l.getLineStart(line) + l.getEllipsisStart(line);
+                    if (i >= es && i < es + count) {
+                        return i == es ? ELLIPSIS_NORMAL : ELLIPSIS_FILLER;
+                    }
+                }
+            }
+            return mSource.charAt(i);
+        }
+
+        @Override
+        public CharSequence subSequence(int start, int end) {
+            char[] c = new char[end - start];
+            for (int i = start; i < end; i++) {
+                c[i - start] = charAt(i);
+            }
+            return new String(c);
+        }
+
+        @Override
+        public String toString() {
+            return subSequence(0, length()).toString();
+        }
+    }
+
+    // Not implemented yet.
+    public android.graphics.RectF computeDrawingBoundingBox() {
+        throw new droiduin.NotImplemented("android.text.Layout#computeDrawingBoundingBox()");
+    }
+    public void fillCharacterBounds(int p0, int p1, float[] p2, int p3) {
+        throw new droiduin.NotImplemented("android.text.Layout#fillCharacterBounds(int,int,float[],int)");
+    }
+    public void getCursorPath(int p0, android.graphics.Path p1, CharSequence p2) {
+        throw new droiduin.NotImplemented("android.text.Layout#getCursorPath(int,android.graphics.Path,java.lang.CharSequence)");
+    }
+    public android.graphics.text.LineBreakConfig getLineBreakConfig() {
+        throw new droiduin.NotImplemented("android.text.Layout#getLineBreakConfig()");
+    }
+    public int getLineLetterSpacingUnitCount(int p0, boolean p1) {
+        throw new droiduin.NotImplemented("android.text.Layout#getLineLetterSpacingUnitCount(int,boolean)");
+    }
+    public android.graphics.Paint.FontMetrics getMinimumFontMetrics() {
+        throw new droiduin.NotImplemented("android.text.Layout#getMinimumFontMetrics()");
+    }
+    public int[] getRangeForRect(android.graphics.RectF p0, android.text.SegmentFinder p1, android.text.Layout.TextInclusionStrategy p2) {
+        throw new droiduin.NotImplemented("android.text.Layout#getRangeForRect(android.graphics.RectF,android.text.SegmentFinder,android.text.Layout.TextInclusionStrategy)");
+    }
+    public void getSelectionPath(int p0, int p1, android.graphics.Path p2) {
+        throw new droiduin.NotImplemented("android.text.Layout#getSelectionPath(int,int,android.graphics.Path)");
+    }
+
+    // ---- natives (ICU through Skia's prebuilt) ----
+
+    /**
+     * Line break opportunities of {@code text[start, end)}: offsets relative to {@code start},
+     * the last being {@code end - start}. Returns the count, or minus the count needed when
+     * {@code out} is too small.
+     */
+    static native int nLineBreaks(char[] text, int start, int end, int[] out);
+
+    /**
+     * Bidi levels of the paragraph {@code text[start, end)} into {@code levels}; {@code dir} is
+     * 0, 1, 0xFE or 0xFF (first strong, default LTR/RTL). Returns the paragraph level, -1 on
+     * failure.
+     */
+    static native int nBidi(char[] text, int start, int end, int dir, byte[] levels);
+
+    public enum Alignment {
+        ALIGN_NORMAL, ALIGN_OPPOSITE, ALIGN_CENTER;
+    }
+
+    /** Visual runs of a line (see the class comment). */
+    public static class Directions {
+        final int[] mDirections;
+
+        Directions(int[] dirs) {
+            mDirections = dirs;
+        }
+    }
+
+    @FunctionalInterface
+    public static interface TextInclusionStrategy {
+        public boolean isSegmentInside(android.graphics.RectF segmentBounds,
+                android.graphics.RectF area);
+    }
+
+    /** Builds a {@link StaticLayout}. */
+    public static final class Builder {
+        private final StaticLayout.Builder mB;
+
+        public Builder(CharSequence text, int start, int end, TextPaint paint, int width) {
+            mB = StaticLayout.Builder.obtain(text, start, end, paint, width);
+        }
+
+        public Layout build() {
+            return mB.build();
+        }
+
+        public Builder setAlignment(Alignment alignment) {
+            mB.setAlignment(alignment);
+            return this;
+        }
+
+        public Builder setBreakStrategy(int breakStrategy) {
+            mB.setBreakStrategy(breakStrategy);
+            return this;
+        }
+
+        public Builder setEllipsize(TextUtils.TruncateAt ellipsize) {
+            mB.setEllipsize(ellipsize);
+            return this;
+        }
+
+        public Builder setEllipsizedWidth(int ellipsizedWidth) {
+            mB.setEllipsizedWidth(ellipsizedWidth);
+            return this;
+        }
+
+        public Builder setFallbackLineSpacingEnabled(boolean enabled) {
+            mB.setUseLineSpacingFromFallbacks(enabled);
+            return this;
+        }
+
+        public Builder setFontPaddingIncluded(boolean includeFontPadding) {
+            mB.setIncludePad(includeFontPadding);
+            return this;
+        }
+
+        public Builder setHyphenationFrequency(int hyphenationFrequency) {
+            mB.setHyphenationFrequency(hyphenationFrequency);
+            return this;
+        }
+
+        public Builder setJustificationMode(int justificationMode) {
+            mB.setJustificationMode(justificationMode);
+            return this;
+        }
+
+        public Builder setLeftIndents(int[] leftIndents) {
+            mB.mLeftIndents = leftIndents;
+            return this;
+        }
+
+        public Builder setRightIndents(int[] rightIndents) {
+            mB.mRightIndents = rightIndents;
+            return this;
+        }
+
+        public Builder setLineBreakConfig(android.graphics.text.LineBreakConfig config) {
+            return this;
+        }
+
+        public Builder setLineSpacingAmount(float spacingAmount) {
+            mB.mSpacingAdd = spacingAmount;
+            return this;
+        }
+
+        public Builder setLineSpacingMultiplier(float spacingMultiplier) {
+            mB.mSpacingMult = spacingMultiplier;
+            return this;
+        }
+
+        public Builder setMaxLines(int maxLines) {
+            mB.setMaxLines(maxLines);
+            return this;
+        }
+
+        public Builder setMinimumFontMetrics(Paint.FontMetrics minimumFontMetrics) {
+            return this;
+        }
+
+        public Builder setShiftDrawingOffsetForStartOverhang(boolean shift) {
+            return this;
+        }
+
+        public Builder setTextDirectionHeuristic(TextDirectionHeuristic textDirection) {
+            mB.setTextDirection(textDirection);
+            return this;
+        }
+
+        public Builder setUseBoundsForWidth(boolean useBoundsForWidth) {
+            return this;
+        }
+    }
+}

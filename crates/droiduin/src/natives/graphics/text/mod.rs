@@ -1,0 +1,384 @@
+//! Text natives: typefaces ([`fonts`]), shaped measurement for `android.graphics.Paint`
+//! ([`shape`]), and the ICU line breaking and bidi `android.text` layouts use ([`icu`]).
+//!
+//! Measurement and replay share one shaping path and its per-thread cache, so `measureText`
+//! and `drawText` agree exactly and a string measured during layout draws without reshaping.
+//! Text arguments arrive as a `char[]` range plus the paint's text style; the units are copied
+//! into a reused per-thread buffer.
+
+mod fonts;
+mod icu;
+mod shape;
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+
+use jni::objects::{JByteArray, JCharArray, JClass, JFloatArray, JIntArray, JString};
+use jni::sys::{jboolean, jfloat, jint};
+use jni::{JNIEnv, NativeMethod};
+use skia_safe::Rect;
+
+pub(crate) use fonts::{FontKey, font, set_dir};
+pub(crate) use shape::{Style, shape};
+
+#[cfg(test)]
+pub(crate) use fonts::typeface_id;
+
+use super::{IAE, throw};
+
+thread_local! {
+    static UNITS: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+    static SCRATCH: RefCell<(Vec<i32>, Vec<u8>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+}
+
+/// Binds `Paint`'s text natives, `Typeface.nCreate` and the `android.text.Layout` natives.
+pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    macro_rules! m {
+        ($name:literal, $sig:literal, $f:expr) => {
+            NativeMethod {
+                name: $name.into(),
+                sig: $sig.into(),
+                fn_ptr: $f as *mut c_void,
+            }
+        };
+    }
+    // (char[] text, int start, int count, int bidi, <style>) with <style> =
+    // int typeface, float size, float scaleX, float skewX, int flags, float spacing, int features.
+    env.register_native_methods(
+        "android/graphics/Paint",
+        &[
+            m!("nMeasure", "([CIIIIFFFIFI)F", measure),
+            m!("nWidths", "([CIIIIFFFIFI[FI)F", widths),
+            m!("nBreak", "([CIIZFIIFFFIFI[F)I", break_text),
+            m!("nBounds", "([CIIIIFFFIFI[F)V", bounds),
+            m!("nMetrics", "(IFFFI[F)V", metrics),
+            m!("nFeatures", "(Ljava/lang/String;)I", features),
+        ],
+    )?;
+    env.register_native_methods(
+        "android/graphics/Typeface",
+        &[m!("nCreate", "(Ljava/lang/String;IZ)I", typeface_create)],
+    )?;
+    env.register_native_methods(
+        "android/text/Layout",
+        &[
+            m!("nLineBreaks", "([CII[I)I", line_breaks),
+            m!("nBidi", "([CIII[B)I", bidi),
+        ],
+    )
+}
+
+/// Reads the `droiduin.fonts` system property, the bundled fonts directory.
+pub(super) fn init_fonts_dir(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    let key = env.new_string("droiduin.fonts")?;
+    let v = env
+        .call_static_method(
+            "java/lang/System",
+            "getProperty",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &[(&key).into()],
+        )?
+        .l()?;
+    if !v.is_null() {
+        let dir: String = env.get_string(&v.into())?.into();
+        set_dir(dir.into());
+    }
+    Ok(())
+}
+
+/// Copies `text[start..start + count]` into the per-thread unit buffer and runs `f` on it, or
+/// returns `None` with an exception pending.
+fn with_units<R>(
+    env: &mut JNIEnv,
+    text: &JCharArray,
+    start: jint,
+    count: jint,
+    f: impl FnOnce(&mut JNIEnv, &[u16]) -> Option<R>,
+) -> Option<R> {
+    UNITS.with_borrow_mut(|units| {
+        units.resize(usize::try_from(count).ok()?, 0);
+        env.get_char_array_region(text, start, units).ok()?;
+        f(env, units)
+    })
+}
+
+/// Shapes `text[start..start + count]`; `None` with an exception pending on failure.
+#[allow(clippy::too_many_arguments)]
+fn shaped(
+    env: &mut JNIEnv,
+    text: &JCharArray,
+    start: jint,
+    count: jint,
+    style: Style,
+) -> Option<std::rc::Rc<shape::Shaped>> {
+    with_units(env, text, start, count, |env, units| {
+        let s = shape(units, &style);
+        if s.is_none() {
+            throw(env, IAE, "unknown typeface");
+        }
+        s
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn style(
+    bidi: jint,
+    typeface: jint,
+    size: jfloat,
+    scale_x: jfloat,
+    skew_x: jfloat,
+    flags: jint,
+    spacing: jfloat,
+    features: jint,
+) -> Style {
+    Style {
+        font: FontKey {
+            typeface,
+            size,
+            scale_x,
+            skew_x,
+            flags,
+        },
+        spacing,
+        features,
+        bidi,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "system" fn measure<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    text: JCharArray<'l>,
+    start: jint,
+    count: jint,
+    bidi: jint,
+    typeface: jint,
+    size: jfloat,
+    scale_x: jfloat,
+    skew_x: jfloat,
+    flags: jint,
+    spacing: jfloat,
+    features: jint,
+) -> jfloat {
+    let st = style(
+        bidi, typeface, size, scale_x, skew_x, flags, spacing, features,
+    );
+    shaped(&mut env, &text, start, count, st).map_or(0.0, |s| s.advance)
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "system" fn widths<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    text: JCharArray<'l>,
+    start: jint,
+    count: jint,
+    bidi: jint,
+    typeface: jint,
+    size: jfloat,
+    scale_x: jfloat,
+    skew_x: jfloat,
+    flags: jint,
+    spacing: jfloat,
+    features: jint,
+    out: JFloatArray<'l>,
+    out_offset: jint,
+) -> jfloat {
+    let st = style(
+        bidi, typeface, size, scale_x, skew_x, flags, spacing, features,
+    );
+    let Some(s) = shaped(&mut env, &text, start, count, st) else {
+        return 0.0;
+    };
+    let _ = env.set_float_array_region(&out, out_offset, &s.unit_adv);
+    s.advance
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "system" fn break_text<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    text: JCharArray<'l>,
+    start: jint,
+    count: jint,
+    forwards: jboolean,
+    max_width: jfloat,
+    bidi: jint,
+    typeface: jint,
+    size: jfloat,
+    scale_x: jfloat,
+    skew_x: jfloat,
+    flags: jint,
+    spacing: jfloat,
+    features: jint,
+    out: JFloatArray<'l>,
+) -> jint {
+    let st = style(
+        bidi, typeface, size, scale_x, skew_x, flags, spacing, features,
+    );
+    let Some(s) = shaped(&mut env, &text, start, count, st) else {
+        return 0;
+    };
+    let (n, w) = s.fit(max_width, forwards != 0);
+    let _ = env.set_float_array_region(&out, 0, &[w]);
+    n as jint
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "system" fn bounds<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    text: JCharArray<'l>,
+    start: jint,
+    count: jint,
+    bidi: jint,
+    typeface: jint,
+    size: jfloat,
+    scale_x: jfloat,
+    skew_x: jfloat,
+    flags: jint,
+    spacing: jfloat,
+    features: jint,
+    out: JFloatArray<'l>,
+) {
+    let st = style(
+        bidi, typeface, size, scale_x, skew_x, flags, spacing, features,
+    );
+    let Some(s) = shaped(&mut env, &text, start, count, st) else {
+        return;
+    };
+    let r = s.ink_bounds();
+    let r = if r.is_empty() { Rect::default() } else { r };
+    let _ = env.set_float_array_region(&out, 0, &[r.left, r.top, r.right, r.bottom]);
+}
+
+/// Underline and strike-through placement for `font` as Android's `Paint` reports it
+/// (position below the baseline is positive): the font's values, else Skia's defaults.
+pub(crate) fn decorations(font: &skia_safe::Font) -> [f32; 4] {
+    let (_, m) = font.metrics();
+    let size = font.size();
+    // SkTextUtils / hwui defaults.
+    let thick = size / 18.0;
+    [
+        m.underline_position().unwrap_or(size / 9.0),
+        m.underline_thickness()
+            .filter(|t| *t > 0.0)
+            .unwrap_or(thick),
+        m.strikeout_position().unwrap_or(-size * 6.0 / 21.0),
+        m.strikeout_thickness()
+            .filter(|t| *t > 0.0)
+            .unwrap_or(thick),
+    ]
+}
+
+extern "system" fn metrics<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    typeface: jint,
+    size: jfloat,
+    scale_x: jfloat,
+    skew_x: jfloat,
+    flags: jint,
+    out: JFloatArray<'l>,
+) {
+    let key = FontKey {
+        typeface,
+        size,
+        scale_x,
+        skew_x,
+        flags,
+    };
+    let Some(font) = font(key) else {
+        return throw(&mut env, IAE, "unknown typeface");
+    };
+    let (_, m) = font.metrics();
+    let d = decorations(&font);
+    let _ = env.set_float_array_region(
+        &out,
+        0,
+        &[
+            m.top, m.ascent, m.descent, m.bottom, m.leading, d[0], d[1], d[2], d[3],
+        ],
+    );
+}
+
+extern "system" fn features<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, settings: JString<'l>) -> jint {
+    if settings.is_null() {
+        return 0;
+    }
+    match env.get_string(&settings) {
+        Ok(s) => shape::features_id(&String::from(s)),
+        Err(_) => 0,
+    }
+}
+
+extern "system" fn typeface_create<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    family: JString<'l>,
+    weight: jint,
+    italic: jboolean,
+) -> jint {
+    let Ok(family) = env.get_string(&family).map(String::from) else {
+        return 0;
+    };
+    match fonts::typeface_id(&family, weight, italic != 0) {
+        Some(id) => id,
+        None => {
+            throw(&mut env, "java/lang/RuntimeException", "no system typeface");
+            0
+        }
+    }
+}
+
+/// `Layout.nLineBreaks`: writes the line break opportunities of `text[start..end)` (offsets
+/// relative to `start`, the last being `end - start`) into `out` and returns their count, or
+/// `-count` if `out` is too small.
+extern "system" fn line_breaks<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    text: JCharArray<'l>,
+    start: jint,
+    end: jint,
+    out: JIntArray<'l>,
+) -> jint {
+    with_units(&mut env, &text, start, end - start, |env, units| {
+        SCRATCH.with_borrow_mut(|(breaks, _)| {
+            breaks.clear();
+            icu::line_breaks(units, breaks);
+            let n = breaks.len() as jint;
+            let cap = env.get_array_length(&out).ok()?;
+            if n > cap {
+                return Some(-n);
+            }
+            env.set_int_array_region(&out, 0, breaks).ok()?;
+            Some(n)
+        })
+    })
+    .unwrap_or(0)
+}
+
+/// `Layout.nBidi`: resolves the bidi levels of the paragraph `text[start..end)` into
+/// `levels[0..]` with paragraph level `dir` (0, 1, or 0xFE/0xFF for first-strong) and returns
+/// the resolved paragraph level, or -1 if ICU failed.
+extern "system" fn bidi<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    text: JCharArray<'l>,
+    start: jint,
+    end: jint,
+    dir: jint,
+    levels: JByteArray<'l>,
+) -> jint {
+    with_units(&mut env, &text, start, end - start, |env, units| {
+        SCRATCH.with_borrow_mut(|(_, out)| {
+            let para = icu::bidi_levels(units, dir as u8, out)?;
+            // SAFETY: u8 and i8 have the same layout.
+            let signed = unsafe { &*(out.as_slice() as *const [u8] as *const [i8]) };
+            env.set_byte_array_region(&levels, 0, signed).ok()?;
+            Some(para as jint)
+        })
+    })
+    .unwrap_or(-1)
+}

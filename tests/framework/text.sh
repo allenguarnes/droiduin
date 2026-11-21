@@ -1,0 +1,19 @@
+#!/bin/sh
+# End-to-end text test: tests/framework/text/TextTest.java shapes, measures, lays out
+# (StaticLayout, BoringLayout) and draws text through android.graphics and android.text under
+# `droiduin exec` with framework.jar and the bundled fonts, renders a PNG through
+# droiduin.graphics.Debug, probes pixels, and prints measure/layout/record/replay timings.
+set -eu
+cd "$(dirname "$0")/../.."
+fw=target/framework
+out=target/texttest
+
+[ -f "$fw/framework.jar" ] || sh framework/build.sh
+[ -f "$fw/fonts/Roboto-Regular.ttf" ] || sh framework/fonts/build.sh
+
+rm -rf "$out" && mkdir -p "$out/classes"
+javac --release 21 -XDignore.symbol.file -nowarn -cp "$fw/framework.jar" -d "$out/classes" \
+    tests/framework/text/TextTest.java
+cargo build -q --release -p droiduin
+target/release/droiduin exec "-J-Djava.class.path=$fw/framework.jar:$out/classes" \
+    -J-Djava.awt.headless=true "-J-Ddroiduin.fonts=$fw/fonts" TextTest "$out"

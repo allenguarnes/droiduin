@@ -1,6 +1,6 @@
 //! Natives of `android.graphics` and `droiduin.graphics`: display list replay into a Skia
-//! `Picture` (the render thread's input) or a raster PNG, typeface matching, synchronous
-//! `Paint` text measurement, and bitmaps ([`bitmap`]).
+//! `Picture` (the render thread's input) or a raster PNG, text ([`text`]: typefaces, shaped
+//! `Paint` measurement, `android.text` line breaking), and bitmaps ([`bitmap`]).
 //!
 //! Drawing makes no JNI call per op: `Canvas` records into a direct `ByteBuffer`, and one call
 //! per frame ([`record_picture`]) replays it ([`replay`]). The list's object table arrives as a
@@ -15,19 +15,17 @@ mod text;
 use std::ffi::c_void;
 use std::time::Instant;
 
-use jni::objects::{JByteBuffer, JCharArray, JClass, JFloatArray, JLongArray, JString};
-use jni::sys::{jboolean, jfloat, jint, jlong};
+use jni::objects::{JByteBuffer, JClass, JLongArray, JString};
+use jni::sys::{jint, jlong};
 use jni::{JNIEnv, NativeMethod};
 use skia_safe::{Color, Image, Picture, PictureRecorder, Rect, surfaces};
 
 use replay::replay;
-use text::{FontKey, Layout};
 
 const PAINT: &str = "android/graphics/Paint";
 const IAE: &str = "java/lang/IllegalArgumentException";
 
 thread_local! {
-    static LAYOUT: std::cell::RefCell<Layout> = std::cell::RefCell::default();
     /// Object table scratch: Java's handles, then their images for one replay.
     static OBJECTS: std::cell::RefCell<(Vec<jlong>, Vec<Option<Image>>)> =
         std::cell::RefCell::default();
@@ -50,20 +48,8 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             }
         };
     }
-    env.register_native_methods(
-        PAINT,
-        &[
-            m!("nMeasure", "([CIIIFFFIF)F", measure),
-            m!("nWidths", "([CIIIFFFIF[F)V", widths),
-            m!("nBreak", "([CIIZFIFFFIF[F)I", break_text),
-            m!("nBounds", "([CIIIFFFIF[F)V", bounds),
-            m!("nMetrics", "(IFFFI[F)V", metrics),
-        ],
-    )?;
-    env.register_native_methods(
-        "android/graphics/Typeface",
-        &[m!("nCreate", "(Ljava/lang/String;IZ)I", typeface_create)],
-    )?;
+    text::init_fonts_dir(env)?;
+    text::register(env)?;
     env.register_native_methods(
         "droiduin/graphics/DisplayList",
         &[
@@ -287,188 +273,4 @@ extern "system" fn raster_replay_nanos<'l>(
         }
     }
     (elapsed / n as u128) as jlong
-}
-
-extern "system" fn typeface_create<'l>(
-    mut env: JNIEnv<'l>,
-    _: JClass<'l>,
-    family: JString<'l>,
-    weight: jint,
-    italic: jboolean,
-) -> jint {
-    let Ok(family) = env.get_string(&family).map(String::from) else {
-        return 0;
-    };
-    match text::typeface_id(&family, weight, italic != 0) {
-        Some(id) => id,
-        None => {
-            throw(&mut env, "java/lang/RuntimeException", "no system typeface");
-            0
-        }
-    }
-}
-
-/// Copies `text[start..start + count]` into the layout and lays it out with the paint's font.
-/// Returns the advance, or `None` with an exception pending.
-#[allow(clippy::too_many_arguments)]
-fn layout(
-    env: &mut JNIEnv,
-    l: &mut Layout,
-    text: &JCharArray,
-    start: jint,
-    count: jint,
-    key: FontKey,
-    spacing: f32,
-    want_bounds: bool,
-) -> Option<f32> {
-    l.units.resize(usize::try_from(count).ok()?, 0);
-    env.get_char_array_region(text, start, &mut l.units).ok()?;
-    let Some(font) = text::font(key) else {
-        throw(env, IAE, "unknown typeface");
-        return None;
-    };
-    Some(l.run(&font, spacing * key.size * key.scale_x, want_bounds))
-}
-
-#[allow(clippy::too_many_arguments)]
-extern "system" fn measure<'l>(
-    mut env: JNIEnv<'l>,
-    _: JClass<'l>,
-    text: JCharArray<'l>,
-    start: jint,
-    count: jint,
-    typeface: jint,
-    size: jfloat,
-    scale_x: jfloat,
-    skew_x: jfloat,
-    flags: jint,
-    spacing: jfloat,
-) -> jfloat {
-    let key = FontKey {
-        typeface,
-        size,
-        scale_x,
-        skew_x,
-        flags,
-    };
-    LAYOUT
-        .with_borrow_mut(|l| layout(&mut env, l, &text, start, count, key, spacing, false))
-        .unwrap_or(0.0)
-}
-
-#[allow(clippy::too_many_arguments)]
-extern "system" fn widths<'l>(
-    mut env: JNIEnv<'l>,
-    _: JClass<'l>,
-    text: JCharArray<'l>,
-    start: jint,
-    count: jint,
-    typeface: jint,
-    size: jfloat,
-    scale_x: jfloat,
-    skew_x: jfloat,
-    flags: jint,
-    spacing: jfloat,
-    out: JFloatArray<'l>,
-) {
-    let key = FontKey {
-        typeface,
-        size,
-        scale_x,
-        skew_x,
-        flags,
-    };
-    LAYOUT.with_borrow_mut(|l| {
-        layout(&mut env, l, &text, start, count, key, spacing, false)?;
-        env.set_float_array_region(&out, 0, l.unit_widths()).ok()
-    });
-}
-
-#[allow(clippy::too_many_arguments)]
-extern "system" fn break_text<'l>(
-    mut env: JNIEnv<'l>,
-    _: JClass<'l>,
-    text: JCharArray<'l>,
-    start: jint,
-    count: jint,
-    forwards: jboolean,
-    max_width: jfloat,
-    typeface: jint,
-    size: jfloat,
-    scale_x: jfloat,
-    skew_x: jfloat,
-    flags: jint,
-    spacing: jfloat,
-    out: JFloatArray<'l>,
-) -> jint {
-    let key = FontKey {
-        typeface,
-        size,
-        scale_x,
-        skew_x,
-        flags,
-    };
-    LAYOUT
-        .with_borrow_mut(|l| {
-            layout(&mut env, l, &text, start, count, key, spacing, false)?;
-            let (n, w) = l.fit(max_width, forwards != 0);
-            env.set_float_array_region(&out, 0, &[w]).ok()?;
-            Some(n as jint)
-        })
-        .unwrap_or(0)
-}
-
-#[allow(clippy::too_many_arguments)]
-extern "system" fn bounds<'l>(
-    mut env: JNIEnv<'l>,
-    _: JClass<'l>,
-    text: JCharArray<'l>,
-    start: jint,
-    count: jint,
-    typeface: jint,
-    size: jfloat,
-    scale_x: jfloat,
-    skew_x: jfloat,
-    flags: jint,
-    spacing: jfloat,
-    out: JFloatArray<'l>,
-) {
-    let key = FontKey {
-        typeface,
-        size,
-        scale_x,
-        skew_x,
-        flags,
-    };
-    LAYOUT.with_borrow_mut(|l| {
-        layout(&mut env, l, &text, start, count, key, spacing, true)?;
-        let r = l.ink_bounds();
-        let r = if r.is_empty() { Rect::default() } else { r };
-        env.set_float_array_region(&out, 0, &[r.left, r.top, r.right, r.bottom])
-            .ok()
-    });
-}
-
-extern "system" fn metrics<'l>(
-    mut env: JNIEnv<'l>,
-    _: JClass<'l>,
-    typeface: jint,
-    size: jfloat,
-    scale_x: jfloat,
-    skew_x: jfloat,
-    flags: jint,
-    out: JFloatArray<'l>,
-) {
-    let key = FontKey {
-        typeface,
-        size,
-        scale_x,
-        skew_x,
-        flags,
-    };
-    let Some(font) = text::font(key) else {
-        return throw(&mut env, IAE, "unknown typeface");
-    };
-    let (_, m) = font.metrics();
-    let _ = env.set_float_array_region(&out, 0, &[m.top, m.ascent, m.descent, m.bottom, m.leading]);
 }

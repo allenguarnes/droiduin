@@ -1,0 +1,300 @@
+/*
+ * Copyright (C) 2006 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Derived from AOSP frameworks/base/core/java/android/text/BoringLayout.java @ android-15.0.0_r36
+
+package android.text;
+
+/**
+ * A single line of left-to-right text without tabs or line feeds. As in AOSP, line spacing does
+ * not apply; an ellipsized line keeps its length, with the cut range replaced by an ellipsis and
+ * zero-width fillers.
+ */
+public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback {
+    private int mBottom;
+    private int mDesc;
+    private int mTopPadding;
+    private int mBottomPadding;
+    private float mMax;
+    private int mEllipsizedStart;
+    private int mEllipsizedCount;
+
+    public BoringLayout(CharSequence source, TextPaint paint, int outerwidth, Alignment align,
+            float spacingMult, float spacingAdd, Metrics metrics, boolean includePad) {
+        super(source, paint, outerwidth, align, spacingMult, spacingAdd);
+        mEllipsizedWidth = outerwidth;
+        init(metrics, includePad, true);
+    }
+
+    public BoringLayout(CharSequence source, TextPaint paint, int outerwidth, Alignment align,
+            float spacingMult, float spacingAdd, Metrics metrics, boolean includePad,
+            TextUtils.TruncateAt ellipsize, int ellipsizedWidth) {
+        this(source, paint, outerwidth, align, spacingMult, spacingAdd, metrics, includePad,
+                ellipsize, ellipsizedWidth, false);
+    }
+
+    public BoringLayout(CharSequence source, TextPaint paint, int outerwidth, Alignment align,
+            float spacingMult, float spacingAdd, Metrics metrics, boolean includePad,
+            TextUtils.TruncateAt ellipsize, int ellipsizedWidth, boolean useFallbackLineSpacing) {
+        super(source, paint, outerwidth, align, spacingMult, spacingAdd);
+        boolean trust = ellipsize(source, paint, outerwidth, align, spacingMult, spacingAdd,
+                ellipsize, ellipsizedWidth);
+        init(metrics, includePad, trust);
+    }
+
+    /**
+     * Applies {@code ellipsize} to fit {@code ellipsizedWidth}; returns whether the metrics
+     * width still holds (nothing was cut).
+     */
+    private boolean ellipsize(CharSequence source, TextPaint paint, int outerwidth,
+            Alignment align, float spacingMult, float spacingAdd, TextUtils.TruncateAt where,
+            int ellipsizedWidth) {
+        mEllipsize = where;
+        mEllipsizedStart = 0;
+        mEllipsizedCount = 0;
+        if (where == null || where == TextUtils.TruncateAt.MARQUEE) {
+            mEllipsizedWidth = outerwidth;
+            return true;
+        }
+        mEllipsizedWidth = ellipsizedWidth;
+        int len = source.length();
+        float[] widths = new float[len];
+        paint.getTextWidths(source, 0, len, widths);
+        float total = 0;
+        for (float w : widths) {
+            total += w;
+        }
+        int[] e = ellipsis(widths, 0, len, total, ellipsizedWidth,
+                paint.measureText(ELLIPSIS_STRING), where, true, false);
+        if (e[1] == 0) {
+            return true;
+        }
+        ellipsized(e[0], e[0] + e[1]);
+        char[] c = new char[len];
+        for (int i = 0; i < len; i++) {
+            c[i] = source.charAt(i);
+        }
+        c[e[0]] = ELLIPSIS_NORMAL;
+        java.util.Arrays.fill(c, e[0] + 1, e[0] + e[1], ELLIPSIS_FILLER);
+        replaceWith(new String(c), paint, outerwidth, align, spacingMult, spacingAdd);
+        return false;
+    }
+
+    private void init(Metrics metrics, boolean includePad, boolean trustWidth) {
+        int spacing;
+        if (includePad) {
+            spacing = metrics.bottom - metrics.top;
+            mDesc = metrics.bottom;
+        } else {
+            spacing = metrics.descent - metrics.ascent;
+            mDesc = metrics.descent;
+        }
+        mBottom = spacing;
+        mIncludePad = includePad;
+        mMax = trustWidth ? metrics.width : getPaint().measureText(getText(), 0, getText().length());
+        if (includePad) {
+            mTopPadding = metrics.top - metrics.ascent;
+            mBottomPadding = metrics.bottom - metrics.descent;
+        }
+    }
+
+    public static BoringLayout make(CharSequence source, TextPaint paint, int outerwidth,
+            Alignment align, float spacingMult, float spacingAdd, Metrics metrics,
+            boolean includePad) {
+        return new BoringLayout(source, paint, outerwidth, align, spacingMult, spacingAdd,
+                metrics, includePad);
+    }
+
+    public static BoringLayout make(CharSequence source, TextPaint paint, int outerwidth,
+            Alignment align, float spacingmult, float spacingadd, Metrics metrics,
+            boolean includePad, TextUtils.TruncateAt ellipsize, int ellipsizedWidth) {
+        return new BoringLayout(source, paint, outerwidth, align, spacingmult, spacingadd,
+                metrics, includePad, ellipsize, ellipsizedWidth);
+    }
+
+    public static BoringLayout make(CharSequence source, TextPaint paint, int outerWidth,
+            Alignment align, Metrics metrics, boolean includePad,
+            TextUtils.TruncateAt ellipsize, int ellipsizedWidth, boolean useFallbackLineSpacing) {
+        return new BoringLayout(source, paint, outerWidth, align, 1f, 0f, metrics, includePad,
+                ellipsize, ellipsizedWidth, useFallbackLineSpacing);
+    }
+
+    public BoringLayout replaceOrMake(CharSequence source, TextPaint paint, int outerwidth,
+            Alignment align, float spacingMult, float spacingAdd, Metrics metrics,
+            boolean includePad) {
+        replaceWith(source, paint, outerwidth, align, spacingMult, spacingAdd);
+        ellipsize(source, paint, outerwidth, align, spacingMult, spacingAdd, null, outerwidth);
+        init(metrics, includePad, true);
+        return this;
+    }
+
+    public BoringLayout replaceOrMake(CharSequence source, TextPaint paint, int outerWidth,
+            Alignment align, Metrics metrics, boolean includePad,
+            TextUtils.TruncateAt ellipsize, int ellipsizedWidth, boolean useFallbackLineSpacing) {
+        return replaceOrMake(source, paint, outerWidth, align, 1f, 0f, metrics, includePad,
+                ellipsize, ellipsizedWidth);
+    }
+
+    public BoringLayout replaceOrMake(CharSequence source, TextPaint paint, int outerwidth,
+            Alignment align, float spacingMult, float spacingAdd, Metrics metrics,
+            boolean includePad, TextUtils.TruncateAt ellipsize, int ellipsizedWidth) {
+        replaceWith(source, paint, outerwidth, align, spacingMult, spacingAdd);
+        boolean trust = ellipsize(source, paint, outerwidth, align, spacingMult, spacingAdd,
+                ellipsize, ellipsizedWidth);
+        init(metrics, includePad, trust);
+        return this;
+    }
+
+    public static Metrics isBoring(CharSequence text, TextPaint paint) {
+        return isBoring(text, paint, TextDirectionHeuristics.FIRSTSTRONG_LTR, false, null);
+    }
+
+    public static Metrics isBoring(CharSequence text, TextPaint paint, Metrics metrics) {
+        return isBoring(text, paint, TextDirectionHeuristics.FIRSTSTRONG_LTR, false, metrics);
+    }
+
+    /**
+     * Metrics of {@code text} as one line if it is boring (no line feed, tab or right-to-left
+     * text, and {@code textDir} resolves left-to-right), else null.
+     */
+    public static Metrics isBoring(CharSequence text, TextPaint paint,
+            TextDirectionHeuristic textDir, boolean useFallbackLineSpacing, Metrics metrics) {
+        int len = text.length();
+        char[] c = new char[Math.min(len, 500)];
+        for (int start = 0; start < len; start += c.length) {
+            int n = Math.min(c.length, len - start);
+            for (int i = 0; i < n; i++) {
+                char ch = text.charAt(start + i);
+                if (ch == '\n' || ch == '\t') {
+                    return null;
+                }
+                c[i] = ch;
+            }
+            if (StaticLayout.couldAffectRtl(c, n)) {
+                return null;
+            }
+        }
+        if (textDir != null && textDir.isRtl(text, 0, len)) {
+            return null;
+        }
+        Metrics fm = metrics != null ? metrics : new Metrics();
+        paint.getFontMetricsInt(fm);
+        fm.width = (int) Math.ceil(paint.measureText(text, 0, len));
+        return fm;
+    }
+
+    /** Callback of the ellipsizing: {@code [start, end)} was cut. */
+    public void ellipsized(int start, int end) {
+        mEllipsizedStart = start;
+        mEllipsizedCount = end - start;
+    }
+
+    @Override
+    float lineExtent(int line) {
+        return mMax;
+    }
+
+    @Override
+    public int getHeight() {
+        return mBottom;
+    }
+
+    @Override
+    public int getLineCount() {
+        return 1;
+    }
+
+    @Override
+    public int getLineTop(int line) {
+        return line == 0 ? 0 : mBottom;
+    }
+
+    @Override
+    public int getLineDescent(int line) {
+        return mDesc;
+    }
+
+    @Override
+    public int getLineStart(int line) {
+        return line == 0 ? 0 : getText().length();
+    }
+
+    @Override
+    public int getParagraphDirection(int line) {
+        return DIR_LEFT_TO_RIGHT;
+    }
+
+    @Override
+    public boolean getLineContainsTab(int line) {
+        return false;
+    }
+
+    @Override
+    public float getLineMax(int line) {
+        return mMax;
+    }
+
+    @Override
+    public float getLineWidth(int line) {
+        return line == 0 ? mMax : 0;
+    }
+
+    @Override
+    public final Directions getLineDirections(int line) {
+        return DIRS_ALL_LEFT_TO_RIGHT;
+    }
+
+    @Override
+    public int getTopPadding() {
+        return mTopPadding;
+    }
+
+    @Override
+    public int getBottomPadding() {
+        return mBottomPadding;
+    }
+
+    @Override
+    public int getEllipsisCount(int line) {
+        return mEllipsizedCount;
+    }
+
+    @Override
+    public int getEllipsisStart(int line) {
+        return mEllipsizedStart;
+    }
+
+    @Override
+    public int getEllipsizedWidth() {
+        return mEllipsizedWidth;
+    }
+
+    public static class Metrics extends android.graphics.Paint.FontMetricsInt {
+        public int width;
+
+        public Metrics() {}
+
+        public android.graphics.RectF getDrawingBoundingBox() {
+            throw new droiduin.NotImplemented(
+                    "android.text.BoringLayout.Metrics#getDrawingBoundingBox()");
+        }
+
+        @Override
+        public String toString() {
+            return super.toString() + " width=" + width;
+        }
+    }
+}

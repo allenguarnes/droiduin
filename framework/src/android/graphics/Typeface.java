@@ -1,9 +1,11 @@
 package android.graphics;
 
 /**
- * A font family at a weight and slant, backed by a Skia typeface the system font manager
- * (fontconfig) matches. Rust keeps the typefaces in a table; {@link #mId} indexes it, and one
- * Java object exists per id, so typefaces compare by identity as in Android.
+ * A font family at a weight and slant, backed by a Skia typeface: the bundled Roboto
+ * (sans-serif, sans-serif-condensed, at any weight) and Droid Sans Mono (monospace), mapped as in
+ * AOSP fonts.xml, else the system font manager (fontconfig). Rust keeps the typefaces in a table;
+ * {@link #mId} indexes it, and one Java object exists per id, so typefaces compare by identity as
+ * in Android.
  */
 public class Typeface {
     public static final int NORMAL = 0;
@@ -62,9 +64,6 @@ public class Typeface {
                 family = familyName.substring(0, dash);
                 base = w;
             }
-        }
-        if (family.equals("sans-serif-condensed")) {
-            family = "sans-serif"; // ponytail: no condensed width until fonts are bundled
         }
         return get(family, base, styled(base, style), (style & ITALIC) != 0);
     }

@@ -1,0 +1,652 @@
+/*
+ * Copyright (C) 2006 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Derived from AOSP frameworks/base/core/java/android/text/StaticLayout.java @ android-15.0.0_r36
+
+package android.text;
+
+import android.graphics.Paint;
+
+/**
+ * Text laid out once into lines. Per paragraph: advances come from one shaped measurement
+ * (cached natively, so drawing the lines later reuses the shaping), break opportunities from
+ * ICU's line break iterator (UAX #14), and bidi levels from ICU (only for paragraphs that can
+ * contain right-to-left text). Lines break greedily ({@link #BREAK_STRATEGY_SIMPLE}) or by
+ * minimizing the squared slack of every line but the last (high quality and balanced, which
+ * also counts the last line), as minikin does without hyphenation; a word wider than the line
+ * breaks between clusters. Line metrics, padding, spacing, maxLines and ellipsizing follow
+ * AOSP's {@code out()} and {@code calculateEllipsis()}.
+ */
+public class StaticLayout extends Layout {
+    // Line table columns.
+    private static final int START = 0;
+    private static final int TOP = 1;
+    private static final int DESCENT = 2;
+    private static final int DIR = 3; // DIR_* in the low bits, TAB_FLAG
+    private static final int ELLIPSIS_START = 4;
+    private static final int ELLIPSIS_COUNT = 5;
+    private static final int COLUMNS = 6;
+    private static final int TAB_FLAG = 1 << 4;
+    private static final double EXTRA_ROUNDING = 0.5;
+
+    private int mLineCount;
+    private int mTopPadding;
+    private int mBottomPadding;
+    private int[] mLines = new int[COLUMNS * 4];
+    private Directions[] mLineDirections = new Directions[2];
+    private float[] mLineWidths = new float[2];
+
+    @Deprecated
+    public StaticLayout(CharSequence source, TextPaint paint, int width, Layout.Alignment align,
+            float spacingmult, float spacingadd, boolean includepad) {
+        this(source, 0, source.length(), paint, width, align, spacingmult, spacingadd,
+                includepad, null, 0);
+    }
+
+    @Deprecated
+    public StaticLayout(CharSequence source, int bufstart, int bufend, TextPaint paint,
+            int outerwidth, Layout.Alignment align, float spacingmult, float spacingadd,
+            boolean includepad) {
+        this(source, bufstart, bufend, paint, outerwidth, align, spacingmult, spacingadd,
+                includepad, null, 0);
+    }
+
+    @Deprecated
+    public StaticLayout(CharSequence source, int bufstart, int bufend, TextPaint paint,
+            int outerwidth, Layout.Alignment align, float spacingmult, float spacingadd,
+            boolean includepad, TextUtils.TruncateAt ellipsize, int ellipsizedWidth) {
+        this(Builder.obtain(source, bufstart, bufend, paint, outerwidth).setAlignment(align)
+                .setLineSpacing(spacingadd, spacingmult).setIncludePad(includepad)
+                .setEllipsize(ellipsize).setEllipsizedWidth(ellipsizedWidth));
+    }
+
+    private StaticLayout(Builder b) {
+        super(b.mEllipsize == null ? b.mText : new Ellipsizer(b.mText), b.mPaint, b.mWidth,
+                b.mAlignment, b.mTextDir, b.mSpacingMult, b.mSpacingAdd);
+        mEllipsize = b.mEllipsize;
+        mEllipsizedWidth = b.mEllipsizedWidth;
+        mMaxLines = b.mMaxLines;
+        mBreakStrategy = b.mBreakStrategy;
+        mHyphenationFrequency = b.mHyphenationFrequency;
+        mJustificationMode = b.mJustificationMode;
+        mIncludePad = b.mIncludePad;
+        mFallbackLineSpacing = b.mFallbackLineSpacing;
+        mLeftIndents = b.mLeftIndents;
+        mRightIndents = b.mRightIndents;
+        generate(b);
+        if (getText() instanceof Ellipsizer e) {
+            e.mLayout = this;
+        }
+    }
+
+    // ---- generation ----
+
+    /** Per-build scratch. */
+    private char[] mChars = new char[0];
+    private float[] mWidths = new float[0];
+    private byte[] mLevels = new byte[0];
+    private int[] mBreaks = new int[16];
+
+    private void generate(Builder b) {
+        CharSequence text = b.mText;
+        TextPaint paint = b.mPaint;
+        int bufStart = b.mStart;
+        int bufEnd = b.mEnd;
+        Paint.FontMetricsInt fm = paint.getFontMetricsInt();
+        float ellipsisWidth = b.mEllipsize == null ? 0 : paint.measureText(ELLIPSIS_STRING);
+        int v = 0;
+        boolean needMultiply = b.mSpacingMult != 1 || b.mSpacingAdd != 0;
+        int[] candidates = new int[16];
+
+        for (int paraStart = bufStart; paraStart < bufEnd && mLineCount < b.mMaxLines; ) {
+            int nl = indexOf(text, '\n', paraStart, bufEnd);
+            int paraEnd = nl < bufEnd ? nl + 1 : bufEnd;
+            int len = paraEnd - paraStart;
+            char[] chars = chars(text, paraStart, paraEnd);
+            float[] widths = widthScratch(len);
+            paint.getTextWidths(chars, 0, len, widths);
+
+            // Bidi, unless the paragraph is left-to-right without any char that could change it.
+            int icuDir = TextDirectionHeuristics.icuLevel(b.mTextDir, chars, 0, len);
+            int paraLevel = icuDir == 1 || icuDir == 0xFF ? 1 : 0;
+            byte[] levels = null;
+            if (paraLevel == 1 || couldAffectRtl(chars, len)) {
+                levels = levelScratch(len);
+                int l = nBidi(chars, 0, len, icuDir, levels);
+                if (l >= 0) {
+                    paraLevel = l;
+                } else {
+                    levels = null;
+                }
+            }
+            boolean allLtr = paraLevel == 0 && (levels == null || maxLevel(levels, len) == 0);
+
+            int nb = nLineBreaks(chars, 0, len, mBreaks);
+            if (nb < 0) {
+                mBreaks = new int[-nb];
+                nb = nLineBreaks(chars, 0, len, mBreaks);
+            }
+            float[] prefix = new float[len + 1];
+            for (int i = 0; i < len; i++) {
+                prefix[i + 1] = prefix[i] + widths[i];
+            }
+            float width = b.mWidth;
+            int[] lineEnds = b.mBreakStrategy == BREAK_STRATEGY_SIMPLE
+                    ? breakGreedy(chars, prefix, len, mBreaks, nb, width)
+                    : breakOptimal(chars, widths, prefix, len, mBreaks, nb, width,
+                            b.mBreakStrategy == BREAK_STRATEGY_BALANCED);
+            int breakCount = lineEnds[0];
+
+            // With END ellipsizing (or any on a single line), the rest of the paragraph goes
+            // on the last visible line, to be ellipsized there.
+            int remaining = b.mMaxLines - mLineCount;
+            boolean ellipsisMayApply = b.mEllipsize != null
+                    && (b.mEllipsize == TextUtils.TruncateAt.END
+                    || b.mMaxLines == 1 && b.mEllipsize != TextUtils.TruncateAt.MARQUEE);
+            if (ellipsisMayApply && remaining > 0 && remaining < breakCount) {
+                lineEnds[remaining] = len;
+                breakCount = remaining;
+            }
+
+            int here = 0;
+            for (int k = 1; k <= breakCount && mLineCount < b.mMaxLines; k++) {
+                int end = lineEnds[k];
+                int visEnd = end;
+                while (visEnd > here && (isLineEndSpace(chars[visEnd - 1])
+                        || chars[visEnd - 1] == '\n')) {
+                    visEnd--;
+                }
+                float lineWidth = prefix[visEnd] - prefix[here];
+                boolean hasTab = false;
+                for (int i = here; i < end && !hasTab; i++) {
+                    hasTab = chars[i] == '\t';
+                }
+                Directions dirs = allLtr ? DIRS_ALL_LEFT_TO_RIGHT
+                        : levels == null ? DIRS_ALL_RIGHT_TO_LEFT
+                        : directions(text, paraStart, levels, here, end, paraLevel);
+                v = out(paraStart + here, paraStart + end, fm, v, b, needMultiply, bufEnd,
+                        paraLevel == 1 ? DIR_RIGHT_TO_LEFT : DIR_LEFT_TO_RIGHT, hasTab, dirs,
+                        lineWidth, widths, here, ellipsisWidth);
+                here = end;
+            }
+            paraStart = paraEnd;
+        }
+
+        if ((bufEnd == bufStart || text.charAt(bufEnd - 1) == '\n')
+                && mLineCount < b.mMaxLines) {
+            int dir = TextDirectionHeuristics.icuLevel(b.mTextDir, new char[0], 0, 0) == 1
+                    ? DIR_RIGHT_TO_LEFT : DIR_LEFT_TO_RIGHT;
+            out(bufEnd, bufEnd, fm, v, b, needMultiply, bufEnd, dir, false,
+                    dir == DIR_LEFT_TO_RIGHT ? DIRS_ALL_LEFT_TO_RIGHT : DIRS_ALL_RIGHT_TO_LEFT,
+                    0, null, 0, ellipsisWidth);
+        }
+        mChars = null;
+        mWidths = null;
+        mLevels = null;
+        mBreaks = null;
+    }
+
+    /** Greedy breaking; returns {count, end1, end2, ...} (paragraph-relative). */
+    private static int[] breakGreedy(char[] chars, float[] prefix, int len, int[] breaks,
+            int nb, float width) {
+        int[] ends = new int[8];
+        int count = 0;
+        int s = 0;
+        int k = 0;
+        while (s < len) {
+            int best = -1;
+            while (k < nb && breaks[k] <= s) {
+                k++;
+            }
+            int j = k;
+            while (j < nb && lineWidth(chars, prefix, s, breaks[j]) <= width) {
+                best = breaks[j];
+                j++;
+            }
+            if (best < 0) {
+                // The next word alone is too wide: break it between clusters.
+                int wordEnd = k < nb ? breaks[k] : len;
+                best = desperateEnd(prefix, s, wordEnd, width);
+            }
+            if (++count == ends.length) {
+                ends = java.util.Arrays.copyOf(ends, count * 2);
+            }
+            ends[count] = best;
+            s = best;
+        }
+        ends[0] = count;
+        return ends;
+    }
+
+    /**
+     * Breaks minimizing the sum of squared slack over all lines (except the last unless
+     * {@code balanced}); returns {count, end1, end2, ...}.
+     */
+    private static int[] breakOptimal(char[] chars, float[] widths, float[] prefix, int len,
+            int[] breaks, int nb, float width, boolean balanced) {
+        // Candidates: 0, the break opportunities, and cluster boundaries inside words that do
+        // not fit a line on their own.
+        int[] cand = new int[nb + 1];
+        int n = 0;
+        cand[n++] = 0;
+        int prev = 0;
+        for (int k = 0; k < nb; k++) {
+            int b = breaks[k];
+            if (b <= prev) {
+                continue;
+            }
+            if (lineWidth(chars, prefix, prev, b) > width) {
+                for (int i = prev + 1; i < b; i++) {
+                    if (widths[i] != 0) {
+                        if (n == cand.length) {
+                            cand = java.util.Arrays.copyOf(cand, n * 2);
+                        }
+                        cand[n++] = i;
+                    }
+                }
+            }
+            if (n == cand.length) {
+                cand = java.util.Arrays.copyOf(cand, n * 2);
+            }
+            cand[n++] = b;
+            prev = b;
+        }
+        double[] cost = new double[n];
+        int[] from = new int[n];
+        java.util.Arrays.fill(cost, Double.POSITIVE_INFINITY);
+        cost[0] = 0;
+        for (int j = 1; j < n; j++) {
+            boolean last = cand[j] == len;
+            for (int i = j - 1; i >= 0; i--) {
+                float w = lineWidth(chars, prefix, cand[i], cand[j]);
+                if (w > width && i < j - 1) {
+                    break; // longer lines only get wider
+                }
+                double slack = width - w;
+                // An overfull single segment is allowed only as a last resort.
+                double c = w > width ? 1e12 : last && !balanced ? 0 : slack * slack;
+                double total = cost[i] + c + (balanced ? 0 : 1); // + 1 favors fewer lines
+                if (total < cost[j]) {
+                    cost[j] = total;
+                    from[j] = i;
+                }
+            }
+        }
+        int count = 0;
+        for (int j = n - 1; j > 0; j = from[j]) {
+            count++;
+        }
+        int[] ends = new int[count + 1];
+        ends[0] = count;
+        int k = count;
+        for (int j = n - 1; j > 0; j = from[j]) {
+            ends[k--] = cand[j];
+        }
+        return ends;
+    }
+
+    /** Width of {@code [s, e)} without trailing whitespace. */
+    private static float lineWidth(char[] chars, float[] prefix, int s, int e) {
+        while (e > s && (isLineEndSpace(chars[e - 1]) || chars[e - 1] == '\n')) {
+            e--;
+        }
+        return prefix[e] - prefix[s];
+    }
+
+    /** End of the longest cluster run from {@code s} within {@code end} that fits (at least one). */
+    private static int desperateEnd(float[] prefix, int s, int end, float width) {
+        int e = s + 1;
+        while (e < end && prefix[e + 1] - prefix[s] <= width) {
+            e++;
+        }
+        // Do not end inside a cluster (continuations have no advance).
+        while (e < end && prefix[e + 1] == prefix[e]) {
+            e++;
+        }
+        return e;
+    }
+
+    /** Appends a line (AOSP {@code out()}); returns the next line top. */
+    private int out(int start, int end, Paint.FontMetricsInt fm, int v, Builder b,
+            boolean needMultiply, int bufEnd, int dir, boolean hasTab, Directions dirs,
+            float lineWidth, float[] widths, int widthStart, float ellipsisWidth) {
+        int j = mLineCount;
+        int off = j * COLUMNS;
+        if (off + 2 * COLUMNS >= mLines.length) {
+            mLines = java.util.Arrays.copyOf(mLines, Math.max(off + 2 * COLUMNS, mLines.length * 2));
+        }
+        if (j + 1 >= mLineDirections.length) {
+            mLineDirections = java.util.Arrays.copyOf(mLineDirections, (j + 1) * 2);
+            mLineWidths = java.util.Arrays.copyOf(mLineWidths, (j + 1) * 2);
+        }
+        int above = fm.ascent, below = fm.descent, top = fm.top, bottom = fm.bottom;
+        boolean firstLine = j == 0;
+        boolean lastVisible = j + 1 == b.mMaxLines;
+        boolean moreChars = end != bufEnd;
+        boolean lastLine = lastVisible || end == bufEnd;
+        if (firstLine) {
+            if (b.mIncludePad) {
+                mTopPadding = top - above;
+                above = top;
+            }
+        }
+        if (lastLine) {
+            if (b.mIncludePad) {
+                mBottomPadding = bottom - below;
+                below = bottom;
+            }
+        }
+        int extra;
+        if (needMultiply && !lastLine) {
+            double ex = (below - above) * (b.mSpacingMult - 1) + b.mSpacingAdd;
+            extra = ex >= 0 ? (int) (ex + EXTRA_ROUNDING) : -(int) (-ex + EXTRA_ROUNDING);
+        } else {
+            extra = 0;
+        }
+        mLines[off + START] = start;
+        mLines[off + TOP] = v;
+        mLines[off + DESCENT] = below + extra;
+        mLines[off + DIR] = dir & 0x3 | (hasTab ? TAB_FLAG : 0);
+        mLines[off + ELLIPSIS_START] = 0;
+        mLines[off + ELLIPSIS_COUNT] = 0;
+        mLineDirections[j] = dirs;
+        mLineWidths[j] = lineWidth;
+
+        TextUtils.TruncateAt where = b.mEllipsize;
+        if (where != null && widths != null) {
+            boolean forceEllipsis = moreChars && lastVisible;
+            boolean doEllipsis = ((b.mMaxLines == 1 && moreChars) || (firstLine && !moreChars))
+                    && where != TextUtils.TruncateAt.MARQUEE
+                    || !firstLine && (lastVisible || !moreChars)
+                    && where == TextUtils.TruncateAt.END;
+            if (doEllipsis) {
+                int len = end - start;
+                int[] e = ellipsis(widths, widthStart, len, lineWidth, b.mEllipsizedWidth,
+                        ellipsisWidth, where, b.mMaxLines == 1, forceEllipsis);
+                if (e[1] > 0) {
+                    mLines[off + ELLIPSIS_START] = e[0];
+                    mLines[off + ELLIPSIS_COUNT] = e[1];
+                    // The visible width is now the kept text plus the ellipsis.
+                    float kept = 0;
+                    for (int i = 0; i < len; i++) {
+                        if (i < e[0] || i >= e[0] + e[1]) {
+                            kept += widths[widthStart + i];
+                        }
+                    }
+                    mLineWidths[j] = kept + ellipsisWidth;
+                    if (!(dirs == DIRS_ALL_LEFT_TO_RIGHT || dirs == DIRS_ALL_RIGHT_TO_LEFT)) {
+                        mLineWidths[j] = -1; // mixed runs: measure the replaced text
+                    }
+                }
+            }
+        }
+
+        v += (below - above) + extra;
+        mLines[off + COLUMNS + START] = end;
+        mLines[off + COLUMNS + TOP] = v;
+        mLineCount++;
+        return v;
+    }
+
+    private char[] chars(CharSequence text, int start, int end) {
+        int n = end - start;
+        if (mChars.length < n) {
+            mChars = new char[Math.max(n, mChars.length * 2)];
+        }
+        if (text instanceof String s) {
+            s.getChars(start, end, mChars, 0);
+        } else {
+            for (int i = 0; i < n; i++) {
+                mChars[i] = text.charAt(start + i);
+            }
+        }
+        return mChars;
+    }
+
+    private float[] widthScratch(int n) {
+        if (mWidths.length < n) {
+            mWidths = new float[Math.max(n, mWidths.length * 2)];
+        }
+        return mWidths;
+    }
+
+    private byte[] levelScratch(int n) {
+        if (mLevels.length < n) {
+            mLevels = new byte[Math.max(n, mLevels.length * 2)];
+        }
+        return mLevels;
+    }
+
+    private static int maxLevel(byte[] levels, int n) {
+        int m = 0;
+        for (int i = 0; i < n; i++) {
+            m = Math.max(m, levels[i]);
+        }
+        return m;
+    }
+
+    /** Whether any char could make text right-to-left (AOSP TextUtils.couldAffectRtl). */
+    static boolean couldAffectRtl(char[] chars, int len) {
+        for (int i = 0; i < len; i++) {
+            char c = chars[i];
+            if (c >= 0x0590 && ((0x0590 <= c && c <= 0x08FF) || c == 0x200E || c == 0x200F
+                    || (0x202A <= c && c <= 0x202E) || (0x2066 <= c && c <= 0x2069)
+                    || (0xD800 <= c && c <= 0xDFFF) || (0xFB1D <= c && c <= 0xFDFF)
+                    || (0xFE70 <= c && c <= 0xFEFE))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ---- line table ----
+
+    @Override
+    float lineExtent(int line) {
+        float w = mLineWidths[line];
+        return w >= 0 ? w : super.lineExtent(line);
+    }
+
+    @Override
+    public int getLineCount() {
+        return mLineCount;
+    }
+
+    @Override
+    public int getLineTop(int line) {
+        return mLines[COLUMNS * line + TOP];
+    }
+
+    @Override
+    public int getLineDescent(int line) {
+        return mLines[COLUMNS * line + DESCENT];
+    }
+
+    @Override
+    public int getLineStart(int line) {
+        return mLines[COLUMNS * line + START];
+    }
+
+    @Override
+    public int getParagraphDirection(int line) {
+        int d = mLines[COLUMNS * line + DIR] & 0x3;
+        return d == (DIR_RIGHT_TO_LEFT & 0x3) ? DIR_RIGHT_TO_LEFT : DIR_LEFT_TO_RIGHT;
+    }
+
+    @Override
+    public boolean getLineContainsTab(int line) {
+        return (mLines[COLUMNS * line + DIR] & TAB_FLAG) != 0;
+    }
+
+    @Override
+    public final Directions getLineDirections(int line) {
+        if (line > getLineCount()) {
+            throw new ArrayIndexOutOfBoundsException();
+        }
+        return mLineDirections[line];
+    }
+
+    @Override
+    public int getTopPadding() {
+        return mTopPadding;
+    }
+
+    @Override
+    public int getBottomPadding() {
+        return mBottomPadding;
+    }
+
+    @Override
+    public int getEllipsisCount(int line) {
+        return mLines[COLUMNS * line + ELLIPSIS_COUNT];
+    }
+
+    @Override
+    public int getEllipsisStart(int line) {
+        return mLines[COLUMNS * line + ELLIPSIS_START];
+    }
+
+    /** Builds a {@link StaticLayout}; {@link #obtain} starts one. */
+    public static final class Builder {
+        CharSequence mText;
+        int mStart;
+        int mEnd;
+        TextPaint mPaint;
+        int mWidth;
+        Alignment mAlignment = Alignment.ALIGN_NORMAL;
+        TextDirectionHeuristic mTextDir = TextDirectionHeuristics.FIRSTSTRONG_LTR;
+        float mSpacingMult = 1.0f;
+        float mSpacingAdd = 0.0f;
+        boolean mIncludePad = true;
+        boolean mFallbackLineSpacing;
+        TextUtils.TruncateAt mEllipsize;
+        int mEllipsizedWidth;
+        int mMaxLines = Integer.MAX_VALUE;
+        int mBreakStrategy = BREAK_STRATEGY_SIMPLE;
+        int mHyphenationFrequency = HYPHENATION_FREQUENCY_NONE;
+        int mJustificationMode = JUSTIFICATION_MODE_NONE;
+        int[] mLeftIndents;
+        int[] mRightIndents;
+
+        Builder() {}
+
+        public static Builder obtain(CharSequence source, int start, int end, TextPaint paint,
+                int width) {
+            Builder b = new Builder();
+            b.mText = source;
+            b.mStart = start;
+            b.mEnd = end;
+            b.mPaint = paint;
+            b.mWidth = width;
+            b.mEllipsizedWidth = width;
+            return b;
+        }
+
+        public StaticLayout build() {
+            if (mStart < 0 || mEnd < mStart || mEnd > mText.length()) {
+                throw new IndexOutOfBoundsException(mStart + ", " + mEnd);
+            }
+            return new StaticLayout(this);
+        }
+
+        public Builder setText(CharSequence source) {
+            mText = source;
+            mStart = 0;
+            mEnd = source.length();
+            return this;
+        }
+
+        public Builder setAlignment(Alignment alignment) {
+            mAlignment = alignment;
+            return this;
+        }
+
+        public Builder setTextDirection(TextDirectionHeuristic textDir) {
+            mTextDir = textDir;
+            return this;
+        }
+
+        public Builder setLineSpacing(float spacingAdd, float spacingMult) {
+            mSpacingAdd = spacingAdd;
+            mSpacingMult = spacingMult;
+            return this;
+        }
+
+        public Builder setIncludePad(boolean includePad) {
+            mIncludePad = includePad;
+            return this;
+        }
+
+        public Builder setUseLineSpacingFromFallbacks(boolean useLineSpacingFromFallbacks) {
+            mFallbackLineSpacing = useLineSpacingFromFallbacks;
+            return this;
+        }
+
+        public Builder setEllipsizedWidth(int ellipsizedWidth) {
+            mEllipsizedWidth = ellipsizedWidth;
+            return this;
+        }
+
+        public Builder setEllipsize(TextUtils.TruncateAt ellipsize) {
+            mEllipsize = ellipsize;
+            return this;
+        }
+
+        public Builder setMaxLines(int maxLines) {
+            mMaxLines = maxLines;
+            return this;
+        }
+
+        public Builder setBreakStrategy(int breakStrategy) {
+            mBreakStrategy = breakStrategy;
+            return this;
+        }
+
+        /** Hyphenation is not supported; the frequency is only reported back. */
+        public Builder setHyphenationFrequency(int hyphenationFrequency) {
+            mHyphenationFrequency = hyphenationFrequency;
+            return this;
+        }
+
+        public Builder setIndents(int[] leftIndents, int[] rightIndents) {
+            mLeftIndents = leftIndents;
+            mRightIndents = rightIndents;
+            return this;
+        }
+
+        /** Justification is not supported; the mode is only reported back. */
+        public Builder setJustificationMode(int justificationMode) {
+            mJustificationMode = justificationMode;
+            return this;
+        }
+
+        public Builder setLineBreakConfig(android.graphics.text.LineBreakConfig config) {
+            return this;
+        }
+
+        public Builder setMinimumFontMetrics(Paint.FontMetrics minimumFontMetrics) {
+            return this;
+        }
+
+        public Builder setShiftDrawingOffsetForStartOverhang(boolean shift) {
+            return this;
+        }
+
+        public Builder setUseBoundsForWidth(boolean useBoundsForWidth) {
+            return this;
+        }
+    }
+}

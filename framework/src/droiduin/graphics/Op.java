@@ -24,14 +24,17 @@ package droiduin.graphics;
  * DRAW_LINE           f x0 y0 x1 y1
  * DRAW_POINTS         i mode (0 points, 1 lines), i n, f[n] (x, y pairs)
  * DRAW_PATH           path
- * DRAW_TEXT           f x y, i n, u16[n] padded to 4
+ * DRAW_TEXT           f x y, i bidi (Paint.BIDI_*: 2 first-strong, 4/5 forced LTR/RTL), i n,
+ *                     u16[n] padded to 4; replay shapes the text (cached per thread) and adds
+ *                     the paint's underline / strike-through
  * DRAW_IMAGE_RECT     i object, f src l t r b, f dst l t r b; slot = paint slot + 1, 0 for none
  * DRAW_IMAGE_LATTICE  i object, i nx, i ny, f dst l t r b, i[nx] xDivs, i[ny] yDivs (nine-patch
  *                     stretch pairs, as Skia's lattice); slot = paint slot + 1, 0 for none
  * PAINT               paint record, defines slot:
  *                     i argb, i flags (Paint flags), i style | cap << 2 | join << 4 | align << 6
  *                     | (blendMode + 1) << 8, f strokeWidth miter textSize textScaleX textSkewX
- *                     letterSpacing, i typeface, shader, colorFilter
+ *                     letterSpacing, i typeface, i fontFeatures (native id), shader,
+ *                     colorFilter
  * shader: i kind (0 none, SHADER_*), then for gradients i tile, i n, f[4] geometry (linear
  *         x0 y0 x1 y1, radial cx cy r -, sweep cx cy - -), i hasMatrix [f[9]], i[n] colors,
  *         i hasPos [f[n]]; for SHADER_IMAGE i object, i tileX, i tileY, i filter,

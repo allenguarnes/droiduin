@@ -4,8 +4,10 @@ import droiduin.graphics.DisplayList;
 
 /**
  * Paint state in plain Java fields. Recording writes it as a compact paint record (see
- * {@link #write}); text measurement calls synchronous natives that measure with a cached Skia
- * {@code Font} for the same (typeface, size, scale, skew, flags) the replay draws with.
+ * {@link #write}); text measurement calls synchronous natives that shape with HarfBuzz (kerning,
+ * ligatures, complex scripts, bidi) through the same cached shaping the replay draws with, so a
+ * measured string draws without reshaping. Text runs are shaped on their own: the context range
+ * of the {@code *TextRun*} methods is not used.
  */
 public class Paint {
     public static final int ANTI_ALIAS_FLAG = 1;
@@ -43,6 +45,12 @@ public class Paint {
     private static final int HIDDEN_DEFAULT_FLAGS =
             DEV_KERN_TEXT_FLAG | EMBEDDED_BITMAP_TEXT_FLAG | FILTER_BITMAP_FLAG;
 
+    // Bidi modes of the text natives (AOSP's hidden Paint.BIDI_*). Measurement and drawText
+    // resolve the direction from the first strong character, defaulting to left-to-right.
+    static final int BIDI_DEFAULT_LTR = 2;
+    static final int BIDI_FORCE_LTR = 4;
+    static final int BIDI_FORCE_RTL = 5;
+
     private int mFlags;
     private int mColor;
     private Style mStyle;
@@ -56,6 +64,9 @@ public class Paint {
     private float mSkewX;
     private float mLetterSpacing;
     private Typeface mTypeface;
+    private String mFontFeatureSettings;
+    /** Native id of {@link #mFontFeatureSettings}, 0 for none. */
+    private int mFeatures;
     private Shader mShader;
     private ColorFilter mColorFilter;
     private BlendMode mBlendMode;
@@ -63,6 +74,7 @@ public class Paint {
     private int mVersion;
     private char[] mChars;
     private float[] mMetrics;
+    private float[] mAdvances;
 
     public Paint() {
         this(ANTI_ALIAS_FLAG);
@@ -91,6 +103,8 @@ public class Paint {
         mSkewX = 0;
         mLetterSpacing = 0;
         mTypeface = null;
+        mFontFeatureSettings = null;
+        mFeatures = 0;
         mShader = null;
         mColorFilter = null;
         mBlendMode = null;
@@ -114,6 +128,8 @@ public class Paint {
         mSkewX = src.mSkewX;
         mLetterSpacing = src.mLetterSpacing;
         mTypeface = src.mTypeface;
+        mFontFeatureSettings = src.mFontFeatureSettings;
+        mFeatures = src.mFeatures;
         mShader = src.mShader;
         mColorFilter = src.mColorFilter;
         mBlendMode = src.mBlendMode;
@@ -357,12 +373,36 @@ public class Paint {
         mVersion++;
     }
 
+    public String getFontFeatureSettings() {
+        return mFontFeatureSettings;
+    }
+
+    /** CSS {@code font-feature-settings} syntax, e.g. {@code "smcp", "liga" 0}. */
+    public void setFontFeatureSettings(String settings) {
+        if (settings != null && settings.isEmpty()) {
+            settings = null;
+        }
+        if (java.util.Objects.equals(settings, mFontFeatureSettings)) {
+            return;
+        }
+        mFontFeatureSettings = settings;
+        mFeatures = settings == null ? 0 : nFeatures(settings);
+        mVersion++;
+    }
+
+    public boolean equalsForTextMeasurement(Paint other) {
+        return other == this || other.mFlags == mFlags && other.mTextSize == mTextSize
+                && other.mScaleX == mScaleX && other.mSkewX == mSkewX
+                && other.mLetterSpacing == mLetterSpacing && other.mTypeface == mTypeface
+                && other.mFeatures == mFeatures;
+    }
+
     // ---- measurement ----
 
     public float measureText(char[] text, int index, int count) {
         checkRange(text.length, index, index + count);
-        return nMeasure(text, index, count, tf(), mTextSize, mScaleX, mSkewX, mFlags,
-                mLetterSpacing);
+        return nMeasure(text, index, count, BIDI_DEFAULT_LTR, tf(), mTextSize, mScaleX, mSkewX,
+                mFlags, mLetterSpacing, mFeatures);
     }
 
     public float measureText(String text, int start, int end) {
@@ -375,8 +415,8 @@ public class Paint {
 
     public float measureText(CharSequence text, int start, int end) {
         checkRange(text.length(), start, end);
-        return nMeasure(chars(text, start, end), 0, end - start, tf(), mTextSize, mScaleX, mSkewX,
-                mFlags, mLetterSpacing);
+        return nMeasure(chars(text, start, end), 0, end - start, BIDI_DEFAULT_LTR, tf(),
+                mTextSize, mScaleX, mSkewX, mFlags, mLetterSpacing, mFeatures);
     }
 
     public int getTextWidths(char[] text, int index, int count, float[] widths) {
@@ -384,8 +424,8 @@ public class Paint {
         if (widths.length < count) {
             throw new ArrayIndexOutOfBoundsException();
         }
-        nWidths(text, index, count, tf(), mTextSize, mScaleX, mSkewX, mFlags, mLetterSpacing,
-                widths);
+        nWidths(text, index, count, BIDI_DEFAULT_LTR, tf(), mTextSize, mScaleX, mSkewX, mFlags,
+                mLetterSpacing, mFeatures, widths, 0);
         return count;
     }
 
@@ -426,8 +466,8 @@ public class Paint {
     private int breakChars(char[] text, int start, int count, boolean forwards, float maxWidth,
             float[] measuredWidth) {
         float[] m = metricsScratch();
-        int n = nBreak(text, start, count, forwards, maxWidth, tf(), mTextSize, mScaleX, mSkewX,
-                mFlags, mLetterSpacing, m);
+        int n = nBreak(text, start, count, forwards, maxWidth, BIDI_DEFAULT_LTR, tf(), mTextSize,
+                mScaleX, mSkewX, mFlags, mLetterSpacing, mFeatures, m);
         if (measuredWidth != null && measuredWidth.length > 0) {
             measuredWidth[0] = m[0];
         }
@@ -446,7 +486,8 @@ public class Paint {
     public void getTextBounds(char[] text, int index, int count, Rect bounds) {
         checkRange(text.length, index, index + count);
         float[] m = metricsScratch();
-        nBounds(text, index, count, tf(), mTextSize, mScaleX, mSkewX, mFlags, mLetterSpacing, m);
+        nBounds(text, index, count, BIDI_DEFAULT_LTR, tf(), mTextSize, mScaleX, mSkewX, mFlags,
+                mLetterSpacing, mFeatures, m);
         bounds.left = (int) Math.floor(m[0]);
         bounds.top = (int) Math.floor(m[1]);
         bounds.right = (int) Math.ceil(m[2]);
@@ -490,6 +531,103 @@ public class Paint {
         return fmi;
     }
 
+    /**
+     * Advances of {@code text[index, index + count)} shaped as one run in the given direction,
+     * written to {@code advances} from {@code advancesIndex} (a cluster's advance on its first
+     * char, 0 on the rest). Returns the run's advance.
+     */
+    public float getTextRunAdvances(char[] chars, int index, int count, int contextIndex,
+            int contextCount, boolean isRtl, float[] advances, int advancesIndex) {
+        checkRange(chars.length, index, index + count);
+        if (advances != null && (advancesIndex | advances.length - advancesIndex - count) < 0) {
+            throw new IndexOutOfBoundsException();
+        }
+        float[] out = advances;
+        if (out == null) {
+            out = advanceScratch(count);
+            advancesIndex = 0;
+        }
+        return nWidths(chars, index, count, isRtl ? BIDI_FORCE_RTL : BIDI_FORCE_LTR, tf(),
+                mTextSize, mScaleX, mSkewX, mFlags, mLetterSpacing, mFeatures, out, advancesIndex);
+    }
+
+    public float getRunAdvance(char[] text, int start, int end, int contextStart,
+            int contextEnd, boolean isRtl, int offset) {
+        checkRange(text.length, start, end);
+        if (offset < start || offset > end) {
+            throw new IndexOutOfBoundsException();
+        }
+        float[] adv = advanceScratch(end - start);
+        float total = getTextRunAdvances(text, start, end - start, contextStart,
+                contextEnd - contextStart, isRtl, adv, 0);
+        if (offset == end) {
+            return total;
+        }
+        float sum = 0;
+        for (int i = 0; i < offset - start; i++) {
+            sum += adv[i];
+        }
+        return sum;
+    }
+
+    public float getRunAdvance(CharSequence text, int start, int end, int contextStart,
+            int contextEnd, boolean isRtl, int offset) {
+        checkRange(text.length(), start, end);
+        return getRunAdvance(chars(text, start, end), 0, end - start, 0, end - start, isRtl,
+                offset - start);
+    }
+
+    /** The cluster boundary in {@code [start, end]} closest to {@code advance}. */
+    public int getOffsetForAdvance(char[] text, int start, int end, int contextStart,
+            int contextEnd, boolean isRtl, float advance) {
+        checkRange(text.length, start, end);
+        float[] adv = advanceScratch(end - start);
+        getTextRunAdvances(text, start, end - start, contextStart, contextEnd - contextStart,
+                isRtl, adv, 0);
+        float sum = 0;
+        for (int i = start; i < end; i++) {
+            float w = adv[i - start];
+            if (w == 0) {
+                continue; // inside a cluster
+            }
+            if (sum + w / 2 > advance) {
+                return i;
+            }
+            sum += w;
+        }
+        return end;
+    }
+
+    public int getOffsetForAdvance(CharSequence text, int start, int end, int contextStart,
+            int contextEnd, boolean isRtl, float advance) {
+        checkRange(text.length(), start, end);
+        return start + getOffsetForAdvance(chars(text, start, end), 0, end - start, 0,
+                end - start, isRtl, advance);
+    }
+
+    private float[] advanceScratch(int n) {
+        float[] a = mAdvances;
+        return a != null && a.length >= n ? a : (mAdvances = new float[Math.max(n, 32)]);
+    }
+
+    /** Distance from the baseline to the top of the underline; positive below. */
+    public float getUnderlinePosition() {
+        return fontMetrics()[5];
+    }
+
+    public float getUnderlineThickness() {
+        return fontMetrics()[6];
+    }
+
+    /** Distance from the baseline to the top of the strike-through; negative above. */
+    public float getStrikeThruPosition() {
+        return fontMetrics()[7];
+    }
+
+    public float getStrikeThruThickness() {
+        return fontMetrics()[8];
+    }
+
     public float getFontSpacing() {
         return getFontMetrics(null);
     }
@@ -510,7 +648,7 @@ public class Paint {
 
     private float[] metricsScratch() {
         float[] m = mMetrics;
-        return m != null ? m : (mMetrics = new float[5]);
+        return m != null ? m : (mMetrics = new float[9]);
     }
 
     private int tf() {
@@ -550,11 +688,11 @@ public class Paint {
     /**
      * Appends the paint record: color, flags, packed enums (style | cap << 2 | join << 4 |
      * align << 6 | (blendMode + 1) << 8), strokeWidth, miter, textSize, textScaleX, textSkewX,
-     * letterSpacing, typeface id, then the shader and color filter records. 44 bytes without a
-     * shader or filter.
+     * letterSpacing, typeface id, font features id, then the shader and color filter records.
+     * 48 bytes without a shader or filter.
      */
     void write(DisplayList dl) {
-        dl.ensure(52);
+        dl.ensure(56);
         dl.i(mColor);
         dl.i(mFlags);
         dl.i(mStyle.ordinal() | mCap.ordinal() << 2 | mJoin.ordinal() << 4 | mAlign.ordinal() << 6
@@ -566,6 +704,7 @@ public class Paint {
         dl.f(mSkewX);
         dl.f(mLetterSpacing);
         dl.i(tf());
+        dl.i(mFeatures);
         if (mShader == null) {
             dl.i(0);
         } else {
@@ -579,26 +718,37 @@ public class Paint {
         }
     }
 
-    // ---- natives: text arguments are (typeface id, size, scaleX, skewX, flags[, spacing]) ----
+    // ---- natives: text arguments are (text, start, count, bidi mode, typeface id, size,
+    // scaleX, skewX, flags, letter spacing, features id) ----
 
-    private static native float nMeasure(char[] text, int start, int count, int typeface,
-            float size, float scaleX, float skewX, int flags, float letterSpacing);
+    private static native float nMeasure(char[] text, int start, int count, int bidi,
+            int typeface, float size, float scaleX, float skewX, int flags, float letterSpacing,
+            int features);
 
-    private static native void nWidths(char[] text, int start, int count, int typeface,
-            float size, float scaleX, float skewX, int flags, float letterSpacing, float[] widths);
+    /** Writes per-char advances to {@code widths} from {@code offset}; returns the advance. */
+    private static native float nWidths(char[] text, int start, int count, int bidi,
+            int typeface, float size, float scaleX, float skewX, int flags, float letterSpacing,
+            int features, float[] widths, int offset);
 
     /** Returns chars that fit; {@code out[0]} gets their width. */
     private static native int nBreak(char[] text, int start, int count, boolean forwards,
-            float maxWidth, int typeface, float size, float scaleX, float skewX, int flags,
-            float letterSpacing, float[] out);
+            float maxWidth, int bidi, int typeface, float size, float scaleX, float skewX,
+            int flags, float letterSpacing, int features, float[] out);
 
     /** {@code out[0..4]} gets the ink bounds left, top, right, bottom. */
-    private static native void nBounds(char[] text, int start, int count, int typeface,
-            float size, float scaleX, float skewX, int flags, float letterSpacing, float[] out);
+    private static native void nBounds(char[] text, int start, int count, int bidi,
+            int typeface, float size, float scaleX, float skewX, int flags, float letterSpacing,
+            int features, float[] out);
 
-    /** {@code out[0..5]} gets top, ascent, descent, bottom, leading. */
+    /**
+     * {@code out[0..9]} gets top, ascent, descent, bottom, leading, underline position and
+     * thickness, strike-through position and thickness.
+     */
     private static native void nMetrics(int typeface, float size, float scaleX, float skewX,
             int flags, float[] out);
+
+    /** Interns a font feature settings string; returns its id (0 if it has no features). */
+    private static native int nFeatures(String settings);
 
     /** Ordinals match {@code SkPaint::Style}. */
     public enum Style {
@@ -665,9 +815,6 @@ public class Paint {
     public void clearShadowLayer() {
         throw new droiduin.NotImplemented("android.graphics.Paint#clearShadowLayer()");
     }
-    public boolean equalsForTextMeasurement(android.graphics.Paint p0) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#equalsForTextMeasurement(android.graphics.Paint)");
-    }
     public long getColorLong() {
         throw new droiduin.NotImplemented("android.graphics.Paint#getColorLong()");
     }
@@ -676,9 +823,6 @@ public class Paint {
     }
     public boolean getFillPath(android.graphics.Path p0, android.graphics.Path p1) {
         throw new droiduin.NotImplemented("android.graphics.Paint#getFillPath(android.graphics.Path,android.graphics.Path)");
-    }
-    public String getFontFeatureSettings() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getFontFeatureSettings()");
     }
     public void getFontMetricsForLocale(android.graphics.Paint.FontMetrics p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#getFontMetricsForLocale(android.graphics.Paint.FontMetrics)");
@@ -701,20 +845,8 @@ public class Paint {
     public android.graphics.MaskFilter getMaskFilter() {
         throw new droiduin.NotImplemented("android.graphics.Paint#getMaskFilter()");
     }
-    public int getOffsetForAdvance(char[] p0, int p1, int p2, int p3, int p4, boolean p5, float p6) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getOffsetForAdvance(char[],int,int,int,int,boolean,float)");
-    }
-    public int getOffsetForAdvance(CharSequence p0, int p1, int p2, int p3, int p4, boolean p5, float p6) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getOffsetForAdvance(java.lang.CharSequence,int,int,int,int,boolean,float)");
-    }
     public android.graphics.PathEffect getPathEffect() {
         throw new droiduin.NotImplemented("android.graphics.Paint#getPathEffect()");
-    }
-    public float getRunAdvance(char[] p0, int p1, int p2, int p3, int p4, boolean p5, int p6) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getRunAdvance(char[],int,int,int,int,boolean,int)");
-    }
-    public float getRunAdvance(CharSequence p0, int p1, int p2, int p3, int p4, boolean p5, int p6) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getRunAdvance(java.lang.CharSequence,int,int,int,int,boolean,int)");
     }
     public float getRunCharacterAdvance(char[] p0, int p1, int p2, int p3, int p4, boolean p5, int p6, float[] p7, int p8) {
         throw new droiduin.NotImplemented("android.graphics.Paint#getRunCharacterAdvance(char[],int,int,int,int,boolean,int,float[],int)");
@@ -740,12 +872,6 @@ public class Paint {
     public int getStartHyphenEdit() {
         throw new droiduin.NotImplemented("android.graphics.Paint#getStartHyphenEdit()");
     }
-    public float getStrikeThruPosition() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getStrikeThruPosition()");
-    }
-    public float getStrikeThruThickness() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getStrikeThruThickness()");
-    }
     public java.util.Locale getTextLocale() {
         throw new droiduin.NotImplemented("android.graphics.Paint#getTextLocale()");
     }
@@ -758,20 +884,11 @@ public class Paint {
     public void getTextPath(String p0, int p1, int p2, float p3, float p4, android.graphics.Path p5) {
         throw new droiduin.NotImplemented("android.graphics.Paint#getTextPath(java.lang.String,int,int,float,float,android.graphics.Path)");
     }
-    public float getTextRunAdvances(char[] p0, int p1, int p2, int p3, int p4, boolean p5, float[] p6, int p7) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getTextRunAdvances(char[],int,int,int,int,boolean,float[],int)");
-    }
     public int getTextRunCursor(char[] p0, int p1, int p2, boolean p3, int p4, int p5) {
         throw new droiduin.NotImplemented("android.graphics.Paint#getTextRunCursor(char[],int,int,boolean,int,int)");
     }
     public int getTextRunCursor(CharSequence p0, int p1, int p2, boolean p3, int p4, int p5) {
         throw new droiduin.NotImplemented("android.graphics.Paint#getTextRunCursor(java.lang.CharSequence,int,int,boolean,int,int)");
-    }
-    public float getUnderlinePosition() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getUnderlinePosition()");
-    }
-    public float getUnderlineThickness() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getUnderlineThickness()");
     }
     public float getWordSpacing() {
         throw new droiduin.NotImplemented("android.graphics.Paint#getWordSpacing()");
@@ -787,9 +904,6 @@ public class Paint {
     }
     public void setEndHyphenEdit(int p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#setEndHyphenEdit(int)");
-    }
-    public void setFontFeatureSettings(String p0) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#setFontFeatureSettings(java.lang.String)");
     }
     public boolean setFontVariationSettings(String p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#setFontVariationSettings(java.lang.String)");

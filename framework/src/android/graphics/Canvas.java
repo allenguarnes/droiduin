@@ -681,7 +681,7 @@ public class Canvas {
         if ((index | count | (text.length - index - count)) < 0) {
             throw new IndexOutOfBoundsException();
         }
-        DisplayList dl = textOp(count, x, y, paint);
+        DisplayList dl = textOp(count, x, y, Paint.BIDI_DEFAULT_LTR, paint);
         dl.chars(text, index, count);
     }
 
@@ -697,28 +697,39 @@ public class Canvas {
         if ((start | end | (end - start) | (text.length() - end)) < 0) {
             throw new IndexOutOfBoundsException();
         }
-        DisplayList dl = textOp(end - start, x, y, paint);
+        DisplayList dl = textOp(end - start, x, y, Paint.BIDI_DEFAULT_LTR, paint);
         dl.chars(text, start, end - start);
     }
 
-    /** Context and direction are ignored until text shaping lands. */
+    /** Draws one directional run; the context range is not used for shaping. */
     public void drawTextRun(char[] text, int index, int count, int contextIndex,
             int contextCount, float x, float y, boolean isRtl, Paint paint) {
-        drawText(text, index, count, x, y, paint);
+        if ((index | count | (text.length - index - count)) < 0) {
+            throw new IndexOutOfBoundsException();
+        }
+        DisplayList dl = textOp(count, x, y, isRtl ? Paint.BIDI_FORCE_RTL : Paint.BIDI_FORCE_LTR,
+                paint);
+        dl.chars(text, index, count);
     }
 
-    /** Context and direction are ignored until text shaping lands. */
+    /** Draws one directional run; the context range is not used for shaping. */
     public void drawTextRun(CharSequence text, int start, int end, int contextStart,
             int contextEnd, float x, float y, boolean isRtl, Paint paint) {
-        drawText(text, start, end, x, y, paint);
+        if ((start | end | (end - start) | (text.length() - end)) < 0) {
+            throw new IndexOutOfBoundsException();
+        }
+        DisplayList dl = textOp(end - start, x, y,
+                isRtl ? Paint.BIDI_FORCE_RTL : Paint.BIDI_FORCE_LTR, paint);
+        dl.chars(text, start, end - start);
     }
 
-    private DisplayList textOp(int n, float x, float y, Paint paint) {
+    private DisplayList textOp(int n, float x, float y, int bidi, Paint paint) {
         int s = slot(paint);
         DisplayList dl = mList;
-        dl.op(Op.DRAW_TEXT, s, 12 + ((2 * n + 3) & ~3));
+        dl.op(Op.DRAW_TEXT, s, 16 + ((2 * n + 3) & ~3));
         dl.f(x);
         dl.f(y);
+        dl.i(bidi);
         dl.i(n);
         return dl;
     }
