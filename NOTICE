@@ -22,3 +22,14 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/content/res/ColorStateList.java     frameworks/base core/java/android/content/res/ColorStateList.java (+ StateSet)
   framework/src/android/graphics/Color.java                 frameworks/base graphics/java/android/graphics/Color.java (int helpers, parseColor)
   framework/src/android/graphics/Insets.java                frameworks/base graphics/java/android/graphics/Insets.java
+  framework/src/android/view/View.java                      frameworks/base core/java/android/view/View.java (selected logic)
+  framework/src/android/view/ViewGroup.java                 frameworks/base core/java/android/view/ViewGroup.java (selected logic)
+  framework/src/android/view/LayoutInflater.java            frameworks/base core/java/android/view/LayoutInflater.java
+  framework/src/android/view/KeyEvent.java                  frameworks/base core/java/android/view/KeyEvent.java
+  framework/src/android/view/Gravity.java                   frameworks/base core/java/android/view/Gravity.java
+  framework/src/android/widget/FrameLayout.java             frameworks/base core/java/android/widget/FrameLayout.java
+  framework/src/android/widget/LinearLayout.java            frameworks/base core/java/android/widget/LinearLayout.java
+  framework/src/android/graphics/Rect.java                  frameworks/base graphics/java/android/graphics/Rect.java
+  framework/src/android/graphics/RectF.java                 frameworks/base graphics/java/android/graphics/RectF.java
+  framework/src/android/graphics/Point.java                 frameworks/base graphics/java/android/graphics/Point.java
+  framework/src/android/graphics/PointF.java                frameworks/base graphics/java/android/graphics/PointF.java

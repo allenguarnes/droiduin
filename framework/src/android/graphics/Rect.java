@@ -183,7 +183,7 @@ public final class Rect implements Parcelable {
     /**
      * Returns true if the rectangle is empty (left >= right or top >= bottom)
      */
-    public final boolean isEmpty() {
+    public boolean isEmpty() {
         return left >= right || top >= bottom;
     }
 
@@ -191,7 +191,7 @@ public final class Rect implements Parcelable {
      * @return the rectangle's width. This does not check for a valid rectangle
      * (i.e. left <= right) so the result may be negative.
      */
-    public final int width() {
+    public int width() {
         return right - left;
     }
 
@@ -199,7 +199,7 @@ public final class Rect implements Parcelable {
      * @return the rectangle's height. This does not check for a valid rectangle
      * (i.e. top <= bottom) so the result may be negative.
      */
-    public final int height() {
+    public int height() {
         return bottom - top;
     }
 
@@ -208,7 +208,7 @@ public final class Rect implements Parcelable {
      *         is fractional, this method returns the largest integer that is
      *         less than the computed value.
      */
-    public final int centerX() {
+    public int centerX() {
         return (left + right) >> 1;
     }
 
@@ -217,21 +217,21 @@ public final class Rect implements Parcelable {
      *         is fractional, this method returns the largest integer that is
      *         less than the computed value.
      */
-    public final int centerY() {
+    public int centerY() {
         return (top + bottom) >> 1;
     }
 
     /**
      * @return the exact horizontal center of the rectangle as a float.
      */
-    public final float exactCenterX() {
+    public float exactCenterX() {
         return (left + right) * 0.5f;
     }
 
     /**
      * @return the exact vertical center of the rectangle as a float.
      */
-    public final float exactCenterY() {
+    public float exactCenterY() {
         return (top + bottom) * 0.5f;
     }
 
