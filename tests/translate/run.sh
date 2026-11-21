@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Differential tests for the dex2class translator (PLAN.md section 3, "Testing").
+# Differential tests for the dex2class translator.
 #
 # usage: tests/translate/run.sh [options] [case...]
 #
