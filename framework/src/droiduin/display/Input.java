@@ -6,6 +6,7 @@ import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.ViewConfiguration;
 
 import droiduin.view.ViewRoot;
 
@@ -16,8 +17,11 @@ import droiduin.view.ViewRoot;
  * <ul>
  *   <li>Pointer: the primary button is a touch-like gesture (DOWN, MOVE while pressed, UP)
  *       from {@code SOURCE_MOUSE} with {@code TOOL_TYPE_MOUSE} and the button state.
- *       Hover and scroll (ACTION_HOVER_MOVE, ACTION_SCROLL) are dropped: views have no
- *       generic-motion dispatch yet.
+ *       Without it the pointer hovers: HOVER_ENTER, HOVER_MOVE and HOVER_EXIT go through the
+ *       window's generic motion dispatch, and, as Android's input dispatcher does, a press
+ *       exits the hover and a release enters it again. The wheel and touchpad scroll as
+ *       ACTION_SCROLL at the pointer, AXIS_VSCROLL / AXIS_HSCROLL in detents (positive: up,
+ *       right); smooth scroll px are converted with the scaled scroll factor.
  *   <li>Touch: multi-pointer DOWN, POINTER_DOWN, MOVE, POINTER_UP, UP and CANCEL from
  *       {@code SOURCE_TOUCHSCREEN}; Android pointer ids are the lowest free ones.
  *   <li>Keys: the Rust side maps evdev codes to key codes; repeats are generated here from
@@ -39,6 +43,7 @@ final class Input {
     // Pointer.
     private int mButtons;
     private long mPointerDownTime;
+    private boolean mHovering;
 
     // Touch points in down order: Wayland id, Android id, position.
     private final int[] mTouchIds = new int[MAX_POINTERS];
@@ -80,6 +85,7 @@ final class Input {
         mHandler.removeCallbacks(mRepeat);
         mRepeatScanCode = -1;
         mButtons = 0;
+        mHovering = false;
         mTouchCount = 0;
     }
 
@@ -90,14 +96,30 @@ final class Input {
             return;
         }
         final boolean primary = button == BTN_LEFT;
+        final boolean dragging = (mButtons & MotionEvent.BUTTON_PRIMARY) != 0;
         switch (kind) {
+            case 0: // enter
+                if (!dragging) {
+                    hover(root, MotionEvent.ACTION_HOVER_ENTER, x, y);
+                }
+                break;
+            case 1: // leave
+                if (mHovering) {
+                    hover(root, MotionEvent.ACTION_HOVER_EXIT, x, y);
+                }
+                break;
             case 2: // motion
-                if ((mButtons & MotionEvent.BUTTON_PRIMARY) != 0) {
+                if (dragging) {
                     sendPointer(root, MotionEvent.ACTION_MOVE, x, y);
+                } else {
+                    hover(root, MotionEvent.ACTION_HOVER_MOVE, x, y);
                 }
                 break;
             case 3: // button down
-                if (primary && (mButtons & MotionEvent.BUTTON_PRIMARY) == 0) {
+                if (primary && !dragging) {
+                    if (mHovering) {
+                        hover(root, MotionEvent.ACTION_HOVER_EXIT, x, y);
+                    }
                     mButtons |= MotionEvent.BUTTON_PRIMARY;
                     mPointerDownTime = SystemClock.uptimeMillis();
                     sendPointer(root, MotionEvent.ACTION_DOWN, x, y);
@@ -107,12 +129,47 @@ final class Input {
                 break;
             case 4: // button up
                 mButtons &= ~buttonBit(button);
-                if (primary) {
+                if (primary && dragging) {
                     sendPointer(root, MotionEvent.ACTION_UP, x, y);
+                    hover(root, MotionEvent.ACTION_HOVER_ENTER, x, y);
                 }
                 break;
-            default: // enter, leave, axis: nothing to deliver yet
+            default:
                 break;
+        }
+    }
+
+    /** Sends a hover event; ENTER and EXIT track whether the pointer hovers the window. */
+    private void hover(ViewRoot root, int action, float x, float y) {
+        mHovering = action != MotionEvent.ACTION_HOVER_EXIT;
+        final long now = SystemClock.uptimeMillis();
+        fillMouse(x, y, 0f);
+        dispatchGeneric(root, now, action);
+    }
+
+    void scroll(ViewRoot root, float x, float y, float dx, float dy, int stepsX, int stepsY) {
+        if (root == null) {
+            return;
+        }
+        final ViewConfiguration vc = ViewConfiguration.get(root.getView().getContext());
+        final float h = stepsX != 0 ? stepsX : dx / vc.getScaledHorizontalScrollFactor();
+        final float v = stepsY != 0 ? -stepsY : -dy / vc.getScaledVerticalScrollFactor();
+        if (h == 0f && v == 0f) {
+            return;
+        }
+        fillMouse(x, y, 0f);
+        mCoords[0].setAxisValue(MotionEvent.AXIS_HSCROLL, h);
+        mCoords[0].setAxisValue(MotionEvent.AXIS_VSCROLL, v);
+        dispatchGeneric(root, SystemClock.uptimeMillis(), MotionEvent.ACTION_SCROLL);
+    }
+
+    private void dispatchGeneric(ViewRoot root, long downTime, int action) {
+        MotionEvent ev = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, 1,
+                mProps, mCoords, mMetaState, mButtons, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
+        try {
+            root.dispatchGenericMotion(ev);
+        } finally {
+            ev.recycle();
         }
     }
 
@@ -128,6 +185,11 @@ final class Input {
     }
 
     private void sendPointer(ViewRoot root, int action, float x, float y) {
+        fillMouse(x, y, action == MotionEvent.ACTION_UP ? 0f : 1f);
+        dispatch(root, mPointerDownTime, action, 1, mButtons, InputDevice.SOURCE_MOUSE);
+    }
+
+    private void fillMouse(float x, float y, float pressure) {
         MotionEvent.PointerProperties p = mProps[0];
         p.clear();
         p.id = 0;
@@ -136,8 +198,7 @@ final class Input {
         c.clear();
         c.x = x;
         c.y = y;
-        c.pressure = action == MotionEvent.ACTION_UP ? 0f : 1f;
-        dispatch(root, mPointerDownTime, action, 1, mButtons, InputDevice.SOURCE_MOUSE);
+        c.pressure = pressure;
     }
 
     // ---- touch ----

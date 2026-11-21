@@ -29,7 +29,8 @@ import droiduin.view.AttachInfo;
 /**
  * A view that contains other views. Child management, measure helpers
  * ({@link #getChildMeasureSpec} ported exactly), drawing with child translation and clip to
- * padding, and touch dispatch with interception and touch targets (ported from AOSP), plus
+ * padding, touch dispatch with interception and touch targets, hover dispatch with hover
+ * targets and generic pointer events to the child under the pointer (ported from AOSP), plus
  * focus and key routing. There are no layout transitions, animations or custom drawing
  * order; children draw and receive touches in index order.
  */
@@ -77,6 +78,11 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     private OnHierarchyChangeListener mOnHierarchyChangeListener;
     /** First touch target in the linked list of touch targets. */
     private TouchTarget mFirstTouchTarget;
+    /** First hover target in the linked list of hover targets. */
+    private HoverTarget mFirstHoverTarget;
+    /** Whether this view group itself is hovered (none of its children takes the hover). */
+    private boolean mHoveredSelf;
+    private int mLayoutMode = LAYOUT_MODE_CLIP_BOUNDS;
     private boolean mLayoutCalledWhileSuppressed;
 
     public ViewGroup(android.content.Context context) {
@@ -374,6 +380,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
             clearChildFocus = true;
         }
         cancelTouchTarget(view);
+        cancelHoverTarget(view);
         if (view.mAttachInfo != null) {
             view.dispatchDetachedFromWindow();
         }
@@ -400,6 +407,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
                 clearChildFocus = true;
             }
             cancelTouchTarget(view);
+            cancelHoverTarget(view);
             if (detach) {
                 view.dispatchDetachedFromWindow();
             }
@@ -434,6 +442,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
                 clearChildFocus = true;
             }
             cancelTouchTarget(view);
+            cancelHoverTarget(view);
             if (detach) {
                 view.dispatchDetachedFromWindow();
             }
@@ -564,8 +573,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         return p;
     }
 
-    /** Called by a child's {@code setLayoutParams} (AOSP {@code onSetLayoutParams}). */
-    void onSetLayoutParams(View child, LayoutParams layoutParams) {
+    /** Called by a child's {@code setLayoutParams} (AOSP hidden API). */
+    @droiduin.Internal
+    protected void onSetLayoutParams(View child, LayoutParams layoutParams) {
         requestLayout();
     }
 
@@ -780,6 +790,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     @Override
     void dispatchDetachedFromWindow() {
         cancelAndClearTouchTargets(null);
+        exitHoverTargets();
         final int count = mChildrenCount;
         final View[] children = mChildren;
         for (int i = 0; i < count; i++) {
@@ -844,6 +855,11 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         for (int i = 0; i < count; i++) {
             children[i].dispatchWindowFocusChanged(hasFocus);
         }
+    }
+
+    /** Called by a child whose visibility changed (AOSP hidden API). */
+    @droiduin.Internal
+    protected void onChildVisibilityChanged(View child, int oldVisibility, int newVisibility) {
     }
 
     public boolean shouldDelayChildPressedState() {
@@ -1276,6 +1292,320 @@ public abstract class ViewGroup extends android.view.View implements android.vie
             }
             target.child = child;
             target.pointerIdBits = pointerIdBits;
+            return target;
+        }
+
+        void recycle() {
+            if (child == null) {
+                throw new IllegalStateException("already recycled once");
+            }
+            synchronized (sRecycleLock) {
+                if (sRecycledCount < MAX_RECYCLED) {
+                    next = sRecycleBin;
+                    sRecycleBin = this;
+                    sRecycledCount += 1;
+                } else {
+                    next = null;
+                }
+                child = null;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Hover and generic pointer events
+
+    @Override
+    protected boolean dispatchHoverEvent(MotionEvent event) {
+        final int action = event.getAction();
+
+        // First check whether the view group wants to intercept the hover event.
+        final boolean interceptHover = onInterceptHoverEvent(event);
+        event.setAction(action); // restore action in case it was changed
+
+        boolean handled = false;
+
+        // Send events to the hovered children and build a new list of hover targets until
+        // one is found that handles the event.
+        HoverTarget firstOldHoverTarget = mFirstHoverTarget;
+        mFirstHoverTarget = null;
+        if (!interceptHover && action != MotionEvent.ACTION_HOVER_EXIT) {
+            final float x = event.getX(0);
+            final float y = event.getY(0);
+            final int childrenCount = mChildrenCount;
+            if (childrenCount != 0) {
+                final View[] children = mChildren;
+                HoverTarget lastHoverTarget = null;
+                for (int i = childrenCount - 1; i >= 0; i--) {
+                    final View child = children[i];
+                    if (!child.canReceivePointerEvents()
+                            || !isTransformedTouchPointInView(x, y, child, null)) {
+                        continue;
+                    }
+
+                    // Obtain a hover target for this child.  Dequeue it from the
+                    // old hover target list if the child was previously hovered.
+                    HoverTarget hoverTarget = firstOldHoverTarget;
+                    final boolean wasHovered;
+                    for (HoverTarget predecessor = null; ;) {
+                        if (hoverTarget == null) {
+                            hoverTarget = HoverTarget.obtain(child);
+                            wasHovered = false;
+                            break;
+                        }
+
+                        if (hoverTarget.child == child) {
+                            if (predecessor != null) {
+                                predecessor.next = hoverTarget.next;
+                            } else {
+                                firstOldHoverTarget = hoverTarget.next;
+                            }
+                            hoverTarget.next = null;
+                            wasHovered = true;
+                            break;
+                        }
+
+                        predecessor = hoverTarget;
+                        hoverTarget = hoverTarget.next;
+                    }
+
+                    // Enqueue the hover target onto the new hover target list.
+                    if (lastHoverTarget != null) {
+                        lastHoverTarget.next = hoverTarget;
+                    } else {
+                        mFirstHoverTarget = hoverTarget;
+                    }
+                    lastHoverTarget = hoverTarget;
+
+                    // Dispatch the event to the child.
+                    if (action == MotionEvent.ACTION_HOVER_ENTER) {
+                        if (!wasHovered) {
+                            // Send the enter as is.
+                            handled |= dispatchTransformedGenericPointerEvent(
+                                    event, child); // enter
+                        }
+                    } else if (action == MotionEvent.ACTION_HOVER_MOVE) {
+                        if (!wasHovered) {
+                            // Synthesize an enter from a move.
+                            event.setAction(MotionEvent.ACTION_HOVER_ENTER);
+                            handled |= dispatchTransformedGenericPointerEvent(
+                                    event, child); // enter
+                            event.setAction(action);
+
+                            handled |= dispatchTransformedGenericPointerEvent(
+                                    event, child); // move
+                        } else {
+                            // Send the move as is.
+                            handled |= dispatchTransformedGenericPointerEvent(event, child);
+                        }
+                    }
+                    if (handled) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Send exit events to all previously hovered children that are no longer hovered.
+        while (firstOldHoverTarget != null) {
+            final View child = firstOldHoverTarget.child;
+
+            // Exit the old hovered child.
+            if (action == MotionEvent.ACTION_HOVER_EXIT) {
+                // Send the exit as is.
+                handled |= dispatchTransformedGenericPointerEvent(
+                        event, child); // exit
+            } else {
+                // Synthesize an exit from a move or enter.
+                // Ignore the result because hover focus has moved to a different view.
+                if (action == MotionEvent.ACTION_HOVER_MOVE) {
+                    final boolean hoverExitPending = event.isHoverExitPending();
+                    event.setHoverExitPending(true);
+                    dispatchTransformedGenericPointerEvent(
+                            event, child); // move
+                    event.setHoverExitPending(hoverExitPending);
+                }
+                event.setAction(MotionEvent.ACTION_HOVER_EXIT);
+                dispatchTransformedGenericPointerEvent(
+                        event, child); // exit
+                event.setAction(action);
+            }
+
+            final HoverTarget nextOldHoverTarget = firstOldHoverTarget.next;
+            firstOldHoverTarget.recycle();
+            firstOldHoverTarget = nextOldHoverTarget;
+        }
+
+        // Send events to the view group itself if no children have handled it and the view group
+        // itself is not currently being hover-exited.
+        boolean newHoveredSelf = !handled
+                && (action != MotionEvent.ACTION_HOVER_EXIT) && !event.isHoverExitPending();
+        if (newHoveredSelf == mHoveredSelf) {
+            if (newHoveredSelf) {
+                // Send event to the view group as before.
+                handled |= super.dispatchHoverEvent(event);
+            }
+        } else {
+            if (mHoveredSelf) {
+                // Exit the view group.
+                if (action == MotionEvent.ACTION_HOVER_EXIT) {
+                    // Send the exit as is.
+                    handled |= super.dispatchHoverEvent(event); // exit
+                } else {
+                    // Synthesize an exit from a move or enter.
+                    // Ignore the result because hover focus is moving to a different view.
+                    if (action == MotionEvent.ACTION_HOVER_MOVE) {
+                        super.dispatchHoverEvent(event); // move
+                    }
+                    event.setAction(MotionEvent.ACTION_HOVER_EXIT);
+                    super.dispatchHoverEvent(event); // exit
+                    event.setAction(action);
+                }
+                mHoveredSelf = false;
+            }
+
+            if (newHoveredSelf) {
+                // Enter the view group.
+                if (action == MotionEvent.ACTION_HOVER_ENTER) {
+                    // Send the enter as is.
+                    handled |= super.dispatchHoverEvent(event); // enter
+                    mHoveredSelf = true;
+                } else if (action == MotionEvent.ACTION_HOVER_MOVE) {
+                    // Synthesize an enter from a move.
+                    event.setAction(MotionEvent.ACTION_HOVER_ENTER);
+                    handled |= super.dispatchHoverEvent(event); // enter
+                    event.setAction(action);
+
+                    handled |= super.dispatchHoverEvent(event); // move
+                    mHoveredSelf = true;
+                }
+            }
+        }
+        return handled;
+    }
+
+    private void exitHoverTargets() {
+        if (mHoveredSelf || mFirstHoverTarget != null) {
+            final long now = SystemClock.uptimeMillis();
+            MotionEvent event = MotionEvent.obtain(now, now,
+                    MotionEvent.ACTION_HOVER_EXIT, 0.0f, 0.0f, 0);
+            event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            dispatchHoverEvent(event);
+            event.recycle();
+        }
+    }
+
+    private void cancelHoverTarget(View view) {
+        HoverTarget predecessor = null;
+        HoverTarget target = mFirstHoverTarget;
+        while (target != null) {
+            final HoverTarget next = target.next;
+            if (target.child == view) {
+                if (predecessor == null) {
+                    mFirstHoverTarget = next;
+                } else {
+                    predecessor.next = next;
+                }
+                target.recycle();
+
+                final long now = SystemClock.uptimeMillis();
+                MotionEvent event = MotionEvent.obtain(now, now,
+                        MotionEvent.ACTION_HOVER_EXIT, 0.0f, 0.0f, 0);
+                event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                view.dispatchHoverEvent(event);
+                event.recycle();
+                return;
+            }
+            predecessor = target;
+            target = next;
+        }
+    }
+
+    @Override
+    boolean hasHoveredChild() {
+        return mFirstHoverTarget != null;
+    }
+
+    @Override
+    protected boolean dispatchGenericPointerEvent(MotionEvent event) {
+        // Send the event to the child under the pointer.
+        final int childrenCount = mChildrenCount;
+        if (childrenCount != 0) {
+            final float x = event.getX(0);
+            final float y = event.getY(0);
+            final View[] children = mChildren;
+            for (int i = childrenCount - 1; i >= 0; i--) {
+                final View child = children[i];
+                if (!child.canReceivePointerEvents()
+                        || !isTransformedTouchPointInView(x, y, child, null)) {
+                    continue;
+                }
+
+                if (dispatchTransformedGenericPointerEvent(event, child)) {
+                    return true;
+                }
+            }
+        }
+
+        // No child handled the event.  Send it to this view group.
+        return super.dispatchGenericPointerEvent(event);
+    }
+
+    @Override
+    protected boolean dispatchGenericFocusedEvent(MotionEvent event) {
+        // Send the event to the focused child or to this view group if it has focus.
+        if ((mPrivateFlags & (PFLAG_FOCUSED | PFLAG_HAS_BOUNDS))
+                == (PFLAG_FOCUSED | PFLAG_HAS_BOUNDS)) {
+            return super.dispatchGenericFocusedEvent(event);
+        } else if (mFocused != null && (mFocused.mPrivateFlags & PFLAG_HAS_BOUNDS)
+                == PFLAG_HAS_BOUNDS) {
+            return mFocused.dispatchGenericMotionEvent(event);
+        }
+        return false;
+    }
+
+    /** Dispatches a generic pointer event to a child, in the child's coordinates. */
+    private boolean dispatchTransformedGenericPointerEvent(MotionEvent event, View child) {
+        final float offsetX = mScrollX - child.mLeft - child.getTranslationX();
+        final float offsetY = mScrollY - child.mTop - child.getTranslationY();
+        event.offsetLocation(offsetX, offsetY);
+        final boolean handled = child.dispatchGenericMotionEvent(event);
+        event.offsetLocation(-offsetX, -offsetY);
+        return handled;
+    }
+
+    /* Describes a hovered view. */
+    private static final class HoverTarget {
+        private static final int MAX_RECYCLED = 32;
+        private static final Object sRecycleLock = new Object[0];
+        private static HoverTarget sRecycleBin;
+        private static int sRecycledCount;
+
+        // The hovered child view.
+        View child;
+
+        // The next target in the target list.
+        HoverTarget next;
+
+        private HoverTarget() {
+        }
+
+        static HoverTarget obtain(View child) {
+            if (child == null) {
+                throw new IllegalArgumentException("child must be non-null");
+            }
+            final HoverTarget target;
+            synchronized (sRecycleLock) {
+                if (sRecycleBin == null) {
+                    target = new HoverTarget();
+                } else {
+                    target = sRecycleBin;
+                    sRecycleBin = target.next;
+                    sRecycledCount--;
+                    target.next = null;
+                }
+            }
+            target.child = child;
             return target;
         }
 
@@ -1781,8 +2111,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     public android.view.animation.Animation.AnimationListener getLayoutAnimationListener() {
         throw new droiduin.NotImplemented("android.view.ViewGroup#getLayoutAnimationListener()");
     }
+    /** Optical bounds are not supported: {@code LAYOUT_MODE_OPTICAL_BOUNDS} lays out as clip bounds. */
     public int getLayoutMode() {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#getLayoutMode()");
+        return mLayoutMode;
     }
     public android.animation.LayoutTransition getLayoutTransition() {
         throw new droiduin.NotImplemented("android.view.ViewGroup#getLayoutTransition()");
@@ -1817,8 +2148,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     public final void offsetRectIntoDescendantCoords(android.view.View p0, android.graphics.Rect p1) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#offsetRectIntoDescendantCoords(android.view.View,android.graphics.Rect)");
     }
-    public boolean onInterceptHoverEvent(android.view.MotionEvent p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#onInterceptHoverEvent(android.view.MotionEvent)");
+    /** Views have no scroll bars, so there is nothing to intercept by default. */
+    public boolean onInterceptHoverEvent(android.view.MotionEvent event) {
+        return false;
     }
     public boolean onNestedPrePerformAccessibilityAction(android.view.View p0, int p1, android.os.Bundle p2) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#onNestedPrePerformAccessibilityAction(android.view.View,int,android.os.Bundle)");
@@ -1853,8 +2185,11 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     public void setLayoutAnimationListener(android.view.animation.Animation.AnimationListener p0) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#setLayoutAnimationListener(android.view.animation.Animation.AnimationListener)");
     }
-    public void setLayoutMode(int p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#setLayoutMode(int)");
+    public void setLayoutMode(int layoutMode) {
+        if (mLayoutMode != layoutMode) {
+            mLayoutMode = layoutMode;
+            requestLayout();
+        }
     }
     public void setLayoutTransition(android.animation.LayoutTransition p0) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#setLayoutTransition(android.animation.LayoutTransition)");

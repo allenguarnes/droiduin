@@ -25,6 +25,8 @@ public class ViewConfiguration {
     private static final int SCROLL_BAR_SIZE_DP = 4;
     private static final int OVERFLING_DISTANCE_DP = 6;
     private static final int HOVER_SLOP_DP = 4;
+    /** {@code config_verticalScrollFactor} and {@code config_horizontalScrollFactor}. */
+    private static final int SCROLL_FACTOR_DP = 64;
 
     private static final java.util.HashMap<Float, ViewConfiguration> sConfigurations =
             new java.util.HashMap<>();
@@ -39,6 +41,7 @@ public class ViewConfiguration {
     private final int mScrollbarSize;
     private final int mOverflingDistance;
     private final int mHoverSlop;
+    private final float mScrollFactor;
 
     @Deprecated public ViewConfiguration() {
         this(1.0f);
@@ -55,6 +58,7 @@ public class ViewConfiguration {
         mScrollbarSize = (int) (density * SCROLL_BAR_SIZE_DP + 0.5f);
         mOverflingDistance = (int) (density * OVERFLING_DISTANCE_DP + 0.5f);
         mHoverSlop = (int) (density * HOVER_SLOP_DP + 0.5f);
+        mScrollFactor = (int) (density * SCROLL_FACTOR_DP + 0.5f);
     }
 
     public static android.view.ViewConfiguration get(android.content.Context context) {
@@ -214,7 +218,7 @@ public class ViewConfiguration {
         throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledHandwritingSlop()");
     }
     public float getScaledHorizontalScrollFactor() {
-        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledHorizontalScrollFactor()");
+        return mScrollFactor;
     }
     public int getScaledMaximumDrawingCacheSize() {
         throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledMaximumDrawingCacheSize()");
@@ -229,7 +233,7 @@ public class ViewConfiguration {
         throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledMinimumScalingSpan()");
     }
     public float getScaledVerticalScrollFactor() {
-        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledVerticalScrollFactor()");
+        return mScrollFactor;
     }
     public static long getZoomControlsTimeout() {
         throw new droiduin.NotImplemented("android.view.ViewConfiguration#getZoomControlsTimeout()");

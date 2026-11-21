@@ -56,6 +56,7 @@ struct Upcalls {
     close: JStaticMethodID,
     focus: JStaticMethodID,
     pointer: JStaticMethodID,
+    scroll: JStaticMethodID,
     touch: JStaticMethodID,
     key: JStaticMethodID,
     repeat: JStaticMethodID,
@@ -82,6 +83,7 @@ impl Upcalls {
             close: id("onClose", "(I)V")?,
             focus: id("onFocus", "(IZ)V")?,
             pointer: id("onPointer", "(IIFFI)V")?,
+            scroll: id("onScroll", "(IFFFFII)V")?,
             touch: id("onTouch", "(IIIFF)V")?,
             key: id("onKey", "(IZIIII)V")?,
             repeat: id("onRepeatInfo", "(II)V")?,
@@ -135,7 +137,18 @@ impl Upcalls {
                     PointerKind::Motion => (2, 0),
                     PointerKind::Down { button } => (3, button),
                     PointerKind::Up { button } => (4, button),
-                    PointerKind::Axis { .. } => (5, 0),
+                    PointerKind::Axis {
+                        dx,
+                        dy,
+                        steps_x,
+                        steps_y,
+                    } => {
+                        return self.call(
+                            env,
+                            self.scroll,
+                            &[i(window), f(x), f(y), f(dx), f(dy), i(steps_x), i(steps_y)],
+                        );
+                    }
                 };
                 self.call(
                     env,
@@ -219,14 +232,15 @@ fn unicode(utf8: Option<&str>) -> i32 {
 }
 
 /// Android `KeyEvent.KEYCODE_*` for a Linux evdev key code (`input-event-codes.h`), 0
-/// (`KEYCODE_UNKNOWN`) when unmapped. Escape is Back, as on Android keyboards.
+/// (`KEYCODE_UNKNOWN`) when unmapped. Escape is `KEYCODE_ESCAPE`; the framework falls back to
+/// Back when the app does not handle it, as Android's key character map does.
 fn android_keycode(evdev: u32) -> i32 {
     // Letter rows in evdev order: Q..P (16..25), A..L (30..38), Z..M (44..50).
     const QWERTY: [i32; 10] = [45, 51, 33, 46, 48, 53, 49, 37, 43, 44];
     const ASDF: [i32; 9] = [29, 47, 32, 34, 35, 36, 38, 39, 40];
     const ZXCV: [i32; 7] = [54, 52, 31, 50, 30, 42, 41];
     match evdev {
-        1 => 4,                     // ESC -> BACK
+        1 => 111,                   // ESC -> ESCAPE
         2..=10 => evdev as i32 + 6, // 1..9 -> KEYCODE_1..9 (8..16)
         11 => 7,                    // 0
         12 => 69,                   // MINUS

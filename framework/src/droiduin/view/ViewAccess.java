@@ -2,6 +2,7 @@ package droiduin.view;
 
 import android.view.View;
 import android.view.ViewParent;
+import android.view.ViewTreeObserver;
 
 /**
  * Package-private entry points of {@code android.view.View} for {@link ViewRoot}, which
@@ -41,4 +42,18 @@ public abstract class ViewAccess {
 
     /** Detaches the tree under {@code root} from its window. */
     public abstract void dispatchDetachedFromWindow(View root);
+
+    /** A new window observer (its constructor is package-private, as in AOSP). */
+    public abstract ViewTreeObserver newTreeObserver();
+
+    /** The observer's package-private dispatchers that {@link ViewRoot} fires. */
+    public abstract void dispatchOnWindowAttachedChange(ViewTreeObserver observer,
+            boolean attached);
+
+    public abstract void dispatchOnWindowFocusChange(ViewTreeObserver observer, boolean hasFocus);
+
+    public abstract void dispatchOnTouchModeChanged(ViewTreeObserver observer,
+            boolean inTouchMode);
+
+    public abstract void dispatchOnScrollChanged(ViewTreeObserver observer);
 }

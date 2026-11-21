@@ -33,8 +33,9 @@ import droiduin.view.AttachInfo;
 
 /**
  * The basic building block of the UI. A lean port of AOSP's View: measure, layout and draw
- * passes, padding, visibility and state flags, click, long click and touch handling, focus
- * basics, and {@code View.post}. Layout direction is always LTR. Backgrounds are plain colors
+ * passes, padding, visibility and state flags, click, long click and touch handling, hover
+ * and generic motion dispatch, focus basics, {@code View.post}, and the window's
+ * {@link ViewTreeObserver}. Layout direction is always LTR. Backgrounds are plain colors
  * (drawn without a Drawable) or Drawables that follow the drawable state and pad the view; a
  * foreground Drawable fills the view.
  * Transforms are limited to translation and alpha; there is no RenderNode, so every frame
@@ -258,6 +259,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int PFLAG_PRESSED = 0x00004000;
     private static final int PFLAG_DRAWABLE_STATE_DIRTY = 0x00000400;
     private static final int PFLAG_PREPRESSED = 0x02000000;
+    private static final int PFLAG_HOVERED = 0x10000000;
     static final int PFLAG_CANCEL_NEXT_UP_EVENT = 0x04000000;
     private static final int PFLAG_ACTIVATED = 0x40000000;
     private static final int PFLAG_INVALIDATED = 0x80000000;
@@ -296,6 +298,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         android.R.attr.contentDescription,
         android.R.attr.duplicateParentState,
         android.R.attr.foreground,
+        android.R.attr.backgroundTint,
     };
     private static final int A_ID = 0;
     private static final int A_TAG = 1;
@@ -326,6 +329,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int A_CONTENT_DESCRIPTION = 26;
     private static final int A_DUPLICATE_PARENT_STATE = 27;
     private static final int A_FOREGROUND = 28;
+    private static final int A_BACKGROUND_TINT = 29;
 
     private static final java.util.concurrent.atomic.AtomicInteger sNextGeneratedId =
             new java.util.concurrent.atomic.AtomicInteger(1);
@@ -391,6 +395,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private boolean mHasPerformedLongPress;
     private boolean mIgnoreNextUpEvent;
     private int mWindowAttachCount;
+    /** The observer handed out while detached; merged into the window's on attach. */
+    private ViewTreeObserver mFloatingTreeObserver;
     private final int mTouchSlop;
 
     public View(android.content.Context context) {
@@ -528,6 +534,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                     break;
                 case A_FOREGROUND:
                     setForeground(a.getDrawable(attr));
+                    break;
+                case A_BACKGROUND_TINT:
+                    // backgroundTintMode is not read yet: the tint applies SRC_IN.
+                    setBackgroundTintList(a.getColorStateList(attr));
                     break;
                 default:
                     break;
@@ -1247,6 +1257,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             int oldY = mScrollY;
             mScrollX = x;
             mScrollY = y;
+            if (mAttachInfo != null) {
+                mAttachInfo.viewScrollChanged = true;
+            }
             onScrollChanged(mScrollX, mScrollY, oldX, oldY);
             invalidate();
         }
@@ -1682,6 +1695,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         if (old == GONE || visibility == GONE) {
             requestLayout();
         }
+        if (mParent instanceof ViewGroup) {
+            ((ViewGroup) mParent).onChildVisibilityChanged(this, old, visibility);
+        }
         if (mParent instanceof View) {
             ((View) mParent).invalidate();
         } else {
@@ -1866,7 +1882,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
         final int privateFlags = mPrivateFlags;
         int n = 0;
-        final int[] tmp = new int[6];
+        final int[] tmp = new int[7];
         if ((privateFlags & PFLAG_PRESSED) != 0) {
             tmp[n++] = android.R.attr.state_pressed;
         }
@@ -1884,6 +1900,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
         if ((privateFlags & PFLAG_ACTIVATED) != 0) {
             tmp[n++] = android.R.attr.state_activated;
+        }
+        if ((privateFlags & PFLAG_HOVERED) != 0) {
+            tmp[n++] = android.R.attr.state_hovered;
         }
         int[] state = new int[n + extraSpace];
         System.arraycopy(tmp, 0, state, 0, n);
@@ -1922,6 +1941,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
     void dispatchAttachedToWindow(AttachInfo info, int visibility) {
         mAttachInfo = info;
+        if (mFloatingTreeObserver != null) {
+            info.treeObserver.merge(mFloatingTreeObserver);
+            mFloatingTreeObserver = null;
+        }
         mWindowAttachCount++;
         if (mRunQueue != null) {
             mRunQueue.executeActions(info.handler);
@@ -2096,6 +2119,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         OnKeyListener mOnKeyListener;
         OnFocusChangeListener mOnFocusChangeListener;
         OnScrollChangeListener mOnScrollChangeListener;
+        OnGenericMotionListener mOnGenericMotionListener;
+        OnHoverListener mOnHoverListener;
         java.util.ArrayList<OnLayoutChangeListener> mOnLayoutChangeListeners;
         java.util.ArrayList<OnAttachStateChangeListener> mOnAttachStateChangeListeners;
     }
@@ -2495,6 +2520,146 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     // ---------------------------------------------------------------------------------------
+    // Generic motion and hover
+
+    public void setOnGenericMotionListener(android.view.View.OnGenericMotionListener l) {
+        getListenerInfo().mOnGenericMotionListener = l;
+    }
+
+    public void setOnHoverListener(android.view.View.OnHoverListener l) {
+        getListenerInfo().mOnHoverListener = l;
+    }
+
+    /**
+     * Dispatches a generic motion event: pointer events (hover, scroll) go to the view under
+     * the pointer, others (joystick, ...) to the focused view.
+     */
+    public boolean dispatchGenericMotionEvent(android.view.MotionEvent event) {
+        final int source = event.getSource();
+        if ((source & InputDevice.SOURCE_CLASS_POINTER) != 0) {
+            final int action = event.getAction();
+            if (action == MotionEvent.ACTION_HOVER_ENTER
+                    || action == MotionEvent.ACTION_HOVER_MOVE
+                    || action == MotionEvent.ACTION_HOVER_EXIT) {
+                if (dispatchHoverEvent(event)) {
+                    return true;
+                }
+            } else if (dispatchGenericPointerEvent(event)) {
+                return true;
+            }
+        } else if (dispatchGenericFocusedEvent(event)) {
+            return true;
+        }
+        return dispatchGenericMotionEventInternal(event);
+    }
+
+    private boolean dispatchGenericMotionEventInternal(MotionEvent event) {
+        ListenerInfo li = mListenerInfo;
+        if (li != null && li.mOnGenericMotionListener != null
+                && (mViewFlags & F_ENABLED_MASK) != F_DISABLED
+                && li.mOnGenericMotionListener.onGenericMotion(this, event)) {
+            return true;
+        }
+        return onGenericMotionEvent(event);
+    }
+
+    public boolean onGenericMotionEvent(android.view.MotionEvent event) {
+        return false;
+    }
+
+    protected boolean dispatchHoverEvent(android.view.MotionEvent event) {
+        ListenerInfo li = mListenerInfo;
+        if (li != null && li.mOnHoverListener != null
+                && (mViewFlags & F_ENABLED_MASK) != F_DISABLED
+                && li.mOnHoverListener.onHover(this, event)) {
+            return true;
+        }
+        return onHoverEvent(event);
+    }
+
+    /** Whether a child of this view is hovered (AOSP hidden API). */
+    boolean hasHoveredChild() {
+        return false;
+    }
+
+    protected boolean dispatchGenericPointerEvent(android.view.MotionEvent event) {
+        return false;
+    }
+
+    protected boolean dispatchGenericFocusedEvent(android.view.MotionEvent event) {
+        return false;
+    }
+
+    /**
+     * A clickable, enabled view (or one already hovered) takes the hover: ENTER and EXIT set
+     * the hovered state, and the event still reaches {@link #onGenericMotionEvent}.
+     */
+    public boolean onHoverEvent(android.view.MotionEvent event) {
+        if (isHoverable() || isHovered()) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_HOVER_ENTER:
+                    setHovered(true);
+                    break;
+                case MotionEvent.ACTION_HOVER_EXIT:
+                    setHovered(false);
+                    break;
+            }
+            // Apps that handled HOVER_MOVE in onGenericMotionEvent before onHoverEvent
+            // existed still get it.
+            dispatchGenericMotionEventInternal(event);
+            return true;
+        }
+        return false;
+    }
+
+    private boolean isHoverable() {
+        final int viewFlags = mViewFlags;
+        if ((viewFlags & F_ENABLED_MASK) == F_DISABLED) {
+            return false;
+        }
+        return (viewFlags & F_CLICKABLE) == F_CLICKABLE
+                || (viewFlags & F_LONG_CLICKABLE) == F_LONG_CLICKABLE
+                || (viewFlags & F_CONTEXT_CLICKABLE) == F_CONTEXT_CLICKABLE;
+    }
+
+    public boolean isHovered() {
+        return (mPrivateFlags & PFLAG_HOVERED) != 0;
+    }
+
+    public void setHovered(boolean hovered) {
+        if (hovered) {
+            if ((mPrivateFlags & PFLAG_HOVERED) == 0) {
+                mPrivateFlags |= PFLAG_HOVERED;
+                refreshDrawableState();
+                onHoverChanged(true);
+            }
+        } else {
+            if ((mPrivateFlags & PFLAG_HOVERED) != 0) {
+                mPrivateFlags &= ~PFLAG_HOVERED;
+                refreshDrawableState();
+                onHoverChanged(false);
+            }
+        }
+    }
+
+    public void onHoverChanged(boolean hovered) {
+    }
+
+    /**
+     * The window's observer once attached; before that, a floating one whose listeners move
+     * to the window's on attach (it is then no longer alive).
+     */
+    public android.view.ViewTreeObserver getViewTreeObserver() {
+        if (mAttachInfo != null) {
+            return mAttachInfo.treeObserver;
+        }
+        if (mFloatingTreeObserver == null) {
+            mFloatingTreeObserver = new ViewTreeObserver();
+        }
+        return mFloatingTreeObserver;
+    }
+
+    // ---------------------------------------------------------------------------------------
     // Focus and keys
 
     public final boolean isFocusable() {
@@ -2578,9 +2743,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             return false;
         }
         if ((mPrivateFlags & PFLAG_FOCUSED) == 0) {
+            final View oldFocus = mAttachInfo != null ? getRootView().findFocus() : null;
             mPrivateFlags |= PFLAG_FOCUSED;
             if (mParent != null) {
                 mParent.requestChildFocus(this, this);
+            }
+            if (mAttachInfo != null) {
+                mAttachInfo.treeObserver.dispatchOnGlobalFocusChange(oldFocus, this);
             }
             onFocusChanged(true, direction, previouslyFocusedRect);
             refreshDrawableState();
@@ -2605,6 +2774,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             mPrivateFlags &= ~PFLAG_FOCUSED;
             if (mParent != null) {
                 mParent.clearChildFocus(this);
+            }
+            if (mAttachInfo != null) {
+                mAttachInfo.treeObserver.dispatchOnGlobalFocusChange(this, null);
             }
             onFocusChanged(false, 0, null);
             refreshDrawableState();
@@ -2764,6 +2936,31 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         @Override
         public void dispatchDetachedFromWindow(View root) {
             root.dispatchDetachedFromWindow();
+        }
+
+        @Override
+        public ViewTreeObserver newTreeObserver() {
+            return new ViewTreeObserver();
+        }
+
+        @Override
+        public void dispatchOnWindowAttachedChange(ViewTreeObserver observer, boolean attached) {
+            observer.dispatchOnWindowAttachedChange(attached);
+        }
+
+        @Override
+        public void dispatchOnWindowFocusChange(ViewTreeObserver observer, boolean hasFocus) {
+            observer.dispatchOnWindowFocusChange(hasFocus);
+        }
+
+        @Override
+        public void dispatchOnTouchModeChanged(ViewTreeObserver observer, boolean inTouchMode) {
+            observer.dispatchOnTouchModeChanged(inTouchMode);
+        }
+
+        @Override
+        public void dispatchOnScrollChanged(ViewTreeObserver observer) {
+            observer.dispatchOnScrollChanged();
         }
     }
 
@@ -2926,18 +3123,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
     public void dispatchFinishTemporaryDetach() {
         throw new droiduin.NotImplemented("android.view.View#dispatchFinishTemporaryDetach()");
-    }
-    protected boolean dispatchGenericFocusedEvent(android.view.MotionEvent p0) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchGenericFocusedEvent(android.view.MotionEvent)");
-    }
-    public boolean dispatchGenericMotionEvent(android.view.MotionEvent p0) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchGenericMotionEvent(android.view.MotionEvent)");
-    }
-    protected boolean dispatchGenericPointerEvent(android.view.MotionEvent p0) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchGenericPointerEvent(android.view.MotionEvent)");
-    }
-    protected boolean dispatchHoverEvent(android.view.MotionEvent p0) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchHoverEvent(android.view.MotionEvent)");
     }
     public boolean dispatchKeyShortcutEvent(android.view.KeyEvent p0) {
         throw new droiduin.NotImplemented("android.view.View#dispatchKeyShortcutEvent(android.view.KeyEvent)");
@@ -3389,9 +3574,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public android.view.translation.ViewTranslationResponse getViewTranslationResponse() {
         throw new droiduin.NotImplemented("android.view.View#getViewTranslationResponse()");
     }
-    public android.view.ViewTreeObserver getViewTreeObserver() {
-        throw new droiduin.NotImplemented("android.view.View#getViewTreeObserver()");
-    }
     public android.view.WindowId getWindowId() {
         throw new droiduin.NotImplemented("android.view.View#getWindowId()");
     }
@@ -3472,9 +3654,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
     public boolean isHorizontalScrollBarEnabled() {
         throw new droiduin.NotImplemented("android.view.View#isHorizontalScrollBarEnabled()");
-    }
-    public boolean isHovered() {
-        throw new droiduin.NotImplemented("android.view.View#isHovered()");
     }
     public boolean isImportantForAccessibility() {
         throw new droiduin.NotImplemented("android.view.View#isImportantForAccessibility()");
@@ -3592,15 +3771,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
     public void onFinishTemporaryDetach() {
         throw new droiduin.NotImplemented("android.view.View#onFinishTemporaryDetach()");
-    }
-    public boolean onGenericMotionEvent(android.view.MotionEvent p0) {
-        throw new droiduin.NotImplemented("android.view.View#onGenericMotionEvent(android.view.MotionEvent)");
-    }
-    public void onHoverChanged(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#onHoverChanged(boolean)");
-    }
-    public boolean onHoverEvent(android.view.MotionEvent p0) {
-        throw new droiduin.NotImplemented("android.view.View#onHoverEvent(android.view.MotionEvent)");
     }
     public void onInitializeAccessibilityEvent(android.view.accessibility.AccessibilityEvent p0) {
         throw new droiduin.NotImplemented("android.view.View#onInitializeAccessibilityEvent(android.view.accessibility.AccessibilityEvent)");
@@ -3884,9 +4054,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setHorizontalScrollbarTrackDrawable(android.graphics.drawable.Drawable p0) {
         throw new droiduin.NotImplemented("android.view.View#setHorizontalScrollbarTrackDrawable(android.graphics.drawable.Drawable)");
     }
-    public void setHovered(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setHovered(boolean)");
-    }
     public void setImportantForAccessibility(int p0) {
         throw new droiduin.NotImplemented("android.view.View#setImportantForAccessibility(int)");
     }
@@ -3955,12 +4122,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
     public void setOnDragListener(android.view.View.OnDragListener p0) {
         throw new droiduin.NotImplemented("android.view.View#setOnDragListener(android.view.View.OnDragListener)");
-    }
-    public void setOnGenericMotionListener(android.view.View.OnGenericMotionListener p0) {
-        throw new droiduin.NotImplemented("android.view.View#setOnGenericMotionListener(android.view.View.OnGenericMotionListener)");
-    }
-    public void setOnHoverListener(android.view.View.OnHoverListener p0) {
-        throw new droiduin.NotImplemented("android.view.View#setOnHoverListener(android.view.View.OnHoverListener)");
     }
     public void setOnReceiveContentListener(String[] p0, android.view.OnReceiveContentListener p1) {
         throw new droiduin.NotImplemented("android.view.View#setOnReceiveContentListener(java.lang.String[],android.view.OnReceiveContentListener)");

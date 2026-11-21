@@ -444,6 +444,18 @@ public final class MotionEvent extends android.view.InputEvent implements androi
         return mAction;
     }
 
+    /** AOSP's hidden {@code FLAG_HOVER_EXIT_PENDING}: a hover exit follows this move. */
+    private static final int FLAG_HOVER_EXIT_PENDING = 0x4;
+
+    boolean isHoverExitPending() {
+        return (mFlags & FLAG_HOVER_EXIT_PENDING) != 0;
+    }
+
+    void setHoverExitPending(boolean hoverExitPending) {
+        mFlags = hoverExitPending ? mFlags | FLAG_HOVER_EXIT_PENDING
+                : mFlags & ~FLAG_HOVER_EXIT_PENDING;
+    }
+
     public int getActionButton() {
         return mActionButton;
     }

@@ -95,11 +95,23 @@ final class Bridge {
         }
     }
 
-    /** {@code kind}: 0 enter, 1 leave, 2 motion, 3 button down, 4 button up, 5 axis. */
+    /** {@code kind}: 0 enter, 1 leave, 2 motion, 3 button down, 4 button up. */
     private static void onPointer(int id, int kind, float x, float y, int button) {
         Window w = window(id);
         if (w != null) {
             w.input().pointer(w.root(), kind, x, y, button);
+        }
+    }
+
+    /**
+     * A scroll at {@code (x, y)}: {@code dx}/{@code dy} in px (positive: right, down) and
+     * wheel detents {@code stepsX}/{@code stepsY} (0 for smooth sources).
+     */
+    private static void onScroll(int id, float x, float y, float dx, float dy, int stepsX,
+            int stepsY) {
+        Window w = window(id);
+        if (w != null) {
+            w.input().scroll(w.root(), x, y, dx, dy, stepsX, stepsY);
         }
     }
 

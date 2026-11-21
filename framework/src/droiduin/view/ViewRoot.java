@@ -19,12 +19,15 @@ import java.util.HashSet;
  * The top of a window's view hierarchy (AOSP {@code ViewRootImpl}): the parent of the
  * window's root view, it schedules traversals on the {@link Frames} clock and runs
  * measure (EXACTLY the window size), layout and draw. Frames are drawn into the canvas of
- * a {@link FrameSink}; without one, drawing is skipped (logged once).
+ * a {@link FrameSink}; without one, drawing is skipped (logged once). Traversals fire the
+ * window's {@link android.view.ViewTreeObserver}: attach, global layout, pre-draw (which may
+ * cancel the draw: the traversal is rescheduled), scroll and draw, plus window focus and
+ * touch mode changes.
  *
  * <p>The display bridge finds the root of an Activity window as the parent of its decor
  * view, then calls {@link #setWindowSize}, {@link #setFrameSink}, {@link #setWindowFocus},
- * and {@link #dispatchTouch} / {@link #dispatchKey} for input. Until it reports focus, the
- * window takes focus after its first frame.
+ * and {@link #dispatchTouch} / {@link #dispatchGenericMotion} / {@link #dispatchKey} for
+ * input. Until it reports focus, the window takes focus after its first frame.
  *
  * <p>With the system property {@code droiduin.dump_views=1}, the hierarchy (class, id,
  * window bounds) is logged after the first layout.
@@ -55,6 +58,8 @@ public final class ViewRoot implements ViewParent {
     private boolean mDirty;
     private boolean mInLayout;
     private boolean mWindowFocusReported;
+    /** An unhandled Escape press went on as Back; its release does too. */
+    private boolean mBackFallback;
     private ArrayList<View> mLayoutRequesters;
 
     /** A root for {@code view}, sized {@code width} x {@code height} px until told otherwise. */
@@ -81,6 +86,7 @@ public final class ViewRoot implements ViewParent {
         mFrames.remove(Frames.CALLBACK_TRAVERSAL, mTraversalRunnable, null);
         mTraversalScheduled = false;
         if (!mFirst) {
+            ViewAccess.get().dispatchOnWindowAttachedChange(mAttachInfo.treeObserver, false);
             ViewAccess.get().dispatchDetachedFromWindow(mView);
         }
         ViewAccess.get().assignParent(mView, null);
@@ -130,6 +136,7 @@ public final class ViewRoot implements ViewParent {
             mAttachInfo.keyDispatchState.reset();
         }
         mView.dispatchWindowFocusChanged(hasFocus);
+        ViewAccess.get().dispatchOnWindowFocusChange(mAttachInfo.treeObserver, hasFocus);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -167,6 +174,7 @@ public final class ViewRoot implements ViewParent {
         final boolean first = mFirst;
         if (first) {
             ViewAccess.get().dispatchAttachedToWindow(mView, mAttachInfo);
+            ViewAccess.get().dispatchOnWindowAttachedChange(mAttachInfo.treeObserver, true);
             mLayoutRequested = true;
         }
         if (mLayoutRequested) {
@@ -196,9 +204,15 @@ public final class ViewRoot implements ViewParent {
                         + (end - start) / 1000 + " us");
                 dump(mView, 0, new int[2], mView.getResources());
             }
+            mAttachInfo.treeObserver.dispatchOnGlobalLayout();
         }
         if (mDirty) {
-            draw();
+            if (mAttachInfo.treeObserver.dispatchOnPreDraw()) {
+                // A listener canceled this draw: try again next frame.
+                scheduleTraversals();
+            } else {
+                draw();
+            }
         }
         if (first) {
             mFirst = false;
@@ -219,6 +233,11 @@ public final class ViewRoot implements ViewParent {
 
     private void draw() {
         mDirty = false;
+        if (mAttachInfo.viewScrollChanged) {
+            mAttachInfo.viewScrollChanged = false;
+            ViewAccess.get().dispatchOnScrollChanged(mAttachInfo.treeObserver);
+        }
+        mAttachInfo.treeObserver.dispatchOnDraw();
         final FrameSink sink = mSink;
         if (sink == null) {
             if (!sLoggedNoSink) {
@@ -305,9 +324,22 @@ public final class ViewRoot implements ViewParent {
     }
 
     /**
+     * Delivers a generic motion event to the window: hover and scroll go to the view under
+     * the pointer, other sources to the focused view.
+     */
+    public boolean dispatchGenericMotion(MotionEvent event) {
+        if (!mAdded || mFirst) {
+            return false;
+        }
+        return mView.dispatchGenericMotionEvent(event);
+    }
+
+    /**
      * Delivers a key event to the window (AOSP's post-IME stages): navigation keys leave
      * touch mode, then the event goes to the Activity and the focused view, and unhandled
-     * arrows and tab move focus.
+     * arrows and tab move focus. An unhandled Escape is delivered again as Back with
+     * {@code FLAG_FALLBACK} (the {@code ESCAPE -> fallback BACK} of Android's key character
+     * map), so apps can use Escape and it still closes the ones that don't.
      */
     public boolean dispatchKey(KeyEvent event) {
         if (!mAdded || mFirst) {
@@ -316,10 +348,32 @@ public final class ViewRoot implements ViewParent {
         if (checkForLeavingTouchModeAndConsume(event)) {
             return true;
         }
-        if (mView.dispatchKeyEvent(event)) {
-            return true;
+        final boolean handled = mView.dispatchKeyEvent(event) || performFocusNavigation(event);
+        if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE) {
+            return fallbackToBack(event, handled);
         }
-        return performFocusNavigation(event);
+        return handled;
+    }
+
+    private boolean fallbackToBack(KeyEvent event, boolean handled) {
+        final int action = event.getAction();
+        if (action == KeyEvent.ACTION_DOWN) {
+            if (event.getRepeatCount() == 0) {
+                mBackFallback = !handled && event.hasNoModifiers();
+            }
+            if (!mBackFallback) {
+                return handled;
+            }
+        } else if (action == KeyEvent.ACTION_UP && mBackFallback) {
+            mBackFallback = false;
+        } else {
+            return handled;
+        }
+        final KeyEvent back = new KeyEvent(event.getDownTime(), event.getEventTime(), action,
+                KeyEvent.KEYCODE_BACK, event.getRepeatCount(), event.getMetaState(),
+                event.getDeviceId(), event.getScanCode(),
+                event.getFlags() | KeyEvent.FLAG_FALLBACK, event.getSource());
+        return mView.dispatchKeyEvent(back) || handled;
     }
 
     private boolean checkForLeavingTouchModeAndConsume(KeyEvent event) {
@@ -366,6 +420,7 @@ public final class ViewRoot implements ViewParent {
             return false;
         }
         mAttachInfo.inTouchMode = inTouchMode;
+        ViewAccess.get().dispatchOnTouchModeChanged(mAttachInfo.treeObserver, inTouchMode);
         final View focused = mView.findFocus();
         if (inTouchMode) {
             if (focused != null && !focused.isFocusableInTouchMode()) {
