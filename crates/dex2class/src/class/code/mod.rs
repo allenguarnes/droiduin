@@ -131,8 +131,9 @@ enum Op {
     },
 }
 
+/// One JVM instruction with symbolic operands, and its operand stack effect.
 #[derive(Debug)]
-struct Insn {
+struct JInsn {
     op: Op,
     pops: u16,
     pushes: u16,
@@ -157,7 +158,7 @@ pub struct CodeBuilder<'a> {
     pool: &'a mut ConstantPool,
     /// Class file major version; frames are kept and encoded from 50 on.
     version: u16,
-    insns: Vec<Insn>,
+    insns: Vec<JInsn>,
     /// Instruction index each label is bound to.
     labels: Vec<Option<usize>>,
     handlers: Vec<Handler>,
@@ -189,7 +190,7 @@ impl<'a> CodeBuilder<'a> {
     fn plain(&mut self, b: &[u8], pops: u16, pushes: u16) {
         let mut bytes = [0u8; 6];
         bytes[..b.len()].copy_from_slice(b);
-        self.insns.push(Insn {
+        self.insns.push(JInsn {
             op: Op::Plain {
                 bytes,
                 len: b.len() as u8,
@@ -473,7 +474,7 @@ impl<'a> CodeBuilder<'a> {
     // ---- control flow ----
 
     fn branch(&mut self, opcode: u8, target: Label, pops: u16) {
-        self.insns.push(Insn {
+        self.insns.push(JInsn {
             op: Op::Branch { opcode, target },
             pops,
             pushes: 0,
@@ -516,7 +517,7 @@ impl<'a> CodeBuilder<'a> {
             targets: targets.to_vec(),
             default,
         };
-        self.insns.push(Insn {
+        self.insns.push(JInsn {
             op,
             pops: 1,
             pushes: 0,
@@ -530,7 +531,7 @@ impl<'a> CodeBuilder<'a> {
         if pairs.windows(2).any(|w| w[0].0 == w[1].0) {
             return self.fail("lookupswitch has duplicate keys");
         }
-        self.insns.push(Insn {
+        self.insns.push(JInsn {
             op: Op::LookupSwitch { pairs, default },
             pops: 1,
             pushes: 0,
