@@ -72,6 +72,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private static final int ELLIPSIZE_END = 3;
 
     private CharSequence mText = "";
+    private android.text.Editable.Factory mEditableFactory =
+            android.text.Editable.Factory.getInstance();
+    private android.text.Spannable.Factory mSpannableFactory =
+            android.text.Spannable.Factory.getInstance();
+    private java.util.ArrayList<android.text.TextWatcher> mListeners;
+    private ChangeWatcher mChangeWatcher;
+    private boolean mCursorVisible = true;
     private CharSequence mHint;
     private ColorStateList mTextColor;
     private ColorStateList mHintTextColor;
@@ -179,8 +186,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
         if (mTextColor == null) {
             mTextColor = ColorStateList.valueOf(0xFF000000);
         }
-        mText = text != null ? text : "";
         updateTextColors();
+        setText(text);
     }
 
     private void readTextAppearance(TypedArray a, int size, int color, int hint) {
@@ -214,8 +221,103 @@ public class TextView extends android.view.View implements android.view.ViewTree
         if (text == null) {
             text = "";
         }
+        if (type == BufferType.EDITABLE || getDefaultEditable()) {
+            text = mEditableFactory.newEditable(text);
+        } else if (type == BufferType.SPANNABLE) {
+            text = mSpannableFactory.newSpannable(text);
+        }
+        final CharSequence old = mText;
+        final int oldLength = old.length();
+        sendBeforeTextChanged(old, 0, oldLength, text.length());
+        if (old instanceof android.text.Spannable sp && mChangeWatcher != null) {
+            sp.removeSpan(mChangeWatcher);
+        }
         mText = text;
+        if (text instanceof android.text.Spannable sp) {
+            if (mChangeWatcher == null) {
+                mChangeWatcher = new ChangeWatcher();
+            }
+            // As on Android: the watcher spans the text and runs after other watchers.
+            sp.setSpan(mChangeWatcher, 0, text.length(), android.text.Spanned.SPAN_INCLUSIVE_INCLUSIVE
+                    | (100 << android.text.Spanned.SPAN_PRIORITY_SHIFT));
+            if (text instanceof android.text.Editable) {
+                // ArrowKeyMovementMethod.initialize: the cursor starts at the beginning.
+                android.text.Selection.setSelection(sp, 0);
+            }
+        }
         textChanged();
+        sendOnTextChanged(text, 0, oldLength, text.length());
+        sendAfterTextChanged(text);
+    }
+
+    private void sendBeforeTextChanged(CharSequence text, int start, int before, int after) {
+        if (mListeners != null) {
+            for (int i = 0; i < mListeners.size(); i++) {
+                mListeners.get(i).beforeTextChanged(text, start, before, after);
+            }
+        }
+    }
+
+    private void sendOnTextChanged(CharSequence text, int start, int before, int after) {
+        if (mListeners != null) {
+            for (int i = 0; i < mListeners.size(); i++) {
+                mListeners.get(i).onTextChanged(text, start, before, after);
+            }
+        }
+    }
+
+    private void sendAfterTextChanged(CharSequence text) {
+        if (mListeners != null && text instanceof android.text.Editable e) {
+            for (int i = 0; i < mListeners.size(); i++) {
+                mListeners.get(i).afterTextChanged(e);
+            }
+        }
+    }
+
+    /**
+     * Watches editable text (AOSP {@code TextView.ChangeWatcher}): edits relayout and reach
+     * the {@link android.text.TextWatcher}s, selection moves redraw the cursor.
+     */
+    private final class ChangeWatcher implements android.text.TextWatcher,
+            android.text.SpanWatcher {
+        @Override
+        public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            sendBeforeTextChanged(s, start, count, after);
+        }
+
+        @Override
+        public void onTextChanged(CharSequence s, int start, int before, int count) {
+            textChanged();
+            sendOnTextChanged(s, start, before, count);
+        }
+
+        @Override
+        public void afterTextChanged(android.text.Editable s) {
+            sendAfterTextChanged(s);
+        }
+
+        @Override
+        public void onSpanAdded(android.text.Spannable text, Object what, int start, int end) {
+            spanChanged(what);
+        }
+
+        @Override
+        public void onSpanRemoved(android.text.Spannable text, Object what, int start, int end) {
+            spanChanged(what);
+        }
+
+        @Override
+        public void onSpanChanged(android.text.Spannable text, Object what, int ostart, int oend,
+                int nstart, int nend) {
+            spanChanged(what);
+        }
+
+        private void spanChanged(Object what) {
+            if (what == android.text.Selection.SELECTION_END
+                    || what == android.text.Selection.SELECTION_START) {
+                invalidate();
+            }
+        }
     }
 
     public final void setText(char[] text, int start, int len) {
@@ -238,8 +340,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
     }
 
     public void append(CharSequence text, int start, int end) {
-        setText(new StringBuilder(mText.length() + end - start).append(mText)
-                .append(text, start, end).toString());
+        if (!(mText instanceof android.text.Editable)) {
+            setText(mText, BufferType.EDITABLE);
+        }
+        ((android.text.Editable) mText).append(text, start, end);
     }
 
     public CharSequence getHint() {
@@ -632,7 +736,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
 
     @Override
     protected void onDraw(android.graphics.Canvas canvas) {
-        if (displayText().length() == 0) {
+        if (displayText().length() == 0 && !(mText instanceof android.text.Editable && isFocused())) {
             return;
         }
         ensureLayout();
@@ -647,14 +751,35 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 getScrollY() + getHeight() - getPaddingBottom());
         canvas.translate(left, top + verticalOffset());
         mLayout.draw(canvas);
+        drawCursor(canvas, paint);
         canvas.restoreToCount(saveCount);
+    }
+
+    /** A steady insertion cursor in focused editable text (no blinking or selection yet). */
+    private void drawCursor(android.graphics.Canvas canvas, TextPaint paint) {
+        if (!mCursorVisible || !(mText instanceof android.text.Editable) || !isFocused()) {
+            return;
+        }
+        final int offset = android.text.Selection.getSelectionEnd(mText);
+        if (offset < 0) {
+            return;
+        }
+        final int line = mLayout.getLineForOffset(offset);
+        final float x = mLayout.getPrimaryHorizontal(offset);
+        final float width = Math.max(1f, 2f * getResources().getDisplayMetrics().density);
+        paint.setColor(mCurTextColor);
+        canvas.drawRect(x, mLayout.getLineTop(line), x + width, mLayout.getLineBottom(line),
+                paint);
     }
 
     public enum BufferType {
         NORMAL, SPANNABLE, EDITABLE;
     }
     public void addTextChangedListener(android.text.TextWatcher p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#addTextChangedListener(android.text.TextWatcher)");
+        if (mListeners == null) {
+            mListeners = new java.util.ArrayList<>();
+        }
+        mListeners.add(p0);
     }
     public void beginBatchEdit() {
         throw new droiduin.NotImplemented("android.widget.TextView#beginBatchEdit()");
@@ -744,13 +869,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getCustomSelectionActionModeCallback()");
     }
     protected boolean getDefaultEditable() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getDefaultEditable()");
+        return false;
     }
     protected android.text.method.MovementMethod getDefaultMovementMethod() {
         throw new droiduin.NotImplemented("android.widget.TextView#getDefaultMovementMethod()");
     }
     public android.text.Editable getEditableText() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getEditableText()");
+        return mText instanceof android.text.Editable e ? e : null;
     }
     public CharSequence getError() {
         throw new droiduin.NotImplemented("android.widget.TextView#getError()");
@@ -882,10 +1007,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getSearchResultHighlights()");
     }
     public int getSelectionEnd() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getSelectionEnd()");
+        return android.text.Selection.getSelectionEnd(mText);
     }
     public int getSelectionStart() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getSelectionStart()");
+        return android.text.Selection.getSelectionStart(mText);
     }
     public int getShadowColor() {
         throw new droiduin.NotImplemented("android.widget.TextView#getShadowColor()");
@@ -969,13 +1094,15 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getUseBoundsForWidth()");
     }
     public boolean hasSelection() {
-        throw new droiduin.NotImplemented("android.widget.TextView#hasSelection()");
+        int start = getSelectionStart();
+        int end = getSelectionEnd();
+        return start >= 0 && end > 0 && start != end;
     }
     public boolean isAllCaps() {
         throw new droiduin.NotImplemented("android.widget.TextView#isAllCaps()");
     }
     public boolean isCursorVisible() {
-        throw new droiduin.NotImplemented("android.widget.TextView#isCursorVisible()");
+        return mCursorVisible;
     }
     public boolean isElegantTextHeight() {
         throw new droiduin.NotImplemented("android.widget.TextView#isElegantTextHeight()");
@@ -1038,7 +1165,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#onTextContextMenuItem(int)");
     }
     public void removeTextChangedListener(android.text.TextWatcher p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#removeTextChangedListener(android.text.TextWatcher)");
+        if (mListeners != null) {
+            mListeners.remove(p0);
+        }
     }
     public void setAllCaps(boolean p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setAllCaps(boolean)");
@@ -1089,7 +1218,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setCompoundDrawablesWithIntrinsicBounds(android.graphics.drawable.Drawable,android.graphics.drawable.Drawable,android.graphics.drawable.Drawable,android.graphics.drawable.Drawable)");
     }
     public void setCursorVisible(boolean p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setCursorVisible(boolean)");
+        if (mCursorVisible != p0) {
+            mCursorVisible = p0;
+            invalidate();
+        }
     }
     public void setCustomInsertionActionModeCallback(android.view.ActionMode.Callback p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setCustomInsertionActionModeCallback(android.view.ActionMode.Callback)");
@@ -1098,7 +1230,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setCustomSelectionActionModeCallback(android.view.ActionMode.Callback)");
     }
     public final void setEditableFactory(android.text.Editable.Factory p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setEditableFactory(android.text.Editable.Factory)");
+        mEditableFactory = p0;
+        setText(mText);
     }
     public void setElegantTextHeight(boolean p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setElegantTextHeight(boolean)");
@@ -1269,7 +1402,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setShowSoftInputOnFocus(boolean)");
     }
     public final void setSpannableFactory(android.text.Spannable.Factory p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setSpannableFactory(android.text.Spannable.Factory)");
+        mSpannableFactory = p0;
+        setText(mText);
     }
     public void setTextAppearance(int p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setTextAppearance(int)");
