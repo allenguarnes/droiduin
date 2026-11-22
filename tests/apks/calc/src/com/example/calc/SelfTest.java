@@ -117,7 +117,14 @@ final class SelfTest {
         } else if (step.equals("unhover")) {
             hover(mActivity.findViewById(R.id.display));
         } else if (step.equals("scroll")) {
-            scroll();
+            afterLayout(new Runnable() {
+                @Override
+                public void run() {
+                    scroll();
+                    next();
+                }
+            });
+            return; // continues once the display is laid out with its current text
         } else if (step.startsWith("resize:")) {
             resize(step.substring(7));
             return; // continues after the relayout
@@ -345,6 +352,34 @@ final class SelfTest {
                     .append(location[1] + v.getHeight()).append(']');
         }
         Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * Runs {@code then} once no layout is pending. Steps run between frames, so views can
+     * still have the geometry of an earlier text (the display's height depends on it) until
+     * the next traversal; hit testing and getLocationInWindow both use that geometry.
+     */
+    private void afterLayout(final Runnable then) {
+        final View decor = mActivity.getWindow().getDecorView();
+        if (!decor.isLayoutRequested()) {
+            then.run();
+            return;
+        }
+        final ViewTreeObserver observer = decor.getViewTreeObserver();
+        observer.addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override
+            public void onGlobalLayout() {
+                final ViewTreeObserver.OnGlobalLayoutListener self = this;
+                // Listeners can't be removed while the layout dispatches.
+                decor.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        observer.removeOnGlobalLayoutListener(self);
+                        then.run();
+                    }
+                });
+            }
+        });
     }
 
     private void cancelOneDraw() {
