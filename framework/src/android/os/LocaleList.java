@@ -8,7 +8,18 @@ import java.util.Locale;
  * subtags and region distance. Parceling is not implemented.
  */
 public final class LocaleList implements android.os.Parcelable {
-    public static final android.os.Parcelable.Creator<android.os.LocaleList> CREATOR = null;
+    public static final android.os.Parcelable.Creator<android.os.LocaleList> CREATOR =
+            new android.os.Parcelable.Creator<LocaleList>() {
+                @Override
+                public LocaleList createFromParcel(android.os.Parcel source) {
+                    return forLanguageTags(source.readString());
+                }
+
+                @Override
+                public LocaleList[] newArray(int size) {
+                    return new LocaleList[size];
+                }
+            };
     private static final Locale[] EMPTY = new Locale[0];
     private static final LocaleList EMPTY_LIST = new LocaleList();
     private static LocaleList sDefault;
@@ -137,8 +148,8 @@ public final class LocaleList implements android.os.Parcelable {
         return b.toString();
     }
 
-    public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.os.LocaleList#writeToParcel(android.os.Parcel,int)");
+    public void writeToParcel(android.os.Parcel dest, int flags) {
+        dest.writeString(toLanguageTags());
     }
 
     @Override

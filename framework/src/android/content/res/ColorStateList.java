@@ -31,7 +31,24 @@ import java.util.Arrays;
  * no {@code android:lStar} modulation, no parceling.
  */
 public class ColorStateList implements android.os.Parcelable {
-    public static final android.os.Parcelable.Creator<android.content.res.ColorStateList> CREATOR = null;
+    public static final android.os.Parcelable.Creator<android.content.res.ColorStateList> CREATOR =
+            new android.os.Parcelable.Creator<ColorStateList>() {
+                @Override
+                public ColorStateList createFromParcel(android.os.Parcel source) {
+                    final int n = source.readInt();
+                    final int[][] stateSpecs = new int[n][];
+                    for (int i = 0; i < n; i++) {
+                        stateSpecs[i] = source.createIntArray();
+                    }
+                    final int[] colors = source.createIntArray();
+                    return new ColorStateList(stateSpecs, colors);
+                }
+
+                @Override
+                public ColorStateList[] newArray(int size) {
+                    return new ColorStateList[size];
+                }
+            };
 
     private static final int DEFAULT_COLOR = 0xFFFF0000; // Color.RED
     private static final int MAGENTA = 0xFFFF00FF;
@@ -231,8 +248,13 @@ public class ColorStateList implements android.os.Parcelable {
     public android.content.res.ColorStateList withLStar(float p0) {
         throw new droiduin.NotImplemented("android.content.res.ColorStateList#withLStar(float)");
     }
-    public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.res.ColorStateList#writeToParcel(android.os.Parcel,int)");
+    public void writeToParcel(android.os.Parcel dest, int flags) {
+        final int n = mStateSpecs.length;
+        dest.writeInt(n);
+        for (int i = 0; i < n; i++) {
+            dest.writeIntArray(mStateSpecs[i]);
+        }
+        dest.writeIntArray(mColors);
     }
 
     @Override

@@ -76,6 +76,7 @@ public class MainActivity extends Activity {
                 pointerIcons();
                 autoSize();
                 viewStubs();
+                textAppearanceSpans();
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
             }
@@ -248,6 +249,52 @@ public class MainActivity extends Activity {
         } catch (IllegalStateException e) {
             sb.append(" detached=IllegalState");
         }
+        Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * TextAppearanceSpan from an app style and a framework one (theme color resolved), applied
+     * to a paint, explicit values, and a parcel round trip.
+     */
+    private void textAppearanceSpans() {
+        StringBuilder sb = new StringBuilder("appearance");
+        android.text.style.TextAppearanceSpan span =
+                new android.text.style.TextAppearanceSpan(this, R.style.SpanAppearance);
+        android.text.TextPaint paint = new android.text.TextPaint();
+        span.updateDrawState(paint);
+        sb.append(" family=").append(span.getFamily()).append(" style=")
+                .append(span.getTextStyle()).append(" size=").append(span.getTextSize())
+                .append(" color=").append(Integer.toHexString(span.getTextColor()
+                        .getDefaultColor()))
+                .append(" locales=").append(span.getTextLocales())
+                .append(" paint size=").append(paint.getTextSize())
+                .append(" color=").append(Integer.toHexString(paint.getColor()))
+                .append(" link=").append(Integer.toHexString(paint.linkColor))
+                .append(" fakeBold=").append(paint.isFakeBoldText())
+                .append(" spacing=").append(paint.getLetterSpacing())
+                .append(" features=").append(paint.getFontFeatureSettings())
+                .append(" shadow=").append(paint.getShadowLayerRadius()).append(',')
+                .append(paint.getShadowLayerDx()).append(',').append(paint.getShadowLayerDy())
+                .append(',').append(Integer.toHexString(paint.getShadowLayerColor()));
+        android.text.style.TextAppearanceSpan large = new android.text.style.TextAppearanceSpan(
+                this, android.R.style.TextAppearance_Large);
+        sb.append(" large size=").append(large.getTextSize()).append(" color=")
+                .append(large.getTextColor() != null);
+        android.text.style.TextAppearanceSpan plain = new android.text.style.TextAppearanceSpan(
+                "serif", android.graphics.Typeface.ITALIC, 30,
+                android.content.res.ColorStateList.valueOf(0xff445566), null);
+        android.os.Parcel parcel = android.os.Parcel.obtain();
+        span.writeToParcel(parcel, 0);
+        parcel.setDataPosition(0);
+        android.text.style.TextAppearanceSpan back =
+                new android.text.style.TextAppearanceSpan(parcel);
+        parcel.recycle();
+        sb.append(" plain=").append(plain.getFamily()).append(',').append(plain.getTextStyle())
+                .append(',').append(plain.getTextSize()).append(" parcel=")
+                .append(back.getTextSize()).append(',').append(back.getFamily()).append(',')
+                .append(Integer.toHexString(back.getTextColor().getDefaultColor())).append(',')
+                .append(back.getTextLocales()).append(',').append(back.getLetterSpacing())
+                .append(" type=").append(span.getSpanTypeId());
         Log.d(TAG, sb.toString());
     }
 
