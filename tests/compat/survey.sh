@@ -9,7 +9,8 @@
 #   translate-fail       install left no classes.jar
 #   crash-before-window  the app exited without drawing a frame (first failure recorded)
 #   renders              the snapshot was written
-#   renders-broken       snapshot written but >= 98% one color
+#   renders-broken       snapshot written but nearly featureless (Compat blank < 4: fewer
+#                        edge pixels than four lines across the window)
 #   timeout              no frame and no exit within the timeout
 # Then Compat.java scans the translated jar for call sites into framework members that throw
 # droiduin.NotImplemented, Android classes/members framework.jar lacks, and Android-only
@@ -105,8 +106,8 @@ grep -v '^#' tests/compat/apps.tsv | while IFS='	' read -r pkg ver cat sha; do
         failure=$(first_failure "$dir/run.log")
         if [ -f "$snap" ]; then
             outcome=renders
-            frac=$(java tests/compat/Compat.java blank "$snap")
-            awk "BEGIN { exit !($frac >= 0.98) }" && outcome=renders-broken
+            edges=$(java tests/compat/Compat.java blank "$snap")
+            awk "BEGIN { exit !($edges < 4) }" && outcome=renders-broken
         elif [ $code -ge 124 ] && [ $code -le 137 ]; then
             outcome=timeout
         else
