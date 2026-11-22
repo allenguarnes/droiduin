@@ -884,8 +884,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void setShowWhenLocked(boolean p0) {
         throw new droiduin.NotImplemented("android.app.Activity#setShowWhenLocked(boolean)");
     }
+    /** Kept for the task's window; nothing shows it yet (no recents). */
     public void setTaskDescription(android.app.ActivityManager.TaskDescription p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setTaskDescription(android.app.ActivityManager.TaskDescription)");
+        mTaskDescription = new android.app.ActivityManager.TaskDescription(p0);
     }
     public void setTitle(CharSequence title) {
         mTitle = title;
@@ -1075,6 +1076,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private Application mApplication;
     private android.content.Intent mIntent;
     private android.content.ComponentName mComponent;
+    /** The last {@link #setTaskDescription}; null until then. */
+    private android.app.ActivityManager.TaskDescription mTaskDescription;
     /** This Activity's manifest entry; null if the manifest lacks it. */
     private android.content.pm.ActivityInfo mActivityInfo;
     private Runnable mFinishRequest;

@@ -360,49 +360,84 @@ public class ActivityManager {
             throw new droiduin.NotImplemented("android.app.ActivityManager.RunningTaskInfo#writeToParcel(android.os.Parcel,int)");
         }
     }
+    /**
+     * What an Activity's task looks like in recents: label, icon and colors, stored as given.
+     * Parceling throws {@link droiduin.NotImplemented}.
+     */
     public static class TaskDescription implements android.os.Parcelable {
         public static final android.os.Parcelable.Creator<android.app.ActivityManager.TaskDescription> CREATOR = null;
+        private String mLabel;
+        private android.graphics.Bitmap mIcon;
+        private int mIconRes;
+        private int mPrimaryColor;
+        private int mBackgroundColor;
+        private int mStatusBarColor;
+        private int mNavigationBarColor;
+
+        private TaskDescription(String label, android.graphics.Bitmap icon, int iconRes,
+                int primaryColor, int backgroundColor, int statusBarColor,
+                int navigationBarColor) {
+            mLabel = label;
+            mIcon = icon;
+            mIconRes = iconRes;
+            mPrimaryColor = primaryColor;
+            mBackgroundColor = backgroundColor;
+            mStatusBarColor = statusBarColor;
+            mNavigationBarColor = navigationBarColor;
+        }
+
+        /** AOSP: primary and background colors must be opaque (or 0, unset). */
+        private static int opaque(int color, String what) {
+            if (color != 0 && android.graphics.Color.alpha(color) != 255) {
+                throw new RuntimeException("A TaskDescription's " + what
+                        + " color should be opaque");
+            }
+            return color;
+        }
+
         @Deprecated public TaskDescription(String p0, int p1, int p2) {
-            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#<init>(java.lang.String,int,int)");
+            this(p0, null, p1, opaque(p2, "primary"), 0, 0, 0);
         }
         @Deprecated public TaskDescription(String p0, int p1) {
-            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#<init>(java.lang.String,int)");
+            this(p0, p1, 0);
         }
         @Deprecated public TaskDescription(String p0) {
-            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#<init>(java.lang.String)");
+            this(p0, null, 0, 0, 0, 0, 0);
         }
         @Deprecated public TaskDescription() {
-            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#<init>()");
+            this((String) null);
         }
         @Deprecated public TaskDescription(String p0, android.graphics.Bitmap p1, int p2) {
-            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#<init>(java.lang.String,android.graphics.Bitmap,int)");
+            this(p0, p1, 0, opaque(p2, "primary"), 0, 0, 0);
         }
         @Deprecated public TaskDescription(String p0, android.graphics.Bitmap p1) {
-            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#<init>(java.lang.String,android.graphics.Bitmap)");
+            this(p0, p1, 0);
         }
         public TaskDescription(android.app.ActivityManager.TaskDescription p0) {
-            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#<init>(android.app.ActivityManager.TaskDescription)");
+            this(p0.mLabel, p0.mIcon, p0.mIconRes, p0.mPrimaryColor, p0.mBackgroundColor,
+                    p0.mStatusBarColor, p0.mNavigationBarColor);
         }
         public int describeContents() {
-            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#describeContents()");
+            return 0;
         }
         public int getBackgroundColor() {
-            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#getBackgroundColor()");
+            return mBackgroundColor;
         }
+        /** The bitmap icon given; a resource icon is not loaded (null), as Android. */
         @Deprecated public android.graphics.Bitmap getIcon() {
-            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#getIcon()");
+            return mIcon;
         }
         public String getLabel() {
-            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#getLabel()");
+            return mLabel;
         }
         public int getNavigationBarColor() {
-            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#getNavigationBarColor()");
+            return mNavigationBarColor;
         }
         public int getPrimaryColor() {
-            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#getPrimaryColor()");
+            return mPrimaryColor;
         }
         public int getStatusBarColor() {
-            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#getStatusBarColor()");
+            return mStatusBarColor;
         }
         public void readFromParcel(android.os.Parcel p0) {
             throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#readFromParcel(android.os.Parcel)");
@@ -410,30 +445,50 @@ public class ActivityManager {
         public void writeToParcel(android.os.Parcel p0, int p1) {
             throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#writeToParcel(android.os.Parcel,int)");
         }
+        @Override
+        public String toString() {
+            return "TaskDescription Label: " + mLabel + " Icon: " + mIcon + " colorPrimary: "
+                    + mPrimaryColor + " colorBackground: " + mBackgroundColor
+                    + " statusBarColor: " + mStatusBarColor + " navigationBarColor: "
+                    + mNavigationBarColor;
+        }
         public static final class Builder {
+            private String mLabel;
+            private int mIconRes;
+            private int mPrimaryColor;
+            private int mBackgroundColor;
+            private int mStatusBarColor;
+            private int mNavigationBarColor;
+
             public Builder() {
-                throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription.Builder#<init>()");
             }
             public android.app.ActivityManager.TaskDescription build() {
-                throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription.Builder#build()");
+                return new TaskDescription(mLabel, null, mIconRes, mPrimaryColor,
+                        mBackgroundColor, mStatusBarColor, mNavigationBarColor);
             }
             public android.app.ActivityManager.TaskDescription.Builder setBackgroundColor(int p0) {
-                throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription.Builder#setBackgroundColor(int)");
+                mBackgroundColor = opaque(p0, "background");
+                return this;
             }
             public android.app.ActivityManager.TaskDescription.Builder setIcon(int p0) {
-                throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription.Builder#setIcon(int)");
+                mIconRes = p0;
+                return this;
             }
             public android.app.ActivityManager.TaskDescription.Builder setLabel(String p0) {
-                throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription.Builder#setLabel(java.lang.String)");
+                mLabel = p0;
+                return this;
             }
             public android.app.ActivityManager.TaskDescription.Builder setNavigationBarColor(int p0) {
-                throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription.Builder#setNavigationBarColor(int)");
+                mNavigationBarColor = p0;
+                return this;
             }
             public android.app.ActivityManager.TaskDescription.Builder setPrimaryColor(int p0) {
-                throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription.Builder#setPrimaryColor(int)");
+                mPrimaryColor = opaque(p0, "primary");
+                return this;
             }
             public android.app.ActivityManager.TaskDescription.Builder setStatusBarColor(int p0) {
-                throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription.Builder#setStatusBarColor(int)");
+                mStatusBarColor = p0;
+                return this;
             }
         }
     }

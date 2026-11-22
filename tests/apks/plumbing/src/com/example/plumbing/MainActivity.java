@@ -1266,6 +1266,27 @@ public class MainActivity extends Activity {
                 .append(" owner=").append(dpm.isDeviceOwnerApp(getPackageName())).append(',')
                 .append(dpm.isProfileOwnerApp(getPackageName()))
                 .append(" quality=").append(dpm.getPasswordQuality(admin));
+        android.app.ActivityManager.TaskDescription td =
+                new android.app.ActivityManager.TaskDescription.Builder().setLabel("L")
+                        .setPrimaryColor(0xff112233).setBackgroundColor(0xff445566)
+                        .setStatusBarColor(0x80000001).setNavigationBarColor(2).setIcon(7)
+                        .build();
+        setTaskDescription(td);
+        android.app.ActivityManager.TaskDescription copy =
+                new android.app.ActivityManager.TaskDescription(td);
+        sb.append(" task ").append(copy.getLabel()).append(' ')
+                .append(Integer.toHexString(copy.getPrimaryColor())).append(' ')
+                .append(Integer.toHexString(copy.getBackgroundColor())).append(' ')
+                .append(Integer.toHexString(copy.getStatusBarColor())).append(' ')
+                .append(copy.getNavigationBarColor()).append(" icon=").append(copy.getIcon())
+                .append(" old=").append(new android.app.ActivityManager.TaskDescription("O",
+                        null, 0xff000000).getLabel());
+        try {
+            new android.app.ActivityManager.TaskDescription("T", 0, 0x10ffffff);
+            sb.append(" translucent=ok");
+        } catch (RuntimeException e) {
+            sb.append(" translucent=").append(e.getMessage().replace('\'', '`'));
+        }
         Log.d(TAG, sb.toString());
     }
 
