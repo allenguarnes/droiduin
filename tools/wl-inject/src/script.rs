@@ -51,6 +51,7 @@ pub enum Step {
     WaitLog(Regex, u64),
     WaitExit(u64),
     Screenshot(PathBuf),
+    Resize(i32, i32),
     ExpectPixel {
         x: i32,
         y: i32,
@@ -147,6 +148,7 @@ fn parse_step(w: &[String]) -> Result<Step, String> {
             Step::Type(args.first().cloned().ok_or("missing text")?),
         ),
         "wait" => (1, 1, Step::Wait(ms(0, None)?)),
+        "resize" => (2, 2, Step::Resize(n(0)?, n(1)?)),
         "wait-log" => {
             let re = args.first().ok_or("missing regex")?;
             let re = Regex::new(re).map_err(|e| format!("bad regex: {e}"))?;
