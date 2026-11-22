@@ -19,6 +19,7 @@ mod activity;
 mod android;
 mod bionic;
 mod bitmap;
+mod choreographer;
 mod dl;
 mod egl;
 mod input;
@@ -80,7 +81,8 @@ fn platform() -> Option<&'static Platform> {
 /// Binds the natives of the framework classes the native glue calls into.
 pub(crate) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     activity::register(env)?;
-    input::register(env)
+    input::register(env)?;
+    choreographer::register(env)
 }
 
 /// A bionic system library, and the host library that implements its ABI, if any.
@@ -170,6 +172,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| activity::lookup(name))
         .or_else(|| looper::lookup(name))
         .or_else(|| input::lookup(name))
+        .or_else(|| choreographer::lookup(name))
         .or_else(|| egl::lookup(name))
         .or_else(|| opensles::lookup(name))
     {
