@@ -137,6 +137,7 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/location/{Criteria,Address,LocationListener,GnssStatus}.java  frameworks/base location/java/android/location/
   framework/src/android/location/Location.java              frameworks/base core/java/android/location/Location.java
   framework/src/android/util/XmlPullAttributes.java         frameworks/base core/java/android/util/XmlPullAttributes.java (+ XmlUtils value conversions)
+  framework/src/android/view/inputmethod/BaseInputConnection.java  frameworks/base core/java/android/view/inputmethod/BaseInputConnection.java
 
 Fonts fetched at build time by framework/fonts/build.sh (not committed) are AOSP's
 Roboto (Apache-2.0, external/roboto-fonts) and Droid Sans Mono (Apache-2.0,
