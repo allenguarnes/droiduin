@@ -33,6 +33,7 @@ mod sem;
 mod sensor;
 mod signal;
 mod stdio;
+mod vulkan;
 mod window;
 
 use std::{
@@ -65,6 +66,8 @@ pub(crate) struct Platform {
     pub egl_swap_interval: fn(usize, i32) -> u32,
     pub egl_terminate: fn(usize) -> u32,
     pub egl_error: fn() -> i32,
+    /// Droiduin's `wl_display*`, 0 when headless (Vulkan surfaces).
+    pub wl_display: fn() -> usize,
     /// Has the calling (main) thread's `MessageQueue` run `f` whenever `fd` is readable;
     /// false if it cannot.
     pub watch_main_fd: fn(&mut JNIEnv, RawFd, fn()) -> bool,
@@ -103,7 +106,7 @@ const fn sys(name: &'static str, host: Option<&'static str>) -> SystemLib {
 }
 
 /// The NDK's stable system libraries that apps link against and we provide.
-static SYSTEM_LIBS: [SystemLib; 14] = [
+static SYSTEM_LIBS: [SystemLib; 15] = [
     sys("libc.so", Some("libc.so.6")),
     sys("libm.so", Some("libm.so.6")),
     // glibc 2.34+ has dlopen and friends in libc; ours come from the translated table.
@@ -123,6 +126,8 @@ static SYSTEM_LIBS: [SystemLib; 14] = [
     sys("libGLESv2.so", Some("libGLESv2.so.2")),
     sys("libGLESv3.so", Some("libGLESv2.so.2")),
     sys("libOpenSLES.so", None),
+    // The host's Vulkan loader; the Android WSI is translated to Wayland's.
+    sys("libvulkan.so", Some("libvulkan.so.1")),
 ];
 
 /// The system library named `name` (a file name such as `libc.so`).
@@ -178,6 +183,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| choreographer::lookup(name))
         .or_else(|| sensor::lookup(name))
         .or_else(|| egl::lookup(name))
+        .or_else(|| vulkan::lookup(name))
         .or_else(|| opensles::lookup(name))
     {
         return Some(a);

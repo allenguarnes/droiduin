@@ -55,7 +55,10 @@ use self::{
     window::{PENDING, fail},
 };
 pub(super) use self::{
-    display::{config_attribs, default_display, proc_address, set_connection, terminate_display},
+    display::{
+        config_attribs, default_display, proc_address, set_connection, terminate_display,
+        wayland_display,
+    },
     window::{destroy_window, set_swap_interval, swap, take_error, window_surface},
 };
 use super::surface::subsurface;

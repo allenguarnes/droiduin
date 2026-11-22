@@ -48,6 +48,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         egl_swap_interval: egl::set_swap_interval,
         egl_terminate: egl::terminate_display,
         egl_error: egl::take_error,
+        wl_display: egl::wayland_display,
         watch_main_fd,
     });
     env.register_native_methods(
