@@ -637,6 +637,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private android.graphics.PorterDuff.Mode mBackgroundTintMode;
     private android.graphics.drawable.Drawable mForeground;
     private int mForegroundGravity = Gravity.FILL;
+    /** {@link #setScrollBarSize}, or -1 for the system's. */
+    private int mScrollBarSize = -1;
     private CharSequence mContentDescription;
     private int[] mDrawableState;
 
@@ -4243,8 +4245,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public int getScrollBarFadeDuration() {
         throw new droiduin.NotImplemented("android.view.View#getScrollBarFadeDuration()");
     }
+    /** The scroll bar width (stored only: scroll bars are not drawn), by default the system's. */
     public int getScrollBarSize() {
-        throw new droiduin.NotImplemented("android.view.View#getScrollBarSize()");
+        return mScrollBarSize >= 0 ? mScrollBarSize
+                : ViewConfiguration.get(mContext).getScaledScrollBarSize();
     }
     public int getScrollBarStyle() {
         return mScrollBarStyle;
@@ -5337,8 +5341,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setScrollBarFadeDuration(int p0) {
         throw new droiduin.NotImplemented("android.view.View#setScrollBarFadeDuration(int)");
     }
-    public void setScrollBarSize(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setScrollBarSize(int)");
+    public void setScrollBarSize(int scrollBarSize) {
+        mScrollBarSize = scrollBarSize;
     }
     public void setScrollBarStyle(int p0) {
         mScrollBarStyle = p0;
