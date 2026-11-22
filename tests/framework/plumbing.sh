@@ -16,7 +16,8 @@
 # Formatter file sizes, the inert audio and widget services, a Canvas drawing into a bitmap
 # (setBitmap, matrix and clip carried across flushes, immutable bitmap rejected; draws batched
 # until the pixels are read, path/difference clips exact across reads, a worker thread), long
-# colors and color spaces (a long paint color, a drawn shadow layer), IntentFilter
+# colors and color spaces (a long paint color, a drawn shadow layer), the inert telephony,
+# subscription and telecom services, IntentFilter
 # matching, assets (merged listing, streams, a pool thread, openFd on a stored entry and the
 # compressed-entry error), raw resources (openRawResource, android.resource URIs), a font
 # asset (createFromAsset measured in a TextView against Roboto, cached, styled, Font.Builder),
@@ -75,6 +76,7 @@ D/Plumbing: canvas empty=0x0 size=4x4 pixels ff0000ff ffff0000 ffff0000 ff0000ff
 D/Plumbing: compat lru keys=[a, d] size=4 created=CX miss=null removed=33 keys=[] evict:b evict:a drop:d evict:cx LruCache[maxSize=1,hits=1,misses=2,hitRate=33%] strict lax=true old=true relaxed=true back=true vm=true type content=vnd.plumbing/item explicit=text/plain file=null ifNeeded=vnd.plumbing/item,null pathOp intersect=true[2.0,2.0][4.0,4.0] difference=[0.0,0.0][4.0,4.0] union=[0.0,0.0][6.0,6.0] empty=true xor=[0.0,0.0][6.0,6.0] pixels ff00ff00 0 ff00ff00 clock defaults=null,null default=true zone=UTC text=true toolbar T/S menu=2 setActionBar=IllegalState bar=Plumbing,true crashHandler=true
 D/Plumbing: canvas batch many=ff000000,ff0001f3 clip=ffffffff,ffffffff,ffff0000 inSave=ffffffff,ff0000ff after=ffffffff,ffffffff,ff00ff00 gen pending=true flushed=true worker=ff123456,ff123456 errors=0
 D/Plumbing: colors srgb=true red=0.2 argb=ff336699 p3=Display P3,false,true p3red=ffff0000 valueOf=7 convert=Color(0.91748047, 0.20031738, 0.1385498, 1.0, Display P3) linear=0.2140 paint=ffff0000,true,true shadow=1.0,8.0,ff0000ff drawn=ffff0000,e80000ff,0 cleared=0.0
+D/Plumbing: telephony type=0 sim=1 operator=[] line1=null voice=false sms=false country=true sub=true same=true subs=0,0 defaults=-1,-1,-1,-1 from=true dialer=null inCall=false
 D/Plumbing: permissions result 42 [android.permission.CAMERA, android.permission.RECORD_AUDIO] [0, -1] onMain=true
 D/Plumbing: loader 1 finished first@background onMain=true started=true
 D/Plumbing: loader 1 finished second@background onMain=true started=true

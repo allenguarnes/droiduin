@@ -604,6 +604,15 @@ public final class ContextImpl extends Context {
         if (APPWIDGET_SERVICE.equals(name)) {
             return android.appwidget.AppWidgetManager.getInstance(this);
         }
+        if (TELEPHONY_SERVICE.equals(name)) {
+            return android.telephony.TelephonyManager.get();
+        }
+        if (TELEPHONY_SUBSCRIPTION_SERVICE.equals(name)) {
+            return android.telephony.SubscriptionManager.get();
+        }
+        if (TELECOM_SERVICE.equals(name)) {
+            return android.telecom.TelecomManager.get();
+        }
         return USER_SERVICE.equals(name) ? android.os.UserManager.get() : null;
     }
 
@@ -647,6 +656,15 @@ public final class ContextImpl extends Context {
         }
         if (serviceClass == android.appwidget.AppWidgetManager.class) {
             return APPWIDGET_SERVICE;
+        }
+        if (serviceClass == android.telephony.TelephonyManager.class) {
+            return TELEPHONY_SERVICE;
+        }
+        if (serviceClass == android.telephony.SubscriptionManager.class) {
+            return TELEPHONY_SUBSCRIPTION_SERVICE;
+        }
+        if (serviceClass == android.telecom.TelecomManager.class) {
+            return TELECOM_SERVICE;
         }
         return serviceClass == android.content.ClipboardManager.class ? CLIPBOARD_SERVICE : null;
     }

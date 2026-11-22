@@ -212,6 +212,7 @@ public class MainActivity extends Activity {
         compat();
         canvasBatch();
         longColors();
+        telephony();
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
 
@@ -1212,6 +1213,39 @@ public class MainActivity extends Activity {
                 + " linear=" + String.format(java.util.Locale.ROOT, "%.4f", lin[0])
                 + " paint=" + paint + " shadow=" + shadow + " cleared="
                 + p.getShadowLayerRadius());
+    }
+
+    /** The inert phone, subscription and telecom services. */
+    private void telephony() {
+        android.telephony.TelephonyManager tm =
+                (android.telephony.TelephonyManager) getSystemService(TELEPHONY_SERVICE);
+        tm.listen(new android.telephony.PhoneStateListener() {
+            @Override
+            public void onCallStateChanged(int state, String number) {
+                Log.d(TAG, "telephony unexpected call state");
+            }
+        }, android.telephony.PhoneStateListener.LISTEN_CALL_STATE);
+        android.telephony.SubscriptionManager sm =
+                getSystemService(android.telephony.SubscriptionManager.class);
+        sm.addOnSubscriptionsChangedListener(
+                new android.telephony.SubscriptionManager.OnSubscriptionsChangedListener());
+        android.telecom.TelecomManager tc =
+                (android.telecom.TelecomManager) getSystemService(TELECOM_SERVICE);
+        Log.d(TAG, "telephony type=" + tm.getPhoneType() + " sim=" + tm.getSimState()
+                + " operator=[" + tm.getNetworkOperatorName() + "] line1=" + tm.getLine1Number()
+                + " voice=" + tm.isVoiceCapable() + " sms=" + tm.isSmsCapable() + " country="
+                + tm.getNetworkCountryIso().equals(java.util.Locale.getDefault().getCountry()
+                        .toLowerCase(java.util.Locale.ROOT))
+                + " sub=" + (tm.createForSubscriptionId(3) == tm)
+                + " same=" + (getSystemService(android.telephony.TelephonyManager.class) == tm)
+                + " subs=" + sm.getActiveSubscriptionInfoList().size() + ","
+                + sm.getActiveSubscriptionInfoCount() + " defaults="
+                + android.telephony.SubscriptionManager.getDefaultSubscriptionId() + ","
+                + android.telephony.SubscriptionManager.getDefaultSmsSubscriptionId() + ","
+                + android.telephony.SubscriptionManager.getDefaultVoiceSubscriptionId() + ","
+                + android.telephony.SubscriptionManager.getDefaultDataSubscriptionId()
+                + " from=" + (android.telephony.SubscriptionManager.from(this) == sm)
+                + " dialer=" + tc.getDefaultDialerPackage() + " inCall=" + tc.isInCall());
     }
 
     // ---- shortcuts ----
