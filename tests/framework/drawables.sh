@@ -11,7 +11,7 @@
 # (Canvases.java): regions, xfermodes, Matrix math (SkMatrix results), a Canvas drawing into a
 # bitmap (matrix and clip across flushes, immutable bitmap rejected, asShared; batched draws, exact clips
 # across reads, a worker thread), long colors and color spaces (a long paint color, a drawn
-# shadow layer), Path.op; level drawables from XML (<rotate>, <clip>, <scale>, <level-list>)
+# shadow layer), Path.op, ColorMatrix (concat order, rotate, YUV, its filter's pixels); level drawables from XML (<rotate>, <clip>, <scale>, <level-list>)
 # drawn at several levels and probed (Levels.java). New Canvas/Bitmap/Paint/Path/Matrix/Color checks go in
 # Canvases.java; drawable, resource and RenderNode checks in MainActivity. Prints the app's
 # decode, cache, bitmap replay and canvas batch timings.
@@ -102,6 +102,7 @@ D/Drawables: canvas empty=0x0 size=4x4 pixels ff0000ff ffff0000 ffff0000 ff0000f
 D/Drawables: canvas batch many=ff000000,ff0001f3 clip=ffffffff,ffffffff,ffff0000 inSave=ffffffff,ff0000ff after=ffffffff,ffffffff,ff00ff00 gen pending=true flushed=true worker=ff123456,ff123456 errors=0
 D/Drawables: colors srgb=true red=0.2 argb=ff336699 p3=Display P3,false,true p3red=ffff0000 valueOf=7 convert=Color(0.91748047, 0.20031738, 0.1385498, 1.0, Display P3) linear=0.2140 paint=ffff0000,true,true shadow=1.0,8.0,ff0000ff drawn=ffff0000,e80000ff,0 cleared=0.0
 D/Drawables: pathOp intersect=true[2.0,2.0][4.0,4.0] difference=[0.0,0.0][4.0,4.0] union=[0.0,0.0][6.0,6.0] empty=true xor=[0.0,0.0][6.0,6.0] pixels ff00ff00 0 ff00ff00
+D/Drawables: colorMatrix post=2.0,10.0 pre=2.0,20.0 rotate=1,-1 yuvRoundTrip=true equals=true pixels ff363636 ff008000 ff00ffff get=true
 D/Drawables: levels rotate from=0.0 to=180.0 pivot=0.5,0.5 rel=true,true 0=rb 5000=rb 10000=br
 D/Drawables: levels clip ClipDrawable 0=00 5000=g0 10000=gg
 D/Drawables: levels scale ScaleDrawable 0=00 5000=g0 10000=gg

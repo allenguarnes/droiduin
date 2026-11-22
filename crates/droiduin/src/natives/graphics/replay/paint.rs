@@ -374,7 +374,8 @@ fn read_path_effect(rd: &mut Reader, depth: usize) -> R<Option<PathEffect>> {
     })
 }
 
-/// Decodes a color filter record (kind 0 none, 1 blend color + mode).
+/// Decodes a color filter record (kind 0 none, 1 blend color + mode, 2 a row-major 4x5 color
+/// matrix as `ColorMatrix` holds it, translations in 0..255).
 pub(super) fn read_color_filter(rd: &mut Reader) -> R<Option<ColorFilter>> {
     match rd.i()? {
         0 => Ok(None),
@@ -382,6 +383,17 @@ pub(super) fn read_color_filter(rd: &mut Reader) -> R<Option<ColorFilter>> {
             let color = Color::new(rd.i()? as u32);
             let mode = pick(&BLEND_MODES, rd.i()?)?;
             Ok(color_filters::blend(color, mode))
+        }
+        2 => {
+            let mut m = [0f32; 20];
+            for v in &mut m {
+                *v = rd.f()?;
+            }
+            // Skia's translation column is normalized (0..1); Android's is 0..255 (as hwui).
+            for t in [4, 9, 14, 19] {
+                m[t] /= 255.0;
+            }
+            Ok(Some(color_filters::matrix_row_major(&m, None)))
         }
         _ => Err(Bad),
     }
