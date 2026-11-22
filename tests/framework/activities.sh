@@ -8,7 +8,7 @@
 # (Back from its top creates the parent), navigates Up (a standard parent is created again),
 # and navigateUpTo an Activity not in the task (only the caller finishes).
 # A misc phase checks managed dialogs (created once, prepared per show, restored across
-# recreate, removed) and the Window.Callback panel defaults.
+# recreate, removed), the Window.Callback panel defaults and transition overrides.
 # Then a live phase in a headless cage (wl-inject): a click on Main starts Second in the same
 # window (its color replaces Main's), Escape goes back to Main (its color again), and Escape
 # on Main ends the app.
@@ -189,6 +189,7 @@ panels view=null create=true/false items=1 prepare=true/true opened=true mode=nu
 onOptionsItemSelected 5
 panels selected=true shortcuts=0
 onOptionsMenuClosed 1
+transitions bad=IllegalArgument
 onPause
 onStop
 onDestroy'

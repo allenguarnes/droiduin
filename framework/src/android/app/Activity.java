@@ -25,8 +25,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void addContentView(android.view.View p0, android.view.ViewGroup.LayoutParams p1) {
         getWindow().addContentView(p0, p1);
     }
-    public void clearOverrideActivityTransition(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#clearOverrideActivityTransition(int)");
+    public void clearOverrideActivityTransition(int overrideType) {
+        mTransitionOverrides[checkOverrideType(overrideType)] = null;
     }
     public void closeContextMenu() {
         getWindow().closePanel(android.view.Window.FEATURE_CONTEXT_MENU);
@@ -731,17 +731,21 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
             mWindow.openPanel(android.view.Window.FEATURE_OPTIONS_PANEL, null);
         }
     }
-    public void overrideActivityTransition(int p0, int p1, int p2) {
-        throw new droiduin.NotImplemented("android.app.Activity#overrideActivityTransition(int,int,int)");
+    public void overrideActivityTransition(int overrideType, int enterAnim, int exitAnim) {
+        overrideActivityTransition(overrideType, enterAnim, exitAnim,
+                android.graphics.Color.TRANSPARENT);
     }
-    public void overrideActivityTransition(int p0, int p1, int p2, int p3) {
-        throw new droiduin.NotImplemented("android.app.Activity#overrideActivityTransition(int,int,int,int)");
+    /** Stored only: activity switches are not animated. */
+    public void overrideActivityTransition(int overrideType, int enterAnim, int exitAnim, int backgroundColor) {
+        mTransitionOverrides[checkOverrideType(overrideType)] =
+                new int[] {enterAnim, exitAnim, backgroundColor};
     }
-    @Deprecated public void overridePendingTransition(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#overridePendingTransition(int,int)");
+    @Deprecated public void overridePendingTransition(int enterAnim, int exitAnim) {
+        overridePendingTransition(enterAnim, exitAnim, 0);
     }
-    @Deprecated public void overridePendingTransition(int p0, int p1, int p2) {
-        throw new droiduin.NotImplemented("android.app.Activity#overridePendingTransition(int,int,int)");
+    /** Stored only: activity switches are not animated. */
+    @Deprecated public void overridePendingTransition(int enterAnim, int exitAnim, int backgroundColor) {
+        mPendingTransition = new int[] {enterAnim, exitAnim, backgroundColor};
     }
     public void postponeEnterTransition() {
         throw new droiduin.NotImplemented("android.app.Activity#postponeEnterTransition()");
@@ -1159,6 +1163,13 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private droiduin.view.ViewRoot mViewRoot;
     private final FragmentManagerImpl mFragments = new FragmentManagerImpl(this);
     private CharSequence mTitle;
+    /**
+     * {@link #overrideActivityTransition} per type (open, close) and the last
+     * {@link #overridePendingTransition}, each {enter, exit, background}; nothing animates
+     * activity switches yet, so these are kept for when something does.
+     */
+    private final int[][] mTransitionOverrides = new int[2][];
+    private int[] mPendingTransition;
     /** The event of the running {@link #onSearchRequested(android.view.SearchEvent)}. */
     private android.view.SearchEvent mSearchEvent;
     private int mTitleColor;
@@ -1461,6 +1472,13 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         if (!mDestroyed) {
             performDestroy();
         }
+    }
+
+    private static int checkOverrideType(int overrideType) {
+        if (overrideType != OVERRIDE_TRANSITION_OPEN && overrideType != OVERRIDE_TRANSITION_CLOSE) {
+            throw new IllegalArgumentException("Override type must be either open or close");
+        }
+        return overrideType;
     }
 
     private void checkCalled(String method) {

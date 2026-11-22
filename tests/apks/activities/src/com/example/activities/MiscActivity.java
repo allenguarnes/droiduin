@@ -7,7 +7,7 @@ import android.os.Bundle;
 /**
  * The misc phase's checks, one per resume: managed dialogs (showDialog creates once and
  * prepares on every show; a showing dialog comes back after recreate; removeDialog forgets
- * it), the Window.Callback panel defaults, then Back.
+ * it), the Window.Callback panel defaults, transition overrides (stored), then Back.
  */
 public class MiscActivity extends LoggingActivity {
     /** The phase's progress, across the recreated instances. */
@@ -52,6 +52,17 @@ public class MiscActivity extends LoggingActivity {
                 log("removed showing=" + mDialogs.get(1).isShowing() + " dismiss="
                         + missingDialog(1));
                 panels();
+                overridePendingTransition(0, 0);
+                overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0);
+                clearOverrideActivityTransition(OVERRIDE_TRANSITION_CLOSE);
+                String bad;
+                try {
+                    overrideActivityTransition(7, 0, 0);
+                    bad = "ok";
+                } catch (IllegalArgumentException e) {
+                    bad = "IllegalArgument";
+                }
+                log("transitions bad=" + bad);
                 pressBack();
                 break;
             default:
