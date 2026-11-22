@@ -2191,6 +2191,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mViewFlags = (mViewFlags & ~F_VISIBILITY_MASK) | visibility;
         if (old == GONE || visibility == GONE) {
             requestLayout();
+        } else if (mAttachInfo != null) {
+            // VISIBLE <-> INVISIBLE lays nothing out; keep-screen-on views may come or go.
+            mAttachInfo.root.windowAttributesChanged();
         }
         if (mParent instanceof ViewGroup) {
             ((ViewGroup) mParent).onChildVisibilityChanged(this, old, visibility);
@@ -5065,7 +5068,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         handwriting().isDelegate = p0;
     }
     public void setKeepScreenOn(boolean p0) {
-        mKeepScreenOn = p0;
+        if (mKeepScreenOn != p0) {
+            mKeepScreenOn = p0;
+            if (mAttachInfo != null) {
+                mAttachInfo.root.windowAttributesChanged();
+            }
+        }
     }
     public void setKeyboardNavigationCluster(boolean p0) {
         mKeyboardNavigationCluster = p0;

@@ -195,6 +195,7 @@ fn run_step(s: &mut Session, step: &Step, log: Option<&Path>) -> Result<(), Stri
         }
         Step::ClipboardSet(text) => s.clipboard_set(text)?,
         Step::ExpectClipboard(text, ms) => s.expect_clipboard(text, *ms)?,
+        Step::ExpectIdleInhibit(on, ms) => s.expect_idle_inhibit(*on, *ms)?,
         Step::ExpectPixel { x, y, rgb, tol } => {
             let img = s.capture()?;
             let got = img.pixel(*x, *y).ok_or("pixel outside the output")?;

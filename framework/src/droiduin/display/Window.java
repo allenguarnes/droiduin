@@ -63,6 +63,8 @@ public final class Window extends Surface implements FrameSink {
     private static String sAppLabel = "";
     /** The task's window, for titles and the default display's output. */
     private static Window sMain;
+    /** A screen wake lock is held ({@link #setScreenWakeLock}). */
+    private static boolean sScreenWakeLock;
     /** Titles set on decor views ({@link #titleChanged}), for when their root is attached. */
     private static final java.util.WeakHashMap<android.view.View, String> sTitles =
             new java.util.WeakHashMap<>();
@@ -202,6 +204,7 @@ public final class Window extends Surface implements FrameSink {
             return null;
         }
         sMain = w;
+        w.updateIdleInhibit();
         final long deadline = SystemClock.uptimeMillis() + CONFIGURE_TIMEOUT_MS;
         while (!w.mConfigured) {
             long left = deadline - SystemClock.uptimeMillis();
@@ -407,6 +410,29 @@ public final class Window extends Surface implements FrameSink {
 
     ViewRoot root() {
         return mRoot;
+    }
+
+    @Override
+    int id() {
+        return mId;
+    }
+
+    /** The task's window also keeps the screen on while a screen wake lock is held. */
+    @Override
+    boolean keepsScreenOn() {
+        return super.keepsScreenOn() || (this == sMain && sScreenWakeLock);
+    }
+
+    /**
+     * A screen wake lock ({@code PowerManager} {@code SCREEN_*} or {@code FULL_WAKE_LOCK}) is
+     * held, or none is any more: the task's window inhibits idle while it is visible. Main
+     * thread only.
+     */
+    public static void setScreenWakeLock(boolean held) {
+        sScreenWakeLock = held;
+        if (sMain != null) {
+            sMain.updateIdleInhibit();
+        }
     }
 
     Input input() {

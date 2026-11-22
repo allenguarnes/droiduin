@@ -89,6 +89,10 @@ public final class ViewRoot implements ViewParent {
     private ArrayList<View> mLayoutRequesters;
     /** The last resolved pointer icon ({@link #setPointerIcon}); null for the default. */
     private android.view.PointerIcon mPointerIcon;
+    /** The window keeps the screen on, as last told to the sink. */
+    private boolean mKeepScreenOn;
+    /** A view's keep-screen-on or visibility, or the window flags, changed since. */
+    private boolean mAttributesChanged = true;
 
     /** A root for {@code view}, sized {@code width} x {@code height} px until told otherwise. */
     public ViewRoot(View view, int width, int height) {
@@ -119,6 +123,7 @@ public final class ViewRoot implements ViewParent {
         }
         ViewAccess.get().assignParent(mView, null);
         mAdded = false;
+        setKeepScreenOn(false);
         WindowManagerGlobal.getInstance().doRemoveView(this);
     }
 
@@ -163,6 +168,12 @@ public final class ViewRoot implements ViewParent {
 
     /** Where frames are drawn; null skips drawing. */
     public void setFrameSink(FrameSink sink) {
+        if (mKeepScreenOn && mSink != null && mSink != sink) {
+            mSink.keepScreenOn(false);
+        }
+        if (mKeepScreenOn && sink != null && sink != mSink) {
+            sink.keepScreenOn(true);
+        }
         mSink = sink;
         invalidate();
         WindowManagerGlobal.getInstance().frameSinkChanged(this);
@@ -242,6 +253,53 @@ public final class ViewRoot implements ViewParent {
     // ---------------------------------------------------------------------------------------
     // Traversals
 
+    /**
+     * A view's {@link View#setKeepScreenOn} or visibility, or the window's flags, changed: the
+     * next traversal recomputes whether the window keeps the screen on.
+     */
+    public void windowAttributesChanged() {
+        mAttributesChanged = true;
+        scheduleTraversals();
+    }
+
+    /**
+     * Whether the window keeps the screen on (AOSP {@code mAttachInfo.mKeepScreenOn}):
+     * {@code FLAG_KEEP_SCREEN_ON}, or a view with keep-screen-on whose ancestors are all
+     * visible.
+     */
+    private boolean keepsScreenOn() {
+        final int flags = mParams != null ? mParams.flags
+                : mView instanceof DecorView d ? d.windowFlags() : 0;
+        return (flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
+                || keepsScreenOn(mView);
+    }
+
+    private static boolean keepsScreenOn(View view) {
+        if (view.getVisibility() != View.VISIBLE) {
+            return false;
+        }
+        if (view.getKeepScreenOn()) {
+            return true;
+        }
+        if (view instanceof ViewGroup group) {
+            for (int i = 0, n = group.getChildCount(); i < n; i++) {
+                if (keepsScreenOn(group.getChildAt(i))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void setKeepScreenOn(boolean on) {
+        if (on != mKeepScreenOn) {
+            mKeepScreenOn = on;
+            if (mSink != null) {
+                mSink.keepScreenOn(on);
+            }
+        }
+    }
+
     /** Whether a layout pass is running (views requesting layout now get a second pass). */
     public boolean isInLayout() {
         return mInLayout;
@@ -320,6 +378,11 @@ public final class ViewRoot implements ViewParent {
                 dump(mView, 0, new int[2], mView.getResources());
             }
             mAttachInfo.treeObserver.dispatchOnGlobalLayout();
+            mAttributesChanged = true;
+        }
+        if (mAttributesChanged) {
+            mAttributesChanged = false;
+            setKeepScreenOn(keepsScreenOn());
         }
         if (mDirty) {
             if (mAttachInfo.treeObserver.dispatchOnPreDraw()) {

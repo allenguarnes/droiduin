@@ -106,6 +106,11 @@ final class Bridge {
         return nResize(id, width, height);
     }
 
+    /** Adds ({@code on}) or removes window {@code id}'s idle inhibitor. */
+    static void idleInhibit(int id, boolean on) {
+        nIdleInhibit(id, on);
+    }
+
     /** Destroys a sub-window surface (and, natively, any still open on top of it). */
     static void destroy(int id) {
         if (window(id) != null) {
@@ -324,4 +329,6 @@ final class Bridge {
     private static native boolean nResize(int id, int width, int height);
 
     private static native void nDestroy(int id);
+
+    private static native void nIdleInhibit(int id, boolean on);
 }

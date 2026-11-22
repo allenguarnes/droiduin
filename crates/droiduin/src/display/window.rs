@@ -247,6 +247,10 @@ impl Display {
         if s.key_focus == Some(id) {
             s.key_focus = None;
         }
+        if let Some(inhibitor) = w.idle_inhibitor {
+            inhibitor.destroy();
+            eprintln!("I/droiduin: window {id}: idle inhibitor destroyed");
+        }
         s.touches.retain(|t| t.1 != id);
         self.renderer.remove(
             id,

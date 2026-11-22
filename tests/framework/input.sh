@@ -7,7 +7,8 @@
 # A second run checks the clipboard against cage's Wayland selection (see the phase below), a
 # third clicks links (ClickableSpan, autoLink URL), a fourth checks OnBackInvokedCallbacks, a
 # fifth selects non-editable selectable text with the mouse and keys and copies it (and
-# checks requestFocusFromTouch leaving touch mode).
+# checks requestFocusFromTouch leaving touch mode), a sixth checks that screen wake locks and
+# keep-screen-on put a Wayland idle inhibitor on the window (and partial wake locks don't).
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -242,4 +243,61 @@ target/debug/wl-inject --log "$slog" --script "$root/select-steps" -- \
 log=$slog
 check "selectable" '^D/Select: selectable false,true focusable=true,true editable=false$'
 check "requestFocusFromTouch" '^D/Select: fromTouch touchMode=true,false took=true focused=true listener=true focusables=1 explicit=true$'
-echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text)"
+# Keeping the screen on: each step (a digit key, see the app's awakeStep) adds or removes the
+# window's zwp_idle_inhibitor_v1, which the display layer logs; wl-inject then checks that an
+# ext_idle_notifier_v1 timeout of 400 ms does (off) or doesn't (on) fire in cage.
+alog=$root/awake.log
+cat > "$root/awake-steps" <<'EOF'
+wait-log "^I/Window: First frame on screen" 30000
+expect-idle-inhibit off 400
+key 1
+wait-log "^D/Awake: step 1$"
+expect-idle-inhibit off 400
+key 2
+wait-log "^I/droiduin: window 0: idle inhibitor created$"
+expect-idle-inhibit on 400
+key 3
+wait-log "^I/droiduin: window 0: idle inhibitor destroyed$"
+expect-idle-inhibit off 400
+key 4
+wait-log "^D/Awake: step 4$"
+wait 200
+expect-idle-inhibit on 400
+key 5
+wait-log "^D/Awake: step 5$"
+wait 200
+expect-idle-inhibit off 400
+key 6
+wait-log "^D/Awake: step 6$"
+wait 200
+expect-idle-inhibit on 400
+key 7
+wait-log "^D/Awake: step 7$"
+wait 200
+expect-idle-inhibit on 300
+wait-log "^D/PowerManager: wake lock test:timeout released" 4000
+wait 200
+expect-idle-inhibit off 400
+key Escape
+wait-exit 10000
+EOF
+target/debug/wl-inject --log "$alog" --script "$root/awake-steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dinteractive.awake=1 \
+    tests/apks/interactive/build/interactive.apk || {
+    echo "FAIL: awake phase failed; app log:" >&2
+    grep -v '\[INFO\]' "$alog" >&2 || true
+    exit 1
+}
+log=$alog
+check "wake lock counting" '^D/Awake: counted held=true,false underLocked=true uncounted=false interactive=true levels=truefalse$'
+# One inhibitor per keep-awake span: the screen lock, the keep-screen-on view, then the
+# window flag handing over to the timed lock (no gap), released by its timeout.
+created=$(grep -c '^I/droiduin: window 0: idle inhibitor created$' "$alog")
+destroyed=$(grep -c '^I/droiduin: window 0: idle inhibitor destroyed$' "$alog")
+if [ "$created" != 3 ] || [ "$destroyed" != 3 ]; then
+    echo "FAIL: idle inhibitors created $created, destroyed $destroyed times (want 3, 3)" >&2
+    grep -v '\[INFO\]' "$alog" >&2
+    exit 1
+fi
+echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit)"

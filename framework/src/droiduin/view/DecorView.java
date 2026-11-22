@@ -27,6 +27,11 @@ public final class DecorView extends FrameLayout {
         mWindow = window;
     }
 
+    /** The window's {@code WindowManager.LayoutParams} flags. */
+    int windowFlags() {
+        return mWindow.getAttributes().flags;
+    }
+
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec);

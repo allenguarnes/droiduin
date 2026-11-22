@@ -29,6 +29,8 @@
 //! names a surface's scale once it is mapped, so the first configure assumes the largest output
 //! scale (`metrics::initial_scale_120`). See `metrics` for the density formula.
 //!
+//! A window that keeps the screen on carries an idle inhibitor (`idle`).
+//!
 //! Desktop identity: a toplevel's `app_id` is the app's desktop file id (`desktop::app_id`),
 //! so the compositor groups its windows under the launcher entry and icon; dialogs share it.
 //! Toplevels request server-side decorations (`zxdg_decoration_manager_v1`, through sctk),
@@ -39,6 +41,7 @@ mod activation;
 mod clipboard;
 pub mod demo;
 mod event;
+mod idle;
 mod input;
 mod metrics;
 mod output;
@@ -65,6 +68,10 @@ use smithay_client_toolkit::{
         fractional_scale::v1::client::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
             wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+        },
+        idle_inhibit::zv1::client::{
+            zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
+            zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
         },
         viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
     },
@@ -123,6 +130,9 @@ struct State {
     fractional: Option<(WpFractionalScaleManagerV1, WpViewporter)>,
     viewporter: Option<WpViewporter>,
     subcompositor: Option<WlSubcompositor>,
+    idle_inhibit: Option<ZwpIdleInhibitManagerV1>,
+    /// A window asked for an inhibitor without the global; logged once.
+    idle_inhibit_missing_logged: bool,
     factor: f32,
     /// Indexed by [`WindowId`]; `None` once destroyed (ids are not reused).
     windows: Vec<Option<Win>>,
@@ -159,6 +169,8 @@ struct Win {
     floating: bool,
     /// The output the surface entered last, if it is still on it.
     output: Option<wl_output::WlOutput>,
+    /// Keeps the screen awake while the surface is visible (`idle`).
+    idle_inhibitor: Option<ZwpIdleInhibitorV1>,
 }
 
 /// User data for protocol objects whose events carry nothing we use.
@@ -198,6 +210,8 @@ impl Display {
             fractional,
             viewporter,
             subcompositor: globals.bind(&qh, 1..=1, NoEvents).ok(),
+            idle_inhibit: globals.bind(&qh, 1..=1, NoEvents).ok(),
+            idle_inhibit_missing_logged: false,
             factor: user_factor(),
             windows: Vec::new(),
             events: VecDeque::with_capacity(64),
@@ -328,6 +342,7 @@ impl Display {
             maximized: false,
             floating: false,
             output: None,
+            idle_inhibitor: None,
         }));
         id
     }

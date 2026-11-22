@@ -64,6 +64,8 @@ pub enum Step {
     ClipboardSet(String),
     /// Waits up to the ms for cage's selection to be the text.
     ExpectClipboard(String, u64),
+    /// Whether an idle inhibitor holds back an idle timeout of the ms (`on`), or not.
+    ExpectIdleInhibit(bool, u64),
 }
 
 /// A parsed step and the 1-based line it came from (for error messages).
@@ -167,6 +169,14 @@ fn parse_step(w: &[String]) -> Result<Step, String> {
                 ms(1, Some(5_000))?,
             ),
         ),
+        "expect-idle-inhibit" => {
+            let on = match args.first().map(String::as_str) {
+                Some("on") => true,
+                Some("off") => false,
+                _ => return Err("expect-idle-inhibit: on or off".into()),
+            };
+            (1, 2, Step::ExpectIdleInhibit(on, ms(1, Some(500))?))
+        }
         "resize" => (2, 2, Step::Resize(n(0)?, n(1)?)),
         "scale" => (
             1,
@@ -298,9 +308,10 @@ mod tests {
             expect-pixel 640 360 #1a2B3c 4
             clipboard-set "from host"
             expect-clipboard copied 2000
+            expect-idle-inhibit on 300
         "##;
         let lines = parse(src).unwrap();
-        assert_eq!(lines.len(), 20);
+        assert_eq!(lines.len(), 21);
         assert_eq!(lines[0].number, 3);
         assert!(matches!(lines[2].step, Step::Click(3, 4, Button::Right)));
         assert!(matches!(lines[5].step, Step::Drag { ms: 200, .. }));
@@ -321,6 +332,7 @@ mod tests {
         ));
         assert!(matches!(&lines[18].step, Step::ClipboardSet(t) if t == "from host"));
         assert!(matches!(&lines[19].step, Step::ExpectClipboard(t, 2000) if t == "copied"));
+        assert!(matches!(lines[20].step, Step::ExpectIdleInhibit(true, 300)));
     }
 
     #[test]
@@ -336,6 +348,10 @@ mod tests {
             Step::ExpectPixel { tol: 0, .. }
         ));
         assert!(matches!(one("type \"# not a comment\""), Step::Type(t) if t == "# not a comment"));
+        assert!(matches!(
+            one("expect-idle-inhibit off"),
+            Step::ExpectIdleInhibit(false, 500)
+        ));
         assert!(parse("  # comment").unwrap().is_empty());
     }
 
@@ -356,6 +372,8 @@ mod tests {
             "expect-pixel 1 2 #ffffff 300",
             "clipboard-set",
             "expect-clipboard x y",
+            "expect-idle-inhibit",
+            "expect-idle-inhibit maybe",
         ] {
             assert!(parse(bad).is_err(), "accepted: {bad}");
         }

@@ -12,7 +12,8 @@
 //! plus `onPosition` for where the compositor placed a popup, and `onSelection` when another
 //! client set the clipboard. Toplevels take the app's package and get its desktop file id as
 //! `app_id`; `nSetTitle` retitles them, `nActivate` asks for focus, and `nOutput` reads the
-//! modes of the output a window is on (`onOutputs` when outputs change).
+//! modes of the output a window is on (`onOutputs` when outputs change). `nIdleInhibit` keeps
+//! the screen awake while a window is visible.
 
 use std::{cell::RefCell, ffi::c_void, os::fd::AsRawFd};
 
@@ -419,6 +420,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nReposition", "(IIIIIIIIIII)Z", reposition as *mut c_void),
             native("nResize", "(III)Z", resize as *mut c_void),
             native("nDestroy", "(I)V", destroy as *mut c_void),
+            native("nIdleInhibit", "(IZ)V", idle_inhibit as *mut c_void),
         ],
     )
 }
@@ -674,6 +676,11 @@ extern "system" fn destroy(_: JNIEnv, _: JClass, id: jint) {
         d.destroy_window(id as u32);
         Ok(())
     });
+}
+
+/// Keeps the screen awake (`on`) while window `id` is visible, or stops doing so.
+extern "system" fn idle_inhibit(_: JNIEnv, _: JClass, id: jint, on: jboolean) {
+    with_display(|d| d.set_idle_inhibit(id as u32, on != 0));
 }
 
 /// Runs `f` on the calling (main) thread's display; `None` (logged) when there is none or

@@ -32,12 +32,15 @@ import android.widget.TextView;
  * {@code interactive.links}, the window shows two link TextViews at the top-left (tag
  * {@code Links}); with {@code interactive.back}, OnBackInvokedCallbacks take Back (tag
  * {@code Back}); with {@code interactive.select}, a selectable (non-editable) TextView fills the
- * window's top-left and clipboard changes are logged (tag {@code Select}).
+ * window's top-left and clipboard changes are logged (tag {@code Select}). With
+ * {@code interactive.awake}, the digit keys 1 to 7 step through wake locks and
+ * keep-screen-on (tag {@code Awake}, see {@link #awakeStep}).
  */
 public class MainActivity extends Activity {
     private TextView status;
     private int clicks;
     private final StringBuilder typed = new StringBuilder();
+    private android.os.PowerManager.WakeLock screenLock;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -67,6 +70,84 @@ public class MainActivity extends Activity {
         if (System.getProperty("interactive.select") != null) {
             showSelectable();
         }
+        if (System.getProperty("interactive.awake") != null) {
+            checkWakeLockCounting();
+        }
+    }
+
+    /** Reference counting, timeouts aside, and the power service's fixed answers. */
+    private void checkWakeLockCounting() {
+        android.os.PowerManager pm =
+                (android.os.PowerManager) getSystemService(Context.POWER_SERVICE);
+        android.os.PowerManager.WakeLock lock =
+                pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "test:count");
+        lock.acquire();
+        lock.acquire();
+        lock.release();
+        boolean once = lock.isHeld();
+        lock.release();
+        boolean twice = lock.isHeld();
+        boolean underLocked = false;
+        try {
+            lock.release();
+        } catch (RuntimeException e) {
+            underLocked = true;
+        }
+        lock.setReferenceCounted(false);
+        lock.acquire();
+        lock.acquire();
+        lock.release();
+        Log.d("Awake", "counted held=" + once + "," + twice + " underLocked=" + underLocked
+                + " uncounted=" + lock.isHeld() + " interactive=" + pm.isInteractive()
+                + " levels=" + pm.isWakeLockLevelSupported(
+                        android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK)
+                + pm.isWakeLockLevelSupported(
+                        android.os.PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK));
+    }
+
+    /**
+     * Key 1: a partial wake lock (keeps nothing awake). 2: a screen wake lock. 3: it is
+     * released. 4: the status view keeps the screen on. 5: it turns invisible. 6: it is
+     * visible again without keep-screen-on, and the window gets FLAG_KEEP_SCREEN_ON. 7: the
+     * flag is cleared and a full wake lock is taken with a 2.5 s timeout.
+     */
+    private void awakeStep(int step) {
+        android.os.PowerManager pm =
+                (android.os.PowerManager) getSystemService(Context.POWER_SERVICE);
+        switch (step) {
+            case 1:
+                pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "test:partial")
+                        .acquire();
+                break;
+            case 2:
+                screenLock = pm.newWakeLock(android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                        | android.os.PowerManager.ON_AFTER_RELEASE, "test:screen");
+                screenLock.acquire();
+                break;
+            case 3:
+                screenLock.release();
+                break;
+            case 4:
+                status.setKeepScreenOn(true);
+                break;
+            case 5:
+                status.setVisibility(View.INVISIBLE);
+                break;
+            case 6:
+                status.setKeepScreenOn(false);
+                status.setVisibility(View.VISIBLE);
+                getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                break;
+            case 7:
+                pm.newWakeLock(android.os.PowerManager.FULL_WAKE_LOCK, "test:timeout")
+                        .acquire(2500);
+                getWindow().clearFlags(
+                        android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                break;
+            default:
+                return;
+        }
+        Log.d("Awake", "step " + step);
     }
 
     /** "alpha", "beta gamma" in two 60 px lines from the window's top-left, selectable. */
@@ -244,6 +325,11 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (System.getProperty("interactive.awake") != null && event.getRepeatCount() == 0
+                && keyCode >= KeyEvent.KEYCODE_1 && keyCode <= KeyEvent.KEYCODE_7) {
+            awakeStep(keyCode - KeyEvent.KEYCODE_0);
+            return true;
+        }
         Log.d("Input", "key " + KeyEvent.keyCodeToString(keyCode) + " repeat="
                 + event.getRepeatCount() + " char=" + event.getUnicodeChar());
         int c = event.getUnicodeChar();
