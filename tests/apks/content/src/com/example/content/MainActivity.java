@@ -213,6 +213,51 @@ public class MainActivity extends Activity {
         line += " again=" + p.contains("flag");
         PreferenceManager.setDefaultValues(this, R.xml.prefs, true);
         Log.d(TAG, line + " readAgain=" + p.contains("flag"));
+        aospPreferences();
+    }
+
+    /**
+     * assets/aosp_prefs.xml is what Android's XmlUtils.writeMapXml (FastXmlSerializer) writes
+     * for the values checked here. It reads back, and a rewrite of the same map is byte for
+     * byte the same file.
+     */
+    private void aospPreferences() {
+        try {
+            byte[] aosp = readAll(getAssets().open("aosp_prefs.xml"));
+            File file = new File(new File(getDataDir(), "shared_prefs"), "aosp.xml");
+            file.getParentFile().mkdirs();
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
+                out.write(aosp);
+            }
+            SharedPreferences p = getSharedPreferences("aosp", MODE_PRIVATE);
+            String line = "prefs aosp s=" + p.getString("s", null) + " i=" + p.getInt("i", 0)
+                    + " l=" + p.getLong("l", 0) + " f=" + p.getFloat("f", 0)
+                    + " b=" + p.getBoolean("b", false) + " empty=[" + p.getString("empty", null)
+                    + "] set=" + new TreeSet<>(p.getStringSet("set", null))
+                    + " eset=" + p.getStringSet("eset", null)
+                    + " mid=" + "a\nb".equals(p.getString("mid\nline", null))
+                    + " esc=" + "a<b>&c\"d'e\tf\rg\u0001h \u00e9 \u6f22 \uD83D\uDE00".equals(
+                            p.getString("esc<&>\"'", null))
+                    + " size=" + p.getAll().size();
+            p.edit().putBoolean("b", false).commit();
+            p.edit().putBoolean("b", true).commit();
+            Log.d(TAG, line + " rewrite=" + Arrays.equals(aosp, readAll(
+                    new java.io.FileInputStream(file))));
+        } catch (IOException e) {
+            Log.d(TAG, "prefs aosp " + e);
+        }
+    }
+
+    /** Reads and closes {@code in}, in small reads. */
+    private static byte[] readAll(InputStream in) throws IOException {
+        try (InputStream s = in) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4];
+            for (int n; (n = s.read(buf)) > 0; ) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
     }
 
     private void arrays() {
@@ -410,16 +455,7 @@ public class MainActivity extends Activity {
     // ---- assets, raw resources, fonts ----
 
     private static String text(InputStream in) throws IOException {
-        try {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[4];
-            for (int n; (n = in.read(buf)) > 0;) {
-                out.write(buf, 0, n);
-            }
-            return out.toString("UTF-8").trim();
-        } finally {
-            in.close();
-        }
+        return new String(readAll(in), "UTF-8").trim();
     }
 
     private static int width(TextView tv) {

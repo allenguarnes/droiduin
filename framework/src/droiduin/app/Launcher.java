@@ -429,6 +429,26 @@ public final class Launcher {
         }
     }
 
+    /**
+     * Initializes JDK caches apps hit while creating their first activity, on a background
+     * thread, so the main thread does not run that interpreted JDK code: the default locale's
+     * CLDR data (number and date symbols, calendar data, the time zone; 5-30 ms at the first
+     * format) and the security providers behind {@code UUID.randomUUID()} (~10 ms; every
+     * androidx {@code Fragment} takes a UUID). Only JDK caches fill, so results are unchanged.
+     */
+    private static void warmJdkCaches() {
+        Thread t = new Thread(() -> {
+            java.util.Calendar.getInstance();
+            java.text.DecimalFormatSymbols.getInstance();
+            java.text.NumberFormat.getInstance();
+            java.text.DateFormatSymbols.getInstance();
+            java.util.UUID.randomUUID();
+        }, "JdkWarmup");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
+    }
+
     private static void start(String[] args, long start)
             throws ReflectiveOperationException, java.io.IOException {
         final String packageName = args[0];
@@ -453,6 +473,7 @@ public final class Launcher {
         Thread.currentThread().setContextClassLoader(loader);
 
         droiduin.settings.SystemSettings.init();
+        warmJdkCaches();
         ContextImpl.SharedResources resources = new ContextImpl.SharedResources(apkPath,
                 System.getProperty("droiduin.framework_res"), defaultMetrics());
         android.content.res.Resources.setSystemLoader(
