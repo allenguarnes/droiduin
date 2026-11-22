@@ -280,6 +280,25 @@ public class MainActivity extends Activity {
                 };
         orientation.enable();
         orientation.disable();
+        // Line height becomes spacing extra: the second line starts one line height down.
+        android.widget.TextView lines = new android.widget.TextView(this);
+        lines.setIncludeFontPadding(false);
+        lines.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 20);
+        lines.setText("a\nb");
+        lines.setLineHeight(40);
+        int unspecified = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        lines.measure(unspecified, unspecified);
+        lines.layout(0, 0, lines.getMeasuredWidth(), lines.getMeasuredHeight());
+        int top = lines.getLayout().getLineTop(1);
+        int px = lines.getLineHeight();
+        lines.setLineHeight(android.util.TypedValue.COMPLEX_UNIT_DIP, 30);
+        int dip = lines.getLineHeight();
+        // Letter spacing in ems reaches the paint: 0.5 em at 20 px adds 10 px per letter.
+        float plain = lines.getPaint().measureText("abc");
+        lines.setLetterSpacing(0.5f);
+        long spaced = Math.round(lines.getPaint().measureText("abc") - plain);
+        Log.d(TAG, "textMembers lineHeight=" + px + "," + top + "," + dip + " letterSpacing="
+                + lines.getLetterSpacing() + ",+" + spaced);
         Log.d(TAG, "textMembers marquee=" + limit + "," + edit.getMarqueeRepeatLimit()
                 + " cursor=" + themed + "," + set + "," + edit.getTextCursorDrawable()
                 + " orientation=" + orientation.canDetectOrientation());
