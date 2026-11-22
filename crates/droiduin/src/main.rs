@@ -6,6 +6,7 @@ mod desktop;
 mod display;
 mod exec;
 mod ffmpeg;
+mod geoclue;
 mod install;
 mod jvm;
 mod live_settings;

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Applied by RemoteViewsCheck: an image at the top-left for a pixel probe, then views
+     the RemoteViews actions change. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/remote_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+    <ImageView android:id="@+id/remote_image"
+        android:layout_width="10dp"
+        android:layout_height="10dp"
+        android:scaleType="fitXY" />
+    <ImageView android:id="@+id/remote_res"
+        android:layout_width="10dp"
+        android:layout_height="10dp" />
+    <ImageView android:id="@+id/remote_icon"
+        android:layout_width="10dp"
+        android:layout_height="10dp" />
+    <TextView android:id="@+id/remote_title"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content" />
+    <TextView android:id="@+id/remote_hidden"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content" />
+    <ProgressBar android:id="@+id/remote_progress"
+        style="@android:style/Widget.ProgressBar.Horizontal"
+        android:layout_width="40dp"
+        android:layout_height="4dp" />
+    <LinearLayout android:id="@+id/remote_box"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content" />
+</LinearLayout>

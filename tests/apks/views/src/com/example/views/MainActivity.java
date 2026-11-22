@@ -81,6 +81,7 @@ public class MainActivity extends Activity {
                 bringIntoView();
                 searchView();
                 dialogDim();
+                RemoteViewsCheck.run(MainActivity.this);
                 hoverExit(button);
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
@@ -548,7 +549,7 @@ public class MainActivity extends Activity {
     }
 
     /** Lays {@code v} out at w x h px, draws it onto white and returns the PNG's pixels. */
-    private Bitmap render(View v, int w, int h) {
+    Bitmap render(View v, int w, int h) {
         v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
         v.layout(0, 0, w, h);

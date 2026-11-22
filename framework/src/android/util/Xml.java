@@ -1,23 +1,26 @@
 package android.util;
 
 /**
- * XML helpers: pull parsers, serializers and SAX parsing. Only resource parsers convert to
- * attribute sets so far.
+ * XML helpers: pull parsers, serializers, SAX parsing, and attribute sets over pull parsers.
  */
 public class Xml {
     public static String FEATURE_RELAXED;
     Xml() {
     }
     public static android.util.AttributeSet asAttributeSet(org.xmlpull.v1.XmlPullParser p0) {
-        // Parsers from resources (XmlBlock) are their own attribute sets; plain XmlPullParser
-        // wrapping (AOSP XmlPullAttributes) is not implemented yet.
-        if (p0 instanceof AttributeSet a) {
-            return a;
-        }
-        throw new droiduin.NotImplemented("android.util.Xml#asAttributeSet(org.xmlpull.v1.XmlPullParser)");
+        // Parsers from resources (XmlBlock) are their own attribute sets.
+        return p0 instanceof AttributeSet a ? a : new XmlPullAttributes(p0);
     }
     public static android.util.Xml.Encoding findEncodingByName(String p0) throws java.io.UnsupportedEncodingException {
-        throw new droiduin.NotImplemented("android.util.Xml#findEncodingByName(java.lang.String)");
+        if (p0 == null) {
+            return Encoding.UTF_8;
+        }
+        for (Encoding e : Encoding.values()) {
+            if (e.expatName.equalsIgnoreCase(p0)) {
+                return e;
+            }
+        }
+        throw new java.io.UnsupportedEncodingException(p0);
     }
     public static org.xmlpull.v1.XmlPullParser newPullParser() {
         try {

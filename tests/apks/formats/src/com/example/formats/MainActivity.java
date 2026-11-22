@@ -39,7 +39,54 @@ public class MainActivity extends Activity {
         dateUtils();
         urlQuery();
         base64();
+        attributeSet();
         finish();
+    }
+
+    // ---- Xml.asAttributeSet ----
+
+    private void attributeSet() {
+        StringBuilder sb = new StringBuilder("attrs");
+        String ns = "http://schemas.android.com/apk/res/android";
+        try {
+            org.xmlpull.v1.XmlPullParser p = Xml.newPullParser();
+            p.setInput(new StringReader("<v xmlns:a=\"" + ns + "\" a:text=\"@android:string/ok\""
+                    + " id=\"@+id/none_such\" style=\"@android:style/Theme\" a:n=\"0x10\""
+                    + " a:neg=\"-12\" a:oct=\"017\" a:color=\"#ff0000\" a:big=\"0xffffffff\""
+                    + " a:b=\"true\" a:f=\"1.5\" a:mode=\"two\" a:ref=\"@null\""
+                    + " a:theme=\"?android:attr/textColor\" a:num=\"@0x7f010001\" class=\"x.Y\"/>"));
+            p.nextTag();
+            android.util.AttributeSet a = Xml.asAttributeSet(p);
+            sb.append(" count=").append(a.getAttributeCount())
+                    .append(" first=").append(a.getAttributeNamespace(0)).append('|')
+                    .append(a.getAttributeName(0)).append('=').append(a.getAttributeValue(0))
+                    .append(" text=").append(Integer.toHexString(a.getAttributeResourceValue(ns, "text", -1)))
+                    .append(" id=").append(a.getIdAttributeResourceValue(7))
+                    .append(" style=").append(Integer.toHexString(a.getStyleAttribute()))
+                    .append(" n=").append(a.getAttributeIntValue(ns, "n", 0))
+                    .append(" neg=").append(a.getAttributeIntValue(ns, "neg", 0))
+                    .append(" oct=").append(a.getAttributeIntValue(ns, "oct", 0))
+                    .append(" color=").append(Integer.toHexString(a.getAttributeIntValue(ns, "color", 0)))
+                    .append(" big=").append(a.getAttributeUnsignedIntValue(ns, "big", 0))
+                    .append(" b=").append(a.getAttributeBooleanValue(ns, "b", false))
+                    .append(" f=").append(a.getAttributeFloatValue(ns, "f", 0))
+                    .append(" mode=").append(a.getAttributeListValue(ns, "mode", new String[] {"one", "two"}, -1))
+                    .append(" ref=").append(a.getAttributeResourceValue(ns, "ref", 5))
+                    .append(" theme=").append(a.getAttributeResourceValue(ns, "theme", 9))
+                    .append(" num=").append(Integer.toHexString(a.getAttributeResourceValue(ns, "num", 0)))
+                    .append(" missing=").append(a.getAttributeIntValue(ns, "missing", 42))
+                    .append(" class=").append(a.getClassAttribute())
+                    .append(" idAttr=").append(a.getIdAttribute())
+                    .append(" nameRes=").append(a.getAttributeNameResource(0))
+                    .append(" byIndex=").append(a.getAttributeIntValue(3, 0));
+            android.content.res.XmlResourceParser res =
+                    getResources().getLayout(android.R.layout.simple_list_item_1);
+            sb.append(" resSame=").append(Xml.asAttributeSet(res) == res)
+                    .append(" enc=").append(Xml.findEncodingByName("utf-8"));
+        } catch (Exception e) {
+            sb.append(" error=").append(e);
+        }
+        Log.d(TAG, sb.toString());
     }
 
     // ---- Base64 ----

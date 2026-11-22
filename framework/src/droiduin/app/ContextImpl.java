@@ -721,6 +721,8 @@ public final class ContextImpl extends Context {
                 android.app.WallpaperManager::getInstance);
         service(STORAGE_STATS_SERVICE, android.app.usage.StorageStatsManager.class, true,
                 android.app.usage.StorageStatsManager::create);
+        service(LOCATION_SERVICE, android.location.LocationManager.class, true,
+                android.location.LocationManager::create);
     }
 
     /** This context's per-context services, made on first use. */

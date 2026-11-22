@@ -56,6 +56,7 @@ pub enum Arg<'a> {
     I32(i32),
     U32(u32),
     I64(i64),
+    U64(u64),
     F64(f64),
     Str(&'a str),
     /// `o`.
@@ -78,6 +79,7 @@ impl Arg<'_> {
             Arg::I32(_) => out.push('i'),
             Arg::U32(_) => out.push('u'),
             Arg::I64(_) => out.push('x'),
+            Arg::U64(_) => out.push('t'),
             Arg::F64(_) => out.push('d'),
             Arg::Str(_) => out.push('s'),
             Arg::ObjectPath(_) => out.push('o'),
@@ -174,6 +176,7 @@ impl Writer {
             Arg::I32(i) => self.u32(*i as u32),
             Arg::U32(u) => self.u32(*u),
             Arg::I64(i) => self.u64(*i as u64),
+            Arg::U64(u) => self.u64(*u),
             Arg::F64(d) => self.u64(d.to_bits()),
             Arg::Str(s) | Arg::ObjectPath(s) => self.str(s),
             Arg::StrArray(items) => self.array(4, |w| items.iter().for_each(|s| w.str(s))),

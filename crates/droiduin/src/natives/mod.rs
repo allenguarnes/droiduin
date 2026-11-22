@@ -8,6 +8,7 @@ mod dex_loader;
 mod display;
 mod egl;
 mod file_observer;
+mod geoclue;
 mod gl;
 mod graphics;
 mod message_queue;
@@ -33,6 +34,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     display::register(env)?;
     egl::register(env)?;
     file_observer::register(env)?;
+    geoclue::register(env)?;
     gl::register(env)?;
     graphics::register(env)?;
     message_queue::register(env)?;
