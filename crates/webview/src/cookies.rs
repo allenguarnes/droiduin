@@ -1,7 +1,12 @@
 //! `CookieManager` through CEF's global cookie manager: set a `Set-Cookie`-style string for a
-//! URL, read a URL's cookies as a `Cookie` header value, remove all, flush to disk.
+//! URL (answering once it is stored, so the app's `setCookie` can wait as Android's does),
+//! read a URL's cookies as a `Cookie` header value, remove all, flush to disk. Expiry
+//! comes from `Max-Age`, else `Expires` (parsed with RFC 6265's cookie-date algorithm, 5.1.1).
 
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use webview::protocol::Event;
 
@@ -26,6 +31,8 @@ struct Parsed {
     http_only: bool,
     /// `Max-Age` in seconds.
     max_age: Option<i64>,
+    /// `Expires`, in seconds since the Unix epoch.
+    expires: Option<i64>,
 }
 
 fn parse(text: &str) -> Option<Parsed> {
@@ -48,14 +55,116 @@ fn parse(text: &str) -> Option<Parsed> {
             "secure" => p.secure = true,
             "httponly" => p.http_only = true,
             "max-age" => p.max_age = v.parse().ok(),
+            "expires" => p.expires = cookie_date(v),
             _ => {}
         }
     }
     Some(p)
 }
 
-pub fn set(url: &str, text: &str) {
+/// A run of `min..=max` digits at the start of `t`, not followed by another digit: its value
+/// and length.
+fn leading_number(t: &str, min: usize, max: usize) -> Option<(i64, usize)> {
+    let n = t.bytes().take_while(u8::is_ascii_digit).count();
+    if !(min..=max).contains(&n) {
+        return None;
+    }
+    Some((t[..n].parse().ok()?, n))
+}
+
+/// `hh:mm:ss` (one or two digits each; anything may follow the seconds).
+fn time_of_day(token: &str) -> Option<(i64, i64, i64)> {
+    let mut parts = token.splitn(3, ':');
+    let whole = |p: &str| leading_number(p, 1, 2).filter(|&(_, n)| n == p.len());
+    let h = whole(parts.next()?)?.0;
+    let m = whole(parts.next()?)?.0;
+    let s = leading_number(parts.next()?, 1, 2)?.0;
+    Some((h, m, s))
+}
+
+/// The time a cookie date names, in seconds since the Unix epoch (RFC 6265 5.1.1).
+fn cookie_date(text: &str) -> Option<i64> {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let delimiter = |c: char| matches!(c, '\t' | ' '..='/' | ';'..='@' | '['..='`' | '{'..='~');
+    let (mut time, mut day, mut month, mut year) = (None, None, None, None);
+    for token in text.split(delimiter).filter(|t| !t.is_empty()) {
+        if time.is_none()
+            && let Some(t) = time_of_day(token)
+        {
+            time = Some(t);
+        } else if day.is_none()
+            && let Some((d, _)) = leading_number(token, 1, 2)
+        {
+            day = Some(d);
+        } else if month.is_none()
+            && let Some(m) = MONTHS
+                .iter()
+                .position(|m| token.get(..3).is_some_and(|t| t.eq_ignore_ascii_case(m)))
+        {
+            month = Some(m as i64 + 1);
+        } else if year.is_none()
+            && let Some((y, _)) = leading_number(token, 2, 4)
+        {
+            year = Some(match y {
+                70..=99 => y + 1900,
+                0..=69 => y + 2000,
+                y => y,
+            });
+        }
+    }
+    let ((h, mi, s), d, mo, y) = (time?, day?, month?, year?);
+    if !(1..=31).contains(&d) || y < 1601 || h > 23 || mi > 59 || s > 59 {
+        return None;
+    }
+    // Days from 1970-01-01 to y-mo-d (proleptic Gregorian; Hinnant's days_from_civil).
+    let y = if mo <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((mo + 9) % 12) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + h * 3600 + mi * 60 + s)
+}
+
+/// Answers the app's `SetCookie` when CEF drops the callback: after `on_complete`, or at once
+/// when the cookie was refused.
+struct Setter {
+    id: u32,
+    ok: AtomicBool,
+}
+
+impl Drop for Setter {
+    fn drop(&mut self) {
+        helper().send(&Event::CookieSet {
+            id: self.id,
+            ok: *self.ok.get_mut(),
+        });
+    }
+}
+
+unsafe extern "C" fn on_set(this: *mut cef_set_cookie_callback_t, success: i32) {
+    // SAFETY: the callback is an `Object<_, Setter>`.
+    let setter = unsafe { Object::<cef_set_cookie_callback_t, Setter>::state(this) };
+    setter.ok.store(success != 0, Ordering::Relaxed);
+}
+
+/// Stores the cookie `text` for `url`; answers [`Event::CookieSet`] `id`.
+pub fn set(id: u32, url: &str, text: &str) {
+    let setter = Object::create(
+        cef_set_cookie_callback_t {
+            on_complete: Some(on_set),
+            ..Default::default()
+        },
+        Setter {
+            id,
+            ok: AtomicBool::new(false),
+        },
+    );
     let (Some(manager), Some(p)) = (manager(), parse(text)) else {
+        // SAFETY: our reference; dropping it answers "not stored".
+        unsafe { Object::<cef_set_cookie_callback_t, Setter>::unref(setter) };
         return;
     };
     let mut cookie = cef_cookie_t {
@@ -68,23 +177,23 @@ pub fn set(url: &str, text: &str) {
     set_string(&mut cookie.value, &p.value);
     set_string(&mut cookie.domain, &p.domain);
     set_string(&mut cookie.path, &p.path);
-    if let Some(age) = p.max_age {
-        // cef_basetime_t: microseconds since 1601-01-01 (Windows epoch).
-        const UNIX_TO_WINDOWS_US: i64 = 11_644_473_600_000_000;
-        let now = std::time::SystemTime::now()
+    // cef_basetime_t: microseconds since 1601-01-01 (Windows epoch).
+    const UNIX_TO_WINDOWS_US: i64 = 11_644_473_600_000_000;
+    let now = || {
+        std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_micros() as i64);
+            .map_or(0, |d| d.as_secs() as i64)
+    };
+    let expires = p.max_age.map(|age| now().saturating_add(age)).or(p.expires);
+    if let Some(at) = expires {
         cookie.has_expires = 1;
-        cookie.expires.val = now + UNIX_TO_WINDOWS_US + age * 1_000_000;
+        cookie.expires.val = at
+            .saturating_mul(1_000_000)
+            .saturating_add(UNIX_TO_WINDOWS_US);
     }
     let url = CefStr::new(url);
-    call!(
-        manager.get(),
-        set_cookie,
-        url.as_ptr(),
-        &cookie,
-        std::ptr::null_mut()
-    );
+    // CEF takes the setter's reference.
+    call!(manager.get(), set_cookie, url.as_ptr(), &cookie, setter);
     for field in [
         &mut cookie.name,
         &mut cookie.value,
@@ -187,9 +296,38 @@ mod tests {
                 secure: true,
                 http_only: true,
                 max_age: Some(60),
+                expires: None,
             })
+        );
+        assert_eq!(
+            parse("a=b; Expires=Wed, 21 Oct 2037 07:28:00 GMT").and_then(|p| p.expires),
+            Some(2_139_722_880)
         );
         assert_eq!(parse("novalue"), None);
         assert_eq!(parse("=v"), None);
+    }
+
+    #[test]
+    fn parses_cookie_dates() {
+        assert_eq!(cookie_date("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(
+            cookie_date("Sun, 06 Nov 1994 08:49:37 GMT"),
+            Some(784_111_777)
+        );
+        // RFC 850 and asctime forms, two-digit years, odd delimiters.
+        assert_eq!(
+            cookie_date("Sunday, 06-Nov-94 08:49:37 GMT"),
+            Some(784_111_777)
+        );
+        assert_eq!(cookie_date("Sun Nov  6 08:49:37 1994"), Some(784_111_777));
+        assert_eq!(
+            cookie_date("Tue, 29 Feb 2028 23:59:59 GMT"),
+            Some(1_835_481_599)
+        );
+        assert_eq!(cookie_date("06 Nov 2069 00:00:00"), Some(3_150_921_600));
+        assert_eq!(cookie_date("06 Nov 1994"), None, "no time");
+        assert_eq!(cookie_date("32 Nov 1994 00:00:00"), None);
+        assert_eq!(cookie_date("06 Nov 1994 24:00:00"), None);
+        assert_eq!(cookie_date("06 Nov 1600 00:00:00"), None);
     }
 }

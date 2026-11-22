@@ -24,11 +24,18 @@ import java.util.Map;
  * <p>Events arrive on a native thread through {@link #onEvent}; asset requests are answered
  * there, everything else is posted to the main Looper for the WebView it names. The browser
  * profile is {@code <app data>/app_webview}, as on Android.
+ *
+ * <p>The JavaScript bridge ({@code addJavascriptInterface}) has its own thread, "JavaBridge"
+ * as on Android: it runs {@link #nBridgeServe}, which calls {@link #bridgeContext} and
+ * {@link #bridgeCall} for the pages' requests (see {@link JavascriptBridge}).
+ *
+ * <p>The constants below are the protocol's numbers ({@code webview::protocol}); a test in
+ * {@code natives/webview.rs} checks them.
  */
 final class WebViewHost {
     private static final String TAG = "WebView";
 
-    // Event kinds (the protocol's numbers; see natives/webview.rs).
+    // Event kinds (webview::protocol::Event::kind).
     static final int EV_READY = 1;
     static final int EV_FRAME = 3;
     static final int EV_PAGE_STARTED = 4;
@@ -40,7 +47,7 @@ final class WebViewHost {
     static final int EV_SHOULD_OVERRIDE = 10;
     static final int EV_JS_RESULT = 11;
     static final int EV_CONSOLE = 12;
-    static final int EV_ASSET = 13;
+    static final int EV_ASSET_REQUEST = 13;
 
     // Request constants (webview::protocol::{nav, mouse, key}).
     static final int NAV_RELOAD = 0;
@@ -57,6 +64,15 @@ final class WebViewHost {
     static final int BUTTON_RIGHT = 2;
     static final int KEY_DOWN = 0;
     static final int KEY_UP = 1;
+    // Settings flags (webview::protocol::settings).
+    static final int SET_JAVASCRIPT = 1;
+    static final int SET_DOM_STORAGE = 2;
+    static final int SET_LOAD_IMAGES = 4;
+    static final int SET_BLOCK_NETWORK_IMAGE = 8;
+    static final int SET_BLOCK_NETWORK_LOADS = 16;
+
+    /** JavaScript's {@code undefined} on the bridge (and what void methods return). */
+    static final Object UNDEFINED = new Object();
 
     private static boolean sVersionKnown;
     private static String sVersion;
@@ -106,10 +122,31 @@ final class WebViewHost {
         }
     }
 
+    /**
+     * Without a WebView yet (CookieManager first), the running app's context, from the
+     * framework's bootstrap.
+     */
+    private static void attachRunningApp() {
+        try {
+            java.lang.reflect.Field app =
+                    Class.forName("droiduin.app.Services").getDeclaredField("sApp");
+            app.setAccessible(true);
+            Object context = app.get(null);
+            if (context instanceof Context) {
+                attach((Context) context);
+            }
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            Log.w(TAG, "No application context: " + e);
+        }
+    }
+
     /** Starts the helper unless it runs; false if it cannot. */
     static synchronized boolean start() {
         if (sStarted) {
             return sError == null;
+        }
+        if (sApp == null) {
+            attachRunningApp();
         }
         if (sApp == null || chromiumVersion() == null) {
             return false;
@@ -125,7 +162,40 @@ final class WebViewHost {
         }
         Log.i(TAG, "Started droiduin-webview (Chromium " + chromiumVersion() + ") in "
                 + (System.nanoTime() - started) / 1_000_000 + " ms");
+        Thread bridge = new Thread(WebViewHost::nBridgeServe, "JavaBridge");
+        bridge.setDaemon(true);
+        bridge.start();
         return true;
+    }
+
+    /** {@code pauseTimers}/{@code resumeTimers}: every WebView of the app. */
+    static synchronized void pauseTimers(boolean paused) {
+        if (sStarted && sError == null) {
+            nPauseTimers(paused);
+        }
+    }
+
+    /**
+     * What a new script context of {@code view} gets (JavaBridge thread): {@code 1} or
+     * {@code 0} for DOM storage, then a line per injected object, its name and methods
+     * separated by tabs.
+     */
+    static String bridgeContext(int view) {
+        WebView v = sViews.get(view);
+        return v != null ? v.bridgeContext() : "0";
+    }
+
+    /**
+     * {@code object.method(args)} from a page of {@code view} (JavaBridge thread). Arguments
+     * and the result are null, Boolean, Double, String or {@link #UNDEFINED}; a thrown
+     * exception becomes a JavaScript error with its message.
+     */
+    static Object bridgeCall(int view, String object, String method, Object[] args) {
+        WebView v = sViews.get(view);
+        if (v == null) {
+            throw new IllegalStateException("The WebView is gone");
+        }
+        return v.bridgeCall(object, method, args);
     }
 
     static synchronized int register(WebView view) {
@@ -148,7 +218,7 @@ final class WebViewHost {
 
     /** Called by the native reader thread for each event. */
     static void onEvent(int view, int kind, int a, int b, String s1, String s2) {
-        if (kind == EV_ASSET) {
+        if (kind == EV_ASSET_REQUEST) {
             serveAsset(a, s1);
             return;
         }
@@ -236,17 +306,16 @@ final class WebViewHost {
 
     static native String nVersion();
     static native String nStart(String dataDir);
-    static native void nCreate(int view, int width, int height, float scale, boolean javascript,
-            boolean domStorage, String userAgent);
+    static native void nCreate(int view, int width, int height, float scale, int flags,
+            int[] fontSizes, String userAgent);
     static native void nResize(int view, int width, int height, float scale);
     static native void nClose(int view);
-    static native void nLoadUrl(int view, String url);
+    static native void nLoadUrl(int view, String url, String headers);
     static native void nLoadData(int view, byte[] data, String mime, String encoding,
             String baseUrl);
     static native void nNavigate(int view, int op);
     static native void nEvaluate(int view, int id, String script);
-    static native void nConfigure(int view, boolean javascript, boolean domStorage,
-            String userAgent);
+    static native void nConfigure(int view, int flags, int[] fontSizes, String userAgent);
     static native void nMouse(int view, int kind, int x, int y, int button, int clicks, int meta,
             int dx, int dy);
     static native void nKey(int view, int kind, int keyCode, int character, int meta,
@@ -256,8 +325,13 @@ final class WebViewHost {
     static native boolean nCopyFrame(int view, long bitmap);
     static native void nReply(int id, boolean cancel);
     static native void nAssetReply(int id, byte[] data, String mime);
-    static native void nSetCookie(String url, String value);
+    static native boolean nSetCookie(String url, String value);
     static native String nGetCookies(String url);
     static native void nRemoveAllCookies();
     static native void nFlushCookies();
+    static native void nClearCache(int view);
+    static native void nClearHistory(int view);
+    static native void nPause(int view, boolean paused);
+    static native void nPauseTimers(boolean paused);
+    static native void nBridgeServe();
 }

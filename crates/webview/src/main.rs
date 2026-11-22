@@ -6,11 +6,14 @@
 //! droiduin-webview --api-version                 print the CEF Stable API version we use
 //! droiduin-webview --check <cef dir>              exit 0 if <cef dir>/libcef.so supports it
 //! droiduin-webview --fd <n> --data-dir <dir>       serve the app on inherited socket <n>
+//! droiduin-webview --probe-sandbox                 (internal) see `sandbox`
 //! ```
 //!
 //! `DROIDUIN_CEF_DIR` names the CEF component directory (libcef.so, resources, locales/). The
 //! helper is also CEF's `browser_subprocess_path`: renderer, GPU and utility processes run
-//! this binary again with `--type=...` and go straight to `cef_execute_process`.
+//! this binary again with `--type=...` and go straight to `cef_execute_process`. Renderers
+//! run in Chromium's sandbox when the system allows it (`sandbox`); the zygote they fork from
+//! first connects to the app's JavaScript bridge (`renderer`, `webview::bridge`).
 //!
 //! Chromium runs windowless (`OnPaint` into shared memory, see `paint`) on the headless Ozone
 //! platform with the display variables removed, so it never connects to the desktop's
@@ -23,7 +26,9 @@ mod cookies;
 mod devtools;
 mod keys;
 mod paint;
+mod renderer;
 mod resource;
+mod sandbox;
 mod server;
 
 use std::{
@@ -55,6 +60,7 @@ fn main() -> ExitCode {
             println!("{CEF_API_VERSION}");
             ExitCode::SUCCESS
         }
+        [flag] if flag == "--probe-sandbox" => sandbox::probe(),
         [flag, dir] if flag == "--check" => match cef::load(Path::new(dir)) {
             Ok(_) => {
                 println!("ok: {dir} supports CEF API version {CEF_API_VERSION}");
@@ -89,6 +95,9 @@ fn cef_dir() -> Result<PathBuf, String> {
 fn subprocess() -> ExitCode {
     let code = (|| {
         cef::load(&cef_dir()?)?;
+        if std::env::args().any(|a| a == "--type=zygote") {
+            renderer::connect_broker();
+        }
         let args = MainArgs::from_env();
         let app = new_app();
         // SAFETY: the app reference is CEF's; args live across the call.
@@ -153,10 +162,22 @@ fn initialize(data_dir: &Path) -> Result<(), String> {
             "cef_execute_process returned {code} in the browser process"
         ));
     }
+    let sandboxed = match sandbox::detect() {
+        Ok(()) => {
+            eprintln!("webview: renderers run in Chromium's namespace sandbox");
+            true
+        }
+        Err(why) => {
+            eprintln!(
+                "webview: Chromium's sandbox is unavailable ({why}); renderers run unsandboxed, so remote web content is refused"
+            );
+            false
+        }
+    };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut settings = cef_settings_t {
         size: size_of::<cef_settings_t>(),
-        no_sandbox: 1,
+        no_sandbox: i32::from(!sandboxed),
         windowless_rendering_enabled: 1,
         persist_session_cookies: 1,
         log_severity: LOGSEVERITY_ERROR,
@@ -186,15 +207,23 @@ fn initialize(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Our `cef_app_t`: adds the isolation switches to every process's command line.
+/// Our `cef_app_t`: adds the isolation switches to every process's command line, and
+/// handles renderers (`renderer`).
 fn new_app() -> *mut cef_app_t {
     Object::create(
         cef_app_t {
             on_before_command_line_processing: Some(on_before_command_line_processing),
+            get_render_process_handler: Some(get_render_process_handler),
             ..Default::default()
         },
         (),
     )
+}
+
+unsafe extern "C" fn get_render_process_handler(
+    _: *mut cef_app_t,
+) -> *mut cef_render_process_handler_t {
+    renderer::handler()
 }
 
 unsafe extern "C" fn on_before_command_line_processing(

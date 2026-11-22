@@ -1,7 +1,8 @@
 //! The DevTools protocol messages the helper sends to a browser (through CEF's
 //! `send_dev_tools_message`, in the browser process, so no renderer-side code is needed):
-//! `Runtime.evaluate` for `evaluateJavascript`, and `Emulation` overrides for settings that
-//! change after creation. Plus the little JSON this takes: string escaping, and finding the
+//! `Runtime.evaluate` for `evaluateJavascript`, overrides for settings that change after
+//! creation (`Emulation`, `Page.setFontSizes`), and what CEF's C API lacks: clearing the
+//! cache and the session history, freezing pages (`pauseTimers`). Plus the little JSON this takes: string escaping, and finding the
 //! evaluated value in a method result.
 
 /// `Runtime.evaluate` of `script`, returning its value as JSON.
@@ -17,6 +18,28 @@ pub fn evaluate(id: i32, script: &str) -> String {
 pub fn set_script_execution_disabled(id: i32, disabled: bool) -> String {
     format!(
         "{{\"id\":{id},\"method\":\"Emulation.setScriptExecutionDisabled\",\"params\":{{\"value\":{disabled}}}}}"
+    )
+}
+
+pub fn set_font_sizes(id: i32, standard: u32, fixed: u32) -> String {
+    format!(
+        "{{\"id\":{id},\"method\":\"Page.setFontSizes\",\"params\":{{\"fontSizes\":{{\"standard\":{standard},\"fixed\":{fixed}}}}}}}"
+    )
+}
+
+pub fn clear_browser_cache(id: i32) -> String {
+    format!("{{\"id\":{id},\"method\":\"Network.clearBrowserCache\"}}")
+}
+
+pub fn reset_navigation_history(id: i32) -> String {
+    format!("{{\"id\":{id},\"method\":\"Page.resetNavigationHistory\"}}")
+}
+
+/// Freezes the page (timers, tasks, loading) or makes it active again.
+pub fn set_lifecycle_state(id: i32, frozen: bool) -> String {
+    let state = if frozen { "frozen" } else { "active" };
+    format!(
+        "{{\"id\":{id},\"method\":\"Page.setWebLifecycleState\",\"params\":{{\"state\":\"{state}\"}}}}"
     )
 }
 
@@ -147,6 +170,26 @@ mod tests {
         assert_eq!(
             evaluate(3, "a(\"x\")\n"),
             r#"{"id":3,"method":"Runtime.evaluate","params":{"returnByValue":true,"expression":"a(\"x\")\n"}}"#
+        );
+    }
+
+    #[test]
+    fn method_messages() {
+        assert_eq!(
+            set_font_sizes(1, 16, 13),
+            r#"{"id":1,"method":"Page.setFontSizes","params":{"fontSizes":{"standard":16,"fixed":13}}}"#
+        );
+        assert_eq!(
+            set_lifecycle_state(2, true),
+            r#"{"id":2,"method":"Page.setWebLifecycleState","params":{"state":"frozen"}}"#
+        );
+        assert_eq!(
+            reset_navigation_history(3),
+            r#"{"id":3,"method":"Page.resetNavigationHistory"}"#
+        );
+        assert_eq!(
+            clear_browser_cache(4),
+            r#"{"id":4,"method":"Network.clearBrowserCache"}"#
         );
     }
 

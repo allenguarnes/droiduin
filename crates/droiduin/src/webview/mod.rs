@@ -10,7 +10,11 @@
 //! A reader thread receives events. Frame buffers ([`frames`]) are mapped here and copied
 //! into the WebView's bitmap on the main thread; everything else goes to Java
 //! (`android.webkit.WebViewHost.onEvent`) through the `deliver` callback, which posts to the
-//! main Looper. Synchronous answers (cookies) wait here with a timeout.
+//! main Looper. Synchronous answers (cookies read and stored) wait here with a timeout.
+//!
+//! The JavaScript bridge (`addJavascriptInterface`) has its own socket, which renderers call
+//! directly (design in `webview::bridge`): [`start`] listens at `<data dir>/bridge` and names
+//! it to the helper; the JavaBridge thread serves it ([`take_bridge`], `natives/webview.rs`).
 
 pub mod frames;
 
@@ -32,11 +36,12 @@ use std::{
 };
 
 use ::webview::{
+    bridge::{self, Server},
     channel::{self, Receiver},
     protocol::{Event, Request},
 };
 
-/// How long `CookieManager.getCookie` waits for the helper.
+/// How long `CookieManager.getCookie`/`setCookie` wait for the helper.
 const COOKIE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The CEF component's version, `None` if not installed or the helper is missing.
@@ -57,10 +62,12 @@ struct Connection {
 }
 
 static CONNECTION: Mutex<Option<Connection>> = Mutex::new(None);
+/// The bridge's listening socket, until the JavaBridge thread takes it.
+static BRIDGE: Mutex<Option<Server>> = Mutex::new(None);
 static COOKIE_IDS: AtomicU32 = AtomicU32::new(1);
-static COOKIE_WAITERS: OnceLock<Mutex<HashMap<u32, mpsc::Sender<String>>>> = OnceLock::new();
+static COOKIE_WAITERS: OnceLock<Mutex<HashMap<u32, mpsc::Sender<Event>>>> = OnceLock::new();
 
-fn cookie_waiters() -> &'static Mutex<HashMap<u32, mpsc::Sender<String>>> {
+fn cookie_waiters() -> &'static Mutex<HashMap<u32, mpsc::Sender<Event>>> {
     COOKIE_WAITERS.get_or_init(Default::default)
 }
 
@@ -77,6 +84,17 @@ pub fn start(data_dir: &Path, deliver: fn(Event)) -> Result<(), String> {
         .cef()
         .current_dir()
         .ok_or("the WebView component (CEF) is not installed")?;
+    std::fs::create_dir_all(data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
+    // Without the bridge socket pages still work; only addJavascriptInterface does not.
+    let bridge_path = data_dir.join("bridge");
+    let server = Server::listen(&bridge_path)
+        .inspect_err(|e| {
+            eprintln!(
+                "webview: no JavaScript bridge: {}: {e}",
+                bridge_path.display()
+            )
+        })
+        .ok();
     let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
     let fd = theirs.as_raw_fd();
     let theirs = OwnedFd::from(theirs);
@@ -90,6 +108,9 @@ pub fn start(data_dir: &Path, deliver: fn(Event)) -> Result<(), String> {
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DISPLAY")
         .stdin(Stdio::null());
+    if server.is_some() {
+        command.env(bridge::ENV, &bridge_path);
+    }
     // SAFETY: only an async-signal-safe fcntl between fork and exec.
     unsafe {
         command.pre_exec(move || {
@@ -113,7 +134,13 @@ pub fn start(data_dir: &Path, deliver: fn(Event)) -> Result<(), String> {
         socket: ours,
         out: Vec::with_capacity(4096),
     });
+    *BRIDGE.lock().unwrap_or_else(|e| e.into_inner()) = server;
     Ok(())
+}
+
+/// The bridge's listening socket, once, for the thread that serves it.
+pub fn take_bridge() -> Option<Server> {
+    BRIDGE.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 /// Sends `request`; false if the helper is not running.
@@ -132,22 +159,39 @@ pub fn send(request: &Request) -> bool {
     true
 }
 
-/// A URL's cookies as a `Cookie` header value (empty if none or no answer in time).
-pub fn cookies(url: &str) -> String {
+/// Sends the cookie request `request(id)` and waits for the helper's answer.
+fn ask_cookies(request: impl FnOnce(u32) -> Request) -> Option<Event> {
     let id = COOKIE_IDS.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = mpsc::channel();
     cookie_waiters().lock().unwrap().insert(id, tx);
-    let sent = send(&Request::GetCookies {
+    let answer = send(&request(id))
+        .then(|| rx.recv_timeout(COOKIE_TIMEOUT).ok())
+        .flatten();
+    cookie_waiters().lock().unwrap().remove(&id);
+    answer
+}
+
+/// A URL's cookies as a `Cookie` header value (empty if none or no answer in time).
+pub fn cookies(url: &str) -> String {
+    match ask_cookies(|id| Request::GetCookies {
         id,
         url: url.to_owned(),
-    });
-    let value = if sent {
-        rx.recv_timeout(COOKIE_TIMEOUT).unwrap_or_default()
-    } else {
-        String::new()
-    };
-    cookie_waiters().lock().unwrap().remove(&id);
-    value
+    }) {
+        Some(Event::Cookies { value, .. }) => value,
+        _ => String::new(),
+    }
+}
+
+/// Stores a `Set-Cookie`-style cookie for `url`; true once stored.
+pub fn set_cookie(url: &str, value: &str) -> bool {
+    matches!(
+        ask_cookies(|id| Request::SetCookie {
+            id,
+            url: url.to_owned(),
+            value: value.to_owned(),
+        }),
+        Some(Event::CookieSet { ok: true, .. })
+    )
 }
 
 fn read_loop(mut rx: Receiver, mut child: std::process::Child, deliver: fn(Event)) {
@@ -175,9 +219,9 @@ fn read_loop(mut rx: Receiver, mut child: std::process::Child, deliver: fn(Event
                 frames::damage(view, x, y, w, h);
                 deliver(event);
             }
-            Event::Cookies { id, value } => {
+            Event::Cookies { id, .. } | Event::CookieSet { id, .. } => {
                 if let Some(tx) = cookie_waiters().lock().unwrap().remove(&id) {
-                    _ = tx.send(value);
+                    _ = tx.send(event);
                 }
             }
             event => deliver(event),

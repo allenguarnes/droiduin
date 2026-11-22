@@ -37,6 +37,8 @@ pub struct Helper {
     replies: Mutex<HashMap<u32, Reply>>,
     next_id: AtomicU32,
     closing: AtomicBool,
+    /// `pauseTimers` is in effect (for every view, new ones included).
+    timers_paused: AtomicBool,
 }
 
 static HELPER: OnceLock<Helper> = OnceLock::new();
@@ -56,6 +58,7 @@ pub fn connect(socket: UnixStream) -> std::io::Result<(&'static Helper, Receiver
         replies: Mutex::new(HashMap::new()),
         next_id: AtomicU32::new(1),
         closing: AtomicBool::new(false),
+        timers_paused: AtomicBool::new(false),
     });
     Ok((helper, Receiver::new(socket)))
 }
@@ -146,7 +149,9 @@ fn read_loop(mut rx: Receiver) {
     loop {
         let request = match rx.recv(Request::decode) {
             Ok(Some(r)) => r,
+            // The app is gone (an exit may reset the socket rather than close it).
             Ok(None) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
             Err(e) => {
                 eprintln!("webview: bad message from the app: {e}");
                 break;
@@ -193,12 +198,22 @@ fn on_ui(request: Request) {
             settings,
         } => {
             let created = View::create(view, width, height, scale, settings);
+            if helper.timers_paused.load(Ordering::Relaxed) {
+                created.freeze(true);
+            }
             helper.views.lock().unwrap().insert(view, created);
         }
-        Request::SetCookie { url, value } => cookies::set(&url, &value),
+        Request::SetCookie { id, url, value } => cookies::set(id, &url, &value),
         Request::GetCookies { id, url } => cookies::get(id, &url),
         Request::RemoveAllCookies {} => cookies::remove_all(),
         Request::FlushCookies {} => cookies::flush(),
+        Request::PauseTimers { paused } => {
+            helper.timers_paused.store(paused, Ordering::Relaxed);
+            let views: Vec<Arc<View>> = helper.views.lock().unwrap().values().cloned().collect();
+            for view in views {
+                view.freeze(paused);
+            }
+        }
         request => {
             let id = match &request {
                 Request::Resize { view, .. }
@@ -210,7 +225,10 @@ fn on_ui(request: Request) {
                 | Request::Configure { view, .. }
                 | Request::Mouse { view, .. }
                 | Request::Key { view, .. }
-                | Request::Focus { view, .. } => *view,
+                | Request::Focus { view, .. }
+                | Request::ClearCache { view }
+                | Request::ClearHistory { view }
+                | Request::Pause { view, .. } => *view,
                 _ => return,
             };
             match helper.view(id) {

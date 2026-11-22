@@ -2,15 +2,27 @@
 //! `droiduin-webview` helper and its connection). Requests map one to one onto
 //! `webview::protocol::Request`; events come back through `WebViewHost.onEvent(view, kind, a,
 //! b, s1, s2)` on the reader thread, `kind` being the protocol's event number (see
-//! [`deliver`] for the fields).
+//! [`deliver`] for the fields). `WebViewHost`'s copies of the protocol's numbers are checked
+//! against it by a test here.
+//!
+//! `nBridgeServe` is the JavaBridge thread's body: it serves the JavaScript bridge's socket
+//! (`webview::bridge`) and calls `WebViewHost.bridgeContext`/`bridgeCall` for each request.
+//! Values cross as `null`, `Boolean`, `Double`, `String` and `WebViewHost.UNDEFINED`; a Java
+//! exception becomes a JavaScript one with its message.
 
 use std::{ffi::c_void, sync::OnceLock};
 
-use ::webview::protocol::{Event, Request, Settings};
+use ::webview::protocol::{
+    BridgeReply, BridgeRequest, Event, JsObject, JsValue, Request, Settings,
+};
 use jni::{
     JNIEnv, JavaVM, NativeMethod,
-    objects::{JByteArray, JClass, JObject, JString, JValue},
-    sys::{jboolean, jfloat, jint, jlong, jstring},
+    objects::{
+        GlobalRef, JByteArray, JClass, JIntArray, JMethodID, JObject, JStaticMethodID, JString,
+        JValue,
+    },
+    signature::{Primitive, ReturnType},
+    sys::{jboolean, jfloat, jint, jlong, jstring, jvalue},
 };
 use skia_safe::{AlphaType, ColorType, ImageInfo};
 
@@ -46,14 +58,14 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             native(
                 "nCreate",
-                "(IIIFZZLjava/lang/String;)V",
+                "(IIIFI[ILjava/lang/String;)V",
                 create as *mut c_void,
             ),
             native("nResize", "(IIIF)V", resize as *mut c_void),
             native("nClose", "(I)V", close as *mut c_void),
             native(
                 "nLoadUrl",
-                "(ILjava/lang/String;)V",
+                "(ILjava/lang/String;Ljava/lang/String;)V",
                 load_url as *mut c_void,
             ),
             native(
@@ -69,7 +81,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             native(
                 "nConfigure",
-                "(IZZLjava/lang/String;)V",
+                "(II[ILjava/lang/String;)V",
                 configure as *mut c_void,
             ),
             native("nMouse", "(IIIIIIIII)V", mouse as *mut c_void),
@@ -85,7 +97,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             native(
                 "nSetCookie",
-                "(Ljava/lang/String;Ljava/lang/String;)V",
+                "(Ljava/lang/String;Ljava/lang/String;)Z",
                 set_cookie as *mut c_void,
             ),
             native(
@@ -99,6 +111,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 remove_all_cookies as *mut c_void,
             ),
             native("nFlushCookies", "()V", flush_cookies as *mut c_void),
+            native("nClearCache", "(I)V", clear_cache as *mut c_void),
+            native("nClearHistory", "(I)V", clear_history as *mut c_void),
+            native("nPause", "(IZ)V", pause as *mut c_void),
+            native("nPauseTimers", "(Z)V", pause_timers as *mut c_void),
+            native("nBridgeServe", "()V", bridge_serve as *mut c_void),
         ],
     )
 }
@@ -136,6 +153,24 @@ extern "system" fn start(mut env: JNIEnv, _: JClass, data_dir: JString) -> jstri
     }
 }
 
+/// Settings from `WebViewHost`'s form: [`::webview::protocol::settings`] flags, the font
+/// sizes (default, fixed, minimum, minimum logical) and the user agent.
+fn settings(env: &mut JNIEnv, flags: jint, fonts: &JIntArray, user_agent: &JString) -> Settings {
+    let mut sizes = [16, 13, 8, 8];
+    if !fonts.is_null() {
+        _ = env.get_int_array_region(fonts, 0, &mut sizes);
+    }
+    let size = |i: usize| sizes[i].max(1) as u32;
+    Settings {
+        flags: flags as u32,
+        default_font_size: size(0),
+        default_fixed_font_size: size(1),
+        minimum_font_size: size(2),
+        minimum_logical_font_size: size(3),
+        user_agent: string(env, user_agent),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 extern "system" fn create(
     mut env: JNIEnv,
@@ -144,15 +179,11 @@ extern "system" fn create(
     width: jint,
     height: jint,
     scale: jfloat,
-    javascript: jboolean,
-    dom_storage: jboolean,
+    flags: jint,
+    fonts: JIntArray,
     user_agent: JString,
 ) {
-    let settings = Settings {
-        javascript: javascript != 0,
-        dom_storage: dom_storage != 0,
-        user_agent: string(&mut env, &user_agent),
-    };
+    let settings = settings(&mut env, flags, &fonts, &user_agent);
     webview::send(&Request::Create {
         view: view as u32,
         width: width.max(1) as u32,
@@ -183,11 +214,20 @@ extern "system" fn close(_: JNIEnv, _: JClass, view: jint) {
     webview::send(&Request::Close { view: view as u32 });
 }
 
-extern "system" fn load_url(mut env: JNIEnv, _: JClass, view: jint, url: JString) {
+/// `headers`: `Name: value` lines, or null.
+extern "system" fn load_url(
+    mut env: JNIEnv,
+    _: JClass,
+    view: jint,
+    url: JString,
+    headers: JString,
+) {
     let url = string(&mut env, &url);
+    let headers = string(&mut env, &headers);
     webview::send(&Request::LoadUrl {
         view: view as u32,
         url,
+        headers,
     });
 }
 
@@ -235,15 +275,11 @@ extern "system" fn configure(
     mut env: JNIEnv,
     _: JClass,
     view: jint,
-    javascript: jboolean,
-    dom_storage: jboolean,
+    flags: jint,
+    fonts: JIntArray,
     user_agent: JString,
 ) {
-    let settings = Settings {
-        javascript: javascript != 0,
-        dom_storage: dom_storage != 0,
-        user_agent: string(&mut env, &user_agent),
-    };
+    let settings = settings(&mut env, flags, &fonts, &user_agent);
     webview::send(&Request::Configure {
         view: view as u32,
         settings,
@@ -354,9 +390,15 @@ extern "system" fn asset_reply(
     });
 }
 
-extern "system" fn set_cookie(mut env: JNIEnv, _: JClass, url: JString, value: JString) {
+/// Stores a cookie and waits until it is stored; true if it was.
+extern "system" fn set_cookie(
+    mut env: JNIEnv,
+    _: JClass,
+    url: JString,
+    value: JString,
+) -> jboolean {
     let (url, value) = (string(&mut env, &url), string(&mut env, &value));
-    webview::send(&Request::SetCookie { url, value });
+    jboolean::from(webview::set_cookie(&url, &value))
 }
 
 extern "system" fn get_cookies(mut env: JNIEnv, _: JClass, url: JString) -> jstring {
@@ -373,21 +415,298 @@ extern "system" fn flush_cookies(_: JNIEnv, _: JClass) {
     webview::send(&Request::FlushCookies {});
 }
 
-/// Hands an event to `WebViewHost.onEvent(view, kind, a, b, s1, s2)` (reader thread):
+extern "system" fn clear_cache(_: JNIEnv, _: JClass, view: jint) {
+    webview::send(&Request::ClearCache { view: view as u32 });
+}
+
+extern "system" fn clear_history(_: JNIEnv, _: JClass, view: jint) {
+    webview::send(&Request::ClearHistory { view: view as u32 });
+}
+
+extern "system" fn pause(_: JNIEnv, _: JClass, view: jint, paused: jboolean) {
+    webview::send(&Request::Pause {
+        view: view as u32,
+        paused: paused != 0,
+    });
+}
+
+extern "system" fn pause_timers(_: JNIEnv, _: JClass, paused: jboolean) {
+    webview::send(&Request::PauseTimers {
+        paused: paused != 0,
+    });
+}
+
+/// The classes and methods the bridge calls, looked up once (calls are a hot path: pages may
+/// make thousands).
+struct BridgeJni {
+    host: GlobalRef,
+    undefined: GlobalRef,
+    object: GlobalRef,
+    boolean: GlobalRef,
+    double: GlobalRef,
+    number: GlobalRef,
+    string: GlobalRef,
+    bridge_context: JStaticMethodID,
+    bridge_call: JStaticMethodID,
+    boolean_of: JStaticMethodID,
+    double_of: JStaticMethodID,
+    boolean_value: JMethodID,
+    double_value: JMethodID,
+}
+
+impl BridgeJni {
+    fn new(env: &mut JNIEnv) -> jni::errors::Result<BridgeJni> {
+        let mut class = |name: &str| {
+            let c = env.find_class(name)?;
+            env.new_global_ref(c)
+        };
+        let (host, object, boolean, double, number, string) = (
+            class(CLASS)?,
+            class("java/lang/Object")?,
+            class("java/lang/Boolean")?,
+            class("java/lang/Double")?,
+            class("java/lang/Number")?,
+            class("java/lang/String")?,
+        );
+        let undefined = env
+            .get_static_field(&host, "UNDEFINED", "Ljava/lang/Object;")?
+            .l()?;
+        Ok(BridgeJni {
+            undefined: env.new_global_ref(undefined)?,
+            bridge_context: env.get_static_method_id(
+                &host,
+                "bridgeContext",
+                "(I)Ljava/lang/String;",
+            )?,
+            bridge_call: env.get_static_method_id(
+                &host,
+                "bridgeCall",
+                "(ILjava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;",
+            )?,
+            boolean_of: env.get_static_method_id(&boolean, "valueOf", "(Z)Ljava/lang/Boolean;")?,
+            double_of: env.get_static_method_id(&double, "valueOf", "(D)Ljava/lang/Double;")?,
+            boolean_value: env.get_method_id(&boolean, "booleanValue", "()Z")?,
+            double_value: env.get_method_id(&number, "doubleValue", "()D")?,
+            host,
+            object,
+            boolean,
+            double,
+            number,
+            string,
+        })
+    }
+
+    /// `class.method(args)`, a static method returning an object.
+    ///
+    /// # Safety
+    /// `method` is a static method of `class` taking `args` and returning an object.
+    unsafe fn call_static<'local>(
+        env: &mut JNIEnv<'local>,
+        class: &GlobalRef,
+        method: JStaticMethodID,
+        args: &[jvalue],
+    ) -> jni::errors::Result<JObject<'local>> {
+        // SAFETY: see above.
+        unsafe { env.call_static_method_unchecked(class, method, ReturnType::Object, args) }?.l()
+    }
+}
+
+/// The JavaBridge thread: serves the bridge until it fails (returns at once if the helper
+/// never started or another thread serves it).
+extern "system" fn bridge_serve(mut env: JNIEnv, _: JClass) {
+    let Some(server) = webview::take_bridge() else {
+        return;
+    };
+    let jni = match BridgeJni::new(&mut env) {
+        Ok(j) => j,
+        Err(e) => {
+            _ = env.exception_clear();
+            eprintln!("webview: no JavaScript bridge: {e}");
+            return;
+        }
+    };
+    let error = server.serve(|request| {
+        let reply = env.with_local_frame(16, |env| {
+            Ok::<_, jni::errors::Error>(bridge_request(env, &jni, request))
+        });
+        reply.unwrap_or_else(|e| BridgeReply::Error {
+            message: e.to_string(),
+        })
+    });
+    eprintln!("webview: the JavaScript bridge stopped: {error}");
+}
+
+/// Answers one bridge request through Java.
+fn bridge_request(env: &mut JNIEnv, jni: &BridgeJni, request: BridgeRequest) -> BridgeReply {
+    let result = match request {
+        BridgeRequest::Context { view } => bridge_context(env, jni, view),
+        BridgeRequest::Call {
+            view,
+            object,
+            method,
+            args,
+        } => bridge_call(env, jni, view, &object, &method, &args)
+            .map(|value| BridgeReply::Value { value }),
+        BridgeRequest::Connect {} => Err(jni::errors::Error::JavaException),
+    };
+    result.unwrap_or_else(|_| BridgeReply::Error {
+        message: java_exception(env).unwrap_or_else(|| "Java bridge failure".into()),
+    })
+}
+
+/// `WebViewHost.bridgeContext(view)`: `1` or `0` for DOM storage, then one line per object,
+/// its name and methods separated by tabs.
+fn bridge_context(
+    env: &mut JNIEnv,
+    jni: &BridgeJni,
+    view: u32,
+) -> jni::errors::Result<BridgeReply> {
+    // SAFETY: bridgeContext(int) returns a String.
+    let text = unsafe {
+        BridgeJni::call_static(
+            env,
+            &jni.host,
+            jni.bridge_context,
+            &[jvalue { i: view as i32 }],
+        )
+    }?;
+    let text = string(env, &JString::from(text));
+    let mut lines = text.lines();
+    let dom_storage = lines.next() == Some("1");
+    let objects = lines
+        .filter_map(|line| {
+            let mut parts = line.split('\t');
+            let name = parts.next().filter(|n| !n.is_empty())?;
+            Some(JsObject {
+                name: name.to_owned(),
+                methods: parts.map(str::to_owned).collect(),
+            })
+        })
+        .collect();
+    Ok(BridgeReply::Context {
+        dom_storage,
+        objects,
+    })
+}
+
+fn bridge_call(
+    env: &mut JNIEnv,
+    jni: &BridgeJni,
+    view: u32,
+    object: &str,
+    method: &str,
+    args: &[JsValue],
+) -> jni::errors::Result<JsValue> {
+    let array = env.new_object_array(args.len() as i32, &jni.object, JObject::null())?;
+    for (i, arg) in args.iter().enumerate() {
+        // SAFETY: valueOf(boolean) and valueOf(double) return their boxes.
+        let value = match arg {
+            JsValue::Undefined => env.new_local_ref(&jni.undefined)?,
+            JsValue::Null => JObject::null(),
+            JsValue::Bool(b) => unsafe {
+                BridgeJni::call_static(
+                    env,
+                    &jni.boolean,
+                    jni.boolean_of,
+                    &[jvalue { z: u8::from(*b) }],
+                )
+            }?,
+            JsValue::Number(n) => unsafe {
+                BridgeJni::call_static(env, &jni.double, jni.double_of, &[jvalue { d: *n }])
+            }?,
+            JsValue::String(s) => env.new_string(s)?.into(),
+        };
+        env.set_object_array_element(&array, i as i32, value)?;
+    }
+    let (object, method) = (env.new_string(object)?, env.new_string(method)?);
+    // SAFETY: bridgeCall(int, String, String, Object[]) returns an Object.
+    let result = unsafe {
+        BridgeJni::call_static(
+            env,
+            &jni.host,
+            jni.bridge_call,
+            &[
+                jvalue { i: view as i32 },
+                jvalue { l: object.as_raw() },
+                jvalue { l: method.as_raw() },
+                jvalue { l: array.as_raw() },
+            ],
+        )
+    }?;
+    js_value(env, jni, result)
+}
+
+/// A Java value as a bridge value: `UNDEFINED` (void), null, booleans, numbers and strings;
+/// other objects are `undefined`.
+fn js_value(env: &mut JNIEnv, jni: &BridgeJni, v: JObject) -> jni::errors::Result<JsValue> {
+    Ok(if v.is_null() {
+        JsValue::Null
+    } else if env.is_same_object(&v, &jni.undefined)? {
+        JsValue::Undefined
+    } else if env.is_instance_of(&v, &jni.boolean)? {
+        // SAFETY: booleanValue()Z of a Boolean.
+        let b = unsafe {
+            env.call_method_unchecked(
+                &v,
+                jni.boolean_value,
+                ReturnType::Primitive(Primitive::Boolean),
+                &[],
+            )
+        };
+        JsValue::Bool(b?.z()?)
+    } else if env.is_instance_of(&v, &jni.number)? {
+        // SAFETY: doubleValue()D of a Number.
+        let d = unsafe {
+            env.call_method_unchecked(
+                &v,
+                jni.double_value,
+                ReturnType::Primitive(Primitive::Double),
+                &[],
+            )
+        };
+        JsValue::Number(d?.d()?)
+    } else if env.is_instance_of(&v, &jni.string)? {
+        JsValue::String(string(env, &JString::from(v)))
+    } else {
+        JsValue::Undefined
+    })
+}
+
+/// The message of the pending Java exception (cleared), if any.
+fn java_exception(env: &mut JNIEnv) -> Option<String> {
+    let throwable = env.exception_occurred().ok()?;
+    if throwable.is_null() {
+        return None;
+    }
+    _ = env.exception_clear();
+    let message = env
+        .call_method(&throwable, "getMessage", "()Ljava/lang/String;", &[])
+        .and_then(|m| m.l());
+    match message {
+        Ok(m) if !m.is_null() => Some(string(env, &JString::from(m))),
+        _ => {
+            _ = env.exception_clear();
+            Some("Java exception was raised during method invocation".into())
+        }
+    }
+}
+
+/// Hands an event to `WebViewHost.onEvent(view, kind, a, b, s1, s2)` (reader thread), `kind`
+/// being [`Event::kind`]:
 ///
-/// | kind | event | a | b | s1 | s2 |
-/// |---|---|---|---|---|---|
-/// | 1 | Ready | | | error (null if none) | |
-/// | 3 | Frame | | | | |
-/// | 4, 5 | PageStarted, PageFinished | | | url | |
-/// | 6 | Progress | percent | | | |
-/// | 7 | Title | | | title | |
-/// | 8 | State | loading 1, back 2, forward 4 | | url | |
-/// | 9 | LoadError | code | main frame | url | description |
-/// | 10 | ShouldOverride | id | main 1, gesture 2, redirect 4 | url | method |
-/// | 11 | JsResult | id | | json | |
-/// | 12 | Console | level | line | message | source |
-/// | 13 | AssetRequest | id | | url | |
+/// | event | a | b | s1 | s2 |
+/// |---|---|---|---|---|
+/// | Ready | | | error (null if none) | |
+/// | Frame | | | | |
+/// | PageStarted, PageFinished | | | url | |
+/// | Progress | percent | | | |
+/// | Title | | | title | |
+/// | State | loading 1, back 2, forward 4 | | url | |
+/// | LoadError | code | main frame | url | description |
+/// | ShouldOverride | id | main 1, gesture 2, redirect 4 | url | method |
+/// | JsResult | id | | json | |
+/// | Console | level | line | message | source |
+/// | AssetRequest | id | | url | |
 fn deliver(event: Event) {
     let Some(vm) = VM.get() else { return };
     let Ok(mut env) = vm.attach_current_thread_permanently() else {
@@ -398,13 +717,13 @@ fn deliver(event: Event) {
             .enumerate()
             .fold(0, |f, (i, &b)| f | (i32::from(b) << i))
     };
-    let (view, kind, a, b, s1, s2): (u32, i32, i32, i32, Option<&str>, &str) = match &event {
-        Event::Ready { error } => (0, 1, 0, 0, (!error.is_empty()).then_some(&error[..]), ""),
-        Event::Frame { view, .. } => (*view, 3, 0, 0, None, ""),
-        Event::PageStarted { view, url } => (*view, 4, 0, 0, Some(url), ""),
-        Event::PageFinished { view, url } => (*view, 5, 0, 0, Some(url), ""),
-        Event::Progress { view, percent } => (*view, 6, *percent as i32, 0, None, ""),
-        Event::Title { view, title } => (*view, 7, 0, 0, Some(title), ""),
+    let (view, a, b, s1, s2): (u32, i32, i32, Option<&str>, &str) = match &event {
+        Event::Ready { error } => (0, 0, 0, (!error.is_empty()).then_some(&error[..]), ""),
+        Event::Frame { view, .. } => (*view, 0, 0, None, ""),
+        Event::PageStarted { view, url } => (*view, 0, 0, Some(url), ""),
+        Event::PageFinished { view, url } => (*view, 0, 0, Some(url), ""),
+        Event::Progress { view, percent } => (*view, *percent as i32, 0, None, ""),
+        Event::Title { view, title } => (*view, 0, 0, Some(title), ""),
         Event::State {
             view,
             url,
@@ -413,7 +732,6 @@ fn deliver(event: Event) {
             can_forward,
         } => (
             *view,
-            8,
             flags(&[*loading, *can_back, *can_forward]),
             0,
             Some(url),
@@ -425,14 +743,7 @@ fn deliver(event: Event) {
             code,
             description,
             main_frame,
-        } => (
-            *view,
-            9,
-            *code,
-            i32::from(*main_frame),
-            Some(url),
-            description,
-        ),
+        } => (*view, *code, i32::from(*main_frame), Some(url), description),
         Event::ShouldOverride {
             view,
             id,
@@ -443,13 +754,12 @@ fn deliver(event: Event) {
             redirect,
         } => (
             *view,
-            10,
             *id as i32,
             flags(&[*main_frame, *gesture, *redirect]),
             Some(url),
             method,
         ),
-        Event::JsResult { view, id, json } => (*view, 11, *id as i32, 0, Some(json), ""),
+        Event::JsResult { view, id, json } => (*view, *id as i32, 0, Some(json), ""),
         Event::Console {
             view,
             level,
@@ -458,15 +768,15 @@ fn deliver(event: Event) {
             line,
         } => (
             *view,
-            12,
             i32::from(*level),
             *line as i32,
             Some(message),
             source,
         ),
-        Event::AssetRequest { id, url } => (0, 13, *id as i32, 0, Some(url), ""),
-        Event::Buffer { .. } | Event::Cookies { .. } => return,
+        Event::AssetRequest { id, url } => (0, *id as i32, 0, Some(url), ""),
+        Event::Buffer { .. } | Event::Cookies { .. } | Event::CookieSet { .. } => return,
     };
+    let kind = i32::from(event.kind());
     let result = (|| -> jni::errors::Result<()> {
         let s1 = match s1 {
             Some(s) => JObject::from(env.new_string(s)?),
@@ -496,5 +806,67 @@ fn deliver(event: Event) {
             _ = env.exception_clear();
         }
         eprintln!("webview: delivering an event to Java failed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ::webview::protocol::{Event, key, mouse, nav, settings};
+
+    const JAVA: &str = include_str!("../../../../framework/src/android/webkit/WebViewHost.java");
+
+    /// `WebViewHost`'s `static final int` constants: name and value.
+    fn java_constants() -> Vec<(&'static str, u32)> {
+        JAVA.lines()
+            .filter_map(|l| l.trim().strip_prefix("static final int "))
+            .filter_map(|l| {
+                let (name, value) = l.strip_suffix(';')?.split_once(" = ")?;
+                Some((name, value.parse().ok()?))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn webviewhost_mirrors_the_protocol() {
+        let java = java_constants();
+        // Every EV_* is the kind of the event of that name (EV_PAGE_STARTED: PageStarted).
+        let events: Vec<_> = java.iter().filter(|(n, _)| n.starts_with("EV_")).collect();
+        assert!(events.len() >= 11, "found {events:?}");
+        for (name, value) in events {
+            let camel: String = name[3..]
+                .split('_')
+                .map(|w| w[..1].to_owned() + &w[1..].to_ascii_lowercase())
+                .collect();
+            let kind = Event::KINDS.iter().find(|(_, n)| *n == camel);
+            assert_eq!(kind.map(|k| u32::from(k.0)), Some(*value), "{name}");
+        }
+        let expected = [
+            ("NAV_RELOAD", u32::from(nav::RELOAD)),
+            ("NAV_STOP", u32::from(nav::STOP)),
+            ("NAV_BACK", u32::from(nav::BACK)),
+            ("NAV_FORWARD", u32::from(nav::FORWARD)),
+            ("MOUSE_MOVE", u32::from(mouse::MOVE)),
+            ("MOUSE_DOWN", u32::from(mouse::DOWN)),
+            ("MOUSE_UP", u32::from(mouse::UP)),
+            ("MOUSE_LEAVE", u32::from(mouse::LEAVE)),
+            ("MOUSE_WHEEL", u32::from(mouse::WHEEL)),
+            ("BUTTON_LEFT", u32::from(mouse::LEFT)),
+            ("BUTTON_MIDDLE", u32::from(mouse::MIDDLE)),
+            ("BUTTON_RIGHT", u32::from(mouse::RIGHT)),
+            ("KEY_DOWN", u32::from(key::DOWN)),
+            ("KEY_UP", u32::from(key::UP)),
+            ("SET_JAVASCRIPT", settings::JAVASCRIPT),
+            ("SET_DOM_STORAGE", settings::DOM_STORAGE),
+            ("SET_LOAD_IMAGES", settings::LOAD_IMAGES),
+            ("SET_BLOCK_NETWORK_IMAGE", settings::BLOCK_NETWORK_IMAGE),
+            ("SET_BLOCK_NETWORK_LOADS", settings::BLOCK_NETWORK_LOADS),
+        ];
+        for (name, value) in expected {
+            assert_eq!(
+                java.iter().find(|(n, _)| *n == name).map(|c| c.1),
+                Some(value),
+                "{name}"
+            );
+        }
     }
 }

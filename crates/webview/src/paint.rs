@@ -1,6 +1,11 @@
 //! A view's frames on their way to the app: CEF's `OnPaint` pixels go into a private mirror,
 //! and changed rectangles are copied from it into the shared memfd the app reads, one frame
 //! at a time (the next only after the app acknowledged the last; see `protocol`).
+//!
+//! A popup widget (a `<select>` list) is painted by Chromium separately from the view. Its
+//! pixels are kept beside the mirror and drawn over it on the way into the shared buffer, so
+//! the app sees one picture; hiding it repaints its rectangle from the mirror. Input needs no
+//! help: CEF sends view-coordinate mouse events inside the popup to the popup.
 
 use std::{
     os::fd::{AsFd, BorrowedFd, OwnedFd},
@@ -32,6 +37,19 @@ impl Rect {
             y,
             w: right - x,
             h: bottom - y,
+        }
+    }
+
+    fn intersect(self, o: Rect) -> Rect {
+        let x = self.x.max(o.x);
+        let y = self.y.max(o.y);
+        let right = (self.x + self.w).min(o.x + o.w);
+        let bottom = (self.y + self.h).min(o.y + o.h);
+        Rect {
+            x,
+            y,
+            w: right.saturating_sub(x),
+            h: bottom.saturating_sub(y),
         }
     }
 
@@ -104,6 +122,26 @@ pub enum Output<'a> {
     Frame(Rect, u64),
 }
 
+/// A shown popup: where it sits in the view, and its pixels once painted.
+#[derive(Default)]
+struct Popup {
+    at: (u32, u32),
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+impl Popup {
+    fn rect(&self) -> Rect {
+        Rect {
+            x: self.at.0,
+            y: self.at.1,
+            w: self.width,
+            h: self.height,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Frames {
     width: u32,
@@ -116,6 +154,7 @@ pub struct Frames {
     /// A frame was sent and not yet acknowledged.
     in_flight: bool,
     seq: u64,
+    popup: Option<Popup>,
 }
 
 impl Frames {
@@ -148,6 +187,46 @@ impl Frames {
         }
     }
 
+    /// Shows the popup at `x, y` (px in the view), or hides it (`None`).
+    pub fn place_popup(&mut self, at: Option<(u32, u32)>) {
+        if let Some(old) = self.popup.take() {
+            self.mark(old.rect().clip(self.width, self.height));
+            if let Some(at) = at {
+                self.popup = Some(Popup { at, ..old });
+                self.mark_popup();
+            }
+        } else if let Some(at) = at {
+            self.popup = Some(Popup {
+                at,
+                ..Default::default()
+            });
+        }
+    }
+
+    /// Takes the popup's pixels: `buffer` is `width` x `height` BGRA.
+    pub fn paint_popup(&mut self, buffer: &[u8], width: u32, height: u32) {
+        let Some(popup) = self.popup.as_mut() else {
+            return;
+        };
+        let len = width as usize * height as usize * 4;
+        if buffer.len() < len {
+            return;
+        }
+        let old = popup.rect();
+        popup.width = width;
+        popup.height = height;
+        popup.pixels.clear();
+        popup.pixels.extend_from_slice(&buffer[..len]);
+        self.mark(old.clip(self.width, self.height));
+        self.mark_popup();
+    }
+
+    fn mark_popup(&mut self) {
+        if let Some(r) = self.popup.as_ref().map(Popup::rect) {
+            self.mark(r.clip(self.width, self.height));
+        }
+    }
+
     fn mark(&mut self, r: Rect) {
         if r.w == 0 || r.h == 0 {
             return;
@@ -176,6 +255,9 @@ impl Frames {
         let stride = self.width as usize * 4;
         let shm = self.shm.as_mut().expect("allocated above");
         copy(&self.mirror, shm.bytes(), stride, dirty);
+        if let Some(popup) = &self.popup {
+            overlay(popup, shm.bytes(), stride, dirty);
+        }
         self.in_flight = true;
         self.seq += 1;
         Ok(Some(if std::mem::take(&mut self.new_buffer) {
@@ -198,6 +280,22 @@ fn copy(src: &[u8], dst: &mut [u8], stride: usize, r: Rect) {
     for y in r.y as usize..(r.y + r.h) as usize {
         let row = y * stride;
         dst[row + x0..row + x1].copy_from_slice(&src[row + x0..row + x1]);
+    }
+}
+
+/// Draws the part of `popup` inside `dirty` over `dst` (stride `stride`).
+fn overlay(popup: &Popup, dst: &mut [u8], stride: usize, dirty: Rect) {
+    let r = popup.rect().intersect(dirty);
+    if r.w == 0 || r.h == 0 || popup.pixels.is_empty() {
+        return;
+    }
+    let src_stride = popup.width as usize * 4;
+    let (sx, sy) = ((r.x - popup.at.0) as usize, (r.y - popup.at.1) as usize);
+    for row in 0..r.h as usize {
+        let src = (sy + row) * src_stride + sx * 4;
+        let out = (r.y as usize + row) * stride + r.x as usize * 4;
+        let n = r.w as usize * 4;
+        dst[out..out + n].copy_from_slice(&popup.pixels[src..src + n]);
     }
 }
 
@@ -235,6 +333,43 @@ mod tests {
         assert_eq!((shm[0], shm[60], shm[1]), (9, 7, 1));
         f.ack();
         assert!(f.flush().unwrap().is_none(), "nothing changed");
+    }
+
+    #[test]
+    fn the_popup_is_drawn_over_the_view_until_hidden() {
+        let mut f = Frames::default();
+        f.paint(&[1; 4 * 4 * 4], 4, 4, &[]);
+        f.flush().unwrap();
+        f.ack();
+        // At (2, 1), 3x2 px: the right column falls outside the view.
+        f.place_popup(Some((2, 1)));
+        assert!(
+            f.flush().unwrap().is_none(),
+            "nothing to show before its first paint"
+        );
+        f.paint_popup(&[9; 3 * 2 * 4], 3, 2);
+        match f.flush().unwrap() {
+            Some(Output::Frame(r, _)) => assert_eq!(r, rect(2, 1, 2, 2)),
+            _ => panic!("expected the popup's frame"),
+        }
+        let px =
+            |f: &mut Frames, x: usize, y: usize| f.shm.as_mut().unwrap().bytes()[(y * 4 + x) * 4];
+        assert_eq!(
+            (px(&mut f, 2, 1), px(&mut f, 3, 2), px(&mut f, 1, 1)),
+            (9, 9, 1)
+        );
+        f.ack();
+        // The view repaints under the popup: the popup stays on top.
+        f.paint(&[2; 4 * 4 * 4], 4, 4, &[rect(0, 0, 4, 4)]);
+        f.flush().unwrap();
+        assert_eq!((px(&mut f, 0, 0), px(&mut f, 2, 1)), (2, 9));
+        f.ack();
+        f.place_popup(None);
+        match f.flush().unwrap() {
+            Some(Output::Frame(r, _)) => assert_eq!(r, rect(2, 1, 2, 2)),
+            _ => panic!("expected the uncovered rectangle"),
+        }
+        assert_eq!(px(&mut f, 2, 1), 2);
     }
 
     #[test]

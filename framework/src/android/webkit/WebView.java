@@ -16,11 +16,13 @@ import android.view.MotionEvent;
  * into. The browser is created on the first load. Without the CEF component the view shows
  * a placeholder; clicking it opens the hub's Components page.
  *
- * <p>Implemented: loading (URLs, data, data with a base URL; extra headers are dropped),
- * reload, stop, back/forward, URL, title and progress, {@code evaluateJavascript}, the
- * JavaScript, DOM storage and user agent settings, the main {@link WebViewClient} and
- * {@link WebChromeClient} callbacks, pointer, wheel and key input, focus, and size and
- * density. {@code addJavascriptInterface} and the rest still throw.
+ * <p>Implemented: loading (URLs with extra headers, data, data with a base URL), reload,
+ * stop, back/forward, clearing the cache and history, URL, title and progress,
+ * {@code evaluateJavascript}, {@code addJavascriptInterface} ({@link JavascriptBridge}), the
+ * settings {@link WebViewSettings} lists, the main {@link WebViewClient} and
+ * {@link WebChromeClient} callbacks, pointer, wheel and key input (and {@code <select>}
+ * popups, drawn into the page's frames), focus, size and density, {@code onPause} and
+ * {@code pauseTimers}. The rest still throws.
  */
 
 public class WebView extends android.widget.AbsoluteLayout implements android.view.ViewGroup.OnHierarchyChangeListener, android.view.ViewTreeObserver.OnGlobalFocusChangeListener {
@@ -44,6 +46,8 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         WebViewHost.attach(p0);
         mId = WebViewHost.register(this);
         mSettings = new WebViewSettings(this::onSettingsChanged);
+        android.content.pm.ApplicationInfo info = p0.getApplicationInfo();
+        mBridge = new JavascriptBridge(info != null ? info.targetSdkVersion : 17);
         mDensity = p0.getResources().getDisplayMetrics().density;
         setWillNotDraw(false);
         setFocusable(true);
@@ -54,7 +58,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         this(p0, p1, p2, 0);
     }
     public void addJavascriptInterface(Object p0, String p1) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#addJavascriptInterface(java.lang.Object,java.lang.String)");
+        mBridge.add(p0, p1);
     }
     public boolean canGoBack() {
         return mCanGoBack;
@@ -75,7 +79,10 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         throw new droiduin.NotImplemented("android.webkit.WebView#capturePicture()");
     }
     public void clearCache(boolean p0) {
-        // Chromium manages its cache in the profile; nothing to drop here.
+        // Chromium's HTTP cache is the profile's (all of it, in memory and on disk).
+        if (mCreated) {
+            WebViewHost.nClearCache(mId);
+        }
     }
     public static void clearClientCertPreferences(Runnable p0) {
         throw new droiduin.NotImplemented("android.webkit.WebView#clearClientCertPreferences(java.lang.Runnable)");
@@ -83,7 +90,11 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public void clearFormData() {
     }
     public void clearHistory() {
-        // ponytail: the session history is Chromium's; clearing it needs a fresh browser.
+        mCanGoBack = false;
+        mCanGoForward = false;
+        if (mCreated) {
+            WebViewHost.nClearHistory(mId);
+        }
     }
     public void clearMatches() {
         throw new droiduin.NotImplemented("android.webkit.WebView#clearMatches()");
@@ -275,14 +286,25 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                 "UTF-8", base);
     }
     public void loadUrl(String p0, java.util.Map<java.lang.String, java.lang.String> p1) {
-        // ponytail: extra headers are dropped.
-        loadUrl(p0);
-    }
-    public void loadUrl(String p0) {
+        StringBuilder headers = new StringBuilder();
+        if (p1 != null) {
+            for (java.util.Map.Entry<String, String> e : p1.entrySet()) {
+                String name = e.getKey();
+                String value = e.getValue();
+                if (name == null || value == null || name.isEmpty() || name.indexOf(':') >= 0
+                        || (name + value).indexOf('\n') >= 0 || (name + value).indexOf('\r') >= 0) {
+                    continue;
+                }
+                headers.append(name).append(": ").append(value).append('\n');
+            }
+        }
         if (p0 == null || !ensureCreated()) {
             return;
         }
-        WebViewHost.nLoadUrl(mId, p0);
+        WebViewHost.nLoadUrl(mId, p0, headers.toString());
+    }
+    public void loadUrl(String p0) {
+        loadUrl(p0, null);
     }
     @Deprecated public void onChildViewAdded(android.view.View p0, android.view.View p1) {
     }
@@ -291,8 +313,10 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     @Deprecated public void onGlobalFocusChanged(android.view.View p0, android.view.View p1) {
     }
     public void onPause() {
+        setPaused(true);
     }
     public void onResume() {
+        setPaused(false);
     }
     @Deprecated public boolean overlayHorizontalScrollbar() {
         throw new droiduin.NotImplemented("android.webkit.WebView#overlayHorizontalScrollbar()");
@@ -307,6 +331,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         throw new droiduin.NotImplemented("android.webkit.WebView#pageUp(boolean)");
     }
     public void pauseTimers() {
+        WebViewHost.pauseTimers(true);
     }
     public void postUrl(String p0, byte[] p1) {
         throw new droiduin.NotImplemented("android.webkit.WebView#postUrl(java.lang.String,byte[])");
@@ -321,6 +346,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         navigate(WebViewHost.NAV_RELOAD);
     }
     public void removeJavascriptInterface(String p0) {
+        mBridge.remove(p0);
     }
     public void requestFocusNodeHref(android.os.Message p0) {
         throw new droiduin.NotImplemented("android.webkit.WebView#requestFocusNodeHref(android.os.Message)");
@@ -332,6 +358,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         throw new droiduin.NotImplemented("android.webkit.WebView#restoreState(android.os.Bundle)");
     }
     public void resumeTimers() {
+        WebViewHost.pauseTimers(false);
     }
     @Deprecated public void savePassword(String p0, String p1, String p2) {
         throw new droiduin.NotImplemented("android.webkit.WebView#savePassword(java.lang.String,java.lang.String,java.lang.String)");
@@ -426,6 +453,9 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
 
     private final int mId;
     private final WebViewSettings mSettings;
+    private final JavascriptBridge mBridge;
+    /** Between {@code onPause} and {@code onResume}. */
+    private boolean mPaused;
     private final float mDensity;
     private boolean mCreated;
     private boolean mDestroyed;
@@ -473,9 +503,32 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         mCreated = true;
         mLoadStarted = System.nanoTime();
         WebViewHost.nCreate(mId, Math.max(1, getWidth()), Math.max(1, getHeight()), mDensity,
-                mSettings.getJavaScriptEnabled(), mSettings.getDomStorageEnabled(),
-                mSettings.getUserAgentString());
+                mSettings.hostFlags(), mSettings.hostFontSizes(), mSettings.getUserAgentString());
+        if (mPaused) {
+            WebViewHost.nPause(mId, true);
+        }
         return true;
+    }
+
+    private void setPaused(boolean paused) {
+        if (mPaused != paused) {
+            mPaused = paused;
+            if (mCreated) {
+                WebViewHost.nPause(mId, paused);
+            }
+        }
+    }
+
+    /** See {@link WebViewHost#bridgeContext} (JavaBridge thread). */
+    String bridgeContext() {
+        StringBuilder out = new StringBuilder(mSettings.getDomStorageEnabled() ? "1" : "0");
+        mBridge.describe(out);
+        return out.toString();
+    }
+
+    /** See {@link WebViewHost#bridgeCall} (JavaBridge thread). */
+    Object bridgeCall(String object, String method, Object[] args) {
+        return mBridge.call(object, method, args);
     }
 
     private void navigate(int op) {
@@ -489,8 +542,8 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
 
     private void onSettingsChanged() {
         if (mCreated) {
-            WebViewHost.nConfigure(mId, mSettings.getJavaScriptEnabled(),
-                    mSettings.getDomStorageEnabled(), mSettings.getUserAgentString());
+            WebViewHost.nConfigure(mId, mSettings.hostFlags(), mSettings.hostFontSizes(),
+                    mSettings.getUserAgentString());
         }
     }
 

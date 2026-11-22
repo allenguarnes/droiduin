@@ -2,8 +2,10 @@ package android.webkit;
 
 /**
  * The {@link WebSettings} of one WebView: every setting is kept, with Android's defaults.
- * JavaScript, DOM storage and the user agent reach Chromium (at creation and when changed;
- * DOM storage only at creation); the others are accepted and only reported back.
+ * JavaScript, DOM storage, the user agent, image loading, network blocking and the font sizes
+ * reach Chromium, at creation and when changed (what Chromium cannot change live, from the
+ * next page or only at creation: see the helper's {@code browser}); the others are accepted
+ * and only reported back.
  */
 final class WebViewSettings extends WebSettings {
     private final Runnable mChanged;
@@ -56,9 +58,24 @@ final class WebViewSettings extends WebSettings {
     private boolean mSupportMultipleWindows = false;
     private boolean mSupportZoom = true;
 
-    /** {@code changed} runs after JavaScript, DOM storage or the user agent change. */
+    /** {@code changed} runs after a setting Chromium uses changes (see {@link #hostFlags}). */
     WebViewSettings(Runnable changed) {
         mChanged = changed;
+    }
+
+    /** The boolean settings Chromium uses, as {@code WebViewHost.SET_*} flags. */
+    synchronized int hostFlags() {
+        return (mJavaScriptEnabled ? WebViewHost.SET_JAVASCRIPT : 0)
+                | (mDomStorageEnabled ? WebViewHost.SET_DOM_STORAGE : 0)
+                | (mLoadsImagesAutomatically ? WebViewHost.SET_LOAD_IMAGES : 0)
+                | (mBlockNetworkImage ? WebViewHost.SET_BLOCK_NETWORK_IMAGE : 0)
+                | (mBlockNetworkLoads ? WebViewHost.SET_BLOCK_NETWORK_LOADS : 0);
+    }
+
+    /** Default, default fixed, minimum and minimum logical font sizes. */
+    synchronized int[] hostFontSizes() {
+        return new int[] {mDefaultFontSize, mDefaultFixedFontSize, mMinimumFontSize,
+                mMinimumLogicalFontSize};
     }
     @Override
     @Deprecated
@@ -303,12 +320,20 @@ final class WebViewSettings extends WebSettings {
 
     @Override
     public synchronized void setBlockNetworkImage(boolean p0) {
+        if (mBlockNetworkImage == p0) {
+            return;
+        }
         mBlockNetworkImage = p0;
+        mChanged.run();
     }
 
     @Override
     public synchronized void setBlockNetworkLoads(boolean p0) {
+        if (mBlockNetworkLoads == p0) {
+            return;
+        }
         mBlockNetworkLoads = p0;
+        mChanged.run();
     }
 
     @Override
@@ -340,12 +365,20 @@ final class WebViewSettings extends WebSettings {
 
     @Override
     public synchronized void setDefaultFixedFontSize(int p0) {
+        if (mDefaultFixedFontSize == p0) {
+            return;
+        }
         mDefaultFixedFontSize = p0;
+        mChanged.run();
     }
 
     @Override
     public synchronized void setDefaultFontSize(int p0) {
+        if (mDefaultFontSize == p0) {
+            return;
+        }
         mDefaultFontSize = p0;
+        mChanged.run();
     }
 
     @Override
@@ -437,7 +470,11 @@ final class WebViewSettings extends WebSettings {
 
     @Override
     public synchronized void setLoadsImagesAutomatically(boolean p0) {
+        if (mLoadsImagesAutomatically == p0) {
+            return;
+        }
         mLoadsImagesAutomatically = p0;
+        mChanged.run();
     }
 
     @Override
@@ -447,12 +484,20 @@ final class WebViewSettings extends WebSettings {
 
     @Override
     public synchronized void setMinimumFontSize(int p0) {
+        if (mMinimumFontSize == p0) {
+            return;
+        }
         mMinimumFontSize = p0;
+        mChanged.run();
     }
 
     @Override
     public synchronized void setMinimumLogicalFontSize(int p0) {
+        if (mMinimumLogicalFontSize == p0) {
+            return;
+        }
         mMinimumLogicalFontSize = p0;
+        mChanged.run();
     }
 
     @Override
