@@ -24,6 +24,8 @@ import android.util.AttributeSet;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 
+import com.android.internal.util.XmlUtils;
+
 
 
 import java.util.Arrays;
@@ -360,7 +362,7 @@ public class TypedArray implements AutoCloseable {
 
         final TypedValue v = mValue;
         if (getValueAt(index, v)) {
-                        return convertValueToBoolean(v.coerceToString(), defValue);
+                        return XmlUtils.convertValueToBoolean(v.coerceToString(), defValue);
         }
 
         // We already checked for TYPE_NULL. This should never happen.
@@ -398,7 +400,7 @@ public class TypedArray implements AutoCloseable {
 
         final TypedValue v = mValue;
         if (getValueAt(index, v)) {
-                        return convertValueToInt(v.coerceToString(), defValue);
+                        return XmlUtils.convertValueToInt(v.coerceToString(), defValue);
         }
 
         // We already checked for TYPE_NULL. This should never happen.
@@ -1329,47 +1331,5 @@ public class TypedArray implements AutoCloseable {
     @Override
     public String toString() {
         return Arrays.toString(mData);
-    }
-
-    // Droiduin: from AOSP com.android.internal.util.XmlUtils (Apache-2.0).
-    private static boolean convertValueToBoolean(CharSequence value, boolean defaultValue) {
-        if (value == null) {
-            return defaultValue;
-        }
-        return value.equals("1") || value.equals("true") || value.equals("TRUE");
-    }
-
-    // Droiduin: from AOSP com.android.internal.util.XmlUtils (Apache-2.0).
-    private static int convertValueToInt(CharSequence charSeq, int defaultValue) {
-        if (charSeq == null || charSeq.length() == 0) {
-            return defaultValue;
-        }
-        String nm = charSeq.toString();
-        int sign = 1;
-        int index = 0;
-        int len = nm.length();
-        int base = 10;
-        if ('-' == nm.charAt(0)) {
-            sign = -1;
-            index++;
-        }
-        if ('0' == nm.charAt(index)) {
-            //  Quick check for a zero by itself
-            if (index == (len - 1)) {
-                return 0;
-            }
-            char c = nm.charAt(index + 1);
-            if ('x' == c || 'X' == c) {
-                index += 2;
-                base = 16;
-            } else {
-                index++;
-                base = 8;
-            }
-        } else if ('#' == nm.charAt(index)) {
-            index++;
-            base = 16;
-        }
-        return (int) Long.parseLong(nm.substring(index), base) * sign;
     }
 }
