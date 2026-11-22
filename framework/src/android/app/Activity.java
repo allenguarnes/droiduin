@@ -234,7 +234,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#getVoiceInteractor()");
     }
     public final int getVolumeControlStream() {
-        throw new droiduin.NotImplemented("android.app.Activity#getVolumeControlStream()");
+        return mVolumeControlStream;
     }
     public android.view.Window getWindow() {
         return mWindow;
@@ -838,7 +838,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#setVisible(boolean)");
     }
     public final void setVolumeControlStream(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setVolumeControlStream(int)");
+        // Stored only: volume keys have no stream to adjust yet.
+        mVolumeControlStream = p0;
     }
     public void setVrModeEnabled(boolean p0, android.content.ComponentName p1) throws android.content.pm.PackageManager.NameNotFoundException {
         throw new droiduin.NotImplemented("android.app.Activity#setVrModeEnabled(boolean,android.content.ComponentName)");
@@ -992,6 +993,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private android.content.ComponentName mComponent;
     private Runnable mFinishRequest;
     private Thread mUiThread;
+    private int mVolumeControlStream = android.media.AudioManager.USE_DEFAULT_STREAM_TYPE;
     private android.os.Handler mHandler;
     /** The window; its decor view is added to a ViewRoot when the Activity first resumes. */
     private droiduin.view.PhoneWindow mWindow;

@@ -1,0 +1,474 @@
+package android.media;
+
+/**
+ * Inert audio service: no output exists yet. Stream volumes live in memory (AOSP defaults and
+ * maxima), focus requests are always granted, nothing is ever playing and there are no devices.
+ */
+
+public class AudioManager {
+    public static final String ACTION_AUDIO_BECOMING_NOISY = "android.media.AUDIO_BECOMING_NOISY";
+    public static final String ACTION_HDMI_AUDIO_PLUG = "android.media.action.HDMI_AUDIO_PLUG";
+    public static final String ACTION_HEADSET_PLUG = "android.intent.action.HEADSET_PLUG";
+    public static final String ACTION_MICROPHONE_MUTE_CHANGED = "android.media.action.MICROPHONE_MUTE_CHANGED";
+    @Deprecated public static final String ACTION_SCO_AUDIO_STATE_CHANGED = "android.media.SCO_AUDIO_STATE_CHANGED";
+    public static final String ACTION_SCO_AUDIO_STATE_UPDATED = "android.media.ACTION_SCO_AUDIO_STATE_UPDATED";
+    public static final String ACTION_SPEAKERPHONE_STATE_CHANGED = "android.media.action.SPEAKERPHONE_STATE_CHANGED";
+    public static final int ADJUST_LOWER = -1;
+    public static final int ADJUST_MUTE = -100;
+    public static final int ADJUST_RAISE = 1;
+    public static final int ADJUST_SAME = 0;
+    public static final int ADJUST_TOGGLE_MUTE = 101;
+    public static final int ADJUST_UNMUTE = 100;
+    public static final int AUDIOFOCUS_GAIN = 1;
+    public static final int AUDIOFOCUS_GAIN_TRANSIENT = 2;
+    public static final int AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE = 4;
+    public static final int AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK = 3;
+    public static final int AUDIOFOCUS_LOSS = -1;
+    public static final int AUDIOFOCUS_LOSS_TRANSIENT = -2;
+    public static final int AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK = -3;
+    public static final int AUDIOFOCUS_NONE = 0;
+    public static final int AUDIOFOCUS_REQUEST_DELAYED = 2;
+    public static final int AUDIOFOCUS_REQUEST_FAILED = 0;
+    public static final int AUDIOFOCUS_REQUEST_GRANTED = 1;
+    public static final int AUDIO_SESSION_ID_GENERATE = 0;
+    public static final int DIRECT_PLAYBACK_BITSTREAM_SUPPORTED = 4;
+    public static final int DIRECT_PLAYBACK_NOT_SUPPORTED = 0;
+    public static final int DIRECT_PLAYBACK_OFFLOAD_GAPLESS_SUPPORTED = 3;
+    public static final int DIRECT_PLAYBACK_OFFLOAD_SUPPORTED = 1;
+    public static final int ENCODED_SURROUND_OUTPUT_ALWAYS = 2;
+    public static final int ENCODED_SURROUND_OUTPUT_AUTO = 0;
+    public static final int ENCODED_SURROUND_OUTPUT_MANUAL = 3;
+    public static final int ENCODED_SURROUND_OUTPUT_NEVER = 1;
+    public static final int ENCODED_SURROUND_OUTPUT_UNKNOWN = -1;
+    public static final int ERROR = -1;
+    public static final int ERROR_DEAD_OBJECT = -6;
+    public static final String EXTRA_AUDIO_PLUG_STATE = "android.media.extra.AUDIO_PLUG_STATE";
+    public static final String EXTRA_ENCODINGS = "android.media.extra.ENCODINGS";
+    public static final String EXTRA_MAX_CHANNEL_COUNT = "android.media.extra.MAX_CHANNEL_COUNT";
+    public static final String EXTRA_RINGER_MODE = "android.media.EXTRA_RINGER_MODE";
+    public static final String EXTRA_SCO_AUDIO_PREVIOUS_STATE = "android.media.extra.SCO_AUDIO_PREVIOUS_STATE";
+    public static final String EXTRA_SCO_AUDIO_STATE = "android.media.extra.SCO_AUDIO_STATE";
+    @Deprecated public static final String EXTRA_VIBRATE_SETTING = "android.media.EXTRA_VIBRATE_SETTING";
+    @Deprecated public static final String EXTRA_VIBRATE_TYPE = "android.media.EXTRA_VIBRATE_TYPE";
+    public static final int FLAG_ALLOW_RINGER_MODES = 2;
+    public static final int FLAG_PLAY_SOUND = 4;
+    public static final int FLAG_REMOVE_SOUND_AND_VIBRATE = 8;
+    public static final int FLAG_SHOW_UI = 1;
+    public static final int FLAG_VIBRATE = 16;
+    public static final int FX_BACK = 10;
+    public static final int FX_FOCUS_NAVIGATION_DOWN = 2;
+    public static final int FX_FOCUS_NAVIGATION_LEFT = 3;
+    public static final int FX_FOCUS_NAVIGATION_RIGHT = 4;
+    public static final int FX_FOCUS_NAVIGATION_UP = 1;
+    public static final int FX_KEYPRESS_DELETE = 7;
+    public static final int FX_KEYPRESS_INVALID = 9;
+    public static final int FX_KEYPRESS_RETURN = 8;
+    public static final int FX_KEYPRESS_SPACEBAR = 6;
+    public static final int FX_KEYPRESS_STANDARD = 5;
+    public static final int FX_KEY_CLICK = 0;
+    public static final int GET_DEVICES_ALL = 3;
+    public static final int GET_DEVICES_INPUTS = 1;
+    public static final int GET_DEVICES_OUTPUTS = 2;
+    public static final int MODE_CALL_REDIRECT = 5;
+    public static final int MODE_CALL_SCREENING = 4;
+    public static final int MODE_COMMUNICATION_REDIRECT = 6;
+    public static final int MODE_CURRENT = -1;
+    public static final int MODE_INVALID = -2;
+    public static final int MODE_IN_CALL = 2;
+    public static final int MODE_IN_COMMUNICATION = 3;
+    public static final int MODE_NORMAL = 0;
+    public static final int MODE_RINGTONE = 1;
+    @Deprecated public static final int NUM_STREAMS = 5;
+    public static final int PLAYBACK_OFFLOAD_GAPLESS_SUPPORTED = 2;
+    public static final int PLAYBACK_OFFLOAD_NOT_SUPPORTED = 0;
+    public static final int PLAYBACK_OFFLOAD_SUPPORTED = 1;
+    public static final String PROPERTY_OUTPUT_FRAMES_PER_BUFFER = "android.media.property.OUTPUT_FRAMES_PER_BUFFER";
+    public static final String PROPERTY_OUTPUT_SAMPLE_RATE = "android.media.property.OUTPUT_SAMPLE_RATE";
+    public static final String PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED = "android.media.property.SUPPORT_AUDIO_SOURCE_UNPROCESSED";
+    public static final String PROPERTY_SUPPORT_MIC_NEAR_ULTRASOUND = "android.media.property.SUPPORT_MIC_NEAR_ULTRASOUND";
+    public static final String PROPERTY_SUPPORT_SPEAKER_NEAR_ULTRASOUND = "android.media.property.SUPPORT_SPEAKER_NEAR_ULTRASOUND";
+    public static final String RINGER_MODE_CHANGED_ACTION = "android.media.RINGER_MODE_CHANGED";
+    public static final int RINGER_MODE_NORMAL = 2;
+    public static final int RINGER_MODE_SILENT = 0;
+    public static final int RINGER_MODE_VIBRATE = 1;
+    @Deprecated public static final int ROUTE_ALL = -1;
+    @Deprecated public static final int ROUTE_BLUETOOTH = 4;
+    @Deprecated public static final int ROUTE_BLUETOOTH_A2DP = 16;
+    @Deprecated public static final int ROUTE_BLUETOOTH_SCO = 4;
+    @Deprecated public static final int ROUTE_EARPIECE = 1;
+    @Deprecated public static final int ROUTE_HEADSET = 8;
+    @Deprecated public static final int ROUTE_SPEAKER = 2;
+    public static final int SCO_AUDIO_STATE_CONNECTED = 1;
+    public static final int SCO_AUDIO_STATE_CONNECTING = 2;
+    public static final int SCO_AUDIO_STATE_DISCONNECTED = 0;
+    public static final int SCO_AUDIO_STATE_ERROR = -1;
+    public static final int STREAM_ACCESSIBILITY = 10;
+    public static final int STREAM_ALARM = 4;
+    public static final int STREAM_DTMF = 8;
+    public static final int STREAM_MUSIC = 3;
+    public static final int STREAM_NOTIFICATION = 5;
+    public static final int STREAM_RING = 2;
+    public static final int STREAM_SYSTEM = 1;
+    public static final int STREAM_VOICE_CALL = 0;
+    public static final int USE_DEFAULT_STREAM_TYPE = -2147483648;
+    @Deprecated public static final String VIBRATE_SETTING_CHANGED_ACTION = "android.media.VIBRATE_SETTING_CHANGED";
+    @Deprecated public static final int VIBRATE_SETTING_OFF = 0;
+    @Deprecated public static final int VIBRATE_SETTING_ON = 1;
+    @Deprecated public static final int VIBRATE_SETTING_ONLY_SILENT = 2;
+    @Deprecated public static final int VIBRATE_TYPE_NOTIFICATION = 1;
+    @Deprecated public static final int VIBRATE_TYPE_RINGER = 0;
+    // AOSP AudioService DEFAULT_STREAM_VOLUME / MAX_STREAM_VOLUME, indexed by stream type.
+    private static final int[] MAX_VOLUME = {5, 7, 7, 15, 7, 7, 15, 7, 15, 15, 15, 15};
+    private static final int[] VOLUME = {4, 7, 5, 5, 6, 5, 7, 7, 5, 5, 5, 5};
+    private static final AudioManager INSTANCE = new AudioManager();
+
+    AudioManager() {
+    }
+
+    /** The process's audio service. */
+    @droiduin.Internal
+    public static AudioManager get() {
+        return INSTANCE;
+    }
+
+    private static int stream(int streamType) {
+        if (streamType < 0 || streamType >= VOLUME.length) {
+            throw new IllegalArgumentException("Bad stream type " + streamType);
+        }
+        return streamType;
+    }
+
+    @Deprecated public int abandonAudioFocus(android.media.AudioManager.OnAudioFocusChangeListener p0) {
+        return AUDIOFOCUS_REQUEST_GRANTED;
+    }
+    public int abandonAudioFocusRequest(android.media.AudioFocusRequest p0) {
+        return AUDIOFOCUS_REQUEST_GRANTED;
+    }
+    public void addOnCommunicationDeviceChangedListener(java.util.concurrent.Executor p0, android.media.AudioManager.OnCommunicationDeviceChangedListener p1) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#addOnCommunicationDeviceChangedListener(java.util.concurrent.Executor,android.media.AudioManager.OnCommunicationDeviceChangedListener)");
+    }
+    public void addOnModeChangedListener(java.util.concurrent.Executor p0, android.media.AudioManager.OnModeChangedListener p1) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#addOnModeChangedListener(java.util.concurrent.Executor,android.media.AudioManager.OnModeChangedListener)");
+    }
+    public void addOnPreferredMixerAttributesChangedListener(java.util.concurrent.Executor p0, android.media.AudioManager.OnPreferredMixerAttributesChangedListener p1) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#addOnPreferredMixerAttributesChangedListener(java.util.concurrent.Executor,android.media.AudioManager.OnPreferredMixerAttributesChangedListener)");
+    }
+    public void adjustStreamVolume(int p0, int p1, int p2) {
+        if (p1 == ADJUST_RAISE || p1 == ADJUST_LOWER) {
+            setStreamVolume(p0, getStreamVolume(p0) + p1, p2);
+        }
+    }
+    public void adjustSuggestedStreamVolume(int p0, int p1, int p2) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#adjustSuggestedStreamVolume(int,int,int)");
+    }
+    public void adjustVolume(int p0, int p1) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#adjustVolume(int,int)");
+    }
+    public void adjustVolumeGroupVolume(int p0, int p1, int p2) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#adjustVolumeGroupVolume(int,int,int)");
+    }
+    public void clearCommunicationDevice() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#clearCommunicationDevice()");
+    }
+    public boolean clearPreferredMixerAttributes(android.media.AudioAttributes p0, android.media.AudioDeviceInfo p1) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#clearPreferredMixerAttributes(android.media.AudioAttributes,android.media.AudioDeviceInfo)");
+    }
+    public void dispatchMediaKeyEvent(android.view.KeyEvent p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#dispatchMediaKeyEvent(android.view.KeyEvent)");
+    }
+    public int generateAudioSessionId() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#generateAudioSessionId()");
+    }
+    public java.util.List<android.media.AudioPlaybackConfiguration> getActivePlaybackConfigurations() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getActivePlaybackConfigurations()");
+    }
+    public java.util.List<android.media.AudioRecordingConfiguration> getActiveRecordingConfigurations() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getActiveRecordingConfigurations()");
+    }
+    public int getAllowedCapturePolicy() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getAllowedCapturePolicy()");
+    }
+    public java.util.List<android.media.AudioDeviceInfo> getAudioDevicesForAttributes(android.media.AudioAttributes p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getAudioDevicesForAttributes(android.media.AudioAttributes)");
+    }
+    public int getAudioHwSyncForSession(int p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getAudioHwSyncForSession(int)");
+    }
+    public java.util.List<android.media.AudioDeviceInfo> getAvailableCommunicationDevices() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getAvailableCommunicationDevices()");
+    }
+    public android.media.AudioDeviceInfo getCommunicationDevice() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getCommunicationDevice()");
+    }
+    public android.media.AudioDeviceInfo[] getDevices(int p0) {
+        return new AudioDeviceInfo[0];
+    }
+    public static int getDirectPlaybackSupport(android.media.AudioFormat p0, android.media.AudioAttributes p1) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getDirectPlaybackSupport(android.media.AudioFormat,android.media.AudioAttributes)");
+    }
+    public java.util.List<android.media.AudioProfile> getDirectProfilesForAttributes(android.media.AudioAttributes p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getDirectProfilesForAttributes(android.media.AudioAttributes)");
+    }
+    public int getEncodedSurroundMode() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getEncodedSurroundMode()");
+    }
+    public java.util.List<android.media.MicrophoneInfo> getMicrophones() throws java.io.IOException {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getMicrophones()");
+    }
+    public int getMode() {
+        return MODE_NORMAL;
+    }
+    public String getParameters(String p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getParameters(java.lang.String)");
+    }
+    @Deprecated public static int getPlaybackOffloadSupport(android.media.AudioFormat p0, android.media.AudioAttributes p1) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getPlaybackOffloadSupport(android.media.AudioFormat,android.media.AudioAttributes)");
+    }
+    public android.media.AudioMixerAttributes getPreferredMixerAttributes(android.media.AudioAttributes p0, android.media.AudioDeviceInfo p1) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getPreferredMixerAttributes(android.media.AudioAttributes,android.media.AudioDeviceInfo)");
+    }
+    public String getProperty(String p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getProperty(java.lang.String)");
+    }
+    public int getRingerMode() {
+        return RINGER_MODE_NORMAL;
+    }
+    @Deprecated public int getRouting(int p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getRouting(int)");
+    }
+    public android.media.Spatializer getSpatializer() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getSpatializer()");
+    }
+    public int getStreamMaxVolume(int p0) {
+        return MAX_VOLUME[stream(p0)];
+    }
+    public int getStreamMinVolume(int p0) {
+        return 0;
+    }
+    public int getStreamVolume(int p0) {
+        synchronized (VOLUME) {
+            return VOLUME[stream(p0)];
+        }
+    }
+    public float getStreamVolumeDb(int p0, int p1, int p2) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getStreamVolumeDb(int,int,int)");
+    }
+    public java.util.Set<java.lang.Integer> getSupportedDeviceTypes(int p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getSupportedDeviceTypes(int)");
+    }
+    public java.util.List<android.media.AudioMixerAttributes> getSupportedMixerAttributes(android.media.AudioDeviceInfo p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getSupportedMixerAttributes(android.media.AudioDeviceInfo)");
+    }
+    @Deprecated public int getVibrateSetting(int p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getVibrateSetting(int)");
+    }
+    public int getVolumeGroupIdForAttributes(android.media.AudioAttributes p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#getVolumeGroupIdForAttributes(android.media.AudioAttributes)");
+    }
+    @Deprecated public boolean isBluetoothA2dpOn() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#isBluetoothA2dpOn()");
+    }
+    public boolean isBluetoothScoAvailableOffCall() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#isBluetoothScoAvailableOffCall()");
+    }
+    @Deprecated public boolean isBluetoothScoOn() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#isBluetoothScoOn()");
+    }
+    public boolean isCallScreeningModeSupported() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#isCallScreeningModeSupported()");
+    }
+    public static boolean isHapticPlaybackSupported() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#isHapticPlaybackSupported()");
+    }
+    public boolean isMicrophoneMute() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#isMicrophoneMute()");
+    }
+    public boolean isMusicActive() {
+        return false;
+    }
+    public static boolean isOffloadedPlaybackSupported(android.media.AudioFormat p0, android.media.AudioAttributes p1) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#isOffloadedPlaybackSupported(android.media.AudioFormat,android.media.AudioAttributes)");
+    }
+    public boolean isRampingRingerEnabled() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#isRampingRingerEnabled()");
+    }
+    @Deprecated public boolean isSpeakerphoneOn() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#isSpeakerphoneOn()");
+    }
+    public boolean isStreamMute(int p0) {
+        return getStreamVolume(p0) == 0;
+    }
+    public boolean isSurroundFormatEnabled(int p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#isSurroundFormatEnabled(int)");
+    }
+    public boolean isVolumeFixed() {
+        return false;
+    }
+    public boolean isVolumeGroupMuted(int p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#isVolumeGroupMuted(int)");
+    }
+    @Deprecated public boolean isWiredHeadsetOn() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#isWiredHeadsetOn()");
+    }
+    public void loadSoundEffects() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#loadSoundEffects()");
+    }
+    public void playSoundEffect(int p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#playSoundEffect(int)");
+    }
+    public void playSoundEffect(int p0, float p1) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#playSoundEffect(int,float)");
+    }
+    public void registerAudioDeviceCallback(android.media.AudioDeviceCallback p0, android.os.Handler p1) {
+        // No devices ever come or go.
+    }
+    public void registerAudioPlaybackCallback(android.media.AudioManager.AudioPlaybackCallback p0, android.os.Handler p1) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#registerAudioPlaybackCallback(android.media.AudioManager.AudioPlaybackCallback,android.os.Handler)");
+    }
+    public void registerAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback p0, android.os.Handler p1) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#registerAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback,android.os.Handler)");
+    }
+    @Deprecated public void registerMediaButtonEventReceiver(android.content.ComponentName p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#registerMediaButtonEventReceiver(android.content.ComponentName)");
+    }
+    @Deprecated public void registerMediaButtonEventReceiver(android.app.PendingIntent p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#registerMediaButtonEventReceiver(android.app.PendingIntent)");
+    }
+    @Deprecated public void registerRemoteControlClient(android.media.RemoteControlClient p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#registerRemoteControlClient(android.media.RemoteControlClient)");
+    }
+    @Deprecated public boolean registerRemoteController(android.media.RemoteController p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#registerRemoteController(android.media.RemoteController)");
+    }
+    public void removeOnCommunicationDeviceChangedListener(android.media.AudioManager.OnCommunicationDeviceChangedListener p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#removeOnCommunicationDeviceChangedListener(android.media.AudioManager.OnCommunicationDeviceChangedListener)");
+    }
+    public void removeOnModeChangedListener(android.media.AudioManager.OnModeChangedListener p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#removeOnModeChangedListener(android.media.AudioManager.OnModeChangedListener)");
+    }
+    public void removeOnPreferredMixerAttributesChangedListener(android.media.AudioManager.OnPreferredMixerAttributesChangedListener p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#removeOnPreferredMixerAttributesChangedListener(android.media.AudioManager.OnPreferredMixerAttributesChangedListener)");
+    }
+    @Deprecated public int requestAudioFocus(android.media.AudioManager.OnAudioFocusChangeListener p0, int p1, int p2) {
+        return AUDIOFOCUS_REQUEST_GRANTED;
+    }
+    public int requestAudioFocus(android.media.AudioFocusRequest p0) {
+        return AUDIOFOCUS_REQUEST_GRANTED;
+    }
+    public void setAllowedCapturePolicy(int p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#setAllowedCapturePolicy(int)");
+    }
+    @Deprecated public void setBluetoothA2dpOn(boolean p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#setBluetoothA2dpOn(boolean)");
+    }
+    public void setBluetoothScoOn(boolean p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#setBluetoothScoOn(boolean)");
+    }
+    public boolean setCommunicationDevice(android.media.AudioDeviceInfo p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#setCommunicationDevice(android.media.AudioDeviceInfo)");
+    }
+    public boolean setEncodedSurroundMode(int p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#setEncodedSurroundMode(int)");
+    }
+    public void setMicrophoneMute(boolean p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#setMicrophoneMute(boolean)");
+    }
+    public void setMode(int p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#setMode(int)");
+    }
+    public void setParameters(String p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#setParameters(java.lang.String)");
+    }
+    public boolean setPreferredMixerAttributes(android.media.AudioAttributes p0, android.media.AudioDeviceInfo p1, android.media.AudioMixerAttributes p2) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#setPreferredMixerAttributes(android.media.AudioAttributes,android.media.AudioDeviceInfo,android.media.AudioMixerAttributes)");
+    }
+    public void setRingerMode(int p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#setRingerMode(int)");
+    }
+    @Deprecated public void setRouting(int p0, int p1, int p2) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#setRouting(int,int,int)");
+    }
+    @Deprecated public void setSpeakerphoneOn(boolean p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#setSpeakerphoneOn(boolean)");
+    }
+    @Deprecated public void setStreamMute(int p0, boolean p1) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#setStreamMute(int,boolean)");
+    }
+    @Deprecated public void setStreamSolo(int p0, boolean p1) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#setStreamSolo(int,boolean)");
+    }
+    public void setStreamVolume(int p0, int p1, int p2) {
+        int s = stream(p0);
+        synchronized (VOLUME) {
+            VOLUME[s] = Math.max(0, Math.min(p1, MAX_VOLUME[s]));
+        }
+    }
+    public boolean setSurroundFormatEnabled(int p0, boolean p1) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#setSurroundFormatEnabled(int,boolean)");
+    }
+    @Deprecated public void setVibrateSetting(int p0, int p1) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#setVibrateSetting(int,int)");
+    }
+    @Deprecated public void setWiredHeadsetOn(boolean p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#setWiredHeadsetOn(boolean)");
+    }
+    @Deprecated public boolean shouldVibrate(int p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#shouldVibrate(int)");
+    }
+    @Deprecated public void startBluetoothSco() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#startBluetoothSco()");
+    }
+    @Deprecated public void stopBluetoothSco() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#stopBluetoothSco()");
+    }
+    public void unloadSoundEffects() {
+        throw new droiduin.NotImplemented("android.media.AudioManager#unloadSoundEffects()");
+    }
+    public void unregisterAudioDeviceCallback(android.media.AudioDeviceCallback p0) {
+
+    }
+    public void unregisterAudioPlaybackCallback(android.media.AudioManager.AudioPlaybackCallback p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#unregisterAudioPlaybackCallback(android.media.AudioManager.AudioPlaybackCallback)");
+    }
+    public void unregisterAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#unregisterAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback)");
+    }
+    @Deprecated public void unregisterMediaButtonEventReceiver(android.content.ComponentName p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#unregisterMediaButtonEventReceiver(android.content.ComponentName)");
+    }
+    @Deprecated public void unregisterMediaButtonEventReceiver(android.app.PendingIntent p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#unregisterMediaButtonEventReceiver(android.app.PendingIntent)");
+    }
+    @Deprecated public void unregisterRemoteControlClient(android.media.RemoteControlClient p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#unregisterRemoteControlClient(android.media.RemoteControlClient)");
+    }
+    @Deprecated public void unregisterRemoteController(android.media.RemoteController p0) {
+        throw new droiduin.NotImplemented("android.media.AudioManager#unregisterRemoteController(android.media.RemoteController)");
+    }
+    public abstract static class AudioPlaybackCallback {
+        public AudioPlaybackCallback() {
+        }
+        public void onPlaybackConfigChanged(java.util.List<android.media.AudioPlaybackConfiguration> p0) {
+            throw new droiduin.NotImplemented("android.media.AudioManager.AudioPlaybackCallback#onPlaybackConfigChanged(java.util.List)");
+        }
+    }
+    public abstract static class AudioRecordingCallback {
+        public AudioRecordingCallback() {
+        }
+        public void onRecordingConfigChanged(java.util.List<android.media.AudioRecordingConfiguration> p0) {
+            throw new droiduin.NotImplemented("android.media.AudioManager.AudioRecordingCallback#onRecordingConfigChanged(java.util.List)");
+        }
+    }
+    public static interface OnAudioFocusChangeListener {
+        public void onAudioFocusChange(int p0);
+    }
+    public static interface OnCommunicationDeviceChangedListener {
+        public void onCommunicationDeviceChanged(android.media.AudioDeviceInfo p0);
+    }
+    public static interface OnModeChangedListener {
+        public void onModeChanged(int p0);
+    }
+    public static interface OnPreferredMixerAttributesChangedListener {
+        public void onPreferredMixerAttributesChanged(android.media.AudioAttributes p0, android.media.AudioDeviceInfo p1, android.media.AudioMixerAttributes p2);
+    }
+}

@@ -598,6 +598,9 @@ public final class ContextImpl extends Context {
         if (NOTIFICATION_SERVICE.equals(name)) {
             return android.app.NotificationManager.get(this);
         }
+        if (AUDIO_SERVICE.equals(name)) {
+            return android.media.AudioManager.get();
+        }
         return USER_SERVICE.equals(name) ? android.os.UserManager.get() : null;
     }
 
@@ -635,6 +638,9 @@ public final class ContextImpl extends Context {
         }
         if (serviceClass == android.app.NotificationManager.class) {
             return NOTIFICATION_SERVICE;
+        }
+        if (serviceClass == android.media.AudioManager.class) {
+            return AUDIO_SERVICE;
         }
         return serviceClass == android.content.ClipboardManager.class ? CLIPBOARD_SERVICE : null;
     }
