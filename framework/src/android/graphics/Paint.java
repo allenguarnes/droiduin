@@ -84,6 +84,11 @@ public class Paint {
     private char[] mChars;
     private float[] mMetrics;
     private float[] mAdvances;
+    private String mFontVariationSettings;
+    private int mHinting;
+    private PathEffect mPathEffect;
+    private android.os.LocaleList mLocales;
+    private boolean mElegantTextHeight;
 
     public Paint() {
         this(ANTI_ALIAS_FLAG);
@@ -123,6 +128,11 @@ public class Paint {
         mColorFilter = null;
         mBlendMode = null;
         mXfermode = null;
+        mFontVariationSettings = null;
+        mHinting = HINTING_ON;
+        mPathEffect = null;
+        mLocales = null; // the default locales
+        mElegantTextHeight = false;
         mVersion++;
     }
 
@@ -154,6 +164,11 @@ public class Paint {
         mColorFilter = src.mColorFilter;
         mBlendMode = src.mBlendMode;
         mXfermode = src.mXfermode;
+        mFontVariationSettings = src.mFontVariationSettings;
+        mHinting = src.mHinting;
+        mPathEffect = src.mPathEffect;
+        mLocales = src.mLocales;
+        mElegantTextHeight = src.mElegantTextHeight;
         mVersion++;
     }
 
@@ -915,16 +930,16 @@ public class Paint {
         throw new droiduin.NotImplemented("android.graphics.Paint#getFontMetricsIntForLocale(android.graphics.Paint.FontMetricsInt)");
     }
     public String getFontVariationSettings() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getFontVariationSettings()");
+        return mFontVariationSettings;
     }
     public int getHinting() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getHinting()");
+        return mHinting;
     }
     public android.graphics.MaskFilter getMaskFilter() {
         throw new droiduin.NotImplemented("android.graphics.Paint#getMaskFilter()");
     }
     public android.graphics.PathEffect getPathEffect() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getPathEffect()");
+        return mPathEffect;
     }
     public float getRunCharacterAdvance(char[] p0, int p1, int p2, int p3, int p4, boolean p5, int p6, float[] p7, int p8) {
         throw new droiduin.NotImplemented("android.graphics.Paint#getRunCharacterAdvance(char[],int,int,int,int,boolean,int,float[],int)");
@@ -936,10 +951,10 @@ public class Paint {
         throw new droiduin.NotImplemented("android.graphics.Paint#getStartHyphenEdit()");
     }
     public java.util.Locale getTextLocale() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getTextLocale()");
+        return getTextLocales().get(0);
     }
     public android.os.LocaleList getTextLocales() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getTextLocales()");
+        return mLocales != null ? mLocales : android.os.LocaleList.getDefault();
     }
     public void getTextPath(char[] p0, int p1, int p2, float p3, float p4, android.graphics.Path p5) {
         throw new droiduin.NotImplemented("android.graphics.Paint#getTextPath(char[],int,int,float,float,android.graphics.Path)");
@@ -987,32 +1002,49 @@ public class Paint {
     public android.graphics.Xfermode getXfermode() {
         return mXfermode;
     }
+    /**
+     * Whether the font draws {@code string} as one glyph. ponytail: true for any one grapheme;
+     * font coverage is not checked (Skia's fallback finds a font for most characters).
+     */
     public boolean hasGlyph(String p0) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#hasGlyph(java.lang.String)");
+        if (p0 == null || p0.isEmpty()) {
+            return false;
+        }
+        java.text.BreakIterator it = java.text.BreakIterator.getCharacterInstance();
+        it.setText(p0);
+        return it.next() == p0.length();
     }
     public void setEndHyphenEdit(int p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#setEndHyphenEdit(int)");
     }
+    /** Stored only: variable font axes are not applied when drawing yet. */
     public boolean setFontVariationSettings(String p0) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#setFontVariationSettings(java.lang.String)");
+        mFontVariationSettings = p0 == null || p0.isEmpty() ? null : p0;
+        mVersion++;
+        return true;
     }
     public void setHinting(int p0) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#setHinting(int)");
+        mHinting = p0;
     }
     public android.graphics.MaskFilter setMaskFilter(android.graphics.MaskFilter p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#setMaskFilter(android.graphics.MaskFilter)");
     }
+    /** Stored only: path effects (dashes, corners) are not drawn yet; lines draw solid. */
     public android.graphics.PathEffect setPathEffect(android.graphics.PathEffect p0) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#setPathEffect(android.graphics.PathEffect)");
+        mPathEffect = p0;
+        return p0;
     }
     public void setStartHyphenEdit(int p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#setStartHyphenEdit(int)");
     }
     public void setTextLocale(java.util.Locale p0) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#setTextLocale(java.util.Locale)");
+        setTextLocales(new android.os.LocaleList(java.util.Objects.requireNonNull(p0)));
     }
     public void setTextLocales(android.os.LocaleList p0) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#setTextLocales(android.os.LocaleList)");
+        if (p0 == null || p0.isEmpty()) {
+            throw new IllegalArgumentException("locales cannot be null or empty");
+        }
+        mLocales = p0;
     }
     public void setWordSpacing(float p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#setWordSpacing(float)");
@@ -1023,11 +1055,10 @@ public class Paint {
         return p0;
     }
 
-    // Not implemented yet.
     @Deprecated public boolean isElegantTextHeight() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#isElegantTextHeight()");
+        return mElegantTextHeight;
     }
     @Deprecated public void setElegantTextHeight(boolean p0) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#setElegantTextHeight(boolean)");
+        mElegantTextHeight = p0;
     }
 }
