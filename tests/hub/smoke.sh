@@ -9,10 +9,21 @@
 # the log, the window background and settings.toml, then visits every page.
 # Run 2: `droiduin-hub --install` installs tests/apks/hello (the path the file
 # chooser takes once a file is picked; the portal chooser itself can't run here).
+#
+# When python3-gi and at-spi2-registryd are available, both runs use a private
+# D-Bus session with accessibility on (tests/hub/a11y-bus.py), so the debug build
+# checks every frame's accessibility tree for duplicate node ids.
 # Skips when cage is missing. Not part of tests/gate.sh.
 set -eu
-cd "$(dirname "$0")/../.."
+self=$(realpath "$0")
+cd "$(dirname "$self")/../.."
 command -v cage > /dev/null || { echo "skip: cage not installed"; exit 0; }
+
+registryd=$(ls /usr/lib/at-spi2-registryd /usr/libexec/at-spi2-registryd 2> /dev/null | head -1) || true
+if [ -z "${HUB_SMOKE_SESSION:-}" ] && [ -n "$registryd" ] && command -v dbus-run-session > /dev/null &&
+    python3 -c 'from gi.repository import Gio' 2> /dev/null; then
+    HUB_SMOKE_SESSION=1 exec dbus-run-session --config-file=tests/hub/bus.conf -- sh "$self"
+fi
 
 cargo build -q -p hub -p droiduin -p wl-inject
 [ -f target/framework/framework.jar ] || sh framework/build.sh
@@ -26,7 +37,33 @@ printf 'org.example.one\t1\t1.0\tOne\t/nonexistent.apk\t1\norg.example.two\t2\t2
 mkdir -p "$root/prefix/data/app/org.example.one"
 ln -s "$PWD/target/framework" "$root/prefix/system/framework"
 
+# wl-inject drops the inherited session bus; the hub gets the private one only.
 hub_env="DROIDUIN_HOST=none DROIDUIN_ROOT=$root/prefix XDG_DATA_HOME=$root/xdg"
+pids=
+trap 'kill $pids 2> /dev/null || true' EXIT
+# wait_for FILE PATTERN: waits up to 10 s for a line matching PATTERN in FILE.
+wait_for() {
+    i=0
+    until grep -q "$2" "$1" 2> /dev/null; do
+        i=$((i + 1))
+        [ $i -lt 200 ] || { echo "FAIL: no '$2' in $1" >&2; exit 1; }
+        sleep 0.05
+    done
+}
+if [ -n "${HUB_SMOKE_SESSION:-}" ]; then
+    mkdir -p "$root/a11y"
+    dbus-daemon --config-file=tests/hub/bus.conf --nofork --print-address=3 3> "$root/a11y/address" &
+    pids="$pids $!"
+    wait_for "$root/a11y/address" unix:
+    a11y_bus=$(head -1 "$root/a11y/address")
+    env -u WAYLAND_DISPLAY -u DISPLAY AT_SPI_BUS_ADDRESS="$a11y_bus" "$registryd" > "$root/a11y/registryd.log" 2>&1 &
+    pids="$pids $!"
+    env -u WAYLAND_DISPLAY -u DISPLAY python3 -I tests/hub/a11y-bus.py "$a11y_bus" > "$root/a11y/bus.log" 2>&1 &
+    pids="$pids $!"
+    wait_for "$root/a11y/bus.log" ready
+    hub_env="$hub_env DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS AT_SPI_BUS_ADDRESS=$a11y_bus"
+    echo "accessibility on (private D-Bus session)"
+fi
 
 # run_hub NAME [HUB ARGS...]: runs the steps in $root/NAME.steps, logging to $root/NAME.log.
 run_hub() {
