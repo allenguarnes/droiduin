@@ -137,8 +137,13 @@ final class Canvases {
         } catch (IllegalStateException e) {
             immutable = "IllegalState";
         }
+        // asShared: an immutable bitmap is itself, a mutable one an immutable copy.
+        Bitmap frozen = bm.copy(Bitmap.Config.ARGB_8888, false);
+        Bitmap sharedCopy = bm.asShared();
+        String shared = (frozen.asShared() == frozen) + "," + (sharedCopy != bm) + ","
+                + sharedCopy.isMutable() + "," + Integer.toHexString(sharedCopy.getPixel(2, 0));
         Log.d(TAG, "canvas empty=" + empty + " size=" + c.getWidth() + "x" + c.getHeight()
-                + " pixels" + px + " immutable=" + immutable);
+                + " pixels" + px + " immutable=" + immutable + " shared=" + shared);
     }
 
     /**

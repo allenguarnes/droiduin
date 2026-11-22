@@ -643,9 +643,21 @@ public final class Bitmap implements android.os.Parcelable {
 
     private static native byte[] nCompress(long handle, int format, int quality);
 
-    // Not implemented yet.
+    /**
+     * A bitmap safe to share across processes: this one when it is immutable, else an
+     * immutable copy. Every bitmap here lives in process memory, so nothing is moved to
+     * shared memory; the immutability is what callers rely on.
+     */
     public android.graphics.Bitmap asShared() {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#asShared()");
+        if (!mMutable) {
+            checkRecycled("Can't share a recycled bitmap");
+            return this;
+        }
+        final Bitmap copy = copy(getConfig(), false);
+        if (copy == null) {
+            throw new RuntimeException("Failed to create shared Bitmap!");
+        }
+        return copy;
     }
     /** Encodes through Skia's PNG, JPEG and WebP encoders. */
     public boolean compress(CompressFormat format, int quality, java.io.OutputStream stream) {
