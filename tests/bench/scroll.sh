@@ -1,8 +1,9 @@
 #!/bin/sh
 # Steady-state scroll benchmark (not part of the gate). Each app runs live in a headless cage
-# through tools/wl-inject (release build, density 1), is brought to a scrolling list, warmed up
-# with one pass of the gesture pattern, then measured over two segments bounded by F12 marks
-# (the framework swallows F12 while -Ddroiduin.framestats is set):
+# through tools/wl-inject (release build, density 1), is brought to a scrolling list, then measured
+# over three segments bounded by F12 marks (the framework swallows F12 while
+# -Ddroiduin.framestats is set):
+#   first: the first pass of the gesture pattern (cold: interpreted code, first binds);
 #   drag: touch-style drags up and down the list, each released into a fling (Compose ignores
 #         mouse drags, PointerType.Mouse, so Compose apps only scroll in the wheel segment);
 #   wheel: bursts of mouse-wheel notches 16 ms apart.
@@ -14,10 +15,11 @@
 #
 # --hidpi runs at output scale 2 (840x1800 px, density 2, the same 420x900 dp layout) instead of
 # 420x900 px at density 1.
-# Apps: lists (tests/apks/lists), fossify-files, libresudoku, readyou (APKs from
+# Apps: lists (tests/apks/lists), views-scroll and views-list (tests/bench/scrollapp),
+# fossify-files, fossify-settings, libresudoku, readyou (APKs from
 # target/apks/compat/, see tests/compat/survey.sh; missing ones are skipped). --renderer gles2
 # runs cage on the GPU, where droiduin picks Vulkan. --jfr also records a JFR profile
-# (target/bench/scroll/<app>/run.jfr). Outputs under target/bench/scroll/<app>/.
+# (target/bench/scroll/<app>/frames.txt.jfr, dumped at the last mark). Outputs under target/bench/scroll/<app>/.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
@@ -34,7 +36,7 @@ while [ $# -gt 0 ]; do
         *) break ;;
     esac
 done
-apps=${*:-lists fossify-files libresudoku readyou}
+apps=${*:-lists views-scroll views-list fossify-files libresudoku readyou}
 apks=target/apks/compat
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
@@ -91,14 +93,14 @@ run() {
         done
     fi
     {
-        printf '%s\nscreenshot %s\n' "$4" "$PWD/$dir/setup.png"
-        drags "$5" "$6" "$7" 2
+        printf '%s\nscreenshot %s\nkey F12\n' "$4" "$PWD/$dir/setup.png"
+        drags "$5" "$6" "$7" "${warmdrags:-2}"
         wheel "$5" "$(( ($6 + $7) / 2 ))" 1
         printf 'wait 500\nkey F12\n'
-        drags "$5" "$6" "$7" 5
+        drags "$5" "$6" "$7" "${measdrags:-5}"
         printf 'wait 500\nkey F12\n'
         wheel "$5" "$(( ($6 + $7) / 2 ))" 4
-        printf 'wait 500\nkey F12\nwait 300\n'
+        printf 'wait 500\nkey F12\nwait 300\nkey Escape\nwait 1000\nkey Escape\nwait 1000\nkey Escape\nwait-exit 20000\n'
     } > "$dir/steps.dp"
     if [ -n "$hidpi" ]; then
         size="--size 840x1800 --scale 2"
@@ -113,7 +115,19 @@ run() {
         cp "$dir/steps.dp" "$dir/steps"
     fi
     flags=
-    [ -z "$jfr" ] || flags="-J-XX:StartFlightRecording=filename=$PWD/$dir/run.jfr,settings=profile"
+    if [ -n "$jfr" ]; then
+        # JFR stays off while droiduin dumps CDS archives (the first runs of a prefix): launch
+        # until the base and app archives exist.
+        printf 'wait-log "^I/Window: First frame on screen" 60000\nwait 1500\nkey Escape\nwait-exit 20000\n' > "$dir/warm"
+        for _ in 1 2 3; do
+            timeout -k 5 120 "$bin/wl-inject" $size --log "$dir/warm.log" --script "$dir/warm" \
+                2> /dev/null -- "$bin/droiduin" run --framework target/framework $density \
+                ${extra:-} "$3" || true
+            sleep 2
+            grep -q "JFR will be disabled" "$dir/warm.log" || break
+        done
+    fi
+    [ -z "$jfr" ] || flags="-J-XX:StartFlightRecording=settings=profile,method-profiling=max,allocation-profiling=high"
     stats=$PWD/$dir/frames.txt
     set +e
     # shellcheck disable=SC2086
@@ -123,7 +137,6 @@ run() {
         "-J-Ddroiduin.framestats=$stats" "-J-Xlog:gc:file=$PWD/$dir/gc.log" $flags ${extra:-} "$3"
     status=$?
     set -e
-    # The app keeps running after the script: stop it (wl-inject ends cage and its clients).
     if [ ! -f "$stats" ]; then
         echo "FAIL: $1 ($status): no frame stats; log $dir/live.log" >&2
         grep -v '\[INFO\]' "$dir/live.log" | tail -n 30 >&2
@@ -131,7 +144,7 @@ run() {
     fi
     cat "$stats.render" >> "$stats" 2>/dev/null || true
     echo "$1 ($renderer${hidpi:+ hidpi}, $(grep -o 'renderer [A-Za-z]* on [^(]*' "$dir/live.log" | head -n 1)):"
-    java tests/bench/FrameReport.java "$stats" drag wheel
+    java tests/bench/FrameReport.java "$stats" first drag wheel
     gc=$(grep -o 'Pause[^)]*) [0-9.]*ms' "$dir/gc.log" | awk '{ n++; s += $NF } END { printf "%d pauses, %.1f ms", n, s }')
     echo "  GC over the run: $gc"
 }
@@ -144,10 +157,26 @@ for app in $apps; do
             sh tests/apks/lists/build.sh > /dev/null
             extra=-J-Dlists.live=1 run lists tests/apks/lists/build/lists.apk \
                 tests/apks/lists/build/lists.apk "$W" 200 30 370 ;;
+        views-scroll | views-list)
+            # tests/bench/scrollapp: 400 rows in a ScrollView, or 2,000 from a ListView.
+            sh tests/bench/scrollapp/build.sh > /dev/null
+            apk=target/bench/scrollapp/scrollbench.apk
+            mode=scrollview
+            [ "$app" = views-list ] && mode=listview
+            extra=-J-Dscrollbench.mode=$mode run "$app" "$apk" "$apk" "$W" 210 80 860 ;;
         fossify-files)
             # 300 entries in internal storage (a RecyclerView of folders and files).
             populate=fossify run fossify-files "$apks/org.fossify.filemanager_16.apk" \
                 org.fossify.filemanager "$W" 210 160 800 ;;
+        fossify-settings)
+            # Settings: a long NestedScrollView of rows (most of them off screen). Wheel only: a
+            # drag needs ScrollFeedbackProvider.createProvider (not implemented yet).
+            warmdrags=0 measdrags=0 run fossify-settings "$apks/org.fossify.filemanager_16.apk" \
+                org.fossify.filemanager "$W
+click 377 32
+wait 1500
+click 215 176
+wait 2500" 210 160 860 ;;
         libresudoku)
             # App language: a LazyColumn of languages.
             run libresudoku "$apks/com.kaajjo.libresudoku_22.apk" com.kaajjo.libresudoku "$W

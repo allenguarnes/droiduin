@@ -13,7 +13,8 @@ import java.nio.file.Paths;
  * thread's own record), when it was first requested, the input dispatch time since the previous frame, its measure+layout,
  * view-tree record and submit (display-list gather, Skia picture, hand-off) times, and the
  * bytes the main thread allocated since the previous frame. Marks (the F12 key) bound the
- * measured window. The file is written at JVM exit.
+ * measured window. The file is written at the marks and at JVM exit, with any JFR recording
+ * next to it ({@code <file>.jfr}).
  */
 public final class FrameStats {
     private static final String PATH = System.getProperty("droiduin.framestats");
@@ -47,7 +48,7 @@ public final class FrameStats {
             sMarks = new long[64];
             sThreads = (com.sun.management.ThreadMXBean)
                     java.lang.management.ManagementFactory.getThreadMXBean();
-            Runtime.getRuntime().addShutdownHook(new Thread(FrameStats::write, "framestats"));
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> write(false), "framestats"));
         }
     }
 
@@ -121,17 +122,19 @@ public final class FrameStats {
             sMarks[sMarkCount++] = System.nanoTime();
         }
         if (sMarkCount >= 2) {
-            Thread t = new Thread(FrameStats::write, "framestats");
+            Thread t = new Thread(() -> write(true), "framestats");
             t.setDaemon(true);
             t.start();
         }
     }
 
-    private static synchronized void write() {
+    private static synchronized void write(boolean jfr) {
         int marks = sMarkCount;
         int count = sCount;
         try (PrintWriter w = new PrintWriter(Files.newBufferedWriter(Paths.get(PATH),
                 StandardCharsets.UTF_8))) {
+            // Wall clock against nanoTime, to line up other records (JFR) with the marks.
+            w.println("w " + System.currentTimeMillis() + " " + System.nanoTime());
             for (int i = 0; i < marks; i++) {
                 w.println("m " + sMarks[i]);
             }
@@ -146,6 +149,19 @@ public final class FrameStats {
             }
         } catch (IOException e) {
             System.err.println("framestats: " + e);
+        }
+        // A JFR recording started with the run (-XX:StartFlightRecording) is dumped at the
+        // marks: the CDS archive dump at exit stops JFR before it writes on its own.
+        if (!jfr) {
+            return;
+        }
+        try {
+            for (jdk.jfr.Recording r : jdk.jfr.FlightRecorder.getFlightRecorder()
+                    .getRecordings()) {
+                r.dump(Paths.get(PATH + ".jfr"));
+            }
+        } catch (IOException | IllegalStateException e) {
+            System.err.println("framestats: jfr " + e);
         }
     }
 }

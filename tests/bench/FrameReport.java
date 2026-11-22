@@ -31,6 +31,8 @@ public class FrameReport {
                 case "m" -> marks.add(v[0]);
                 case "f" -> frames.add(v);
                 case "r" -> render.add(v);
+                case "w" -> {
+                }
                 default -> throw new IllegalArgumentException(line);
             }
         }
