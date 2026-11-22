@@ -155,11 +155,8 @@ public class TextClock extends TextView {
 
     private void onTimeChanged() {
         mTime.setTimeInMillis(System.currentTimeMillis());
-        setText(format(mFormat, mTime));
+        setText(android.text.format.DateFormat.format(mFormat, mTime));
     }
-
-    // ponytail: own Android-pattern formatting because DateFormat.format is not implemented
-    // yet; move to android.text.format.DateFormat.format once it is.
 
     /** Whether {@code format} has an unquoted {@code s} (AOSP {@code DateFormat.hasSeconds}). */
     private static boolean hasSeconds(CharSequence format) {
@@ -173,35 +170,5 @@ public class TextClock extends TextView {
             }
         }
         return false;
-    }
-
-    /**
-     * {@code time} in Android's {@code DateFormat} pattern syntax through
-     * {@link java.text.SimpleDateFormat}: the letters agree except Android's {@code k} (hour
-     * 0-23, like {@code H}) and {@code A} (like {@code a}).
-     */
-    private CharSequence format(CharSequence format, Calendar time) {
-        final StringBuilder pattern = new StringBuilder(format.length());
-        boolean quoted = false;
-        for (int i = 0; i < format.length(); i++) {
-            char c = format.charAt(i);
-            if (c == '\'') {
-                quoted = !quoted;
-            } else if (!quoted && c == 'k') {
-                c = 'H';
-            } else if (!quoted && c == 'A') {
-                c = 'a';
-            }
-            pattern.append(c);
-        }
-        final java.util.Locale locale = getResources().getConfiguration().getLocales().get(0);
-        final java.text.SimpleDateFormat f;
-        try {
-            f = new java.text.SimpleDateFormat(pattern.toString(), locale);
-        } catch (IllegalArgumentException e) {
-            return format;
-        }
-        f.setTimeZone(time.getTimeZone());
-        return f.format(time.getTime());
     }
 }

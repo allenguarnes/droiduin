@@ -215,6 +215,7 @@ public class MainActivity extends Activity {
         telephony();
         files();
         services2();
+        dateFormat();
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
 
@@ -1300,6 +1301,49 @@ public class MainActivity extends Activity {
         edit.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         sb.append(" editorAction=").append(actions);
         sb.append(" title=").append(getTitle());
+        Log.d(TAG, sb.toString());
+    }
+
+    // ---- android.text.format.DateFormat ----
+
+    private void dateFormat() {
+        StringBuilder sb = new StringBuilder("dateFormat");
+        java.util.Calendar cal = java.util.Calendar.getInstance(
+                java.util.TimeZone.getTimeZone("UTC"), java.util.Locale.US);
+        cal.clear();
+        cal.set(2024, java.util.Calendar.MARCH, 5, 19, 8, 9); // a Tuesday
+        sb.append(" [").append(android.text.format.DateFormat.format("yyyy-MM-dd kk:mm:ss", cal))
+                .append("] [").append(android.text.format.DateFormat.format(
+                        "EEEE, MMMM d, yy h:mm a 'at' z zzzz", cal))
+                .append("] [").append(android.text.format.DateFormat.format(
+                        "EEE c MMM LLLLL M K A", cal))
+                .append("] spanned=").append(android.text.format.DateFormat.format(
+                        new android.text.SpannableString("yy"), cal)
+                        instanceof android.text.Spanned)
+                .append(" long=").append(android.text.format.DateFormat.format("yyyy",
+                        cal.getTimeInMillis()))
+                .append(" date=").append(android.text.format.DateFormat.format("yyyy",
+                        cal.getTime()));
+        String[][] skeletons = {
+            {"en-US", "MMMd"}, {"en-US", "hm"}, {"en-US", "Hm"}, {"en-US", "jms"},
+            {"en-US", "dMMMMyyyy"}, {"de-DE", "dMMMMyyyy"}, {"en-GB", "yMd"},
+            {"en-US", "EEEEMMMMd"}, {"fr-FR", "MMMEd"},
+        };
+        for (String[] k : skeletons) {
+            sb.append(" ").append(k[0]).append(':').append(k[1]).append('=')
+                    .append(android.text.format.DateFormat.getBestDateTimePattern(
+                            java.util.Locale.forLanguageTag(k[0]), k[1]));
+        }
+        sb.append(" order=").append(new String(
+                android.text.format.DateFormat.getDateFormatOrder(this)))
+                .append(" time=").append(((java.text.SimpleDateFormat)
+                        android.text.format.DateFormat.getTimeFormat(this)).toPattern())
+                .append(" short=").append(((java.text.SimpleDateFormat)
+                        android.text.format.DateFormat.getDateFormat(this)).toPattern())
+                .append(" medium=").append(((java.text.SimpleDateFormat)
+                        android.text.format.DateFormat.getMediumDateFormat(this)).toPattern())
+                .append(" long=").append(((java.text.SimpleDateFormat)
+                        android.text.format.DateFormat.getLongDateFormat(this)).toPattern());
         Log.d(TAG, sb.toString());
     }
 

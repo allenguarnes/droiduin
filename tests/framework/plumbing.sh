@@ -23,7 +23,7 @@
 # asset (createFromAsset measured in a TextView against Roboto, cached, styled, Font.Builder),
 # and in-process broadcasts (normal, ordered with priorities, abort, result receivers,
 # unregister), LruCache, Path.op (bounds, a drawn difference), TextClock formats, a Toolbar and the decor action bar, StrictMode policies (stored only), Intent.resolveType through a
-# provider, app private files (openFileOutput/Input, modes, getDir), the inert device policy service, TaskDescription, the Activity title from its label, and the default uncaught exception handler (a second run crashes a thread).
+# provider, app private files (openFileOutput/Input, modes, getDir), the inert device policy service, TaskDescription, the Activity title from its label, DateFormat (Android patterns, skeletons), and the default uncaught exception handler (a second run crashes a thread).
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -79,6 +79,7 @@ D/Plumbing: colors srgb=true red=0.2 argb=ff336699 p3=Display P3,false,true p3re
 D/Plumbing: telephony type=0 sim=1 operator=[] line1=null voice=false sms=false country=true sub=true same=true subs=0,0 defaults=-1,-1,-1,-1 from=true dialer=null inCall=false
 D/Plumbing: files read=one+two list=[a.txt] path=true world=MODE_WORLD_READABLE no longer supported sep=IllegalArgument missing=FileNotFound deleted=truefalse dir=<data>/app_blobs,true noBackup=<data>/no_backup dirs=true,true,true,true db=true,<data>/databases/f.db,true
 D/Plumbing: services2 admin same=true active=false admins=null camera=false encryption=5 owner=false,false quality=0 task L ff112233 ff445566 80000001 2 icon=null old=O translucent=A TaskDescription`s primary color should be opaque editorAction=3 title=Plumbing
+D/Plumbing: dateFormat [2024-03-05 19:08:09] [Tuesday, March 5, 24 7:08 PM at +0000 UTC] [Tue Tue Mar M 3 7 PM] spanned=true long=2024 date=2024 en-US:MMMd=MMM d en-US:hm=h:mm a en-US:Hm=HH:mm en-US:jms=h:mm:ss a en-US:dMMMMyyyy=MMMM d, yyyy de-DE:dMMMMyyyy=d. MMMM yyyy en-GB:yMd=dd/MM/y en-US:EEEEMMMMd=EEEE, MMMM d fr-FR:MMMEd=E d MMM order=Mdy time=h:mm a short=M/d/yy medium=MMM d, y long=MMMM d, y
 D/Plumbing: permissions result 42 [android.permission.CAMERA, android.permission.RECORD_AUDIO] [0, -1] onMain=true
 D/Plumbing: loader 1 finished first@background onMain=true started=true
 D/Plumbing: loader 1 finished second@background onMain=true started=true
