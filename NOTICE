@@ -99,6 +99,9 @@ Apache License, Version 2.0:
   framework/src/android/os/AsyncTask.java  frameworks/base core/java/android/os/AsyncTask.java
   framework/src/org/xmlpull/v1/{XmlPullParserFactory,sax2/Driver}.java  libcore xml/src/main/java/org/xmlpull/v1/ (XmlPull API, public domain, xmlpull.org)
   framework/src/org/json/{JSON,JSONArray,JSONException,JSONObject,JSONStringer,JSONTokener}.java  libcore json/src/main/java/org/json/
+  framework/src/android/text/{TextLine,SpanSet}.java, android/text/style/{TabStopSpan,LineHeightSpan,LineBackgroundSpan}.java  frameworks/base core/java/android/text/
+  framework/src/android/text/method/{LinkMovementMethod,ScrollingMovementMethod,Touch}.java, android/text/util/Linkify.java, android/util/Patterns.java  frameworks/base core/java/android/text/, core/java/android/util/Patterns.java
+  framework/src/android/window/{BackEvent,OnBackAnimationCallback}.java  frameworks/base core/java/android/window/
   framework/src/android/view/MenuInflater.java  frameworks/base core/java/android/view/MenuInflater.java
   framework/src/android/widget/{AdapterView,ArrayAdapter,BaseAdapter,HeaderViewListAdapter,CheckedTextView,RelativeLayout,PopupWindow,ListPopupWindow,PopupMenu,DropDownListView,MenuPopupWindow,ForwardingListener,MenuItemHoverListener}.java  frameworks/base core/java/android/widget/
   framework/src/com/android/internal/app/AlertController.java  frameworks/base core/java/com/android/internal/app/AlertController.java
