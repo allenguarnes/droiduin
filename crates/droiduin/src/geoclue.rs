@@ -16,18 +16,11 @@
 //!
 //! Spec: <https://www.freedesktop.org/software/geoclue/docs/>.
 
-use std::{
-    env, io,
-    os::fd::OwnedFd,
-    sync::{
-        Arc,
-        mpsc::{self, Receiver, Sender},
-    },
-    thread,
-};
+use std::{env, io};
 
 use dbus_lite::{Arg, Connection, PROPERTIES, Value};
-use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
+
+use crate::bus_thread::{BusThread, Inbox};
 
 use crate::desktop;
 
@@ -62,22 +55,13 @@ enum Request {
 }
 
 /// The queue into the location thread.
-pub(crate) struct Service {
-    requests: Sender<Request>,
-    wake: Arc<OwnedFd>,
-}
+pub(crate) struct Service(BusThread<Request>);
 
 impl Service {
     /// Starts the thread; it connects on the first start and gives up (dropping later
     /// requests) if there is no usable bus.
     pub(crate) fn start(on_fix: impl Fn(Fix) + Send + 'static) -> io::Result<Service> {
-        let wake = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?);
-        let (requests, rx) = mpsc::channel();
-        let thread_wake = wake.clone();
-        thread::Builder::new()
-            .name("geoclue".into())
-            .spawn(move || run(rx, &thread_wake, on_fix))?;
-        Ok(Service { requests, wake })
+        BusThread::spawn("geoclue", move |inbox| run(&inbox, on_fix)).map(Service)
     }
 
     /// Starts (or restarts at a new level) `package`'s client.
@@ -90,9 +74,7 @@ impl Service {
     }
 
     fn send(&self, request: Request) {
-        if self.requests.send(request).is_ok() {
-            let _ = rustix::io::write(&*self.wake, &1u64.to_ne_bytes());
-        }
+        self.0.send(request);
     }
 }
 
@@ -148,10 +130,10 @@ struct Client {
     running: bool,
 }
 
-fn run(requests: Receiver<Request>, wake: &OwnedFd, on_fix: impl Fn(Fix)) {
+fn run(inbox: &Inbox<Request>, on_fix: impl Fn(Fix)) {
     let mut client: Option<Client> = None;
     loop {
-        while let Ok(request) = requests.try_recv() {
+        while let Some(request) = inbox.next() {
             let result = match request {
                 Request::Start { package, level } => start(&mut client, &package, level),
                 Request::Stop => match client.as_mut() {
@@ -167,7 +149,7 @@ fn run(requests: Receiver<Request>, wake: &OwnedFd, on_fix: impl Fn(Fix)) {
             }
         }
         let Some(c) = client.as_mut() else {
-            wait(None, wake);
+            inbox.wait(None);
             continue;
         };
         loop {
@@ -198,20 +180,7 @@ fn run(requests: Receiver<Request>, wake: &OwnedFd, on_fix: impl Fn(Fix)) {
                 }
             }
         }
-        wait(Some(&client.as_ref().unwrap().conn), wake);
-    }
-}
-
-/// Waits for the bus (when connected) or a request.
-fn wait(conn: Option<&Connection>, wake: &OwnedFd) {
-    let bus = conn.map(Connection::fd);
-    let mut fds = vec![PollFd::new(wake, PollFlags::IN)];
-    if let Some(bus) = &bus {
-        fds.push(PollFd::new(bus, PollFlags::IN));
-    }
-    if poll(&mut fds, None).is_ok() && fds[0].revents().contains(PollFlags::IN) {
-        let mut count = [0u8; 8];
-        let _ = rustix::io::read(wake, &mut count);
+        inbox.wait(Some(&client.as_ref().unwrap().conn));
     }
 }
 

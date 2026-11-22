@@ -16,17 +16,7 @@
 //!
 //! Spec: <https://specifications.freedesktop.org/notification-spec/latest/>.
 
-use std::{
-    collections::HashMap,
-    env,
-    ffi::c_void,
-    os::fd::OwnedFd,
-    sync::{
-        Arc, OnceLock,
-        mpsc::{self, Receiver, Sender},
-    },
-    thread,
-};
+use std::{collections::HashMap, env, ffi::c_void, sync::OnceLock};
 
 use dbus_lite::{Arg, Connection, Signal, Value};
 use jni::{
@@ -34,9 +24,11 @@ use jni::{
     objects::{JClass, JIntArray, JObjectArray, JString, JValue},
     sys::jint,
 };
-use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
 
-use crate::desktop;
+use crate::{
+    bus_thread::{BusThread, Inbox},
+    desktop,
+};
 
 const MANAGER: &str = "android/app/NotificationManager";
 
@@ -75,29 +67,18 @@ enum Request {
 }
 
 /// The queue into the worker thread.
-struct Worker {
-    requests: Sender<Request>,
-    wake: Arc<OwnedFd>,
-}
+struct Worker(BusThread<Request>);
 
 static WORKER: OnceLock<Worker> = OnceLock::new();
 
 impl Worker {
     fn start(vm: JavaVM) -> std::io::Result<Worker> {
-        let wake = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?);
-        let (requests, rx) = mpsc::channel();
-        let thread_wake = wake.clone();
-        thread::Builder::new()
-            .name("notifications".into())
-            .spawn(move || run(rx, &thread_wake, &vm))?;
-        Ok(Worker { requests, wake })
+        BusThread::spawn("notifications", move |inbox| run(&inbox, &vm)).map(Worker)
     }
 
     fn send(&self, request: Request) {
-        // Fails only once the worker has exited (no bus or server): drop the request.
-        if self.requests.send(request).is_ok() {
-            let _ = rustix::io::write(&*self.wake, &1u64.to_ne_bytes());
-        }
+        // Dropped once the worker has exited (no bus or server).
+        self.0.send(request);
     }
 }
 
@@ -243,7 +224,7 @@ fn connect() -> std::io::Result<Connection> {
 }
 
 /// The worker thread: connects, then serves requests and signals until the bus goes away.
-fn run(requests: Receiver<Request>, wake: &OwnedFd, vm: &JavaVM) {
+fn run(inbox: &Inbox<Request>, vm: &JavaVM) {
     let mut conn = match connect() {
         Ok(conn) => conn,
         Err(e) => {
@@ -269,7 +250,7 @@ fn run(requests: Receiver<Request>, wake: &OwnedFd, vm: &JavaVM) {
     // Framework key -> server id, for the notifications currently shown.
     let mut ids: HashMap<i32, u32> = HashMap::new();
     loop {
-        while let Ok(request) = requests.try_recv() {
+        while let Some(request) = inbox.next() {
             match request {
                 Request::Notify(note) => {
                     let replaces = ids.get(&note.key).copied().unwrap_or(0);
@@ -308,15 +289,7 @@ fn run(requests: Receiver<Request>, wake: &OwnedFd, vm: &JavaVM) {
                 return;
             }
         }
-        let bus = conn.fd();
-        let mut fds = [
-            PollFd::new(&bus, PollFlags::IN),
-            PollFd::new(wake, PollFlags::IN),
-        ];
-        if poll(&mut fds, None).is_ok() && fds[1].revents().contains(PollFlags::IN) {
-            let mut count = [0u8; 8];
-            let _ = rustix::io::read(wake, &mut count);
-        }
+        inbox.wait(Some(&conn));
     }
 }
 
