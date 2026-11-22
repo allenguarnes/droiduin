@@ -235,12 +235,17 @@ public final class ContextImpl extends Context {
 
     @Override
     public String[] databaseList() {
-        throw new droiduin.NotImplemented("android.content.Context#databaseList()");
+        String[] names = getDatabasesDir().list();
+        return names != null ? names : new String[0];
     }
 
     @Override
-    public boolean deleteDatabase(String p0) {
-        throw new droiduin.NotImplemented("android.content.Context#deleteDatabase(java.lang.String)");
+    public boolean deleteDatabase(String name) {
+        try {
+            return android.database.sqlite.SQLiteDatabase.deleteDatabase(getDatabasePath(name));
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     @Override
@@ -333,9 +338,31 @@ public final class ContextImpl extends Context {
         return mDataDir;
     }
 
+    /** {@code <data>/databases}, created if missing. */
+    private File getDatabasesDir() {
+        File dir = new File(mDataDir, "databases");
+        ensureDir(dir);
+        return dir;
+    }
+
+    /**
+     * {@code <data>/databases/<name>}; an absolute name is used as is (its directory is
+     * created), as on Android.
+     */
     @Override
-    public java.io.File getDatabasePath(String p0) {
-        throw new droiduin.NotImplemented("android.content.Context#getDatabasePath(java.lang.String)");
+    public java.io.File getDatabasePath(String name) {
+        if (name.charAt(0) == File.separatorChar) {
+            File f = new File(name);
+            File dir = f.getParentFile();
+            if (dir != null && !dir.isDirectory()) {
+                dir.mkdir();
+            }
+            return f;
+        }
+        if (name.indexOf(File.separatorChar) >= 0) {
+            throw new IllegalArgumentException("File " + name + " contains a path separator");
+        }
+        return new File(getDatabasesDir(), name);
     }
 
     @Override
@@ -530,13 +557,24 @@ public final class ContextImpl extends Context {
     }
 
     @Override
-    public android.database.sqlite.SQLiteDatabase openOrCreateDatabase(String p0, int p1, android.database.sqlite.SQLiteDatabase.CursorFactory p2) {
-        throw new droiduin.NotImplemented("android.content.Context#openOrCreateDatabase(java.lang.String,int,android.database.sqlite.SQLiteDatabase.CursorFactory)");
+    public android.database.sqlite.SQLiteDatabase openOrCreateDatabase(String name, int mode,
+            android.database.sqlite.SQLiteDatabase.CursorFactory factory) {
+        return openOrCreateDatabase(name, mode, factory, null);
     }
 
     @Override
-    public android.database.sqlite.SQLiteDatabase openOrCreateDatabase(String p0, int p1, android.database.sqlite.SQLiteDatabase.CursorFactory p2, android.database.DatabaseErrorHandler p3) {
-        throw new droiduin.NotImplemented("android.content.Context#openOrCreateDatabase(java.lang.String,int,android.database.sqlite.SQLiteDatabase.CursorFactory,android.database.DatabaseErrorHandler)");
+    public android.database.sqlite.SQLiteDatabase openOrCreateDatabase(String name, int mode,
+            android.database.sqlite.SQLiteDatabase.CursorFactory factory,
+            android.database.DatabaseErrorHandler errorHandler) {
+        int flags = android.database.sqlite.SQLiteDatabase.CREATE_IF_NECESSARY;
+        if ((mode & MODE_ENABLE_WRITE_AHEAD_LOGGING) != 0) {
+            flags |= android.database.sqlite.SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING;
+        }
+        if ((mode & MODE_NO_LOCALIZED_COLLATORS) != 0) {
+            flags |= android.database.sqlite.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
+        }
+        return android.database.sqlite.SQLiteDatabase.openDatabase(
+                getDatabasePath(name).getPath(), factory, flags, errorHandler);
     }
 
     @Override
