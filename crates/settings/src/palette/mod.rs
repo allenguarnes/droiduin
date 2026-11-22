@@ -20,14 +20,20 @@
 
 //! Material You system palettes: the 65 framework-res colors `system_accent{1,2,3}_<shade>` and
 //! `system_neutral{1,2}_<shade>` generated from one seed color, as Android 12+ does for the
-//! default "tonal spot" style.
+//! default "tonal spot" style, and ([`DynamicColors`]) the Material 3 role colors Android 15
+//! derives from the same palettes.
 //!
 //! The seed's HCT hue drives five tonal palettes (Material Color Utilities' `SchemeTonalSpot`,
 //! 2021 spec, which Android 15 uses): accent1 chroma 36, accent2 chroma 16, accent3 hue + 60°
 //! chroma 24, neutral1 chroma 6, neutral2 chroma 8. Shade `s` is tone `(1000 - s) / 10`.
 
+mod contrast;
+mod dynamic;
 mod hct;
+mod roles;
 mod solver;
+
+pub use dynamic::DynamicColors;
 
 /// The shades framework-res defines for every system palette, lightest first.
 pub const SHADES: [u16; 13] = [0, 10, 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000];
@@ -50,20 +56,9 @@ impl Palette {
     /// Palettes for a seed color (`0xRRGGBB`; any alpha byte is ignored). A seed with chroma
     /// below 5 is replaced by Google blue, as Android does for every style but "content".
     pub fn from_seed(seed: u32) -> Palette {
-        let seed = 0xff00_0000 | seed;
-        let (mut hue, chroma) = hct::hue_chroma(seed);
-        if chroma < 5.0 {
-            hue = hct::hue_chroma(GOOGLE_BLUE).0;
-        }
-        let specs = [
-            (hue, 36.0),
-            (hue, 16.0),
-            (hct::sanitize_degrees(hue + 60.0), 24.0),
-            (hue, 6.0),
-            (hue, 8.0),
-        ];
         Palette {
-            colors: specs.map(|(h, c)| SHADES.map(|shade| tone(h, c, 100 - shade / 10))),
+            colors: tonal_spot(seed_hue(seed))
+                .map(|(h, c)| SHADES.map(|shade| tone(h, c, 100 - shade / 10))),
         }
     }
 
@@ -76,6 +71,28 @@ impl Palette {
                 .map(move |(shade, &argb)| (format!("system_{name}_{shade}"), argb))
         })
     }
+}
+
+/// The HCT hue a seed (`0xRRGGBB`) drives the scheme with: its own, or Google blue's when its
+/// chroma is below 5 (`ColorScheme`'s fallback for every style but "content").
+fn seed_hue(seed: u32) -> f64 {
+    let (hue, chroma) = hct::hue_chroma(0xff00_0000 | seed);
+    if chroma < 5.0 {
+        hct::hue_chroma(GOOGLE_BLUE).0
+    } else {
+        hue
+    }
+}
+
+/// `SchemeTonalSpot`'s `(hue, chroma)` for accent1, accent2, accent3, neutral1, neutral2.
+fn tonal_spot(hue: f64) -> [(f64, f64); 5] {
+    [
+        (hue, 36.0),
+        (hue, 16.0),
+        (hct::sanitize_degrees(hue + 60.0), 24.0),
+        (hue, 6.0),
+        (hue, 8.0),
+    ]
 }
 
 /// `TonalPalette.tone`: tone 99 of yellow hues is the average of tones 98 and 100, because

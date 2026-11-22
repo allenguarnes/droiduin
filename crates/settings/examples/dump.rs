@@ -1,4 +1,4 @@
-//! Prints the store, the host's settings, the effective values and the Material You palette.
+//! Prints the store, the host's settings, the effective values and the Material You colors.
 //!
 //! `cargo run -p settings --example dump [-- --watch]`. With `--watch`, prints each change
 //! until interrupted.
@@ -44,5 +44,11 @@ fn print(path: &std::path::Path, s: &Snapshot) {
             }
         }
         None => println!("palette: none (no accent; framework-res defaults apply)"),
+    }
+    if let Some(colors) = s.effective.dynamic_colors() {
+        println!("dynamic colors (contrast {}):", s.effective.contrast);
+        for (name, argb) in colors.named() {
+            println!("  {name:<55} #{argb:08x}");
+        }
     }
 }

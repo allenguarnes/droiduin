@@ -4,7 +4,7 @@
 
 use crate::{
     host::Host,
-    palette::Palette,
+    palette::{DynamicColors, Palette},
     store::{self, Namespace, NightMode, Pref, Renderer, Store, TimeFormat},
 };
 
@@ -20,7 +20,8 @@ pub struct Effective {
     pub night_mode: NightMode,
     /// Material You seed, `0xRRGGBB`. `None` keeps framework-res's built-in system palette.
     pub accent: Option<u32>,
-    /// `Settings.Secure.CONTRAST_LEVEL` / `UiModeManager.getContrast()`: 0 normal, 1 high.
+    /// `Settings.Secure.CONTRAST_LEVEL` / `UiModeManager.getContrast()`: 0 normal, 1 high
+    /// (Android's "high" level; the host only says on or off, so 0.5 "medium" never occurs).
     pub contrast: f32,
     pub font_scale: f32,
     /// BCP-47 tags in priority order, never empty.
@@ -79,6 +80,13 @@ impl Effective {
     /// The Material You system palette, if there is an accent to seed it.
     pub fn palette(&self) -> Option<Palette> {
         self.accent.map(Palette::from_seed)
+    }
+
+    /// The Material 3 role colors at the effective contrast level, if there is an accent to
+    /// seed them.
+    pub fn dynamic_colors(&self) -> Option<DynamicColors> {
+        self.accent
+            .map(|seed| DynamicColors::from_seed(seed, self.contrast.into()))
     }
 
     /// What `Settings.<ns>.getString(key)` returns: keys derived from typed settings report
@@ -170,6 +178,10 @@ mod tests {
         assert_eq!(eff.time_format, Some(TimeFormat::H12));
         assert_eq!(eff.locales, ["en-US"]);
         assert!(eff.palette().is_some());
+        assert_eq!(
+            eff.dynamic_colors(),
+            Some(DynamicColors::from_seed(0xf8b6b6, 0.0))
+        );
     }
 
     #[test]

@@ -11,6 +11,9 @@
 //!   the host changes.
 //! - [`Palette`]: the 65 `system_accent{1,2,3}_*` / `system_neutral{1,2}_*` colors from a
 //!   seed, as Android 12+ generates them.
+//! - [`DynamicColors`]: the 156 Material 3 role colors (`system_primary_light`,
+//!   `system_on_surface_dark`, `system_primary_fixed`, ...) Android 15 derives from the same
+//!   seed at a contrast level.
 //!
 //! The crate has no async runtime and no dependency besides `rustix`: D-Bus is a small
 //! blocking client of its own, and the watcher is one thread blocked in `poll`.
@@ -40,9 +43,10 @@
 //!
 //! **Material You.** When [`Effective::palette`] is `Some`, override each framework-res color
 //! [`Palette::named`] yields (`android:color/system_accent1_0` ... `system_neutral2_1000`,
-//! opaque ARGB `int`s) before resources are first read. `None` keeps framework-res's own
-//! values. The role colors framework-res derives from these (`system_primary_light`, ...) are
-//! not generated here.
+//! opaque ARGB `int`s) and each one [`Effective::dynamic_colors`]`.named()` yields
+//! (`system_<role>_light`, `system_<role>_dark`, fixed `system_<role>`; ARGB `int`s, opaque
+//! except `system_control_highlight_*`) before resources are first read, as SystemUI's
+//! theme overlay does. `None` keeps framework-res's own values (standard contrast).
 //!
 //! **Live changes.** The callback runs on the watcher thread (attach it to the JVM, or post
 //! to the main looper) with the new snapshot whenever store, host or effective values differ
@@ -50,7 +54,8 @@
 //! - `night_mode`, `font_scale`, `locales` or `density_factor` changed: dispatch a
 //!   configuration change (`CONFIG_UI_MODE`, `CONFIG_FONT_SCALE`, `CONFIG_LOCALE`,
 //!   `CONFIG_DENSITY`) through the framework's normal configuration-change path;
-//! - `accent` changed: recompute the palette and apply it like an overlay change
+//! - `accent` or `contrast` changed: recompute the palette and dynamic colors and apply them
+//!   like an overlay change
 //!   (`CONFIG_ASSETS_PATHS`: activities relaunch unless they handle it);
 //! - any `Settings` value changed (compare [`Effective::lookup`] results, or the store's
 //!   entries): notify `ContentObserver`s registered on `content://settings/<ns>/<key>`.
@@ -67,6 +72,6 @@ mod watch;
 
 pub use effective::{Effective, UI_MODE_NIGHT_NO, UI_MODE_NIGHT_YES};
 pub use host::Host;
-pub use palette::{NAMES as PALETTE_NAMES, Palette, SHADES as PALETTE_SHADES};
+pub use palette::{DynamicColors, NAMES as PALETTE_NAMES, Palette, SHADES as PALETTE_SHADES};
 pub use store::{Namespace, NightMode, Pref, Renderer, Store, TimeFormat, store_path};
 pub use watch::{Snapshot, Watcher, watch};

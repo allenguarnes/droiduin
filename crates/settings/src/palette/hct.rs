@@ -14,10 +14,10 @@
 //
 // Derived from Material Color Utilities (github.com/material-foundation/material-color-utilities)
 // java/utils/ColorUtils.java, java/utils/MathUtils.java, java/hct/ViewingConditions.java and
-// java/hct/Cam16.java. Only the parts needed for tonal palettes are ported.
+// java/hct/Cam16.java. Only the parts needed for tonal palettes and dynamic colors are ported.
 
 //! sRGB / L* conversions and the CAM16 forward transform under the default viewing
-//! conditions: what HCT needs to read a seed color's hue and chroma.
+//! conditions: what HCT needs to read a color's hue, chroma and tone.
 
 use std::sync::LazyLock;
 
@@ -109,6 +109,29 @@ fn lab_inv_f(ft: f64) -> f64 {
 
 pub(super) fn y_from_lstar(lstar: f64) -> f64 {
     100.0 * lab_inv_f((lstar + 16.0) / 116.0)
+}
+
+fn lab_f(t: f64) -> f64 {
+    let e = 216.0 / 24389.0;
+    let kappa = 24389.0 / 27.0;
+    if t > e {
+        t.cbrt()
+    } else {
+        (kappa * t + 16.0) / 116.0
+    }
+}
+
+/// `ColorUtils.lstarFromY`: relative luminance Y (0..=100) to L* (HCT tone).
+pub(super) fn lstar_from_y(y: f64) -> f64 {
+    116.0 * lab_f(y / 100.0) - 16.0
+}
+
+/// `ColorUtils.lstarFromArgb`: the HCT tone of an ARGB color.
+pub(super) fn lstar_from_argb(argb: u32) -> f64 {
+    let y = SRGB_TO_XYZ[1][0] * linearized((argb >> 16) as u8)
+        + SRGB_TO_XYZ[1][1] * linearized((argb >> 8) as u8)
+        + SRGB_TO_XYZ[1][2] * linearized(argb as u8);
+    lstar_from_y(y)
 }
 
 pub(super) fn argb_from_lstar(lstar: f64) -> u32 {
@@ -238,5 +261,10 @@ mod tests {
         assert_eq!(argb_from_lstar(0.0), 0xff000000);
         assert_eq!(argb_from_lstar(100.0), 0xffffffff);
         assert_eq!(argb_from_lstar(50.0), 0xff777777);
+        for lstar in [0.0, 12.5, 50.0, 87.25, 100.0] {
+            assert!((lstar_from_y(y_from_lstar(lstar)) - lstar).abs() < 1e-9);
+        }
+        // Material Color Utilities hct_test: blue's tone is 32.302.
+        assert!((lstar_from_argb(0xff0000ff) - 32.302).abs() < 0.001);
     }
 }
