@@ -220,7 +220,14 @@ pub(crate) fn decode(
     } else {
         AlphaType::Premul
     };
-    let info = ImageInfo::new_n32(dims, alpha, None);
+    // Downscaling (density, inSampleSize): JPEG and WebP decode straight to a smaller size
+    // (JPEG in 1/8 steps, never below the target); other codecs report `dims`.
+    let decode_dims = if scale < 1.0 {
+        codec.get_scaled_dimensions(scale)
+    } else {
+        dims
+    };
+    let info = ImageInfo::new_n32(decode_dims, alpha, None);
     let mut bitmap = alloc(&info)?;
     {
         let mut pm = bitmap.peek_pixels()?;
@@ -232,7 +239,7 @@ pub(crate) fn decode(
             _ => return None,
         }
     }
-    if scaled != dims {
+    if scaled != decode_dims {
         let dst = alloc(&info.with_dimensions(scaled))?;
         let mut dst_pm = dst.peek_pixels()?;
         let sampling = SamplingOptions::new(FilterMode::Linear, MipmapMode::None);
@@ -683,6 +690,12 @@ mod tests {
         let jpeg = encoded(8, 8, Color::BLUE, EncodedImageFormat::JPEG);
         let d = decode(&jpeg, 0, 0, false, false).expect("JPEG decoder present");
         assert_eq!((d.width, d.height, d.opaque), (8, 8, true));
+        // A JPEG downscale decodes at the reduced size directly.
+        let jpeg = encoded(64, 40, Color::BLUE, EncodedImageFormat::JPEG);
+        let d = decode(&jpeg, 640, 160, false, false).unwrap();
+        assert_eq!((d.width, d.height), (16, 10));
+        let c = d.bitmap.unwrap().lock().bitmap.get_color((8, 5));
+        assert!(c.b() > 240 && c.r() < 16 && c.g() < 16, "{c:?}");
         let webp = encoded(8, 8, Color::BLUE, EncodedImageFormat::WEBP);
         let d = decode(&webp, 0, 0, false, false).expect("WebP decoder present");
         assert_eq!((d.width, d.height), (8, 8));
