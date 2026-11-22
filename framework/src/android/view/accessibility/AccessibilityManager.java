@@ -131,11 +131,18 @@ public final class AccessibilityManager {
  }
     /**
      * While enabled, one entry stands for the desktop assistive technology (Compose and
-     * other toolkits build their trees only when this is not empty). It is null: there is
-     * no service to describe.
+     * other toolkits build their trees only when this is not empty): spoken feedback, no touch
+     * exploration ({@code AccessibilityServiceInfo.forAtSpi}). Filtered by feedback type as
+     * on Android.
      */
     public java.util.List<android.accessibilityservice.AccessibilityServiceInfo> getEnabledAccessibilityServiceList(int p0) {
-        return sEnabled ? java.util.Collections.nCopies(1, null)
+        if (!sEnabled) {
+            return java.util.Collections.emptyList();
+        }
+        // A fresh info per call: its fields are public and mutable.
+        android.accessibilityservice.AccessibilityServiceInfo info =
+                android.accessibilityservice.AccessibilityServiceInfo.forAtSpi();
+        return (info.feedbackType & p0) != 0 ? java.util.List.of(info)
                 : java.util.Collections.emptyList();
     }
     public java.util.List<android.accessibilityservice.AccessibilityServiceInfo> getInstalledAccessibilityServiceList() {
