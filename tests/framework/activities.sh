@@ -119,9 +119,9 @@ target/debug/wl-inject --size 480x800 --log "$live/app.log" --script "$live/step
     grep -v '\[INFO\]' "$live/app.log" >&2 || true
     exit 1
 }
-if grep -q 'NotImplemented\|^Exception in thread' "$live/app.log"; then
+if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$live/app.log"; then
     echo "FAIL: live phase: framework gaps or uncaught exceptions:" >&2
-    grep -B2 -A6 'NotImplemented\|^Exception in thread' "$live/app.log" >&2
+    grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$live/app.log" >&2
     exit 1
 fi
 echo "ok: activities ($(echo "$got" | wc -l) steps; live: one window, click, Escape twice)"

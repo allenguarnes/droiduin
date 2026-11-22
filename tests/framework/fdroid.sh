@@ -111,9 +111,9 @@ grep -q 'HISTORY_ELEMENTS">\[\]<' "$prefs" || {
     echo "FAIL: Clear History left the history: $(cat "$prefs")" >&2
     exit 1
 }
-if grep -q 'NotImplemented\|^Exception in thread' "$log"; then
+if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
-    grep -B2 -A6 'NotImplemented\|^Exception in thread' "$log" >&2
+    grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log" >&2
     exit 1
 fi
 grep -e '^I/Launcher: ' -e '^I/Window: ' "$log" | sed 's/^/  /'

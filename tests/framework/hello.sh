@@ -1,7 +1,7 @@
 #!/bin/sh
 # End-to-end views + graphics test without a compositor: runs the hello APK headless at
 # density 2 with -Ddroiduin.snapshot, which rasterizes the first drawn frame to a PNG and
-# finishes the Activity, then probes pixels: the corners are the theme's windowBackground
+# finishes the Activity, then probes pixels: the bottom corners are the theme's windowBackground (the top is its action bar)
 # and the centered "Hello from Droiduin" has text-colored pixels. Runs twice: as built (no
 # manifest theme: Theme.DeviceDefault.Light.DarkActionBar) and with
 # android:theme="@android:style/Theme.Material" on the activity, which checks that the
@@ -88,7 +88,8 @@ public class Probe {
         } else {
             int bg = (int) Long.parseLong(a[1].substring(1), 16);
             int text = (int) Long.parseLong(a[2].substring(1), 16);
-            int[][] corners = {{1, 1}, {w - 2, 1}, {1, h - 2}, {w - 2, h - 2}};
+            // The bottom corners: the top ones are under the theme's action bar.
+            int[][] corners = {{1, h - 2}, {w - 2, h - 2}};
             for (int[] c : corners) {
                 expect(a[0] + " corner " + c[0] + "," + c[1], img.getRGB(c[0], c[1]), bg);
             }

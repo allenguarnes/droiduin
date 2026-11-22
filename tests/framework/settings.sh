@@ -102,7 +102,7 @@ case $light in
     *"accent1_500=$light_accent "*"bg=#ffe"*|*"accent1_500=$light_accent "*"bg=#fff"*) ;;
     *) fail "after the change: '$light', want accent1_500=$light_accent and a light bg" "$log" ;;
 esac
-if grep -q 'NotImplemented\|^Exception in thread' "$root"/*.log; then
+if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$root"/*.log; then
     fail "framework gaps or uncaught exceptions" "$log"
 fi
 echo "ok: settings (night, fontScale, Material You accent, TIME_12_24, writes; live relaunch to light + new palette, observer)"

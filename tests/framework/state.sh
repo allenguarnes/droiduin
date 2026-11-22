@@ -109,9 +109,9 @@ if [ "$got" != "$want" ]; then
     grep -v '\[INFO\]' "$log" | grep -B2 -A8 'Exception\|NotImplemented' >&2 || true
     exit 1
 fi
-if grep -q 'NotImplemented\|^Exception in thread' "$log"; then
+if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
-    grep -B2 -A6 'NotImplemented\|^Exception in thread' "$log" >&2
+    grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log" >&2
     exit 1
 fi
 echo "ok: state (compound buttons by pointer and Space; EditText keys and clipboard; 2 relaunches: layout-land, density; instance + view state restored)"
