@@ -1,14 +1,15 @@
 package android.provider;
 
 /**
- * Contacts provider contract: constants and helpers. There is no contacts provider here; the
- * type label helpers of {@link CommonDataKinds.Phone}, {@link CommonDataKinds.Email} and
+ * Contacts provider contract: constants and helpers. The {@code com.android.contacts} authority
+ * is answered by an empty, read-only provider ({@code droiduin.app.SystemProviders}): no host
+ * contacts are exposed, so the lookup helpers find nothing. The type label helpers of {@link CommonDataKinds.Phone}, {@link CommonDataKinds.Email} and
  * {@link CommonDataKinds.StructuredPostal} return framework-res's labels (AOSP
  * {@code com.android.internal.R.string.*Type*}, looked up by name).
  */
 public final class ContactsContract {
     public static final String AUTHORITY = "com.android.contacts";
-    public static final android.net.Uri AUTHORITY_URI = null;
+    public static final android.net.Uri AUTHORITY_URI = android.net.Uri.parse("content://com.android.contacts");
     public static final String CALLER_IS_SYNCADAPTER = "caller_is_syncadapter";
     public static final String DEFERRED_SNIPPETING = "deferred_snippeting";
     public static final String DEFERRED_SNIPPETING_QUERY = "deferred_snippeting_query";
@@ -22,12 +23,12 @@ public final class ContactsContract {
         throw new droiduin.NotImplemented("android.provider.ContactsContract#<init>()");
     }
     public static boolean isProfileId(long p0) {
-        throw new droiduin.NotImplemented("android.provider.ContactsContract#isProfileId(long)");
+        return p0 >= Profile.MIN_ID;
     }
     public static final class AggregationExceptions implements android.provider.BaseColumns {
         public static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/aggregation_exception";
         public static final String CONTENT_TYPE = "vnd.android.cursor.dir/aggregation_exception";
-        public static final android.net.Uri CONTENT_URI = null;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/aggregation_exceptions");
         public static final String RAW_CONTACT_ID1 = "raw_contact_id1";
         public static final String RAW_CONTACT_ID2 = "raw_contact_id2";
         public static final String TYPE = "type";
@@ -50,9 +51,9 @@ public final class ContactsContract {
             public static final int TYPE_CUSTOM = 0;
         }
         public static final class Callable implements android.provider.ContactsContract.CommonDataKinds.CommonColumns, android.provider.ContactsContract.DataColumnsWithJoins {
-            public static final android.net.Uri CONTENT_FILTER_URI = null;
-            public static final android.net.Uri CONTENT_URI = null;
-            public static final android.net.Uri ENTERPRISE_CONTENT_FILTER_URI = null;
+            public static final android.net.Uri CONTENT_FILTER_URI = android.net.Uri.parse("content://com.android.contacts/data/callables/filter");
+            public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/data/callables");
+            public static final android.net.Uri ENTERPRISE_CONTENT_FILTER_URI = android.net.Uri.parse("content://com.android.contacts/data/callables/filter_enterprise");
             public static final String EXTRA_ADDRESS_BOOK_INDEX = "android.provider.extra.ADDRESS_BOOK_INDEX";
             public static final String EXTRA_ADDRESS_BOOK_INDEX_COUNTS = "android.provider.extra.ADDRESS_BOOK_INDEX_COUNTS";
             public static final String EXTRA_ADDRESS_BOOK_INDEX_TITLES = "android.provider.extra.ADDRESS_BOOK_INDEX_TITLES";
@@ -66,8 +67,8 @@ public final class ContactsContract {
             public static final String TYPE = "data2";
         }
         public static final class Contactables implements android.provider.ContactsContract.CommonDataKinds.CommonColumns, android.provider.ContactsContract.DataColumnsWithJoins {
-            public static final android.net.Uri CONTENT_FILTER_URI = null;
-            public static final android.net.Uri CONTENT_URI = null;
+            public static final android.net.Uri CONTENT_FILTER_URI = android.net.Uri.parse("content://com.android.contacts/data/contactables/filter");
+            public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/data/contactables");
             public static final String EXTRA_ADDRESS_BOOK_INDEX = "android.provider.extra.ADDRESS_BOOK_INDEX";
             public static final String EXTRA_ADDRESS_BOOK_INDEX_COUNTS = "android.provider.extra.ADDRESS_BOOK_INDEX_COUNTS";
             public static final String EXTRA_ADDRESS_BOOK_INDEX_TITLES = "android.provider.extra.ADDRESS_BOOK_INDEX_TITLES";
@@ -78,14 +79,14 @@ public final class ContactsContract {
         }
         public static final class Email implements android.provider.ContactsContract.CommonDataKinds.CommonColumns, android.provider.ContactsContract.DataColumnsWithJoins {
             public static final String ADDRESS = "data1";
-            public static final android.net.Uri CONTENT_FILTER_URI = null;
+            public static final android.net.Uri CONTENT_FILTER_URI = android.net.Uri.parse("content://com.android.contacts/data/emails/filter");
             public static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/email_v2";
-            public static final android.net.Uri CONTENT_LOOKUP_URI = null;
+            public static final android.net.Uri CONTENT_LOOKUP_URI = android.net.Uri.parse("content://com.android.contacts/data/emails/lookup");
             public static final String CONTENT_TYPE = "vnd.android.cursor.dir/email_v2";
-            public static final android.net.Uri CONTENT_URI = null;
+            public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/data/emails");
             public static final String DISPLAY_NAME = "data4";
-            public static final android.net.Uri ENTERPRISE_CONTENT_FILTER_URI = null;
-            public static final android.net.Uri ENTERPRISE_CONTENT_LOOKUP_URI = null;
+            public static final android.net.Uri ENTERPRISE_CONTENT_FILTER_URI = android.net.Uri.parse("content://com.android.contacts/data/emails/filter_enterprise");
+            public static final android.net.Uri ENTERPRISE_CONTENT_LOOKUP_URI = android.net.Uri.parse("content://com.android.contacts/data/emails/lookup_enterprise");
             public static final String EXTRA_ADDRESS_BOOK_INDEX = "android.provider.extra.ADDRESS_BOOK_INDEX";
             public static final String EXTRA_ADDRESS_BOOK_INDEX_COUNTS = "android.provider.extra.ADDRESS_BOOK_INDEX_COUNTS";
             public static final String EXTRA_ADDRESS_BOOK_INDEX_TITLES = "android.provider.extra.ADDRESS_BOOK_INDEX_TITLES";
@@ -239,12 +240,12 @@ public final class ContactsContract {
             }
         }
         public static final class Phone implements android.provider.ContactsContract.CommonDataKinds.CommonColumns, android.provider.ContactsContract.DataColumnsWithJoins {
-            public static final android.net.Uri CONTENT_FILTER_URI = null;
+            public static final android.net.Uri CONTENT_FILTER_URI = android.net.Uri.parse("content://com.android.contacts/data/phones/filter");
             public static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/phone_v2";
             public static final String CONTENT_TYPE = "vnd.android.cursor.dir/phone_v2";
-            public static final android.net.Uri CONTENT_URI = null;
-            public static final android.net.Uri ENTERPRISE_CONTENT_FILTER_URI = null;
-            public static final android.net.Uri ENTERPRISE_CONTENT_URI = null;
+            public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/data/phones");
+            public static final android.net.Uri ENTERPRISE_CONTENT_FILTER_URI = android.net.Uri.parse("content://com.android.contacts/data/phones/filter_enterprise");
+            public static final android.net.Uri ENTERPRISE_CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/data_enterprise/phones");
             public static final String EXTRA_ADDRESS_BOOK_INDEX = "android.provider.extra.ADDRESS_BOOK_INDEX";
             public static final String EXTRA_ADDRESS_BOOK_INDEX_COUNTS = "android.provider.extra.ADDRESS_BOOK_INDEX_COUNTS";
             public static final String EXTRA_ADDRESS_BOOK_INDEX_TITLES = "android.provider.extra.ADDRESS_BOOK_INDEX_TITLES";
@@ -392,7 +393,7 @@ public final class ContactsContract {
             public static final String CITY = "data7";
             public static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/postal-address_v2";
             public static final String CONTENT_TYPE = "vnd.android.cursor.dir/postal-address_v2";
-            public static final android.net.Uri CONTENT_URI = null;
+            public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/data/postals");
             public static final String COUNTRY = "data10";
             public static final String EXTRA_ADDRESS_BOOK_INDEX = "android.provider.extra.ADDRESS_BOOK_INDEX";
             public static final String EXTRA_ADDRESS_BOOK_INDEX_COUNTS = "android.provider.extra.ADDRESS_BOOK_INDEX_COUNTS";
@@ -473,20 +474,20 @@ public final class ContactsContract {
         public static final String CONTACT_STATUS_TIMESTAMP = "contact_status_ts";
     }
     public static class Contacts implements android.provider.BaseColumns, android.provider.ContactsContract.ContactNameColumns, android.provider.ContactsContract.ContactOptionsColumns, android.provider.ContactsContract.ContactStatusColumns, android.provider.ContactsContract.ContactsColumns {
-        public static final android.net.Uri CONTENT_FILTER_URI = null;
-        @Deprecated public static final android.net.Uri CONTENT_FREQUENT_URI = null;
-        public static final android.net.Uri CONTENT_GROUP_URI = null;
+        public static final android.net.Uri CONTENT_FILTER_URI = android.net.Uri.parse("content://com.android.contacts/contacts/filter");
+        @Deprecated public static final android.net.Uri CONTENT_FREQUENT_URI = android.net.Uri.parse("content://com.android.contacts/contacts/frequent");
+        public static final android.net.Uri CONTENT_GROUP_URI = android.net.Uri.parse("content://com.android.contacts/contacts/group");
         public static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/contact";
-        public static final android.net.Uri CONTENT_LOOKUP_URI = null;
-        public static final android.net.Uri CONTENT_MULTI_VCARD_URI = null;
-        public static final android.net.Uri CONTENT_STREQUENT_FILTER_URI = null;
-        public static final android.net.Uri CONTENT_STREQUENT_URI = null;
+        public static final android.net.Uri CONTENT_LOOKUP_URI = android.net.Uri.parse("content://com.android.contacts/contacts/lookup");
+        public static final android.net.Uri CONTENT_MULTI_VCARD_URI = android.net.Uri.parse("content://com.android.contacts/contacts/as_multi_vcard");
+        public static final android.net.Uri CONTENT_STREQUENT_FILTER_URI = android.net.Uri.parse("content://com.android.contacts/contacts/strequent/filter");
+        public static final android.net.Uri CONTENT_STREQUENT_URI = android.net.Uri.parse("content://com.android.contacts/contacts/strequent");
         public static final String CONTENT_TYPE = "vnd.android.cursor.dir/contact";
-        public static final android.net.Uri CONTENT_URI = null;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/contacts");
         public static final String CONTENT_VCARD_TYPE = "text/x-vcard";
-        public static final android.net.Uri CONTENT_VCARD_URI = null;
-        public static final android.net.Uri ENTERPRISE_CONTENT_FILTER_URI = null;
-        public static final android.net.Uri ENTERPRISE_CONTENT_URI = null;
+        public static final android.net.Uri CONTENT_VCARD_URI = android.net.Uri.parse("content://com.android.contacts/contacts/as_vcard");
+        public static final android.net.Uri ENTERPRISE_CONTENT_FILTER_URI = android.net.Uri.parse("content://com.android.contacts/contacts/filter_enterprise");
+        public static final android.net.Uri ENTERPRISE_CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/contacts/enterprise");
         public static final String EXTRA_ADDRESS_BOOK_INDEX = "android.provider.extra.ADDRESS_BOOK_INDEX";
         public static final String EXTRA_ADDRESS_BOOK_INDEX_COUNTS = "android.provider.extra.ADDRESS_BOOK_INDEX_COUNTS";
         public static final String EXTRA_ADDRESS_BOOK_INDEX_TITLES = "android.provider.extra.ADDRESS_BOOK_INDEX_TITLES";
@@ -494,25 +495,30 @@ public final class ContactsContract {
         Contacts() {
         }
         public static android.net.Uri getLookupUri(android.content.ContentResolver p0, android.net.Uri p1) {
-            throw new droiduin.NotImplemented("android.provider.ContactsContract.Contacts#getLookupUri(android.content.ContentResolver,android.net.Uri)");
+            // The contacts provider is empty: no contact to look up.
+            return null;
         }
         public static android.net.Uri getLookupUri(long p0, String p1) {
-            throw new droiduin.NotImplemented("android.provider.ContactsContract.Contacts#getLookupUri(long,java.lang.String)");
+            if (android.text.TextUtils.isEmpty(p1)) {
+                return null;
+            }
+            return android.content.ContentUris.withAppendedId(
+                    android.net.Uri.withAppendedPath(CONTENT_LOOKUP_URI, p1), p0);
         }
         public static boolean isEnterpriseContactId(long p0) {
-            throw new droiduin.NotImplemented("android.provider.ContactsContract.Contacts#isEnterpriseContactId(long)");
+            return p0 >= 1000000000L && p0 < Profile.MIN_ID;
         }
         public static android.net.Uri lookupContact(android.content.ContentResolver p0, android.net.Uri p1) {
-            throw new droiduin.NotImplemented("android.provider.ContactsContract.Contacts#lookupContact(android.content.ContentResolver,android.net.Uri)");
+            return null;
         }
         @Deprecated public static void markAsContacted(android.content.ContentResolver p0, long p1) {
-            throw new droiduin.NotImplemented("android.provider.ContactsContract.Contacts#markAsContacted(android.content.ContentResolver,long)");
+            // Contact usage is not recorded.
         }
         public static java.io.InputStream openContactPhotoInputStream(android.content.ContentResolver p0, android.net.Uri p1, boolean p2) {
-            throw new droiduin.NotImplemented("android.provider.ContactsContract.Contacts#openContactPhotoInputStream(android.content.ContentResolver,android.net.Uri,boolean)");
+            return null;
         }
         public static java.io.InputStream openContactPhotoInputStream(android.content.ContentResolver p0, android.net.Uri p1) {
-            throw new droiduin.NotImplemented("android.provider.ContactsContract.Contacts#openContactPhotoInputStream(android.content.ContentResolver,android.net.Uri)");
+            return null;
         }
         public static final class AggregationSuggestions implements android.provider.BaseColumns, android.provider.ContactsContract.ContactOptionsColumns, android.provider.ContactsContract.ContactStatusColumns, android.provider.ContactsContract.ContactsColumns {
             public static final String CONTENT_DIRECTORY = "suggestions";
@@ -573,7 +579,7 @@ public final class ContactsContract {
     }
     public static final class Data implements android.provider.ContactsContract.DataColumnsWithJoins {
         public static final String CONTENT_TYPE = "vnd.android.cursor.dir/data";
-        public static final android.net.Uri CONTENT_URI = null;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/data");
         public static final String EXTRA_ADDRESS_BOOK_INDEX = "android.provider.extra.ADDRESS_BOOK_INDEX";
         public static final String EXTRA_ADDRESS_BOOK_INDEX_COUNTS = "android.provider.extra.ADDRESS_BOOK_INDEX_COUNTS";
         public static final String EXTRA_ADDRESS_BOOK_INDEX_TITLES = "android.provider.extra.ADDRESS_BOOK_INDEX_TITLES";
@@ -581,7 +587,7 @@ public final class ContactsContract {
         Data() {
         }
         public static android.net.Uri getContactLookupUri(android.content.ContentResolver p0, android.net.Uri p1) {
-            throw new droiduin.NotImplemented("android.provider.ContactsContract.Data#getContactLookupUri(android.content.ContentResolver,android.net.Uri)");
+            return null;
         }
     }
     protected static interface DataColumns {
@@ -619,8 +625,8 @@ public final class ContactsContract {
     protected static interface DataColumnsWithJoins extends android.provider.BaseColumns, android.provider.ContactsContract.ContactNameColumns, android.provider.ContactsContract.ContactOptionsColumns, android.provider.ContactsContract.ContactStatusColumns, android.provider.ContactsContract.ContactsColumns, android.provider.ContactsContract.DataColumns, android.provider.ContactsContract.DataUsageStatColumns, android.provider.ContactsContract.RawContactsColumns, android.provider.ContactsContract.StatusColumns {
     }
     @Deprecated public static final class DataUsageFeedback {
-        @Deprecated public static final android.net.Uri DELETE_USAGE_URI = null;
-        @Deprecated public static final android.net.Uri FEEDBACK_URI = null;
+        @Deprecated public static final android.net.Uri DELETE_USAGE_URI = android.net.Uri.parse("content://com.android.contacts/contacts/delete_usage");
+        @Deprecated public static final android.net.Uri FEEDBACK_URI = android.net.Uri.parse("content://com.android.contacts/data/usagefeedback");
         @Deprecated public static final String USAGE_TYPE = "type";
         @Deprecated public static final String USAGE_TYPE_CALL = "call";
         @Deprecated public static final String USAGE_TYPE_LONG_TEXT = "long_text";
@@ -634,7 +640,7 @@ public final class ContactsContract {
         @Deprecated public static final String TIMES_USED = "times_used";
     }
     public static final class DeletedContacts implements android.provider.ContactsContract.DeletedContactsColumns {
-        public static final android.net.Uri CONTENT_URI = null;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/deleted_contacts");
         public static final long DAYS_KEPT_MILLISECONDS = 2592000000L;
         DeletedContacts() {
         }
@@ -649,11 +655,11 @@ public final class ContactsContract {
         public static final String CALLER_PACKAGE_PARAM_KEY = "callerPackage";
         public static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/contact_directory";
         public static final String CONTENT_TYPE = "vnd.android.cursor.dir/contact_directories";
-        public static final android.net.Uri CONTENT_URI = null;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/directories");
         public static final long DEFAULT = 0L;
         public static final String DIRECTORY_AUTHORITY = "authority";
         public static final String DISPLAY_NAME = "displayName";
-        public static final android.net.Uri ENTERPRISE_CONTENT_URI = null;
+        public static final android.net.Uri ENTERPRISE_CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/directories_enterprise");
         public static final long ENTERPRISE_DEFAULT = 1000000000L;
         public static final long ENTERPRISE_LOCAL_INVISIBLE = 1000000001L;
         public static final String EXPORT_SUPPORT = "exportSupport";
@@ -675,13 +681,14 @@ public final class ContactsContract {
         Directory() {
         }
         public static boolean isEnterpriseDirectoryId(long p0) {
-            throw new droiduin.NotImplemented("android.provider.ContactsContract.Directory#isEnterpriseDirectoryId(long)");
+            return p0 >= 1000000000L;
         }
         public static boolean isRemoteDirectoryId(long p0) {
-            throw new droiduin.NotImplemented("android.provider.ContactsContract.Directory#isRemoteDirectoryId(long)");
+            return p0 != DEFAULT && p0 != LOCAL_INVISIBLE && p0 != ENTERPRISE_DEFAULT
+                    && p0 != ENTERPRISE_LOCAL_INVISIBLE;
         }
         public static void notifyDirectoryChange(android.content.ContentResolver p0) {
-            throw new droiduin.NotImplemented("android.provider.ContactsContract.Directory#notifyDirectoryChange(android.content.ContentResolver)");
+            // There are no directories to refresh.
         }
     }
     public static interface DisplayNameSources {
@@ -694,8 +701,8 @@ public final class ContactsContract {
         public static final int UNDEFINED = 0;
     }
     public static final class DisplayPhoto {
-        public static final android.net.Uri CONTENT_MAX_DIMENSIONS_URI = null;
-        public static final android.net.Uri CONTENT_URI = null;
+        public static final android.net.Uri CONTENT_MAX_DIMENSIONS_URI = android.net.Uri.parse("content://com.android.contacts/photo_dimensions");
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/display_photo");
         public static final String DISPLAY_MAX_DIM = "display_max_dim";
         public static final String THUMBNAIL_MAX_DIM = "thumbnail_max_dim";
         DisplayPhoto() {
@@ -711,9 +718,9 @@ public final class ContactsContract {
     }
     public static final class Groups implements android.provider.BaseColumns, android.provider.ContactsContract.GroupsColumns, android.provider.ContactsContract.SyncColumns {
         public static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/group";
-        public static final android.net.Uri CONTENT_SUMMARY_URI = null;
+        public static final android.net.Uri CONTENT_SUMMARY_URI = android.net.Uri.parse("content://com.android.contacts/groups_summary");
         public static final String CONTENT_TYPE = "vnd.android.cursor.dir/group";
-        public static final android.net.Uri CONTENT_URI = null;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/groups");
         Groups() {
         }
         public static android.content.EntityIterator newEntityIterator(android.database.Cursor p0) {
@@ -792,8 +799,8 @@ public final class ContactsContract {
         }
     }
     public static final class PhoneLookup implements android.provider.BaseColumns, android.provider.ContactsContract.ContactNameColumns, android.provider.ContactsContract.ContactOptionsColumns, android.provider.ContactsContract.ContactsColumns, android.provider.ContactsContract.PhoneLookupColumns {
-        public static final android.net.Uri CONTENT_FILTER_URI = null;
-        public static final android.net.Uri ENTERPRISE_CONTENT_FILTER_URI = null;
+        public static final android.net.Uri CONTENT_FILTER_URI = android.net.Uri.parse("content://com.android.contacts/phone_lookup");
+        public static final android.net.Uri ENTERPRISE_CONTENT_FILTER_URI = android.net.Uri.parse("content://com.android.contacts/phone_lookup_enterprise");
         public static final String QUERY_PARAMETER_SIP_ADDRESS = "sip";
         PhoneLookup() {
         }
@@ -838,16 +845,16 @@ public final class ContactsContract {
         public static final String PROTOCOL = "protocol";
     }
     public static final class Profile implements android.provider.BaseColumns, android.provider.ContactsContract.ContactNameColumns, android.provider.ContactsContract.ContactOptionsColumns, android.provider.ContactsContract.ContactStatusColumns, android.provider.ContactsContract.ContactsColumns {
-        public static final android.net.Uri CONTENT_RAW_CONTACTS_URI = null;
-        public static final android.net.Uri CONTENT_URI = null;
-        public static final android.net.Uri CONTENT_VCARD_URI = null;
+        public static final android.net.Uri CONTENT_RAW_CONTACTS_URI = android.net.Uri.parse("content://com.android.contacts/profile/raw_contacts");
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/profile");
+        public static final android.net.Uri CONTENT_VCARD_URI = android.net.Uri.parse("content://com.android.contacts/profile/as_vcard");
         public static final long MIN_ID = 9223372034707292160L;
         Profile() {
         }
     }
     public static final class ProfileSyncState implements android.provider.SyncStateContract.Columns {
         public static final String CONTENT_DIRECTORY = "syncstate";
-        public static final android.net.Uri CONTENT_URI = null;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/profile/syncstate");
         ProfileSyncState() {
         }
         public static byte[] get(android.content.ContentProviderClient p0, android.accounts.Account p1) throws android.os.RemoteException {
@@ -865,7 +872,7 @@ public final class ContactsContract {
     }
     public static final class ProviderStatus {
         public static final String CONTENT_TYPE = "vnd.android.cursor.dir/provider_status";
-        public static final android.net.Uri CONTENT_URI = null;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/provider_status");
         public static final String DATABASE_CREATION_TIMESTAMP = "database_creation_timestamp";
         public static final String STATUS = "status";
         public static final int STATUS_BUSY = 1;
@@ -905,17 +912,17 @@ public final class ContactsContract {
         public static final int AGGREGATION_MODE_SUSPENDED = 2;
         public static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/raw_contact";
         public static final String CONTENT_TYPE = "vnd.android.cursor.dir/raw_contact";
-        public static final android.net.Uri CONTENT_URI = null;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/raw_contacts");
         RawContacts() {
         }
         public static android.net.Uri getContactLookupUri(android.content.ContentResolver p0, android.net.Uri p1) {
-            throw new droiduin.NotImplemented("android.provider.ContactsContract.RawContacts#getContactLookupUri(android.content.ContentResolver,android.net.Uri)");
+            return null;
         }
         public static String getLocalAccountName(android.content.Context p0) {
-            throw new droiduin.NotImplemented("android.provider.ContactsContract.RawContacts#getLocalAccountName(android.content.Context)");
+            return null;
         }
         public static String getLocalAccountType(android.content.Context p0) {
-            throw new droiduin.NotImplemented("android.provider.ContactsContract.RawContacts#getLocalAccountType(android.content.Context)");
+            return null;
         }
         public static android.content.EntityIterator newEntityIterator(android.database.Cursor p0) {
             throw new droiduin.NotImplemented("android.provider.ContactsContract.RawContacts#newEntityIterator(android.database.Cursor)");
@@ -984,9 +991,9 @@ public final class ContactsContract {
     }
     public static final class RawContactsEntity implements android.provider.BaseColumns, android.provider.ContactsContract.DataColumns, android.provider.ContactsContract.RawContactsColumns {
         public static final String CONTENT_TYPE = "vnd.android.cursor.dir/raw_contact_entity";
-        public static final android.net.Uri CONTENT_URI = null;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/raw_contact_entities");
         public static final String DATA_ID = "data_id";
-        public static final android.net.Uri PROFILE_CONTENT_URI = null;
+        public static final android.net.Uri PROFILE_CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/profile/raw_contact_entities");
         RawContactsEntity() {
         }
     }
@@ -1001,7 +1008,7 @@ public final class ContactsContract {
         public static final String ACTION_SET_DEFAULT_ACCOUNT = "android.provider.action.SET_DEFAULT_ACCOUNT";
         public static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/setting";
         public static final String CONTENT_TYPE = "vnd.android.cursor.dir/setting";
-        public static final android.net.Uri CONTENT_URI = null;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/settings");
         Settings() {
         }
         @Deprecated public static android.accounts.Account getDefaultAccount(android.content.ContentResolver p0) {
@@ -1050,7 +1057,7 @@ public final class ContactsContract {
         SimContacts() {
         }
         public static java.util.List<android.provider.ContactsContract.SimAccount> getSimAccounts(android.content.ContentResolver p0) {
-            throw new droiduin.NotImplemented("android.provider.ContactsContract.SimContacts#getSimAccounts(android.content.ContentResolver)");
+            return java.util.Collections.emptyList();
         }
     }
     protected static interface StatusColumns {
@@ -1076,8 +1083,8 @@ public final class ContactsContract {
     public static class StatusUpdates implements android.provider.ContactsContract.PresenceColumns, android.provider.ContactsContract.StatusColumns {
         public static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/status-update";
         public static final String CONTENT_TYPE = "vnd.android.cursor.dir/status-update";
-        public static final android.net.Uri CONTENT_URI = null;
-        public static final android.net.Uri PROFILE_CONTENT_URI = null;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/status_updates");
+        public static final android.net.Uri PROFILE_CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/profile/status_updates");
         StatusUpdates() {
         }
         public static final int getPresenceIconResourceId(int p0) {
@@ -1096,7 +1103,7 @@ public final class ContactsContract {
     }
     public static final class SyncState implements android.provider.SyncStateContract.Columns {
         public static final String CONTENT_DIRECTORY = "syncstate";
-        public static final android.net.Uri CONTENT_URI = null;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/syncstate");
         SyncState() {
         }
         public static byte[] get(android.content.ContentProviderClient p0, android.accounts.Account p1) throws android.os.RemoteException {
