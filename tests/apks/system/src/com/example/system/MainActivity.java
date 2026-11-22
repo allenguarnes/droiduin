@@ -129,6 +129,7 @@ public class MainActivity extends Activity {
         textToSpeech();
         syncAndWallpaper();
         Widgets.host(this);
+        Bindings.wrappers(this);
         try {
             Widgets.mediaScanner(this);
             AndroidPaths.log(this);
