@@ -9,6 +9,9 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.widget.LinearLayout;
+import java.io.FileDescriptor;
+import java.io.FileInputStream;
+import java.io.IOException;
 
 /**
  * Loads libndktest.so (and libc++_shared.so) and logs what its natives return; the test
@@ -67,6 +70,9 @@ public class MainActivity extends Activity {
     /** eglCreateWindowSurface on the surface's ANativeWindow, cleared to {@code rgb}. */
     static native String gl(Surface surface, int rgb);
 
+    /** FileDescriptor.descriptor (ART's name) on this thread and an attached one. */
+    static native String descriptor(FileDescriptor fd);
+
     int pending = 2;
 
     @Override
@@ -88,6 +94,11 @@ public class MainActivity extends Activity {
         Log.d(TAG, "regex " + regex());
         Log.d(TAG, "sem " + sem());
         Log.d(TAG, "sles " + sles());
+        try (FileInputStream in = new FileInputStream(getPackageCodePath())) {
+            Log.d(TAG, "descriptor " + descriptor(in.getFD()));
+        } catch (IOException e) {
+            Log.d(TAG, "descriptor " + e);
+        }
         try {
             System.loadLibrary("doesnotexist");
         } catch (UnsatisfiedLinkError e) {

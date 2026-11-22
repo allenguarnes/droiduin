@@ -20,12 +20,22 @@ static jstring NewStringUTF(JNIEnv *e, const char *s) { return fn<jstring (*)(JN
 static const char *GetStringUTFChars(JNIEnv *e, jstring s) { return fn<const char *(*)(JNIEnv *, jstring, void *)>(e, 169)(e, s, 0); }
 static void ReleaseStringUTFChars(JNIEnv *e, jstring s, const char *c) { fn<void (*)(JNIEnv *, jstring, const char *)>(e, 170)(e, s, c); }
 static jint RegisterNatives(JNIEnv *e, jclass c, const JNINativeMethod *m, jint n) { return fn<jint (*)(JNIEnv *, jclass, const JNINativeMethod *, jint)>(e, 215)(e, c, m, n); }
+typedef void *jfieldID;
+static void ExceptionClear(JNIEnv *e) { fn<void (*)(JNIEnv *)>(e, 17)(e); }
+static jobject NewGlobalRef(JNIEnv *e, jobject o) { return fn<jobject (*)(JNIEnv *, jobject)>(e, 21)(e, o); }
+static void DeleteGlobalRef(JNIEnv *e, jobject o) { fn<void (*)(JNIEnv *, jobject)>(e, 22)(e, o); }
+static jfieldID GetFieldID(JNIEnv *e, jclass c, const char *n, const char *s) { return fn<jfieldID (*)(JNIEnv *, jclass, const char *, const char *)>(e, 94)(e, c, n, s); }
+static jint GetIntField(JNIEnv *e, jobject o, jfieldID f) { return fn<jint (*)(JNIEnv *, jobject, jfieldID)>(e, 100)(e, o, f); }
+static unsigned char ExceptionCheck(JNIEnv *e) { return fn<unsigned char (*)(JNIEnv *)>(e, 228)(e); }
 static jint GetEnv(JavaVM *vm, void **env, jint v) { return ((jint (*)(JavaVM *, void **, jint))(*vm)->slot[6])(vm, env, v); }
+static jint AttachCurrentThread(JavaVM *vm, JNIEnv **env, void *args) { return ((jint (*)(JavaVM *, JNIEnv **, void *))(*vm)->slot[4])(vm, env, args); }
+static jint DetachCurrentThread(JavaVM *vm) { return ((jint (*)(JavaVM *))(*vm)->slot[5])(vm); }
 
 extern "C" {
 void *malloc(size_t);
 void free(void *);
 size_t strlen(const char *);
+long pread(int fd, void *buf, size_t n, long off);
 const char *strstr(const char *, const char *);
 int snprintf(char *, size_t, const char *, ...);
 int pthread_create(pthread_t *, const void *, void *(*)(void *), void *);
@@ -463,7 +473,58 @@ extern "C" jstring Java_com_example_ndk_MainActivity_sles(JNIEnv *env, jclass) {
     return NewStringUTF(env, out);
 }
 
+static JavaVM *the_vm;
+
+// FileDescriptor.descriptor (ART's name; HotSpot's field is fd) read through GetFieldID, and
+// the first bytes of the file it names: "PK" for the APK.
+static const char *read_descriptor(JNIEnv *env, jobject fd, char out[3]) {
+    jfieldID id = GetFieldID(env, FindClass(env, "java/io/FileDescriptor"), "descriptor", "I");
+    if (!id) {
+        ExceptionClear(env);
+        return "no-field";
+    }
+    out[0] = out[1] = out[2] = 0;
+    return pread(GetIntField(env, fd, id), out, 2, 0) == 2 ? out : "unreadable";
+}
+
+struct FdThread { jobject fd; char buf[3]; const char *got; };
+
+// A thread of our own, attached through the JavaVM JNI_OnLoad received.
+static void *fd_thread(void *arg) {
+    FdThread *t = (FdThread *)arg;
+    JNIEnv *env;
+    if (AttachCurrentThread(the_vm, &env, 0) != 0) {
+        t->got = "attach-failed";
+        return 0;
+    }
+    t->got = read_descriptor(env, t->fd, t->buf);
+    DetachCurrentThread(the_vm);
+    return 0;
+}
+
+extern "C" jstring Java_com_example_ndk_MainActivity_descriptor(JNIEnv *env, jclass, jobject fd) {
+    char buf[3];
+    const char *here = read_descriptor(env, fd, buf);
+    FdThread t = {NewGlobalRef(env, fd), {0}, 0};
+    pthread_t th;
+    pthread_create(&th, 0, fd_thread, &t);
+    pthread_join(th, 0);
+    DeleteGlobalRef(env, t.fd);
+    // Names nobody maps still fail with NoSuchFieldError pending.
+    jfieldID none = GetFieldID(env, FindClass(env, "java/io/FileDescriptor"), "nosuch", "I");
+    bool thrown = ExceptionCheck(env);
+    ExceptionClear(env);
+    jfieldID other = GetFieldID(env, FindClass(env, "java/lang/String"), "descriptor", "I");
+    thrown = thrown && ExceptionCheck(env);
+    ExceptionClear(env);
+    char out[96];
+    snprintf(out, sizeof out, "main %s thread %s unmapped %s", here, t.got,
+             !none && !other && thrown ? "fail" : "found");
+    return NewStringUTF(env, out);
+}
+
 extern "C" jint JNI_OnLoad(JavaVM *vm, void *) {
+    the_vm = vm;
     JNIEnv *env;
     if (GetEnv(vm, (void **)&env, 0x10006) != 0) return -1;
     jclass c = FindClass(env, "com/example/ndk/MainActivity");
