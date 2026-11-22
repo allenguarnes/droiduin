@@ -1,8 +1,10 @@
 package android.media;
 
 /**
- * Inert audio service: no output exists yet. Stream volumes live in memory (AOSP defaults and
- * maxima), focus requests are always granted, nothing is ever playing and there are no devices.
+ * Audio service: stream volumes live in memory (AOSP defaults and maxima) and scale the
+ * process's output per stream type (the desktop mixer stays the master volume: the default index
+ * and above play at unity, lower indices attenuate down to mute). Focus requests are always
+ * granted, isMusicActive is false and there are no devices.
  */
 
 public class AudioManager {
@@ -120,6 +122,9 @@ public class AudioManager {
     // AOSP AudioService DEFAULT_STREAM_VOLUME / MAX_STREAM_VOLUME, indexed by stream type.
     private static final int[] MAX_VOLUME = {5, 7, 7, 15, 7, 7, 15, 7, 15, 15, 15, 15};
     private static final int[] VOLUME = {4, 7, 5, 5, 6, 5, 7, 7, 5, 5, 5, 5};
+    private static final int[] DEFAULT_VOLUME = VOLUME.clone();
+    /** Attenuation at index 1, in dB; index 0 mutes. */
+    private static final float MIN_DB = -30f;
     private static final AudioManager INSTANCE = new AudioManager();
 
     AudioManager() {
@@ -401,7 +406,21 @@ public class AudioManager {
         int s = stream(p0);
         synchronized (VOLUME) {
             VOLUME[s] = Math.max(0, Math.min(p1, MAX_VOLUME[s]));
+            NativeAudio.nSetStreamGain(s, gain(s, VOLUME[s]));
         }
+    }
+
+    /** Output gain for {@code index} on stream {@code s}: unity from the default index up. */
+    private static float gain(int s, int index) {
+        int unity = DEFAULT_VOLUME[s];
+        if (index <= 0) {
+            return 0f;
+        }
+        if (index >= unity) {
+            return 1f;
+        }
+        float db = MIN_DB * (unity - index) / Math.max(1, unity - 1);
+        return (float) Math.pow(10, db / 20);
     }
     public boolean setSurroundFormatEnabled(int p0, boolean p1) {
         throw new droiduin.NotImplemented("android.media.AudioManager#setSurroundFormatEnabled(int,boolean)");
