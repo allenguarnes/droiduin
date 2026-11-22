@@ -401,6 +401,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private float mScaleX = 1f;
     private float mScaleY = 1f;
     private android.graphics.Matrix mMatrix;
+    private ViewPropertyAnimator mAnimator;
 
     int mViewFlags;
     int mPrivateFlags;
@@ -3074,7 +3075,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#addTouchables(java.util.ArrayList)");
     }
     public android.view.ViewPropertyAnimator animate() {
-        throw new droiduin.NotImplemented("android.view.View#animate()");
+        if (mAnimator == null) {
+            mAnimator = new ViewPropertyAnimator(this);
+        }
+        return mAnimator;
     }
     public void autofill(android.view.autofill.AutofillValue p0) {
         throw new droiduin.NotImplemented("android.view.View#autofill(android.view.autofill.AutofillValue)");
@@ -3380,7 +3384,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mDefaultFocusHighlight;
     }
     public android.view.Display getDisplay() {
-        throw new droiduin.NotImplemented("android.view.View#getDisplay()");
+        return mAttachInfo != null ? mAttachInfo.display : null;
     }
     @Deprecated public android.graphics.Bitmap getDrawingCache() {
         throw new droiduin.NotImplemented("android.view.View#getDrawingCache()");

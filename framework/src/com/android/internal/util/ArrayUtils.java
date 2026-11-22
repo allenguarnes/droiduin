@@ -50,6 +50,13 @@ public final class ArrayUtils {
         return (T[]) java.lang.reflect.Array.newInstance(clazz, minLen);
     }
 
+    /** Throws {@link ArrayIndexOutOfBoundsException} unless {@code 0 <= index < len}. */
+    public static void checkBounds(int len, int index) {
+        if (index < 0 || len <= index) {
+            throw new ArrayIndexOutOfBoundsException("length=" + len + "; index=" + index);
+        }
+    }
+
     /** {@link java.util.Arrays#deepToString} for any value, arrays of primitives included. */
     public static String deepToString(Object value) {
         if (value != null && value.getClass().isArray()) {
