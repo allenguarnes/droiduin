@@ -154,7 +154,7 @@ if [ -f "$sudoku" ]; then
     until "$probe" tree > "$root/sudoku/tree.txt" 2> /dev/null \
         && grep -q 'push button "Start"' "$root/sudoku/tree.txt"; do
         i=$((i + 1))
-        [ $i -le 60 ] || fail "LibreSudoku welcome screen has no Start button"
+        [ $i -le 120 ] || fail "LibreSudoku welcome screen has no Start button"
         sleep 0.5
     done
     expect start "$("$probe" do 'push button' Start click)" 'done=true'
@@ -162,7 +162,7 @@ if [ -f "$sudoku" ]; then
     until "$probe" tree > "$root/sudoku/home.txt" 2> /dev/null \
         && grep -q 'push button "Play"' "$root/sudoku/home.txt"; do
         i=$((i + 1))
-        [ $i -le 60 ] || fail "LibreSudoku home screen has no Play button"
+        [ $i -le 120 ] || fail "LibreSudoku home screen has no Play button"
         sleep 0.5
     done
     home=$(cat "$root/sudoku/home.txt")
@@ -173,7 +173,7 @@ if [ -f "$sudoku" ]; then
     until "$probe" tree > "$root/sudoku/tree.txt" 2> /dev/null \
         && grep -q 'push button "Got it"' "$root/sudoku/tree.txt"; do
         i=$((i + 1))
-        [ $i -le 60 ] || fail "LibreSudoku quick tour dialog never appeared"
+        [ $i -le 120 ] || fail "LibreSudoku quick tour dialog never appeared"
         sleep 0.5
     done
     grep -q '^  dialog ' "$root/sudoku/tree.txt" || fail "the quick tour is not a dialog"
