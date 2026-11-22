@@ -30,8 +30,9 @@ import droiduin.view.ViewRoot;
  * <p>Configure events update the Resources' {@code DisplayMetrics} and {@code Configuration},
  * let the launcher handle the configuration change (it may relaunch the Activity), then
  * resize the root; close finishes the task. With {@code -Ddroiduin.snapshot=<png>},
- * the window is rasterized to that file once the app has settled, with the sub-windows open by
- * then drawn on top at their places, and the Activity finishes (this works headless too).
+ * the window is rasterized to that file once the app has settled, with headless SurfaceView
+ * surfaces composited below or above it and the sub-windows open by then drawn on top at their
+ * places, and the Activity finishes (this works headless too).
  * Settled means: after the first drawn frame, no frame drawn and no main-thread message due
  * for {@code droiduin.snapshot_settle_ms} (default 300), or at the latest
  * {@code droiduin.snapshot_max_ms} (default 3000) after that frame, so content an app loads
@@ -164,7 +165,13 @@ public final class Window extends Surface implements FrameSink {
             }
             mSnapshotWritten = true;
             Canvas canvas = mList.beginRecording(mFrameWidth, mFrameHeight);
+            // As a compositor stacks them: SurfaceView surfaces below the window, the window
+            // in its own layer (its holes clear to them), surfaces on top, then sub-windows.
+            Subsurface.drawHeadless(canvas, false);
+            int layer = canvas.saveLayer(null, null);
             mRoot.drawContent(canvas);
+            canvas.restoreToCount(layer);
+            Subsurface.drawHeadless(canvas, true);
             SubWindow.drawAll(canvas);
             mList.endRecording();
             Debug.renderPng(mList, mFrameWidth, mFrameHeight, mSnapshot);

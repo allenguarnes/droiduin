@@ -187,7 +187,8 @@ pub(in crate::natives) fn swap(env: &mut JNIEnv, dpy: usize, surface: usize) -> 
         // SAFETY: plain EGL call; applies to the current draw surface, which a swap needs.
         unsafe { (f.eglSwapInterval)(p(dpy), 0) };
     }
-    if plan.texture {
+    // Headless frames are kept too, for window snapshots.
+    if plan.texture || plan.pbuffer {
         let (mut w, mut h) = (0, 0);
         // SAFETY: plain EGL queries of the app's live surface.
         unsafe {
@@ -196,7 +197,9 @@ pub(in crate::natives) fn swap(env: &mut JNIEnv, dpy: usize, surface: usize) -> 
         }
         plan.sub
             .store_frame(w, h, |buf| read_back(buf, w as usize, h as usize));
-        notify_frame(env, &plan.sub);
+        if plan.texture {
+            notify_frame(env, &plan.sub);
+        }
     }
     if plan.pbuffer {
         if plan.interval > 0

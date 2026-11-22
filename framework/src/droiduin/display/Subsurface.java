@@ -15,6 +15,9 @@ import droiduin.view.ViewRoot;
  * frames (software posts, or EGL swaps read back natively) count up, each one reported to
  * {@code SurfaceTexture.onNativeFrame}, and {@link #copyFrame} copies the latest into a
  * Bitmap.
+ *
+ * <p>Headless SurfaceView surfaces keep their placement and last frame (GL swaps are read
+ * back), so a window snapshot composites them ({@link #drawHeadless}).
  */
 public final class Subsurface {
     private Subsurface() {}
@@ -96,6 +99,39 @@ public final class Subsurface {
         return nProbe(handle);
     }
 
+    /**
+     * Draws the last frame of each placed headless SurfaceView surface at its place: those
+     * below the window ({@code above} false), or those above it ({@code SurfaceView}'s
+     * {@code setZOrderOnTop}). Main thread.
+     */
+    public static void drawHeadless(android.graphics.Canvas canvas, boolean above) {
+        long[] handles = nHeadless();
+        if (handles == null) {
+            return;
+        }
+        int[] place = new int[5];
+        for (long handle : handles) {
+            try {
+                long size = nFrameSize(handle);
+                if (size == 0 || !nPlacement(handle, place) || (place[4] != 0) != above) {
+                    continue;
+                }
+                android.graphics.Bitmap frame = android.graphics.Bitmap.createBitmap(
+                        (int) (size >>> 32), (int) size, android.graphics.Bitmap.Config.ARGB_8888);
+                // ponytail: the surface's PixelFormat is not known here; below-window frames
+                // are drawn opaque (the default), on-top ones with their alpha (overlays).
+                if (nCopyFrame(handle, frame.nativeHandle(), !above) >= 0) {
+                    canvas.drawBitmap(frame, null, new android.graphics.Rect(place[0], place[1],
+                            place[0] + place[2], place[1] + place[3]), null);
+                }
+            } finally {
+                nRelease(handle);
+            }
+        }
+    }
+
+    private static native long[] nHeadless();
+    private static native boolean nPlacement(long handle, int[] out);
     private static native long nCreate(int window, int width, int height);
     private static native void nPlace(long handle, int window, int x, int y, int width,
             int height, int bufferWidth, int bufferHeight, boolean above);

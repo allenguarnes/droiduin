@@ -224,6 +224,18 @@ public class GraphicsTest {
         check("picture into bitmap " + Integer.toHexString(bm.getPixel(7, 7)) + " "
                 + Integer.toHexString(bm.getPixel(2, 2)),
                 bm.getPixel(7, 7) == Color.RED && bm.getPixel(2, 2) == 0);
+        // Canvas.drawPicture: as is, scaled into a RectF (2x) and into a Rect (half size).
+        android.graphics.Bitmap dp = android.graphics.Bitmap.createBitmap(60, 20,
+                android.graphics.Bitmap.Config.ARGB_8888);
+        Canvas dc = new Canvas(dp);
+        dc.drawPicture(pic);
+        dc.drawPicture(pic, new android.graphics.RectF(20, 0, 40, 20));
+        dc.drawPicture(pic, new android.graphics.Rect(45, 0, 50, 5));
+        check("drawPicture " + dc.getSaveCount(), dc.getSaveCount() == 1
+                && dp.getPixel(9, 9) == Color.RED && dp.getPixel(10, 10) == 0
+                && dp.getPixel(39, 19) == Color.RED && dp.getPixel(19, 19) == 0
+                && dp.getPixel(49, 4) == Color.RED && dp.getPixel(50, 5) == 0
+                && dp.getPixel(45, 6) == 0);
     }
 
     static void checkMeasurement(Paint p) {

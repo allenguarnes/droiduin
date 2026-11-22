@@ -7,13 +7,19 @@
 //! ([`subsurface`]). `nCreate`,
 //! `nPlace` and `nDestroy` run on the main thread (they use its display connection); `nPost`
 //! and `nProbe` run on any thread.
+//!
+//! Headless SurfaceView surfaces are listed ([`HEADLESS`]) for window snapshots, which
+//! composite each placed one's last frame ([`headless`], [`placement`]).
 
-use std::{ffi::c_void, sync::Arc};
+use std::{
+    ffi::c_void,
+    sync::{Arc, Mutex, Weak},
+};
 
 use jni::{
     JNIEnv, NativeMethod,
-    objects::JClass,
-    sys::{jboolean, jint, jlong},
+    objects::{JClass, JIntArray},
+    sys::{jboolean, jint, jlong, jlongArray},
 };
 use skia_safe::{IRect, Picture};
 
@@ -22,6 +28,9 @@ use super::graphics::bitmap::from_handle;
 use crate::display::{SubPlacement, Subsurface};
 
 const CLASS: &str = "droiduin/display/Subsurface";
+
+/// Headless SurfaceView surfaces, oldest first.
+static HEADLESS: Mutex<Vec<Weak<Subsurface>>> = Mutex::new(Vec::new());
 
 pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     let class = match env.find_class(CLASS) {
@@ -48,6 +57,8 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nFrames", "(J)J", frames as *mut c_void),
             native("nFrameSize", "(J)J", frame_size as *mut c_void),
             native("nCopyFrame", "(JJZ)J", copy_frame as *mut c_void),
+            native("nHeadless", "()[J", headless as *mut c_void),
+            native("nPlacement", "(J[I)Z", placement as *mut c_void),
         ],
     )
 }
@@ -79,7 +90,13 @@ extern "system" fn create(_: JNIEnv, _: JClass, window: jint, width: jint, heigh
     let sub = (window >= 0)
         .then(|| with_display(|d| d.create_subsurface(window as u32)))
         .flatten()
-        .unwrap_or_else(|| Subsurface::headless(w, h));
+        .unwrap_or_else(|| {
+            let sub = Subsurface::headless(w, h);
+            let mut list = HEADLESS.lock().unwrap_or_else(|e| e.into_inner());
+            list.retain(|s| s.strong_count() > 0);
+            list.push(Arc::downgrade(&sub));
+            sub
+        });
     sub.set_size(w, h);
     Arc::into_raw(sub) as jlong
 }
@@ -108,7 +125,7 @@ extern "system" fn place(
         above: above != 0,
     };
     if sub.is_headless() || window < 0 {
-        sub.set_size(place.buffer.0, place.buffer.1);
+        sub.place_headless(&place);
         return;
     }
     with_display(|d| {
@@ -123,6 +140,7 @@ extern "system" fn destroy(_: JNIEnv, _: JClass, handle: jlong) {
     }
     let sub = borrow(handle);
     if sub.is_headless() {
+        sub.unmap_headless();
         return;
     }
     // Without a display (disconnected), there is nothing left to unmap.
@@ -141,8 +159,13 @@ extern "system" fn retain(_: JNIEnv, _: JClass, handle: jlong) -> jlong {
 }
 
 extern "system" fn release(_: JNIEnv, _: JClass, handle: jlong) {
+    release_handle(handle);
+}
+
+fn release_handle(handle: jlong) {
     if handle != 0 {
-        // SAFETY: the caller hands back one reference from `create` or `retain`, once.
+        // SAFETY: the caller hands back one reference from `create`, `retain` or
+        // `headless`, once.
         drop(unsafe { Arc::from_raw(handle as *const Subsurface) });
     }
 }
@@ -237,4 +260,44 @@ extern "system" fn probe(_: JNIEnv, _: JClass, handle: jlong) -> jint {
         return 0;
     }
     borrow(handle).probe_center().unwrap_or(0) as jint
+}
+
+/// New references (handles) to the placed headless SurfaceView surfaces, oldest first; each
+/// goes back through `nRelease`.
+extern "system" fn headless(env: JNIEnv, _: JClass) -> jlongArray {
+    let handles: Vec<jlong> = HEADLESS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter_map(Weak::upgrade)
+        .filter(|s| s.placement().is_some())
+        .map(|s| Arc::into_raw(s) as jlong)
+        .collect();
+    let array = env
+        .new_long_array(handles.len() as i32)
+        .and_then(|a| env.set_long_array_region(&a, 0, &handles).map(|_| a));
+    match array {
+        Ok(a) => a.into_raw(),
+        Err(_) => {
+            for h in handles {
+                release_handle(h);
+            }
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Writes a headless surface's placement into `out` (x, y, width, height, above 0/1); false
+/// when it has none.
+extern "system" fn placement(env: JNIEnv, _: JClass, handle: jlong, out: JIntArray) -> jboolean {
+    if handle == 0 {
+        return 0;
+    }
+    let Some(p) = borrow(handle).placement() else {
+        return 0;
+    };
+    let [x, y, w, h] = p.rect;
+    env.set_int_array_region(&out, 0, &[x, y, w, h, p.above as i32])
+        .is_ok()
+        .into()
 }
