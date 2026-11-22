@@ -71,9 +71,10 @@ impl Host {
     }
 }
 
-/// `DROIDUIN_HOST=none`: no host sources at all.
+/// `DROIDUIN_HOST=none`: no host sources at all. Always in unit tests, which must never
+/// reach the desktop's session bus.
 pub(crate) fn mocked() -> bool {
-    env::var_os("DROIDUIN_HOST").is_some_and(|v| v == "none")
+    cfg!(test) || env::var_os("DROIDUIN_HOST").is_some_and(|v| v == "none")
 }
 
 /// `$XDG_CONFIG_HOME`, else `~/.config`.
