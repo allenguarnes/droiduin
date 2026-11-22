@@ -293,6 +293,15 @@ fn value_of_type(dex: &Dex, t: u32) -> RegType {
 }
 
 /// Categories a move or return of `kind` can carry.
+/// The class a `new-instance` at `addr` of `insns` creates.
+pub(crate) fn new_instance_class(insns: &[(Addr, Insn)], addr: Addr) -> Option<u32> {
+    let i = insns.binary_search_by_key(&addr, |(a, _)| *a).ok()?;
+    match insns[i].1 {
+        Insn::NewInstance { ty, .. } => Some(ty),
+        _ => None,
+    }
+}
+
 pub(crate) fn kind_mask(kind: ValueKind) -> u8 {
     match kind {
         ValueKind::Single => INT | FLOAT,

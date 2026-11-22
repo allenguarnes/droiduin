@@ -39,7 +39,11 @@ impl Gen<'_, '_> {
         }
         let first = (kind != InvokeKind::Static) as usize;
         self.load_args(pre, &p.params, &args[first..]);
-        let owner = d.type_desc(m.class);
+        let owner = if init {
+            d.type_desc(self.init_owner(pre, args[0], m.class))
+        } else {
+            d.type_desc(m.class)
+        };
         let (owner, name) = (internal(&owner), d.str(m.name));
         let desc = meta::method_descriptor(d, m.proto)?;
         // Private methods of an interface are its own; `<init>` never is.

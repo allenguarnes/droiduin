@@ -22,11 +22,13 @@
 
 mod exceptions;
 mod frames;
+mod init;
 mod invoke;
 
 use exceptions::Trampoline;
 pub(crate) use frames::FrameBuf;
 use frames::{Locals, width};
+pub(crate) use init::forwarding_init;
 
 use crate::class::{ArithOp, ClassFile, Code, CodeBuilder, Cond, JStr, JType, Label};
 use crate::desc::{self, internal};

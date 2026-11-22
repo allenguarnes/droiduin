@@ -51,6 +51,10 @@ pub struct Translator<'a> {
     /// enclosing class or method, sorted. Dex records nesting only on the inner
     /// class; the JVM wants it on both sides.
     nested: Vec<(u32, u32)>,
+    /// Class def index of each type (by type index) this dex defines, else `u32::MAX`.
+    defs: Vec<u32>,
+    /// `(class type index, proto index)` of every `<init>` method reference, sorted.
+    inits: Vec<(u32, u32)>,
 }
 
 impl<'a> Translator<'a> {
@@ -65,17 +69,30 @@ impl<'a> Translator<'a> {
         let kinds: Vec<AtomicU8> = (0..dex.types.len())
             .map(|_| AtomicU8::new(UNKNOWN))
             .collect();
-        for def in &dex.classes {
+        let mut defs = vec![u32::MAX; dex.types.len()];
+        for (i, def) in dex.classes.iter().enumerate() {
+            if let Some(d) = defs.get_mut(def.ty as usize) {
+                *d = i as u32;
+            }
             if let Some(k) = kinds.get(def.ty as usize) {
                 let interface = def.access & crate::dex::access::INTERFACE != 0;
                 k.store(if interface { INTERFACE } else { CLASS }, Relaxed);
             }
         }
+        let mut inits: Vec<(u32, u32)> = dex
+            .methods
+            .iter()
+            .filter(|m| dex.strings[m.name as usize] == b"<init>")
+            .map(|m| (m.class, m.proto))
+            .collect();
+        inits.sort_unstable();
         Translator {
             dex,
             info,
             nested,
             kinds,
+            defs,
+            inits,
         }
     }
 
@@ -97,6 +114,10 @@ impl<'a> Translator<'a> {
             method.code =
                 codegen::method_code(self, def, m, &mut cf, &mut frames).map_err(in_class)?;
             cf.methods.push(method);
+        }
+        for proto in self.forwarding_inits(def) {
+            let init = codegen::forwarding_init(self, def, proto, &mut cf).map_err(in_class)?;
+            cf.methods.push(init);
         }
         let bytes = cf.to_bytes().map_err(in_class)?;
         Ok((std::mem::take(&mut cf.this_class), bytes))
@@ -120,6 +141,12 @@ impl<'a> Translator<'a> {
             .is_some_and(|name| self.info.is_interface(name));
         kind.store(if interface { INTERFACE } else { CLASS }, Relaxed);
         interface
+    }
+
+    /// The class def of type `ty`, if this dex defines it.
+    fn def_of(&self, ty: u32) -> Option<&'a ClassDef> {
+        let i = *self.defs.get(ty as usize)?;
+        self.dex.classes.get(i as usize)
     }
 
     /// Classes of this dex whose enclosing class, or enclosing method's class, is type `ty`.
