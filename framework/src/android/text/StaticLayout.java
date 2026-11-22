@@ -117,6 +117,8 @@ public class StaticLayout extends Layout {
     private int[] mRunFm = new int[16];
     private TextPaint mWorkPaint;
     private final Paint.FontMetricsInt mLineFm = new Paint.FontMetricsInt();
+    private final Paint.FontMetricsInt mFallbackFm = new Paint.FontMetricsInt();
+    private final Paint.FontMetricsInt mExtentFm = new Paint.FontMetricsInt();
 
     private void generate(Builder b) {
         CharSequence text = b.mText;
@@ -239,6 +241,10 @@ public class StaticLayout extends Layout {
                 breakCount = remaining;
             }
 
+            // Lines need their own extents only if the paragraph uses a font taller than its
+            // runs' primary fonts (its shaping is cached from measuring it).
+            boolean paraFallback = b.mFallbackLineSpacing
+                    && usesTallerFont(chars, len, spanned, paraStart, paint, fm, runCount);
             int here = 0;
             for (int k = 1; k <= breakCount && mLineCount < b.mMaxLines; k++) {
                 int end = lineEnds[k];
@@ -257,6 +263,10 @@ public class StaticLayout extends Layout {
                         : directions(text, paraStart, levels, here, end, paraLevel);
                 Paint.FontMetricsInt lfm = spanned == null || end == here ? fm
                         : lineMetrics(here, end, runCount);
+                if (paraFallback) {
+                    lfm = fallbackMetrics(lfm, chars, here, end, spanned, paraStart, paint,
+                            runCount);
+                }
                 v = out(paraStart + here, paraStart + end, lfm, v, b, needMultiply, bufEnd,
                         paraLevel == 1 ? DIR_RIGHT_TO_LEFT : DIR_LEFT_TO_RIGHT, hasTab, dirs,
                         lineWidth, widths, here, ellipsisWidth, chooseHt,
@@ -300,18 +310,7 @@ public class StaticLayout extends Layout {
         int runs = 0;
         for (int i = paraStart, next; i < paraEnd; i = next) {
             next = sp.nextSpanTransition(i, paraEnd, MetricAffectingSpan.class);
-            wp.set(paint);
-            ReplacementSpan replacement = null;
-            for (MetricAffectingSpan span : sp.getSpans(i, next, MetricAffectingSpan.class)) {
-                if (sp.getSpanStart(span) == sp.getSpanEnd(span)) {
-                    continue;
-                }
-                if (span instanceof ReplacementSpan r) {
-                    replacement = r;
-                } else {
-                    span.updateMeasureState(wp);
-                }
-            }
+            ReplacementSpan replacement = runPaint(sp, i, next, paint, wp);
             wp.getFontMetricsInt(rfm);
             int off = i - paraStart;
             int n = next - i;
@@ -341,6 +340,92 @@ public class StaticLayout extends Layout {
             runs++;
         }
         return runs;
+    }
+
+    /**
+     * Sets {@code wp} to {@code paint} with the metric affecting spans of the run
+     * {@code [start, end)} applied; returns the run's replacement span, if any.
+     */
+    private static ReplacementSpan runPaint(Spanned sp, int start, int end, TextPaint paint,
+            TextPaint wp) {
+        wp.set(paint);
+        ReplacementSpan replacement = null;
+        for (MetricAffectingSpan span : sp.getSpans(start, end, MetricAffectingSpan.class)) {
+            if (sp.getSpanStart(span) == sp.getSpanEnd(span)) {
+                continue;
+            }
+            if (span instanceof ReplacementSpan r) {
+                replacement = r;
+            } else {
+                span.updateMeasureState(wp);
+            }
+        }
+        return replacement;
+    }
+
+    /**
+     * With fallback line spacing (minikin's line extent), {@code lfm} widened so the
+     * paragraph-relative line {@code [start, end)}'s ascent and descent cover every font its
+     * text is drawn with; returns the widened metrics (a scratch copy) or {@code lfm}.
+     */
+    private Paint.FontMetricsInt fallbackMetrics(Paint.FontMetricsInt lfm, char[] chars,
+            int start, int end, Spanned sp, int paraStart, TextPaint paint, int runCount) {
+        while (end > start && (isLineEndSpace(chars[end - 1]) || chars[end - 1] == '\n')) {
+            end--;
+        }
+        if (end == start) {
+            return lfm;
+        }
+        Paint.FontMetricsInt out = mFallbackFm;
+        out.top = lfm.top;
+        out.ascent = lfm.ascent;
+        out.descent = lfm.descent;
+        out.bottom = lfm.bottom;
+        out.leading = lfm.leading;
+        Paint.FontMetricsInt efm = mExtentFm;
+        if (sp == null) {
+            paint.getFontMetricsInt(chars, start, end - start, start, end - start, false, efm);
+            widen(out, efm);
+            return out;
+        }
+        for (int r = 0, runStart = 0; r < runCount; runStart = mRunEnds[r++]) {
+            int s = Math.max(start, runStart);
+            int e = Math.min(end, mRunEnds[r]);
+            if (s >= e || runPaint(sp, paraStart + s, paraStart + e, paint, mWorkPaint) != null) {
+                continue;
+            }
+            mWorkPaint.getFontMetricsInt(chars, s, e - s, s, e - s, false, efm);
+            widen(out, efm);
+        }
+        return out;
+    }
+
+    /** Whether a run of the paragraph is drawn with a font taller than its primary font. */
+    private boolean usesTallerFont(char[] chars, int len, Spanned sp, int paraStart,
+            TextPaint paint, Paint.FontMetricsInt fm, int runCount) {
+        Paint.FontMetricsInt efm = mExtentFm;
+        if (sp == null) {
+            paint.getTextFontMetricsInt(chars, 0, len, efm);
+            return efm.ascent < fm.ascent || efm.descent > fm.descent;
+        }
+        for (int r = 0, runStart = 0; r < runCount; runStart = mRunEnds[r++]) {
+            if (runPaint(sp, paraStart + runStart, paraStart + mRunEnds[r], paint, mWorkPaint)
+                    != null) {
+                continue;
+            }
+            mWorkPaint.getTextFontMetricsInt(chars, runStart, mRunEnds[r] - runStart, efm);
+            if (efm.ascent < mRunFm[4 * r + 1] || efm.descent > mRunFm[4 * r + 2]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void widen(Paint.FontMetricsInt out, Paint.FontMetricsInt by) {
+        out.top = Math.min(out.top, by.top);
+        out.ascent = Math.min(out.ascent, by.ascent);
+        out.descent = Math.max(out.descent, by.descent);
+        out.bottom = Math.max(out.bottom, by.bottom);
     }
 
     /** Font metrics of the paragraph-relative line {@code [start, end)}: its runs' extremes. */

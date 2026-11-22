@@ -43,6 +43,7 @@ public class TextTest {
         roboto();
         shaping();
         layouts();
+        fallbackSpacing();
         render(new File(args[0], "text.png"));
         spans(new File(args[0], "spans.png"));
         bench();
@@ -124,6 +125,48 @@ public class TextTest {
         TextPaint p = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         p.setTextSize(30);
         return p;
+    }
+
+    /**
+     * Fallback line spacing: the text metrics of a run cover every font it is drawn with
+     * (fallback fonts from the host's fontconfig, so a CJK char may or may not be taller here);
+     * lines and boring layouts use them only with fallback line spacing on.
+     */
+    static void fallbackSpacing() {
+        TextPaint p = textPaint();
+        Paint.FontMetricsInt fm = p.getFontMetricsInt();
+        Paint.FontMetricsInt latin = new Paint.FontMetricsInt();
+        p.getFontMetricsInt("Hello", 0, 5, 0, 5, false, latin);
+        check("latin extent is the primary font's", latin.ascent == fm.ascent
+                && latin.descent == fm.descent && latin.top == fm.top);
+        String mixed = "Hi \u6f22\u5b57 x";
+        Paint.FontMetricsInt e = new Paint.FontMetricsInt();
+        p.getFontMetricsInt(mixed, 0, mixed.length(), 0, mixed.length(), false, e);
+        check("mixed extent covers the primary font", e.ascent <= fm.ascent
+                && e.descent >= fm.descent && e.top <= e.ascent && e.bottom >= e.descent);
+        System.out.println("  fallback extent " + e.ascent + "," + e.descent + " primary "
+                + fm.ascent + "," + fm.descent);
+        for (CharSequence text : new CharSequence[] {mixed, spanned(mixed)}) {
+            StaticLayout on = StaticLayout.Builder.obtain(text, 0, text.length(), p, 1000)
+                    .setUseLineSpacingFromFallbacks(true).setIncludePad(false).build();
+            StaticLayout off = StaticLayout.Builder.obtain(text, 0, text.length(), p, 1000)
+                    .setUseLineSpacingFromFallbacks(false).setIncludePad(false).build();
+            check("fallback line uses the extent (" + text.getClass().getSimpleName() + ")",
+                    on.getLineAscent(0) == e.ascent && on.getLineDescent(0) == e.descent);
+            check("primary line without fallback spacing", off.getLineAscent(0) == fm.ascent
+                    && off.getLineDescent(0) == fm.descent);
+        }
+        android.text.BoringLayout.Metrics boring = android.text.BoringLayout.isBoring(mixed, p,
+                android.text.TextDirectionHeuristics.LTR, true, null);
+        check("boring metrics with fallback spacing", boring != null
+                && boring.ascent == e.ascent && boring.descent == e.descent);
+    }
+
+    /** {@code text} with a span that does not affect metrics. */
+    static CharSequence spanned(String text) {
+        android.text.SpannableString s = new android.text.SpannableString(text);
+        s.setSpan(new android.text.style.ForegroundColorSpan(0xffff0000), 0, 2, 0);
+        return s;
     }
 
     static void layouts() {
@@ -539,30 +582,36 @@ public class TextTest {
                     .setBreakStrategy(i % 2 == 0 ? Layout.BREAK_STRATEGY_SIMPLE
                             : Layout.BREAK_STRATEGY_HIGH_QUALITY).build();
         }
-        for (int strategy = 0; strategy < 2; strategy++) {
+        // Simple, high quality, then high quality with fallback line spacing (TextView's).
+        for (int variant = 0; variant < 3; variant++) {
+            int strategy = Math.min(variant, 1);
+            boolean fallback = variant == 2;
             int iters = 100;
             String[] texts = new String[iters];
             for (int i = 0; i < iters; i++) {
                 // Every paragraph new, so nothing is cached from earlier builds.
-                String tag = strategy + "x" + i + " ";
+                String tag = variant + "x" + i + " ";
                 texts[i] = tag + para + "\n" + tag + para + "\n" + tag + para;
             }
             long tl = System.nanoTime();
             StaticLayout last = null;
             for (String s : texts) {
                 last = StaticLayout.Builder.obtain(s, 0, s.length(), tp, 1050)
-                        .setBreakStrategy(strategy).build();
+                        .setBreakStrategy(strategy).setUseLineSpacingFromFallbacks(fallback)
+                        .build();
             }
             double coldUs = (System.nanoTime() - tl) / 1e3 / iters;
             tl = System.nanoTime();
             for (String s : texts) {
                 StaticLayout.Builder.obtain(s, 0, s.length(), tp, 1050)
-                        .setBreakStrategy(strategy).build();
+                        .setBreakStrategy(strategy).setUseLineSpacingFromFallbacks(fallback)
+                        .build();
             }
             double warmUs = (System.nanoTime() - tl) / 1e3 / iters;
             System.out.printf("StaticLayout 3 paragraphs (%d chars, %d lines) at 1050 px, %s: "
                     + "cold %.1f us, shaping cached %.1f us%n", texts[0].length(),
-                    last.getLineCount(), strategy == 0 ? "simple" : "high quality", coldUs, warmUs);
+                    last.getLineCount(), variant == 0 ? "simple" : variant == 1 ? "high quality"
+                    : "high quality, fallback spacing", coldUs, warmUs);
         }
 
         // drawText record and replay (recordPicture: the main-thread per-frame cost).

@@ -51,6 +51,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nWidths", "([CIIIIFFFIFI[FI)F", widths),
             m!("nBreak", "([CIIZFIIFFFIFI[F)I", break_text),
             m!("nBounds", "([CIIIIFFFIFI[F)V", bounds),
+            m!("nExtent", "([CIIIIFFFIFI[F)Z", extent),
             m!("nMetrics", "(IFFFI[F)V", metrics),
             m!("nFeatures", "(Ljava/lang/String;)I", features),
         ],
@@ -254,6 +255,43 @@ extern "system" fn bounds<'l>(
     let r = s.ink_bounds();
     let r = if r.is_empty() { Rect::default() } else { r };
     let _ = env.set_float_array_region(&out, 0, &[r.left, r.top, r.right, r.bottom]);
+}
+
+/// `out[0..2]`: the lowest ascent and the highest descent over every font the shaped run
+/// uses, fallback fonts included (minikin's font extent). False when the run has no glyphs.
+extern "system" fn extent<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    text: JCharArray<'l>,
+    start: jint,
+    count: jint,
+    bidi: jint,
+    typeface: jint,
+    size: jfloat,
+    scale_x: jfloat,
+    skew_x: jfloat,
+    flags: jint,
+    spacing: jfloat,
+    features: jint,
+    out: JFloatArray<'l>,
+) -> jboolean {
+    let st = style(
+        bidi, typeface, size, scale_x, skew_x, flags, spacing, features,
+    );
+    let Some(s) = shaped(&mut env, &text, start, count, st) else {
+        return 0;
+    };
+    let (mut ascent, mut descent) = (f32::INFINITY, f32::NEG_INFINITY);
+    for r in &s.runs {
+        let (_, m) = r.font.metrics();
+        ascent = ascent.min(m.ascent);
+        descent = descent.max(m.descent);
+    }
+    if s.runs.is_empty() {
+        return 0;
+    }
+    let _ = env.set_float_array_region(&out, 0, &[ascent, descent]);
+    1
 }
 
 /// Underline and strike-through placement for `font` as Android's `Paint` reports it

@@ -213,7 +213,11 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
             fm.width = (int) Math.ceil(styledWidth(text, paint, fm));
             return fm;
         }
-        paint.getFontMetricsInt(fm);
+        if (useFallbackLineSpacing) {
+            paint.getFontMetricsInt(text, 0, len, 0, len, false, fm);
+        } else {
+            paint.getFontMetricsInt(fm);
+        }
         fm.width = (int) Math.ceil(paint.measureText(text, 0, len));
         return fm;
     }

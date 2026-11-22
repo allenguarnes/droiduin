@@ -840,6 +840,14 @@ public class Paint {
             int features, float[] out);
 
     /**
+     * {@code out[0..2]} gets the lowest ascent and highest descent over the fonts the text is
+     * shaped with (fallback fonts included); false (and nothing written) without glyphs.
+     */
+    private static native boolean nExtent(char[] text, int start, int count, int bidi,
+            int typeface, float size, float scaleX, float skewX, int flags, float letterSpacing,
+            int features, float[] out);
+
+    /**
      * {@code out[0..9]} gets top, ascent, descent, bottom, leading, underline position and
      * thickness, strike-through position and thickness.
      */
@@ -921,10 +929,62 @@ public class Paint {
         throw new droiduin.NotImplemented("android.graphics.Paint#getFontMetricsForLocale(android.graphics.Paint.FontMetrics)");
     }
     public void getFontMetricsInt(CharSequence p0, int p1, int p2, int p3, int p4, boolean p5, android.graphics.Paint.FontMetricsInt p6) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getFontMetricsInt(java.lang.CharSequence,int,int,int,int,boolean,android.graphics.Paint.FontMetricsInt)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("text must not be null");
+        }
+        checkContext(p0.length(), p1, p2, p3, p4);
+        getFontMetricsInt(chars(p0, p1, p1 + p2), 0, p2, 0, p2, p5, p6);
     }
+
+    /**
+     * The font metrics for laying out {@code text}: ascent and descent cover every font the
+     * text is drawn with, fallback fonts included (AOSP doFontExtent); top, bottom and leading
+     * are this paint's, top and bottom widened to the ascent and descent. The context is not
+     * used for shaping.
+     */
     public void getFontMetricsInt(char[] p0, int p1, int p2, int p3, int p4, boolean p5, android.graphics.Paint.FontMetricsInt p6) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getFontMetricsInt(char[],int,int,int,int,boolean,android.graphics.Paint.FontMetricsInt)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("text must not be null");
+        }
+        if (p6 == null) {
+            throw new IllegalArgumentException("outMetrics must not be null");
+        }
+        checkContext(p0.length, p1, p2, p3, p4);
+        extent(p0, p1, p2, p5 ? BIDI_FORCE_RTL : BIDI_FORCE_LTR, p6);
+    }
+
+    /**
+     * {@link #getFontMetricsInt(char[], int, int, int, int, boolean, FontMetricsInt)} for text
+     * shaped as {@link #getTextWidths(char[], int, int, float[])} shapes it (default bidi), so
+     * a run it measured is not shaped again.
+     */
+    @droiduin.Internal
+    public void getTextFontMetricsInt(char[] text, int start, int count, FontMetricsInt out) {
+        checkRange(text.length, start, start + count);
+        extent(text, start, count, BIDI_DEFAULT_LTR, out);
+    }
+
+    private void extent(char[] text, int start, int count, int bidi, FontMetricsInt out) {
+        getFontMetricsInt(out);
+        float[] e = metricsScratch();
+        if (nExtent(text, start, count, bidi, tf(), mTextSize, mScaleX, mSkewX, mFlags,
+                mLetterSpacing, mFeatures, e)) {
+            out.ascent = Math.round(e[0]);
+            out.descent = Math.round(e[1]);
+            out.top = Math.min(out.top, out.ascent);
+            out.bottom = Math.max(out.bottom, out.descent);
+        }
+    }
+
+    /** AOSP's range checks of the text-metrics calls. */
+    private static void checkContext(int length, int start, int count, int ctxStart,
+            int ctxCount) {
+        if (start < 0 || count < 0 || start + count > length || ctxStart < 0 || ctxCount < 0
+                || ctxStart + ctxCount > length || start < ctxStart
+                || start + count > ctxStart + ctxCount) {
+            throw new IndexOutOfBoundsException("start=" + start + " count=" + count
+                    + " ctxStart=" + ctxStart + " ctxCount=" + ctxCount + " length=" + length);
+        }
     }
     public void getFontMetricsIntForLocale(android.graphics.Paint.FontMetricsInt p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#getFontMetricsIntForLocale(android.graphics.Paint.FontMetricsInt)");
