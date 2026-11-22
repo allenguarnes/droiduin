@@ -48,7 +48,8 @@
 //! **TLS:** bionic's TLS slots sit behind `%fs` as glibc's TCB does, and both keep the
 //! stack guard at `%fs:0x28`, so `-fstack-protector` code works unchanged. NDK code
 //! before API 29 uses emulated TLS (pthread keys, in the library itself); ELF TLS
-//! (`PT_TLS`) is refused for now.
+//! (`PT_TLS`, API 29+) is dynamic TLS of our own ([`tls`]): `__tls_get_addr` and TLSDESC,
+//! with initial exec refused as bionic refuses it for `dlopen`ed libraries.
 //!
 //! **JNI** (`natives/ndk.rs`, `droiduin.runtime.NativeLoader`): dex2class rewrites the
 //! app's `System.loadLibrary`/`System.load`/`Runtime.load*` calls to `NativeLoader`, which
@@ -64,6 +65,7 @@ mod elf;
 pub(crate) mod jni_names;
 mod library;
 pub(crate) mod shim;
+mod tls;
 
 use std::{
     path::{Path, PathBuf},
@@ -147,8 +149,10 @@ fn map_tree(path: &Path, new: &mut Vec<&'static Library>) -> Result<(), String> 
     }
     let group = local_group(new[0]);
     for lib in new.iter() {
-        lib.relocate(&mut |name| lookup_in(&group, name))
-            .map_err(|e| format!("{}: {e}", lib.file_name))?;
+        lib.relocate(&mut |name| lookup_in(&group, name), &mut |name| {
+            lookup_tls_in(&group, name)
+        })
+        .map_err(|e| format!("{}: {e}", lib.file_name))?;
     }
     Ok(())
 }
@@ -262,6 +266,17 @@ fn lookup_in(scope: &[Scope], name: &[u8]) -> Option<usize> {
     scope.iter().find_map(|s| match s {
         Scope::Lib(l) => l.find(name, gnu, sysv).map(|sym| l.sym_addr(sym)),
         Scope::System(sys) => shim::lookup(sys, name),
+    })
+}
+
+/// The TLS variable `name` in `scope`: its library's module id and its offset.
+fn lookup_tls_in(scope: &[Scope], name: &[u8]) -> Option<(usize, u64)> {
+    let (gnu, sysv) = (elf::gnu_hash(name), elf::sysv_hash(name));
+    scope.iter().find_map(|s| match s {
+        Scope::Lib(l) => l
+            .find_tls(name, gnu, sysv)
+            .map(|sym| (l.tls_module, sym.value)),
+        Scope::System(_) => None,
     })
 }
 

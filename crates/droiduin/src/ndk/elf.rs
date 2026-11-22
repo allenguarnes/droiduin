@@ -61,9 +61,12 @@ impl Sym {
     }
     /// Defined, global or weak, and not a TLS symbol: what other objects may bind to.
     pub fn is_export(&self) -> bool {
-        self.shndx != SHN_UNDEF
-            && matches!(self.bind(), STB_GLOBAL | STB_WEAK)
-            && self.kind() != STT_TLS
+        self.is_defined_global() && self.kind() != STT_TLS
+    }
+
+    /// Defined, global or weak.
+    pub fn is_defined_global(&self) -> bool {
+        self.shndx != SHN_UNDEF && matches!(self.bind(), STB_GLOBAL | STB_WEAK)
     }
 }
 
@@ -136,6 +139,10 @@ pub(crate) const R_X86_64_64: u32 = 1;
 pub(crate) const R_X86_64_GLOB_DAT: u32 = 6;
 pub(crate) const R_X86_64_JUMP_SLOT: u32 = 7;
 pub(crate) const R_X86_64_RELATIVE: u32 = 8;
+pub(crate) const R_X86_64_DTPMOD64: u32 = 16;
+pub(crate) const R_X86_64_DTPOFF64: u32 = 17;
+pub(crate) const R_X86_64_TPOFF64: u32 = 18;
+pub(crate) const R_X86_64_TLSDESC: u32 = 36;
 pub(crate) const R_X86_64_IRELATIVE: u32 = 37;
 
 /// Reads `T` at byte offset `at` of `bytes`, if it fits.

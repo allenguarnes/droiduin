@@ -2,6 +2,8 @@
 //! looking up its exported symbols (GNU or SysV hash), applying its relocations and running
 //! its initializers.
 //!
+//! A `PT_TLS` segment's template is registered with [`tls`] (dynamic TLS; see there).
+//!
 //! Segments are mapped from the file at their final protection, except writable ones
 //! (data, GOT, RELRO), which are mapped read-write; after relocation the `PT_GNU_RELRO`
 //! range becomes read-only. No mapping is ever writable and executable at once, and text
@@ -22,6 +24,10 @@ use std::{
 
 use super::elf::*;
 use super::shim::SystemLib;
+use super::tls::{self, TlsIndex};
+
+/// Binds a named TLS symbol: the defining library's module id and the symbol's offset.
+pub(crate) type TlsResolver<'a> = dyn FnMut(&[u8]) -> Option<(usize, u64)> + 'a;
 
 /// A dependency of a library, in its lookup scope.
 #[derive(Clone, Copy)]
@@ -61,6 +67,8 @@ pub(crate) struct Library {
     android_rela: (usize, usize),
     /// The direct dependencies, resolved after mapping.
     pub deps: OnceLock<Vec<Scope>>,
+    /// The `PT_TLS` module id ([`tls`]), 0 without one.
+    pub tls_module: usize,
 }
 
 // SAFETY: the raw addresses point into this library's own mapping, which is immutable once
@@ -109,11 +117,6 @@ impl Library {
         file.read_exact_at(&mut head, 0)
             .map_err(|_| "program headers past the end of the file")?;
         let (_, phdrs) = parse_headers(&head)?;
-        if phdrs.iter().any(|p| p.kind == PT_TLS) {
-            // ponytail: ELF TLS (NDK API 29+ `thread_local` without emutls) needs our own
-            // `__tls_get_addr` and per-thread blocks; no surveyed app needs it yet.
-            return Err("uses ELF TLS (PT_TLS), which the loader does not support yet".into());
-        }
         let loads: Vec<&Phdr> = phdrs.iter().filter(|p| p.kind == PT_LOAD).collect();
         if loads.is_empty() {
             return Err("no loadable segments".into());
@@ -182,12 +185,26 @@ impl Library {
             relr: (0, 0),
             android_rela: (0, 0),
             deps: OnceLock::new(),
+            tls_module: 0,
         };
-        if let Err(e) = lib.read_dynamic() {
-            unmap();
-            return Err(e);
+        let tls = lib.phdrs.iter().find(|p| p.kind == PT_TLS).map(|p| {
+            tls::register(
+                bias + p.vaddr as usize,
+                p.filesz as usize,
+                p.memsz as usize,
+                p.align as usize,
+            )
+        });
+        match tls.transpose().and_then(|m| {
+            lib.tls_module = m.unwrap_or(0);
+            lib.read_dynamic()
+        }) {
+            Ok(()) => Ok(lib),
+            Err(e) => {
+                unmap();
+                Err(e)
+            }
         }
-        Ok(lib)
     }
 
     /// Fills the fields that come from `PT_DYNAMIC`.
@@ -274,8 +291,18 @@ impl Library {
 
     /// The exported definition of `name` (hashes precomputed by the caller).
     pub fn find(&self, name: &[u8], gnu: u32, sysv: u32) -> Option<&Sym> {
+        self.find_where(name, gnu, sysv, false)
+    }
+
+    /// The exported TLS definition of `name`.
+    pub fn find_tls(&self, name: &[u8], gnu: u32, sysv: u32) -> Option<&Sym> {
+        self.find_where(name, gnu, sysv, true)
+    }
+
+    fn find_where(&self, name: &[u8], gnu: u32, sysv: u32, tls: bool) -> Option<&Sym> {
+        let wanted = |s: &Sym| s.is_defined_global() && (s.kind() == STT_TLS) == tls;
         if self.gnu_hash != 0 {
-            return self.find_gnu(name, gnu);
+            return self.find_gnu(name, gnu, wanted);
         }
         // SAFETY: the SysV hash table is mapped: nbucket, nchain, buckets, chains (u32).
         unsafe {
@@ -286,7 +313,7 @@ impl Library {
             let mut i = *buckets.add(sysv as usize % nbucket) as usize;
             while i != 0 {
                 let s = self.sym(i);
-                if s.is_export() && self.sym_name(s) == name {
+                if wanted(s) && self.sym_name(s) == name {
                     return Some(s);
                 }
                 i = *chains.add(i) as usize;
@@ -295,7 +322,7 @@ impl Library {
         None
     }
 
-    fn find_gnu(&self, name: &[u8], hash: u32) -> Option<&Sym> {
+    fn find_gnu(&self, name: &[u8], hash: u32, wanted: impl Fn(&Sym) -> bool) -> Option<&Sym> {
         // SAFETY: the GNU hash table is mapped: a 4-word header, the bloom filter (u64
         // words), the buckets and the hash chain (u32), as the static linker wrote them.
         unsafe {
@@ -318,7 +345,7 @@ impl Library {
                 let h2 = *chain.add((i - symoffset) as usize);
                 if (h2 | 1) == (hash | 1) {
                     let s = self.sym(i as usize);
-                    if s.is_export() && self.sym_name(s) == name {
+                    if wanted(s) && self.sym_name(s) == name {
                         return Some(s);
                     }
                 }
@@ -362,6 +389,15 @@ impl Library {
         })
     }
 
+    /// Every undefined non-weak symbol this library imports by name (the scan's input).
+    #[cfg(test)]
+    pub fn imports(&self) -> impl Iterator<Item = &[u8]> {
+        (1..self.sym_count()).filter_map(move |i| {
+            let s = self.sym(i);
+            (s.shndx == SHN_UNDEF && s.bind() == STB_GLOBAL).then(|| self.sym_name(s))
+        })
+    }
+
     /// The symbol whose range holds `addr` (or the nearest one below it), for `dladdr`.
     pub fn symbol_at(&self, addr: usize) -> Option<(&CStr, usize)> {
         let mut best: Option<(&Sym, usize)> = None;
@@ -394,9 +430,14 @@ impl Library {
         }
     }
 
-    /// Applies the relocations, binding named symbols with `resolve`, then makes RELRO
-    /// read-only. Returns every symbol that could not be bound.
-    pub fn relocate(&self, resolve: &mut dyn FnMut(&[u8]) -> Option<usize>) -> Result<(), String> {
+    /// Applies the relocations, binding named symbols with `resolve` (TLS ones with
+    /// `resolve_tls`), then makes RELRO read-only. Returns every symbol that could not be
+    /// bound.
+    pub fn relocate(
+        &self,
+        resolve: &mut dyn FnMut(&[u8]) -> Option<usize>,
+        resolve_tls: &mut TlsResolver,
+    ) -> Result<(), String> {
         let b = self.bias;
         let mut missing: Vec<String> = Vec::new();
         if self.relr.0 != 0 {
@@ -430,7 +471,7 @@ impl Library {
             .chain(&packed)
             .chain(table(self.jmprel))
         {
-            self.apply(r, resolve, &mut missing)?;
+            self.apply(r, resolve, resolve_tls, &mut missing)?;
         }
         if !missing.is_empty() {
             return Err(format!("undefined symbols: {}", missing.join(", ")));
@@ -451,9 +492,16 @@ impl Library {
         &self,
         r: &Rela,
         resolve: &mut dyn FnMut(&[u8]) -> Option<usize>,
+        resolve_tls: &mut TlsResolver,
         missing: &mut Vec<String>,
     ) -> Result<(), String> {
         let b = self.bias;
+        if matches!(
+            r.kind(),
+            R_X86_64_DTPMOD64 | R_X86_64_DTPOFF64 | R_X86_64_TLSDESC | R_X86_64_TPOFF64
+        ) {
+            return self.apply_tls(r, resolve_tls, missing);
+        }
         let value = match r.kind() {
             R_X86_64_NONE => return Ok(()),
             R_X86_64_RELATIVE => b.wrapping_add_signed(r.addend as isize),
@@ -489,8 +537,7 @@ impl Library {
             }
             kind => {
                 return Err(format!(
-                    "unsupported relocation type {kind} (TLS and COPY relocations are not \
-                     supported yet)"
+                    "unsupported relocation type {kind} (COPY relocations are not supported)"
                 ));
             }
         };
@@ -498,6 +545,68 @@ impl Library {
         // SAFETY: relocation targets are word-sized slots in this library's writable
         // segments (text relocations were refused when mapping).
         unsafe { slot.write_unaligned(value) };
+        Ok(())
+    }
+
+    /// Applies a TLS relocation: the module id and offset of the variable for
+    /// `__tls_get_addr`, or a TLSDESC descriptor. Initial exec (`TPOFF64`) is refused as
+    /// bionic refuses it in a `dlopen`ed library.
+    fn apply_tls(
+        &self,
+        r: &Rela,
+        resolve_tls: &mut TlsResolver,
+        missing: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let s = self.sym(r.sym() as usize);
+        let own = (self.tls_module, s.value);
+        let target = if r.sym() == 0 || (s.bind() == 0 && s.shndx != SHN_UNDEF) {
+            Some(own)
+        } else if let Some(t) = resolve_tls(self.sym_name(s)) {
+            Some(t)
+        } else if s.shndx != SHN_UNDEF {
+            Some(own)
+        } else if s.bind() == STB_WEAK {
+            None
+        } else {
+            if missing.len() < 20 {
+                missing.push(String::from_utf8_lossy(self.sym_name(s)).into());
+            }
+            return Ok(());
+        };
+        let name = || String::from_utf8_lossy(self.sym_name(s)).into_owned();
+        let Some((module, value)) = target else {
+            return Err(format!("unresolved weak TLS symbol \"{}\"", name()));
+        };
+        if module == 0 {
+            return Err(format!(
+                "TLS symbol \"{}\" in a library without PT_TLS",
+                name()
+            ));
+        }
+        let offset = value.wrapping_add_signed(r.addend) as usize;
+        let slot = (self.bias + r.offset as usize) as *mut usize;
+        // SAFETY: TLS relocation targets are GOT slots (two words for TLSDESC) in this
+        // library's writable data.
+        unsafe {
+            match r.kind() {
+                R_X86_64_DTPMOD64 => slot.write_unaligned(module),
+                R_X86_64_DTPOFF64 => slot.write_unaligned(offset),
+                R_X86_64_TLSDESC => {
+                    // ponytail: one leaked 16-byte argument per TLSDESC relocation; libraries
+                    // are never unloaded, so it lives as long as its descriptor.
+                    let arg = Box::leak(Box::new(TlsIndex { module, offset }));
+                    slot.write_unaligned(tls::tlsdesc());
+                    slot.add(1).write_unaligned(ptr::from_mut(arg) as usize);
+                }
+                _ => {
+                    return Err(format!(
+                        "TLS symbol \"{}\" uses the initial-exec model, which a dlopened \
+                         library cannot (as on Android)",
+                        name()
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
