@@ -1,6 +1,7 @@
 #!/bin/sh
 # Regenerates the GLES bindings: copies AOSP's GLES Java classes into framework/src and writes
-# their JNI stubs to crates/droiduin/src/natives/gl/gles.rs. AOSP files are cached in
+# their JNI stubs to crates/droiduin/src/natives/gl/gles.rs, and the EGL10 GL object
+# (javax/microedition/khronos/egl/GLImpl.java) calling GLES10/11 directly. AOSP files are cached in
 # target/aosp. The output is committed; framework/build.sh does not run this.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -32,3 +33,11 @@ out=crates/droiduin/src/natives/gl/gles.rs
 cargo run -q -p glgen -- "target/aosp/platform/frameworks/base/$java" \
     "target/aosp/platform/frameworks/native/$checks" "$out"
 rustfmt --edition 2024 "$out"
+# The EGL10 GL object: AOSP's GL10/GL11 interfaces forwarded to the statics above.
+gles=opengl/java/javax/microedition/khronos/opengles
+for class in GL10 GL10Ext GL11 GL11Ext GL11ExtensionPack; do
+    fetch platform/frameworks/base "$gles/$class.java"
+done
+cargo run -q -p glgen -- gl10 "target/aosp/platform/frameworks/base/$gles" \
+    "target/aosp/platform/frameworks/base/$java" \
+    framework/src/javax/microedition/khronos/egl/GLImpl.java

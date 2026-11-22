@@ -18,7 +18,10 @@
 //! Overloads that return `String` or a `Buffer`, take `String[]`, or don't follow the mapping
 //! are left out and listed on stderr: `natives/gl/manual.rs` implements the ones apps use.
 //!
-//! Usage: `glgen <aosp opengl java dir> <checks.spec> <out.rs>` (see `regen.sh`).
+//! Usage: `glgen <aosp opengl java dir> <checks.spec> <out.rs>` (see `regen.sh`); `glgen gl10
+//! ...` generates the EGL10 GL object instead ([`gl10`]).
+
+mod gl10;
 
 use std::{collections::HashMap, fmt::Write as _, fs, path::Path, process::ExitCode};
 
@@ -66,6 +69,9 @@ struct JNative {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "gl10") {
+        return gl10::main(&args[1..]);
+    }
     let [dir, checks, out] = args.as_slice() else {
         eprintln!("usage: glgen <aosp opengl java dir> <checks.spec> <out.rs>");
         return ExitCode::FAILURE;
