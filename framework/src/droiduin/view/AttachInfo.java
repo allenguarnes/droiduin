@@ -25,6 +25,13 @@ public final class AttachInfo {
     public long drawingTime;
     /** Set when a view scrolled; the next draw fires the observer's scroll listeners. */
     public boolean viewScrollChanged;
+    /** The window's identity ({@code View.getWindowToken}). */
+    public final android.os.IBinder windowToken = new WindowToken();
+    /** For a sub-window, the token of the Activity window it belongs to; else null. */
+    public android.os.IBinder panelParentWindowToken;
+    /** The window's place relative to its Activity window, px ({@code getLocationOnScreen}). */
+    public int windowLeft;
+    public int windowTop;
 
     AttachInfo(ViewRoot root, Handler handler, View rootView) {
         this.root = root;

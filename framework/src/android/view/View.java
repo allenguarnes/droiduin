@@ -1463,6 +1463,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
     public void getLocationOnScreen(int[] outLocation) {
         getLocationInWindow(outLocation);
+        // Screen coordinates are those of the Activity window; sub-windows add their place.
+        if (mAttachInfo != null) {
+            outLocation[0] += mAttachInfo.windowLeft;
+            outLocation[1] += mAttachInfo.windowTop;
+        }
     }
 
     final boolean pointInView(float localX, float localY) {
@@ -3567,7 +3572,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getAnimationMatrix()");
     }
     public android.os.IBinder getApplicationWindowToken() {
-        throw new droiduin.NotImplemented("android.view.View#getApplicationWindowToken()");
+        final droiduin.view.AttachInfo ai = mAttachInfo;
+        if (ai == null) {
+            return null;
+        }
+        return ai.panelParentWindowToken != null ? ai.panelParentWindowToken : ai.windowToken;
     }
     public int[] getAttributeResolutionStack(int p0) {
         throw new droiduin.NotImplemented("android.view.View#getAttributeResolutionStack(int)");
@@ -3920,13 +3929,25 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return 0;
     }
     public android.os.IBinder getWindowToken() {
-        throw new droiduin.NotImplemented("android.view.View#getWindowToken()");
+        return mAttachInfo != null ? mAttachInfo.windowToken : null;
     }
     public int getWindowVisibility() {
         return mAttachInfo != null ? VISIBLE : GONE;
     }
     public void getWindowVisibleDisplayFrame(android.graphics.Rect p0) {
-        throw new droiduin.NotImplemented("android.view.View#getWindowVisibleDisplayFrame(android.graphics.Rect)");
+        // The Activity window is the display: its bounds, in this window's coordinates.
+        final droiduin.view.AttachInfo ai = mAttachInfo;
+        if (ai == null) {
+            final android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            p0.set(0, 0, dm.widthPixels, dm.heightPixels);
+            return;
+        }
+        droiduin.view.ViewRoot top = ai.root;
+        while (top.getParentRoot() != null) {
+            top = top.getParentRoot();
+        }
+        p0.set(0, 0, top.getWidth(), top.getHeight());
+        p0.offset(-ai.windowLeft, -ai.windowTop);
     }
     public boolean hasExplicitFocusable() {
         throw new droiduin.NotImplemented("android.view.View#hasExplicitFocusable()");

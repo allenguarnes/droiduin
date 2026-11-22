@@ -11,6 +11,8 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.WindowManager;
+import android.view.WindowManagerGlobal;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -28,6 +30,14 @@ import java.util.HashSet;
  * view, then calls {@link #setWindowSize}, {@link #setFrameSink}, {@link #setWindowFocus},
  * and {@link #dispatchTouch} / {@link #dispatchGenericMotion} / {@link #dispatchKey} for
  * input. Until it reports focus, the window takes focus after its first frame.
+ *
+ * <p>Sub-windows (dialogs, popups, toasts added through {@code WindowManager.addView}) get
+ * their attributes and parent through {@link #setWindowParams}: they are measured against
+ * the parent window's size as their {@code width}/{@code height} ask (match, wrap or exact,
+ * AOSP {@code getRootMeasureSpec}), and the measured size goes to the sink
+ * ({@link FrameSink#contentSize}), which sizes the surface; a size the compositor configures
+ * instead wins. Window focus is the window manager's: the app's topmost focusable window
+ * has it while any of the app's surfaces has the compositor's keyboard focus.
  *
  * <p>With the system property {@code droiduin.dump_views=1}, the hierarchy (class, id,
  * window bounds) is logged after the first layout.
@@ -60,6 +70,14 @@ public final class ViewRoot implements ViewParent {
     private boolean mDirty;
     private boolean mInLayout;
     private boolean mWindowFocusReported;
+    /** The compositor's keyboard focus is on this window's surface. */
+    private boolean mSurfaceFocused;
+    /** Sub-window attributes and the window it is on top of; null for an Activity window. */
+    private WindowManager.LayoutParams mParams;
+    private ViewRoot mParentRoot;
+    /** Size the content last measured to (sub-windows). */
+    private int mContentWidth = -1;
+    private int mContentHeight = -1;
     /** An unhandled Escape press went on as Back; its release does too. */
     private boolean mBackFallback;
     private ArrayList<View> mLayoutRequesters;
@@ -93,6 +111,7 @@ public final class ViewRoot implements ViewParent {
         }
         ViewAccess.get().assignParent(mView, null);
         mAdded = false;
+        WindowManagerGlobal.getInstance().doRemoveView(this);
     }
 
     public View getView() {
@@ -122,11 +141,65 @@ public final class ViewRoot implements ViewParent {
     public void setFrameSink(FrameSink sink) {
         mSink = sink;
         invalidate();
+        WindowManagerGlobal.getInstance().frameSinkChanged(this);
     }
 
-    /** Window focus, from the compositor (activation). */
+    public FrameSink getFrameSink() {
+        return mSink;
+    }
+
+    /**
+     * Makes this a sub-window root with attributes {@code params} on top of {@code parent}
+     * (null: no parent window). {@code params} is shared with the window manager, which
+     * calls this again after changing it.
+     */
+    public void setWindowParams(WindowManager.LayoutParams params, ViewRoot parent) {
+        mParams = params;
+        mParentRoot = parent;
+        ViewRoot top = parent;
+        while (top != null && top.mParentRoot != null) {
+            top = top.mParentRoot;
+        }
+        mAttachInfo.panelParentWindowToken = top != null ? top.mAttachInfo.windowToken : null;
+        mView.forceLayout();
+        requestLayout();
+    }
+
+    public WindowManager.LayoutParams getWindowParams() {
+        return mParams;
+    }
+
+    /** The window this sub-window is on top of; null for Activity windows. */
+    public ViewRoot getParentRoot() {
+        return mParentRoot;
+    }
+
+    public android.os.IBinder getWindowToken() {
+        return mAttachInfo.windowToken;
+    }
+
+    /** Where the window is relative to its Activity window, px. */
+    public void setWindowPosition(int left, int top) {
+        mAttachInfo.windowLeft = left;
+        mAttachInfo.windowTop = top;
+    }
+
+    /** Keyboard focus from the compositor; the window manager decides window focus. */
     public void setWindowFocus(boolean hasFocus) {
         mWindowFocusReported = true;
+        mSurfaceFocused = hasFocus;
+        if (!WindowManagerGlobal.getInstance().updateWindowFocus()) {
+            windowFocusChanged(hasFocus);
+        }
+    }
+
+    /** Whether the compositor's keyboard focus is on this window's surface. */
+    public boolean isSurfaceFocused() {
+        return mSurfaceFocused;
+    }
+
+    /** Sets window focus as the window manager decided it. */
+    public void applyWindowFocus(boolean hasFocus) {
         windowFocusChanged(hasFocus);
     }
 
@@ -190,8 +263,12 @@ public final class ViewRoot implements ViewParent {
         if (mLayoutRequested) {
             mLayoutRequested = false;
             final long start = System.nanoTime();
-            mView.measure(View.MeasureSpec.makeMeasureSpec(mWidth, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(mHeight, View.MeasureSpec.EXACTLY));
+            if (mParams != null) {
+                measureSubWindow();
+            } else {
+                mView.measure(View.MeasureSpec.makeMeasureSpec(mWidth, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(mHeight, View.MeasureSpec.EXACTLY));
+            }
             mInLayout = true;
             try {
                 mView.layout(0, 0, mView.getMeasuredWidth(), mView.getMeasuredHeight());
@@ -226,18 +303,61 @@ public final class ViewRoot implements ViewParent {
         }
         if (first) {
             mFirst = false;
-            if (!mWindowFocusReported) {
-                // No compositor focus yet: take focus after the first frame, like a newly
-                // mapped window.
-                mAttachInfo.handler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (!mWindowFocusReported) {
-                            windowFocusChanged(true);
-                        }
+            // Focus can apply now. An Activity window without compositor focus yet takes it
+            // after the first frame, like a newly mapped window.
+            mAttachInfo.handler.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (!mWindowFocusReported && mParentRoot == null) {
+                        mSurfaceFocused = true;
                     }
-                });
+                    if (!WindowManagerGlobal.getInstance().updateWindowFocus()
+                            && !mWindowFocusReported) {
+                        windowFocusChanged(true);
+                    }
+                }
+            });
+        }
+    }
+
+    /**
+     * Measures a sub-window's content against its parent's size as its attributes ask; a new
+     * content size becomes the window size and goes to the sink. A size the compositor set
+     * since stays, and the content is measured again at exactly that size.
+     */
+    private void measureSubWindow() {
+        final int availWidth = mParentRoot != null ? mParentRoot.mWidth
+                : mView.getResources().getDisplayMetrics().widthPixels;
+        final int availHeight = mParentRoot != null ? mParentRoot.mHeight
+                : mView.getResources().getDisplayMetrics().heightPixels;
+        mView.measure(rootMeasureSpec(availWidth, mParams.width),
+                rootMeasureSpec(availHeight, mParams.height));
+        final int w = mView.getMeasuredWidth();
+        final int h = mView.getMeasuredHeight();
+        if (w != mContentWidth || h != mContentHeight) {
+            mContentWidth = w;
+            mContentHeight = h;
+            mWidth = w;
+            mHeight = h;
+            if (mSink != null) {
+                mSink.contentSize(w, h);
             }
+        }
+        if (mWidth != w || mHeight != h) {
+            mView.measure(View.MeasureSpec.makeMeasureSpec(mWidth, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(mHeight, View.MeasureSpec.EXACTLY));
+        }
+    }
+
+    /** AOSP {@code ViewRootImpl.getRootMeasureSpec}. */
+    private static int rootMeasureSpec(int windowSize, int dimension) {
+        switch (dimension) {
+            case ViewGroup.LayoutParams.MATCH_PARENT:
+                return View.MeasureSpec.makeMeasureSpec(windowSize, View.MeasureSpec.EXACTLY);
+            case ViewGroup.LayoutParams.WRAP_CONTENT:
+                return View.MeasureSpec.makeMeasureSpec(windowSize, View.MeasureSpec.AT_MOST);
+            default:
+                return View.MeasureSpec.makeMeasureSpec(dimension, View.MeasureSpec.EXACTLY);
         }
     }
 

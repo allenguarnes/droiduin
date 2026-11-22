@@ -13,4 +13,12 @@ public interface FrameSink {
 
     /** Presents the frame drawn into {@code canvas}, the one {@link #begin} returned. */
     void end(Canvas canvas);
+
+    /**
+     * The size, in px, a sub-window's content measured to (its window attributes asked for
+     * {@code WRAP_CONTENT} or a fixed size): the sink sizes its surface to match. Activity
+     * windows are sized by the compositor and never get this.
+     */
+    default void contentSize(int width, int height) {
+    }
 }

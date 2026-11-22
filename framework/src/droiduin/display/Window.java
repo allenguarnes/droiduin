@@ -23,15 +23,17 @@ import droiduin.view.ViewRoot;
  * {@link DisplayList}, turned into a Skia Picture and handed to the render thread. As the
  * {@link Frames} driver, it runs frames on Wayland frame callbacks: a request while a submitted
  * frame's callback is outstanding waits for it; otherwise the frame runs right away. Nothing
- * is drawn without a request.
+ * is drawn without a request. Sub-window surfaces ({@link SubWindow}) share this clock: their
+ * outstanding callbacks also hold frames back, and the first callback from any surface runs
+ * the next frame.
  *
  * <p>Configure events update the Resources' {@code DisplayMetrics} and {@code Configuration},
  * let the launcher handle the configuration change (it may relaunch the Activity), then
  * resize the root; close finishes the task. With {@code -Ddroiduin.snapshot=<png>},
- * the first drawn frame is also rasterized to that file and the Activity finishes (this works
- * headless too).
+ * the first drawn frame is also rasterized to that file, with the sub-windows open by then
+ * drawn on top at their places, and the Activity finishes (this works headless too).
  */
-public final class Window implements FrameSink {
+public final class Window extends Surface implements FrameSink {
     private static final String TAG = "Window";
     /** Initial window size in dp: a phone-sized portrait window. */
     public static final int DEFAULT_WIDTH_DP = 420;
@@ -66,6 +68,10 @@ public final class Window implements FrameSink {
     private boolean mWanted;
     private boolean mUnpacedPosted;
     private long mLastFrameMs;
+    /** The window driving {@link Frames}, and sub-window frame callbacks outstanding. */
+    private static Window sDriver;
+    private static int sSubCallbacks;
+    private boolean mSnapshotPosted;
 
     // Stats: first frame on screen, per-frame main-thread time.
     private boolean mFirstSubmitted;
@@ -87,6 +93,22 @@ public final class Window implements FrameSink {
         public void run() {
             mUnpacedPosted = false;
             runFrame();
+        }
+    };
+
+    private final Runnable mWriteSnapshot = new Runnable() {
+        @Override
+        public void run() {
+            Canvas canvas = mList.beginRecording(mFrameWidth, mFrameHeight);
+            mRoot.getView().draw(canvas);
+            SubWindow.drawAll(canvas);
+            mList.endRecording();
+            Debug.renderPng(mList, mFrameWidth, mFrameHeight, mSnapshot);
+            Log.i(TAG, "Snapshot " + mFrameWidth + "x" + mFrameHeight + " written to "
+                    + mSnapshot);
+            Runnable finish = mFinish;
+            mFinish = null;
+            finish.run();
         }
     };
 
@@ -144,6 +166,7 @@ public final class Window implements FrameSink {
         mRoot = root;
         mFinish = finish;
         if (mId >= 0) {
+            sDriver = this;
             Frames.setDriver(mRequestFrame);
             if (mConfigured) {
                 root.setWindowSize(mWidth, mHeight);
@@ -171,6 +194,7 @@ public final class Window implements FrameSink {
     public void close() {
         mInput.reset();
         if (mId >= 0) {
+            sDriver = null;
             Frames.setDriver(null);
             Bridge.disconnect();
             if (mFrames > 0) {
@@ -209,20 +233,39 @@ public final class Window implements FrameSink {
                 mFirstSubmitted = true;
             }
         }
-        if (mSnapshot != null && mFinish != null) {
-            Debug.renderPng(mList, mFrameWidth, mFrameHeight, mSnapshot);
-            Log.i(TAG, "Snapshot " + mFrameWidth + "x" + mFrameHeight + " written to "
-                    + mSnapshot);
-            Runnable finish = mFinish;
-            mFinish = null;
-            finish.run();
+        if (mSnapshot != null && mFinish != null && !mSnapshotPosted) {
+            // After this frame, when sub-windows shown by now have drawn too.
+            mSnapshotPosted = true;
+            mHandler.post(mWriteSnapshot);
+        }
+    }
+
+    /** A sub-window submitted a frame: frames wait for its callback too. */
+    static void subSubmitted() {
+        sSubCallbacks++;
+    }
+
+    /**
+     * A sub-window's frame callback fired ({@code fired}: the next frame runs now, as for this
+     * window's own callback), or its surface went away with one outstanding.
+     */
+    static void subCallbackDone(boolean fired) {
+        sSubCallbacks--;
+        if (sDriver == null) {
+            return;
+        }
+        if (fired) {
+            sDriver.runFrame();
+        } else {
+            sDriver.maybeRunUnpaced();
         }
     }
 
     // ---- frames ----
 
     private void maybeRunUnpaced() {
-        if (!mWanted || !mConfigured || mCallbackPending || mUnpacedPosted || mId < 0) {
+        if (!mWanted || !mConfigured || mCallbackPending || sSubCallbacks > 0 || mUnpacedPosted
+                || mId < 0) {
             return;
         }
         mUnpacedPosted = true;

@@ -1,0 +1,373 @@
+package android.view;
+
+import android.content.Context;
+import android.os.SystemClock;
+import android.util.DisplayMetrics;
+import android.util.Log;
+
+import droiduin.display.SubWindow;
+import droiduin.view.ViewRoot;
+
+import java.util.ArrayList;
+
+/**
+ * The app's windows, bottom to top (AOSP {@code WindowManagerGlobal}): every view added
+ * through a {@link WindowManager} gets a {@link ViewRoot}, and every window above an Activity
+ * window gets a native surface ({@link SubWindow}) picked by its type: sub-window types
+ * (panels, popups) become popups of their parent window, {@code TYPE_TOAST} a popup without
+ * input, other system types popups without a grab, and application types (dialogs)
+ * toplevels transient for the Activity window.
+ *
+ * <p>A window's parent is the window whose token its attributes carry, else the window of
+ * the {@link Window} its window manager belongs to (a dialog shown before its Activity is
+ * visible waits for it), else the topmost Activity window.
+ *
+ * <p>Without a system server, this is also the input and focus policy of Android's window
+ * manager: window focus goes to the topmost focusable window while the app has the
+ * compositor's keyboard focus, keys go to that window, and a press below a touch-modal
+ * window (focusable, touchable and without {@code FLAG_NOT_TOUCH_MODAL}) is delivered to
+ * that window as {@code ACTION_OUTSIDE} instead; windows with
+ * {@code FLAG_WATCH_OUTSIDE_TOUCH} above the touched one get {@code ACTION_OUTSIDE} too.
+ * There is no dim layer behind dialogs ({@code FLAG_DIM_BEHIND} is ignored).
+ */
+@droiduin.Internal
+public final class WindowManagerGlobal {
+    private static final String TAG = "WindowManager";
+    private static WindowManagerGlobal sInstance;
+
+    /** Bottom to top. */
+    private final ArrayList<Record> mWindows = new ArrayList<>();
+
+    private static final class Record {
+        final View view;
+        final ViewRoot root;
+        WindowManager.LayoutParams params;
+        /** The window this one is on top of; null for Activity windows. */
+        Record parent;
+        /** The Activity window this one waits for, while its decor is not added yet. */
+        Window pendingParent;
+        /** Null for Activity windows, whose surface the launcher attaches. */
+        SubWindow surface;
+        boolean removing;
+
+        Record(View view, ViewRoot root, WindowManager.LayoutParams params) {
+            this.view = view;
+            this.root = root;
+            this.params = params;
+        }
+
+        boolean isActivity() {
+            return params.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
+        }
+
+        boolean focusable() {
+            return (params.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0;
+        }
+
+        boolean touchModal() {
+            return (params.flags & (WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                    | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)) == 0;
+        }
+    }
+
+    private WindowManagerGlobal() {}
+
+    public static synchronized WindowManagerGlobal getInstance() {
+        if (sInstance == null) {
+            sInstance = new WindowManagerGlobal();
+        }
+        return sInstance;
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // ViewManager
+
+    /** Adds {@code view} as a window; {@code parentWindow} is its window manager's window. */
+    public void addView(View view, ViewGroup.LayoutParams params, Window parentWindow,
+            Context context) {
+        if (view == null) {
+            throw new IllegalArgumentException("view must not be null");
+        }
+        if (!(params instanceof WindowManager.LayoutParams)) {
+            throw new IllegalArgumentException("Params must be WindowManager.LayoutParams");
+        }
+        if (indexOf(view) >= 0) {
+            throw new IllegalStateException("View " + view
+                    + " has already been added to the window manager.");
+        }
+        final WindowManager.LayoutParams wparams = (WindowManager.LayoutParams) params;
+        view.setLayoutParams(wparams);
+        final DisplayMetrics metrics = view.getResources().getDisplayMetrics();
+        final int type = wparams.type;
+        if (type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION) {
+            Record r = new Record(view, new ViewRoot(view, metrics.widthPixels,
+                    metrics.heightPixels), wparams);
+            mWindows.add(r);
+            r.root.attach();
+            adoptPending(r);
+            updateWindowFocus();
+            return;
+        }
+        Record parent = parentOf(wparams, parentWindow);
+        ViewRoot parentRoot = parent != null ? parent.root : null;
+        ViewRoot root = new ViewRoot(view,
+                parentRoot != null ? parentRoot.getWidth() : metrics.widthPixels,
+                parentRoot != null ? parentRoot.getHeight() : metrics.heightPixels);
+        final Record r = new Record(view, root, wparams);
+        r.parent = parent;
+        if (parent == null && parentWindow != null) {
+            r.pendingParent = parentWindow;
+        }
+        final int kind;
+        if (type >= WindowManager.LayoutParams.FIRST_SUB_WINDOW
+                && type <= WindowManager.LayoutParams.LAST_SUB_WINDOW) {
+            kind = SubWindow.POPUP;
+        } else if (type == WindowManager.LayoutParams.TYPE_TOAST) {
+            kind = SubWindow.TOAST;
+        } else if (type >= WindowManager.LayoutParams.FIRST_SYSTEM_WINDOW) {
+            kind = SubWindow.POPUP;
+        } else {
+            kind = SubWindow.DIALOG;
+        }
+        root.setWindowParams(wparams, parentRoot);
+        r.surface = new SubWindow(root, parentRoot, kind, wparams,
+                context != null ? context.getPackageName() : "droiduin", new Runnable() {
+                    @Override
+                    public void run() {
+                        closeRequested(r, kind);
+                    }
+                });
+        mWindows.add(r);
+        r.surface.attach();
+        root.attach();
+        updateWindowFocus();
+    }
+
+    /** Applies new attributes to a window. */
+    public void updateViewLayout(View view, ViewGroup.LayoutParams params) {
+        if (!(params instanceof WindowManager.LayoutParams)) {
+            throw new IllegalArgumentException("Params must be WindowManager.LayoutParams");
+        }
+        final int i = indexOf(view);
+        if (i < 0) {
+            throw new IllegalArgumentException("View=" + view + " not attached to window manager");
+        }
+        final WindowManager.LayoutParams wparams = (WindowManager.LayoutParams) params;
+        view.setLayoutParams(wparams);
+        final Record r = mWindows.get(i);
+        r.params = wparams;
+        if (r.surface != null) {
+            r.root.setWindowParams(wparams, r.parent != null ? r.parent.root : null);
+            r.surface.setParams(wparams);
+        }
+        updateWindowFocus();
+    }
+
+    /** Removes a window, and every window on top of it first. */
+    public void removeView(View view, boolean immediate) {
+        final int i = indexOf(view);
+        if (i < 0) {
+            throw new IllegalArgumentException("View=" + view + " not attached to window manager");
+        }
+        remove(mWindows.get(i));
+    }
+
+    /** A root died (its Activity was destroyed): forget its window and close its children. */
+    public void doRemoveView(ViewRoot root) {
+        final Record r = recordOf(root);
+        if (r != null && !r.removing) {
+            remove(r);
+        }
+    }
+
+    private void remove(Record r) {
+        r.removing = true;
+        for (Object o : mWindows.toArray()) {
+            Record child = (Record) o;
+            if (child.parent == r && !child.removing) {
+                if (r.isActivity()) {
+                    Log.e(TAG, "Activity window has leaked window " + child.view
+                            + "; removing it");
+                }
+                remove(child);
+            }
+        }
+        if (r.surface != null) {
+            r.surface.destroy();
+        }
+        r.root.die();
+        mWindows.remove(r);
+        updateWindowFocus();
+    }
+
+    /** The root's frame sink changed: windows waiting for its surface can open theirs. */
+    public void frameSinkChanged(ViewRoot root) {
+        for (Object o : mWindows.toArray()) {
+            Record r = (Record) o;
+            if (r.parent != null && r.parent.root == root && r.surface != null) {
+                r.surface.parentSurfaceChanged();
+            }
+        }
+    }
+
+    private int indexOf(View view) {
+        for (int i = 0, n = mWindows.size(); i < n; i++) {
+            if (mWindows.get(i).view == view) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private Record recordOf(ViewRoot root) {
+        for (int i = 0, n = mWindows.size(); i < n; i++) {
+            if (mWindows.get(i).root == root) {
+                return mWindows.get(i);
+            }
+        }
+        return null;
+    }
+
+    private Record parentOf(WindowManager.LayoutParams wparams, Window parentWindow) {
+        if (wparams.token != null) {
+            for (int i = mWindows.size() - 1; i >= 0; i--) {
+                Record r = mWindows.get(i);
+                if (r.root.getWindowToken() == wparams.token) {
+                    return r;
+                }
+            }
+        }
+        if (parentWindow != null) {
+            final View decor = parentWindow.peekDecorView();
+            final int i = decor != null ? indexOf(decor) : -1;
+            return i >= 0 ? mWindows.get(i) : null;
+        }
+        for (int i = mWindows.size() - 1; i >= 0; i--) {
+            if (mWindows.get(i).isActivity()) {
+                return mWindows.get(i);
+            }
+        }
+        return null;
+    }
+
+    /** Gives the windows waiting for {@code activity}'s window their parent, above it. */
+    private void adoptPending(Record activity) {
+        for (Object o : mWindows.toArray()) {
+            Record r = (Record) o;
+            if (r.pendingParent != null && r.pendingParent.peekDecorView() == activity.view) {
+                r.pendingParent = null;
+                r.parent = activity;
+                mWindows.remove(r);
+                mWindows.add(r);
+                r.root.setWindowParams(r.params, activity.root);
+                r.surface.setParent(activity.root);
+            }
+        }
+    }
+
+    /** The compositor closed a sub-window's surface: Back for a dialog, else an outside touch. */
+    private void closeRequested(Record r, int kind) {
+        if (kind == SubWindow.DIALOG) {
+            final long now = SystemClock.uptimeMillis();
+            r.root.dispatchKey(new KeyEvent(now, now, KeyEvent.ACTION_DOWN,
+                    KeyEvent.KEYCODE_BACK, 0));
+            r.root.dispatchKey(new KeyEvent(now, now, KeyEvent.ACTION_UP,
+                    KeyEvent.KEYCODE_BACK, 0));
+        } else {
+            sendOutside(r);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Focus and input policy
+
+    /**
+     * Gives window focus to the topmost focusable window while any window has the
+     * compositor's keyboard focus. Returns false when no window is registered (the caller
+     * applies its own focus).
+     */
+    public boolean updateWindowFocus() {
+        if (mWindows.isEmpty()) {
+            return false;
+        }
+        boolean appFocused = false;
+        for (int i = 0, n = mWindows.size(); i < n; i++) {
+            appFocused |= mWindows.get(i).root.isSurfaceFocused();
+        }
+        final Record target = topFocusable();
+        for (Object o : mWindows.toArray()) {
+            Record r = (Record) o;
+            r.root.applyWindowFocus(appFocused && r == target);
+        }
+        return true;
+    }
+
+    private Record topFocusable() {
+        for (int i = mWindows.size() - 1; i >= 0; i--) {
+            Record r = mWindows.get(i);
+            if (r.focusable() && !r.removing) {
+                return r;
+            }
+        }
+        return null;
+    }
+
+    /** Where a key the compositor delivered to {@code received} goes. */
+    public ViewRoot keyTarget(ViewRoot received) {
+        if (recordOf(received) == null) {
+            return received;
+        }
+        final Record top = topFocusable();
+        return top != null ? top.root : received;
+    }
+
+    /**
+     * A press on {@code target}: windows above it that watch outside touches get
+     * {@code ACTION_OUTSIDE}, and so does the first touch-modal window above it, which
+     * consumes the press (returns true).
+     */
+    public boolean dispatchOutsideTouch(ViewRoot target) {
+        final int t = mWindows.indexOf(recordOf(target));
+        if (t < 0) {
+            return false;
+        }
+        final Object[] above = mWindows.subList(t + 1, mWindows.size()).toArray();
+        for (int i = above.length - 1; i >= 0; i--) {
+            final Record r = (Record) above[i];
+            if (!mWindows.contains(r)) {
+                continue;
+            }
+            final boolean modal = r.touchModal();
+            if (modal || (r.params.flags
+                    & WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH) != 0) {
+                sendOutside(r);
+            }
+            if (modal) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether a touch-modal window is above {@code target} (scrolls there go nowhere). */
+    public boolean isTouchBlocked(ViewRoot target) {
+        final int t = mWindows.indexOf(recordOf(target));
+        for (int i = mWindows.size() - 1; t >= 0 && i > t; i--) {
+            if (mWindows.get(i).touchModal()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void sendOutside(Record r) {
+        final long now = SystemClock.uptimeMillis();
+        final MotionEvent ev = MotionEvent.obtain(now, now, MotionEvent.ACTION_OUTSIDE, 0, 0, 0);
+        try {
+            r.root.dispatchTouch(ev);
+        } finally {
+            ev.recycle();
+        }
+    }
+}

@@ -41,6 +41,11 @@ public abstract class Window {
     private int mLocalFeatures;
     private int mFlags;
     private int mForcedWindowFlags;
+    private final android.view.WindowManager.LayoutParams mWindowAttributes =
+            new android.view.WindowManager.LayoutParams();
+    private android.view.WindowManager mWindowManager;
+    private boolean mCloseOnTouchOutside;
+    private boolean mSetCloseOnTouchOutside;
 
     public Window(android.content.Context context) {
         mContext = context;
@@ -103,6 +108,57 @@ public abstract class Window {
     public void setFlags(int flags, int mask) {
         mForcedWindowFlags |= mask;
         mFlags = (mFlags & ~mask) | (flags & mask);
+        final android.view.WindowManager.LayoutParams attrs = getAttributes();
+        attrs.flags = (attrs.flags & ~mask) | (flags & mask);
+        dispatchWindowAttributesChanged(attrs);
+    }
+
+    /** Tells the callback the attributes changed, which applies them to the shown window. */
+    protected void dispatchWindowAttributesChanged(android.view.WindowManager.LayoutParams attrs) {
+        if (mCallback != null) {
+            mCallback.onWindowAttributesChanged(attrs);
+        }
+    }
+
+    /** Dialogs: whether a touch outside the window closes it (AOSP hidden API). */
+    @droiduin.Internal
+    public void setCloseOnTouchOutside(boolean close) {
+        mCloseOnTouchOutside = close;
+        mSetCloseOnTouchOutside = true;
+    }
+
+    @droiduin.Internal
+    public void setCloseOnTouchOutsideIfNotSet(boolean close) {
+        if (!mSetCloseOnTouchOutside) {
+            mCloseOnTouchOutside = close;
+            mSetCloseOnTouchOutside = true;
+        }
+    }
+
+    /** Whether touches outside the window (and Escape) close it. */
+    @droiduin.Internal
+    public boolean shouldCloseOnTouchOutside() {
+        return mCloseOnTouchOutside;
+    }
+
+    /** Whether {@code event} is a touch outside the window that should close it. */
+    @droiduin.Internal
+    public boolean shouldCloseOnTouch(android.content.Context context,
+            android.view.MotionEvent event) {
+        final boolean outside = event.getAction() == android.view.MotionEvent.ACTION_OUTSIDE
+                || (event.getAction() == android.view.MotionEvent.ACTION_UP
+                        && isOutOfBounds(context, event));
+        return mCloseOnTouchOutside && peekDecorView() != null && outside;
+    }
+
+    private boolean isOutOfBounds(android.content.Context context,
+            android.view.MotionEvent event) {
+        final int x = (int) event.getX();
+        final int y = (int) event.getY();
+        final int slop = android.view.ViewConfiguration.get(context).getScaledWindowTouchSlop();
+        final android.view.View decor = getDecorView();
+        return x < -slop || y < -slop || x > decor.getWidth() + slop
+                || y > decor.getHeight() + slop;
     }
 
     public void addFlags(int flags) {
@@ -137,7 +193,7 @@ public abstract class Window {
         return mAllowReturnTransitionOverlap;
     }
     public final android.view.WindowManager.LayoutParams getAttributes() {
-        throw new droiduin.NotImplemented("android.view.Window#getAttributes()");
+        return mWindowAttributes;
     }
     public int getColorMode() {
         throw new droiduin.NotImplemented("android.view.Window#getColorMode()");
@@ -215,7 +271,7 @@ public abstract class Window {
     }
     public abstract int getVolumeControlStream();
     public android.view.WindowManager getWindowManager() {
-        throw new droiduin.NotImplemented("android.view.Window#getWindowManager()");
+        return mWindowManager;
     }
     public final android.content.res.TypedArray getWindowStyle() {
         throw new droiduin.NotImplemented("android.view.Window#getWindowStyle()");
@@ -272,14 +328,15 @@ public abstract class Window {
         mAllowReturnTransitionOverlap = p0;
     }
     public void setAttributes(android.view.WindowManager.LayoutParams p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setAttributes(android.view.WindowManager.LayoutParams)");
+        mWindowAttributes.copyFrom(p0);
+        dispatchWindowAttributesChanged(mWindowAttributes);
     }
     public void setBackgroundBlurRadius(int p0) {
         throw new droiduin.NotImplemented("android.view.Window#setBackgroundBlurRadius(int)");
     }
     public abstract void setBackgroundDrawable(android.graphics.drawable.Drawable p0);
     public void setBackgroundDrawableResource(int p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setBackgroundDrawableResource(int)");
+        setBackgroundDrawable(mContext.getDrawable(p0));
     }
     public abstract void setChildDrawable(int p0, android.graphics.drawable.Drawable p1);
     public abstract void setChildInt(int p0, int p1);
@@ -306,7 +363,9 @@ public abstract class Window {
         throw new droiduin.NotImplemented("android.view.Window#setDesiredHdrHeadroom(float)");
     }
     public void setDimAmount(float p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setDimAmount(float)");
+        // No dim layer behind dialogs; the amount is only recorded.
+        mWindowAttributes.dimAmount = p0;
+        dispatchWindowAttributesChanged(mWindowAttributes);
     }
     public void setElevation(float p0) {
         throw new droiduin.NotImplemented("android.view.Window#setElevation(float)");
@@ -332,7 +391,8 @@ public abstract class Window {
         throw new droiduin.NotImplemented("android.view.Window#setFrameRatePowerSavingsBalanced(boolean)");
     }
     public void setGravity(int p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setGravity(int)");
+        mWindowAttributes.gravity = p0;
+        dispatchWindowAttributesChanged(mWindowAttributes);
     }
     public final void setHideOverlayWindows(boolean p0) {
         throw new droiduin.NotImplemented("android.view.Window#setHideOverlayWindows(boolean)");
@@ -341,7 +401,9 @@ public abstract class Window {
         throw new droiduin.NotImplemented("android.view.Window#setIcon(int)");
     }
     public void setLayout(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.Window#setLayout(int,int)");
+        mWindowAttributes.width = p0;
+        mWindowAttributes.height = p1;
+        dispatchWindowAttributesChanged(mWindowAttributes);
     }
     public void setLocalFocus(boolean p0, boolean p1) {
         throw new droiduin.NotImplemented("android.view.Window#setLocalFocus(boolean,boolean)");
@@ -409,7 +471,8 @@ public abstract class Window {
         mTransitionManager = p0;
     }
     public void setType(int p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setType(int)");
+        mWindowAttributes.type = p0;
+        dispatchWindowAttributesChanged(mWindowAttributes);
     }
     public void setUiOptions(int p0) {
         throw new droiduin.NotImplemented("android.view.Window#setUiOptions(int)");
@@ -419,10 +482,13 @@ public abstract class Window {
     }
     public abstract void setVolumeControlStream(int p0);
     public void setWindowManager(android.view.WindowManager p0, android.os.IBinder p1, String p2) {
-        throw new droiduin.NotImplemented("android.view.Window#setWindowManager(android.view.WindowManager,android.os.IBinder,java.lang.String)");
+        setWindowManager(p0, p1, p2, false);
     }
     public void setWindowManager(android.view.WindowManager p0, android.os.IBinder p1, String p2, boolean p3) {
-        throw new droiduin.NotImplemented("android.view.Window#setWindowManager(android.view.WindowManager,android.os.IBinder,java.lang.String,boolean)");
+        if (p0 == null) {
+            p0 = new android.view.WindowManagerImpl(mContext);
+        }
+        mWindowManager = ((android.view.WindowManagerImpl) p0).createLocalWindowManager(this);
     }
     public abstract boolean superDispatchGenericMotionEvent(android.view.MotionEvent p0);
     public abstract boolean superDispatchKeyEvent(android.view.KeyEvent p0);

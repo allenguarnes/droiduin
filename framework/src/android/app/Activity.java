@@ -32,7 +32,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#closeContextMenu()");
     }
     public void closeOptionsMenu() {
-        throw new droiduin.NotImplemented("android.app.Activity#closeOptionsMenu()");
+        mWindow.closePanel(android.view.Window.FEATURE_OPTIONS_PANEL);
     }
     public android.app.PendingIntent createPendingResult(int p0, android.content.Intent p1, int p2) {
         throw new droiduin.NotImplemented("android.app.Activity#createPendingResult(int,android.content.Intent,int)");
@@ -192,7 +192,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#getMediaController()");
     }
     public android.view.MenuInflater getMenuInflater() {
-        throw new droiduin.NotImplemented("android.app.Activity#getMenuInflater()");
+        return new android.view.MenuInflater(this);
     }
     public android.window.OnBackInvokedDispatcher getOnBackInvokedDispatcher() {
         return getWindow().getOnBackInvokedDispatcher();
@@ -237,7 +237,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return mWindow;
     }
     public android.view.WindowManager getWindowManager() {
-        throw new droiduin.NotImplemented("android.app.Activity#getWindowManager()");
+        return mWindow.getWindowManager();
     }
     public boolean hasWindowFocus() {
         android.view.View decor = mWindow != null ? mWindow.peekDecorView() : null;
@@ -329,7 +329,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void onContentChanged() {
     }
     public boolean onContextItemSelected(android.view.MenuItem p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onContextItemSelected(android.view.MenuItem)");
+        return false;
     }
     public void onContextMenuClosed(android.view.Menu p0) {
         throw new droiduin.NotImplemented("android.app.Activity#onContextMenuClosed(android.view.Menu)");
@@ -357,10 +357,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#onCreateNavigateUpTaskStack(android.app.TaskStackBuilder)");
     }
     public boolean onCreateOptionsMenu(android.view.Menu p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onCreateOptionsMenu(android.view.Menu)");
+        return true;
     }
     public boolean onCreatePanelMenu(int p0, android.view.Menu p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onCreatePanelMenu(int,android.view.Menu)");
+        return p0 == android.view.Window.FEATURE_OPTIONS_PANEL && onCreateOptionsMenu(p1);
     }
     public android.view.View onCreatePanelView(int p0) {
         throw new droiduin.NotImplemented("android.app.Activity#onCreatePanelView(int)");
@@ -425,10 +425,17 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#onLowMemory()");
     }
     public boolean onMenuItemSelected(int p0, android.view.MenuItem p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onMenuItemSelected(int,android.view.MenuItem)");
+        switch (p0) {
+            case android.view.Window.FEATURE_OPTIONS_PANEL:
+                return onOptionsItemSelected(p1);
+            case android.view.Window.FEATURE_CONTEXT_MENU:
+                return onContextItemSelected(p1);
+            default:
+                return false;
+        }
     }
     public boolean onMenuOpened(int p0, android.view.Menu p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onMenuOpened(int,android.view.Menu)");
+        return true;
     }
     public void onMultiWindowModeChanged(boolean p0, android.content.res.Configuration p1) {
         throw new droiduin.NotImplemented("android.app.Activity#onMultiWindowModeChanged(boolean,android.content.res.Configuration)");
@@ -448,13 +455,14 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         onNewIntent(intent);
     }
     public boolean onOptionsItemSelected(android.view.MenuItem p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onOptionsItemSelected(android.view.MenuItem)");
+        return false;
     }
     public void onOptionsMenuClosed(android.view.Menu p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onOptionsMenuClosed(android.view.Menu)");
     }
     public void onPanelClosed(int p0, android.view.Menu p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onPanelClosed(int,android.view.Menu)");
+        if (p0 == android.view.Window.FEATURE_OPTIONS_PANEL) {
+            onOptionsMenuClosed(p1);
+        }
     }
     protected void onPause() {
         dispatch(PAUSED, null);
@@ -494,10 +502,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#onPrepareNavigateUpTaskStack(android.app.TaskStackBuilder)");
     }
     public boolean onPrepareOptionsMenu(android.view.Menu p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onPrepareOptionsMenu(android.view.Menu)");
+        return true;
     }
     public boolean onPreparePanel(int p0, android.view.View p1, android.view.Menu p2) {
-        throw new droiduin.NotImplemented("android.app.Activity#onPreparePanel(int,android.view.View,android.view.Menu)");
+        return p0 != android.view.Window.FEATURE_OPTIONS_PANEL || onPrepareOptionsMenu(p2);
     }
     public void onProvideAssistContent(android.app.assist.AssistContent p0) {
         throw new droiduin.NotImplemented("android.app.Activity#onProvideAssistContent(android.app.assist.AssistContent)");
@@ -583,7 +591,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#onVisibleBehindCanceled()");
     }
     public void onWindowAttributesChanged(android.view.WindowManager.LayoutParams p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onWindowAttributesChanged(android.view.WindowManager.LayoutParams)");
+        android.view.View decor = mWindow != null ? mWindow.peekDecorView() : null;
+        if (decor != null && decor.getParent() != null) {
+            getWindowManager().updateViewLayout(decor, p0);
+        }
     }
     public void onWindowFocusChanged(boolean p0) {
     }
@@ -597,7 +608,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#openContextMenu(android.view.View)");
     }
     public void openOptionsMenu() {
-        throw new droiduin.NotImplemented("android.app.Activity#openOptionsMenu()");
+        mWindow.openPanel(android.view.Window.FEATURE_OPTIONS_PANEL, null);
     }
     public void overrideActivityTransition(int p0, int p1, int p2) {
         throw new droiduin.NotImplemented("android.app.Activity#overrideActivityTransition(int,int,int)");
@@ -992,6 +1003,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mHandler = new android.os.Handler(android.os.Looper.getMainLooper());
         mWindow = new droiduin.view.PhoneWindow(this);
         mWindow.setCallback(this);
+        mWindow.setWindowManager(null, null, null);
     }
 
     final void performCreate(android.os.Bundle icicle) {
@@ -1044,12 +1056,20 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         }
     }
 
-    /** Adds the decor view to a window root (AOSP: WindowManager.addView after resume). */
+    /** Adds the decor view as the Activity's window (AOSP: WindowManager.addView after resume). */
     private void makeVisible() {
-        android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
-        mViewRoot = new droiduin.view.ViewRoot(mWindow.getDecorView(), metrics.widthPixels,
-                metrics.heightPixels);
-        mViewRoot.attach();
+        android.view.WindowManager.LayoutParams attrs = mWindow.getAttributes();
+        attrs.type = android.view.WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
+        getWindowManager().addView(mWindow.getDecorView(), attrs);
+        mViewRoot = (droiduin.view.ViewRoot) mWindow.getDecorView().getParent();
+    }
+
+    @Override
+    public Object getSystemService(String name) {
+        if (WINDOW_SERVICE.equals(name) && mWindow != null) {
+            return mWindow.getWindowManager();
+        }
+        return super.getSystemService(name);
     }
 
     final void performPause() {

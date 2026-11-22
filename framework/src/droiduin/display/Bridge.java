@@ -1,15 +1,25 @@
 package droiduin.display;
 
 import android.os.Looper;
+import android.view.WindowManagerGlobal;
+
+import droiduin.view.ViewRoot;
 
 /**
  * The main thread's Wayland connection (Rust {@code natives/display.rs}). The display fd sits
  * in the main Looper's epoll; when it is readable, the Looper's {@code nativePollOnce} reads
  * the events and calls the static {@code on*} methods below, which route them to their
- * {@link Window}. All calls happen on the main thread.
+ * {@link Surface}: an Activity {@link Window} or a {@link SubWindow}. All calls happen on the
+ * main thread.
+ *
+ * <p>Input goes through the app's window stack ({@link WindowManagerGlobal}) first, as
+ * Android's input dispatcher does: keys go to the topmost focusable window, whichever surface
+ * the compositor gave keyboard focus to, and a press on a window below a touch-modal one
+ * (a dialog or focusable popup) becomes an outside touch for that window and is consumed,
+ * with the rest of its gesture.
  */
 final class Bridge {
-    private static Window[] sWindows = new Window[0];
+    private static Surface[] sWindows = new Surface[0];
 
     /** Key repeat from the seat ({@code wl_keyboard.repeat_info}); rate 0 = no repeat. */
     static int sRepeatRate = 25;
@@ -25,13 +35,71 @@ final class Bridge {
     /** Destroys every window and closes the connection; before the Looper quits. */
     static void disconnect() {
         nDisconnect();
-        sWindows = new Window[0];
+        sWindows = new Surface[0];
     }
 
     /** Opens a toplevel for {@code window}; returns its id, or -1. */
     static int createWindow(Window window, String title, String appId, int widthDp,
             int heightDp) {
-        int id = nCreateWindow(title, appId, widthDp, heightDp);
+        return register(nCreateWindow(title, appId, widthDp, heightDp), window);
+    }
+
+    /** Opens a dialog toplevel of window {@code parent}, sized in px; returns its id, or -1. */
+    static int createDialog(SubWindow window, int parent, String title, String appId,
+            int width, int height, boolean modal) {
+        return register(nCreateDialog(parent, title, appId, width, height, modal), window);
+    }
+
+    /**
+     * Opens a popup of window {@code parent}. {@code place} is the positioner: anchor rect
+     * x, y, width, height, anchor, gravity (xdg_positioner enum values), offset x, y, all px.
+     * {@code flags}: 1 grab, 2 no input. Returns its id, or -1.
+     */
+    static int createPopup(SubWindow window, int parent, int[] place, int width, int height,
+            int flags) {
+        return register(nCreatePopup(parent, place[0], place[1], place[2], place[3], place[4],
+                place[5], place[6], place[7], width, height, flags), window);
+    }
+
+    /** Moves or resizes a popup; {@code place} as for {@link #createPopup}. */
+    static boolean reposition(int id, int[] place, int width, int height) {
+        return nReposition(id, place[0], place[1], place[2], place[3], place[4], place[5],
+                place[6], place[7], width, height);
+    }
+
+    /** Resizes a dialog toplevel to {@code width} x {@code height} px. */
+    static boolean resize(int id, int width, int height) {
+        return nResize(id, width, height);
+    }
+
+    /** Destroys a sub-window surface (and, natively, any still open on top of it). */
+    static void destroy(int id) {
+        if (window(id) != null) {
+            sWindows[id] = null;
+            nDestroy(id);
+        }
+    }
+
+    /** The id of {@code surface}, or -1 if it has none. */
+    static int idOf(Surface surface) {
+        for (int i = 0; surface != null && i < sWindows.length; i++) {
+            if (sWindows[i] == surface) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static Surface surfaceOf(ViewRoot root) {
+        for (Surface s : sWindows) {
+            if (s != null && s.root() == root) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    private static int register(int id, Surface window) {
         if (id >= 0) {
             if (id >= sWindows.length) {
                 sWindows = java.util.Arrays.copyOf(sWindows, id + 1);
@@ -51,7 +119,7 @@ final class Bridge {
         return nSubmit(window, picture);
     }
 
-    private static Window window(int id) {
+    private static Surface window(int id) {
         return id >= 0 && id < sWindows.length ? sWindows[id] : null;
     }
 
@@ -59,15 +127,23 @@ final class Bridge {
 
     private static void onConfigure(int id, int width, int height, float density,
             boolean activated) {
-        Window w = window(id);
+        Surface w = window(id);
         if (w != null) {
             w.onConfigure(width, height, density);
         }
     }
 
-    private static void onFrame(int id) {
-        Window w = window(id);
+    private static void onPosition(int id, int x, int y) {
+        Surface w = window(id);
         if (w != null) {
+            w.onPosition(x, y);
+        }
+    }
+
+    private static void onFrame(int id) {
+        Surface w = window(id);
+        if (w != null) {
+            w.mapped = true;
             w.onFrame();
         }
     }
@@ -75,21 +151,21 @@ final class Bridge {
     /** Window {@code -1}: the connection is gone, and with it every window. */
     private static void onClose(int id) {
         if (id < 0) {
-            for (Window w : sWindows.clone()) {
+            for (Surface w : sWindows.clone()) {
                 if (w != null) {
                     w.onClose();
                 }
             }
             return;
         }
-        Window w = window(id);
+        Surface w = window(id);
         if (w != null) {
             w.onClose();
         }
     }
 
     private static void onFocus(int id, boolean focused) {
-        Window w = window(id);
+        Surface w = window(id);
         if (w != null) {
             w.onFocus(focused);
         }
@@ -97,8 +173,8 @@ final class Bridge {
 
     /** {@code kind}: 0 enter, 1 leave, 2 motion, 3 button down, 4 button up. */
     private static void onPointer(int id, int kind, float x, float y, int button) {
-        Window w = window(id);
-        if (w != null) {
+        Surface w = window(id);
+        if (w != null && !blocked(w, kind == 3, kind == 4, kind == 2)) {
             w.input().pointer(w.root(), kind, x, y, button);
         }
     }
@@ -109,16 +185,16 @@ final class Bridge {
      */
     private static void onScroll(int id, float x, float y, float dx, float dy, int stepsX,
             int stepsY) {
-        Window w = window(id);
-        if (w != null) {
+        Surface w = window(id);
+        if (w != null && !WindowManagerGlobal.getInstance().isTouchBlocked(w.root())) {
             w.input().scroll(w.root(), x, y, dx, dy, stepsX, stepsY);
         }
     }
 
     /** {@code kind}: 0 down, 1 motion, 2 up, 3 cancel (all points). */
     private static void onTouch(int id, int kind, int pointer, float x, float y) {
-        Window w = window(id);
-        if (w != null) {
+        Surface w = window(id);
+        if (w != null && !blocked(w, kind == 0, kind == 2 || kind == 3, kind == 1)) {
             w.input().touch(w.root(), kind, pointer, x, y);
         }
     }
@@ -126,10 +202,37 @@ final class Bridge {
     /** {@code unicode} is -1 when the layout produced no printable character. */
     private static void onKey(int id, boolean pressed, int keyCode, int scanCode, int metaState,
             int unicode) {
-        Window w = window(id);
-        if (w != null) {
+        Surface w = window(id);
+        if (w == null) {
+            return;
+        }
+        ViewRoot target = WindowManagerGlobal.getInstance().keyTarget(w.root());
+        Surface t = target != w.root() ? surfaceOf(target) : null;
+        if (t != null) {
+            t.input().key(target, pressed, keyCode, scanCode, metaState, unicode);
+        } else {
             w.input().key(w.root(), pressed, keyCode, scanCode, metaState, unicode);
         }
+    }
+
+    /**
+     * Whether a press, release or drag on {@code w} is swallowed: a press below a touch-modal
+     * window is delivered to that window as an outside touch instead, and the rest of the
+     * gesture is dropped.
+     */
+    private static boolean blocked(Surface w, boolean down, boolean up, boolean move) {
+        if (down) {
+            w.blockedGesture = w.root() != null
+                    && WindowManagerGlobal.getInstance().dispatchOutsideTouch(w.root());
+            return w.blockedGesture;
+        }
+        if (w.blockedGesture && (up || move)) {
+            if (up) {
+                w.blockedGesture = false;
+            }
+            return true;
+        }
+        return false;
     }
 
     private static void onRepeatInfo(int rate, int delayMs) {
@@ -147,4 +250,19 @@ final class Bridge {
     private static native void nPoll(int timeoutMs);
 
     private static native boolean nSubmit(int window, long picture);
+
+    private static native int nCreateDialog(int parent, String title, String appId, int width,
+            int height, boolean modal);
+
+    private static native int nCreatePopup(int parent, int anchorX, int anchorY,
+            int anchorWidth, int anchorHeight, int anchor, int gravity, int offsetX, int offsetY,
+            int width, int height, int flags);
+
+    private static native boolean nReposition(int id, int anchorX, int anchorY,
+            int anchorWidth, int anchorHeight, int anchor, int gravity, int offsetX, int offsetY,
+            int width, int height);
+
+    private static native boolean nResize(int id, int width, int height);
+
+    private static native void nDestroy(int id);
 }
