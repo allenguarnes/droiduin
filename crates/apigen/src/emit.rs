@@ -2,7 +2,10 @@
 //! inside their enclosing class. Method and constructor bodies throw
 //! `droiduin.NotImplemented` with the member's erased signature; a
 //! constructor that passes default arguments to `super(...)` throws it from
-//! the first argument instead. Interface default methods returning `void`
+//! the first argument instead. Exception constructors that take only a message
+//! and cause forward them to the superclass (see
+//! [`Hierarchy::forwards_to_super`]), and an abstract class's no-arg
+//! constructor is empty. Interface default methods returning `void`
 //! get an empty body: callback interfaces rely on no-op defaults. Files are
 //! rendered and written in parallel.
 
@@ -310,12 +313,19 @@ impl<'a> Writer<'_, '_, 'a> {
             args.write(&format!("{qname}#<init>()"), &mut self.out);
             self.out.push_str(");\n");
         }
+        self.init_finals(c, depth + 1);
+        self.indent(depth);
+        self.out.push_str("}\n");
+    }
+
+    /// Assigns defaults to `c`'s final instance fields, as a non-throwing constructor must.
+    fn init_finals(&mut self, c: &Class<'_>, depth: usize) {
         for f in c
             .fields
             .iter()
             .filter(|f| f.mods.has(Mods::FINAL) && !f.mods.has(Mods::STATIC))
         {
-            self.indent(depth + 1);
+            self.indent(depth);
             let v = if f.ty.is_primitive() {
                 default_value(f.ty.name)
             } else {
@@ -323,8 +333,6 @@ impl<'a> Writer<'_, '_, 'a> {
             };
             writeln!(self.out, "this.{} = {v};", f.name).unwrap();
         }
-        self.indent(depth);
-        self.out.push_str("}\n");
     }
 
     fn throws(&mut self, own: &[Type<'_>], extra: &[String]) {
@@ -432,6 +440,31 @@ impl<'a> Writer<'_, '_, 'a> {
             }
         }
         sig.push(')');
+        // An abstract class's no-arg constructor does nothing: apps and Droiduin subclass
+        // such bases, and their unimplemented methods still throw.
+        let abstract_noarg = sup.is_some_and(|s| s.args.is_none())
+            && owner.mods.has(Mods::ABSTRACT)
+            && m.params.is_empty();
+        if abstract_noarg {
+            self.init_finals(owner, depth + 1);
+            self.indent(depth);
+            self.out.push_str("}\n");
+            return;
+        }
+        if sup.is_some() && self.hier.forwards_to_super(owner, m) {
+            self.indent(depth + 1);
+            self.out.push_str("super(");
+            for i in 0..m.params.len() {
+                if i > 0 {
+                    self.out.push_str(", ");
+                }
+                write!(self.out, "p{i}").unwrap();
+            }
+            self.out.push_str(");\n");
+            self.indent(depth);
+            self.out.push_str("}\n");
+            return;
+        }
         if let Some(args) = sup.and_then(|s| s.args.as_ref()) {
             self.indent(depth + 1);
             self.out.push_str("super(");

@@ -18,8 +18,14 @@ public final class AppResources {
      */
     public static Resources load(String apkPath, String frameworkResPath, DisplayMetrics metrics)
             throws IOException {
+        return load(apkPath, frameworkResPath, metrics, configuration(metrics));
+    }
+
+    /** Loads the two APKs configured for {@code config}. */
+    public static Resources load(String apkPath, String frameworkResPath, DisplayMetrics metrics,
+            Configuration config) throws IOException {
         AssetManager assets = AssetManager.openApks(frameworkResPath, apkPath);
-        return new Resources(assets, metrics, configuration(metrics));
+        return new Resources(assets, metrics, config);
     }
 
     /** The device configuration of a desktop window with {@code metrics}. */

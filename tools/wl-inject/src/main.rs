@@ -187,6 +187,7 @@ fn run_step(s: &mut Session, step: &Step, log: Option<&Path>) -> Result<(), Stri
                 return Err(format!("cage exited with {status}"));
             }
         }
+        Step::Resize(w, h) => s.resize(*w, *h)?,
         Step::Screenshot(path) => {
             let img = s.capture()?;
             write_png(path, &img).map_err(|e| format!("{}: {e}", path.display()))?;

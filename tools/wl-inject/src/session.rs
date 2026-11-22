@@ -11,7 +11,7 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec};
-use wayland_client::globals::{BindError, GlobalList, GlobalListContents, registry_queue_init};
+use wayland_client::globals::{BindError, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_pointer::{Axis, AxisSource, ButtonState};
 use wayland_client::protocol::{
     wl_buffer, wl_keyboard, wl_output, wl_registry, wl_seat, wl_shm, wl_shm_pool,
@@ -81,6 +81,7 @@ pub struct Session {
     keyboard: ZwpVirtualKeyboardV1,
     keymap: Keymap,
     start: Instant,
+    output_manager: ZwlrOutputManagerV1,
 }
 
 #[derive(Default)]
@@ -138,6 +139,9 @@ impl Session {
             .bind(&qh, 1..=3, ())
             .map_err(bind_err("zwlr_foreign_toplevel_manager_v1"))?;
 
+        let output_manager: ZwlrOutputManagerV1 = globals
+            .bind(&qh, 1..=4, ())
+            .map_err(bind_err("zwlr_output_manager_v1"))?;
         let pointer = pointers.create_virtual_pointer(Some(&seat), &qh, ());
         let keyboard = keyboards.create_virtual_keyboard(&seat, &qh, ());
         let keymap = Keymap::us()?;
@@ -155,25 +159,28 @@ impl Session {
             keyboard,
             keymap,
             start: Instant::now(),
+            output_manager,
         };
         s.queue.roundtrip(&mut s.state).map_err(wl_err)?;
         if size.is_some() || scale.is_some() {
-            s.configure_output(&globals, size, scale)?;
+            s.configure_output(size, scale)?;
         }
         s.cage.release()?;
         s.wait_until("the app to map a toplevel", MAP_TIMEOUT, |st| st.mapped)?;
         Ok(s)
     }
 
+    /// Changes the output mode to `w`x`h` pixels; the app's window follows.
+    pub fn resize(&mut self, w: i32, h: i32) -> Result<(), String> {
+        self.configure_output(Some((w, h)), None)
+    }
+
     fn configure_output(
         &mut self,
-        globals: &GlobalList,
         size: Option<(i32, i32)>,
         scale: Option<f64>,
     ) -> Result<(), String> {
-        let manager: ZwlrOutputManagerV1 = globals
-            .bind(&self.qh, 1..=4, ())
-            .map_err(|e| format!("cage lacks zwlr_output_manager_v1: {e}"))?;
+        self.state.config_ok = None;
         self.wait_until("output heads", EVENT_TIMEOUT, |st| {
             st.output_serial.is_some()
         })?;
@@ -183,7 +190,11 @@ impl Session {
                 self.state.heads.len()
             ));
         };
-        let config = manager.create_configuration(self.state.output_serial.unwrap(), &self.qh, ());
+        let config = self.output_manager.create_configuration(
+            self.state.output_serial.unwrap(),
+            &self.qh,
+            (),
+        );
         let ch = config.enable_head(head, &self.qh, ());
         if let Some((w, h)) = size {
             ch.set_custom_mode(w, h, 0);

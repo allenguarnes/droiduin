@@ -238,6 +238,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         }
         if (preventRequestLayout) {
             child.mLayoutParams = params;
+            child.resolveLayoutParams();
         } else {
             child.setLayoutParams(params);
         }
@@ -468,6 +469,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
 
     protected void attachViewToParent(android.view.View child, int index, android.view.ViewGroup.LayoutParams params) {
         child.mLayoutParams = params;
+        child.resolveLayoutParams();
         if (index < 0) {
             index = mChildrenCount;
         }
@@ -2115,8 +2117,10 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     public int getLayoutMode() {
         return mLayoutMode;
     }
+    private android.animation.LayoutTransition mTransition;
+
     public android.animation.LayoutTransition getLayoutTransition() {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#getLayoutTransition()");
+        return mTransition;
     }
     public android.view.ViewGroupOverlay getOverlay() {
         throw new droiduin.NotImplemented("android.view.ViewGroup#getOverlay()");
@@ -2192,7 +2196,8 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         }
     }
     public void setLayoutTransition(android.animation.LayoutTransition p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#setLayoutTransition(android.animation.LayoutTransition)");
+        // Stored; add/remove/layout changes do not run the transition's animators yet.
+        mTransition = p0;
     }
     @Deprecated public void setPersistentDrawingCache(int p0) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#setPersistentDrawingCache(int)");

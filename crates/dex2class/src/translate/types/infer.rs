@@ -58,6 +58,7 @@ fn set(f: &mut [RegType], r: Reg, v: RegType) -> Msg<()> {
 
 struct Ctx<'a> {
     dex: &'a Dex,
+    insns: &'a [(Addr, Insn)],
     class: TypeId,
     /// Category of the return type.
     ret: u8,
@@ -271,7 +272,9 @@ impl Ctx<'_> {
                     // Initializes every copy of the receiver.
                     let from = f[args[0] as usize].ref_type;
                     let to = match from {
-                        Some(RefType::Uninit(_)) => RefType::Known(TypeId(m.class)),
+                        Some(RefType::Uninit(a)) => RefType::Known(TypeId(
+                            new_instance_class(self.insns, a).unwrap_or(m.class),
+                        )),
                         Some(RefType::UninitThis) => RefType::Known(self.class),
                         _ => return Ok(r),
                     };
@@ -386,6 +389,7 @@ pub fn infer(
 
     let mut ctx = Ctx {
         dex,
+        insns,
         class: TypeId(class_ty),
         ret: type_cat(dex, proto.return_type),
         catch: Vec::new(),
@@ -891,6 +895,30 @@ mod tests {
         };
         assert_eq!(desc(2), "[Ljava/lang/String;");
         assert_eq!(desc(3), "Ljava/lang/String;");
+    }
+
+    #[test]
+    fn superclass_init_on_new_instance_initializes_as_the_new_class() {
+        // R8 output: `new-instance C` initialized by `Object.<init>` (C's trivial
+        // constructor was inlined away). The receiver becomes a C, not an Object.
+        let mut s = setup(&[], "V", 1);
+        let obj = ty(&mut s.0, "Ljava/lang/Object;");
+        let c = ty(&mut s.0, "LC;");
+        let init = init(&mut s.0, obj);
+        let t = run(
+            &s,
+            vec![
+                NewInstance { dst: 0, ty: c },
+                Invoke {
+                    kind: InvokeKind::Direct,
+                    method: init,
+                    args: vec![0],
+                },
+                ReturnVoid,
+            ],
+        )
+        .unwrap();
+        assert_eq!(reg(&t, 2, 0), known(c));
     }
 
     #[test]

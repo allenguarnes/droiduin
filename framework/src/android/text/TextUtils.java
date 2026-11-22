@@ -1,0 +1,606 @@
+/*
+ * Copyright (C) 2006 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Derived from AOSP frameworks/base/core/java/android/text/TextUtils.java @ android-15.0.0_r36
+
+package android.text;
+
+import android.text.style.ReplacementSpan;
+import android.view.View;
+
+import java.util.Iterator;
+import java.util.Locale;
+
+import libcore.util.EmptyArray;
+
+/**
+ * Text helpers: the pure string and span utilities from AOSP. Ellipsizing, caps modes,
+ * parceling and presentation helpers stay {@link droiduin.NotImplemented}.
+ */
+public class TextUtils {
+    public static final int CAP_MODE_CHARACTERS = 4096;
+    public static final int CAP_MODE_SENTENCES = 16384;
+    public static final int CAP_MODE_WORDS = 8192;
+    public static final android.os.Parcelable.Creator<java.lang.CharSequence> CHAR_SEQUENCE_CREATOR = null;
+    public static final int SAFE_STRING_FLAG_FIRST_LINE = 4;
+    public static final int SAFE_STRING_FLAG_SINGLE_LINE = 2;
+    public static final int SAFE_STRING_FLAG_TRIM = 1;
+    TextUtils() {
+    }
+    @Deprecated public static CharSequence commaEllipsize(CharSequence p0, android.text.TextPaint p1, float p2, String p3, String p4) {
+        throw new droiduin.NotImplemented("android.text.TextUtils#commaEllipsize(java.lang.CharSequence,android.text.TextPaint,float,java.lang.String,java.lang.String)");
+    }
+    public static CharSequence concat(java.lang.CharSequence... p0) {
+        if (p0.length == 0) {
+            return "";
+        }
+
+        if (p0.length == 1) {
+            return p0[0];
+        }
+
+        boolean spanned = false;
+        for (CharSequence piece : p0) {
+            if (piece instanceof Spanned) {
+                spanned = true;
+                break;
+            }
+        }
+
+        if (spanned) {
+            final SpannableStringBuilder ssb = new SpannableStringBuilder();
+            for (CharSequence piece : p0) {
+                // If a piece is null, we append the string "null" for compatibility with the
+                // behavior of StringBuilder and the behavior of the concat() method in earlier
+                // versions of Android.
+                ssb.append(piece == null ? "null" : piece);
+            }
+            return new SpannedString(ssb);
+        } else {
+            final StringBuilder sb = new StringBuilder();
+            for (CharSequence piece : p0) {
+                sb.append(piece);
+            }
+            return sb.toString();
+        }
+    }
+    public static void copySpansFrom(android.text.Spanned p0, int p1, int p2, Class p3, android.text.Spannable p4, int p5) {
+        if (p3 == null) {
+            p3 = Object.class;
+        }
+
+        Object[] spans = p0.getSpans(p1, p2, p3);
+
+        for (int i = 0; i < spans.length; i++) {
+            int st = p0.getSpanStart(spans[i]);
+            int en = p0.getSpanEnd(spans[i]);
+            int fl = p0.getSpanFlags(spans[i]);
+
+            if (st < p1)
+                st = p1;
+            if (en > p2)
+                en = p2;
+
+            p4.setSpan(spans[i], st - p1 + p5, en - p1 + p5,
+                         fl);
+        }
+    }
+    public static void dumpSpans(CharSequence p0, android.util.Printer p1, String p2) {
+        throw new droiduin.NotImplemented("android.text.TextUtils#dumpSpans(java.lang.CharSequence,android.util.Printer,java.lang.String)");
+    }
+    public static CharSequence ellipsize(CharSequence p0, android.text.TextPaint p1, float p2, android.text.TextUtils.TruncateAt p3) {
+        throw new droiduin.NotImplemented("android.text.TextUtils#ellipsize(java.lang.CharSequence,android.text.TextPaint,float,android.text.TextUtils.TruncateAt)");
+    }
+    public static CharSequence ellipsize(CharSequence p0, android.text.TextPaint p1, float p2, android.text.TextUtils.TruncateAt p3, boolean p4, android.text.TextUtils.EllipsizeCallback p5) {
+        throw new droiduin.NotImplemented("android.text.TextUtils#ellipsize(java.lang.CharSequence,android.text.TextPaint,float,android.text.TextUtils.TruncateAt,boolean,android.text.TextUtils.EllipsizeCallback)");
+    }
+    public static boolean equals(CharSequence p0, CharSequence p1) {
+        if (p0 == p1) return true;
+        int length;
+        if (p0 != null && p1 != null && (length = p0.length()) == p1.length()) {
+            if (p0 instanceof String && p1 instanceof String) {
+                return p0.equals(p1);
+            } else {
+                for (int i = 0; i < length; i++) {
+                    if (p0.charAt(i) != p1.charAt(i)) return false;
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+    public static CharSequence expandTemplate(CharSequence p0, java.lang.CharSequence... p1) {
+        throw new droiduin.NotImplemented("android.text.TextUtils#expandTemplate(java.lang.CharSequence,java.lang.CharSequence...)");
+    }
+    public static int getCapsMode(CharSequence p0, int p1, int p2) {
+        throw new droiduin.NotImplemented("android.text.TextUtils#getCapsMode(java.lang.CharSequence,int,int)");
+    }
+    public static void getChars(CharSequence p0, int p1, int p2, char[] p3, int p4) {
+        Class<? extends CharSequence> c = p0.getClass();
+
+        if (c == String.class)
+            ((String) p0).getChars(p1, p2, p3, p4);
+        else if (c == StringBuffer.class)
+            ((StringBuffer) p0).getChars(p1, p2, p3, p4);
+        else if (c == StringBuilder.class)
+            ((StringBuilder) p0).getChars(p1, p2, p3, p4);
+        else if (p0 instanceof GetChars)
+            ((GetChars) p0).getChars(p1, p2, p3, p4);
+        else {
+            for (int i = p1; i < p2; i++)
+                p3[p4++] = p0.charAt(i);
+        }
+    }
+    public static int getLayoutDirectionFromLocale(java.util.Locale p0) {
+        // Droiduin: no ICU likely-script data; right-to-left scripts and languages by code.
+        if (p0 == null || p0.equals(Locale.ROOT)) {
+            return View.LAYOUT_DIRECTION_LTR;
+        }
+        String script = p0.getScript();
+        if (script.equals("Arab") || script.equals("Hebr") || script.equals("Thaa")
+                || script.equals("Syrc") || script.equals("Nkoo")) {
+            return View.LAYOUT_DIRECTION_RTL;
+        }
+        return switch (p0.getLanguage()) {
+            case "ar", "fa", "he", "iw", "ur", "yi", "ps", "sd", "ug", "dv", "ckb" ->
+                    View.LAYOUT_DIRECTION_RTL;
+            default -> View.LAYOUT_DIRECTION_LTR;
+        };
+    }
+    public static int getOffsetAfter(CharSequence p0, int p1) {
+        int len = p0.length();
+
+        if (p1 == len)
+            return len;
+        if (p1 == len - 1)
+            return len;
+
+        char c = p0.charAt(p1);
+
+        if (c >= '\uD800' && c <= '\uDBFF') {
+            char c1 = p0.charAt(p1 + 1);
+
+            if (c1 >= '\uDC00' && c1 <= '\uDFFF')
+                p1 += 2;
+            else
+                p1 += 1;
+        } else {
+            p1 += 1;
+        }
+
+        if (p0 instanceof Spanned) {
+            ReplacementSpan[] spans = ((Spanned) p0).getSpans(p1, p1,
+                                                       ReplacementSpan.class);
+
+            for (int i = 0; i < spans.length; i++) {
+                int start = ((Spanned) p0).getSpanStart(spans[i]);
+                int end = ((Spanned) p0).getSpanEnd(spans[i]);
+
+                if (start < p1 && end > p1)
+                    p1 = end;
+            }
+        }
+
+        return p1;
+    }
+    public static int getOffsetBefore(CharSequence p0, int p1) {
+        if (p1 == 0)
+            return 0;
+        if (p1 == 1)
+            return 0;
+
+        char c = p0.charAt(p1 - 1);
+
+        if (c >= '\uDC00' && c <= '\uDFFF') {
+            char c1 = p0.charAt(p1 - 2);
+
+            if (c1 >= '\uD800' && c1 <= '\uDBFF')
+                p1 -= 2;
+            else
+                p1 -= 1;
+        } else {
+            p1 -= 1;
+        }
+
+        if (p0 instanceof Spanned) {
+            ReplacementSpan[] spans = ((Spanned) p0).getSpans(p1, p1,
+                                                       ReplacementSpan.class);
+
+            for (int i = 0; i < spans.length; i++) {
+                int start = ((Spanned) p0).getSpanStart(spans[i]);
+                int end = ((Spanned) p0).getSpanEnd(spans[i]);
+
+                if (start < p1 && end > p1)
+                    p1 = start;
+            }
+        }
+
+        return p1;
+    }
+    @Deprecated public static CharSequence getReverse(CharSequence p0, int p1, int p2) {
+        throw new droiduin.NotImplemented("android.text.TextUtils#getReverse(java.lang.CharSequence,int,int)");
+    }
+    public static int getTrimmedLength(CharSequence p0) {
+        int len = p0.length();
+
+        int start = 0;
+        while (start < len && p0.charAt(start) <= ' ') {
+            start++;
+        }
+
+        int end = len;
+        while (end > start && p0.charAt(end - 1) <= ' ') {
+            end--;
+        }
+
+        return end - start;
+    }
+    public static String htmlEncode(String p0) {
+        StringBuilder sb = new StringBuilder();
+        char c;
+        for (int i = 0; i < p0.length(); i++) {
+            c = p0.charAt(i);
+            switch (c) {
+            case '<':
+                sb.append("&lt;"); //$NON-NLS-1$
+                break;
+            case '>':
+                sb.append("&gt;"); //$NON-NLS-1$
+                break;
+            case '&':
+                sb.append("&amp;"); //$NON-NLS-1$
+                break;
+            case '\'':
+                //http://www.w3.org/TR/xhtml1
+                // The named character reference &apos; (the apostrophe, U+0027) was introduced in
+                // XML 1.0 but does not appear in HTML. Authors should therefore use &#39; instead
+                // of &apos; to work as expected in HTML 4 user agents.
+                sb.append("&#39;"); //$NON-NLS-1$
+                break;
+            case '"':
+                sb.append("&quot;"); //$NON-NLS-1$
+                break;
+            default:
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+    public static int indexOf(CharSequence p0, char p1) {
+        return indexOf(p0, p1, 0);
+    }
+    public static int indexOf(CharSequence p0, char p1, int p2) {
+        Class<? extends CharSequence> c = p0.getClass();
+
+        if (c == String.class)
+            return ((String) p0).indexOf(p1, p2);
+
+        return indexOf(p0, p1, p2, p0.length());
+    }
+    public static int indexOf(CharSequence p0, char p1, int p2, int p3) {
+        Class<? extends CharSequence> c = p0.getClass();
+
+        if (p0 instanceof GetChars || c == StringBuffer.class ||
+            c == StringBuilder.class || c == String.class) {
+            final int INDEX_INCREMENT = 500;
+            char[] temp = obtain(INDEX_INCREMENT);
+
+            while (p2 < p3) {
+                int segend = p2 + INDEX_INCREMENT;
+                if (segend > p3)
+                    segend = p3;
+
+                getChars(p0, p2, segend, temp, 0);
+
+                int count = segend - p2;
+                for (int i = 0; i < count; i++) {
+                    if (temp[i] == p1) {
+                        recycle(temp);
+                        return i + p2;
+                    }
+                }
+
+                p2 = segend;
+            }
+
+            recycle(temp);
+            return -1;
+        }
+
+        for (int i = p2; i < p3; i++)
+            if (p0.charAt(i) == p1)
+                return i;
+
+        return -1;
+    }
+    public static int indexOf(CharSequence p0, CharSequence p1) {
+        return indexOf(p0, p1, 0, p0.length());
+    }
+    public static int indexOf(CharSequence p0, CharSequence p1, int p2) {
+        return indexOf(p0, p1, p2, p0.length());
+    }
+    public static int indexOf(CharSequence p0, CharSequence p1, int p2, int p3) {
+        int nlen = p1.length();
+        if (nlen == 0)
+            return p2;
+
+        char c = p1.charAt(0);
+
+        for (;;) {
+            p2 = indexOf(p0, c, p2);
+            if (p2 > p3 - nlen) {
+                break;
+            }
+
+            if (p2 < 0) {
+                return -1;
+            }
+
+            if (regionMatches(p0, p2, p1, 0, nlen)) {
+                return p2;
+            }
+
+            p2++;
+        }
+        return -1;
+    }
+    public static boolean isDigitsOnly(CharSequence p0) {
+        final int len = p0.length();
+        for (int cp, i = 0; i < len; i += Character.charCount(cp)) {
+            cp = Character.codePointAt(p0, i);
+            if (!Character.isDigit(cp)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    public static boolean isEmpty(CharSequence p0) {
+        return p0 == null || p0.length() == 0;
+    }
+    public static boolean isGraphic(CharSequence p0) {
+        final int len = p0.length();
+        for (int cp, i=0; i<len; i+=Character.charCount(cp)) {
+            cp = Character.codePointAt(p0, i);
+            int gc = Character.getType(cp);
+            if (gc != Character.CONTROL
+                    && gc != Character.FORMAT
+                    && gc != Character.SURROGATE
+                    && gc != Character.UNASSIGNED
+                    && gc != Character.LINE_SEPARATOR
+                    && gc != Character.PARAGRAPH_SEPARATOR
+                    && gc != Character.SPACE_SEPARATOR) {
+                return true;
+            }
+        }
+        return false;
+    }
+    @Deprecated public static boolean isGraphic(char p0) {
+        int gc = Character.getType(p0);
+        return     gc != Character.CONTROL
+                && gc != Character.FORMAT
+                && gc != Character.SURROGATE
+                && gc != Character.UNASSIGNED
+                && gc != Character.LINE_SEPARATOR
+                && gc != Character.PARAGRAPH_SEPARATOR
+                && gc != Character.SPACE_SEPARATOR;
+    }
+    public static String join(CharSequence p0, Object[] p1) {
+        final int length = p1.length;
+        if (length == 0) {
+            return "";
+        }
+        final StringBuilder sb = new StringBuilder();
+        sb.append(p1[0]);
+        for (int i = 1; i < length; i++) {
+            sb.append(p0);
+            sb.append(p1[i]);
+        }
+        return sb.toString();
+    }
+    public static String join(CharSequence p0, Iterable p1) {
+        final Iterator<?> it = p1.iterator();
+        if (!it.hasNext()) {
+            return "";
+        }
+        final StringBuilder sb = new StringBuilder();
+        sb.append(it.next());
+        while (it.hasNext()) {
+            sb.append(p0);
+            sb.append(it.next());
+        }
+        return sb.toString();
+    }
+    public static int lastIndexOf(CharSequence p0, char p1) {
+        return lastIndexOf(p0, p1, p0.length() - 1);
+    }
+    public static int lastIndexOf(CharSequence p0, char p1, int p2) {
+        Class<? extends CharSequence> c = p0.getClass();
+
+        if (c == String.class)
+            return ((String) p0).lastIndexOf(p1, p2);
+
+        return lastIndexOf(p0, p1, 0, p2);
+    }
+    public static int lastIndexOf(CharSequence p0, char p1, int p2, int p3) {
+        if (p3 < 0)
+            return -1;
+        if (p3 >= p0.length())
+            p3 = p0.length() - 1;
+
+        int end = p3 + 1;
+
+        Class<? extends CharSequence> c = p0.getClass();
+
+        if (p0 instanceof GetChars || c == StringBuffer.class ||
+            c == StringBuilder.class || c == String.class) {
+            final int INDEX_INCREMENT = 500;
+            char[] temp = obtain(INDEX_INCREMENT);
+
+            while (p2 < end) {
+                int segstart = end - INDEX_INCREMENT;
+                if (segstart < p2)
+                    segstart = p2;
+
+                getChars(p0, segstart, end, temp, 0);
+
+                int count = end - segstart;
+                for (int i = count - 1; i >= 0; i--) {
+                    if (temp[i] == p1) {
+                        recycle(temp);
+                        return i + segstart;
+                    }
+                }
+
+                end = segstart;
+            }
+
+            recycle(temp);
+            return -1;
+        }
+
+        for (int i = end - 1; i >= p2; i--)
+            if (p0.charAt(i) == p1)
+                return i;
+
+        return -1;
+    }
+    public static CharSequence listEllipsize(android.content.Context p0, java.util.List<java.lang.CharSequence> p1, String p2, android.text.TextPaint p3, float p4, int p5) {
+        throw new droiduin.NotImplemented("android.text.TextUtils#listEllipsize(android.content.Context,java.util.List,java.lang.String,android.text.TextPaint,float,int)");
+    }
+    public static CharSequence makeSafeForPresentation(String p0, int p1, float p2, int p3) {
+        throw new droiduin.NotImplemented("android.text.TextUtils#makeSafeForPresentation(java.lang.String,int,float,int)");
+    }
+    public static boolean regionMatches(CharSequence p0, int p1, CharSequence p2, int p3, int p4) {
+        int tempLen = 2 * p4;
+        if (tempLen < p4) {
+            // Integer overflow; p4 is unreasonably large
+            throw new IndexOutOfBoundsException();
+        }
+        char[] temp = obtain(tempLen);
+
+        getChars(p0, p1, p1 + p4, temp, 0);
+        getChars(p2, p3, p3 + p4, temp, p4);
+
+        boolean match = true;
+        for (int i = 0; i < p4; i++) {
+            if (temp[i] != temp[i + p4]) {
+                match = false;
+                break;
+            }
+        }
+
+        recycle(temp);
+        return match;
+    }
+    public static CharSequence replace(CharSequence p0, String[] p1, CharSequence[] p2) {
+        throw new droiduin.NotImplemented("android.text.TextUtils#replace(java.lang.CharSequence,java.lang.String[],java.lang.CharSequence[])");
+    }
+    public static String[] split(String p0, String p1) {
+        if (p0.length() == 0) {
+            return EmptyArray.STRING;
+        } else {
+            return p0.split(p1, -1);
+        }
+    }
+    public static String[] split(String p0, java.util.regex.Pattern p1) {
+        if (p0.length() == 0) {
+            return EmptyArray.STRING;
+        } else {
+            return p1.split(p0, -1);
+        }
+    }
+    public static CharSequence stringOrSpannedString(CharSequence p0) {
+        if (p0 == null)
+            return null;
+        if (p0 instanceof SpannedString)
+            return p0;
+        if (p0 instanceof Spanned)
+            return new SpannedString(p0);
+
+        return p0.toString();
+    }
+    public static String substring(CharSequence p0, int p1, int p2) {
+        if (p0 instanceof String)
+            return ((String) p0).substring(p1, p2);
+        if (p0 instanceof StringBuilder)
+            return ((StringBuilder) p0).substring(p1, p2);
+        if (p0 instanceof StringBuffer)
+            return ((StringBuffer) p0).substring(p1, p2);
+
+        char[] temp = obtain(p2 - p1);
+        getChars(p0, p1, p2, temp, 0);
+        String ret = new String(temp, 0, p2 - p1);
+        recycle(temp);
+
+        return ret;
+    }
+    public static void writeToParcel(CharSequence p0, android.os.Parcel p1, int p2) {
+        throw new droiduin.NotImplemented("android.text.TextUtils#writeToParcel(java.lang.CharSequence,android.os.Parcel,int)");
+    }
+    private static final Object sLock = new Object();
+    private static char[] sTemp = null;
+
+    /* package */ static char[] obtain(int len) {
+        char[] buf;
+        synchronized (sLock) {
+            buf = sTemp;
+            sTemp = null;
+        }
+        if (buf == null || buf.length < len) {
+            buf = new char[len];
+        }
+        return buf;
+    }
+
+    /* package */ static void recycle(char[] temp) {
+        if (temp.length > 1000) {
+            return;
+        }
+        synchronized (sLock) {
+            sTemp = temp;
+        }
+    }
+
+    public static interface EllipsizeCallback {
+        public void ellipsized(int p0, int p1);
+    }
+    public static class SimpleStringSplitter implements java.util.Iterator<java.lang.String>, android.text.TextUtils.StringSplitter {
+        public SimpleStringSplitter(char p0) {
+            throw new droiduin.NotImplemented("android.text.TextUtils.SimpleStringSplitter#<init>(char)");
+        }
+        public boolean hasNext() {
+            throw new droiduin.NotImplemented("android.text.TextUtils.SimpleStringSplitter#hasNext()");
+        }
+        public java.util.Iterator<java.lang.String> iterator() {
+            throw new droiduin.NotImplemented("android.text.TextUtils.SimpleStringSplitter#iterator()");
+        }
+        public String next() {
+            throw new droiduin.NotImplemented("android.text.TextUtils.SimpleStringSplitter#next()");
+        }
+        public void remove() {
+            throw new droiduin.NotImplemented("android.text.TextUtils.SimpleStringSplitter#remove()");
+        }
+        public void setString(String p0) {
+            throw new droiduin.NotImplemented("android.text.TextUtils.SimpleStringSplitter#setString(java.lang.String)");
+        }
+    }
+    public static interface StringSplitter extends java.lang.Iterable<java.lang.String> {
+        public void setString(String p0);
+    }
+    public enum TruncateAt {
+        END, MARQUEE, MIDDLE, START;
+    }
+}

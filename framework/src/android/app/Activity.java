@@ -116,7 +116,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#finishFromChild(android.app.Activity)");
     }
     public android.app.ActionBar getActionBar() {
-        throw new droiduin.NotImplemented("android.app.Activity#getActionBar()");
+        // No framework action bar: AppCompat and Material apps draw their own.
+        return null;
     }
     public final android.app.Application getApplication() {
         return mApplication;
@@ -149,7 +150,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return mWindow != null ? mWindow.getCurrentFocus() : null;
     }
     @Deprecated public android.app.FragmentManager getFragmentManager() {
-        throw new droiduin.NotImplemented("android.app.Activity#getFragmentManager()");
+        return mFragments;
     }
     public android.app.ComponentCaller getInitialCaller() {
         throw new droiduin.NotImplemented("android.app.Activity#getInitialCaller()");
@@ -158,7 +159,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return mIntent;
     }
     public Object getLastNonConfigurationInstance() {
-        throw new droiduin.NotImplemented("android.app.Activity#getLastNonConfigurationInstance()");
+        // Configuration changes never recreate an Activity here, so nothing is retained.
+        return null;
     }
     public String getLaunchedFromPackage() {
         throw new droiduin.NotImplemented("android.app.Activity#getLaunchedFromPackage()");
@@ -191,7 +193,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#getMenuInflater()");
     }
     public android.window.OnBackInvokedDispatcher getOnBackInvokedDispatcher() {
-        throw new droiduin.NotImplemented("android.app.Activity#getOnBackInvokedDispatcher()");
+        return getWindow().getOnBackInvokedDispatcher();
     }
     @Deprecated public final android.app.Activity getParent() {
         return null;
@@ -240,7 +242,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return decor != null && decor.hasWindowFocus();
     }
     public void invalidateOptionsMenu() {
-        throw new droiduin.NotImplemented("android.app.Activity#invalidateOptionsMenu()");
+        mWindow.invalidatePanelMenu(android.view.Window.FEATURE_OPTIONS_PANEL);
     }
     public boolean isActivityTransitionRunning() {
         throw new droiduin.NotImplemented("android.app.Activity#isActivityTransitionRunning()");
@@ -529,7 +531,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mCalled = true;
     }
     public Object onRetainNonConfigurationInstance() {
-        throw new droiduin.NotImplemented("android.app.Activity#onRetainNonConfigurationInstance()");
+        return null;
     }
     protected void onSaveInstanceState(android.os.Bundle p0) {
         throw new droiduin.NotImplemented("android.app.Activity#onSaveInstanceState(android.os.Bundle)");
@@ -651,7 +653,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#requestVisibleBehind(boolean)");
     }
     public final boolean requestWindowFeature(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#requestWindowFeature(int)");
+        return getWindow().requestFeature(p0);
     }
     public final <T extends android.view.View> T requireViewById(int p0) {
         T view = findViewById(p0);
@@ -774,7 +776,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         onTitleChanged(title, mTitleColor);
     }
     public void setTitle(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setTitle(int)");
+        setTitle(getText(p0));
     }
     @Deprecated public void setTitleColor(int textColor) {
         mTitleColor = textColor;
@@ -930,6 +932,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     /** The window; its decor view is added to a ViewRoot when the Activity first resumes. */
     private droiduin.view.PhoneWindow mWindow;
     private droiduin.view.ViewRoot mViewRoot;
+    private final FragmentManagerImpl mFragments = new FragmentManagerImpl(this);
     private CharSequence mTitle;
     private int mTitleColor;
     private int mResultCode = RESULT_CANCELED;
@@ -961,8 +964,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     final void performCreate(android.os.Bundle icicle) {
         dispatch(PRE_CREATED, icicle);
         mCalled = false;
+        mFragments.dispatchState(FragmentManagerImpl.CREATED);
         onCreate(icicle);
         checkCalled("onCreate()");
+        mFragments.dispatchState(FragmentManagerImpl.ACTIVITY_CREATED);
         dispatch(POST_CREATED, icicle);
     }
 
@@ -971,6 +976,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mCalled = false;
         onStart();
         checkCalled("onStart()");
+        mFragments.dispatchState(FragmentManagerImpl.STARTED);
         mStarted = true;
         dispatch(POST_STARTED, null);
     }
@@ -986,6 +992,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mCalled = false;
         onResume();
         checkCalled("onResume()");
+        mFragments.dispatchState(FragmentManagerImpl.RESUMED);
         mResumed = true;
         mCalled = false;
         onPostResume();
@@ -1006,6 +1013,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
 
     final void performPause() {
         dispatch(PRE_PAUSED, null);
+        mFragments.dispatchState(FragmentManagerImpl.STARTED);
         mCalled = false;
         onPause();
         checkCalled("onPause()");
@@ -1015,6 +1023,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
 
     final void performStop() {
         dispatch(PRE_STOPPED, null);
+        mFragments.dispatchState(FragmentManagerImpl.ACTIVITY_CREATED);
         mCalled = false;
         onStop();
         checkCalled("onStop()");
@@ -1025,6 +1034,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     final void performDestroy() {
         dispatch(PRE_DESTROYED, null);
         mDestroyed = true;
+        mFragments.dispatchDestroy();
         mCalled = false;
         onDestroy();
         checkCalled("onDestroy()");

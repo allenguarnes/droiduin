@@ -328,8 +328,16 @@ impl<'a> Checker<'_, '_, 'a, '_> {
                 Some(t) => t.erase(&[], &mut sup),
                 None => sup.push_str("java.lang.Object"),
             }
-            if d.superclass != sup {
-                issues.push(format!("extends {}, API {sup}", d.superclass));
+            // Hidden (non-API) superclasses are skipped, as Android does with e.g.
+            // SpannableStringInternal: the first API ancestor must match.
+            let direct = d.superclass.split(',').next().unwrap_or("");
+            let actual = d
+                .superclass
+                .split(',')
+                .find(|s| self.hier.get(s).is_some() || *s == "java.lang.Object")
+                .unwrap_or(direct);
+            if actual != sup {
+                issues.push(format!("extends {direct}, API {sup}"));
             }
         } else if (d.flags ^ api_flags) & (PUBLIC | PROTECTED) != 0 {
             issues.push("visibility differs from API".into());

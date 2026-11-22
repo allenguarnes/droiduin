@@ -1,0 +1,181 @@
+package android.content.pm;
+
+/** The app as its manifest declares it: plain data (see droiduin.app.ContextImpl). */
+public class ApplicationInfo extends android.content.pm.PackageItemInfo implements android.os.Parcelable {
+    public static final int CATEGORY_ACCESSIBILITY = 8;
+    public static final int CATEGORY_AUDIO = 1;
+    public static final int CATEGORY_GAME = 0;
+    public static final int CATEGORY_IMAGE = 3;
+    public static final int CATEGORY_MAPS = 6;
+    public static final int CATEGORY_NEWS = 5;
+    public static final int CATEGORY_PRODUCTIVITY = 7;
+    public static final int CATEGORY_SOCIAL = 4;
+    public static final int CATEGORY_UNDEFINED = -1;
+    public static final int CATEGORY_VIDEO = 2;
+    public static final android.os.Parcelable.Creator<android.content.pm.ApplicationInfo> CREATOR = null;
+    public static final int FLAG_ALLOW_BACKUP = 32768;
+    public static final int FLAG_ALLOW_CLEAR_USER_DATA = 64;
+    public static final int FLAG_ALLOW_TASK_REPARENTING = 32;
+    public static final int FLAG_DEBUGGABLE = 2;
+    public static final int FLAG_EXTERNAL_STORAGE = 262144;
+    public static final int FLAG_EXTRACT_NATIVE_LIBS = 268435456;
+    public static final int FLAG_FACTORY_TEST = 16;
+    public static final int FLAG_FULL_BACKUP_ONLY = 67108864;
+    public static final int FLAG_HARDWARE_ACCELERATED = 536870912;
+    public static final int FLAG_HAS_CODE = 4;
+    public static final int FLAG_INSTALLED = 8388608;
+    public static final int FLAG_IS_DATA_ONLY = 16777216;
+    @Deprecated public static final int FLAG_IS_GAME = 33554432;
+    public static final int FLAG_KILL_AFTER_RESTORE = 65536;
+    public static final int FLAG_LARGE_HEAP = 1048576;
+    public static final int FLAG_MULTIARCH = -2147483648;
+    public static final int FLAG_PERSISTENT = 8;
+    public static final int FLAG_RESIZEABLE_FOR_SCREENS = 4096;
+    public static final int FLAG_RESTORE_ANY_VERSION = 131072;
+    public static final int FLAG_STOPPED = 2097152;
+    public static final int FLAG_SUPPORTS_LARGE_SCREENS = 2048;
+    public static final int FLAG_SUPPORTS_NORMAL_SCREENS = 1024;
+    public static final int FLAG_SUPPORTS_RTL = 4194304;
+    @Deprecated public static final int FLAG_SUPPORTS_SCREEN_DENSITIES = 8192;
+    public static final int FLAG_SUPPORTS_SMALL_SCREENS = 512;
+    public static final int FLAG_SUPPORTS_XLARGE_SCREENS = 524288;
+    public static final int FLAG_SUSPENDED = 1073741824;
+    public static final int FLAG_SYSTEM = 1;
+    public static final int FLAG_TEST_ONLY = 256;
+    public static final int FLAG_UPDATED_SYSTEM_APP = 128;
+    public static final int FLAG_USES_CLEARTEXT_TRAFFIC = 134217728;
+    public static final int FLAG_VM_SAFE_MODE = 16384;
+    public static final int GWP_ASAN_ALWAYS = 1;
+    public static final int GWP_ASAN_DEFAULT = -1;
+    public static final int GWP_ASAN_NEVER = 0;
+    public static final int MEMTAG_ASYNC = 1;
+    public static final int MEMTAG_DEFAULT = -1;
+    public static final int MEMTAG_OFF = 0;
+    public static final int MEMTAG_SYNC = 2;
+    public static final int RAW_EXTERNAL_STORAGE_ACCESS_DEFAULT = 0;
+    public static final int RAW_EXTERNAL_STORAGE_ACCESS_NOT_REQUESTED = 2;
+    public static final int RAW_EXTERNAL_STORAGE_ACCESS_REQUESTED = 1;
+    public static final int ZEROINIT_DEFAULT = -1;
+    public static final int ZEROINIT_DISABLED = 0;
+    public static final int ZEROINIT_ENABLED = 1;
+    public String appComponentFactory;
+    public String backupAgentName;
+    public int category;
+    public String className;
+    public int compatibleWidthLimitDp;
+    public int compileSdkVersion;
+    public String compileSdkVersionCodename;
+    public String dataDir;
+    public int descriptionRes;
+    public String deviceProtectedDataDir;
+    public boolean enabled;
+    public int flags;
+    public int largestWidthLimitDp;
+    public String manageSpaceActivityName;
+    public int minSdkVersion;
+    public String nativeLibraryDir;
+    public String permission;
+    public String processName;
+    public String publicSourceDir;
+    public int requiresSmallestWidthDp;
+    public String[] sharedLibraryFiles;
+    public String sourceDir;
+    public String[] splitNames;
+    public String[] splitPublicSourceDirs;
+    public String[] splitSourceDirs;
+    public java.util.UUID storageUuid;
+    public int targetSdkVersion;
+    public String taskAffinity;
+    public int theme;
+    public int uiOptions;
+    public int uid;
+    public ApplicationInfo() {
+    }
+    public ApplicationInfo(android.content.pm.ApplicationInfo p0) {
+        super(p0);
+        appComponentFactory = p0.appComponentFactory;
+        backupAgentName = p0.backupAgentName;
+        category = p0.category;
+        className = p0.className;
+        compatibleWidthLimitDp = p0.compatibleWidthLimitDp;
+        compileSdkVersion = p0.compileSdkVersion;
+        compileSdkVersionCodename = p0.compileSdkVersionCodename;
+        dataDir = p0.dataDir;
+        descriptionRes = p0.descriptionRes;
+        deviceProtectedDataDir = p0.deviceProtectedDataDir;
+        enabled = p0.enabled;
+        flags = p0.flags;
+        largestWidthLimitDp = p0.largestWidthLimitDp;
+        manageSpaceActivityName = p0.manageSpaceActivityName;
+        minSdkVersion = p0.minSdkVersion;
+        nativeLibraryDir = p0.nativeLibraryDir;
+        permission = p0.permission;
+        processName = p0.processName;
+        publicSourceDir = p0.publicSourceDir;
+        requiresSmallestWidthDp = p0.requiresSmallestWidthDp;
+        sharedLibraryFiles = p0.sharedLibraryFiles;
+        sourceDir = p0.sourceDir;
+        splitNames = p0.splitNames;
+        splitPublicSourceDirs = p0.splitPublicSourceDirs;
+        splitSourceDirs = p0.splitSourceDirs;
+        storageUuid = p0.storageUuid;
+        targetSdkVersion = p0.targetSdkVersion;
+        taskAffinity = p0.taskAffinity;
+        theme = p0.theme;
+        uiOptions = p0.uiOptions;
+        uid = p0.uid;
+    }
+    public boolean areAttributionsUserVisible() {
+        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#areAttributionsUserVisible()");
+    }
+    public int describeContents() {
+        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#describeContents()");
+    }
+    public void dump(android.util.Printer p0, String p1) {
+        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#dump(android.util.Printer,java.lang.String)");
+    }
+    public static CharSequence getCategoryTitle(android.content.Context p0, int p1) {
+        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#getCategoryTitle(android.content.Context,int)");
+    }
+    public int getGwpAsanMode() {
+        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#getGwpAsanMode()");
+    }
+    public java.util.Set<java.lang.String> getKnownActivityEmbeddingCerts() {
+        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#getKnownActivityEmbeddingCerts()");
+    }
+    public int getMemtagMode() {
+        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#getMemtagMode()");
+    }
+    public int getNativeHeapZeroInitialized() {
+        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#getNativeHeapZeroInitialized()");
+    }
+    public int getRequestRawExternalStorageAccess() {
+        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#getRequestRawExternalStorageAccess()");
+    }
+    public boolean isAudioPlaybackCaptureAllowed() {
+        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#isAudioPlaybackCaptureAllowed()");
+    }
+    public boolean isProfileable() {
+        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#isProfileable()");
+    }
+    public boolean isProfileableByShell() {
+        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#isProfileableByShell()");
+    }
+    public boolean isResourceOverlay() {
+        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#isResourceOverlay()");
+    }
+    public boolean isVirtualPreload() {
+        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#isVirtualPreload()");
+    }
+    public CharSequence loadDescription(android.content.pm.PackageManager p0) {
+        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#loadDescription(android.content.pm.PackageManager)");
+    }
+    public static class DisplayNameComparator implements java.util.Comparator<android.content.pm.ApplicationInfo> {
+        public DisplayNameComparator(android.content.pm.PackageManager p0) {
+            throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo.DisplayNameComparator#<init>(android.content.pm.PackageManager)");
+        }
+        public final int compare(android.content.pm.ApplicationInfo p0, android.content.pm.ApplicationInfo p1) {
+            throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo.DisplayNameComparator#compare(android.content.pm.ApplicationInfo,android.content.pm.ApplicationInfo)");
+        }
+    }
+}

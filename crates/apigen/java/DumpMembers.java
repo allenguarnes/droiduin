@@ -13,7 +13,7 @@ import java.util.Set;
  * line, fields separated by tabs; members belong to the preceding {@code c} record:
  *
  * <pre>
- * c  name  flags  superclass  interface,interface   a class and each public/protected nested class
+ * c  name  flags  superclass,its superclass,...  interface,interface   a class and each public/protected nested class
  * m  flags  key  type                               a declared member
  * i  flags  key  type                               a member inherited from a supertype
  * </pre>
@@ -52,7 +52,11 @@ public final class DumpMembers {
         } else if (c.isEnum()) {
             out.append('E');
         }
-        out.append('\t').append(c.getSuperclass() == null ? "" : name(c.getSuperclass())).append('\t');
+        out.append('\t');
+        for (Class<?> sup = c.getSuperclass(); sup != null; sup = sup.getSuperclass()) {
+            out.append(name(sup)).append(sup.getSuperclass() != null ? "," : "");
+        }
+        out.append('\t');
         Class<?>[] ifaces = c.getInterfaces();
         for (int i = 0; i < ifaces.length; i++) {
             out.append(i == 0 ? "" : ",").append(name(ifaces[i]));

@@ -431,6 +431,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         android.R.attr.duplicateParentState,
         android.R.attr.foreground,
         android.R.attr.backgroundTint,
+        android.R.attr.textAlignment,
     };
     private static final int A_ID = 0;
     private static final int A_TAG = 1;
@@ -462,6 +463,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int A_DUPLICATE_PARENT_STATE = 27;
     private static final int A_FOREGROUND = 28;
     private static final int A_BACKGROUND_TINT = 29;
+    private static final int A_TEXT_ALIGNMENT = 30;
 
     private static final java.util.concurrent.atomic.AtomicInteger sNextGeneratedId =
             new java.util.concurrent.atomic.AtomicInteger(1);
@@ -481,6 +483,59 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     ViewGroup.LayoutParams mLayoutParams;
     ViewParent mParent;
     AttachInfo mAttachInfo;
+    private float mElevation;
+    private float mTranslationZ;
+    private int mImportantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO;
+    private int mAccessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_NONE;
+    private AccessibilityDelegate mAccessibilityDelegate;
+    private OnApplyWindowInsetsListener mOnApplyWindowInsetsListener;
+    private boolean mFitsSystemWindows;
+    private int mSystemUiVisibility;
+    private int mOverScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS;
+    private int mTransientStateCount;
+    private boolean mScrollContainer;
+    private int mTextAlignment = TEXT_ALIGNMENT_INHERIT;
+    private int mImportantForAutofill = IMPORTANT_FOR_AUTOFILL_AUTO;
+    private boolean mNestedScrollingEnabled = false;
+    private boolean mKeyboardNavigationCluster = false;
+    private boolean mFocusedByDefault = false;
+    private boolean mDefaultFocusHighlight = true;
+    private CharSequence mTooltipText = null;
+    private PointerIcon mPointerIcon = null;
+    private boolean mSaveEnabled = true;
+    private boolean mVerticalScrollBar = false;
+    private boolean mHorizontalScrollBar = false;
+    private int mScrollBarStyle = SCROLLBARS_INSIDE_OVERLAY;
+    private android.animation.StateListAnimator mStateListAnimator = null;
+    private boolean mClipToOutline = false;
+    private String mTransitionName = null;
+    private boolean mForceDarkAllowed = true;
+    private int mLabelForId = NO_ID;
+    private boolean mAccessibilityHeading = false;
+    private boolean mScreenReaderFocusable = false;
+    private CharSequence mAccessibilityPaneTitle = null;
+    private int mNextFocusDownId = NO_ID;
+    private boolean mHapticFeedbackEnabled = true;
+    private boolean mSoundEffectsEnabled = true;
+    private boolean mDrawingCacheEnabled = false;
+    private CharSequence mStateDescription = null;
+    private boolean mKeepScreenOn = false;
+    private boolean mRevealOnFocusHint = true;
+    private boolean mWillNotCacheDrawing = false;
+    private String[] mAutofillHints = null;
+    private int mLayerType = LAYER_TYPE_NONE;
+    private int mScrollIndicators;
+    private ViewOutlineProvider mOutlineProvider = ViewOutlineProvider.BACKGROUND;
+    private String[] mReceiveContentMimeTypes;
+    private float mPivotX;
+    private float mPivotY;
+    private boolean mPivotExplicit;
+    private float mRotation;
+    private float mRotationX;
+    private float mRotationY;
+    private float mScaleX = 1f;
+    private float mScaleY = 1f;
+    private android.graphics.Matrix mMatrix;
 
     int mViewFlags;
     int mPrivateFlags;
@@ -672,6 +727,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                 case A_BACKGROUND_TINT:
                     // backgroundTintMode is not read yet: the tint applies SRC_IN.
                     setBackgroundTintList(a.getColorStateList(attr));
+                    break;
+                case A_TEXT_ALIGNMENT:
+                    mTextAlignment = a.getInt(attr, TEXT_ALIGNMENT_INHERIT);
                     break;
                 default:
                     break;
@@ -914,11 +972,22 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mLayoutParams;
     }
 
+    /**
+     * Lets the layout params map start/end to left/right (AOSP resolveLayoutParams, run from
+     * setLayoutParams and measure); ConstraintLayout and RelativeLayout rely on it.
+     */
+    final void resolveLayoutParams() {
+        if (mLayoutParams != null) {
+            mLayoutParams.resolveLayoutDirection(getLayoutDirection());
+        }
+    }
+
     public void setLayoutParams(ViewGroup.LayoutParams params) {
         if (params == null) {
             throw new NullPointerException("Layout parameters cannot be null");
         }
         mLayoutParams = params;
+        resolveLayoutParams();
         if (mParent instanceof ViewGroup) {
             ((ViewGroup) mParent).onSetLayoutParams(this, params);
         }
@@ -1022,8 +1091,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return TEXT_DIRECTION_FIRST_STRONG;
     }
 
+    /** The resolved text alignment: inherited from the parent, else gravity. */
     public int getTextAlignment() {
-        return TEXT_ALIGNMENT_GRAVITY;
+        if (mTextAlignment != TEXT_ALIGNMENT_INHERIT) {
+            return mTextAlignment;
+        }
+        return mParent instanceof View p ? p.getTextAlignment() : TEXT_ALIGNMENT_GRAVITY;
     }
 
     public int getBaseline() {
@@ -1084,6 +1157,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
         if (forceLayout || needsLayout) {
             mPrivateFlags &= ~PFLAG_MEASURED_DIMENSION_SET;
+            resolveLayoutParams();
             onMeasure(widthMeasureSpec, heightMeasureSpec);
             if ((mPrivateFlags & PFLAG_MEASURED_DIMENSION_SET) != PFLAG_MEASURED_DIMENSION_SET) {
                 throw new IllegalStateException("View with id " + getId() + ": "
@@ -1464,30 +1538,33 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     public float getScaleX() {
-        return 1f;
+        return mScaleX;
     }
 
     public float getScaleY() {
-        return 1f;
+        return mScaleY;
     }
 
     public float getRotation() {
-        return 0f;
+        return mRotation;
     }
 
     public float getElevation() {
-        return 0f;
+        return mElevation;
     }
 
     public float getTranslationZ() {
-        return 0f;
+        return mTranslationZ;
     }
 
     public float getZ() {
-        return 0f;
+        return mElevation + mTranslationZ;
     }
 
-    /** Whether the only transform is the identity (AOSP; here only translation exists). */
+    /**
+     * Whether the only transform is the identity (AOSP). Rotation and scale are drawn, but hit
+     * testing still applies translation only.
+     */
     final boolean hasIdentityMatrix() {
         return mTranslationX == 0 && mTranslationY == 0;
     }
@@ -1593,17 +1670,27 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
     /**
      * Draws this view as a child of {@code parent} (AOSP {@code draw(Canvas, ViewGroup,
-     * long)}, software path): translation into the child's frame, alpha as a layer, the clip
+     * long)}, software path): scroll animation ({@link #computeScroll}), translation into the
+     * child's frame, alpha as a layer, the clip
      * to its bounds, then {@link #draw} or, for views that do not draw, only
      * {@link #dispatchDraw}.
      */
     final void drawFromParent(Canvas canvas, ViewGroup parent) {
+        computeScroll();
         final int sx = mScrollX;
         final int sy = mScrollY;
         final int w = mRight - mLeft;
         final int h = mBottom - mTop;
         final int saveCount = canvas.save();
         canvas.translate(mLeft + mTranslationX - sx, mTop + mTranslationY - sy);
+        if (mRotation != 0 || mScaleX != 1f || mScaleY != 1f) {
+            final float px = getPivotX() + sx;
+            final float py = getPivotY() + sy;
+            canvas.translate(px, py);
+            canvas.rotate(mRotation);
+            canvas.scale(mScaleX, mScaleY);
+            canvas.translate(-px, -py);
+        }
         if (mAlpha < 1f) {
             if (mAlpha <= 0f) {
                 canvas.restoreToCount(saveCount);
@@ -1645,6 +1732,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
      * the view's when it has any, it gets the drawable state, and it calls back this view.
      */
     public void setBackground(android.graphics.drawable.Drawable background) {
+        // As on Android, the deprecated setter does the work (apps override either).
+        setBackgroundDrawable(background);
+    }
+
+    @Deprecated public void setBackgroundDrawable(android.graphics.drawable.Drawable background) {
         if (background == mBackground) {
             return;
         }
@@ -1680,10 +1772,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             requestLayout();
         }
         invalidate();
-    }
-
-    @Deprecated public void setBackgroundDrawable(android.graphics.drawable.Drawable background) {
-        setBackground(background);
     }
 
     /** The background Drawable; a plain color background becomes a ColorDrawable on request. */
@@ -3139,7 +3227,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#addKeyboardNavigationClusters(java.util.Collection,int)");
     }
     public void addOnUnhandledKeyEventListener(android.view.View.OnUnhandledKeyEventListener p0) {
-        throw new droiduin.NotImplemented("android.view.View#addOnUnhandledKeyEventListener(android.view.View.OnUnhandledKeyEventListener)");
+
     }
     public void addTouchables(java.util.ArrayList<android.view.View> p0) {
         throw new droiduin.NotImplemented("android.view.View#addTouchables(java.util.ArrayList)");
@@ -3157,16 +3245,18 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#autofill(android.util.SparseArray)");
     }
     protected boolean awakenScrollBars() {
-        throw new droiduin.NotImplemented("android.view.View#awakenScrollBars()");
+        return false;
     }
     protected boolean awakenScrollBars(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#awakenScrollBars(int)");
+        return false;
     }
     protected boolean awakenScrollBars(int p0, boolean p1) {
-        throw new droiduin.NotImplemented("android.view.View#awakenScrollBars(int,boolean)");
+        return false;
     }
     public void bringToFront() {
-        throw new droiduin.NotImplemented("android.view.View#bringToFront()");
+        if (mParent != null) {
+            mParent.bringChildToFront(this);
+        }
     }
     @Deprecated public void buildDrawingCache() {
         throw new droiduin.NotImplemented("android.view.View#buildDrawingCache()");
@@ -3187,10 +3277,24 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#canResolveTextDirection()");
     }
     public boolean canScrollHorizontally(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#canScrollHorizontally(int)");
+        final int offset = computeHorizontalScrollOffset();
+        final int range = computeHorizontalScrollRange() - computeHorizontalScrollExtent();
+        if (range == 0) return false;
+        if (p0 < 0) {
+            return offset > 0;
+        } else {
+            return offset < range - 1;
+        }
     }
     public boolean canScrollVertically(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#canScrollVertically(int)");
+        final int offset = computeVerticalScrollOffset();
+        final int range = computeVerticalScrollRange() - computeVerticalScrollExtent();
+        if (range == 0) return false;
+        if (p0 < 0) {
+            return offset > 0;
+        } else {
+            return offset < range - 1;
+        }
     }
     public final void cancelDragAndDrop() {
         throw new droiduin.NotImplemented("android.view.View#cancelDragAndDrop()");
@@ -3199,7 +3303,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#checkInputConnectionProxy(android.view.View)");
     }
     public void clearAnimation() {
-        throw new droiduin.NotImplemented("android.view.View#clearAnimation()");
+        // View animations (android.view.animation) are not run, so none is ever active.
     }
     public void clearPendingCredentialRequest() {
         throw new droiduin.NotImplemented("android.view.View#clearPendingCredentialRequest()");
@@ -3208,28 +3312,27 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#clearViewTranslationCallback()");
     }
     protected int computeHorizontalScrollExtent() {
-        throw new droiduin.NotImplemented("android.view.View#computeHorizontalScrollExtent()");
+        return getWidth();
     }
     protected int computeHorizontalScrollOffset() {
-        throw new droiduin.NotImplemented("android.view.View#computeHorizontalScrollOffset()");
+        return mScrollX;
     }
     protected int computeHorizontalScrollRange() {
-        throw new droiduin.NotImplemented("android.view.View#computeHorizontalScrollRange()");
+        return getWidth();
     }
     public void computeScroll() {
-        throw new droiduin.NotImplemented("android.view.View#computeScroll()");
     }
     public android.view.WindowInsets computeSystemWindowInsets(android.view.WindowInsets p0, android.graphics.Rect p1) {
         throw new droiduin.NotImplemented("android.view.View#computeSystemWindowInsets(android.view.WindowInsets,android.graphics.Rect)");
     }
     protected int computeVerticalScrollExtent() {
-        throw new droiduin.NotImplemented("android.view.View#computeVerticalScrollExtent()");
+        return getHeight();
     }
     protected int computeVerticalScrollOffset() {
-        throw new droiduin.NotImplemented("android.view.View#computeVerticalScrollOffset()");
+        return mScrollY;
     }
     protected int computeVerticalScrollRange() {
-        throw new droiduin.NotImplemented("android.view.View#computeVerticalScrollRange()");
+        return getHeight();
     }
     public android.view.accessibility.AccessibilityNodeInfo createAccessibilityNodeInfo() {
         throw new droiduin.NotImplemented("android.view.View#createAccessibilityNodeInfo()");
@@ -3268,19 +3371,19 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#dispatchKeyShortcutEvent(android.view.KeyEvent)");
     }
     public boolean dispatchNestedFling(float p0, float p1, boolean p2) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchNestedFling(float,float,boolean)");
+        return false;
     }
     public boolean dispatchNestedPreFling(float p0, float p1) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchNestedPreFling(float,float)");
+        return false;
     }
     public boolean dispatchNestedPrePerformAccessibilityAction(int p0, android.os.Bundle p1) {
         throw new droiduin.NotImplemented("android.view.View#dispatchNestedPrePerformAccessibilityAction(int,android.os.Bundle)");
     }
     public boolean dispatchNestedPreScroll(int p0, int p1, int[] p2, int[] p3) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchNestedPreScroll(int,int,int[],int[])");
+        return false;
     }
     public boolean dispatchNestedScroll(int p0, int p1, int p2, int p3, int[] p4) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchNestedScroll(int,int,int,int,int[])");
+        return false;
     }
     public void dispatchPointerCaptureChanged(boolean p0) {
         throw new droiduin.NotImplemented("android.view.View#dispatchPointerCaptureChanged(boolean)");
@@ -3334,7 +3437,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#dispatchWindowSystemUiVisiblityChanged(int)");
     }
     public void dispatchWindowVisibilityChanged(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchWindowVisibilityChanged(int)");
+        onWindowVisibilityChanged(p0);
     }
     public final android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcher() {
         throw new droiduin.NotImplemented("android.view.View#findOnBackInvokedDispatcher()");
@@ -3355,16 +3458,16 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#generateDisplayHash(java.lang.String,android.graphics.Rect,java.util.concurrent.Executor,android.view.displayhash.DisplayHashResultCallback)");
     }
     public android.view.View.AccessibilityDelegate getAccessibilityDelegate() {
-        throw new droiduin.NotImplemented("android.view.View#getAccessibilityDelegate()");
+        return mAccessibilityDelegate;
     }
     public int getAccessibilityLiveRegion() {
-        throw new droiduin.NotImplemented("android.view.View#getAccessibilityLiveRegion()");
+        return mAccessibilityLiveRegion;
     }
     public android.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider() {
         throw new droiduin.NotImplemented("android.view.View#getAccessibilityNodeProvider()");
     }
     public CharSequence getAccessibilityPaneTitle() {
-        throw new droiduin.NotImplemented("android.view.View#getAccessibilityPaneTitle()");
+        return mAccessibilityPaneTitle;
     }
     public int getAccessibilityTraversalAfter() {
         throw new droiduin.NotImplemented("android.view.View#getAccessibilityTraversalAfter()");
@@ -3394,13 +3497,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getAttributeSourceResourceMap()");
     }
     public String[] getAutofillHints() {
-        throw new droiduin.NotImplemented("android.view.View#getAutofillHints()");
+        return mAutofillHints;
     }
     public final android.view.autofill.AutofillId getAutofillId() {
         throw new droiduin.NotImplemented("android.view.View#getAutofillId()");
     }
     public int getAutofillType() {
-        throw new droiduin.NotImplemented("android.view.View#getAutofillType()");
+        return AUTOFILL_TYPE_NONE;
     }
     public android.view.autofill.AutofillValue getAutofillValue() {
         throw new droiduin.NotImplemented("android.view.View#getAutofillValue()");
@@ -3424,7 +3527,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getClipBounds(android.graphics.Rect)");
     }
     public final boolean getClipToOutline() {
-        throw new droiduin.NotImplemented("android.view.View#getClipToOutline()");
+        return mClipToOutline;
     }
     public final android.view.contentcapture.ContentCaptureSession getContentCaptureSession() {
         throw new droiduin.NotImplemented("android.view.View#getContentCaptureSession()");
@@ -3436,10 +3539,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getContextMenuInfo()");
     }
     public final boolean getDefaultFocusHighlightEnabled() {
-        throw new droiduin.NotImplemented("android.view.View#getDefaultFocusHighlightEnabled()");
+        return mDefaultFocusHighlight;
     }
     public android.view.Display getDisplay() {
-        throw new droiduin.NotImplemented("android.view.View#getDisplay()");
+        return mAttachInfo != null ? mAttachInfo.display : null;
     }
     @Deprecated public android.graphics.Bitmap getDrawingCache() {
         throw new droiduin.NotImplemented("android.view.View#getDrawingCache()");
@@ -3460,7 +3563,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getFilterTouchesWhenObscured()");
     }
     public boolean getFitsSystemWindows() {
-        throw new droiduin.NotImplemented("android.view.View#getFitsSystemWindows()");
+        return mFitsSystemWindows;
     }
     public java.util.ArrayList<android.view.View> getFocusables(int p0) {
         throw new droiduin.NotImplemented("android.view.View#getFocusables(int)");
@@ -3508,7 +3611,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getHasOverlappingRendering()");
     }
     public int getHorizontalFadingEdgeLength() {
-        throw new droiduin.NotImplemented("android.view.View#getHorizontalFadingEdgeLength()");
+        return 0;
     }
     protected int getHorizontalScrollbarHeight() {
         throw new droiduin.NotImplemented("android.view.View#getHorizontalScrollbarHeight()");
@@ -3520,22 +3623,22 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getHorizontalScrollbarTrackDrawable()");
     }
     public int getImportantForAccessibility() {
-        throw new droiduin.NotImplemented("android.view.View#getImportantForAccessibility()");
+        return mImportantForAccessibility;
     }
     public int getImportantForAutofill() {
-        throw new droiduin.NotImplemented("android.view.View#getImportantForAutofill()");
+        return mImportantForAutofill;
     }
     public int getImportantForContentCapture() {
         throw new droiduin.NotImplemented("android.view.View#getImportantForContentCapture()");
     }
     public boolean getKeepScreenOn() {
-        throw new droiduin.NotImplemented("android.view.View#getKeepScreenOn()");
+        return mKeepScreenOn;
     }
     public int getLabelFor() {
-        throw new droiduin.NotImplemented("android.view.View#getLabelFor()");
+        return mLabelForId;
     }
     public int getLayerType() {
-        throw new droiduin.NotImplemented("android.view.View#getLayerType()");
+        return mLayerType;
     }
     protected float getLeftFadingEdgeStrength() {
         throw new droiduin.NotImplemented("android.view.View#getLeftFadingEdgeStrength()");
@@ -3550,13 +3653,20 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getLocationInSurface(int[])");
     }
     public android.graphics.Matrix getMatrix() {
-        throw new droiduin.NotImplemented("android.view.View#getMatrix()");
+        if (mMatrix == null) {
+            mMatrix = new android.graphics.Matrix();
+        }
+        mMatrix.reset();
+        mMatrix.setTranslate(mTranslationX, mTranslationY);
+        mMatrix.preRotate(mRotation, getPivotX(), getPivotY());
+        mMatrix.preScale(mScaleX, mScaleY, getPivotX(), getPivotY());
+        return mMatrix;
     }
     public int getNextClusterForwardId() {
         throw new droiduin.NotImplemented("android.view.View#getNextClusterForwardId()");
     }
     public int getNextFocusDownId() {
-        throw new droiduin.NotImplemented("android.view.View#getNextFocusDownId()");
+        return mNextFocusDownId;
     }
     public int getNextFocusForwardId() {
         throw new droiduin.NotImplemented("android.view.View#getNextFocusForwardId()");
@@ -3574,13 +3684,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getOutlineAmbientShadowColor()");
     }
     public android.view.ViewOutlineProvider getOutlineProvider() {
-        throw new droiduin.NotImplemented("android.view.View#getOutlineProvider()");
+        return mOutlineProvider;
     }
     public int getOutlineSpotShadowColor() {
         throw new droiduin.NotImplemented("android.view.View#getOutlineSpotShadowColor()");
     }
     public int getOverScrollMode() {
-        throw new droiduin.NotImplemented("android.view.View#getOverScrollMode()");
+        return mOverScrollMode;
     }
     public android.view.ViewOverlay getOverlay() {
         throw new droiduin.NotImplemented("android.view.View#getOverlay()");
@@ -3595,25 +3705,25 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getPendingCredentialRequest()");
     }
     public float getPivotX() {
-        throw new droiduin.NotImplemented("android.view.View#getPivotX()");
+        return mPivotExplicit ? mPivotX : (mRight - mLeft) / 2f;
     }
     public float getPivotY() {
-        throw new droiduin.NotImplemented("android.view.View#getPivotY()");
+        return mPivotExplicit ? mPivotY : (mBottom - mTop) / 2f;
     }
     public android.view.PointerIcon getPointerIcon() {
-        throw new droiduin.NotImplemented("android.view.View#getPointerIcon()");
+        return mPointerIcon;
     }
     public final java.util.List<android.graphics.Rect> getPreferKeepClearRects() {
         throw new droiduin.NotImplemented("android.view.View#getPreferKeepClearRects()");
     }
     public String[] getReceiveContentMimeTypes() {
-        throw new droiduin.NotImplemented("android.view.View#getReceiveContentMimeTypes()");
+        return mReceiveContentMimeTypes;
     }
     public float getRequestedFrameRate() {
         throw new droiduin.NotImplemented("android.view.View#getRequestedFrameRate()");
     }
     public final boolean getRevealOnFocusHint() {
-        throw new droiduin.NotImplemented("android.view.View#getRevealOnFocusHint()");
+        return mRevealOnFocusHint;
     }
     protected float getRightFadingEdgeStrength() {
         throw new droiduin.NotImplemented("android.view.View#getRightFadingEdgeStrength()");
@@ -3628,10 +3738,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getRootWindowInsets()");
     }
     public float getRotationX() {
-        throw new droiduin.NotImplemented("android.view.View#getRotationX()");
+        return mRotationX;
     }
     public float getRotationY() {
-        throw new droiduin.NotImplemented("android.view.View#getRotationY()");
+        return mRotationY;
     }
     public int getScrollBarDefaultDelayBeforeFade() {
         throw new droiduin.NotImplemented("android.view.View#getScrollBarDefaultDelayBeforeFade()");
@@ -3643,13 +3753,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getScrollBarSize()");
     }
     public int getScrollBarStyle() {
-        throw new droiduin.NotImplemented("android.view.View#getScrollBarStyle()");
+        return mScrollBarStyle;
     }
     public int getScrollCaptureHint() {
         throw new droiduin.NotImplemented("android.view.View#getScrollCaptureHint()");
     }
     public int getScrollIndicators() {
-        throw new droiduin.NotImplemented("android.view.View#getScrollIndicators()");
+        return mScrollIndicators;
     }
     public int getSolidColor() {
         throw new droiduin.NotImplemented("android.view.View#getSolidColor()");
@@ -3658,10 +3768,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getSourceLayoutResId()");
     }
     public final CharSequence getStateDescription() {
-        throw new droiduin.NotImplemented("android.view.View#getStateDescription()");
+        return mStateDescription;
     }
     public android.animation.StateListAnimator getStateListAnimator() {
-        throw new droiduin.NotImplemented("android.view.View#getStateListAnimator()");
+        return mStateListAnimator;
     }
     public CharSequence getSupplementalDescription() {
         throw new droiduin.NotImplemented("android.view.View#getSupplementalDescription()");
@@ -3670,10 +3780,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getSystemGestureExclusionRects()");
     }
     @Deprecated public int getSystemUiVisibility() {
-        throw new droiduin.NotImplemented("android.view.View#getSystemUiVisibility()");
+        return mSystemUiVisibility;
     }
     public CharSequence getTooltipText() {
-        throw new droiduin.NotImplemented("android.view.View#getTooltipText()");
+        return mTooltipText;
     }
     protected float getTopFadingEdgeStrength() {
         throw new droiduin.NotImplemented("android.view.View#getTopFadingEdgeStrength()");
@@ -3691,13 +3801,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getTransitionAlpha()");
     }
     public String getTransitionName() {
-        throw new droiduin.NotImplemented("android.view.View#getTransitionName()");
+        return mTransitionName;
     }
     public long getUniqueDrawingId() {
         throw new droiduin.NotImplemented("android.view.View#getUniqueDrawingId()");
     }
     public int getVerticalFadingEdgeLength() {
-        throw new droiduin.NotImplemented("android.view.View#getVerticalFadingEdgeLength()");
+        return 0;
     }
     public int getVerticalScrollbarPosition() {
         throw new droiduin.NotImplemented("android.view.View#getVerticalScrollbarPosition()");
@@ -3721,13 +3831,14 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getWindowInsetsController()");
     }
     @Deprecated public int getWindowSystemUiVisibility() {
-        throw new droiduin.NotImplemented("android.view.View#getWindowSystemUiVisibility()");
+        // A desktop window has no system bars to hide.
+        return 0;
     }
     public android.os.IBinder getWindowToken() {
         throw new droiduin.NotImplemented("android.view.View#getWindowToken()");
     }
     public int getWindowVisibility() {
-        throw new droiduin.NotImplemented("android.view.View#getWindowVisibility()");
+        return mAttachInfo != null ? VISIBLE : GONE;
     }
     public void getWindowVisibleDisplayFrame(android.graphics.Rect p0) {
         throw new droiduin.NotImplemented("android.view.View#getWindowVisibleDisplayFrame(android.graphics.Rect)");
@@ -3736,7 +3847,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#hasExplicitFocusable()");
     }
     public boolean hasNestedScrollingParent() {
-        throw new droiduin.NotImplemented("android.view.View#hasNestedScrollingParent()");
+        return false;
     }
     public boolean hasOverlappingRendering() {
         throw new droiduin.NotImplemented("android.view.View#hasOverlappingRendering()");
@@ -3745,10 +3856,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#hasPointerCapture()");
     }
     public boolean hasTransientState() {
-        throw new droiduin.NotImplemented("android.view.View#hasTransientState()");
+        return mTransientStateCount > 0;
     }
     public void invalidateOutline() {
-        throw new droiduin.NotImplemented("android.view.View#invalidateOutline()");
+        // Outlines (shadows, outline clipping) are not drawn yet.
     }
     public boolean isAccessibilityDataSensitive() {
         throw new droiduin.NotImplemented("android.view.View#isAccessibilityDataSensitive()");
@@ -3757,7 +3868,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#isAccessibilityFocused()");
     }
     public boolean isAccessibilityHeading() {
-        throw new droiduin.NotImplemented("android.view.View#isAccessibilityHeading()");
+        return mAccessibilityHeading;
     }
     public boolean isAutoHandwritingEnabled() {
         throw new droiduin.NotImplemented("android.view.View#isAutoHandwritingEnabled()");
@@ -3772,19 +3883,19 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#isDirty()");
     }
     @Deprecated public boolean isDrawingCacheEnabled() {
-        throw new droiduin.NotImplemented("android.view.View#isDrawingCacheEnabled()");
+        return mDrawingCacheEnabled;
     }
     public final boolean isFocusedByDefault() {
-        throw new droiduin.NotImplemented("android.view.View#isFocusedByDefault()");
+        return mFocusedByDefault;
     }
     public boolean isForceDarkAllowed() {
-        throw new droiduin.NotImplemented("android.view.View#isForceDarkAllowed()");
+        return mForceDarkAllowed;
     }
     public boolean isHandwritingDelegate() {
         throw new droiduin.NotImplemented("android.view.View#isHandwritingDelegate()");
     }
     public boolean isHapticFeedbackEnabled() {
-        throw new droiduin.NotImplemented("android.view.View#isHapticFeedbackEnabled()");
+        return mHapticFeedbackEnabled;
     }
     public boolean isHardwareAccelerated() {
         throw new droiduin.NotImplemented("android.view.View#isHardwareAccelerated()");
@@ -3793,28 +3904,28 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#isHorizontalFadingEdgeEnabled()");
     }
     public boolean isHorizontalScrollBarEnabled() {
-        throw new droiduin.NotImplemented("android.view.View#isHorizontalScrollBarEnabled()");
+        return mHorizontalScrollBar;
     }
     public boolean isImportantForAccessibility() {
         throw new droiduin.NotImplemented("android.view.View#isImportantForAccessibility()");
     }
     public final boolean isImportantForAutofill() {
-        throw new droiduin.NotImplemented("android.view.View#isImportantForAutofill()");
+        return false; // no autofill service
     }
     public final boolean isImportantForContentCapture() {
         throw new droiduin.NotImplemented("android.view.View#isImportantForContentCapture()");
     }
     public boolean isInEditMode() {
-        throw new droiduin.NotImplemented("android.view.View#isInEditMode()");
+        return false;
     }
     public final boolean isKeyboardNavigationCluster() {
-        throw new droiduin.NotImplemented("android.view.View#isKeyboardNavigationCluster()");
+        return mKeyboardNavigationCluster;
     }
     public boolean isNestedScrollingEnabled() {
-        throw new droiduin.NotImplemented("android.view.View#isNestedScrollingEnabled()");
+        return mNestedScrollingEnabled;
     }
     public boolean isOpaque() {
-        throw new droiduin.NotImplemented("android.view.View#isOpaque()");
+        return false;
     }
     protected boolean isPaddingOffsetRequired() {
         throw new droiduin.NotImplemented("android.view.View#isPaddingOffsetRequired()");
@@ -3826,16 +3937,16 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#isPreferKeepClear()");
     }
     public boolean isSaveEnabled() {
-        throw new droiduin.NotImplemented("android.view.View#isSaveEnabled()");
+        return mSaveEnabled;
     }
     public boolean isSaveFromParentEnabled() {
         throw new droiduin.NotImplemented("android.view.View#isSaveFromParentEnabled()");
     }
     public boolean isScreenReaderFocusable() {
-        throw new droiduin.NotImplemented("android.view.View#isScreenReaderFocusable()");
+        return mScreenReaderFocusable;
     }
     public boolean isScrollContainer() {
-        throw new droiduin.NotImplemented("android.view.View#isScrollContainer()");
+        return mScrollContainer;
     }
     public boolean isScrollbarFadingEnabled() {
         throw new droiduin.NotImplemented("android.view.View#isScrollbarFadingEnabled()");
@@ -3844,7 +3955,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#isShowingLayoutBounds()");
     }
     public boolean isSoundEffectsEnabled() {
-        throw new droiduin.NotImplemented("android.view.View#isSoundEffectsEnabled()");
+        return mSoundEffectsEnabled;
     }
     public final boolean isTemporarilyDetached() {
         throw new droiduin.NotImplemented("android.view.View#isTemporarilyDetached()");
@@ -3859,7 +3970,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#isVerticalFadingEdgeEnabled()");
     }
     public boolean isVerticalScrollBarEnabled() {
-        throw new droiduin.NotImplemented("android.view.View#isVerticalScrollBarEnabled()");
+        return mVerticalScrollBar;
     }
     public boolean isVisibleToUserForAutofill(int p0) {
         throw new droiduin.NotImplemented("android.view.View#isVisibleToUserForAutofill(int)");
@@ -3979,13 +4090,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#onVirtualViewTranslationResponses(android.util.LongSparseArray)");
     }
     public void onVisibilityAggregated(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#onVisibilityAggregated(boolean)");
+
     }
     @Deprecated public void onWindowSystemUiVisibilityChanged(int p0) {
         throw new droiduin.NotImplemented("android.view.View#onWindowSystemUiVisibilityChanged(int)");
     }
     protected void onWindowVisibilityChanged(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#onWindowVisibilityChanged(int)");
+
     }
     protected boolean overScrollBy(int p0, int p1, int p2, int p3, int p4, int p5, int p6, int p7, boolean p8) {
         throw new droiduin.NotImplemented("android.view.View#overScrollBy(int,int,int,int,int,int,int,int,boolean)");
@@ -4009,13 +4120,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#postInvalidateDelayed(long,int,int,int,int)");
     }
     public void postInvalidateOnAnimation(int p0, int p1, int p2, int p3) {
-        throw new droiduin.NotImplemented("android.view.View#postInvalidateOnAnimation(int,int,int,int)");
+        postInvalidateOnAnimation();
     }
     public void releasePointerCapture() {
         throw new droiduin.NotImplemented("android.view.View#releasePointerCapture()");
     }
     public void removeOnUnhandledKeyEventListener(android.view.View.OnUnhandledKeyEventListener p0) {
-        throw new droiduin.NotImplemented("android.view.View#removeOnUnhandledKeyEventListener(android.view.View.OnUnhandledKeyEventListener)");
+
     }
     public void reportAppJankStats(android.app.jank.AppJankStats p0) {
         throw new droiduin.NotImplemented("android.view.View#reportAppJankStats(android.app.jank.AppJankStats)");
@@ -4054,31 +4165,31 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#restoreHierarchyState(android.util.SparseArray)");
     }
     public final void saveAttributeDataForStyleable(android.content.Context p0, int[] p1, android.util.AttributeSet p2, android.content.res.TypedArray p3, int p4, int p5) {
-        throw new droiduin.NotImplemented("android.view.View#saveAttributeDataForStyleable(android.content.Context,int[],android.util.AttributeSet,android.content.res.TypedArray,int,int)");
+        // Only the layout inspector reads saved attribute data (debug view attributes).
     }
     public void saveHierarchyState(android.util.SparseArray<android.os.Parcelable> p0) {
         throw new droiduin.NotImplemented("android.view.View#saveHierarchyState(android.util.SparseArray)");
     }
     public void setAccessibilityDataSensitive(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setAccessibilityDataSensitive(int)");
+
     }
     public void setAccessibilityDelegate(android.view.View.AccessibilityDelegate p0) {
-        throw new droiduin.NotImplemented("android.view.View#setAccessibilityDelegate(android.view.View.AccessibilityDelegate)");
+        mAccessibilityDelegate = p0;
     }
     public void setAccessibilityHeading(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setAccessibilityHeading(boolean)");
+        mAccessibilityHeading = p0;
     }
     public void setAccessibilityLiveRegion(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setAccessibilityLiveRegion(int)");
+        mAccessibilityLiveRegion = p0;
     }
     public void setAccessibilityPaneTitle(CharSequence p0) {
-        throw new droiduin.NotImplemented("android.view.View#setAccessibilityPaneTitle(java.lang.CharSequence)");
+        mAccessibilityPaneTitle = p0;
     }
     public void setAccessibilityTraversalAfter(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setAccessibilityTraversalAfter(int)");
+
     }
     public void setAccessibilityTraversalBefore(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setAccessibilityTraversalBefore(int)");
+
     }
     public void setAllowClickWhenDisabled(boolean p0) {
         throw new droiduin.NotImplemented("android.view.View#setAllowClickWhenDisabled(boolean)");
@@ -4096,10 +4207,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#setAnimationMatrix(android.graphics.Matrix)");
     }
     public void setAutoHandwritingEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setAutoHandwritingEnabled(boolean)");
+
     }
     public void setAutofillHints(java.lang.String... p0) {
-        throw new droiduin.NotImplemented("android.view.View#setAutofillHints(java.lang.String...)");
+        mAutofillHints = p0;
     }
     public void setAutofillId(android.view.autofill.AutofillId p0) {
         throw new droiduin.NotImplemented("android.view.View#setAutofillId(android.view.autofill.AutofillId)");
@@ -4108,49 +4219,53 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#setBackgroundTintBlendMode(android.graphics.BlendMode)");
     }
     public void setCameraDistance(float p0) {
-        throw new droiduin.NotImplemented("android.view.View#setCameraDistance(float)");
+
     }
     public void setClipBounds(android.graphics.Rect p0) {
         throw new droiduin.NotImplemented("android.view.View#setClipBounds(android.graphics.Rect)");
     }
     public void setClipToOutline(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setClipToOutline(boolean)");
+        mClipToOutline = p0;
     }
     public void setContentCaptureSession(android.view.contentcapture.ContentCaptureSession p0) {
-        throw new droiduin.NotImplemented("android.view.View#setContentCaptureSession(android.view.contentcapture.ContentCaptureSession)");
+
     }
     public final void setContentSensitivity(int p0) {
         throw new droiduin.NotImplemented("android.view.View#setContentSensitivity(int)");
     }
     public void setDefaultFocusHighlightEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setDefaultFocusHighlightEnabled(boolean)");
+        mDefaultFocusHighlight = p0;
     }
     @Deprecated public void setDrawingCacheBackgroundColor(int p0) {
         throw new droiduin.NotImplemented("android.view.View#setDrawingCacheBackgroundColor(int)");
     }
     @Deprecated public void setDrawingCacheEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setDrawingCacheEnabled(boolean)");
+        mDrawingCacheEnabled = p0;
     }
     @Deprecated public void setDrawingCacheQuality(int p0) {
         throw new droiduin.NotImplemented("android.view.View#setDrawingCacheQuality(int)");
     }
     public void setElevation(float p0) {
-        throw new droiduin.NotImplemented("android.view.View#setElevation(float)");
+        // Stored; shadows are not drawn yet.
+        if (mElevation != p0) {
+            mElevation = p0;
+            invalidate();
+        }
     }
     public void setFadingEdgeLength(int p0) {
         throw new droiduin.NotImplemented("android.view.View#setFadingEdgeLength(int)");
     }
     public void setFilterTouchesWhenObscured(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setFilterTouchesWhenObscured(boolean)");
+
     }
     public void setFitsSystemWindows(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setFitsSystemWindows(boolean)");
+        mFitsSystemWindows = p0;
     }
     public void setFocusedByDefault(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setFocusedByDefault(boolean)");
+        mFocusedByDefault = p0;
     }
     public void setForceDarkAllowed(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setForceDarkAllowed(boolean)");
+        mForceDarkAllowed = p0;
     }
     public void setForegroundGravity(int p0) {
         throw new droiduin.NotImplemented("android.view.View#setForegroundGravity(int)");
@@ -4177,16 +4292,16 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#setHandwritingDelegatorCallback(java.lang.Runnable)");
     }
     public void setHapticFeedbackEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setHapticFeedbackEnabled(boolean)");
+        mHapticFeedbackEnabled = p0;
     }
     public void setHasTransientState(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setHasTransientState(boolean)");
+        mTransientStateCount = Math.max(0, mTransientStateCount + (p0 ? 1 : -1));
     }
     public void setHorizontalFadingEdgeEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setHorizontalFadingEdgeEnabled(boolean)");
+        // Fading edges are not drawn.
     }
     public void setHorizontalScrollBarEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setHorizontalScrollBarEnabled(boolean)");
+        mHorizontalScrollBar = p0;
     }
     public void setHorizontalScrollbarThumbDrawable(android.graphics.drawable.Drawable p0) {
         throw new droiduin.NotImplemented("android.view.View#setHorizontalScrollbarThumbDrawable(android.graphics.drawable.Drawable)");
@@ -4195,13 +4310,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#setHorizontalScrollbarTrackDrawable(android.graphics.drawable.Drawable)");
     }
     public void setImportantForAccessibility(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setImportantForAccessibility(int)");
+        mImportantForAccessibility = p0;
     }
     public void setImportantForAutofill(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setImportantForAutofill(int)");
+        mImportantForAutofill = p0;
     }
     public void setImportantForContentCapture(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setImportantForContentCapture(int)");
+
     }
     public void setIsCredential(boolean p0) {
         throw new droiduin.NotImplemented("android.view.View#setIsCredential(boolean)");
@@ -4210,46 +4325,48 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#setIsHandwritingDelegate(boolean)");
     }
     public void setKeepScreenOn(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setKeepScreenOn(boolean)");
+        mKeepScreenOn = p0;
     }
     public void setKeyboardNavigationCluster(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setKeyboardNavigationCluster(boolean)");
+        mKeyboardNavigationCluster = p0;
     }
     public void setLabelFor(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setLabelFor(int)");
+        mLabelForId = p0;
     }
     public void setLayerPaint(android.graphics.Paint p0) {
         throw new droiduin.NotImplemented("android.view.View#setLayerPaint(android.graphics.Paint)");
     }
     public void setLayerType(int p0, android.graphics.Paint p1) {
-        throw new droiduin.NotImplemented("android.view.View#setLayerType(int,android.graphics.Paint)");
+        // Layers are a rendering hint; everything draws in one pass.
+        mLayerType = p0;
     }
     public final void setLeftTopRightBottom(int p0, int p1, int p2, int p3) {
         throw new droiduin.NotImplemented("android.view.View#setLeftTopRightBottom(int,int,int,int)");
     }
     public void setNestedScrollingEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setNestedScrollingEnabled(boolean)");
+        mNestedScrollingEnabled = p0;
     }
     public void setNextClusterForwardId(int p0) {
         throw new droiduin.NotImplemented("android.view.View#setNextClusterForwardId(int)");
     }
     public void setNextFocusDownId(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setNextFocusDownId(int)");
+        mNextFocusDownId = p0;
     }
     public void setNextFocusForwardId(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setNextFocusForwardId(int)");
+
     }
     public void setNextFocusLeftId(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setNextFocusLeftId(int)");
+
     }
     public void setNextFocusRightId(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setNextFocusRightId(int)");
+
     }
     public void setNextFocusUpId(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setNextFocusUpId(int)");
+
     }
     public void setOnApplyWindowInsetsListener(android.view.View.OnApplyWindowInsetsListener p0) {
-        throw new droiduin.NotImplemented("android.view.View#setOnApplyWindowInsetsListener(android.view.View.OnApplyWindowInsetsListener)");
+        // A desktop window has no system bars: insets are never dispatched.
+        mOnApplyWindowInsetsListener = p0;
     }
     public void setOnCapturedPointerListener(android.view.View.OnCapturedPointerListener p0) {
         throw new droiduin.NotImplemented("android.view.View#setOnCapturedPointerListener(android.view.View.OnCapturedPointerListener)");
@@ -4264,7 +4381,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#setOnDragListener(android.view.View.OnDragListener)");
     }
     public void setOnReceiveContentListener(String[] p0, android.view.OnReceiveContentListener p1) {
-        throw new droiduin.NotImplemented("android.view.View#setOnReceiveContentListener(java.lang.String[],android.view.OnReceiveContentListener)");
+        mReceiveContentMimeTypes = p0;
     }
     @Deprecated public void setOnSystemUiVisibilityChangeListener(android.view.View.OnSystemUiVisibilityChangeListener p0) {
         throw new droiduin.NotImplemented("android.view.View#setOnSystemUiVisibilityChangeListener(android.view.View.OnSystemUiVisibilityChangeListener)");
@@ -4273,25 +4390,33 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#setOutlineAmbientShadowColor(int)");
     }
     public void setOutlineProvider(android.view.ViewOutlineProvider p0) {
-        throw new droiduin.NotImplemented("android.view.View#setOutlineProvider(android.view.ViewOutlineProvider)");
+        mOutlineProvider = p0;
     }
     public void setOutlineSpotShadowColor(int p0) {
         throw new droiduin.NotImplemented("android.view.View#setOutlineSpotShadowColor(int)");
     }
     public void setOverScrollMode(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setOverScrollMode(int)");
+        if (p0 != OVER_SCROLL_ALWAYS && p0 != OVER_SCROLL_IF_CONTENT_SCROLLS
+                && p0 != OVER_SCROLL_NEVER) {
+            throw new IllegalArgumentException("Invalid overscroll mode " + p0);
+        }
+        mOverScrollMode = p0;
     }
     public void setPendingCredentialRequest(android.credentials.GetCredentialRequest p0, android.os.OutcomeReceiver<android.credentials.GetCredentialResponse, android.credentials.GetCredentialException> p1) {
         throw new droiduin.NotImplemented("android.view.View#setPendingCredentialRequest(android.credentials.GetCredentialRequest,android.os.OutcomeReceiver)");
     }
     public void setPivotX(float p0) {
-        throw new droiduin.NotImplemented("android.view.View#setPivotX(float)");
+        mPivotX = p0;
+        mPivotExplicit = true;
+        invalidate();
     }
     public void setPivotY(float p0) {
-        throw new droiduin.NotImplemented("android.view.View#setPivotY(float)");
+        mPivotY = p0;
+        mPivotExplicit = true;
+        invalidate();
     }
     public void setPointerIcon(android.view.PointerIcon p0) {
-        throw new droiduin.NotImplemented("android.view.View#setPointerIcon(android.view.PointerIcon)");
+        mPointerIcon = p0;
     }
     public final void setPreferKeepClear(boolean p0) {
         throw new droiduin.NotImplemented("android.view.View#setPreferKeepClear(boolean)");
@@ -4306,31 +4431,42 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#setRequestedFrameRate(float)");
     }
     public final void setRevealOnFocusHint(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setRevealOnFocusHint(boolean)");
+        mRevealOnFocusHint = p0;
     }
     public void setRotation(float p0) {
-        throw new droiduin.NotImplemented("android.view.View#setRotation(float)");
+        if (mRotation != p0) {
+            mRotation = p0;
+            invalidate();
+        }
     }
     public void setRotationX(float p0) {
-        throw new droiduin.NotImplemented("android.view.View#setRotationX(float)");
+        mRotationX = p0;
+        invalidate();
     }
     public void setRotationY(float p0) {
-        throw new droiduin.NotImplemented("android.view.View#setRotationY(float)");
+        mRotationY = p0;
+        invalidate();
     }
     public void setSaveEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setSaveEnabled(boolean)");
+        mSaveEnabled = p0;
     }
     public void setSaveFromParentEnabled(boolean p0) {
         throw new droiduin.NotImplemented("android.view.View#setSaveFromParentEnabled(boolean)");
     }
     public void setScaleX(float p0) {
-        throw new droiduin.NotImplemented("android.view.View#setScaleX(float)");
+        if (mScaleX != p0) {
+            mScaleX = p0;
+            invalidate();
+        }
     }
     public void setScaleY(float p0) {
-        throw new droiduin.NotImplemented("android.view.View#setScaleY(float)");
+        if (mScaleY != p0) {
+            mScaleY = p0;
+            invalidate();
+        }
     }
     public void setScreenReaderFocusable(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setScreenReaderFocusable(boolean)");
+        mScreenReaderFocusable = p0;
     }
     public void setScrollBarDefaultDelayBeforeFade(int p0) {
         throw new droiduin.NotImplemented("android.view.View#setScrollBarDefaultDelayBeforeFade(int)");
@@ -4342,7 +4478,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#setScrollBarSize(int)");
     }
     public void setScrollBarStyle(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setScrollBarStyle(int)");
+        mScrollBarStyle = p0;
     }
     public final void setScrollCaptureCallback(android.view.ScrollCaptureCallback p0) {
         throw new droiduin.NotImplemented("android.view.View#setScrollCaptureCallback(android.view.ScrollCaptureCallback)");
@@ -4351,43 +4487,48 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#setScrollCaptureHint(int)");
     }
     public void setScrollContainer(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setScrollContainer(boolean)");
+        // Only matters for resizing around a soft keyboard, which a desktop does not show.
+        mScrollContainer = p0;
     }
     public void setScrollIndicators(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setScrollIndicators(int)");
+        mScrollIndicators = p0;
     }
     public void setScrollIndicators(int p0, int p1) {
         throw new droiduin.NotImplemented("android.view.View#setScrollIndicators(int,int)");
     }
     public void setScrollbarFadingEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setScrollbarFadingEnabled(boolean)");
+
     }
     public void setSoundEffectsEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setSoundEffectsEnabled(boolean)");
+        mSoundEffectsEnabled = p0;
     }
     public void setStateDescription(CharSequence p0) {
-        throw new droiduin.NotImplemented("android.view.View#setStateDescription(java.lang.CharSequence)");
+        mStateDescription = p0;
     }
     public void setStateListAnimator(android.animation.StateListAnimator p0) {
-        throw new droiduin.NotImplemented("android.view.View#setStateListAnimator(android.animation.StateListAnimator)");
+        mStateListAnimator = p0;
     }
     public void setSupplementalDescription(CharSequence p0) {
         throw new droiduin.NotImplemented("android.view.View#setSupplementalDescription(java.lang.CharSequence)");
     }
     public void setSystemGestureExclusionRects(java.util.List<android.graphics.Rect> p0) {
-        throw new droiduin.NotImplemented("android.view.View#setSystemGestureExclusionRects(java.util.List)");
+
     }
     @Deprecated public void setSystemUiVisibility(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setSystemUiVisibility(int)");
+        mSystemUiVisibility = p0;
     }
     public void setTextAlignment(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setTextAlignment(int)");
+        if (mTextAlignment != p0) {
+            mTextAlignment = p0;
+            requestLayout();
+            invalidate();
+        }
     }
     public void setTextDirection(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setTextDirection(int)");
+        // Text direction is not resolved yet; first-strong is used.
     }
     public void setTooltipText(CharSequence p0) {
-        throw new droiduin.NotImplemented("android.view.View#setTooltipText(java.lang.CharSequence)");
+        mTooltipText = p0;
     }
     public void setTouchDelegate(android.view.TouchDelegate p0) {
         throw new droiduin.NotImplemented("android.view.View#setTouchDelegate(android.view.TouchDelegate)");
@@ -4396,22 +4537,25 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#setTransitionAlpha(float)");
     }
     public final void setTransitionName(String p0) {
-        throw new droiduin.NotImplemented("android.view.View#setTransitionName(java.lang.String)");
+        mTransitionName = p0;
     }
     public void setTransitionVisibility(int p0) {
         throw new droiduin.NotImplemented("android.view.View#setTransitionVisibility(int)");
     }
     public void setTranslationZ(float p0) {
-        throw new droiduin.NotImplemented("android.view.View#setTranslationZ(float)");
+        if (mTranslationZ != p0) {
+            mTranslationZ = p0;
+            invalidate();
+        }
     }
     public void setVerticalFadingEdgeEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setVerticalFadingEdgeEnabled(boolean)");
+        // Fading edges are not drawn.
     }
     public void setVerticalScrollBarEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setVerticalScrollBarEnabled(boolean)");
+        mVerticalScrollBar = p0;
     }
     public void setVerticalScrollbarPosition(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setVerticalScrollbarPosition(int)");
+
     }
     public void setVerticalScrollbarThumbDrawable(android.graphics.drawable.Drawable p0) {
         throw new droiduin.NotImplemented("android.view.View#setVerticalScrollbarThumbDrawable(android.graphics.drawable.Drawable)");
@@ -4423,13 +4567,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#setViewTranslationCallback(android.view.translation.ViewTranslationCallback)");
     }
     @Deprecated public void setWillNotCacheDrawing(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setWillNotCacheDrawing(boolean)");
+        mWillNotCacheDrawing = p0;
     }
     public void setWindowInsetsAnimationCallback(android.view.WindowInsetsAnimation.Callback p0) {
         throw new droiduin.NotImplemented("android.view.View#setWindowInsetsAnimationCallback(android.view.WindowInsetsAnimation.Callback)");
     }
     public void setZ(float p0) {
-        throw new droiduin.NotImplemented("android.view.View#setZ(float)");
+        setTranslationZ(p0 - mElevation);
     }
     public boolean showContextMenu() {
         throw new droiduin.NotImplemented("android.view.View#showContextMenu()");
@@ -4453,10 +4597,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#startDragAndDrop(android.content.ClipData,android.view.View.DragShadowBuilder,java.lang.Object,int)");
     }
     public boolean startNestedScroll(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#startNestedScroll(int)");
+        // No nested scrolling parents: ViewParent nested scrolling is not dispatched.
+        return false;
     }
     public void stopNestedScroll() {
-        throw new droiduin.NotImplemented("android.view.View#stopNestedScroll()");
+
     }
     public void transformMatrixToGlobal(android.graphics.Matrix p0) {
         throw new droiduin.NotImplemented("android.view.View#transformMatrixToGlobal(android.graphics.Matrix)");
@@ -4468,11 +4613,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#updateDragShadow(android.view.View.DragShadowBuilder)");
     }
     @Deprecated public boolean willNotCacheDrawing() {
-        throw new droiduin.NotImplemented("android.view.View#willNotCacheDrawing()");
+        return mWillNotCacheDrawing;
     }
     public static class AccessibilityDelegate {
         public AccessibilityDelegate() {
-            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#<init>()");
         }
         public void addExtraDataToAccessibilityNodeInfo(android.view.View p0, android.view.accessibility.AccessibilityNodeInfo p1, String p2, android.os.Bundle p3) {
             throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#addExtraDataToAccessibilityNodeInfo(android.view.View,android.view.accessibility.AccessibilityNodeInfo,java.lang.String,android.os.Bundle)");
