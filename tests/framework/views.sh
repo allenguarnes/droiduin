@@ -12,7 +12,9 @@
 # pixel probes, the themed spinner's animated drawable starting on draw), ScaleGestureDetector
 # (a synthetic pinch, a double-tap-drag quick scale), PointerIcon (system, bitmap, XML, resolved
 # under a hover point), TextView auto-size (XML attributes, the largest size fitting a fixed
-# box, presets) and paint flags, ViewStub (inflating on visibility, listener, inflated id), TextAppearanceSpan (styles, paint, parcel), TextView bringPointIntoView
+# box, presets) and paint flags, ViewStub (inflating on visibility, listener, inflated id), TextAppearanceSpan (styles, paint, parcel),
+# TextView marquee limit and cursor drawable (stored), OrientationEventListener (no sensors),
+# TextView bringPointIntoView
 # (sideways and down), SearchView (expand, query change and submit, close), dialog dim (theme
 # flag and amount, the scrim over the Activity window as pixel probes), mouse hover exit (moving
 # off a view, leaving the window), SeekBar (arrow keys,
@@ -122,6 +124,7 @@ D/Views: pointer shared=true equal=true/false hash=true outside=IllegalArgument 
 D/Views: autosize xml=1,20,80,4,16 box size=32 fits=true next=false ignored=true short=true presets=[10, 20, 30] step=-1 picked=30 none=0,-1,7 bad=IllegalArgument flags aa=true strike=true paint=true
 D/Views: stub visibility=8 ids=true,true inflater=true shown=true,true,Stubbed,40x60 parent=null children=2 hidden=8 nolayout=IllegalArgument code=1,true detached=IllegalState
 D/Views: appearance family=monospace style=1 size=20 color=ff112233 locales=[fr-FR] paint size=20.0 color=ff112233 link=ff00ff00 fakeBold=false spacing=0.1 features=smcp shadow=2.0,1.0,3.0,ff0000ff large size=44 color=true plain=serif,2,30 parcel=20,monospace,ff112233,[fr-FR],0.1 type=17
+D/Views: textMembers marquee=3,-1 cursor=true,true,null orientation=false
 D/Views: scroll single end=true,true start=true,0 again=false scrollable=true multi y=true scrollable=false,true padding=0,0
 D/Views: searchView iconified=true expanded=true hint=Find textHint=true query=typed events=open change:abc change:abcd submit:abcd change:typed submit:typed change: close after=true searchButton=true
 D/Views: dim before=ffeeedf4 flag=true amount=0.6 dimmed=ff5f5f62 quarter=ffb2b1b7 after=ffeeedf4 cleared=ffeeedf4
