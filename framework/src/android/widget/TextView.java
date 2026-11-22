@@ -67,6 +67,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         android.R.attr.drawableEnd,
         android.R.attr.drawableTint,
         android.R.attr.drawableTintMode,
+        android.R.attr.maxLength,
     };
     private static final int A_TEXT_APPEARANCE = 0;
     private static final int A_TEXT_SIZE = 1;
@@ -95,11 +96,14 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private static final int A_DRAWABLE_END = 24;
     private static final int A_DRAWABLE_TINT = 25;
     private static final int A_DRAWABLE_TINT_MODE = 26;
+    private static final int A_MAX_LENGTH = 27;
+    private static final android.text.InputFilter[] NO_FILTERS = new android.text.InputFilter[0];
     private static final int DEFAULT_HIGHLIGHT_COLOR = 0x6633B5E5;
     /** {@code android:ellipsize="end"}. */
     private static final int ELLIPSIZE_END = 3;
 
     private CharSequence mText = "";
+    private android.text.InputFilter[] mFilters = NO_FILTERS;
     private android.text.Editable.Factory mEditableFactory =
             android.text.Editable.Factory.getInstance();
     private android.text.Spannable.Factory mSpannableFactory =
@@ -267,6 +271,14 @@ public class TextView extends android.view.View implements android.view.ViewTree
                     mHasDrawableTintMode = true;
                     break;
                 }
+                case A_MAX_LENGTH:
+                    final int maxLength = a.getInt(attr, -1);
+                    if (maxLength >= 0) {
+                        mFilters = new android.text.InputFilter[] {
+                            new android.text.InputFilter.LengthFilter(maxLength)
+                        };
+                    }
+                    break;
                 default:
                     break;
             }
@@ -343,7 +355,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
             text = "";
         }
         if (type == BufferType.EDITABLE || getDefaultEditable() || mKeyListener != null) {
-            text = mEditableFactory.newEditable(text);
+            android.text.Editable editable = mEditableFactory.newEditable(text);
+            editable.setFilters(mFilters);
+            text = editable;
         } else if (type == BufferType.SPANNABLE) {
             text = mSpannableFactory.newSpannable(text);
         }
@@ -1264,7 +1278,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getExtendedPaddingTop()");
     }
     public android.text.InputFilter[] getFilters() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getFilters()");
+        return mFilters;
     }
     public int getFirstBaselineToTopHeight() {
         throw new droiduin.NotImplemented("android.widget.TextView#getFirstBaselineToTopHeight()");
@@ -1749,7 +1763,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setFallbackLineSpacing(boolean)");
     }
     public void setFilters(android.text.InputFilter[] p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setFilters(android.text.InputFilter[])");
+        if (p0 == null) {
+            throw new IllegalArgumentException();
+        }
+        mFilters = p0;
+        if (mText instanceof android.text.Editable e) {
+            e.setFilters(p0);
+        }
     }
     public void setFirstBaselineToTopHeight(int p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setFirstBaselineToTopHeight(int)");
