@@ -41,6 +41,8 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 /// A received signal.
 #[derive(Debug)]
 pub struct Signal {
+    /// The emitting object.
+    pub path: Option<String>,
     pub interface: String,
     pub member: String,
     pub body: Vec<Value>,
@@ -64,6 +66,8 @@ pub struct Connection {
     signals: VecDeque<Signal>,
     calls: VecDeque<MethodCall>,
     serial: u32,
+    /// The name the bus gave this connection (`Hello`).
+    unique_name: String,
 }
 
 impl Connection {
@@ -94,10 +98,19 @@ impl Connection {
             signals: VecDeque::new(),
             calls: VecDeque::new(),
             serial: 0,
+            unique_name: String::new(),
         };
         conn.authenticate()?;
-        conn.call(BUS, BUS_PATH, BUS, "Hello", &[])?;
+        if let Some(Value::Str(name)) = conn.call(BUS, BUS_PATH, BUS, "Hello", &[])?.pop() {
+            conn.unique_name = name;
+        }
         Ok(conn)
+    }
+
+    /// The unique name the bus gave this connection (`:1.42`), for object references other
+    /// peers resolve back to it.
+    pub fn unique_name(&self) -> &str {
+        &self.unique_name
     }
 
     fn authenticate(&mut self) -> io::Result<()> {
@@ -331,12 +344,25 @@ impl Connection {
         Ok(self.calls.drain(..).collect())
     }
 
+    /// Signals and method calls already received, then whatever the socket has without
+    /// blocking, for a service that wants both: none is lost between them.
+    pub fn drain(&mut self) -> io::Result<(Vec<Signal>, Vec<MethodCall>)> {
+        while let Some(msg) = self.next_message(false)? {
+            self.queue(msg);
+        }
+        Ok((
+            self.signals.drain(..).collect(),
+            self.calls.drain(..).collect(),
+        ))
+    }
+
     /// Keeps a signal or an incoming call for later; drops anything else (stray replies).
     fn queue(&mut self, msg: Message) {
         match (msg.kind, msg.member) {
             (SIGNAL, Some(member)) => {
                 if let Some(interface) = msg.interface {
                     self.signals.push_back(Signal {
+                        path: msg.path,
                         interface,
                         member,
                         body: msg.body,

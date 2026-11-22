@@ -1060,6 +1060,58 @@ public abstract class AbsSeekBar extends ProgressBar {
         return AbsSeekBar.class.getName();
     }
 
+    /** @hide */
+    @Override
+    @droiduin.Internal
+    public void onInitializeAccessibilityNodeInfoInternal(AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfoInternal(info);
+        if (isEnabled()) {
+            final int progress = getProgress();
+            if (progress > getMin()) {
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
+            }
+            if (progress < getMax()) {
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+            }
+            if (canUserSetProgress()) {
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS);
+            }
+        }
+    }
+
+    /** @hide */
+    @Override
+    @droiduin.Internal
+    public boolean performAccessibilityActionInternal(int action, android.os.Bundle arguments) {
+        if (super.performAccessibilityActionInternal(action, arguments)) {
+            return true;
+        }
+        if (!isEnabled() || !canUserSetProgress()) {
+            return false;
+        }
+        if (action == android.R.id.accessibilityActionSetProgress) {
+            if (arguments == null || !arguments.containsKey(
+                    AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE)) {
+                return false;
+            }
+            final float value =
+                    arguments.getFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE);
+            return setProgressInternal((int) value, true, true);
+        }
+        if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                || action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
+            int increment = Math.max(1, Math.round((float) (getMax() - getMin()) / 20));
+            if (action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
+                increment = -increment;
+            }
+            if (setProgressInternal(getProgress() + increment, true, true)) {
+                onKeyChange();
+                return true;
+            }
+        }
+        return false;
+    }
+
 
 
     /**

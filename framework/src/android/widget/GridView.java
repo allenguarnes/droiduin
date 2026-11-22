@@ -502,6 +502,16 @@ public class GridView extends AbsListView {
         return mNumColumns;
     }
 
+    @Override
+    int getColumnsForAccessibility() {
+        return mNumColumns;
+    }
+
+    @Override
+    public CharSequence getAccessibilityClassName() {
+        return GridView.class.getName();
+    }
+
     public void setNumColumns(int numColumns) {
         if (numColumns != mRequestedNumColumns) {
             mRequestedNumColumns = numColumns;

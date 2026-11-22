@@ -1,5 +1,6 @@
 //! droiduin: run Android apps natively on Linux/Wayland.
 
+mod a11y;
 mod audio;
 mod bus_thread;
 mod cds;

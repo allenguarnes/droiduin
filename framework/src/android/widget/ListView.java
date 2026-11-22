@@ -21,6 +21,11 @@ import java.util.ArrayList;
  * {@code setItemsCanFocus} are recorded but have no effect.
  */
 public class ListView extends android.widget.AbsListView {
+    @Override
+    public CharSequence getAccessibilityClassName() {
+        return ListView.class.getName();
+    }
+
     /** The longest a single key press scrolls, as a fraction of the list's height. */
     private static final float MAX_SCROLL_FACTOR = 0.33f;
     static final int NO_POSITION = -1;

@@ -1,4 +1,4 @@
-// State-only accessibility (no accessibility services): accessors from the API stub, field-backed.
+// Field-backed records; the source is a view (and virtual descendant) of this process.
 package android.view.accessibility;
 
 public class AccessibilityRecord {
@@ -10,6 +10,7 @@ public class AccessibilityRecord {
     }
     private final java.util.ArrayList<CharSequence> mText = new java.util.ArrayList<>();
     private android.view.View mSourceView;
+    private int mSourceVirtualId = AccessibilityNodeProvider.HOST_VIEW_ID;
     private int mAddedCount;
     private CharSequence mBeforeText;
     private boolean mChecked;
@@ -80,10 +81,10 @@ public class AccessibilityRecord {
         return mScrollY;
     }
     public android.view.accessibility.AccessibilityNodeInfo getSource() {
-        return null; // no accessibility service queries nodes
+        return AccessibilityNodeInfo.nodeFor(mSourceView, mSourceVirtualId);
     }
     public android.view.accessibility.AccessibilityNodeInfo getSource(int p0) {
-        return null;
+        return getSource();
     }
     public java.util.List<java.lang.CharSequence> getText() {
         return mText;
@@ -180,9 +181,11 @@ public class AccessibilityRecord {
     }
     public void setSource(android.view.View p0) {
         mSourceView = p0;
+        mSourceVirtualId = AccessibilityNodeProvider.HOST_VIEW_ID;
     }
     public void setSource(android.view.View p0, int p1) {
         mSourceView = p0;
+        mSourceVirtualId = p1;
     }
     public void setToIndex(int p0) {
         mToIndex = p0;
@@ -193,6 +196,7 @@ public class AccessibilityRecord {
         mText.clear();
         mText.addAll(p0.mText);
         mSourceView = p0.mSourceView;
+        mSourceVirtualId = p0.mSourceVirtualId;
         mAddedCount = p0.mAddedCount;
         mBeforeText = p0.mBeforeText;
         mChecked = p0.mChecked;
@@ -216,8 +220,9 @@ public class AccessibilityRecord {
         mToIndex = p0.mToIndex;
     }
 
-    /** The source view, for parceling-free event copies. */
-    android.view.View sourceView() {
-        return mSourceView;
+    /** The source's accessibility node id ({@code droiduin.a11y.NodeIds}), -1 for none. */
+    @droiduin.Internal
+    public long getSourceNodeId() {
+        return droiduin.a11y.NodeIds.of(mSourceView, mSourceVirtualId);
     }
 }
