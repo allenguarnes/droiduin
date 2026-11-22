@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="two">two</string>
+    <string-array name="words">
+        <item>one</item>
+        <item>@string/two</item>
+        <item>three</item>
+    </string-array>
+    <integer-array name="numbers">
+        <item>1</item>
+        <item>-2</item>
+        <item>0x30</item>
+    </integer-array>
+    <array name="mixed">
+        <item>@color/red</item>
+        <item>4dp</item>
+        <item>text</item>
+    </array>
+    <color name="red">#ffff0000</color>
+    <string-array name="picked">
+        <item>a</item>
+        <item>b</item>
+    </string-array>
+</resources>

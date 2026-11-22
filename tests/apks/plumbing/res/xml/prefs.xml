@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+    <CheckBoxPreference android:key="flag" android:defaultValue="true" />
+    <EditTextPreference android:key="name" android:defaultValue="7" />
+    <ListPreference android:key="choice" android:defaultValue="b" android:entries="@array/picked"
+        android:entryValues="@array/picked" />
+    <MultiSelectListPreference android:key="many" android:defaultValue="@array/picked"
+        android:entries="@array/picked" android:entryValues="@array/picked" />
+    <PreferenceCategory android:title="more">
+        <SwitchPreference android:key="kept" android:defaultValue="true" />
+    </PreferenceCategory>
+</PreferenceScreen>

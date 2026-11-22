@@ -1,0 +1,57 @@
+#!/bin/sh
+# End-to-end startup plumbing test: builds the plumbing test APK, runs it with `droiduin run`
+# in a fresh prefix, and checks its log lines: default SharedPreferences and preference XML
+# defaults, array resources, external storage inside the prefix, process name, override
+# configurations, stored window transitions, the window service, Resources.getSystem(),
+# rectangular regions, IntentFilter matching, and in-process broadcasts (normal, ordered with
+# priorities, abort, result receivers, unregister).
+set -eu
+cd "$(dirname "$0")/../.."
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+sh tests/apks/plumbing/build.sh > /dev/null
+cargo build -q
+
+root=target/framework-tests/plumbing
+rm -rf "$root"
+log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 tests/apks/plumbing/build/plumbing.apk 2>&1) || {
+    echo "FAIL: droiduin run exited nonzero:" >&2
+    echo "$log" >&2
+    exit 1
+}
+
+got=$(echo "$log" | grep '^D/Plumbing: ' || true)
+want='D/Plumbing: prefs com.example.plumbing_preferences flag=true name=7 choice=b many=[a, b] kept=false again=false readAgain=true
+D/Plumbing: arrays [one, two, three] [1, -2, 48] two typed=3 ffff0000 4 text string=NotFound
+D/Plumbing: storage ext=data/media/0 mounted download=data/media/0/Download files=data/media/0/Android/data/com.example.plumbing/files/Pictures true cache=data/media/0/Android/data/com.example.plumbing/cache obb=data/media/0/Android/obb/com.example.plumbing data=data/data/com.example.plumbing system=system
+D/Plumbing: process com.example.plumbing com.example.plumbing pid=true tid=true
+D/Plumbing: override wrapper=true base=false created=true again=IllegalState
+D/Plumbing: transitions feature=true return=Fade reenter=Slide auto=3 sequential
+D/Plumbing: display modes=1 system=OK systemHasApp=false
+D/Plumbing: graphics region=[5,5][10,10] xfermode=true
+D/Plumbing: filter text=true image=-1 action=-3
+D/Plumbing: sent
+D/Plumbing: recv r2 A ordered=false
+D/Plumbing: recv r1 A ordered=false
+D/Plumbing: recv r2 A ordered=true code=5 data=0
+D/Plumbing: recv bHigh B ordered=true code=7 data=x abort
+D/Plumbing: recv r1 A ordered=true code=5 data=02
+D/Plumbing: recv resultB B ordered=false code=7 data=x
+D/Plumbing: recv resultA A ordered=false code=5 data=021
+D/Plumbing: unregistered r1, again=IllegalArgument
+D/Plumbing: recv r2 A ordered=false'
+if [ "$got" != "$want" ]; then
+    echo "FAIL: plumbing log differs" >&2
+    printf '%s\n' "$want" > "$root/want.txt"
+    printf '%s\n' "$got" > "$root/got.txt"
+    diff -u "$root/want.txt" "$root/got.txt" >&2 || true
+    echo "full log:" >&2
+    echo "$log" >&2
+    exit 1
+fi
+[ -d "$root/data/media/0/Android/data/com.example.plumbing/files/Pictures" ] || {
+    echo "FAIL: getExternalFilesDir() was not created under the prefix" >&2
+    exit 1
+}
+echo "ok: plumbing ($(echo "$got" | wc -l) lines)"
