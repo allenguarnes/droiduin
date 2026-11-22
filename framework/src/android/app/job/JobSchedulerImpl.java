@@ -348,7 +348,7 @@ public final class JobSchedulerImpl extends JobScheduler {
             } catch (ReflectiveOperationException e) {
                 throw new RuntimeException("Unable to create job service " + name, e);
             }
-            mService.attach(app);
+            mService.attach(app, (android.app.Application) app);
             mService.onCreate();
             if (!mService.onStartJob(mParams)) {
                 finish(false);

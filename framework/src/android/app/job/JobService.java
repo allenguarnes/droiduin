@@ -16,10 +16,6 @@ public abstract class JobService extends android.app.Service {
     public JobService() {
     }
 
-    /** Gives the scheduler-created service its base context (AOSP: Service.attach). */
-    final void attach(android.content.Context base) {
-        attachBaseContext(base);
-    }
 
     public final void jobFinished(android.app.job.JobParameters params, boolean wantsReschedule) {
         params.mExecution.finish(wantsReschedule);

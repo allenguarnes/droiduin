@@ -428,6 +428,7 @@ public final class Launcher {
         ApplicationPackageManager pm = resources.packageManager(packageName, dataDir);
         // AOSP handleBindApplication: providers between attachBaseContext and onCreate.
         Broadcasts.registerManifest(app, pm);
+        Services.init(app, appContext, pm);
         Providers.install(app, pm);
         app.onCreate();
 

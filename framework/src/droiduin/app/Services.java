@@ -1,0 +1,378 @@
+package droiduin.app;
+
+import android.app.Application;
+import android.app.Service;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.content.pm.ResolveInfo;
+import android.content.pm.ServiceInfo;
+import android.os.Handler;
+import android.os.IBinder;
+import android.util.Log;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.concurrent.Executor;
+
+/**
+ * The app's services, all in this process and on its main thread, with no activity manager.
+ * {@code startService}, {@code stopService}, {@code bindService} and {@code unbindService}
+ * resolve the intent now (explicit, else the app's own {@code <service>} intent filters) and
+ * update the service's state; its callbacks run from the main loop afterwards, in Android's
+ * order: {@code onCreate} once, {@code onStartCommand} per start with increasing start ids,
+ * {@code onBind} once per distinct intent ({@link Intent#filterEquals}) with the binder
+ * cached for later bindings, {@code onUnbind} when the last connection of an intent goes
+ * ({@code onRebind} next time if it returned true), and {@code onDestroy} once the service is
+ * neither started nor bound with {@code BIND_AUTO_CREATE}. Binders are the service's own
+ * objects: {@code onServiceConnected} hands over exactly what {@code onBind} returned.
+ * Services live as long as the process; nothing restarts them.
+ */
+public final class Services {
+    private static final String TAG = "Services";
+
+    private static Application sApp;
+    private static ContextImpl sAppContext;
+    private static ApplicationPackageManager sPackageManager;
+    private static Handler sMain;
+    /** Guards every record and binding below. */
+    private static final Object sLock = new Object();
+    private static final HashMap<String, Record> sRecords = new HashMap<>();
+
+    private Services() {}
+
+    /** Called once by the bootstrap, after the Application is attached. */
+    static void init(Application app, ContextImpl appContext, ApplicationPackageManager pm) {
+        sApp = app;
+        sAppContext = appContext;
+        sPackageManager = pm;
+        sMain = new Handler(appContext.getMainLooper());
+    }
+
+    /** One service: its instance once created, start state and bindings. */
+    private static final class Record {
+        final ServiceInfo info;
+        final ComponentName name;
+        Service service;
+        boolean started;
+        int lastStartId;
+        final ArrayList<Binding> bindings = new ArrayList<>();
+
+        Record(ServiceInfo info) {
+            this.info = info;
+            name = new ComponentName(info.packageName, info.name);
+        }
+
+        boolean autoCreateBound() {
+            for (Binding b : bindings) {
+                for (Connection c : b.connections) {
+                    if ((c.flags & Context.BIND_AUTO_CREATE) != 0) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+    }
+
+    /** The bindings of one intent: {@code onBind} runs once for all of them. */
+    private static final class Binding {
+        final Intent intent;
+        final ArrayList<Connection> connections = new ArrayList<>();
+        boolean requested;
+        IBinder binder;
+        /** {@code onUnbind} returned true: call {@code onRebind} on the next binding. */
+        boolean rebind;
+
+        Binding(Intent intent) {
+            this.intent = intent;
+        }
+    }
+
+    private record Connection(ServiceConnection connection, int flags, Executor executor) {
+        void post(Runnable r) {
+            if (executor != null) {
+                executor.execute(r);
+            } else {
+                sMain.post(r);
+            }
+        }
+    }
+
+    /** The service {@code intent} resolves to among the app's own, or null. */
+    private static ServiceInfo resolve(Intent intent) {
+        if (sPackageManager == null) {
+            throw new IllegalStateException("No app in this process");
+        }
+        List<ResolveInfo> found = sPackageManager.queryComponents(sPackageManager.services(),
+                intent);
+        return found.isEmpty() ? null : found.get(0).serviceInfo;
+    }
+
+    private static Record record(ServiceInfo info) {
+        Record r = sRecords.get(info.name);
+        if (r == null) {
+            r = new Record(info);
+            sRecords.put(info.name, r);
+        }
+        return r;
+    }
+
+    // ---- entry points: Context and Service ----
+
+    /** {@code startService}/{@code startForegroundService}: the component, or null. */
+    public static ComponentName start(Intent intent) {
+        ServiceInfo info = resolve(intent);
+        if (info == null) {
+            Log.w(TAG, "Unable to start service " + intent + ": not found");
+            return null;
+        }
+        final Intent copy = new Intent(intent).setComponent(
+                new ComponentName(info.packageName, info.name));
+        final Record r;
+        final int startId;
+        synchronized (sLock) {
+            r = record(info);
+            r.started = true;
+            startId = ++r.lastStartId;
+        }
+        sMain.post(new Runnable() {
+            @Override
+            public void run() {
+                Service s = create(r);
+                if (s != null) {
+                    s.onStartCommand(copy, 0, startId);
+                }
+            }
+        });
+        return r.name;
+    }
+
+    /** {@code stopService}: whether a started service was stopped. */
+    public static boolean stop(Intent intent) {
+        ServiceInfo info = resolve(intent);
+        if (info == null) {
+            return false;
+        }
+        synchronized (sLock) {
+            Record r = sRecords.get(info.name);
+            if (r == null || !r.started) {
+                return false;
+            }
+            r.started = false;
+            postDestroyIfUnused(r);
+        }
+        return true;
+    }
+
+    /**
+     * {@code stopSelf}/{@code stopSelfResult}: stops the service unless {@code startId}
+     * ({@code < 0}: any) is not its latest start, as on Android.
+     */
+    public static boolean stopSelf(Service service, int startId) {
+        synchronized (sLock) {
+            for (Record r : sRecords.values()) {
+                if (r.service != service) {
+                    continue;
+                }
+                if (startId >= 0 && startId != r.lastStartId) {
+                    return false;
+                }
+                r.started = false;
+                postDestroyIfUnused(r);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** {@code bindService}: whether the intent names one of the app's services. */
+    public static boolean bind(Intent intent, ServiceConnection connection, int flags,
+            Executor executor) {
+        if (connection == null) {
+            throw new IllegalArgumentException("connection is null");
+        }
+        ServiceInfo info = resolve(intent);
+        if (info == null) {
+            Log.w(TAG, "Unable to bind service " + intent + ": not found");
+            return false;
+        }
+        final Record r;
+        final Binding b;
+        final Connection c = new Connection(connection, flags, executor);
+        synchronized (sLock) {
+            r = record(info);
+            Binding found = null;
+            for (Binding binding : r.bindings) {
+                if (binding.intent.filterEquals(intent)) {
+                    found = binding;
+                }
+            }
+            if (found == null) {
+                found = new Binding(new Intent(intent).setComponent(r.name));
+                r.bindings.add(found);
+            }
+            b = found;
+            b.connections.add(c);
+        }
+        sMain.post(new Runnable() {
+            @Override
+            public void run() {
+                connect(r, b, c);
+            }
+        });
+        return true;
+    }
+
+    /** {@code unbindService}: drops every binding of {@code connection}. */
+    public static void unbind(ServiceConnection connection) {
+        boolean found = false;
+        synchronized (sLock) {
+            for (Record r : sRecords.values()) {
+                boolean bound = false;
+                for (final Binding b : r.bindings) {
+                    if (!b.connections.removeIf(c -> c.connection == connection)) {
+                        continue;
+                    }
+                    found = bound = true;
+                    if (b.connections.isEmpty() && b.requested) {
+                        final Record record = r;
+                        sMain.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                unbound(record, b);
+                            }
+                        });
+                    }
+                }
+                if (bound) {
+                    postDestroyIfUnused(r);
+                }
+            }
+        }
+        if (!found) {
+            throw new IllegalArgumentException("Service not registered: " + connection);
+        }
+    }
+
+    // ---- main thread ----
+
+    /** The service of {@code r}, created ({@code onCreate}) if needed; null on failure. */
+    private static Service create(Record r) {
+        synchronized (sLock) {
+            if (r.service != null) {
+                return r.service;
+            }
+        }
+        Service s;
+        try {
+            s = (Service) sApp.getClassLoader().loadClass(r.info.name).getDeclaredConstructor()
+                    .newInstance();
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException("Unable to instantiate service " + r.info.name + ": " + e,
+                    e);
+        }
+        s.attach(sAppContext.newComponentContext(), sApp);
+        synchronized (sLock) {
+            r.service = s;
+        }
+        s.onCreate();
+        return s;
+    }
+
+    /** Delivers {@code b}'s binder to {@code c}, calling {@code onBind} first if needed. */
+    private static void connect(Record r, Binding b, Connection c) {
+        boolean wait;
+        synchronized (sLock) {
+            if (!b.connections.contains(c)) {
+                return; // unbound before it connected
+            }
+            wait = r.service == null && !r.started
+                    && (c.flags & Context.BIND_AUTO_CREATE) == 0;
+        }
+        if (wait) {
+            // ponytail: without BIND_AUTO_CREATE only an existing service binds; a later
+            // start does not connect the waiting connection (Android does).
+            return;
+        }
+        Service s = create(r);
+        boolean call;
+        boolean rebind;
+        synchronized (sLock) {
+            call = !b.requested;
+            rebind = b.rebind;
+            b.requested = true;
+            b.rebind = false;
+        }
+        if (call) {
+            if (rebind) {
+                s.onRebind(b.intent);
+            } else {
+                IBinder binder = s.onBind(b.intent);
+                synchronized (sLock) {
+                    b.binder = binder;
+                }
+            }
+        }
+        final IBinder binder;
+        synchronized (sLock) {
+            binder = b.binder;
+        }
+        c.post(new Runnable() {
+            @Override
+            public void run() {
+                synchronized (sLock) {
+                    if (!b.connections.contains(c)) {
+                        return;
+                    }
+                }
+                if (binder != null) {
+                    c.connection.onServiceConnected(r.name, binder);
+                } else {
+                    c.connection.onNullBinding(r.name);
+                }
+            }
+        });
+    }
+
+    /** The last connection of {@code b} went: {@code onUnbind}. */
+    private static void unbound(Record r, Binding b) {
+        Service s;
+        synchronized (sLock) {
+            s = r.service;
+            if (s == null || !b.connections.isEmpty() || !b.requested) {
+                return;
+            }
+            b.requested = false;
+        }
+        boolean rebind = s.onUnbind(b.intent);
+        synchronized (sLock) {
+            // A rebind reuses the binder; a fresh bind asks onBind again.
+            b.rebind = rebind;
+            if (!rebind) {
+                b.binder = null;
+            }
+        }
+    }
+
+    /** Posts {@code onDestroy} for a service neither started nor auto-create bound. */
+    private static void postDestroyIfUnused(final Record r) {
+        sMain.post(new Runnable() {
+            @Override
+            public void run() {
+                Service s;
+                synchronized (sLock) {
+                    if (r.started || r.autoCreateBound() || r.service == null) {
+                        return;
+                    }
+                    s = r.service;
+                    r.service = null;
+                    sRecords.remove(r.info.name);
+                }
+                s.onDestroy();
+            }
+        });
+    }
+}

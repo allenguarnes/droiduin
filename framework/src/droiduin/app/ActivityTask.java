@@ -123,6 +123,12 @@ public final class ActivityTask {
         task.start(caller, intents, requestCode);
     }
 
+    /** Whether an Activity of the task is resumed (the app is in the foreground). */
+    public static boolean hasResumed() {
+        ActivityTask task = sCurrent;
+        return task != null && task.resumed() != null;
+    }
+
     /** {@code Activity.isTaskRoot()}: whether {@code activity} is the bottom of the task. */
     public static boolean isTaskRoot(Activity activity) {
         ActivityTask task = sCurrent;

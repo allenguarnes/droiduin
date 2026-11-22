@@ -1,0 +1,459 @@
+package android.app;
+
+/**
+ * The {@code activity} service, answering for this process only: there is no activity
+ * manager. Memory classes come from the JVM's maximum heap, memory info from
+ * {@code /proc/meminfo}; the one running process is this one (foreground while an Activity
+ * is resumed); the app's one task is not reported as tasks.
+ */
+public class ActivityManager {
+    public static final String ACTION_REPORT_HEAP_LIMIT = "android.app.action.REPORT_HEAP_LIMIT";
+    public static final int LOCK_TASK_MODE_LOCKED = 1;
+    public static final int LOCK_TASK_MODE_NONE = 0;
+    public static final int LOCK_TASK_MODE_PINNED = 2;
+    public static final String META_HOME_ALTERNATE = "android.app.home.alternate";
+    public static final int MOVE_TASK_NO_USER_ACTION = 2;
+    public static final int MOVE_TASK_WITH_HOME = 1;
+    public static final int RECENT_IGNORE_UNAVAILABLE = 2;
+    public static final int RECENT_WITH_EXCLUDED = 1;
+    private ActivityManager(android.content.Context context) {
+        mContext = context;
+    }
+    public int addAppTask(android.app.Activity p0, android.content.Intent p1, android.app.ActivityManager.TaskDescription p2, android.graphics.Bitmap p3) {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#addAppTask(android.app.Activity,android.content.Intent,android.app.ActivityManager.TaskDescription,android.graphics.Bitmap)");
+    }
+    public void addApplicationStartInfoCompletionListener(java.util.concurrent.Executor p0, java.util.function.Consumer<android.app.ApplicationStartInfo> p1) {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#addApplicationStartInfoCompletionListener(java.util.concurrent.Executor,java.util.function.Consumer)");
+    }
+    public void addStartInfoTimestamp(int p0, long p1) {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#addStartInfoTimestamp(int,long)");
+    }
+    public void appNotResponding(String p0) {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#appNotResponding(java.lang.String)");
+    }
+    public boolean clearApplicationUserData() {
+        return false; // only the user clears app data ({@code droiduin clear-data})
+    }
+    public void clearWatchHeapLimit() {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#clearWatchHeapLimit()");
+    }
+    public void dumpPackageState(java.io.FileDescriptor p0, String p1) {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#dumpPackageState(java.io.FileDescriptor,java.lang.String)");
+    }
+    public android.util.Size getAppTaskThumbnailSize() {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#getAppTaskThumbnailSize()");
+    }
+    public java.util.List<android.app.ActivityManager.AppTask> getAppTasks() {
+        return new java.util.ArrayList<>();
+    }
+    public android.content.pm.ConfigurationInfo getDeviceConfigurationInfo() {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#getDeviceConfigurationInfo()");
+    }
+    public java.util.List<android.app.ApplicationExitInfo> getHistoricalProcessExitReasons(String p0, int p1, int p2) {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#getHistoricalProcessExitReasons(java.lang.String,int,int)");
+    }
+    public java.util.List<android.app.ApplicationStartInfo> getHistoricalProcessStartReasons(int p0) {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#getHistoricalProcessStartReasons(int)");
+    }
+    public int getLargeMemoryClass() {
+        return Math.max(getMemoryClass(), Math.min(heapMegabytes(), 512));
+    }
+    public int getLauncherLargeIconDensity() {
+        return mContext.getResources().getDisplayMetrics().densityDpi;
+    }
+    public int getLauncherLargeIconSize() {
+        return Math.round(48 * mContext.getResources().getDisplayMetrics().density);
+    }
+    public int getLockTaskModeState() {
+        return LOCK_TASK_MODE_NONE;
+    }
+    public int getMemoryClass() {
+        // A phone's heap limits are 128-512 MB; the JVM's may be gigabytes.
+        return Math.max(16, Math.min(heapMegabytes(), 256));
+    }
+    public void getMemoryInfo(android.app.ActivityManager.MemoryInfo p0) {
+        long total = 0;
+        long available = 0;
+        try {
+            for (String line : java.nio.file.Files.readAllLines(
+                    java.nio.file.Paths.get("/proc/meminfo"))) {
+                if (line.startsWith("MemTotal:")) {
+                    total = kilobytes(line) * 1024;
+                } else if (line.startsWith("MemAvailable:")) {
+                    available = kilobytes(line) * 1024;
+                }
+            }
+        } catch (java.io.IOException | RuntimeException e) {
+            total = Runtime.getRuntime().maxMemory();
+            available = total - Runtime.getRuntime().totalMemory()
+                    + Runtime.getRuntime().freeMemory();
+        }
+        p0.totalMem = p0.advertisedMem = total;
+        p0.availMem = available;
+        p0.threshold = total / 16;
+        p0.lowMemory = available < p0.threshold;
+    }
+    public static void getMyMemoryState(android.app.ActivityManager.RunningAppProcessInfo p0) {
+        p0.pid = android.os.Process.myPid();
+        p0.uid = android.os.Process.myUid();
+        p0.processName = android.os.Process.myProcessName();
+        p0.importance = droiduin.app.ActivityTask.hasResumed()
+                ? RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+                : RunningAppProcessInfo.IMPORTANCE_CACHED;
+        p0.lastTrimLevel = 0;
+        p0.importanceReasonCode = RunningAppProcessInfo.REASON_UNKNOWN;
+    }
+    public android.os.Debug.MemoryInfo[] getProcessMemoryInfo(int[] p0) {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#getProcessMemoryInfo(int[])");
+    }
+    public java.util.List<android.app.ActivityManager.ProcessErrorStateInfo> getProcessesInErrorState() {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#getProcessesInErrorState()");
+    }
+    @Deprecated public java.util.List<android.app.ActivityManager.RecentTaskInfo> getRecentTasks(int p0, int p1) throws java.lang.SecurityException {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#getRecentTasks(int,int)");
+    }
+    public java.util.List<android.app.ActivityManager.RunningAppProcessInfo> getRunningAppProcesses() {
+        RunningAppProcessInfo info = new RunningAppProcessInfo(
+                android.os.Process.myProcessName(), android.os.Process.myPid(),
+                new String[] {mContext.getPackageName()});
+        getMyMemoryState(info);
+        java.util.ArrayList<RunningAppProcessInfo> list = new java.util.ArrayList<>();
+        list.add(info);
+        return list;
+    }
+    public android.app.PendingIntent getRunningServiceControlPanel(android.content.ComponentName p0) throws java.lang.SecurityException {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#getRunningServiceControlPanel(android.content.ComponentName)");
+    }
+    @Deprecated public java.util.List<android.app.ActivityManager.RunningServiceInfo> getRunningServices(int p0) throws java.lang.SecurityException {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#getRunningServices(int)");
+    }
+    @Deprecated public java.util.List<android.app.ActivityManager.RunningTaskInfo> getRunningTasks(int p0) throws java.lang.SecurityException {
+        return new java.util.ArrayList<>();
+    }
+    public boolean isActivityStartAllowedOnDisplay(android.content.Context p0, int p1, android.content.Intent p2) {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#isActivityStartAllowedOnDisplay(android.content.Context,int,android.content.Intent)");
+    }
+    public boolean isBackgroundRestricted() {
+        return false;
+    }
+    @Deprecated public boolean isInLockTaskMode() {
+        return false;
+    }
+    public static boolean isLowMemoryKillReportSupported() {
+        return false;
+    }
+    public boolean isLowRamDevice() {
+        return false;
+    }
+    @Deprecated public static boolean isRunningInTestHarness() {
+        return false;
+    }
+    public static boolean isRunningInUserTestHarness() {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#isRunningInUserTestHarness()");
+    }
+    public static boolean isUserAMonkey() {
+        return false;
+    }
+    public void killBackgroundProcesses(String p0) {
+    }
+    public void moveTaskToFront(int p0, int p1) {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#moveTaskToFront(int,int)");
+    }
+    public void moveTaskToFront(int p0, int p1, android.os.Bundle p2) {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#moveTaskToFront(int,int,android.os.Bundle)");
+    }
+    public void removeApplicationStartInfoCompletionListener(java.util.function.Consumer<android.app.ApplicationStartInfo> p0) {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#removeApplicationStartInfoCompletionListener(java.util.function.Consumer)");
+    }
+    @Deprecated public void restartPackage(String p0) {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#restartPackage(java.lang.String)");
+    }
+    public void setProcessStateSummary(byte[] p0) {
+    }
+    public static void setVrThread(int p0) {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#setVrThread(int)");
+    }
+    public void setWatchHeapLimit(long p0) {
+        throw new droiduin.NotImplemented("android.app.ActivityManager#setWatchHeapLimit(long)");
+    }
+    public static class AppTask {
+        AppTask() {
+        }
+        public void finishAndRemoveTask() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.AppTask#finishAndRemoveTask()");
+        }
+        public android.app.ActivityManager.RecentTaskInfo getTaskInfo() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.AppTask#getTaskInfo()");
+        }
+        public void moveToFront() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.AppTask#moveToFront()");
+        }
+        public void setExcludeFromRecents(boolean p0) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.AppTask#setExcludeFromRecents(boolean)");
+        }
+        public void startActivity(android.content.Context p0, android.content.Intent p1, android.os.Bundle p2) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.AppTask#startActivity(android.content.Context,android.content.Intent,android.os.Bundle)");
+        }
+    }
+    public static class MemoryInfo implements android.os.Parcelable {
+        public static final android.os.Parcelable.Creator<android.app.ActivityManager.MemoryInfo> CREATOR = null;
+        public long advertisedMem;
+        public long availMem;
+        public boolean lowMemory;
+        public long threshold;
+        public long totalMem;
+        public MemoryInfo() {
+        }
+        public int describeContents() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.MemoryInfo#describeContents()");
+        }
+        public void readFromParcel(android.os.Parcel p0) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.MemoryInfo#readFromParcel(android.os.Parcel)");
+        }
+        public void writeToParcel(android.os.Parcel p0, int p1) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.MemoryInfo#writeToParcel(android.os.Parcel,int)");
+        }
+    }
+    public static class ProcessErrorStateInfo implements android.os.Parcelable {
+        public static final int CRASHED = 1;
+        public static final android.os.Parcelable.Creator<android.app.ActivityManager.ProcessErrorStateInfo> CREATOR = null;
+        public static final int NOT_RESPONDING = 2;
+        public static final int NO_ERROR = 0;
+        public int condition;
+        public byte[] crashData;
+        public String longMsg;
+        public int pid;
+        public String processName;
+        public String shortMsg;
+        public String stackTrace;
+        public String tag;
+        public int uid;
+        public ProcessErrorStateInfo() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.ProcessErrorStateInfo#<init>()");
+        }
+        public int describeContents() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.ProcessErrorStateInfo#describeContents()");
+        }
+        public void readFromParcel(android.os.Parcel p0) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.ProcessErrorStateInfo#readFromParcel(android.os.Parcel)");
+        }
+        public void writeToParcel(android.os.Parcel p0, int p1) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.ProcessErrorStateInfo#writeToParcel(android.os.Parcel,int)");
+        }
+    }
+    public static class RecentTaskInfo extends android.app.TaskInfo implements android.os.Parcelable {
+        public static final android.os.Parcelable.Creator<android.app.ActivityManager.RecentTaskInfo> CREATOR = null;
+        @Deprecated public int affiliatedTaskId;
+        @Deprecated public CharSequence description;
+        @Deprecated public int id;
+        @Deprecated public int persistentId;
+        public RecentTaskInfo() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.RecentTaskInfo#<init>()");
+        }
+        public int describeContents() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.RecentTaskInfo#describeContents()");
+        }
+        public void readFromParcel(android.os.Parcel p0) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.RecentTaskInfo#readFromParcel(android.os.Parcel)");
+        }
+        public void writeToParcel(android.os.Parcel p0, int p1) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.RecentTaskInfo#writeToParcel(android.os.Parcel,int)");
+        }
+    }
+    public static class RunningAppProcessInfo implements android.os.Parcelable {
+        public static final android.os.Parcelable.Creator<android.app.ActivityManager.RunningAppProcessInfo> CREATOR = null;
+        @Deprecated public static final int IMPORTANCE_BACKGROUND = 400;
+        public static final int IMPORTANCE_CACHED = 400;
+        public static final int IMPORTANCE_CANT_SAVE_STATE = 350;
+        @Deprecated public static final int IMPORTANCE_EMPTY = 500;
+        public static final int IMPORTANCE_FOREGROUND = 100;
+        public static final int IMPORTANCE_FOREGROUND_SERVICE = 125;
+        public static final int IMPORTANCE_GONE = 1000;
+        public static final int IMPORTANCE_PERCEPTIBLE = 230;
+        public static final int IMPORTANCE_PERCEPTIBLE_PRE_26 = 130;
+        public static final int IMPORTANCE_SERVICE = 300;
+        public static final int IMPORTANCE_TOP_SLEEPING = 325;
+        @Deprecated public static final int IMPORTANCE_TOP_SLEEPING_PRE_28 = 150;
+        public static final int IMPORTANCE_VISIBLE = 200;
+        public static final int REASON_PROVIDER_IN_USE = 1;
+        public static final int REASON_SERVICE_IN_USE = 2;
+        public static final int REASON_UNKNOWN = 0;
+        public int importance;
+        public int importanceReasonCode;
+        public android.content.ComponentName importanceReasonComponent;
+        public int importanceReasonPid;
+        public int lastTrimLevel;
+        public int lru;
+        public int pid;
+        public String[] pkgList;
+        public String processName;
+        public int uid;
+        public RunningAppProcessInfo() {
+            importance = IMPORTANCE_FOREGROUND;
+            importanceReasonCode = REASON_UNKNOWN;
+        }
+        public RunningAppProcessInfo(String p0, int p1, String[] p2) {
+            processName = p0;
+            pid = p1;
+            pkgList = p2;
+            importance = IMPORTANCE_FOREGROUND;
+        }
+        public int describeContents() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.RunningAppProcessInfo#describeContents()");
+        }
+        public void readFromParcel(android.os.Parcel p0) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.RunningAppProcessInfo#readFromParcel(android.os.Parcel)");
+        }
+        public void writeToParcel(android.os.Parcel p0, int p1) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.RunningAppProcessInfo#writeToParcel(android.os.Parcel,int)");
+        }
+    }
+    public static class RunningServiceInfo implements android.os.Parcelable {
+        public static final android.os.Parcelable.Creator<android.app.ActivityManager.RunningServiceInfo> CREATOR = null;
+        public static final int FLAG_FOREGROUND = 2;
+        public static final int FLAG_PERSISTENT_PROCESS = 8;
+        public static final int FLAG_STARTED = 1;
+        public static final int FLAG_SYSTEM_PROCESS = 4;
+        public long activeSince;
+        public int clientCount;
+        public int clientLabel;
+        public String clientPackage;
+        public int crashCount;
+        public int flags;
+        public boolean foreground;
+        public long lastActivityTime;
+        public int pid;
+        public String process;
+        public long restarting;
+        public android.content.ComponentName service;
+        public boolean started;
+        public int uid;
+        public RunningServiceInfo() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.RunningServiceInfo#<init>()");
+        }
+        public int describeContents() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.RunningServiceInfo#describeContents()");
+        }
+        public void readFromParcel(android.os.Parcel p0) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.RunningServiceInfo#readFromParcel(android.os.Parcel)");
+        }
+        public void writeToParcel(android.os.Parcel p0, int p1) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.RunningServiceInfo#writeToParcel(android.os.Parcel,int)");
+        }
+    }
+    public static class RunningTaskInfo extends android.app.TaskInfo implements android.os.Parcelable {
+        public static final android.os.Parcelable.Creator<android.app.ActivityManager.RunningTaskInfo> CREATOR = null;
+        @Deprecated public CharSequence description;
+        @Deprecated public int id;
+        @Deprecated public int numRunning;
+        @Deprecated public android.graphics.Bitmap thumbnail;
+        public RunningTaskInfo() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.RunningTaskInfo#<init>()");
+        }
+        public int describeContents() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.RunningTaskInfo#describeContents()");
+        }
+        public void readFromParcel(android.os.Parcel p0) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.RunningTaskInfo#readFromParcel(android.os.Parcel)");
+        }
+        public void writeToParcel(android.os.Parcel p0, int p1) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.RunningTaskInfo#writeToParcel(android.os.Parcel,int)");
+        }
+    }
+    public static class TaskDescription implements android.os.Parcelable {
+        public static final android.os.Parcelable.Creator<android.app.ActivityManager.TaskDescription> CREATOR = null;
+        @Deprecated public TaskDescription(String p0, int p1, int p2) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#<init>(java.lang.String,int,int)");
+        }
+        @Deprecated public TaskDescription(String p0, int p1) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#<init>(java.lang.String,int)");
+        }
+        @Deprecated public TaskDescription(String p0) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#<init>(java.lang.String)");
+        }
+        @Deprecated public TaskDescription() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#<init>()");
+        }
+        @Deprecated public TaskDescription(String p0, android.graphics.Bitmap p1, int p2) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#<init>(java.lang.String,android.graphics.Bitmap,int)");
+        }
+        @Deprecated public TaskDescription(String p0, android.graphics.Bitmap p1) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#<init>(java.lang.String,android.graphics.Bitmap)");
+        }
+        public TaskDescription(android.app.ActivityManager.TaskDescription p0) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#<init>(android.app.ActivityManager.TaskDescription)");
+        }
+        public int describeContents() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#describeContents()");
+        }
+        public int getBackgroundColor() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#getBackgroundColor()");
+        }
+        @Deprecated public android.graphics.Bitmap getIcon() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#getIcon()");
+        }
+        public String getLabel() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#getLabel()");
+        }
+        public int getNavigationBarColor() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#getNavigationBarColor()");
+        }
+        public int getPrimaryColor() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#getPrimaryColor()");
+        }
+        public int getStatusBarColor() {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#getStatusBarColor()");
+        }
+        public void readFromParcel(android.os.Parcel p0) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#readFromParcel(android.os.Parcel)");
+        }
+        public void writeToParcel(android.os.Parcel p0, int p1) {
+            throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription#writeToParcel(android.os.Parcel,int)");
+        }
+        public static final class Builder {
+            public Builder() {
+                throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription.Builder#<init>()");
+            }
+            public android.app.ActivityManager.TaskDescription build() {
+                throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription.Builder#build()");
+            }
+            public android.app.ActivityManager.TaskDescription.Builder setBackgroundColor(int p0) {
+                throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription.Builder#setBackgroundColor(int)");
+            }
+            public android.app.ActivityManager.TaskDescription.Builder setIcon(int p0) {
+                throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription.Builder#setIcon(int)");
+            }
+            public android.app.ActivityManager.TaskDescription.Builder setLabel(String p0) {
+                throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription.Builder#setLabel(java.lang.String)");
+            }
+            public android.app.ActivityManager.TaskDescription.Builder setNavigationBarColor(int p0) {
+                throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription.Builder#setNavigationBarColor(int)");
+            }
+            public android.app.ActivityManager.TaskDescription.Builder setPrimaryColor(int p0) {
+                throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription.Builder#setPrimaryColor(int)");
+            }
+            public android.app.ActivityManager.TaskDescription.Builder setStatusBarColor(int p0) {
+                throw new droiduin.NotImplemented("android.app.ActivityManager.TaskDescription.Builder#setStatusBarColor(int)");
+            }
+        }
+    }
+
+    private final android.content.Context mContext;
+
+    /** The {@code activity} service of {@code context}. */
+    @droiduin.Internal
+    public static ActivityManager create(android.content.Context context) {
+        return new ActivityManager(context);
+    }
+
+    private static int heapMegabytes() {
+        long max = Runtime.getRuntime().maxMemory();
+        return max == Long.MAX_VALUE ? Integer.MAX_VALUE : (int) (max >> 20);
+    }
+
+    /** The number in a {@code /proc/meminfo} line ("MemTotal:  16314764 kB"). */
+    private static long kilobytes(String line) {
+        String[] parts = line.trim().split("\\s+");
+        return Long.parseLong(parts[1]);
+    }
+}

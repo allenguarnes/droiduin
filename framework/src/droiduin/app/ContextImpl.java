@@ -9,10 +9,12 @@ import java.io.File;
  * The base {@link Context} of an app: package identity, data directories under the app's
  * data dir ({@code ~/.droiduin/data/data/<pkg>/}), main looper and class loader. System
  * services other than the {@code LayoutInflater}, {@code WindowManager}, the clipboard, the
- * (disabled) accessibility manager, the in-process job scheduler and an inert (disabled) Wi-Fi
- * manager are not available yet ({@link #getSystemService} returns null). Broadcasts stay in the process ({@link Broadcasts}). Resources load lazily on first use and are
- * shared by every context of the app. Members without a body here throw
- * {@link droiduin.NotImplemented}.
+ * (disabled) accessibility manager, the in-process job scheduler, an inert (disabled) Wi-Fi
+ * manager, the activity manager, in-process alarms and an inert (always connected)
+ * connectivity manager are not available yet ({@link #getSystemService} returns null).
+ * Broadcasts and services stay in the process ({@link Broadcasts}, {@link Services}).
+ * Resources load lazily on first use and are shared by every context of the app. Members
+ * without a body here throw {@link droiduin.NotImplemented}.
  */
 public final class ContextImpl extends Context {
     private final String mPackageName;
@@ -27,7 +29,7 @@ public final class ContextImpl extends Context {
     private android.view.LayoutInflater mInflater;
     private android.view.WindowManager mWindowManager;
     private android.content.ClipboardManager mClipboard;
-    /** Observers only ({@link android.content.ContentResolver}); made on first use. */
+    /** The in-process {@link android.content.ContentResolver}; made on first use. */
     private android.content.ContentResolver mContentResolver;
     /** Resources for an override configuration ({@link #createConfigurationContext}). */
     private android.content.res.Resources mResourcesOverride;
@@ -35,6 +37,7 @@ public final class ContextImpl extends Context {
     private boolean mDeviceProtected;
     private android.app.job.JobScheduler mJobScheduler;
     private android.net.wifi.WifiManager mWifiManager;
+    private android.app.ActivityManager mActivityManager;
 
     ContextImpl(String packageName, String apkPath, File dataDir, ClassLoader classLoader,
             Looper mainLooper, SharedResources resources) {
@@ -148,6 +151,14 @@ public final class ContextImpl extends Context {
                 android.content.res.Resources> mVariants = new java.util.HashMap<>();
     }
 
+    /** A new base context for a component (a service), sharing this app's state. */
+    ContextImpl newComponentContext() {
+        ContextImpl c = new ContextImpl(mPackageName, mApkPath, mDataDir, mClassLoader,
+                mMainLooper, mResources);
+        c.mApplication = mApplication;
+        return c;
+    }
+
     /** What {@link #getApplicationContext} returns, once the Application exists. */
     void setApplication(Context application) {
         mApplication = application;
@@ -175,7 +186,7 @@ public final class ContextImpl extends Context {
 
     @Override
     public boolean bindService(android.content.Intent p0, android.content.ServiceConnection p1, int p2) {
-        throw new droiduin.NotImplemented("android.content.Context#bindService(android.content.Intent,android.content.ServiceConnection,int)");
+        return Services.bind(p0, p1, p2, null);
     }
 
     @Override
@@ -534,6 +545,18 @@ public final class ContextImpl extends Context {
         if (SHORTCUT_SERVICE.equals(name)) {
             return android.content.pm.ShortcutManager.get(this);
         }
+        if (ACTIVITY_SERVICE.equals(name)) {
+            if (mActivityManager == null) {
+                mActivityManager = android.app.ActivityManager.create(this);
+            }
+            return mActivityManager;
+        }
+        if (ALARM_SERVICE.equals(name)) {
+            return android.app.AlarmManager.get(this);
+        }
+        if (CONNECTIVITY_SERVICE.equals(name)) {
+            return android.net.ConnectivityManager.get();
+        }
         return null;
     }
 
@@ -556,6 +579,15 @@ public final class ContextImpl extends Context {
         }
         if (serviceClass == android.content.pm.ShortcutManager.class) {
             return SHORTCUT_SERVICE;
+        }
+        if (serviceClass == android.app.ActivityManager.class) {
+            return ACTIVITY_SERVICE;
+        }
+        if (serviceClass == android.app.AlarmManager.class) {
+            return ALARM_SERVICE;
+        }
+        if (serviceClass == android.net.ConnectivityManager.class) {
+            return CONNECTIVITY_SERVICE;
         }
         return serviceClass == android.content.ClipboardManager.class ? CLIPBOARD_SERVICE : null;
     }
@@ -801,7 +833,7 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.ComponentName startForegroundService(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.content.Context#startForegroundService(android.content.Intent)");
+        return Services.start(p0);
     }
 
     @Override
@@ -821,17 +853,17 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.ComponentName startService(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.content.Context#startService(android.content.Intent)");
+        return Services.start(p0);
     }
 
     @Override
     public boolean stopService(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.content.Context#stopService(android.content.Intent)");
+        return Services.stop(p0);
     }
 
     @Override
     public void unbindService(android.content.ServiceConnection p0) {
-        throw new droiduin.NotImplemented("android.content.Context#unbindService(android.content.ServiceConnection)");
+        Services.unbind(p0);
     }
 
     @Override
