@@ -239,14 +239,16 @@ public final class MediaExtractor {
     public android.media.MediaExtractor.CasInfo getCasInfo(int p0) {
         throw new droiduin.NotImplemented("android.media.MediaExtractor#getCasInfo(int)");
     }
+    private android.media.metrics.LogSessionId mLogSessionId = android.media.metrics.LogSessionId.LOG_SESSION_ID_NONE;
+
     public android.media.metrics.LogSessionId getLogSessionId() {
-        throw new droiduin.NotImplemented("android.media.MediaExtractor#getLogSessionId()");
+        return mLogSessionId;
     }
     public void setDataSource(android.media.MediaDataSource p0) throws java.io.IOException {
         throw new droiduin.NotImplemented("android.media.MediaExtractor#setDataSource(android.media.MediaDataSource)");
     }
     public void setLogSessionId(android.media.metrics.LogSessionId p0) {
-        throw new droiduin.NotImplemented("android.media.MediaExtractor#setLogSessionId(android.media.metrics.LogSessionId)");
+        mLogSessionId = java.util.Objects.requireNonNull(p0);
     }
     @Deprecated public void setMediaCas(android.media.MediaCas p0) {
         throw new droiduin.NotImplemented("android.media.MediaExtractor#setMediaCas(android.media.MediaCas)");

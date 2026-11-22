@@ -194,7 +194,7 @@ public class AudioManager {
         throw new droiduin.NotImplemented("android.media.AudioManager#getAllowedCapturePolicy()");
     }
     public java.util.List<android.media.AudioDeviceInfo> getAudioDevicesForAttributes(android.media.AudioAttributes p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#getAudioDevicesForAttributes(android.media.AudioAttributes)");
+        return new java.util.ArrayList<>();
     }
     public int getAudioHwSyncForSession(int p0) {
         throw new droiduin.NotImplemented("android.media.AudioManager#getAudioHwSyncForSession(int)");
@@ -209,10 +209,10 @@ public class AudioManager {
         return new AudioDeviceInfo[0];
     }
     public static int getDirectPlaybackSupport(android.media.AudioFormat p0, android.media.AudioAttributes p1) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#getDirectPlaybackSupport(android.media.AudioFormat,android.media.AudioAttributes)");
+        return DIRECT_PLAYBACK_NOT_SUPPORTED;
     }
     public java.util.List<android.media.AudioProfile> getDirectProfilesForAttributes(android.media.AudioAttributes p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#getDirectProfilesForAttributes(android.media.AudioAttributes)");
+        return new java.util.ArrayList<>();
     }
     public int getEncodedSurroundMode() {
         throw new droiduin.NotImplemented("android.media.AudioManager#getEncodedSurroundMode()");
@@ -224,10 +224,10 @@ public class AudioManager {
         return MODE_NORMAL;
     }
     public String getParameters(String p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#getParameters(java.lang.String)");
+        return "";
     }
     @Deprecated public static int getPlaybackOffloadSupport(android.media.AudioFormat p0, android.media.AudioAttributes p1) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#getPlaybackOffloadSupport(android.media.AudioFormat,android.media.AudioAttributes)");
+        return PLAYBACK_OFFLOAD_NOT_SUPPORTED;
     }
     public android.media.AudioMixerAttributes getPreferredMixerAttributes(android.media.AudioAttributes p0, android.media.AudioDeviceInfo p1) {
         throw new droiduin.NotImplemented("android.media.AudioManager#getPreferredMixerAttributes(android.media.AudioAttributes,android.media.AudioDeviceInfo)");
@@ -241,8 +241,10 @@ public class AudioManager {
     @Deprecated public int getRouting(int p0) {
         throw new droiduin.NotImplemented("android.media.AudioManager#getRouting(int)");
     }
+    private static final Spatializer SPATIALIZER = new Spatializer();
+
     public android.media.Spatializer getSpatializer() {
-        throw new droiduin.NotImplemented("android.media.AudioManager#getSpatializer()");
+        return SPATIALIZER;
     }
     public int getStreamMaxVolume(int p0) {
         return MAX_VOLUME[stream(p0)];
@@ -292,7 +294,7 @@ public class AudioManager {
         return false;
     }
     public static boolean isOffloadedPlaybackSupported(android.media.AudioFormat p0, android.media.AudioAttributes p1) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#isOffloadedPlaybackSupported(android.media.AudioFormat,android.media.AudioAttributes)");
+        return false;
     }
     public boolean isRampingRingerEnabled() {
         throw new droiduin.NotImplemented("android.media.AudioManager#isRampingRingerEnabled()");

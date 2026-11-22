@@ -302,8 +302,10 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
     public android.media.AudioFormat getFormat() {
         return mFormat;
     }
+    private android.media.metrics.LogSessionId mLogSessionId = android.media.metrics.LogSessionId.LOG_SESSION_ID_NONE;
+
     public android.media.metrics.LogSessionId getLogSessionId() {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#getLogSessionId()");
+        return mLogSessionId;
     }
     public static float getMaxVolume() {
         return 1.0f;
@@ -402,7 +404,7 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         }
     }
     @Deprecated public static boolean isDirectPlaybackSupported(android.media.AudioFormat p0, android.media.AudioAttributes p1) {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#isDirectPlaybackSupported(android.media.AudioFormat,android.media.AudioAttributes)");
+        return false;
     }
     public boolean isOffloadedPlayback() {
         return false;
@@ -495,7 +497,8 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         throw new droiduin.NotImplemented("android.media.AudioTrack#setDualMonoMode(int)");
     }
     public void setLogSessionId(android.media.metrics.LogSessionId p0) {
-        // Playback metrics are not collected.
+        // Playback metrics are not collected; the id is only kept.
+        mLogSessionId = java.util.Objects.requireNonNull(p0);
     }
     public int setLoopPoints(int p0, int p1, int p2) {
         synchronized (this) {
