@@ -493,7 +493,7 @@ mod tests {
         path
     }
 
-    fn open(path: &PathBuf) -> Assets {
+    fn open(path: &std::path::Path) -> Assets {
         Assets::open(&[path.display().to_string()]).unwrap()
     }
 
