@@ -6,7 +6,8 @@
 # @android:interpolator resources at known fractions; ValueAnimator timing (pause/resume, seek,
 # repeat/reverse, start delay, reverse()); ObjectAnimator by name, Property, argb, holders and
 # path motion; AnimatorSet ordering; inflated keyframes and path motion; PathMeasure; animated
-# vectors (rotation, trim, path morph, color) rendered at 0/50/100%; a ripple mid-enter, after
+# vectors (rotation, trim, path morph, color) rendered at 0/50/100% and with animator
+# duration scale 0 (one frame lands on the end); a ripple mid-enter, after
 # its exit and focused; the framework checkbox <animated-selector> from unchecked to checked;
 # a frame-animation transition; AnimationDrawable, TransitionDrawable, View.animate(); view
 # animations drawn through a parent (translate with fillAfter, alpha on a hidden view with a
@@ -84,6 +85,7 @@ D/Animation: path measure length=110.000 pos=15.000,20.000 tan=0.600,0.800 segme
 D/Animation: avd running=true events=[start]
 D/Animation: avd invalidations while running=true after end=0 running=false events=[start, end]
 D/Animation: avd reset/stop running=false events=[start, end, start, end, start, end]
+D/Animation: avd scale 0 running after one frame=false
 D/Animation: probe avd 0% top = ffff0000
 D/Animation: probe avd 0% diagonal = ffffffff
 D/Animation: probe avd 50% top = ffffffff
@@ -93,6 +95,8 @@ D/Animation: probe avd end top = ffffffff
 D/Animation: probe avd end side = ffff0000
 D/Animation: probe avd reset top = ffff0000
 D/Animation: probe avd stop side = ffff0000
+D/Animation: probe avd scale 0 top = ffffffff
+D/Animation: probe avd scale 0 side = ffff0000
 D/Animation: probe morph 0% corner = ff0000ff
 D/Animation: probe morph 50% center = ff00baba
 D/Animation: probe morph 50% corner = ffffffff

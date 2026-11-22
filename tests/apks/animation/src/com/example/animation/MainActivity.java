@@ -55,6 +55,7 @@ import droiduin.graphics.Debug;
 import droiduin.graphics.DisplayList;
 import droiduin.view.Frames;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Locale;
 
@@ -584,6 +585,16 @@ public class MainActivity extends Activity {
         spin.setBounds(240, 0, 288, 48);
         spin.draw(c);
         log("avd reset/stop running=" + spin.isRunning() + " events=" + events);
+        // Animator duration scale 0 (animations off): one frame lands on the end value.
+        Method setScale = ValueAnimator.class.getMethod("setDurationScale", float.class);
+        setScale.invoke(null, 0f);
+        AnimatedVectorDrawable off = (AnimatedVectorDrawable) getDrawable(R.drawable.spin_avd);
+        off.start();
+        frame(t + 1150);
+        off.setBounds(300, 0, 348, 48);
+        off.draw(c);
+        log("avd scale 0 running after one frame=" + off.isRunning());
+        setScale.invoke(null, 1f);
         dl.endRecording();
         Bitmap png = render(dl, "avd");
         // The bar (x 10..14 of 24, 2 px per unit) about the center: vertical at 0, 45 degrees
@@ -597,6 +608,8 @@ public class MainActivity extends Activity {
         probe(png, "avd end side", 120 + 6, 24);
         probe(png, "avd reset top", 180 + 24, 6);
         probe(png, "avd stop side", 240 + 6, 24);
+        probe(png, "avd scale 0 top", 300 + 24, 6);
+        probe(png, "avd scale 0 side", 300 + 6, 24);
         // morph (4 px per unit): a square to a diamond, blue to green; a trimmed line.
         probe(png, "morph 0% corner", 4 * 5, 60 + 4 * 5);
         probe(png, "morph 50% center", 120 + 48, 60 + 48);
