@@ -18,7 +18,8 @@
 # VM system properties as ART reports them, android.system.Os and StatFs on Android paths,
 # text to speech without an engine, the sync framework without accounts, the wallpaper service,
 # a widget host without bound widgets (the app's own provider listed), the media scanner without
-# a service, the default uncaught exception handler, then a framework
+# a service, hard-coded Android paths (/sdcard, /storage/emulated/0, /data/data) opened with
+# java.io reaching the prefix, the default uncaught exception handler, then a framework
 # AsyncTaskLoader through the Activity's LoaderManager (loads off the main thread, delivers on
 # it; restart, destroy) and AsyncTask (pre-execute, progress and
 # result on the main thread in order; cancel while running). A second run crashes a thread
@@ -90,6 +91,7 @@ D/System: packages label=System instant=false
 D/System: sync master=true auto=false active=false current=0 badExtra=IllegalArgument wallpaper same=true colors=null supported=false
 D/System: widgetHost ids=1,true bound=false providers=1 provider=true min=110x40 period=1800000 resize=3 category=1 configure=.MainActivity label=Widget view=2,true,0 padding=8 forPackage=0 afterDelete=0
 D/System: mediaScanner notConnected=IllegalState finished=true connected=true,false connected main=false scanned /sdcard/a.png,null static /sdcard/b.mp3,null
+D/System: androidPaths external=true storage=sdcard primary=true data=true
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true
 D/System: loader 1 finished second@background onMain=true started=true

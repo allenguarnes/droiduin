@@ -120,7 +120,8 @@ public class MainActivity extends Activity {
         Widgets.host(this);
         try {
             Widgets.mediaScanner(this);
-        } catch (InterruptedException e) {
+            AndroidPaths.log(this);
+        } catch (InterruptedException | java.io.IOException e) {
             throw new RuntimeException(e);
         }
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
