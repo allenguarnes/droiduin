@@ -28,12 +28,16 @@ timeout=60
 if [ "${1:-}" = "--timeout" ]; then timeout=$2; shift 2; fi
 only=" $* "
 
-[ -f target/framework/framework.jar ] || sh framework/build.sh
-[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
-[ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
+# DROIDUIN_SURVEY_FW names a frozen framework dir (framework.jar, framework-res.apk, fonts/)
+# so the framework can be rebuilt while a survey runs; default target/framework, built here.
+fw=${DROIDUIN_SURVEY_FW:-$PWD/target/framework}
+if [ -z "${DROIDUIN_SURVEY_FW:-}" ]; then
+    [ -f target/framework/framework.jar ] || sh framework/build.sh
+    [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+    [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
+fi
 cargo build -q --release -p droiduin
 droiduin=$PWD/target/release/droiduin
-fw=$PWD/target/framework
 
 out=target/compat
 apks=target/apks/compat
