@@ -16,6 +16,9 @@
 //! A face missing the requested weight or slant is synthesized as minikin does: fake bold when
 //! the request is at least 600 and 200 heavier than the face, fake italic as a skew.
 //!
+//! A paint's font variation settings select a derived face ([`variation_id`]): the base face
+//! with those axes changed, a table entry of its own.
+//!
 //! Typefaces live in a process-wide table indexed by the id `android.graphics.Typeface` keeps.
 //! Fonts are cached per thread by (typeface, size, scaleX, skewX, font flags), so a measure call
 //! or a paint definition neither locks the table nor builds a font when the key repeats.
@@ -259,6 +262,68 @@ pub(crate) fn typeface_from_data(
         fake_italic: false,
     });
     Some((id as i32, weight, italic))
+}
+
+/// The face of table entry `typeface` with variation `axes` (`(tag, value)`, later ones
+/// winning) applied over its current axis values, as a table entry of its own, shared by later
+/// requests for the same axes. Axes the face lacks are dropped (as AOSP's `Paint`); `None` when
+/// none remain or the id is unknown. The derived face keeps the base's weight, slant and
+/// synthesis.
+pub(crate) fn variation_id(typeface: i32, axes: &[(u32, f32)]) -> Option<i32> {
+    let mut t = table();
+    let base = t.faces.get(usize::try_from(typeface).ok()?)?;
+    let supported = base
+        .typeface
+        .variation_design_parameters()
+        .unwrap_or_default();
+    let mut wanted: Vec<(u32, f32)> = Vec::with_capacity(axes.len());
+    for &(tag, value) in axes {
+        if !supported.iter().any(|a| *a.tag == tag) {
+            continue;
+        }
+        match wanted.iter_mut().find(|w| w.0 == tag) {
+            Some(w) => w.1 = value,
+            None => wanted.push((tag, value)),
+        }
+    }
+    if wanted.is_empty() {
+        return None;
+    }
+    wanted.sort_by_key(|w| w.0);
+    let mut family = format!("\u{1}{typeface}");
+    for (tag, value) in &wanted {
+        family.push_str(&format!(",{tag:08x}={:08x}", value.to_bits()));
+    }
+    if let Some(i) = t.faces.iter().position(|f| *f.family == *family) {
+        return Some(i as i32);
+    }
+    let base = &t.faces[typeface as usize];
+    let mut coords = base
+        .typeface
+        .variation_design_position()
+        .unwrap_or_default();
+    for &(tag, value) in &wanted {
+        match coords.iter_mut().find(|c| *c.axis == tag) {
+            Some(c) => c.value = value,
+            None => coords.push(Coordinate {
+                axis: FourByteTag::new(tag),
+                value,
+            }),
+        }
+    }
+    let args = FontArguments::new().set_variation_design_position(VariationPosition {
+        coordinates: &coords,
+    });
+    let face = Face {
+        family: family.into(),
+        weight: base.weight,
+        italic: base.italic,
+        typeface: base.typeface.clone_with_arguments(&args)?,
+        fake_bold: base.fake_bold,
+        fake_italic: base.fake_italic,
+    };
+    t.faces.push(face);
+    Some(t.faces.len() as i32 - 1)
 }
 
 fn coord(tag: &[u8; 4], value: f32) -> Coordinate {

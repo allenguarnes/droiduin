@@ -85,6 +85,10 @@ public class Paint {
     private float[] mMetrics;
     private float[] mAdvances;
     private String mFontVariationSettings;
+    /** The typeface {@link #mVariationTf} applies the variation settings to. */
+    private Typeface mVariationBase;
+    /** The native face of the settings over {@link #mVariationBase}; -1 for none. */
+    private int mVariationTf = -1;
     private int mHinting;
     private PathEffect mPathEffect;
     private android.os.LocaleList mLocales;
@@ -129,6 +133,8 @@ public class Paint {
         mBlendMode = null;
         mXfermode = null;
         mFontVariationSettings = null;
+        mVariationBase = null;
+        mVariationTf = -1;
         mHinting = HINTING_ON;
         mPathEffect = null;
         mLocales = null; // the default locales
@@ -165,6 +171,8 @@ public class Paint {
         mBlendMode = src.mBlendMode;
         mXfermode = src.mXfermode;
         mFontVariationSettings = src.mFontVariationSettings;
+        mVariationBase = src.mVariationBase;
+        mVariationTf = src.mVariationTf;
         mHinting = src.mHinting;
         mPathEffect = src.mPathEffect;
         mLocales = src.mLocales;
@@ -742,8 +750,35 @@ public class Paint {
         return m != null ? m : (mMetrics = new float[9]);
     }
 
+    /** The native face: the typeface, at the font variation settings' axes if any. */
     private int tf() {
-        return (mTypeface != null ? mTypeface : Typeface.DEFAULT).mId;
+        final Typeface t = mTypeface != null ? mTypeface : Typeface.DEFAULT;
+        if (mFontVariationSettings == null) {
+            return t.mId;
+        }
+        if (mVariationBase != t) {
+            mVariationBase = t;
+            mVariationTf = variation(t, mFontVariationSettings);
+        }
+        return mVariationTf >= 0 ? mVariationTf : t.mId;
+    }
+
+    /**
+     * The native face of {@code typeface} at the axes of {@code settings} it has; -1 if it has
+     * none of them. IllegalArgumentException for malformed settings (as AOSP).
+     */
+    private static int variation(Typeface typeface, String settings) {
+        final android.graphics.fonts.FontVariationAxis[] axes =
+                android.graphics.fonts.FontVariationAxis.fromFontVariationSettings(settings);
+        final int[] tags = new int[axes.length];
+        final float[] values = new float[axes.length];
+        for (int i = 0; i < axes.length; i++) {
+            final String tag = axes[i].getTag();
+            tags[i] = tag.charAt(0) << 24 | tag.charAt(1) << 16 | tag.charAt(2) << 8
+                    | tag.charAt(3);
+            values[i] = axes[i].getStyleValue();
+        }
+        return nVariation(typeface.mId, tags, values);
     }
 
     /** {@code text[start, end)} copied into a reused scratch array from index 0. */
@@ -859,6 +894,9 @@ public class Paint {
      */
     private static native void nMetrics(int typeface, float size, float scaleX, float skewX,
             int flags, float[] out);
+
+    /** The face id of {@code typeface} at the variation axes; -1 if it has none of them. */
+    private static native int nVariation(int typeface, int[] tags, float[] values);
 
     /** Interns a font feature settings string; returns its id (0 if it has no features). */
     private static native int nFeatures(String settings);
@@ -1083,9 +1121,31 @@ public class Paint {
     public void setEndHyphenEdit(int p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#setEndHyphenEdit(int)");
     }
-    /** Stored only: variable font axes are not applied when drawing yet. */
+    /**
+     * Applies variable font axes to the typeface for measuring and drawing (over its own axis
+     * values); false, changing nothing, when the typeface has none of the axes (AOSP). A later
+     * typeface gets the same settings.
+     */
     public boolean setFontVariationSettings(String p0) {
-        mFontVariationSettings = p0 == null || p0.isEmpty() ? null : p0;
+        final String settings = p0 == null || p0.isEmpty() ? null : p0;
+        if (java.util.Objects.equals(settings, mFontVariationSettings)) {
+            return true;
+        }
+        if (settings == null) {
+            mFontVariationSettings = null;
+            mVariationBase = null;
+            mVariationTf = -1;
+            mVersion++;
+            return true;
+        }
+        final Typeface t = mTypeface != null ? mTypeface : Typeface.DEFAULT;
+        final int id = variation(t, settings);
+        if (id < 0) {
+            return false;
+        }
+        mFontVariationSettings = settings;
+        mVariationBase = t;
+        mVariationTf = id;
         mVersion++;
         return true;
     }

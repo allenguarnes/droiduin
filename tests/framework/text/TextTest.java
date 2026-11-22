@@ -44,6 +44,7 @@ public class TextTest {
         shaping();
         layouts();
         fallbackSpacing();
+        fontVariations(new File(args[0], "variations.png"));
         render(new File(args[0], "text.png"));
         spans(new File(args[0], "spans.png"));
         bench();
@@ -160,6 +161,60 @@ public class TextTest {
                 android.text.TextDirectionHeuristics.LTR, true, null);
         check("boring metrics with fallback spacing", boring != null
                 && boring.ascent == e.ascent && boring.descent == e.descent);
+    }
+
+    /**
+     * Font variation settings: Roboto's weight axis widens measured and drawn text; axes the
+     * typeface lacks are refused, malformed settings throw, clearing restores the face.
+     */
+    static void fontVariations(File out) throws Exception {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setTextSize(40);
+        String s = "Weight";
+        float regular = p.measureText(s);
+        check("wght accepted", p.setFontVariationSettings("'wght' 900"));
+        float heavy = p.measureText(s);
+        check("wght 900 wider: " + regular + " -> " + heavy, heavy > regular + 2);
+        check("copy keeps variation", new Paint(p).measureText(s) == heavy);
+        check("unknown axis refused", !p.setFontVariationSettings("'zzzz' 1")
+                && "'wght' 900".equals(p.getFontVariationSettings()));
+        Paint mono = new Paint();
+        mono.setTypeface(Typeface.MONOSPACE);
+        check("static font refuses axes", !mono.setFontVariationSettings("'wght' 900"));
+        boolean threw = false;
+        try {
+            p.setFontVariationSettings("wght 900");
+        } catch (IllegalArgumentException e) {
+            threw = true;
+        }
+        check("malformed settings throw", threw);
+        DisplayList dl = new DisplayList();
+        Canvas c = dl.beginRecording(300, 120);
+        c.drawColor(Color.WHITE);
+        p.setColor(Color.BLACK);
+        c.drawText(s, 10, 50, p);
+        p.setFontVariationSettings(null);
+        check("cleared", p.measureText(s) == regular);
+        c.drawText(s, 10, 110, p);
+        dl.endRecording();
+        Debug.renderPng(dl, 300, 120, out.getPath());
+        BufferedImage img = ImageIO.read(out);
+        int heavyInk = ink(img, 0, 60), regularInk = ink(img, 60, 120);
+        check("heavy draws more ink: " + heavyInk + " > " + regularInk,
+                heavyInk > regularInk * 13 / 10);
+    }
+
+    /** Dark pixels in rows {@code [top, bottom)}. */
+    static int ink(BufferedImage img, int top, int bottom) {
+        int n = 0;
+        for (int y = top; y < bottom; y++) {
+            for (int x = 0; x < img.getWidth(); x++) {
+                if ((img.getRGB(x, y) & 0xff) < 128) {
+                    n++;
+                }
+            }
+        }
+        return n;
     }
 
     /** {@code text} with a span that does not affect metrics. */
