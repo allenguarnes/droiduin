@@ -2236,8 +2236,13 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         return mParent != null && mParent.showContextMenuForChild(originalView, x, y);
     }
 
+    /** AOSP: this group may veto ({@link #onRequestSendAccessibilityEvent}), then up. */
     public boolean requestSendAccessibilityEvent(android.view.View child, android.view.accessibility.AccessibilityEvent event) {
-        return false;
+        final ViewParent parent = mParent;
+        if (parent == null || !onRequestSendAccessibilityEvent(child, event)) {
+            return false;
+        }
+        return parent.requestSendAccessibilityEvent(this, event);
     }
 
     public void notifySubtreeAccessibilityStateChanged(android.view.View child, android.view.View source, int changeType) {

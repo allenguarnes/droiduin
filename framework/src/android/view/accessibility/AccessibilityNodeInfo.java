@@ -1,14 +1,15 @@
-// State-only accessibility (no accessibility services): accessors from the API stub, field-backed.
+// Field-backed nodes of this process's views; other nodes are referred to by view and
+// virtual descendant id (AccessibilityNodeProvider), and built again when asked for.
 package android.view.accessibility;
 
 public class AccessibilityNodeInfo implements android.os.Parcelable {
     private static final int ACTION_TYPE_MASK = 0xFF000000;
     private final java.util.ArrayList<AccessibilityAction> mActions = new java.util.ArrayList<>();
-    private final java.util.ArrayList<android.view.View> mChildren = new java.util.ArrayList<>();
-    private final java.util.ArrayList<android.view.View> mLabeledBy = new java.util.ArrayList<>();
-    private android.view.View mSource;
-    private android.view.View mParentView;
-    private android.view.View mLabelForView;
+    private final java.util.ArrayList<Ref> mChildren = new java.util.ArrayList<>();
+    private final java.util.ArrayList<Ref> mLabeledBy = new java.util.ArrayList<>();
+    private Ref mSource;
+    private Ref mParent;
+    private Ref mLabelFor;
     private android.view.View mTraversalBefore;
     private android.view.View mTraversalAfter;
     private final android.graphics.Rect mBoundsInParent = new android.graphics.Rect();
@@ -18,9 +19,88 @@ public class AccessibilityNodeInfo implements android.os.Parcelable {
     private int mTextSelectionEnd = -1;
     private android.os.Bundle mExtras;
 
-    /** The node of {@code view} (its createAccessibilityNodeInfo), or null. */
-    private static AccessibilityNodeInfo nodeFor(android.view.View view) {
-        return view != null ? view.createAccessibilityNodeInfo() : null;
+    /** A node: a view, and a virtual descendant of it or {@code HOST_VIEW_ID}. */
+    private static final class Ref {
+        final android.view.View view;
+        final int virtualId;
+
+        Ref(android.view.View view, int virtualId) {
+            this.view = view;
+            this.virtualId = virtualId;
+        }
+
+        static Ref of(android.view.View view, int virtualId) {
+            return view != null ? new Ref(view, virtualId) : null;
+        }
+
+        boolean is(android.view.View v, int id) {
+            return view == v && virtualId == id;
+        }
+
+        long nodeId() {
+            return droiduin.a11y.NodeIds.of(view, virtualId);
+        }
+    }
+
+    /** The node of {@code view} or its virtual descendant {@code virtualId}, or null. */
+    @droiduin.Internal
+    public static AccessibilityNodeInfo nodeFor(android.view.View view, int virtualId) {
+        if (view == null) {
+            return null;
+        }
+        if (virtualId == AccessibilityNodeProvider.HOST_VIEW_ID) {
+            return view.createAccessibilityNodeInfo();
+        }
+        final AccessibilityNodeProvider provider = view.getAccessibilityNodeProvider();
+        return provider != null ? provider.createAccessibilityNodeInfo(virtualId) : null;
+    }
+
+    private static AccessibilityNodeInfo nodeFor(Ref ref) {
+        return ref != null ? nodeFor(ref.view, ref.virtualId) : null;
+    }
+
+    private static long nodeId(Ref ref) {
+        return ref != null ? ref.nodeId() : -1;
+    }
+
+    private static boolean removeRef(java.util.ArrayList<Ref> refs, android.view.View v, int id) {
+        for (int i = 0; i < refs.size(); i++) {
+            if (refs.get(i).is(v, id)) {
+                refs.remove(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The node id ({@code droiduin.a11y.NodeIds}) of this node's source; -1 for none. */
+    @droiduin.Internal
+    public long getSourceNodeId() {
+        return nodeId(mSource);
+    }
+
+    /** The node id of the parent set here; -1 for none. */
+    @droiduin.Internal
+    public long getParentNodeId() {
+        return nodeId(mParent);
+    }
+
+    /** The node id of child {@code index}. */
+    @droiduin.Internal
+    public long getChildNodeId(int index) {
+        return nodeId(mChildren.get(index));
+    }
+
+    /** The node id of the first label of this node; -1 for none. */
+    @droiduin.Internal
+    public long getLabeledByNodeId() {
+        return mLabeledBy.isEmpty() ? -1 : nodeId(mLabeledBy.get(0));
+    }
+
+    /** The node id of the node this one labels; -1 for none. */
+    @droiduin.Internal
+    public long getLabelForNodeId() {
+        return nodeId(mLabelFor);
     }
 
     public static final int ACTION_ACCESSIBILITY_FOCUS = 64;
@@ -115,8 +195,8 @@ public class AccessibilityNodeInfo implements android.os.Parcelable {
         mChildren.addAll(p0.mChildren);
         mLabeledBy.addAll(p0.mLabeledBy);
         mSource = p0.mSource;
-        mParentView = p0.mParentView;
-        mLabelForView = p0.mLabelForView;
+        mParent = p0.mParent;
+        mLabelFor = p0.mLabelFor;
         mTraversalBefore = p0.mTraversalBefore;
         mTraversalAfter = p0.mTraversalAfter;
         mBoundsInParent.set(p0.mBoundsInParent);
@@ -198,16 +278,16 @@ public class AccessibilityNodeInfo implements android.os.Parcelable {
         }
     }
     public void addChild(android.view.View p0) {
-        mChildren.add(p0);
+        addChild(p0, AccessibilityNodeProvider.HOST_VIEW_ID);
     }
     public void addChild(android.view.View p0, int p1) {
-        mChildren.add(p0);
+        mChildren.add(new Ref(p0, p1));
     }
     public void addLabeledBy(android.view.View p0) {
-        mLabeledBy.add(p0);
+        addLabeledBy(p0, AccessibilityNodeProvider.HOST_VIEW_ID);
     }
     public void addLabeledBy(android.view.View p0, int p1) {
-        mLabeledBy.add(p0);
+        mLabeledBy.add(new Ref(p0, p1));
     }
     public boolean canOpenPopup() {
         return mCanOpenPopup;
@@ -303,15 +383,15 @@ public class AccessibilityNodeInfo implements android.os.Parcelable {
         return mInputType;
     }
     @Deprecated public android.view.accessibility.AccessibilityNodeInfo getLabelFor() {
-        return nodeFor(mLabelForView);
+        return nodeFor(mLabelFor);
     }
     @Deprecated public android.view.accessibility.AccessibilityNodeInfo getLabeledBy() {
         return mLabeledBy.isEmpty() ? null : nodeFor(mLabeledBy.get(0));
     }
     public java.util.List<android.view.accessibility.AccessibilityNodeInfo> getLabeledByList() {
         java.util.ArrayList<AccessibilityNodeInfo> list = new java.util.ArrayList<>();
-        for (android.view.View v : mLabeledBy) {
-            list.add(nodeFor(v));
+        for (Ref ref : mLabeledBy) {
+            list.add(nodeFor(ref));
         }
         return list;
     }
@@ -334,7 +414,7 @@ public class AccessibilityNodeInfo implements android.os.Parcelable {
         return mPaneTitle;
     }
     public android.view.accessibility.AccessibilityNodeInfo getParent() {
-        return nodeFor(mParentView);
+        return nodeFor(mParent);
     }
     public android.view.accessibility.AccessibilityNodeInfo getParent(int p0) {
         return getParent();
@@ -364,10 +444,10 @@ public class AccessibilityNodeInfo implements android.os.Parcelable {
         return mTouchDelegateInfo;
     }
     public android.view.accessibility.AccessibilityNodeInfo getTraversalAfter() {
-        return nodeFor(mTraversalAfter);
+        return nodeFor(mTraversalAfter, AccessibilityNodeProvider.HOST_VIEW_ID);
     }
     public android.view.accessibility.AccessibilityNodeInfo getTraversalBefore() {
-        return nodeFor(mTraversalBefore);
+        return nodeFor(mTraversalBefore, AccessibilityNodeProvider.HOST_VIEW_ID);
     }
     public String getUniqueId() {
         return mUniqueId;
@@ -479,7 +559,14 @@ public class AccessibilityNodeInfo implements android.os.Parcelable {
     }
     public boolean performAction(int p0, android.os.Bundle p1) {
         // In process: the source view performs it, as the accessibility service would ask.
-        return mSource != null && mSource.performAccessibilityAction(p0, p1);
+        if (mSource == null) {
+            return false;
+        }
+        if (mSource.virtualId == AccessibilityNodeProvider.HOST_VIEW_ID) {
+            return mSource.view.performAccessibilityAction(p0, p1);
+        }
+        final AccessibilityNodeProvider provider = mSource.view.getAccessibilityNodeProvider();
+        return provider != null && provider.performAction(mSource.virtualId, p0, p1);
     }
     @Deprecated public void recycle() {
     }
@@ -500,16 +587,16 @@ public class AccessibilityNodeInfo implements android.os.Parcelable {
         return mActions.remove(p0);
     }
     public boolean removeChild(android.view.View p0) {
-        return mChildren.remove(p0);
+        return removeRef(mChildren, p0, AccessibilityNodeProvider.HOST_VIEW_ID);
     }
     public boolean removeChild(android.view.View p0, int p1) {
-        return mChildren.remove(p0);
+        return removeRef(mChildren, p0, p1);
     }
     public boolean removeLabeledBy(android.view.View p0) {
-        return mLabeledBy.remove(p0);
+        return removeRef(mLabeledBy, p0, AccessibilityNodeProvider.HOST_VIEW_ID);
     }
     public boolean removeLabeledBy(android.view.View p0, int p1) {
-        return mLabeledBy.remove(p0);
+        return removeRef(mLabeledBy, p0, p1);
     }
     public void setAccessibilityDataSensitive(boolean p0) {
         mAccessibilityDataSensitive = p0;
@@ -608,19 +695,19 @@ public class AccessibilityNodeInfo implements android.os.Parcelable {
         mInputType = p0;
     }
     @Deprecated public void setLabelFor(android.view.View p0) {
-        mLabelForView = p0;
+        mLabelFor = Ref.of(p0, AccessibilityNodeProvider.HOST_VIEW_ID);
     }
     @Deprecated public void setLabelFor(android.view.View p0, int p1) {
-        mLabelForView = p0;
+        mLabelFor = Ref.of(p0, p1);
     }
     @Deprecated public void setLabeledBy(android.view.View p0) {
-        mLabeledBy.clear();
-        if (p0 != null) {
-            mLabeledBy.add(p0);
-        }
+        setLabeledBy(p0, AccessibilityNodeProvider.HOST_VIEW_ID);
     }
     @Deprecated public void setLabeledBy(android.view.View p0, int p1) {
-        setLabeledBy(p0);
+        mLabeledBy.clear();
+        if (p0 != null) {
+            mLabeledBy.add(new Ref(p0, p1));
+        }
     }
     public void setLiveRegion(int p0) {
         mLiveRegion = p0;
@@ -647,10 +734,10 @@ public class AccessibilityNodeInfo implements android.os.Parcelable {
         mPaneTitle = p0;
     }
     public void setParent(android.view.View p0) {
-        mParentView = p0;
+        mParent = Ref.of(p0, AccessibilityNodeProvider.HOST_VIEW_ID);
     }
     public void setParent(android.view.View p0, int p1) {
-        mParentView = p0;
+        mParent = Ref.of(p0, p1);
     }
     public void setPassword(boolean p0) {
         mPassword = p0;
@@ -676,10 +763,10 @@ public class AccessibilityNodeInfo implements android.os.Parcelable {
         mShowingHintText = p0;
     }
     public void setSource(android.view.View p0) {
-        mSource = p0;
+        mSource = Ref.of(p0, AccessibilityNodeProvider.HOST_VIEW_ID);
     }
     public void setSource(android.view.View p0, int p1) {
-        mSource = p0;
+        mSource = Ref.of(p0, p1);
     }
     public void setStateDescription(CharSequence p0) {
         mStateDescription = p0;
@@ -1173,7 +1260,7 @@ public class AccessibilityNodeInfo implements android.os.Parcelable {
         }
         public android.view.accessibility.AccessibilityNodeInfo getTargetForRegion(android.graphics.Region p0) {
             int i = mRegions.indexOf(p0);
-            return i < 0 ? null : nodeFor(mTargets.get(i));
+            return i < 0 ? null : nodeFor(mTargets.get(i), AccessibilityNodeProvider.HOST_VIEW_ID);
         }
         public void writeToParcel(android.os.Parcel p0, int p1) {
             throw new droiduin.NotImplemented(

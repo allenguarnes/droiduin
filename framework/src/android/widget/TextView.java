@@ -440,6 +440,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         if (selectable) {
             setTextIsSelectable(true);
         }
+        // AOSP: text views are in the accessibility tree unless told otherwise.
+        if (getImportantForAccessibility() == IMPORTANT_FOR_ACCESSIBILITY_AUTO) {
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
+        }
     }
 
     private void readTextAppearance(TypedArray a, int size, int color, int hint, int link,
@@ -529,6 +533,12 @@ public class TextView extends android.view.View implements android.view.ViewTree
         textChanged();
         sendOnTextChanged(text, 0, oldLength, text.length());
         sendAfterTextChanged(text);
+        if (mText instanceof android.text.Editable) {
+            sendTextChangedEvent(old, 0, oldLength, text.length());
+        } else {
+            notifyAccessibilityStateChanged(
+                    android.view.accessibility.AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT);
+        }
     }
 
     private void sendBeforeTextChanged(CharSequence text, int start, int before, int after) {
@@ -561,8 +571,15 @@ public class TextView extends android.view.View implements android.view.ViewTree
      */
     private final class ChangeWatcher implements android.text.TextWatcher,
             android.text.SpanWatcher {
+        /** The text before an edit, while assistive technologies listen to edits. */
+        private String mBeforeText;
+
         @Override
         public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            if (android.view.accessibility.AccessibilityManager.wants(
+                    android.view.accessibility.AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED)) {
+                mBeforeText = s.toString();
+            }
             sendBeforeTextChanged(s, start, count, after);
         }
 
@@ -571,6 +588,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
             textChanged();
             sendOnTextChanged(s, start, before, count);
             imeChanged();
+            if (mBeforeText != null) {
+                sendTextChangedEvent(mBeforeText, start, before, count);
+                mBeforeText = null;
+            }
         }
 
         @Override
@@ -602,6 +623,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 }
                 invalidate();
                 imeChanged();
+                // AOSP onSelectionChanged.
+                sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent
+                        .TYPE_VIEW_TEXT_SELECTION_CHANGED);
             } else if (what instanceof android.text.style.UpdateLayout
                     || what instanceof android.text.style.ParagraphStyle
                     || what instanceof android.text.style.MetricAffectingSpan) {
@@ -914,6 +938,164 @@ public class TextView extends android.view.View implements android.view.ViewTree
     @Override
     public CharSequence getAccessibilityClassName() {
         return TextView.class.getName();
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Accessibility (AOSP's TextView overrides of the View internals)
+
+    /** AOSP {@code hasPasswordTransformationMethod}, or a password input type. */
+    private boolean isPasswordForAccessibility() {
+        if (mTransformation instanceof android.text.method.PasswordTransformationMethod) {
+            return true;
+        }
+        final int type = getInputType();
+        final int variation = type & (android.text.InputType.TYPE_MASK_CLASS
+                | android.text.InputType.TYPE_MASK_VARIATION);
+        return variation == (android.text.InputType.TYPE_CLASS_TEXT
+                        | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD)
+                || variation == (android.text.InputType.TYPE_CLASS_TEXT
+                        | android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)
+                || variation == (android.text.InputType.TYPE_CLASS_NUMBER
+                        | android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+    }
+
+    private void notifyAccessibilityStateChanged(int changeType) {
+        if (android.view.accessibility.AccessibilityManager.wants(
+                android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+                && isAttachedToWindow()) {
+            final android.view.accessibility.AccessibilityEvent event =
+                    android.view.accessibility.AccessibilityEvent.obtain(
+                            android.view.accessibility.AccessibilityEvent
+                                    .TYPE_WINDOW_CONTENT_CHANGED);
+            event.setContentChangeTypes(changeType);
+            sendAccessibilityEventUnchecked(event);
+        }
+    }
+
+    /** AOSP {@code sendAccessibilityEventTypeViewTextChanged}. */
+    private void sendTextChangedEvent(CharSequence before, int from, int removed, int added) {
+        if (!android.view.accessibility.AccessibilityManager.wants(
+                android.view.accessibility.AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED)) {
+            return;
+        }
+        final android.view.accessibility.AccessibilityEvent event =
+                android.view.accessibility.AccessibilityEvent.obtain(
+                        android.view.accessibility.AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED);
+        event.setFromIndex(from);
+        event.setRemovedCount(removed);
+        event.setAddedCount(added);
+        event.setBeforeText(before != null ? before.toString() : null);
+        sendAccessibilityEventUnchecked(event);
+    }
+
+    @Override
+    @droiduin.Internal
+    public void onInitializeAccessibilityEventInternal(
+            android.view.accessibility.AccessibilityEvent event) {
+        super.onInitializeAccessibilityEventInternal(event);
+        event.setPassword(isPasswordForAccessibility());
+        if (event.getEventType()
+                == android.view.accessibility.AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
+            event.setFromIndex(getSelectionStart());
+            event.setToIndex(getSelectionEnd());
+            event.setItemCount(mText.length());
+        }
+    }
+
+    @Override
+    @droiduin.Internal
+    public void onPopulateAccessibilityEventInternal(
+            android.view.accessibility.AccessibilityEvent event) {
+        super.onPopulateAccessibilityEventInternal(event);
+        if (!isPasswordForAccessibility() && mText.length() > 0) {
+            event.getText().add(mText);
+        }
+    }
+
+    @Override
+    @droiduin.Internal
+    public void onInitializeAccessibilityNodeInfoInternal(
+            android.view.accessibility.AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfoInternal(info);
+        final boolean editable = mText instanceof android.text.Editable;
+        info.setPassword(isPasswordForAccessibility());
+        final boolean showingHint = mText.length() == 0 && mHint != null && mHint.length() > 0;
+        info.setText(showingHint ? mHint : mText);
+        info.setHintText(mHint);
+        info.setShowingHintText(showingHint);
+        if (editable) {
+            info.setEditable(true);
+            info.setInputType(getInputType());
+            info.setMultiLine((getInputType()
+                    & android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0);
+            if (isEnabled()) {
+                info.addAction(android.view.accessibility.AccessibilityNodeInfo
+                        .AccessibilityAction.ACTION_SET_TEXT);
+            }
+        }
+        if (mText.length() > 0) {
+            info.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_SELECTION);
+            info.setTextSelectable(isTextSelectable() || editable);
+        }
+        info.setTextSelection(getSelectionStart(), getSelectionEnd());
+        if (isFocused() && mEditor != null) {
+            if (getSelectionStart() != getSelectionEnd()) {
+                info.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_COPY);
+                if (editable) {
+                    info.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CUT);
+                }
+            }
+            if (editable) {
+                info.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_PASTE);
+            }
+        }
+    }
+
+    @Override
+    @droiduin.Internal
+    public boolean performAccessibilityActionInternal(int action, android.os.Bundle arguments) {
+        switch (action) {
+            case android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT: {
+                if (!isEnabled() || !(mText instanceof android.text.Editable)) {
+                    return false;
+                }
+                setText(arguments != null ? arguments.getCharSequence(android.view.accessibility
+                        .AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE) : null);
+                if (mText instanceof android.text.Spannable sp && mText.length() > 0) {
+                    android.text.Selection.setSelection(sp, mText.length());
+                }
+                return true;
+            }
+            case android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_SELECTION: {
+                if (!(mText instanceof android.text.Spannable sp)) {
+                    return false;
+                }
+                final int start = arguments != null ? arguments.getInt(android.view.accessibility
+                        .AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, -1) : -1;
+                final int end = arguments != null ? arguments.getInt(android.view.accessibility
+                        .AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, -1) : -1;
+                if (start == -1 && end == -1) {
+                    android.text.Selection.removeSelection(sp);
+                    return true;
+                }
+                if (start >= 0 && start <= end && end <= mText.length()) {
+                    if (!isFocused() && isFocusable()) {
+                        requestFocus();
+                    }
+                    android.text.Selection.setSelection(sp, start, end);
+                    return true;
+                }
+                return false;
+            }
+            case android.view.accessibility.AccessibilityNodeInfo.ACTION_COPY:
+                return isFocused() && onTextContextMenuItem(android.R.id.copy);
+            case android.view.accessibility.AccessibilityNodeInfo.ACTION_CUT:
+                return isFocused() && onTextContextMenuItem(android.R.id.cut);
+            case android.view.accessibility.AccessibilityNodeInfo.ACTION_PASTE:
+                return isFocused() && onTextContextMenuItem(android.R.id.paste);
+            default:
+                return super.performAccessibilityActionInternal(action, arguments);
+        }
     }
 
     @Override

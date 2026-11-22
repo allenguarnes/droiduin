@@ -109,6 +109,7 @@ public final class ViewRoot implements ViewParent {
         ViewAccess.get().assignParent(mView, this);
         mAdded = true;
         requestLayout();
+        droiduin.a11y.AtSpi.windowAdded(mView);
     }
 
     /** Removes the view from the window, detaching the tree. */
@@ -128,6 +129,7 @@ public final class ViewRoot implements ViewParent {
         // An editor served in this window is not any more.
         android.view.inputmethod.InputMethodManager.get().focusChanged(mView);
         WindowManagerGlobal.getInstance().doRemoveView(this);
+        droiduin.a11y.AtSpi.windowRemoved(mView);
     }
 
     /** Draws the view tree, then the dim scrim when a window above dims this one. */
@@ -252,6 +254,7 @@ public final class ViewRoot implements ViewParent {
         mView.dispatchWindowFocusChanged(hasFocus);
         ViewAccess.get().dispatchOnWindowFocusChange(mAttachInfo.treeObserver, hasFocus);
         android.view.inputmethod.InputMethodManager.get().focusChanged(mView);
+        droiduin.a11y.AtSpi.windowFocusChanged(mView, hasFocus);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -490,6 +493,7 @@ public final class ViewRoot implements ViewParent {
 
     private void draw() {
         mDirty = false;
+        droiduin.a11y.AtSpi.frameDrawn();
         if (mAttachInfo.viewScrollChanged) {
             mAttachInfo.viewScrollChanged = false;
             ViewAccess.get().dispatchOnScrollChanged(mAttachInfo.treeObserver);
@@ -1010,7 +1014,14 @@ public final class ViewRoot implements ViewParent {
 
     @Override
     public boolean requestSendAccessibilityEvent(View child, android.view.accessibility.AccessibilityEvent event) {
-        return false;
+        // AOSP ViewRootImpl: events only go out while an assistive technology listens.
+        final android.view.accessibility.AccessibilityManager manager =
+                android.view.accessibility.AccessibilityManager.getInstance();
+        if (!manager.isEnabled()) {
+            return false;
+        }
+        manager.sendAccessibilityEvent(event);
+        return true;
     }
 
     @Override

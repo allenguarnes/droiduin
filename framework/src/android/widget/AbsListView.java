@@ -335,6 +335,13 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
         lp.viewType = mAdapter.getItemViewType(position);
         lp.itemId = mAdapter.hasStableIds() ? mAdapter.getItemId(position) : -1;
         child.setLayoutParams(lp);
+        // AOSP: items without a delegate of their own act through the list.
+        if (child.getAccessibilityDelegate() == null) {
+            if (mItemAccessibilityDelegate == null) {
+                mItemAccessibilityDelegate = new ListItemAccessibilityDelegate();
+            }
+            child.setAccessibilityDelegate(mItemAccessibilityDelegate);
+        }
         return child;
     }
 
@@ -1711,8 +1718,142 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
         };
     }
 
-    /** No-op: accessibility nodes are not populated. */
-    public void onInitializeAccessibilityNodeInfoForItem(android.view.View p0, int p1, android.view.accessibility.AccessibilityNodeInfo p2) {
+    // ---------------------------------------------------------------------------------------
+    // Accessibility: the list is a collection, its item views are its items.
+
+    /** Item views' delegate (AOSP {@code ListItemAccessibilityDelegate}), made on first use. */
+    private ListItemAccessibilityDelegate mItemAccessibilityDelegate;
+
+    @Override
+    public CharSequence getAccessibilityClassName() {
+        return AbsListView.class.getName();
+    }
+
+    /** Columns of the collection: one, or a grid's. */
+    int getColumnsForAccessibility() {
+        return 1;
+    }
+
+    /** AOSP {@code getSelectionModeForAccessibility}. */
+    private int getSelectionModeForAccessibility() {
+        switch (getChoiceMode()) {
+            case CHOICE_MODE_SINGLE:
+                return android.view.accessibility.AccessibilityNodeInfo.CollectionInfo.SELECTION_MODE_SINGLE;
+            case CHOICE_MODE_MULTIPLE:
+            case CHOICE_MODE_MULTIPLE_MODAL:
+                return android.view.accessibility.AccessibilityNodeInfo.CollectionInfo.SELECTION_MODE_MULTIPLE;
+            default:
+                return android.view.accessibility.AccessibilityNodeInfo.CollectionInfo.SELECTION_MODE_NONE;
+        }
+    }
+
+    /** @hide AOSP: scroll actions, the collection, and no click on the list itself. */
+    @Override
+    @droiduin.Internal
+    public void onInitializeAccessibilityNodeInfoInternal(android.view.accessibility.AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfoInternal(info);
+        if (isEnabled()) {
+            if (canScrollList(-1)) {
+                info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
+                info.setScrollable(true);
+            }
+            if (canScrollList(1)) {
+                info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+                info.setScrollable(true);
+            }
+        }
+        info.removeAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
+        info.setClickable(false);
+        final int columns = Math.max(1, getColumnsForAccessibility());
+        info.setCollectionInfo(new android.view.accessibility.AccessibilityNodeInfo.CollectionInfo(
+                (getCount() + columns - 1) / columns, columns, false,
+                getSelectionModeForAccessibility()));
+    }
+
+    /** @hide AOSP: scrolling by a page. */
+    @Override
+    @droiduin.Internal
+    public boolean performAccessibilityActionInternal(int action, android.os.Bundle arguments) {
+        if (super.performAccessibilityActionInternal(action, arguments)) {
+            return true;
+        }
+        final int page = getHeight() - mListPadding.top - mListPadding.bottom;
+        switch (action) {
+            case android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD:
+                if (isEnabled() && canScrollList(1)) {
+                    smoothScrollBy(page, 0);
+                    return true;
+                }
+                return false;
+            case android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD:
+                if (isEnabled() && canScrollList(-1)) {
+                    smoothScrollBy(-page, 0);
+                    return true;
+                }
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    /** AOSP: an item's position, selection, and its click and long click on the list. */
+    public void onInitializeAccessibilityNodeInfoForItem(android.view.View view, int position, android.view.accessibility.AccessibilityNodeInfo info) {
+        if (position == INVALID_POSITION) {
+            return;
+        }
+        final boolean actionable = isEnabled() && mAdapter != null && position < mAdapter.getCount()
+                && mAdapter.isEnabled(position);
+        final int columns = Math.max(1, getColumnsForAccessibility());
+        final boolean selected = position == getSelectedItemPosition()
+                || (getChoiceMode() != CHOICE_MODE_NONE && isItemChecked(position));
+        info.setCollectionItemInfo(new android.view.accessibility.AccessibilityNodeInfo.CollectionItemInfo(
+                position / columns, 1, position % columns, 1, false, selected));
+        info.setSelected(selected);
+        if (actionable) {
+            info.addAction(selected
+                    ? android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_SELECTION
+                    : android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SELECT);
+            info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
+            info.setClickable(true);
+            if (isLongClickable()) {
+                info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK);
+                info.setLongClickable(true);
+            }
+        }
+    }
+
+    /** AOSP {@code ListItemAccessibilityDelegate}: items act through the list. */
+    private final class ListItemAccessibilityDelegate extends View.AccessibilityDelegate {
+        @Override
+        public void onInitializeAccessibilityNodeInfo(View host,
+                android.view.accessibility.AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(host, info);
+            onInitializeAccessibilityNodeInfoForItem(host, getPositionForView(host), info);
+        }
+
+        @Override
+        public boolean performAccessibilityAction(View host, int action, android.os.Bundle args) {
+            if (super.performAccessibilityAction(host, action, args)) {
+                return true;
+            }
+            final int position = getPositionForView(host);
+            if (position == INVALID_POSITION || mAdapter == null || !isEnabled()
+                    || position >= mAdapter.getCount() || !mAdapter.isEnabled(position)) {
+                return false;
+            }
+            final long id = mAdapter.getItemId(position);
+            switch (action) {
+                case android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK:
+                    return performItemClick(host, position, id);
+                case android.view.accessibility.AccessibilityNodeInfo.ACTION_SELECT:
+                    setSelection(position);
+                    return true;
+                case android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK:
+                    return isLongClickable() && host.performLongClick();
+                default:
+                    return false;
+            }
+        }
     }
 
     public void setBottomEdgeEffectColor(int p0) {

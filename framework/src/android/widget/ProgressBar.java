@@ -2290,6 +2290,21 @@ public class ProgressBar extends View {
         return ProgressBar.class.getName();
     }
 
+    /** @hide */
+    @Override
+    @droiduin.Internal
+    public void onInitializeAccessibilityNodeInfoInternal(AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfoInternal(info);
+        if (isIndeterminate()) {
+            info.setRangeInfo(new AccessibilityNodeInfo.RangeInfo(
+                    AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INDETERMINATE, 0, 0, 0));
+        } else {
+            info.setRangeInfo(new AccessibilityNodeInfo.RangeInfo(
+                    AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT, getMin(), getMax(),
+                    getProgress()));
+        }
+    }
+
 
 
 

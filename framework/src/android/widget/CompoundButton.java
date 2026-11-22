@@ -130,6 +130,17 @@ public abstract class CompoundButton extends Button implements Checkable {
         if (mChecked != checked) {
             mChecked = checked;
             refreshDrawableState();
+            if (android.view.accessibility.AccessibilityManager.wants(
+                    android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+                    && isAttachedToWindow()) {
+                final android.view.accessibility.AccessibilityEvent event =
+                        android.view.accessibility.AccessibilityEvent.obtain(
+                                android.view.accessibility.AccessibilityEvent
+                                        .TYPE_WINDOW_CONTENT_CHANGED);
+                event.setContentChangeTypes(
+                        android.view.accessibility.AccessibilityEvent.CONTENT_CHANGE_TYPE_CHECKED);
+                sendAccessibilityEventUnchecked(event);
+            }
 
             // Avoid infinite recursions if setChecked() is called from a listener
             if (mBroadcasting) {
@@ -246,6 +257,25 @@ public abstract class CompoundButton extends Button implements Checkable {
     @Override
     public CharSequence getAccessibilityClassName() {
         return CompoundButton.class.getName();
+    }
+
+    @Override
+    @droiduin.Internal
+    public void onInitializeAccessibilityEventInternal(
+            android.view.accessibility.AccessibilityEvent event) {
+        super.onInitializeAccessibilityEventInternal(event);
+        event.setChecked(mChecked);
+    }
+
+    @Override
+    @droiduin.Internal
+    public void onInitializeAccessibilityNodeInfoInternal(
+            android.view.accessibility.AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfoInternal(info);
+        info.setCheckable(true);
+        info.setChecked(mChecked
+                ? android.view.accessibility.AccessibilityNodeInfo.CHECKED_STATE_TRUE
+                : android.view.accessibility.AccessibilityNodeInfo.CHECKED_STATE_FALSE);
     }
 
     private boolean isRtl() {

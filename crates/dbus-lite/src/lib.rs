@@ -41,6 +41,8 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 /// A received signal.
 #[derive(Debug)]
 pub struct Signal {
+    /// The emitting object.
+    pub path: Option<String>,
     pub interface: String,
     pub member: String,
     pub body: Vec<Value>,
@@ -348,6 +350,7 @@ impl Connection {
             (SIGNAL, Some(member)) => {
                 if let Some(interface) = msg.interface {
                     self.signals.push_back(Signal {
+                        path: msg.path,
                         interface,
                         member,
                         body: msg.body,
