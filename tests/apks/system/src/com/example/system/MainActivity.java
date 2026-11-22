@@ -105,6 +105,7 @@ public class MainActivity extends Activity {
         battery();
         appOps();
         usageStats();
+        callbackList();
         uiContexts();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
@@ -152,6 +153,40 @@ public class MainActivity extends Activity {
                 + " op=" + AppOpsManager.permissionToOp("android.permission.CAMERA") + ","
                 + AppOpsManager.permissionToOp("android.permission.INTERNET")
                 + " unknown=" + unknown);
+    }
+
+    /**
+     * RemoteCallbackList: registration by binder (re-registering replaces), a broadcast over a
+     * snapshot while the list changes, unregister, kill.
+     */
+    private void callbackList() {
+        android.os.RemoteCallbackList<android.os.IInterface> list =
+                new android.os.RemoteCallbackList<>();
+        Binder a = new Binder(), b = new Binder();
+        android.os.IInterface ia = () -> a, ib = () -> b, ia2 = () -> a;
+        list.register(ia, "first");
+        list.register(ib);
+        boolean replaced = list.register(ia2, "again");
+        java.util.TreeSet<String> seen = new java.util.TreeSet<>();
+        int n = list.beginBroadcast();
+        list.unregister(ib);
+        for (int i = 0; i < n; i++) {
+            Object cookie = list.getBroadcastCookie(i);
+            seen.add(cookie != null ? cookie.toString() : "-");
+        }
+        list.finishBroadcast();
+        String twice;
+        try {
+            list.finishBroadcast();
+            twice = "none";
+        } catch (IllegalStateException e) {
+            twice = "IllegalState";
+        }
+        int count = list.getRegisteredCallbackCount();
+        list.kill();
+        Log.d(TAG, "callbacks replaced=" + replaced + " broadcast=" + n + " cookies="
+                + seen + " after=" + count + " again=" + twice
+                + " killed=" + list.register(ib) + "," + list.getRegisteredCallbackCount());
     }
 
     /** Usage stats: no history recorded, the app always active. */
