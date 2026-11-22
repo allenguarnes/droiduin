@@ -2,8 +2,9 @@
 # End-to-end vector drawable test: builds framework.jar and framework-res.apk (if missing) and the
 # vectors test APK, runs it headless with `droiduin run` at density 2, and checks the app's log:
 # <vector> inflation and the drawable cache, path data (arcs, Q/T reflection, even-odd fill),
-# a repeated tint invalidating once, group transforms, linear/radial/sweep <aapt:attr> gradients, trims (including a wrapped offset
-# and a curve), clip paths scoped to their group, a theme tint, a stateful color list under root
+# a repeated tint invalidating once, group transforms, linear/radial/sweep <aapt:attr> gradients, trims (including a wrapped offset,
+# a negative offset that does not wrap, and a curve),
+# clip paths scoped to their group, a theme tint, a stateful color list under root
 # alpha (one layer, per-instance state), auto-mirroring, an <animated-vector> started and stopped
 # (drawn at its end), and four framework-res vectors through the theme (ic_menu_copy_material,
 # btn_checkbox_checked_mtrl, btn_radio_on_mtrl and the
@@ -65,6 +66,9 @@ D/Vectors: probe trim half off = ffffffff
 D/Vectors: probe trim wrap start = ff000000
 D/Vectors: probe trim wrap middle = ffffffff
 D/Vectors: probe trim wrap end = ff000000
+D/Vectors: probe trim negative offset start = ff000000
+D/Vectors: probe trim negative offset middle = ffffffff
+D/Vectors: probe trim negative offset end = ffffffff
 D/Vectors: probe trim curve middle = ffff0000
 D/Vectors: probe trim curve start = ffffffff
 D/Vectors: probe clip inside = ffff0000
