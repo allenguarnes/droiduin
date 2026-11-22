@@ -34,6 +34,11 @@
         <service android:name=".Services$Work" />
         <service android:name=".Services$Job"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name=".Widget" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+        </receiver>
         <receiver android:name=".Ping" android:exported="false">
             <intent-filter>
                 <action android:name="com.example.components.PING" />

@@ -6,7 +6,7 @@
 # android.resource:// and provider file streams, the app's own PackageInfo and component
 # lookups, the activity service, started/bound/intent services, a manifest receiver, an
 # alarm's PendingIntent, a JobService run, the connectivity service, every system service by
-# name and class and a CountDownTimer.
+# name and class, a CountDownTimer and an AppWidgetProvider's APPWIDGET_* broadcasts.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -37,7 +37,7 @@ D/Components: app onCreate
 D/Components: provider insert=content://com.example.components.data/names/1 rows=1=ada 2=bob bob=1 type=vnd.android.cursor.dir/vnd.example.name changes=1 call=hi:x
 D/Components: provider unknown query=null type=null insert=IllegalArgument disabled=null
 D/Components: streams file=file text res=raw resource fd=file text size=10 provider=file text type=text/plain unknown=FileNotFound
-D/Components: package version=4.2/42 services=4 providers=3 receivers=1 activities=null resolve=com.example.components.Providers$Data meta greeting=hello count=3 flag=true label=Label text res=true
+D/Components: package version=4.2/42 services=4 providers=3 receivers=2 activities=null resolve=com.example.components.Providers$Data meta greeting=hello count=3 flag=true label=Label text res=true
 D/Components: package other=NameNotFound receivers disabled=0 default=1 services=1
 D/Components: activity manager class>0=true large>=class=true lowRam=false mem=true processes=1 monkey=false same=true
 D/Components: system services n=18 bad=[ ] unknown=null/null
@@ -63,6 +63,14 @@ D/Components: job onDestroy
 D/Components: network internet=true validated=true metered=false connected=true
 D/Components: network onAvailable
 D/Components: timer onFinish ticks>0=true main=true
+D/Components: widget info clone=.Widget minWidth=40 user=true
+D/Components: widget onEnabled
+D/Components: widget onUpdate [3, 4] manager=true
+D/Components: widget onAppWidgetOptionsChanged 3 minWidth=40
+D/Components: widget onRestored [1] -> [5]
+D/Components: widget onUpdate [5] manager=true
+D/Components: widget onDeleted [4]
+D/Components: widget onDisabled
 D/Components: done'
 if [ "$got" != "$want" ]; then
     echo "FAIL: components log differs" >&2

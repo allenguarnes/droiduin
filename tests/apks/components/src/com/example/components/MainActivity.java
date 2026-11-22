@@ -351,6 +351,30 @@ public class MainActivity extends Activity {
                 }.start();
                 break;
             }
+            case 8: {
+                Intent w = new Intent(this, Widget.class);
+                sendBroadcast(new Intent(w).setAction("android.appwidget.action.APPWIDGET_ENABLE_AND_UPDATE")
+                        .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_IDS, new int[] {3, 4}));
+                sendBroadcast(new Intent(w).setAction(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_UPDATE));
+                Bundle options = new Bundle();
+                options.putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 40);
+                sendBroadcast(new Intent(w).setAction(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_OPTIONS_CHANGED)
+                        .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, 3)
+                        .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_OPTIONS, options));
+                sendBroadcast(new Intent(w).setAction(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_RESTORED)
+                        .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_OLD_IDS, new int[] {1})
+                        .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_IDS, new int[] {5}));
+                sendBroadcast(new Intent(w).setAction(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_DELETED)
+                        .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, 4));
+                sendBroadcast(new Intent(w).setAction(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_DISABLED));
+                android.appwidget.AppWidgetProviderInfo info = new android.appwidget.AppWidgetProviderInfo();
+                info.provider = w.getComponent();
+                info.minWidth = 40;
+                android.appwidget.AppWidgetProviderInfo copy = info.clone();
+                Log.d(TAG, "widget info clone=" + copy.provider.getShortClassName() + " minWidth="
+                        + copy.minWidth + " user=" + copy.getProfile().equals(android.os.Process.myUserHandle()));
+                break;
+            }
             default:
                 Log.d(TAG, "done");
                 finish();
