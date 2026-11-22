@@ -102,12 +102,62 @@
         android:layout_marginTop="10dp"
         android:text="@string/tap" />
 
-    <!-- Vertical weight takes the remaining height. -->
-    <View
-        android:id="@+id/filler"
+    <!-- Vertical weight takes the remaining height: RelativeLayout rules (start/end resolve
+         to left/right) and a ViewSwitcher. -->
+    <RelativeLayout
+        android:id="@+id/relative"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1" />
+        android:layout_weight="1">
+        <View
+            android:id="@+id/r_tl"
+            android:layout_width="40dp"
+            android:layout_height="20dp"
+            android:layout_alignParentTop="true"
+            android:layout_alignParentStart="true"
+            android:layout_margin="5dp" />
+        <View
+            android:id="@+id/r_next"
+            android:layout_width="30dp"
+            android:layout_height="20dp"
+            android:layout_toEndOf="@id/r_tl"
+            android:layout_alignTop="@id/r_tl"
+            android:layout_marginLeft="4dp" />
+        <View
+            android:id="@+id/r_below"
+            android:layout_width="50dp"
+            android:layout_height="10dp"
+            android:layout_below="@id/r_tl"
+            android:layout_alignParentEnd="true" />
+        <!-- Declared before its anchors' dependents: sized by alignLeft/alignRight. -->
+        <View
+            android:id="@+id/r_span"
+            android:layout_width="wrap_content"
+            android:layout_height="10dp"
+            android:layout_below="@id/r_below"
+            android:layout_alignLeft="@id/r_tl"
+            android:layout_alignRight="@id/r_below" />
+        <View
+            android:id="@+id/r_center"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_centerInParent="true" />
+        <ViewSwitcher
+            android:id="@+id/switcher"
+            android:layout_width="100dp"
+            android:layout_height="30dp"
+            android:layout_alignParentBottom="true"
+            android:layout_centerHorizontal="true">
+            <View
+                android:id="@+id/s0"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+            <View
+                android:id="@+id/s1"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+        </ViewSwitcher>
+    </RelativeLayout>
 
     <View
         android:id="@+id/bottom"

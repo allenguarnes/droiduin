@@ -2,7 +2,8 @@
 # End-to-end view system test: builds framework.jar and framework-res.apk (if missing) and
 # the views test APK, runs it with `droiduin run` at density 2 with droiduin.dump_views=1,
 # and checks the dumped hierarchy bounds (fixed dp sizes: FrameLayout and LinearLayout
-# gravity, weights, margins, padding, <include>, <merge>), then the app's log: a synthetic
+# gravity, weights, margins, padding, <include>, <merge>, RelativeLayout rules; the GONE
+# ViewSwitcher child is left out), then the app's log: ViewSwitcher switching, a synthetic
 # tap on a plain view (not handled) and on the Button (click), window focus, Tab and Enter
 # through the window root (focus, click), and Back finishing the Activity. Prints the app's
 # inflate and measure/layout timings.
@@ -62,12 +63,23 @@ D/ViewRoot:       android.widget.LinearLayout app:id/col [354,446][486,506]
 D/ViewRoot:         android.view.View app:id/c1 [360,452][480,472]
 D/ViewRoot:         android.view.View app:id/c2 [420,480][480,500]
 D/ViewRoot:       android.widget.Button app:id/button [300,526][540,622]
-D/ViewRoot:       android.view.View app:id/filler [20,622][820,1740]
+D/ViewRoot:       android.widget.RelativeLayout app:id/relative [20,622][820,1740]
+D/ViewRoot:         android.view.View app:id/r_tl [30,632][110,672]
+D/ViewRoot:         android.view.View app:id/r_next [128,632][188,672]
+D/ViewRoot:         android.view.View app:id/r_below [720,682][820,702]
+D/ViewRoot:         android.view.View app:id/r_span [30,702][820,722]
+D/ViewRoot:         android.view.View app:id/r_center [400,1161][440,1201]
+D/ViewRoot:         android.widget.ViewSwitcher app:id/switcher [320,1680][520,1740]
+D/ViewRoot:           android.view.View app:id/s0 [320,1680][520,1740]
 D/ViewRoot:       android.view.View app:id/bottom [20,1740][820,1780]'
 check "view dump" "$want" "$got"
 
 got=$(echo "$log" | grep '^D/Views: ' | grep -v '^D/Views: setContentView ' || true)
 want='D/Views: button clickable=true text=Tap
+D/Views: switcher displayed=0 visibility=0,8
+D/Views: switcher displayed=1 visibility=8,0
+D/Views: switcher displayed=0 visibility=0,8
+D/Views: factory children=2 next=1
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true
 D/Views: onWindowFocusChanged true

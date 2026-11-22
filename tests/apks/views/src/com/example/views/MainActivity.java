@@ -10,12 +10,13 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ViewSwitcher;
 
 /**
- * Inflates a layout of fixed-size views, then, after the first layout: taps the button with
- * synthetic touch events through the decor view, clicks it again from the keyboard (Tab,
- * Enter), presses Back (which finishes the Activity), and times inflating and laying out a
- * 50-view layout.
+ * Inflates a layout of fixed-size views, then, after the first layout: switches a ViewSwitcher's
+ * children, taps the button with synthetic touch events through the decor view, clicks it
+ * again from the keyboard (Tab, Enter), presses Back (which finishes the Activity), and times
+ * inflating and laying out a 50-view layout.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Views";
@@ -46,10 +47,37 @@ public class MainActivity extends Activity {
         getWindow().getDecorView().post(new Runnable() {
             @Override
             public void run() {
+                switchViews();
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
             }
         });
+    }
+
+    /** ViewSwitcher: the inflated one shows its next child; a factory-made one gets two. */
+    private void switchViews() {
+        ViewSwitcher switcher = (ViewSwitcher) findViewById(R.id.switcher);
+        logSwitcher(switcher);
+        switcher.showNext();
+        logSwitcher(switcher);
+        switcher.showNext(); // wraps around
+        logSwitcher(switcher);
+
+        ViewSwitcher made = new ViewSwitcher(this);
+        made.setFactory(new ViewSwitcher.ViewFactory() {
+            @Override
+            public View makeView() {
+                return new View(MainActivity.this);
+            }
+        });
+        Log.d(TAG, "factory children=" + made.getChildCount()
+                + " next=" + made.indexOfChild(made.getNextView()));
+    }
+
+    private static void logSwitcher(ViewSwitcher switcher) {
+        Log.d(TAG, "switcher displayed=" + switcher.getDisplayedChild()
+                + " visibility=" + switcher.getChildAt(0).getVisibility()
+                + "," + switcher.getChildAt(1).getVisibility());
     }
 
     /** DOWN then UP at the center of {@code target}, in window coordinates. */
