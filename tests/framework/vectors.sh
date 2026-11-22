@@ -1,15 +1,15 @@
 #!/bin/sh
-# End-to-end vector drawable test: builds framework.jar and framework-res.apk (if missing) and
-# the vectors test APK, runs it headless with `droiduin run` at density 2, and checks the app's
-# log: <vector> inflation and the drawable cache, path data (arcs, Q/T reflection, even-odd
-# fill), group transforms, linear/radial/sweep <aapt:attr> gradients, trims (including a
-# wrapped offset and a curve), clip paths scoped to their group, a theme tint, a stateful
-# color list under root alpha (one layer, per-instance state), auto-mirroring, an
-# <animated-vector> drawn statically, and four framework-res vectors through the theme
-# (ic_menu_copy_material, btn_checkbox_checked_mtrl, btn_radio_on_mtrl and the
-# btn_checkbox_unchecked_to_checked_mtrl_animation animated-vector). Pixels are probed in a
-# PNG replayed in the app (Debug.renderPng) and decoded back. Prints the app's parse,
-# inflate, draw and memory figures.
+# End-to-end vector drawable test: builds framework.jar and framework-res.apk (if missing) and the
+# vectors test APK, runs it headless with `droiduin run` at density 2, and checks the app's log:
+# <vector> inflation and the drawable cache, path data (arcs, Q/T reflection, even-odd fill),
+# group transforms, linear/radial/sweep <aapt:attr> gradients, trims (including a wrapped offset
+# and a curve), clip paths scoped to their group, a theme tint, a stateful color list under root
+# alpha (one layer, per-instance state), auto-mirroring, an <animated-vector> started and stopped
+# (drawn at its end), and four framework-res vectors through the theme (ic_menu_copy_material,
+# btn_checkbox_checked_mtrl, btn_radio_on_mtrl and the
+# btn_checkbox_unchecked_to_checked_mtrl_animation animated-vector). Pixels are probed in a PNG
+# replayed in the app (Debug.renderPng) and decoded back. Prints the app's parse, inflate, draw
+# and memory figures.
 set -eu
 cd "$(dirname "$0")/../.."
 [ -f target/framework/framework.jar ] || sh framework/build.sh
@@ -32,7 +32,7 @@ log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework
 got=$(echo "$log" | grep '^[DE]/Vectors: ' || true)
 want='D/Vectors: icon VectorDrawable 48x48 alpha=255 stateful=false
 D/Vectors: cache shared state=true mutated distinct=true
-D/Vectors: animated 48x48 running before=false after start=false
+D/Vectors: animated 48x48 running before=false after start=true
 D/Vectors: stateful=true alpha=127 shared after press=false
 D/Vectors: framework ic_menu_copy_material VectorDrawable 48x48 at 0
 D/Vectors: framework btn_checkbox_checked_mtrl VectorDrawable 64x64 at 290
@@ -69,7 +69,7 @@ D/Vectors: probe clip outside = ffffffff
 D/Vectors: probe clip after group = ff0000ff
 D/Vectors: probe tinted outer matches=true
 D/Vectors: probe tinted inner matches=true
-D/Vectors: probe animated bar rotated = ffff0000
+D/Vectors: probe animated bar ended = ffff0000
 D/Vectors: probe animated scaled = ff0000ff
 D/Vectors: probe stateful normal outer = ff7f7fff
 D/Vectors: probe stateful normal inner = ff7f7fff

@@ -1,0 +1,4 @@
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/spin">
+    <target android:name="bar" android:animation="@animator/rotate" />
+</animated-vector>

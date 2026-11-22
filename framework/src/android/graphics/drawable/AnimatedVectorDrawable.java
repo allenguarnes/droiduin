@@ -18,6 +18,12 @@
 
 package android.graphics.drawable;
 
+import android.animation.Animator;
+import android.animation.AnimatorInflater;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.AnimatorSet;
+import android.animation.ObjectAnimator;
+import android.animation.PropertyValuesHolder;
 import android.content.res.ColorStateList;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
@@ -26,6 +32,8 @@ import android.graphics.ColorFilter;
 import android.graphics.Insets;
 import android.graphics.Rect;
 import android.util.AttributeSet;
+import android.util.Log;
+import android.util.Property;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -34,18 +42,27 @@ import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserException;
 
 /**
- * An {@code <animated-vector>}: a {@link VectorDrawable} plus {@code <target>} animators. The
- * targets are inflated as names and animator resource ids only, and the vector draws statically
- * in its initial state: animators need the animation framework, which Droiduin does not have
- * yet. {@link #start} and {@link #stop} do nothing and {@link #isRunning} is false.
+ * An {@code <animated-vector>}: a {@link VectorDrawable} plus {@code <target>} animators, run
+ * on the UI thread (AOSP's {@code VectorDrawableAnimatorUI}; there is no render-thread
+ * animator). Animators are inflated once per constant state and cloned per drawable; their
+ * property values holders get the vector nodes' {@link Property} objects, so frames set
+ * values without reflection or boxing.
+ *
+ * <p>While the animators run, each draw invalidates the drawable for the next frame, so the
+ * owning view redraws only while the animation runs, and the vector draws its tree directly
+ * instead of re-rasterizing its cached rendition every frame.
  */
 public class AnimatedVectorDrawable extends Drawable implements Animatable2 {
+    private static final String LOGTAG = "AnimatedVectorDrawable";
     private static final int[] ANIMATED_VECTOR_ATTRS = {android.R.attr.drawable};
     private static final int[] TARGET_ATTRS = {android.R.attr.name, android.R.attr.animation};
 
     private AnimatedVectorDrawableState mState;
     private boolean mMutated;
     private ArrayList<AnimationCallback> mCallbacks;
+    /** This drawable's animators, cloned from the state's on first use. */
+    private AnimatorSet mAnimatorSet;
+    private Animator.AnimatorListener mAnimatorListener;
 
     /** Forwards the vector's invalidations as this drawable's. */
     private final Callback mCallback = new Callback() {
@@ -73,20 +90,84 @@ public class AnimatedVectorDrawable extends Drawable implements Animatable2 {
         mState = new AnimatedVectorDrawableState(state, mCallback, res);
     }
 
-    // ---- Animatable2: no animation framework yet ----
+    // ---- Animatable2 ----
+
+    /** The animator set, created from the state's animators on first use (AOSP). */
+    private AnimatorSet ensureAnimatorSet() {
+        if (mAnimatorSet == null) {
+            mAnimatorSet = new AnimatorSet();
+            mState.prepareLocalAnimators(mAnimatorSet);
+            if (mAnimatorListener != null) {
+                mAnimatorSet.addListener(mAnimatorListener);
+            }
+        }
+        return mAnimatorSet;
+    }
+
+    private void setVectorAnimating(boolean animating) {
+        if (mState.mVectorDrawable != null) {
+            mState.mVectorDrawable.setAnimating(animating);
+        }
+    }
 
     @Override
-    public void start() {}
+    public void start() {
+        final AnimatorSet set = ensureAnimatorSet();
+        if (set.isStarted()) {
+            return;
+        }
+        setVectorAnimating(true);
+        set.start();
+        invalidateSelf();
+    }
 
+    /** Ends the animation: the vector jumps to the animators' end values (AOSP). */
     @Override
-    public void stop() {}
+    public void stop() {
+        if (mAnimatorSet != null) {
+            mAnimatorSet.end();
+        }
+    }
 
-    /** Resets to the initial state, which is the only one drawn. */
-    public void reset() {}
+    /** Resets the vector to the animators' start values. */
+    public void reset() {
+        final AnimatorSet set = ensureAnimatorSet();
+        setVectorAnimating(true);
+        if (!set.isStarted()) {
+            set.start();
+        }
+        set.cancel();
+        invalidateSelf();
+    }
+
+    /** Plays the animation backwards from its current point; AOSP {@code @hide}. */
+    @droiduin.Internal
+    public void reverse() {
+        final AnimatorSet set = ensureAnimatorSet();
+        if (!set.canReverse()) {
+            Log.w(LOGTAG, "AnimatedVectorDrawable can't reverse()");
+            return;
+        }
+        setVectorAnimating(true);
+        set.reverse();
+        invalidateSelf();
+    }
+
+    /** Whether every animator can play backwards; AOSP {@code @hide}. */
+    @droiduin.Internal
+    public boolean canReverse() {
+        return ensureAnimatorSet().canReverse();
+    }
 
     @Override
     public boolean isRunning() {
-        return false;
+        return mAnimatorSet != null && mAnimatorSet.isRunning();
+    }
+
+    /** The total duration of the animation, or {@link Animator#DURATION_INFINITE}. */
+    @droiduin.Internal
+    public long getTotalDuration() {
+        return ensureAnimatorSet().getTotalDuration();
     }
 
     @Override
@@ -98,17 +179,57 @@ public class AnimatedVectorDrawable extends Drawable implements Animatable2 {
             mCallbacks = new ArrayList<>();
         }
         mCallbacks.add(callback);
+        if (mAnimatorListener == null) {
+            // One listener reports to every callback (AOSP).
+            mAnimatorListener = new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationStart(Animator animation) {
+                    final ArrayList<AnimationCallback> tmp = new ArrayList<>(mCallbacks);
+                    for (int i = 0, n = tmp.size(); i < n; i++) {
+                        tmp.get(i).onAnimationStart(AnimatedVectorDrawable.this);
+                    }
+                }
+
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    final ArrayList<AnimationCallback> tmp = new ArrayList<>(mCallbacks);
+                    for (int i = 0, n = tmp.size(); i < n; i++) {
+                        tmp.get(i).onAnimationEnd(AnimatedVectorDrawable.this);
+                    }
+                }
+            };
+            if (mAnimatorSet != null) {
+                mAnimatorSet.addListener(mAnimatorListener);
+            }
+        }
     }
 
     @Override
     public boolean unregisterAnimationCallback(AnimationCallback callback) {
-        return mCallbacks != null && callback != null && mCallbacks.remove(callback);
+        if (mCallbacks == null || callback == null) {
+            return false;
+        }
+        final boolean removed = mCallbacks.remove(callback);
+        if (mCallbacks.isEmpty()) {
+            removeAnimatorListener();
+        }
+        return removed;
     }
 
     @Override
     public void clearAnimationCallbacks() {
+        removeAnimatorListener();
         if (mCallbacks != null) {
             mCallbacks.clear();
+        }
+    }
+
+    private void removeAnimatorListener() {
+        if (mAnimatorListener != null) {
+            if (mAnimatorSet != null) {
+                mAnimatorSet.removeListener(mAnimatorListener);
+            }
+            mAnimatorListener = null;
         }
     }
 
@@ -116,8 +237,14 @@ public class AnimatedVectorDrawable extends Drawable implements Animatable2 {
 
     @Override
     public void draw(Canvas canvas) {
+        final boolean started = mAnimatorSet != null && mAnimatorSet.isStarted();
+        if (started) {
+            // Redraw on the next frame while the animators run (AOSP onDraw).
+            invalidateSelf();
+        }
         final VectorDrawable vd = mState.mVectorDrawable;
         if (vd != null) {
+            vd.setAnimating(started);
             vd.draw(canvas);
         }
     }
@@ -147,6 +274,16 @@ public class AnimatedVectorDrawable extends Drawable implements Animatable2 {
 
     @Override
     public boolean setVisible(boolean visible, boolean restart) {
+        final AnimatorSet set = mAnimatorSet;
+        if (set != null && set.isStarted()
+                && set.getTotalDuration() == Animator.DURATION_INFINITE) {
+            // Infinite animations pause while hidden (AOSP).
+            if (visible) {
+                set.resume();
+            } else {
+                set.pause();
+            }
+        }
         if (mState.mVectorDrawable != null) {
             mState.mVectorDrawable.setVisible(visible, restart);
         }
@@ -210,8 +347,7 @@ public class AnimatedVectorDrawable extends Drawable implements Animatable2 {
 
     @Override
     public int getOpacity() {
-        return mState.mVectorDrawable != null ? mState.mVectorDrawable.getOpacity()
-                : android.graphics.PixelFormat.TRANSPARENT;
+        return android.graphics.PixelFormat.TRANSLUCENT;
     }
 
     @Override
@@ -241,6 +377,13 @@ public class AnimatedVectorDrawable extends Drawable implements Animatable2 {
     public Drawable mutate() {
         if (!mMutated && super.mutate() == this) {
             mState = new AnimatedVectorDrawableState(mState, mCallback, null);
+            if (mAnimatorSet != null && !mAnimatorSet.isStarted()) {
+                // Rebuilt on the new vector's nodes.
+                if (mAnimatorListener != null) {
+                    mAnimatorSet.removeListener(mAnimatorListener);
+                }
+                mAnimatorSet = null;
+            }
             mMutated = true;
         }
         return this;
@@ -281,9 +424,16 @@ public class AnimatedVectorDrawable extends Drawable implements Animatable2 {
                     }
                 } else if ("target".equals(tagName)) {
                     final TypedArray a = obtainAttributes(res, theme, attrs, TARGET_ATTRS);
-                    state.mTargetNames.add(a.getString(0));
-                    state.mTargetAnimators.add(a.getResourceId(1, 0));
+                    final String target = a.getString(0);
+                    final int animResId = a.getResourceId(1, 0);
                     a.recycle();
+                    if (animResId != 0) {
+                        final Animator animator = AnimatorInflater.loadAnimator(res, theme,
+                                animResId, pathErrorScale(state.mVectorDrawable));
+                        updateAnimatorProperty(animator, target, state.mVectorDrawable);
+                        state.mTargetNames.add(target);
+                        state.mAnimators.add(animator);
+                    }
                 }
             }
             eventType = parser.next();
@@ -293,23 +443,95 @@ public class AnimatedVectorDrawable extends Drawable implements Animatable2 {
         }
     }
 
+    /**
+     * AOSP {@code VectorDrawable.getPixelSize}: the size of one viewport unit in pixels, which
+     * scales the error allowed when path motion is approximated.
+     */
+    private static float pathErrorScale(VectorDrawable vd) {
+        if (vd == null) {
+            return 1;
+        }
+        final VectorDrawable.VectorDrawableState vs =
+                (VectorDrawable.VectorDrawableState) vd.getConstantState();
+        if (vs.mBaseWidth == 0 || vs.mBaseHeight == 0 || vs.mViewportHeight == 0
+                || vs.mViewportWidth == 0) {
+            return 1;
+        }
+        final float intrinsicWidth = vs.mBaseWidth;
+        final float intrinsicHeight = vs.mBaseHeight;
+        final float scaleX = vs.mViewportWidth / intrinsicWidth;
+        final float scaleY = vs.mViewportHeight / intrinsicHeight;
+        return Math.min(scaleX, scaleY);
+    }
+
+    /**
+     * Replaces reflection on the target's property names with the vector nodes' properties
+     * (AOSP), recursively through sets.
+     */
+    private static void updateAnimatorProperty(Animator animator, String targetName,
+            VectorDrawable vectorDrawable) {
+        if (animator instanceof ObjectAnimator oa) {
+            if (vectorDrawable == null) {
+                return;
+            }
+            final Object target = vectorDrawable.getTargetByName(targetName);
+            final PropertyValuesHolder[] holders = oa.getValues();
+            for (int i = 0; i < holders.length; i++) {
+                final PropertyValuesHolder pvh = holders[i];
+                final String propertyName = pvh.getPropertyName();
+                Property property = null;
+                if (target instanceof VectorDrawable.VNode node) {
+                    property = node.getProperty(propertyName);
+                } else if (target instanceof VectorDrawable.VectorDrawableState vs) {
+                    property = vs.getProperty(propertyName);
+                }
+                if (property != null) {
+                    if (containsSameValueType(pvh, property)) {
+                        pvh.setProperty(property);
+                    } else {
+                        throw new RuntimeException("Wrong valueType for Property: "
+                                + propertyName + ".  Expected type: "
+                                + property.getType().toString() + ". Actual type defined in "
+                                + "resources: " + pvh.getValueType().toString());
+                    }
+                }
+            }
+        } else if (animator instanceof AnimatorSet set) {
+            for (Animator anim : set.getChildAnimations()) {
+                updateAnimatorProperty(anim, targetName, vectorDrawable);
+            }
+        }
+    }
+
+    private static boolean containsSameValueType(PropertyValuesHolder holder, Property property) {
+        final Class type1 = holder.getValueType();
+        final Class type2 = property.getType();
+        if (type1 == float.class || type1 == Float.class) {
+            return type2 == float.class || type2 == Float.class;
+        } else if (type1 == int.class || type1 == Integer.class) {
+            return type2 == int.class || type2 == Integer.class;
+        } else {
+            return type1 == type2;
+        }
+    }
+
     static final class AnimatedVectorDrawableState extends ConstantState {
         int mChangingConfigurations;
         VectorDrawable mVectorDrawable;
-        /** {@code <target>} names and their animator resource ids (not loaded). */
+        /** {@code <target>} names and their inflated animators (prototypes, never run). */
         final ArrayList<String> mTargetNames;
-        final ArrayList<Integer> mTargetAnimators;
+        final ArrayList<Animator> mAnimators;
 
         AnimatedVectorDrawableState(AnimatedVectorDrawableState copy, Callback owner,
                 Resources res) {
             if (copy == null) {
                 mTargetNames = new ArrayList<>();
-                mTargetAnimators = new ArrayList<>();
+                mAnimators = new ArrayList<>();
                 return;
             }
             mChangingConfigurations = copy.mChangingConfigurations;
             mTargetNames = copy.mTargetNames;
-            mTargetAnimators = copy.mTargetAnimators;
+            mAnimators = copy.mAnimators;
             if (copy.mVectorDrawable != null) {
                 final ConstantState cs = copy.mVectorDrawable.getConstantState();
                 mVectorDrawable = (VectorDrawable) (res != null ? cs.newDrawable(res)
@@ -318,6 +540,31 @@ public class AnimatedVectorDrawable extends Drawable implements Animatable2 {
                 mVectorDrawable.setLayoutDirection(copy.mVectorDrawable.getLayoutDirection());
                 mVectorDrawable.setBounds(copy.mVectorDrawable.getBounds());
             }
+        }
+
+        /** Adds clones of the animators, on this state's vector nodes, to {@code set}. */
+        void prepareLocalAnimators(AnimatorSet set) {
+            final int count = mAnimators.size();
+            if (count == 0) {
+                return;
+            }
+            final AnimatorSet.Builder builder = set.play(prepareLocalAnimator(0));
+            for (int i = 1; i < count; i++) {
+                builder.with(prepareLocalAnimator(i));
+            }
+        }
+
+        private Animator prepareLocalAnimator(int index) {
+            final Animator local = mAnimators.get(index).clone();
+            final String targetName = mTargetNames.get(index);
+            final Object target = mVectorDrawable != null
+                    ? mVectorDrawable.getTargetByName(targetName) : null;
+            if (target == null) {
+                throw new IllegalStateException("Target with the name \"" + targetName
+                        + "\" cannot be found in the VectorDrawable to be animated.");
+            }
+            local.setTarget(target);
+            return local;
         }
 
         @Override

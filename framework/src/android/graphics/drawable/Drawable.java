@@ -47,8 +47,8 @@ import org.xmlpull.v1.XmlPullParserException;
  *
  * <p>Supported tags: {@code selector}, {@code shape}, {@code layer-list}, {@code inset},
  * {@code ripple}, {@code bitmap}, {@code nine-patch}, {@code color}, {@code adaptive-icon},
- * {@code vector} and {@code animated-vector} (drawn statically). Others (animated selectors,
- * animation lists, level lists, transitions, clip/scale/rotate) throw.
+ * {@code vector}, {@code animated-vector}, {@code animated-selector}, {@code animation-list}
+ * and {@code transition}. Others (level lists, clip/scale/rotate) throw.
  */
 public abstract class Drawable {
     private static final Rect ZERO_BOUNDS_RECT = new Rect();
@@ -530,6 +530,15 @@ public abstract class Drawable {
                 break;
             case "animated-vector":
                 drawable = new AnimatedVectorDrawable();
+                break;
+            case "animated-selector":
+                drawable = new AnimatedStateListDrawable();
+                break;
+            case "animation-list":
+                drawable = new AnimationDrawable();
+                break;
+            case "transition":
+                drawable = new TransitionDrawable();
                 break;
             default:
                 throw new XmlPullParserException(parser.getPositionDescription()

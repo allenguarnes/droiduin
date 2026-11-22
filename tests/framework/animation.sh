@@ -1,0 +1,134 @@
+#!/bin/sh
+# End-to-end animation test: builds framework.jar and framework-res.apk (if missing) and the
+# animation test APK, runs it headless with `droiduin run` at density 2, and checks the app's
+# log. The app drives frames by hand (Frames.doFrame at fixed times, behind a frame driver that
+# only counts requests), so values are deterministic: interpolators and framework
+# @android:interpolator resources at known fractions; ValueAnimator timing (pause/resume, seek,
+# repeat/reverse, start delay, reverse()); ObjectAnimator by name, Property, argb, holders and
+# path motion; AnimatorSet ordering; inflated keyframes and path motion; PathMeasure; animated
+# vectors (rotation, trim, path morph, color) rendered at 0/50/100%; a ripple mid-enter, after
+# its exit and focused; the framework checkbox <animated-selector> from unchecked to checked;
+# a frame-animation transition; AnimationDrawable, TransitionDrawable, View.animate(); the
+# frame requests of the idle app; and no allocation in steady animation frames. Pixels are
+# probed in PNGs replayed in the app (Debug.renderPng). Prints the app's timings.
+set -eu
+cd "$(dirname "$0")/../.."
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+sh tests/apks/animation/build.sh > /dev/null
+cargo build -q
+
+# A fresh prefix, so the translation is never a stale cached one.
+root=target/framework-tests/animation
+rm -rf "$root" && mkdir -p "$root"
+apk=tests/apks/animation/build/animation.apk
+log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=2 \
+    -J-Danimation.out="$PWD/$root" "$apk" 2>&1) || {
+    echo "FAIL: droiduin run exited nonzero:" >&2
+    echo "$log" >&2
+    exit 1
+}
+
+got=$(echo "$log" | grep '^[DE]/Animation: ' || true)
+want='D/Animation: interpolator LinearInterpolator 0.250 0.500 0.750
+D/Animation: interpolator AccelerateInterpolator 0.063 0.250 0.563
+D/Animation: interpolator AccelerateInterpolator 0.004 0.063 0.316
+D/Animation: interpolator DecelerateInterpolator 0.438 0.750 0.938
+D/Animation: interpolator AccelerateDecelerateInterpolator 0.146 0.500 0.854
+D/Animation: interpolator OvershootInterpolator 0.859 1.125 1.078
+D/Animation: interpolator AnticipateInterpolator -0.078 -0.125 0.141
+D/Animation: interpolator AnticipateOvershootInterpolator -0.125 0.500 1.125
+D/Animation: interpolator BounceInterpolator 0.630 0.702 0.901
+D/Animation: interpolator CycleInterpolator 1.000 0.000 -1.000
+D/Animation: interpolator PathInterpolator 0.237 0.774 0.959
+D/Animation: interpolator PathInterpolator 0.438 0.750 0.938
+D/Animation: interpolator PathInterpolator 0.237 0.774 0.959
+D/Animation: interpolator PathInterpolator 0.576 0.838 0.963
+D/Animation: interpolator AccelerateInterpolator 0.063 0.250 0.563
+D/Animation: interpolator OvershootInterpolator 0.859 1.125 1.078
+D/Animation: interpolator cached=true
+D/Animation: duration scale 1.0 enabled=true
+D/Animation: value started=true running=true value=0.0 events=[start]
+D/Animation: value linear 25% = 25.0 fraction=0.250
+D/Animation: value paused = 25.0 paused=true
+D/Animation: value resumed = 60.000004
+D/Animation: value seek 80% = 80.0
+D/Animation: value end = 100.0 running=false events=[start, end]
+D/Animation: repeat reverse 2 7 7 2 2 7 10 repeats=2 running=false
+D/Animation: delay before=0.000 running=false after 50%=0.500
+D/Animation: reverse at 60% then 80 ms = 0.200
+D/Animation: playtime 75% = 0.750 running=false
+D/Animation: object by name 50% = 15.000 argb=ffbababa
+D/Animation: object auto-cancel name running=false start value=15.000
+D/Animation: object property 50% = 57.500
+D/Animation: object property end = 100.000 argb=ffffffff
+D/Animation: object holders 75% = 7.500,15.000
+D/Animation: object path 75% = 100.000,50.000
+D/Animation: time animator total=50 delta=34
+D/Animation: set duration=400 children=4
+D/Animation: set play/with/after [a+0, a-100, b+100, c+100, c-200, b-300, d+300, d-400]
+D/Animation: set sequentially [x+0, x-100, y+100, y-200, z+200, z-300]
+D/Animation: set together [p+50, p-150, late+150, late-250]
+D/Animation: set nested [o+0, o-100, i1+100, i1-200, i2+200, i2-300]
+D/Animation: set end() value=5.000 [e+0, e-0] started=false
+D/Animation: inflated AnimatorSet duration=2000
+D/Animation: inflated keyframes 50.000 100.000 75.000
+D/Animation: inflated path 50.000,0.000 100.000,0.000 100.000,50.000
+D/Animation: inflated running=false
+D/Animation: path measure length=110.000 pos=15.000,20.000 tan=0.600,0.800 segment=true closed=false next=false approx points=3
+D/Animation: avd running=true events=[start]
+D/Animation: avd invalidations while running=true after end=0 running=false events=[start, end]
+D/Animation: avd reset/stop running=false events=[start, end, start, end, start, end]
+D/Animation: probe avd 0% top = ffff0000
+D/Animation: probe avd 0% diagonal = ffffffff
+D/Animation: probe avd 50% top = ffffffff
+D/Animation: probe avd 50% diagonal = ffff0000
+D/Animation: probe avd 50% other diagonal = ffffffff
+D/Animation: probe avd end top = ffffffff
+D/Animation: probe avd end side = ffff0000
+D/Animation: probe avd reset top = ffff0000
+D/Animation: probe avd stop side = ffff0000
+D/Animation: probe morph 0% corner = ff0000ff
+D/Animation: probe morph 50% center = ff00baba
+D/Animation: probe morph 50% corner = ffffffff
+D/Animation: probe morph 50% top = ff00baba
+D/Animation: probe morph end tip = ff00ff00
+D/Animation: probe morph end corner = ffffffff
+D/Animation: probe trim 0% left = ffffffff
+D/Animation: probe trim 50% left = ff000000
+D/Animation: probe trim 50% right = ffffffff
+D/Animation: probe trim end right = ff000000
+D/Animation: ripple invalidations pressed=true after exit=0
+D/Animation: probe ripple mid hotspot = ff0000ff
+D/Animation: probe ripple mid center = ff0000ff
+D/Animation: probe ripple mid far corner = ffffffff
+D/Animation: probe ripple exit 50% blue=true red=127
+D/Animation: probe ripple exited center = ffffffff
+D/Animation: probe ripple focus center blue=true red=102 (60%: ~102)
+D/Animation: checkbox AnimatedStateListDrawable 64x64
+D/Animation: checkbox unchecked shows VectorDrawable; checked changed=true shows AnimatedVectorDrawable running=true
+D/Animation: checkbox after transition running=false
+D/Animation: checkbox settled shows VectorDrawable
+D/Animation: checkbox unchecking shows AnimatedVectorDrawable running=true
+D/Animation: selector transition AnimationDrawable mid frame=ff00ff00 settled=VectorDrawable
+D/Animation: probe checkbox unchecked inside transparent=true edge drawn=true
+D/Animation: probe checkbox end filled=true matches settled=true
+D/Animation: frames 3 oneshot=true running=true: ffff0000 ff00ff00 ff0000ff running=true
+D/Animation: transition crossfade=true first=ffff0000 second=ff0000ff reset=ffff0000
+D/Animation: view animate mid=0.750,20.000 end=0.500,40.000
+D/Animation: view animate by end=0.000
+D/Animation: steady frame allocation under 16 bytes=true
+D/Animation: idle frame requests=0 animators=0'
+if [ "$got" != "$want" ]; then
+    echo "FAIL: app log differs" >&2
+    printf '%s\n' "$want" > "$root/want.txt"
+    printf '%s\n' "$got" > "$root/got.txt"
+    diff -u "$root/want.txt" "$root/got.txt" >&2 || true
+    echo "full log:" >&2
+    echo "$log" >&2
+    exit 1
+fi
+
+echo "$log" | grep '^I/Animation: ' | sed 's/^/  /'
+echo "ok: animation ($(echo "$want" | wc -l) checks, renders in $root)"

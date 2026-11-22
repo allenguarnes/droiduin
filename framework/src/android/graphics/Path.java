@@ -47,9 +47,16 @@ public class Path {
         if (src == this) {
             return;
         }
-        mVerbs = Arrays.copyOf(src.mVerbs, Math.max(8, src.mVerbCount));
+        // Reuses this path's arrays when they are large enough (animated vector paths).
+        if (mVerbs.length < src.mVerbCount) {
+            mVerbs = new byte[src.mVerbCount];
+        }
+        System.arraycopy(src.mVerbs, 0, mVerbs, 0, src.mVerbCount);
         mVerbCount = src.mVerbCount;
-        mCoords = Arrays.copyOf(src.mCoords, Math.max(16, src.mCoordCount));
+        if (mCoords.length < src.mCoordCount) {
+            mCoords = new float[src.mCoordCount];
+        }
+        System.arraycopy(src.mCoords, 0, mCoords, 0, src.mCoordCount);
         mCoordCount = src.mCoordCount;
         mFillType = src.mFillType;
         mLastX = src.mLastX;
@@ -393,292 +400,25 @@ public class Path {
         return out;
     }
 
-    // ---- trimming ----
+    // ---- measuring (PathMeasure) ----
 
-    /**
-     * Writes into {@code dst} (reset first) the part of this path's first non-empty contour
-     * between fractions {@code start} and {@code end} of its length, both shifted by
-     * {@code offset} and wrapped modulo 1, as VectorDrawable's trimPathStart/End/Offset (hwui
-     * {@code applyTrim} over {@code SkPathMeasure}): later contours are dropped, and a range
-     * that wraps past the end continues from the contour start. Curves are measured by 16
-     * subdivisions each and split exactly (de Casteljau); conics are flattened to lines.
-     * {@code dst} keeps this path's fill type.
-     */
-    @droiduin.Internal
-    public void trim(float start, float end, float offset, Path dst) {
-        dst.reset();
-        dst.mFillType = mFillType;
-        if (start == end) {
-            return;
-        }
-        Contour c = Contour.first(this);
-        if (c == null) {
-            return;
-        }
-        float len = c.length();
-        float s = len * ((start + offset) % 1f);
-        float e = len * ((end + offset) % 1f);
-        if (s > e) {
-            c.segment(s, len, dst);
-            if (e > 0) {
-                c.segment(0, e, dst);
-            }
-        } else {
-            c.segment(s, e, dst);
-        }
+    byte[] verbs() {
+        return mVerbs;
     }
 
-    /** One measured contour: its segments as Bézier control points plus a distance table. */
-    private static final class Contour {
-        private static final int STEPS = 16;
-        /** Segment degree (1 line, 2 quad, 3 cubic) and its 4 control points (x, y). */
-        private int[] mDegree = new int[8];
-        private float[] mPts = new float[64];
-        /** Cumulative distance at t = i / STEPS of each curve; one entry per line. */
-        private float[] mDist = new float[64];
-        private int[] mDistStart = new int[8];
-        private int mCount;
-        private int mDistCount;
+    int verbCount() {
+        return mVerbCount;
+    }
 
-        /** The first contour of {@code p} with a positive length, or null. */
-        static Contour first(Path p) {
-            int c = 0;
-            int v = 0;
-            while (v < p.mVerbCount) {
-                // A contour: a move, then segments up to the next move.
-                Contour k = new Contour();
-                float mx = 0, my = 0, x = 0, y = 0;
-                boolean closed = false;
-                if (p.mVerbs[v] == VERB_MOVE) {
-                    mx = x = p.mCoords[c];
-                    my = y = p.mCoords[c + 1];
-                    c += 2;
-                    v++;
-                }
-                for (; v < p.mVerbCount && p.mVerbs[v] != VERB_MOVE; v++) {
-                    float[] q = p.mCoords;
-                    switch (p.mVerbs[v]) {
-                        case VERB_LINE:
-                            k.add(1, x, y, q[c], q[c + 1], 0, 0, 0, 0);
-                            x = q[c];
-                            y = q[c + 1];
-                            c += 2;
-                            break;
-                        case VERB_QUAD:
-                            k.add(2, x, y, q[c], q[c + 1], q[c + 2], q[c + 3], 0, 0);
-                            x = q[c + 2];
-                            y = q[c + 3];
-                            c += 4;
-                            break;
-                        case VERB_CUBIC:
-                            k.add(3, x, y, q[c], q[c + 1], q[c + 2], q[c + 3], q[c + 4],
-                                    q[c + 5]);
-                            x = q[c + 4];
-                            y = q[c + 5];
-                            c += 6;
-                            break;
-                        case VERB_CONIC: {
-                            float w = q[c + 4];
-                            for (int i = 1; i <= STEPS; i++) {
-                                float t = i / (float) STEPS, u = 1 - t;
-                                float d = u * u + 2 * w * t * u + t * t;
-                                float nx = (u * u * x + 2 * w * t * u * q[c] + t * t * q[c + 2]) / d;
-                                float ny = (u * u * y + 2 * w * t * u * q[c + 1] + t * t * q[c + 3])
-                                        / d;
-                                k.add(1, x, y, nx, ny, 0, 0, 0, 0);
-                                x = nx;
-                                y = ny;
-                            }
-                            c += 5;
-                            break;
-                        }
-                        case VERB_CLOSE:
-                            closed = true;
-                            break;
-                        default:
-                            break;
-                    }
-                }
-                if (closed && (x != mx || y != my)) {
-                    k.add(1, x, y, mx, my, 0, 0, 0, 0);
-                }
-                if (k.length() > 0) {
-                    return k;
-                }
-            }
-            return null;
-        }
+    float[] coords() {
+        return mCoords;
+    }
 
-        private void add(int degree, float x0, float y0, float x1, float y1, float x2, float y2,
-                float x3, float y3) {
-            int i = mCount++;
-            if (i == mDegree.length) {
-                mDegree = Arrays.copyOf(mDegree, i * 2);
-                mDistStart = Arrays.copyOf(mDistStart, i * 2);
-                mPts = Arrays.copyOf(mPts, i * 16);
-            }
-            mDegree[i] = degree;
-            float[] p = mPts;
-            int o = i * 8;
-            p[o] = x0;
-            p[o + 1] = y0;
-            p[o + 2] = x1;
-            p[o + 3] = y1;
-            p[o + 4] = x2;
-            p[o + 5] = y2;
-            p[o + 6] = x3;
-            p[o + 7] = y3;
-            float d = mDistCount == 0 ? 0 : mDist[mDistCount - 1];
-            int steps = degree == 1 ? 1 : STEPS;
-            if (mDistCount + steps > mDist.length) {
-                mDist = Arrays.copyOf(mDist, Math.max(mDist.length * 2, mDistCount + steps));
-            }
-            mDistStart[i] = mDistCount;
-            float px = x0, py = y0;
-            float[] pt = new float[2];
-            for (int k = 1; k <= steps; k++) {
-                eval(i, k / (float) steps, pt);
-                d += (float) Math.hypot(pt[0] - px, pt[1] - py);
-                px = pt[0];
-                py = pt[1];
-                mDist[mDistCount++] = d;
-            }
+    public float[] approximate(float acceptableError) {
+        if (acceptableError < 0) {
+            throw new IllegalArgumentException("AcceptableError must be greater than or equal to 0");
         }
-
-        float length() {
-            return mDistCount == 0 ? 0 : mDist[mDistCount - 1];
-        }
-
-        /** Point of segment {@code i} at {@code t}, into {@code out}. */
-        private void eval(int i, float t, float[] out) {
-            float[] p = mPts;
-            int o = i * 8;
-            float u = 1 - t;
-            switch (mDegree[i]) {
-                case 1:
-                    out[0] = u * p[o] + t * p[o + 2];
-                    out[1] = u * p[o + 1] + t * p[o + 3];
-                    break;
-                case 2:
-                    out[0] = u * u * p[o] + 2 * u * t * p[o + 2] + t * t * p[o + 4];
-                    out[1] = u * u * p[o + 1] + 2 * u * t * p[o + 3] + t * t * p[o + 5];
-                    break;
-                default:
-                    out[0] = u * u * u * p[o] + 3 * u * u * t * p[o + 2] + 3 * u * t * t * p[o + 4]
-                            + t * t * t * p[o + 6];
-                    out[1] = u * u * u * p[o + 1] + 3 * u * u * t * p[o + 3]
-                            + 3 * u * t * t * p[o + 5] + t * t * t * p[o + 7];
-                    break;
-            }
-        }
-
-        /** Segment index containing distance {@code d}, its parameter in {@code t[0]}. */
-        private int locate(float d, float[] t) {
-            int i = 0;
-            while (i < mCount - 1 && mDist[mDistStart[i] + steps(i) - 1] < d) {
-                i++;
-            }
-            int s = mDistStart[i], n = steps(i);
-            float prev = s == 0 ? 0 : mDist[s - 1];
-            int k = 0;
-            while (k < n - 1 && mDist[s + k] < d) {
-                prev = mDist[s + k];
-                k++;
-            }
-            float span = mDist[s + k] - prev;
-            float f = span > 0 ? Math.min(Math.max((d - prev) / span, 0), 1) : 0;
-            t[0] = (k + f) / n;
-            return i;
-        }
-
-        private int steps(int i) {
-            return mDegree[i] == 1 ? 1 : STEPS;
-        }
-
-        /** Appends distances [startD, stopD] as a new contour of {@code dst} (SkContourMeasure). */
-        void segment(float startD, float stopD, Path dst) {
-            float len = length();
-            startD = Math.max(startD, 0);
-            stopD = Math.min(stopD, len);
-            if (!(startD <= stopD) || mCount == 0) {
-                return;
-            }
-            float[] t = new float[1];
-            int s0 = locate(startD, t);
-            float t0 = t[0];
-            int s1 = locate(stopD, t);
-            float t1 = t[0];
-            float[] pt = new float[2];
-            eval(s0, t0, pt);
-            dst.moveTo(pt[0], pt[1]);
-            if (s0 == s1) {
-                if (t0 == t1) {
-                    // Zero length: a degenerate line, so stroke caps still draw.
-                    dst.lineTo(pt[0], pt[1]);
-                } else {
-                    emit(s0, t0, t1, dst);
-                }
-                return;
-            }
-            emit(s0, t0, 1, dst);
-            for (int i = s0 + 1; i < s1; i++) {
-                emit(i, 0, 1, dst);
-            }
-            emit(s1, 0, t1, dst);
-        }
-
-        /** Appends segment {@code i} between {@code t0} and {@code t1} (its start is drawn). */
-        private void emit(int i, float t0, float t1, Path dst) {
-            float[] q = new float[8];
-            System.arraycopy(mPts, i * 8, q, 0, 8);
-            int deg = mDegree[i];
-            if (t1 < 1) {
-                split(q, deg, t1, true);
-            }
-            if (t0 > 0) {
-                split(q, deg, t1 > 0 ? t0 / t1 : 0, false);
-            }
-            switch (deg) {
-                case 1:
-                    dst.lineTo(q[2], q[3]);
-                    break;
-                case 2:
-                    dst.quadTo(q[2], q[3], q[4], q[5]);
-                    break;
-                default:
-                    dst.cubicTo(q[2], q[3], q[4], q[5], q[6], q[7]);
-                    break;
-            }
-        }
-
-        /** De Casteljau split of {@code q} at {@code t}: keeps the first part, or the second. */
-        private static void split(float[] q, int deg, float t, boolean first) {
-            // Reverse to keep the second part with the same code path.
-            if (!first) {
-                reverse(q, deg);
-                t = 1 - t;
-            }
-            for (int level = 1; level <= deg; level++) {
-                // After each level, point `level` of the first part is final.
-                for (int j = deg; j >= level; j--) {
-                    q[2 * j] = q[2 * j - 2] + (q[2 * j] - q[2 * j - 2]) * t;
-                    q[2 * j + 1] = q[2 * j - 1] + (q[2 * j + 1] - q[2 * j - 1]) * t;
-                }
-            }
-            if (!first) {
-                reverse(q, deg);
-            }
-        }
-
-        private static void reverse(float[] q, int deg) {
-            for (int a = 0, b = deg; a < b; a++, b--) {
-                float x = q[2 * a], y = q[2 * a + 1];
-                q[2 * a] = q[2 * b];
-                q[2 * a + 1] = q[2 * b + 1];
-                q[2 * b] = x;
-                q[2 * b + 1] = y;
-            }
-        }
+        return PathMeasure.approximate(this, acceptableError);
     }
 
     // ---- recording ----
@@ -810,9 +550,6 @@ public class Path {
     }
 
     // Not implemented yet.
-    public float[] approximate(float p0) {
-        throw new droiduin.NotImplemented("android.graphics.Path#approximate(float)");
-    }
     public int getGenerationId() {
         throw new droiduin.NotImplemented("android.graphics.Path#getGenerationId()");
     }

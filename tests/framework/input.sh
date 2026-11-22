@@ -21,7 +21,8 @@ log=$root/app.log
 cat > "$root/steps" <<'EOF'
 wait-log "^D/ViewRoot: first measure" 30000
 # cage starts its pointer at the output center, over the Button; move it away so
-# the screenshot shows the resting background, then hover to see the highlight.
+# the screenshot shows the resting background, then hover to see the ripple's
+# hover background (20% of colorControlHighlight, faded in over 80 ms).
 move 100 100
 wait 300
 screenshot target/framework-tests/input/before.png
@@ -30,7 +31,7 @@ expect-pixel 100 100 #edecf3 8
 move 560 370
 wait 300
 screenshot target/framework-tests/input/hover.png
-expect-pixel 560 370 #abacac 8
+expect-pixel 560 370 #cdcece 4
 click 640 386
 wait-log "^D/Input: click 1$"
 click 640 386

@@ -29,7 +29,9 @@ import java.util.Map;
  * SVG path data ({@code android:pathData}, the "d" attribute) to {@link Path}. All commands
  * {@code MmLlHhVvCcSsQqTtAaZz} are supported with hwui's tokenizing and validation rules; arcs
  * are converted to cubic Béziers. Parsed paths are cached per string (vector drawables repeat
- * the same icons), so a string is parsed once per process.
+ * the same icons), so a string is parsed once per process. {@link PathData} keeps the commands
+ * unresolved, so compatible paths can be interpolated (animated {@code pathData} morphing) and
+ * resolved into a reused path without allocating.
  *
  * <p>Not public API in Android ({@code @hide}).
  */
@@ -84,6 +86,15 @@ public class PathParser {
     // ---- tokenizer (hwui PathParser.cpp) ----
 
     private static Path parse(String s) {
+        final Path p = new Path();
+        resolve(tokenize(s, new PathData()), p);
+        return p;
+    }
+
+    /** Splits {@code s} into commands and their floats, into {@code out} (cleared first). */
+    private static PathData tokenize(String s, PathData out) {
+        out.mVerbCount = 0;
+        out.mPointCount = 0;
         final int len = s.length();
         int start = 0;
         while (start < len && Character.isWhitespace(s.charAt(start))) {
@@ -92,14 +103,10 @@ public class PathParser {
         if (start == len) {
             throw new IllegalArgumentException("Path string cannot be empty.");
         }
-        final Resolver r = new Resolver();
-        float[] pts = new float[16];
-        char previous = 'm';
-        boolean any = false;
         while (start < len) {
             int end = nextStart(s, start + 1);
             final char verb = s.charAt(start);
-            int n = 0;
+            final int first = out.mPointCount;
             // Floats after the command letter, up to the next command.
             int p = start + 1;
             while (p < end) {
@@ -114,28 +121,153 @@ public class PathParser {
                             + s.substring(p, end) + " Failure occurred at position " + start
                             + " of path: " + s);
                 }
-                if (n == pts.length) {
-                    pts = java.util.Arrays.copyOf(pts, n * 2);
-                }
+                final float value;
                 try {
-                    pts[n++] = Float.parseFloat(s.substring(p, numEnd));
+                    value = Float.parseFloat(s.substring(p, numEnd));
                 } catch (NumberFormatException e) {
                     throw new IllegalArgumentException("Float format error when parsing: "
                             + s.substring(p, numEnd) + " Failure occurred at position " + start
                             + " of path: " + s);
                 }
+                out.addPoint(value);
                 p = numEnd;
             }
-            validate(verb, n, s, start);
-            r.addCommand(previous, verb, pts, n);
-            previous = verb;
-            any = true;
+            validate(verb, out.mPointCount - first, s, start);
+            out.addVerb(verb, out.mPointCount - first);
             start = end;
         }
-        if (!any) {
+        if (out.mVerbCount == 0) {
             throw new IllegalArgumentException("No verbs found in the string for pathData: " + s);
         }
-        return r.path;
+        return out;
+    }
+
+    /** Resolvers, reused so per-frame morphing does not allocate. */
+    private static final ThreadLocal<Resolver> sResolver = ThreadLocal.withInitial(Resolver::new);
+
+    /** Appends the commands of {@code data} to {@code out}. */
+    private static void resolve(PathData data, Path out) {
+        final Resolver r = sResolver.get();
+        r.reset(out);
+        char previous = 'm';
+        int off = 0;
+        for (int i = 0; i < data.mVerbCount; i++) {
+            final char verb = data.mVerbs[i];
+            final int n = data.mVerbSizes[i];
+            r.addCommand(previous, verb, data.mPoints, off, n);
+            off += n;
+            previous = verb;
+        }
+        r.path = null;
+    }
+
+    // ---- path data for morphing (AOSP PathParser.PathData, hwui PathParser) ----
+
+    /**
+     * Path data as commands and their floats, unresolved, so two compatible paths can be
+     * interpolated (AnimatedVectorDrawable {@code pathData} morphing).
+     */
+    @Internal
+    public static class PathData {
+        char[] mVerbs = new char[8];
+        int[] mVerbSizes = new int[8];
+        float[] mPoints = new float[32];
+        int mVerbCount;
+        int mPointCount;
+
+        @Internal
+        public PathData() {}
+
+        @Internal
+        public PathData(PathData data) {
+            setPathData(data);
+        }
+
+        /** @throws IllegalArgumentException if the string is null, empty or malformed */
+        @Internal
+        public PathData(String pathString) {
+            if (pathString == null) {
+                throw new IllegalArgumentException("Path string can not be null.");
+            }
+            tokenize(pathString, this);
+        }
+
+        /** Copies {@code source}, reusing this data's arrays when they are large enough. */
+        @Internal
+        public void setPathData(PathData source) {
+            if (mVerbs.length < source.mVerbCount) {
+                mVerbs = new char[source.mVerbCount];
+                mVerbSizes = new int[source.mVerbCount];
+            }
+            if (mPoints.length < source.mPointCount) {
+                mPoints = new float[source.mPointCount];
+            }
+            System.arraycopy(source.mVerbs, 0, mVerbs, 0, source.mVerbCount);
+            System.arraycopy(source.mVerbSizes, 0, mVerbSizes, 0, source.mVerbCount);
+            System.arraycopy(source.mPoints, 0, mPoints, 0, source.mPointCount);
+            mVerbCount = source.mVerbCount;
+            mPointCount = source.mPointCount;
+        }
+
+        void addPoint(float v) {
+            if (mPointCount == mPoints.length) {
+                mPoints = java.util.Arrays.copyOf(mPoints, mPointCount * 2);
+            }
+            mPoints[mPointCount++] = v;
+        }
+
+        void addVerb(char verb, int size) {
+            if (mVerbCount == mVerbs.length) {
+                mVerbs = java.util.Arrays.copyOf(mVerbs, mVerbCount * 2);
+                mVerbSizes = java.util.Arrays.copyOf(mVerbSizes, mVerbCount * 2);
+            }
+            mVerbs[mVerbCount] = verb;
+            mVerbSizes[mVerbCount++] = size;
+        }
+    }
+
+    /** Whether {@code a} and {@code b} have the same commands with the same float counts. */
+    @Internal
+    public static boolean canMorph(PathData a, PathData b) {
+        if (a == null || b == null || a.mVerbCount != b.mVerbCount) {
+            return false;
+        }
+        for (int i = 0; i < a.mVerbCount; i++) {
+            if (a.mVerbs[i] != b.mVerbs[i] || a.mVerbSizes[i] != b.mVerbSizes[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Writes into {@code out} the floats of {@code from} and {@code to} interpolated at
+     * {@code fraction}; false (and {@code out} unchanged) when they cannot morph.
+     */
+    @Internal
+    public static boolean interpolatePathData(PathData out, PathData from, PathData to,
+            float fraction) {
+        if (!canMorph(from, to)) {
+            return false;
+        }
+        if (out.mVerbCount != from.mVerbCount || out.mPointCount != from.mPointCount
+                || !canMorph(out, from)) {
+            out.setPathData(from);
+        }
+        final float[] a = from.mPoints;
+        final float[] b = to.mPoints;
+        final float[] o = out.mPoints;
+        for (int i = 0, n = from.mPointCount; i < n; i++) {
+            o[i] = a[i] * (1 - fraction) + b[i] * fraction;
+        }
+        return true;
+    }
+
+    /** Resets {@code outPath} to the path of {@code data}. */
+    @Internal
+    public static void createPathFromPathData(Path outPath, PathData data) {
+        outPath.rewind();
+        resolve(data, outPath);
     }
 
     /** Index of the next command letter at or after {@code from} ('e'/'E' are exponents). */
@@ -228,10 +360,15 @@ public class PathParser {
     // ---- commands to path (VectorDrawableUtils.cpp PathResolver) ----
 
     private static final class Resolver {
-        final Path path = new Path();
+        Path path;
         float currentX, currentY, ctrlPointX, ctrlPointY, segmentStartX, segmentStartY;
 
-        void addCommand(char previousCmd, char cmd, float[] p, int n) {
+        void reset(Path out) {
+            path = out;
+            currentX = currentY = ctrlPointX = ctrlPointY = segmentStartX = segmentStartY = 0;
+        }
+
+        void addCommand(char previousCmd, char cmd, float[] p, int off, int n) {
             final Path out = path;
             int incr = 2;
             switch (cmd) {
@@ -259,13 +396,13 @@ public class PathParser {
                 default:
                     break;
             }
-            for (int k = 0; k < n; k += incr) {
+            for (int k = off, end = off + n; k < end; k += incr) {
                 float rx, ry;
                 switch (cmd) {
                     case 'm':
                         currentX += p[k];
                         currentY += p[k + 1];
-                        if (k > 0) {
+                        if (k > off) {
                             // Pairs after the first are implicit lineto commands.
                             out.rLineTo(p[k], p[k + 1]);
                         } else {
@@ -277,7 +414,7 @@ public class PathParser {
                     case 'M':
                         currentX = p[k];
                         currentY = p[k + 1];
-                        if (k > 0) {
+                        if (k > off) {
                             out.lineTo(p[k], p[k + 1]);
                         } else {
                             out.moveTo(p[k], p[k + 1]);

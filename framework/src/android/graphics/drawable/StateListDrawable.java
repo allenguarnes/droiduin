@@ -49,6 +49,13 @@ public class StateListDrawable extends DrawableContainer {
         this(null, null);
     }
 
+    /** For subclasses that create their own state (AOSP). */
+    StateListDrawable(StateListState state) {
+        if (state != null) {
+            setConstantState(state);
+        }
+    }
+
     private StateListDrawable(StateListState state, Resources res) {
         final StateListState newState = new StateListState(state, this, res);
         setConstantState(newState);

@@ -195,8 +195,8 @@ public class MainActivity extends Activity {
         int accent = themeColor(android.R.attr.colorAccent, new int[0]);
         probe(png, "tinted outer", 360 + 12, 12, accent);
         probe(png, "tinted inner", 360 + 24, 24, accent);
-        // animated-vector: its group vector, statically.
-        probe(png, "animated bar rotated", 420 + 36, 12);
+        // animated-vector: started and stopped, so at the animator's end (bar rotated 90).
+        probe(png, "animated bar ended", 420 + 4, 24);
         probe(png, "animated scaled", 420 + 36, 36);
         // stateful under alpha 0.5.
         probe(png, "stateful normal outer", 12, 72);

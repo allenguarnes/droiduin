@@ -48,7 +48,18 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public static final int ACCESSIBILITY_LIVE_REGION_ASSERTIVE = 2;
     public static final int ACCESSIBILITY_LIVE_REGION_NONE = 0;
     public static final int ACCESSIBILITY_LIVE_REGION_POLITE = 1;
-    public static final android.util.Property<android.view.View, java.lang.Float> ALPHA = null;
+    public static final android.util.Property<android.view.View, java.lang.Float> ALPHA =
+            new android.util.FloatProperty<View>("alpha") {
+                @Override
+                public void setValue(View v, float value) {
+                    v.setAlpha(value);
+                }
+
+                @Override
+                public Float get(View v) {
+                    return v.getAlpha();
+                }
+            };
     public static final int AUTOFILL_FLAG_INCLUDE_NOT_IMPORTANT_VIEWS = 1;
     public static final String AUTOFILL_HINT_CREDIT_CARD_EXPIRATION_DATE = "creditCardExpirationDate";
     public static final String AUTOFILL_HINT_CREDIT_CARD_EXPIRATION_DAY = "creditCardExpirationDay";
@@ -135,11 +146,66 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public static final float REQUESTED_FRAME_RATE_CATEGORY_LOW = -2.0f;
     public static final float REQUESTED_FRAME_RATE_CATEGORY_NORMAL = -3.0f;
     public static final float REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE = -1.0f;
-    public static final android.util.Property<android.view.View, java.lang.Float> ROTATION = null;
-    public static final android.util.Property<android.view.View, java.lang.Float> ROTATION_X = null;
-    public static final android.util.Property<android.view.View, java.lang.Float> ROTATION_Y = null;
-    public static final android.util.Property<android.view.View, java.lang.Float> SCALE_X = null;
-    public static final android.util.Property<android.view.View, java.lang.Float> SCALE_Y = null;
+    public static final android.util.Property<android.view.View, java.lang.Float> ROTATION =
+            new android.util.FloatProperty<View>("rotation") {
+                @Override
+                public void setValue(View v, float value) {
+                    v.setRotation(value);
+                }
+
+                @Override
+                public Float get(View v) {
+                    return v.getRotation();
+                }
+            };
+    public static final android.util.Property<android.view.View, java.lang.Float> ROTATION_X =
+            new android.util.FloatProperty<View>("rotationX") {
+                @Override
+                public void setValue(View v, float value) {
+                    v.setRotationX(value);
+                }
+
+                @Override
+                public Float get(View v) {
+                    return v.getRotationX();
+                }
+            };
+    public static final android.util.Property<android.view.View, java.lang.Float> ROTATION_Y =
+            new android.util.FloatProperty<View>("rotationY") {
+                @Override
+                public void setValue(View v, float value) {
+                    v.setRotationY(value);
+                }
+
+                @Override
+                public Float get(View v) {
+                    return v.getRotationY();
+                }
+            };
+    public static final android.util.Property<android.view.View, java.lang.Float> SCALE_X =
+            new android.util.FloatProperty<View>("scaleX") {
+                @Override
+                public void setValue(View v, float value) {
+                    v.setScaleX(value);
+                }
+
+                @Override
+                public Float get(View v) {
+                    return v.getScaleX();
+                }
+            };
+    public static final android.util.Property<android.view.View, java.lang.Float> SCALE_Y =
+            new android.util.FloatProperty<View>("scaleY") {
+                @Override
+                public void setValue(View v, float value) {
+                    v.setScaleY(value);
+                }
+
+                @Override
+                public Float get(View v) {
+                    return v.getScaleY();
+                }
+            };
     public static final int SCREEN_STATE_OFF = 0;
     public static final int SCREEN_STATE_ON = 1;
     public static final int SCROLLBARS_INSIDE_INSET = 16777216;
@@ -192,13 +258,79 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public static final int TEXT_DIRECTION_LOCALE = 5;
     public static final int TEXT_DIRECTION_LTR = 3;
     public static final int TEXT_DIRECTION_RTL = 4;
-    public static final android.util.Property<android.view.View, java.lang.Float> TRANSLATION_X = null;
-    public static final android.util.Property<android.view.View, java.lang.Float> TRANSLATION_Y = null;
-    public static final android.util.Property<android.view.View, java.lang.Float> TRANSLATION_Z = null;
+    public static final android.util.Property<android.view.View, java.lang.Float> TRANSLATION_X =
+            new android.util.FloatProperty<View>("translationX") {
+                @Override
+                public void setValue(View v, float value) {
+                    v.setTranslationX(value);
+                }
+
+                @Override
+                public Float get(View v) {
+                    return v.getTranslationX();
+                }
+            };
+    public static final android.util.Property<android.view.View, java.lang.Float> TRANSLATION_Y =
+            new android.util.FloatProperty<View>("translationY") {
+                @Override
+                public void setValue(View v, float value) {
+                    v.setTranslationY(value);
+                }
+
+                @Override
+                public Float get(View v) {
+                    return v.getTranslationY();
+                }
+            };
+    public static final android.util.Property<android.view.View, java.lang.Float> TRANSLATION_Z =
+            new android.util.FloatProperty<View>("translationZ") {
+                @Override
+                public void setValue(View v, float value) {
+                    v.setTranslationZ(value);
+                }
+
+                @Override
+                public Float get(View v) {
+                    return v.getTranslationZ();
+                }
+            };
     public static final int VISIBLE = 0;
-    public static final android.util.Property<android.view.View, java.lang.Float> X = null;
-    public static final android.util.Property<android.view.View, java.lang.Float> Y = null;
-    public static final android.util.Property<android.view.View, java.lang.Float> Z = null;
+    public static final android.util.Property<android.view.View, java.lang.Float> X =
+            new android.util.FloatProperty<View>("x") {
+                @Override
+                public void setValue(View v, float value) {
+                    v.setX(value);
+                }
+
+                @Override
+                public Float get(View v) {
+                    return v.getX();
+                }
+            };
+    public static final android.util.Property<android.view.View, java.lang.Float> Y =
+            new android.util.FloatProperty<View>("y") {
+                @Override
+                public void setValue(View v, float value) {
+                    v.setY(value);
+                }
+
+                @Override
+                public Float get(View v) {
+                    return v.getY();
+                }
+            };
+    public static final android.util.Property<android.view.View, java.lang.Float> Z =
+            new android.util.FloatProperty<View>("z") {
+                @Override
+                public void setValue(View v, float value) {
+                    v.setZ(value);
+                }
+
+                @Override
+                public Float get(View v) {
+                    return v.getZ();
+                }
+            };
     protected static final int[] EMPTY_STATE_SET = {};
     protected static final int[] ENABLED_FOCUSED_SELECTED_STATE_SET = {android.R.attr.state_enabled, android.R.attr.state_focused, android.R.attr.state_selected};
     protected static final int[] ENABLED_FOCUSED_SELECTED_WINDOW_FOCUSED_STATE_SET = {android.R.attr.state_enabled, android.R.attr.state_focused, android.R.attr.state_selected, android.R.attr.state_window_focused};
@@ -375,6 +507,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private int mMinHeight;
 
     private float mAlpha = 1f;
+    /** {@link #animate()}'s animator, created on first use. */
+    private ViewPropertyAnimator mPropertyAnimator;
     private float mTranslationX;
     private float mTranslationY;
     private android.graphics.drawable.Drawable mBackground;
@@ -1795,6 +1929,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     private void setPressed(boolean pressed, float x, float y) {
+        if (pressed) {
+            drawableHotspotChanged(x, y);
+        }
         setPressed(pressed);
     }
 
@@ -3008,7 +3145,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#addTouchables(java.util.ArrayList)");
     }
     public android.view.ViewPropertyAnimator animate() {
-        throw new droiduin.NotImplemented("android.view.View#animate()");
+        if (mPropertyAnimator == null) {
+            mPropertyAnimator = new ViewPropertyAnimator(this);
+        }
+        return mPropertyAnimator;
     }
     public void autofill(android.view.autofill.AutofillValue p0) {
         throw new droiduin.NotImplemented("android.view.View#autofill(android.view.autofill.AutofillValue)");

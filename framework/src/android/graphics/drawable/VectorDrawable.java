@@ -32,6 +32,7 @@ import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PathMeasure;
 import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
@@ -41,8 +42,11 @@ import android.graphics.Shader;
 import android.graphics.SweepGradient;
 import android.util.AttributeSet;
 import android.util.DisplayMetrics;
+import android.util.FloatProperty;
+import android.util.IntProperty;
 import android.util.LayoutDirection;
 import android.util.PathParser;
+import android.util.Property;
 import android.util.TypedValue;
 
 import droiduin.graphics.DisplayList;
@@ -50,6 +54,7 @@ import droiduin.graphics.DisplayList;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.HashMap;
 
 import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserException;
@@ -69,8 +74,15 @@ import org.xmlpull.v1.XmlPullParserException;
  * color list), never for tint, alpha or filters. Path data is parsed once per string
  * ({@link PathParser}); trims and group matrices are computed at inflation.
  *
+ * <p>A rendition is never drawn over: a content change rasterizes a new bitmap, since recorded
+ * frames (which the render thread may be replaying) still draw the old one. While an
+ * {@link AnimatedVectorDrawable} animates the tree, the tree is drawn directly (its paths are
+ * recorded): re-rasterizing every frame would cost the main thread a raster per frame and churn
+ * bitmaps. Named groups, paths and the root are its animation targets; their animatable
+ * attributes are {@link Property} objects ({@link VNode#getProperty}).
+ *
  * <p>Themes resolve while inflating; {@code ?attr} references that no theme resolves are left
- * at their defaults. Animated properties (AnimatedVectorDrawable) are not supported.
+ * at their defaults.
  */
 public class VectorDrawable extends Drawable {
     private static final int[] VECTOR_ATTRS = {
@@ -144,6 +156,9 @@ public class VectorDrawable extends Drawable {
     private final float[] mTmpValues = new float[9];
     private final Rect mTmpRect = new Rect();
 
+    /** While an AnimatedVectorDrawable animates this tree: drawn directly, not cached. */
+    private boolean mAnimating;
+
     private int mTargetDensity;
     private int mDpiScaledWidth;
     private int mDpiScaledHeight;
@@ -204,6 +219,10 @@ public class VectorDrawable extends Drawable {
         if (rw <= 0 || rh <= 0) {
             return;
         }
+        if (mAnimating) {
+            drawTree(canvas, b, alpha);
+            return;
+        }
         final Bitmap rendition = state.rendition(rw, rh);
         // Color filters override tint filters (AOSP). Without one, every instance of the state
         // draws with the state's paint, so icons repeated in a list share one paint record.
@@ -235,6 +254,49 @@ public class VectorDrawable extends Drawable {
         } else {
             canvas.drawBitmap(rendition, null, b, p);
         }
+    }
+
+    /**
+     * Draws the tree into {@code canvas} at {@code b}: a layer applies the root alpha and the
+     * tint or color filter, as the rendition's paint does.
+     */
+    private void drawTree(Canvas canvas, Rect b, int alpha) {
+        final VectorDrawableState state = mVectorState;
+        final ColorFilter filter = mColorFilter != null ? mColorFilter : state.mTintFilter;
+        final int save = canvas.save();
+        if (alpha < 255 || filter != null) {
+            final Paint p = state.mPaint;
+            p.setAlpha(alpha);
+            p.setColorFilter(filter);
+            canvas.saveLayer(b.left, b.top, b.right, b.bottom, p);
+        }
+        canvas.clipRect(b);
+        if (isAutoMirrored() && getLayoutDirection() == LayoutDirection.RTL) {
+            canvas.translate(b.right, b.top);
+            canvas.scale(-1f, 1f);
+        } else {
+            canvas.translate(b.left, b.top);
+        }
+        canvas.scale(b.width() / state.mViewportWidth, b.height() / state.mViewportHeight);
+        state.mRootGroup.prepare();
+        state.mRootGroup.drawChildren(canvas);
+        canvas.restoreToCount(save);
+    }
+
+    /**
+     * Set by AnimatedVectorDrawable while its animators run. When the animation stops, the
+     * cached renditions are redrawn with the final values.
+     */
+    void setAnimating(boolean animating) {
+        if (mAnimating && !animating) {
+            mVectorState.mContent++;
+        }
+        mAnimating = animating;
+    }
+
+    /** The node named {@code name} (or the state, for the root's name), or null. */
+    Object getTargetByName(String name) {
+        return mVectorState.getTargetByName(name);
     }
 
     // ---- alpha, filters, tint, state ----
@@ -434,6 +496,10 @@ public class VectorDrawable extends Drawable {
     private void updateStateFromTypedArray(TypedArray a) throws XmlPullParserException {
         final VectorDrawableState state = mVectorState;
         state.mChangingConfigurations |= a.getChangingConfigurations();
+        final String name = a.getString(0);
+        if (name != null) {
+            state.mRootName = name;
+        }
         final int tintMode = a.getInt(6, -1);
         if (tintMode != -1) {
             state.mTintMode = parseTintMode(tintMode, PorterDuff.Mode.SRC_IN);
@@ -645,11 +711,29 @@ public class VectorDrawable extends Drawable {
         }
     }
 
-    /** A tree node. Copies share immutable data (paths, shaders, color lists). */
+    /**
+     * A tree node. Copies share immutable data (parsed paths, shaders, color lists). Named
+     * nodes are AnimatedVectorDrawable targets: their animatable attributes have setters and
+     * {@link Property} objects ({@link #getProperty}), which animators use instead of
+     * reflection.
+     */
     abstract static class VNode {
         int mChangingConfigurations;
+        String mName;
 
         abstract VNode copy();
+
+        /** The animatable property {@code name} of this node, or null. */
+        Property getProperty(String name) {
+            return null;
+        }
+
+        /** Adds this node and its named descendants to {@code targets}. */
+        void collectTargets(HashMap<String, Object> targets) {
+            if (mName != null) {
+                targets.put(mName, this);
+            }
+        }
 
         abstract boolean isStateful();
 
@@ -662,8 +746,37 @@ public class VectorDrawable extends Drawable {
     }
 
     static final class VGroup extends VNode {
+        /** Animatable attributes, indexed as in {@link #getFloat}. */
+        private static final String[] PROPERTY_NAMES = {"translateX", "translateY", "scaleX",
+            "scaleY", "pivotX", "pivotY", "rotation"};
+        private static final Property[] PROPERTIES = new Property[PROPERTY_NAMES.length];
+
+        static {
+            for (int i = 0; i < PROPERTIES.length; i++) {
+                final int index = i;
+                PROPERTIES[i] = new FloatProperty<VGroup>(PROPERTY_NAMES[i]) {
+                    @Override
+                    public void setValue(VGroup g, float v) {
+                        g.setFloat(index, v);
+                    }
+
+                    @Override
+                    public Float get(VGroup g) {
+                        return g.getFloat(index);
+                    }
+                };
+            }
+        }
+
         final ArrayList<VNode> mChildren;
-        /** The group transform, null when identity. */
+        float mPivotX;
+        float mPivotY;
+        float mScaleX = 1;
+        float mScaleY = 1;
+        float mRotate;
+        float mTranslateX;
+        float mTranslateY;
+        /** The group transform, null when identity; owned by this node. */
         Matrix mMatrix;
         /** Whether a child is a clip path, whose clip ends with the group. */
         boolean mHasClip;
@@ -677,7 +790,15 @@ public class VectorDrawable extends Drawable {
             for (VNode n : g.mChildren) {
                 mChildren.add(n.copy());
             }
-            mMatrix = g.mMatrix;
+            mName = g.mName;
+            mPivotX = g.mPivotX;
+            mPivotY = g.mPivotY;
+            mScaleX = g.mScaleX;
+            mScaleY = g.mScaleY;
+            mRotate = g.mRotate;
+            mTranslateX = g.mTranslateX;
+            mTranslateY = g.mTranslateY;
+            mMatrix = g.mMatrix != null ? new Matrix(g.mMatrix) : null;
             mHasClip = g.mHasClip;
             mChangingConfigurations = g.mChangingConfigurations;
         }
@@ -690,21 +811,76 @@ public class VectorDrawable extends Drawable {
         void inflate(Resources res, AttributeSet attrs, Resources.Theme theme) {
             final TypedArray a = obtainAttributes(res, theme, attrs, GROUP_ATTRS);
             mChangingConfigurations |= a.getChangingConfigurations();
-            final float pivotX = a.getFloat(1, 0);
-            final float pivotY = a.getFloat(2, 0);
-            final float scaleX = a.getFloat(3, 1);
-            final float scaleY = a.getFloat(4, 1);
-            final float rotate = a.getFloat(5, 0);
-            final float translateX = a.getFloat(6, 0);
-            final float translateY = a.getFloat(7, 0);
+            mName = a.getString(0);
+            mPivotX = a.getFloat(1, 0);
+            mPivotY = a.getFloat(2, 0);
+            mScaleX = a.getFloat(3, 1);
+            mScaleY = a.getFloat(4, 1);
+            mRotate = a.getFloat(5, 0);
+            mTranslateX = a.getFloat(6, 0);
+            mTranslateY = a.getFloat(7, 0);
             a.recycle();
-            // hwui Group::getLocalMatrix.
-            final Matrix m = new Matrix();
-            m.postTranslate(-pivotX, -pivotY);
-            m.postScale(scaleX, scaleY);
-            m.postRotate(rotate, 0, 0);
-            m.postTranslate(translateX + pivotX, translateY + pivotY);
-            mMatrix = m.isIdentity() ? null : m;
+            updateLocalMatrix();
+        }
+
+        /** hwui {@code Group::getLocalMatrix}; reuses this node's matrix. */
+        private void updateLocalMatrix() {
+            Matrix m = mMatrix;
+            if (m == null) {
+                m = new Matrix();
+            } else {
+                m.reset();
+            }
+            m.postTranslate(-mPivotX, -mPivotY);
+            m.postScale(mScaleX, mScaleY);
+            m.postRotate(mRotate, 0, 0);
+            m.postTranslate(mTranslateX + mPivotX, mTranslateY + mPivotY);
+            // An identity matrix is dropped, unless it is being animated (kept to reuse).
+            mMatrix = m.isIdentity() && mMatrix == null ? null : m;
+        }
+
+        @Override
+        Property getProperty(String name) {
+            for (int i = 0; i < PROPERTY_NAMES.length; i++) {
+                if (PROPERTY_NAMES[i].equals(name)) {
+                    return PROPERTIES[i];
+                }
+            }
+            return null;
+        }
+
+        @Override
+        void collectTargets(HashMap<String, Object> targets) {
+            super.collectTargets(targets);
+            for (int i = 0, n = mChildren.size(); i < n; i++) {
+                mChildren.get(i).collectTargets(targets);
+            }
+        }
+
+        float getFloat(int index) {
+            switch (index) {
+                case 0: return mTranslateX;
+                case 1: return mTranslateY;
+                case 2: return mScaleX;
+                case 3: return mScaleY;
+                case 4: return mPivotX;
+                case 5: return mPivotY;
+                default: return mRotate;
+            }
+        }
+
+        /** Sets an attribute of {@link #PROPERTY_NAMES} and updates the matrix. */
+        void setFloat(int index, float v) {
+            switch (index) {
+                case 0: mTranslateX = v; break;
+                case 1: mTranslateY = v; break;
+                case 2: mScaleX = v; break;
+                case 3: mScaleY = v; break;
+                case 4: mPivotX = v; break;
+                case 5: mPivotY = v; break;
+                default: mRotate = v; break;
+            }
+            updateLocalMatrix();
         }
 
         @Override
@@ -754,13 +930,84 @@ public class VectorDrawable extends Drawable {
         }
     }
 
-    static final class VClipPath extends VNode {
-        Path mPath;
+    /**
+     * The path data of a clip path or path. The parsed path is shared through the parser cache
+     * until {@code pathData} is animated; then the node resolves its morphed data into a path
+     * of its own.
+     */
+    abstract static class VPath extends VNode {
+        static final Property<VPath, PathParser.PathData> PATH_DATA =
+                new Property<VPath, PathParser.PathData>(PathParser.PathData.class, "pathData") {
+                    @Override
+                    public void set(VPath p, PathParser.PathData data) {
+                        p.setPathData(data);
+                    }
 
+                    @Override
+                    public PathParser.PathData get(VPath p) {
+                        return p.getPathData();
+                    }
+                };
+
+        String mPathString;
+        /** The path drawn or clipped to; {@link #mOwnsPath} when it may be mutated. */
+        Path mPath;
+        boolean mOwnsPath;
+        /** The animated data, created when {@code pathData} is first animated. */
+        PathParser.PathData mPathData;
+
+        VPath() {}
+
+        VPath(VPath p) {
+            mName = p.mName;
+            mPathString = p.mPathString;
+            mOwnsPath = p.mOwnsPath;
+            mPath = p.mOwnsPath ? new Path(p.mPath) : p.mPath;
+            mPathData = p.mPathData != null ? new PathParser.PathData(p.mPathData) : null;
+            mChangingConfigurations = p.mChangingConfigurations;
+        }
+
+        void setPathString(String data) {
+            mPathString = data;
+            mPath = data != null ? PathParser.sharedPath(data) : new Path();
+        }
+
+        @Override
+        Property getProperty(String name) {
+            return "pathData".equals(name) ? PATH_DATA : null;
+        }
+
+        PathParser.PathData getPathData() {
+            if (mPathData == null) {
+                mPathData = mPathString != null ? new PathParser.PathData(mPathString)
+                        : new PathParser.PathData();
+            }
+            return mPathData;
+        }
+
+        void setPathData(PathParser.PathData data) {
+            if (mPathData == null) {
+                mPathData = new PathParser.PathData(data);
+            } else {
+                mPathData.setPathData(data);
+            }
+            if (!mOwnsPath) {
+                mPath = new Path();
+                mOwnsPath = true;
+            }
+            PathParser.createPathFromPathData(mPath, mPathData);
+            onPathChanged();
+        }
+
+        /** Rebuilds what derives from {@link #mPath}. */
+        void onPathChanged() {}
+    }
+
+    static final class VClipPath extends VPath {
         VClipPath() {}
 
         private VClipPath(VClipPath c) {
-            mPath = c.mPath;
+            super(c);
         }
 
         @Override
@@ -770,8 +1017,8 @@ public class VectorDrawable extends Drawable {
 
         void inflate(Resources r, AttributeSet attrs, Resources.Theme theme) {
             final TypedArray a = obtainAttributes(r, theme, attrs, CLIP_PATH_ATTRS);
-            final String data = a.getString(1);
-            mPath = data != null ? PathParser.sharedPath(data) : new Path();
+            mName = a.getString(0);
+            setPathString(a.getString(1));
             a.recycle();
         }
 
@@ -794,11 +1041,56 @@ public class VectorDrawable extends Drawable {
         }
     }
 
-    static final class VFullPath extends VNode {
-        /** The parsed path (shared through the parser cache, never mutated). */
-        Path mPath;
-        /** The path drawn: {@link #mPath} trimmed and with the fill type, or {@link #mPath}. */
+    static final class VFullPath extends VPath {
+        /** Animatable attributes, indexed as in {@link #getFloat}; colors are ints. */
+        private static final String[] PROPERTY_NAMES = {"strokeWidth", "strokeColor",
+            "strokeAlpha", "fillColor", "fillAlpha", "trimPathStart", "trimPathEnd",
+            "trimPathOffset"};
+        private static final Property[] PROPERTIES = new Property[PROPERTY_NAMES.length];
+
+        static {
+            for (int i = 0; i < PROPERTIES.length; i++) {
+                final int index = i;
+                PROPERTIES[i] = index == 1 || index == 3
+                        ? new IntProperty<VFullPath>(PROPERTY_NAMES[i]) {
+                            @Override
+                            public void setValue(VFullPath p, int v) {
+                                if (index == 1) {
+                                    p.setStrokeColor(v);
+                                } else {
+                                    p.setFillColor(v);
+                                }
+                            }
+
+                            @Override
+                            public Integer get(VFullPath p) {
+                                return index == 1 ? p.mStrokeColor : p.mFillColor;
+                            }
+                        }
+                        : new FloatProperty<VFullPath>(PROPERTY_NAMES[i]) {
+                            @Override
+                            public void setValue(VFullPath p, float v) {
+                                p.setFloat(index, v);
+                            }
+
+                            @Override
+                            public Float get(VFullPath p) {
+                                return p.getFloat(index);
+                            }
+                        };
+            }
+        }
+
+        /**
+         * The path drawn: {@link #mPath} trimmed and with the fill type (a path of this node's
+         * own, rebuilt in place), or {@link #mPath} itself.
+         */
         Path mRenderPath;
+        /** The render path when it is not {@link #mPath}; reused across rebuilds. */
+        private Path mBuffer;
+        /** Measures {@link #mPath} for trims; created on the first trim. */
+        private PathMeasure mMeasure;
+        private Path mMeasured;
         /** Color state lists kept only when stateful. */
         ColorStateList mFillColors;
         ColorStateList mStrokeColors;
@@ -825,8 +1117,13 @@ public class VectorDrawable extends Drawable {
         }
 
         private VFullPath(VFullPath p) {
-            mPath = p.mPath;
-            mRenderPath = p.mRenderPath;
+            super(p);
+            if (p.mRenderPath == p.mPath) {
+                mRenderPath = mPath;
+            } else {
+                mBuffer = new Path(p.mRenderPath);
+                mRenderPath = mBuffer;
+            }
             mFillColors = p.mFillColors;
             mStrokeColors = p.mStrokeColors;
             mFillGradient = p.mFillGradient;
@@ -845,7 +1142,6 @@ public class VectorDrawable extends Drawable {
             mFillType = p.mFillType;
             mFillPaint = new Paint(p.mFillPaint);
             mStrokePaint = new Paint(p.mStrokePaint);
-            mChangingConfigurations = p.mChangingConfigurations;
         }
 
         @Override
@@ -858,8 +1154,8 @@ public class VectorDrawable extends Drawable {
             final TypedArray a = obtainAttributes(r, theme, attrs, PATH_ATTRS);
             try {
                 mChangingConfigurations |= a.getChangingConfigurations();
-                final String data = a.getString(2);
-                mPath = data != null ? PathParser.sharedPath(data) : new Path();
+                mName = a.getString(0);
+                setPathString(a.getString(2));
                 final Object fill = complexColor(r, theme, a, 1);
                 if (fill instanceof Gradient g) {
                     mFillGradient = g;
@@ -893,7 +1189,26 @@ public class VectorDrawable extends Drawable {
             buildPaints();
         }
 
-        /** hwui {@code FullPath::getUpdatedPath}: the trim, then the fill type. */
+        @Override
+        Property getProperty(String name) {
+            for (int i = 0; i < PROPERTY_NAMES.length; i++) {
+                if (PROPERTY_NAMES[i].equals(name)) {
+                    return PROPERTIES[i];
+                }
+            }
+            return super.getProperty(name);
+        }
+
+        @Override
+        void onPathChanged() {
+            mMeasured = null;
+            buildRenderPath();
+        }
+
+        /**
+         * hwui {@code FullPath::getUpdatedPath}: the trim ({@code applyTrim} over a path
+         * measure of the first contour), then the fill type.
+         */
         private void buildRenderPath() {
             final boolean trimmed = mTrimStart != 0f || mTrimEnd != 1f;
             final Path.FillType fillType = mFillType == 1 ? Path.FillType.EVEN_ODD
@@ -902,14 +1217,38 @@ public class VectorDrawable extends Drawable {
                 mRenderPath = mPath;
                 return;
             }
-            final Path out = new Path();
-            if (trimmed) {
-                mPath.trim(mTrimStart, mTrimEnd, mTrimOffset, out);
-            } else {
+            if (mBuffer == null) {
+                mBuffer = new Path();
+            }
+            final Path out = mBuffer;
+            mRenderPath = out;
+            if (!trimmed) {
                 out.set(mPath);
+            } else {
+                out.rewind();
+                if (mTrimStart != mTrimEnd) {
+                    if (mMeasure == null) {
+                        mMeasure = new PathMeasure();
+                    }
+                    if (mMeasured != mPath) {
+                        mMeasure.setPath(mPath, false);
+                        mMeasured = mPath;
+                    }
+                    final PathMeasure m = mMeasure;
+                    final float len = m.getLength();
+                    final float start = len * ((mTrimStart + mTrimOffset) % 1f);
+                    final float end = len * ((mTrimEnd + mTrimOffset) % 1f);
+                    if (start > end) {
+                        m.getSegment(start, len, out, true);
+                        if (end > 0) {
+                            m.getSegment(0, end, out, true);
+                        }
+                    } else {
+                        m.getSegment(start, end, out, true);
+                    }
+                }
             }
             out.setFillType(fillType);
-            mRenderPath = out;
         }
 
         private void buildPaints() {
@@ -922,6 +1261,63 @@ public class VectorDrawable extends Drawable {
             s.setStrokeCap(Paint.Cap.values()[Math.min(Math.max(mCap, 0), 2)]);
             s.setStrokeJoin(Paint.Join.values()[Math.min(Math.max(mJoin, 0), 2)]);
             s.setStrokeMiter(mMiter);
+        }
+
+        // ---- animatable attributes ----
+
+        float getFloat(int index) {
+            switch (index) {
+                case 0: return mStrokeWidth;
+                case 2: return mStrokeAlpha;
+                case 4: return mFillAlpha;
+                case 5: return mTrimStart;
+                case 6: return mTrimEnd;
+                default: return mTrimOffset;
+            }
+        }
+
+        /** Sets a float attribute of {@link #PROPERTY_NAMES}. */
+        void setFloat(int index, float v) {
+            switch (index) {
+                case 0:
+                    mStrokeWidth = v;
+                    mStrokePaint.setStrokeWidth(v);
+                    return;
+                case 2:
+                    mStrokeAlpha = v;
+                    return;
+                case 4:
+                    mFillAlpha = v;
+                    return;
+                case 5:
+                    mTrimStart = v;
+                    break;
+                case 6:
+                    mTrimEnd = v;
+                    break;
+                default:
+                    mTrimOffset = v;
+                    break;
+            }
+            buildRenderPath();
+        }
+
+        /** A solid stroke color; replaces a gradient. */
+        void setStrokeColor(int strokeColor) {
+            mStrokeColor = strokeColor;
+            if (mStrokeGradient != null) {
+                mStrokeGradient = null;
+                mStrokePaint.setShader(null);
+            }
+        }
+
+        /** A solid fill color; replaces a gradient. */
+        void setFillColor(int fillColor) {
+            mFillColor = fillColor;
+            if (mFillGradient != null) {
+                mFillGradient = null;
+                mFillPaint.setShader(null);
+            }
         }
 
         /** The fill paint color before root alpha, 0 when nothing is filled (hwui). */
@@ -1001,6 +1397,9 @@ public class VectorDrawable extends Drawable {
         int mDensity = DisplayMetrics.DENSITY_DEFAULT;
         float mRootAlpha = 1f;
         VGroup mRootGroup;
+        String mRootName;
+        /** Named nodes (and the root name to this state): AnimatedVectorDrawable targets. */
+        HashMap<String, Object> mTargets;
 
         PorterDuffColorFilter mTintFilter;
         /** Draws the renditions: bilinear (as hwui), root alpha, tint filter. */
@@ -1031,6 +1430,47 @@ public class VectorDrawable extends Drawable {
             mDensity = copy.mDensity;
             mRootAlpha = copy.mRootAlpha;
             mRootGroup = copy.mRootGroup != null ? new VGroup(copy.mRootGroup) : null;
+            mRootName = copy.mRootName;
+        }
+
+        /** AOSP {@code VectorDrawableState} root {@code alpha} (0 to 1), animatable. */
+        static final Property<VectorDrawableState, Float> ALPHA =
+                new FloatProperty<VectorDrawableState>("alpha") {
+                    @Override
+                    public void setValue(VectorDrawableState state, float value) {
+                        state.setAlpha(value);
+                    }
+
+                    @Override
+                    public Float get(VectorDrawableState state) {
+                        return state.getAlpha();
+                    }
+                };
+
+        Property getProperty(String name) {
+            return "alpha".equals(name) ? ALPHA : null;
+        }
+
+        float getAlpha() {
+            return mRootAlpha;
+        }
+
+        void setAlpha(float alpha) {
+            mRootAlpha = alpha;
+        }
+
+        /** The node named {@code name}, this state for the root name, or null. */
+        Object getTargetByName(String name) {
+            if (mTargets == null) {
+                mTargets = new HashMap<>();
+                if (mRootGroup != null) {
+                    mRootGroup.collectTargets(mTargets);
+                }
+                if (mRootName != null) {
+                    mTargets.put(mRootName, this);
+                }
+            }
+            return mTargets.get(name);
         }
 
         boolean isStateful() {
@@ -1055,15 +1495,16 @@ public class VectorDrawable extends Drawable {
                         slot = i;
                     }
                 }
-                // The replaced bitmap is left to the GC: a recorded frame may still draw it.
-                mRenditions[slot] = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-                mRenditionContent[slot] = mContent - 1;
+            } else if (mRenditionContent[slot] == mContent) {
+                mRenditionUse[slot] = ++mUses;
+                return mRenditions[slot];
             }
-            final Bitmap b = mRenditions[slot];
-            if (mRenditionContent[slot] != mContent) {
-                rasterize(b, w, h);
-                mRenditionContent[slot] = mContent;
-            }
+            // A new bitmap, never drawn over: a recorded frame (which the render thread may be
+            // replaying) can still draw the replaced one, which is left to the GC.
+            final Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            mRenditions[slot] = b;
+            rasterize(b, w, h);
+            mRenditionContent[slot] = mContent;
             mRenditionUse[slot] = ++mUses;
             return b;
         }

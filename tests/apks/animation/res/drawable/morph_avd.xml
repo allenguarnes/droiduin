@@ -1,0 +1,5 @@
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/morph">
+    <target android:name="line" android:animation="@animator/trim" />
+    <target android:name="shape" android:animation="@animator/morph" />
+</animated-vector>

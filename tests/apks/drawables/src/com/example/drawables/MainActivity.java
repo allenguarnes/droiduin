@@ -142,7 +142,7 @@ public class MainActivity extends Activity {
         tiles.setBounds(340, 0, 380, 40);
         tiles.draw(c);
 
-        // The theme's Button: default, then pressed (static ripple highlight).
+        // The theme's Button: default, then pressed (the ripple jumped to its full state).
         View button = findViewById(R.id.button);
         Drawable bg = button.getBackground();
         StringBuilder chain = new StringBuilder(bg.getClass().getSimpleName());
@@ -163,6 +163,7 @@ public class MainActivity extends Activity {
         button.draw(c);
         c.restore();
         button.setPressed(true);
+        button.jumpDrawablesToCurrentState();
         c.save();
         c.translate(250, 100);
         button.draw(c);

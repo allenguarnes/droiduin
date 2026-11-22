@@ -5,6 +5,7 @@ import android.os.Looper;
 import android.os.Message;
 import android.os.SystemClock;
 import android.view.Choreographer;
+import android.view.animation.AnimationUtils;
 
 /**
  * The frame clock of one Looper thread, behind {@link Choreographer}. Callbacks are queued
@@ -152,6 +153,8 @@ public final class Frames {
         mHandler.removeMessages(MSG_DO_FRAME);
         mLastFrameTimeNanos = frameTimeNanos;
         mInFrame = true;
+        // Everything in the frame sees the frame's time as the animation clock (AOSP).
+        AnimationUtils.lockAnimationClock(frameTimeNanos / 1_000_000L);
         try {
             final long now = SystemClock.uptimeMillis();
             for (int type = 0; type < CALLBACK_COUNT; type++) {
@@ -171,6 +174,7 @@ public final class Frames {
                 }
             }
         } finally {
+            AnimationUtils.unlockAnimationClock();
             mInFrame = false;
         }
         scheduleFrame(SystemClock.uptimeMillis());

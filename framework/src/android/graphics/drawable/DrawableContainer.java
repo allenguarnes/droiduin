@@ -273,6 +273,17 @@ public class DrawableContainer extends Drawable implements Drawable.Callback {
         return mCurrDrawable;
     }
 
+    /** The index of the child shown, or -1; AOSP {@code @hide}. */
+    int getCurrentIndex() {
+        return mCurIndex;
+    }
+
+    /** Shows child {@code index}: the property animated by frame transitions; AOSP {@code @hide}. */
+    @droiduin.Internal
+    public void setCurrentIndex(int index) {
+        selectDrawable(index);
+    }
+
     /** Shows child {@code index} (or none for a negative index); false if already shown. */
     public boolean selectDrawable(int index) {
         if (index == mCurIndex) {
