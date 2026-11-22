@@ -7,12 +7,13 @@
 #
 # Runs the app inside a headless cage through tools/wl-inject (420x900 output, density 1)
 # with a fresh prefix and checks: the main screen (display card, key and history handle
-# pixels), 12+7=19 typed with real pointer clicks (the app logs each evaluation), the
-# overflow menu (an AppCompat popup menu: ListPopupWindow over a PopupWindow) opened from the
-# top-right button, whose "Clear History" item empties the saved history, and a resize to
-# 900x600: landscape, so the Activity relaunches with its saved state into the app's
-# layout-land (scientific keys left of the digits), keeping 19. Escape (Back) then closes
-# the app.
+# pixels), 12+7=19 typed with real pointer clicks (the app logs each evaluation), a resize
+# to 900x600: landscape, so the Activity relaunches with its saved state into the app's
+# layout-land (scientific keys left of the digits), keeping 19, and then the overflow menu
+# (an AppCompat popup menu: ListPopupWindow over a PopupWindow) opened from the top-right
+# button, whose "Clear History" item empties the saved history. Escape (Back) then closes
+# the app. History is cleared after the relaunch: the relaunched app re-evaluates the
+# restored 19 and, under load, could save it to the history again after an earlier clear.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -65,21 +66,22 @@ wait-log "^Equation BigDecimal : 19$"
 move 10 450
 wait 300
 screenshot $root/result.png
-click 400 20
-wait 1500
-screenshot $root/menu.png
-expect-pixel 300 140 #eef0ff 6
-expect-pixel 241 64 #1d1b20 40
-click 285 65
-wait 1000
-expect-pixel 300 140 #dce2f9 6
 resize 900 600
+wait-log "^D/ViewRoot: first measure.layout 900x600" 20000
 wait 800
 screenshot $root/resized.png
 expect-pixel 400 100 #dce2f9 6
 expect-pixel 450 243 #000000 40
 expect-pixel 392 290 #f1f0f7 6
 expect-pixel 172 290 #ffffff 6
+click 876 16
+wait 1500
+screenshot $root/menu.png
+expect-pixel 800 140 #eef0ff 6
+expect-pixel 721 60 #1d1b20 40
+click 766 61
+wait 1000
+expect-pixel 800 140 #dce2f9 6
 key Escape
 wait-exit 10000
 STEPS
@@ -115,4 +117,4 @@ if grep -q 'NotImplemented\|^Exception in thread' "$log"; then
     exit 1
 fi
 grep -e '^I/Launcher: ' -e '^I/Window: ' "$log" | sed 's/^/  /'
-echo "ok: fdroid (OpenCalc main screen, 12+7=19 by pointer, overflow menu, landscape relaunch)"
+echo "ok: fdroid (OpenCalc main screen, 12+7=19 by pointer, landscape relaunch, overflow menu)"
