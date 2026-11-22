@@ -75,3 +75,4 @@ Apache License, Version 2.0:
   crates/settings/src/palette/{contrast,dynamic,roles}.rs   Material Color Utilities as shipped in AOSP external/libmonet, plus
                                                             AOSP frameworks/libs/systemui monet DynamicColors/CustomDynamicColors and
                                                             ThemeOverlayController (android-15.0.0_r36)
+  framework/src/android/content/IntentFilter.java           frameworks/base core/java/android/content/IntentFilter.java
