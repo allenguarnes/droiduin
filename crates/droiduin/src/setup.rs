@@ -85,14 +85,18 @@ pub fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// The hub's desktop entry with `Exec` set to `exec` (the installed binary, so the entry works
-/// whether or not `bin/` is on `PATH`).
+/// The hub's desktop entry with its `Exec` program replaced by `exec` (the installed binary,
+/// so the entry works whether or not `bin/` is on `PATH`); the arguments after it stay.
 fn hub_entry(exec: &[String]) -> String {
     let mut out = String::with_capacity(HUB_ENTRY.len() + 64);
     for line in HUB_ENTRY.lines() {
-        if line.starts_with("Exec=") {
+        if let Some(command) = line.strip_prefix("Exec=") {
             out.push_str("Exec=");
             desktop::exec_value(exec, &mut out);
+            if let Some((_, args)) = command.split_once(' ') {
+                out.push(' ');
+                out.push_str(args);
+            }
         } else {
             out.push_str(line);
         }
@@ -149,10 +153,14 @@ mod tests {
         let entry = hub_entry(&["/p q/bin/droiduin-hub".to_owned()]);
         assert!(entry.starts_with("[Desktop Entry]\n"), "{entry}");
         assert!(
-            entry.contains("\nExec=\"/p q/bin/droiduin-hub\"\n"),
+            entry.contains("\nExec=\"/p q/bin/droiduin-hub\" --install %f\n"),
             "{entry}"
         );
         assert_eq!(entry.matches("Exec=").count(), 1, "{entry}");
         assert!(entry.contains("\nIcon=droiduin-hub\n"), "{entry}");
+        assert!(
+            entry.contains("\nMimeType=application/vnd.android.package-archive;\n"),
+            "{entry}"
+        );
     }
 }

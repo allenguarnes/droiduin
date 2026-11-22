@@ -21,11 +21,18 @@ import java.io.File;
  * intents and results it gets before resuming. The task decides when.
  *
  * <p>Called by {@code droiduin run} with the arguments {@code <package> <activity-class>
- * <apk-path> <data-dir> <application-class> <theme> <label> <classes-jar>}: class names fully
- * qualified, the application class empty when the manifest names none, the theme a style
- * resource id (0 for none), the label {@code @<id>} for a string resource, else literal text
- * (empty for none), and the app's translated classes, which load through an
- * {@link AppClassLoader}.
+ * <apk-path> <data-dir> <application-class> <theme> <label> <classes-jar> [intent options]}:
+ * class names fully qualified, the application class empty when the manifest names none, the
+ * theme a style resource id (0 for none), the label {@code @<id>} for a string resource, else
+ * literal text (empty for none), and the app's translated classes, which load through an
+ * {@link AppClassLoader}. Intent options ({@link #parseIntent}) start the activity their intent
+ * resolves to through the manifest's intent filters, else the launcher activity starts with
+ * {@code MAIN}/{@code LAUNCHER}.
+ *
+ * <p>Later {@code droiduin run}s of the same package reach this process through
+ * {@link #onLaunch}: their intent starts like {@code startActivity} from outside the app
+ * ({@code onNewIntent} for {@code singleTop}/{@code singleTask} activities), and no intent
+ * raises the window.
  *
  * <p>The Activity gets a Wayland window ({@link droiduin.display.Window}) unless
  * {@code -Ddroiduin.headless=1} is set or there is no {@code WAYLAND_DISPLAY}; then nothing is
@@ -69,6 +76,12 @@ public final class Launcher {
     private final java.util.ArrayList<Result> mResults = new java.util.ArrayList<>();
 
     private record Result(int requestCode, int resultCode, Intent data) {}
+
+    /** Later launches ({@link #onLaunch}): queued until the task runs; guarded by the class. */
+    private static java.util.ArrayList<String[]> sLaunches = new java.util.ArrayList<>();
+    private static Handler sLaunchHandler;
+    private static ActivityTask sLaunchTask;
+    private static String sLaunchPackage;
 
     /** Not created yet (a lower {@code startActivities} intent). */
     private static final int STATE_NEW = 0;
@@ -373,9 +386,10 @@ public final class Launcher {
 
     public static void main(String[] args)
             throws ReflectiveOperationException, java.io.IOException {
-        if (args.length != 8) {
+        if (args.length < 8) {
             throw new IllegalArgumentException("usage: Launcher <package> <activity> <apk> "
-                    + "<data-dir> <application-class|''> <theme> <label> <classes-jar>");
+                    + "<data-dir> <application-class|''> <theme> <label> <classes-jar> "
+                    + "[intent options]");
         }
         final long start = System.nanoTime();
         final String packageName = args[0];
@@ -506,31 +520,176 @@ public final class Launcher {
         Providers.install(app, pm);
         app.onCreate();
 
-        ManifestInfo.ActivityEntry entry =
-                pm.activity(new ComponentName(packageName, activityClass));
-        android.content.pm.ActivityInfo info;
-        if (entry != null) {
-            info = entry.info;
-        } else {
-            info = new android.content.pm.ActivityInfo();
-            info.applicationInfo = resources.applicationInfo(packageName, dataDir);
-            info.packageName = packageName;
-            info.name = activityClass;
-            info.theme = theme;
+        android.content.pm.ActivityInfo info = null;
+        Intent intent = null;
+        if (args.length > 8) {
+            intent = parseIntent(packageName, args, 8)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            java.util.List<android.content.pm.ResolveInfo> found = pm.queryOwn(intent,
+                    android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+            if (!found.isEmpty()) {
+                info = found.get(0).activityInfo;
+                intent.setComponent(new ComponentName(packageName, info.name));
+            } else {
+                Log.w(TAG, "No activity handles " + intent + ": starting the launcher activity");
+                intent = null;
+            }
         }
-        Intent intent = new Intent(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_LAUNCHER)
-                .setComponent(new ComponentName(packageName, info.name));
+        if (info == null) {
+            ManifestInfo.ActivityEntry entry =
+                    pm.activity(new ComponentName(packageName, activityClass));
+            if (entry != null) {
+                info = entry.info;
+            } else {
+                info = new android.content.pm.ActivityInfo();
+                info.applicationInfo = resources.applicationInfo(packageName, dataDir);
+                info.packageName = packageName;
+                info.name = activityClass;
+                info.theme = theme;
+            }
+            intent = new Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setComponent(new ComponentName(packageName, info.name));
+        }
         ActivityTask task = new ActivityTask(packageName, pm, window, mainLooper);
         Launcher launcher = new Launcher(access, packageName, apkPath, dataDir, loader,
                 mainLooper, resources, app, window, task, info, intent, null, -1);
         task.start(launcher);
+        startLaunches(packageName, task, mainLooper);
         if (launcher.isResumed()) {
             Log.i(TAG, new StringBuilder("Resumed ")
                     .append(launcher.mComponent.flattenToShortString()).append(" in ")
                     .append((System.nanoTime() - start) / 1_000_000).append(" ms").toString());
         }
         Looper.loop();
+    }
+
+    /**
+     * A later {@code droiduin run} of this package (any thread): its activation token (empty
+     * for none), then its intent options. Delivered on the main thread once the task runs.
+     */
+    public static void onLaunch(String[] message) {
+        synchronized (Launcher.class) {
+            if (sLaunchHandler == null) {
+                sLaunches.add(message);
+                return;
+            }
+        }
+        postLaunch(message);
+    }
+
+    private static void startLaunches(String packageName, ActivityTask task, Looper looper) {
+        java.util.ArrayList<String[]> queued;
+        synchronized (Launcher.class) {
+            sLaunchPackage = packageName;
+            sLaunchTask = task;
+            sLaunchHandler = new Handler(looper);
+            queued = sLaunches;
+            sLaunches = null;
+        }
+        for (String[] message : queued) {
+            postLaunch(message);
+        }
+    }
+
+    private static void postLaunch(final String[] message) {
+        sLaunchHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                String token = message[0].isEmpty() ? null : message[0];
+                if (message.length == 1) {
+                    Log.i(TAG, "Launched again: raising the window");
+                    sLaunchTask.raise(token);
+                    return;
+                }
+                Intent intent = parseIntent(sLaunchPackage, message, 1)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                Log.i(TAG, "Launched again with " + intent);
+                sLaunchTask.startExternal(intent, token);
+            }
+        });
+    }
+
+    /**
+     * The intent that {@code droiduin run} options from {@code args[from]} on describe:
+     * {@code --action}, {@code --data} (a URI), {@code --type}, {@code --component} (a class,
+     * {@code .Name} relative to the package), {@code --extra key=value} (a string),
+     * {@code --ei}, {@code --el}, {@code --ez} (int, long, boolean). A {@code file:} URI
+     * without a type gets the type of its extension.
+     */
+    public static Intent parseIntent(String packageName, String[] args, int from) {
+        Intent intent = new Intent();
+        String data = null;
+        String type = null;
+        for (int i = from; i + 1 < args.length; i += 2) {
+            String value = args[i + 1];
+            int eq = value.indexOf('=');
+            String key = eq < 0 ? value : value.substring(0, eq);
+            String extra = eq < 0 ? "" : value.substring(eq + 1);
+            switch (args[i]) {
+                case "--action" -> intent.setAction(value);
+                case "--data" -> data = value;
+                case "--type" -> type = value;
+                case "--component" -> intent.setComponent(new ComponentName(packageName,
+                        value.startsWith(".") ? packageName + value
+                                : value.indexOf('.') < 0 ? packageName + "." + value : value));
+                case "--extra" -> intent.putExtra(key, extra);
+                case "--ei" -> intent.putExtra(key, Integer.parseInt(extra));
+                case "--el" -> intent.putExtra(key, Long.parseLong(extra));
+                case "--ez" -> intent.putExtra(key, Boolean.parseBoolean(extra));
+                default -> Log.w(TAG, "Unknown intent option " + args[i]);
+            }
+        }
+        android.net.Uri uri = data == null ? null : android.net.Uri.parse(data);
+        if (type == null && uri != null && "file".equals(uri.getScheme())) {
+            String ext = android.webkit.MimeTypeMap.getFileExtensionFromUrl(data);
+            type = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+        }
+        if (uri != null || type != null) {
+            intent.setDataAndType(uri, type);
+        }
+        return intent;
+    }
+
+    /**
+     * {@code intent} as {@link #parseIntent} options (for the shortcuts store): action, data,
+     * type, a component of {@code packageName}, and string, int, long and boolean extras;
+     * other extras are left out.
+     */
+    public static java.util.List<String> intentArgs(Intent intent, String packageName) {
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
+        if (intent.getAction() != null) {
+            out.add("--action");
+            out.add(intent.getAction());
+        }
+        if (intent.getDataString() != null) {
+            out.add("--data");
+            out.add(intent.getDataString());
+        }
+        if (intent.getType() != null) {
+            out.add("--type");
+            out.add(intent.getType());
+        }
+        ComponentName c = intent.getComponent();
+        if (c != null && c.getPackageName().equals(packageName)) {
+            out.add("--component");
+            out.add(c.getClassName());
+        }
+        android.os.Bundle extras = intent.getExtras();
+        if (extras != null) {
+            for (String key : extras.keySet()) {
+                Object v = extras.get(key);
+                String opt = v instanceof String ? "--extra" : v instanceof Integer ? "--ei"
+                        : v instanceof Long ? "--el" : v instanceof Boolean ? "--ez" : null;
+                if (opt == null) {
+                    Log.w(TAG, "Shortcut extra " + key + " (" + v + ") is not kept");
+                    continue;
+                }
+                out.add(opt);
+                out.add(key + "=" + v);
+            }
+        }
+        return out;
     }
 
     /** The window title: the label (resolving {@code @<id>}), else the package name. */

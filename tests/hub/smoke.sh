@@ -9,6 +9,8 @@
 # the log, the window background and settings.toml, then visits every page.
 # Run 2: `droiduin-hub --install` installs tests/apks/hello (the path the file
 # chooser takes once a file is picked; the portal chooser itself can't run here).
+# Run 3: `--install` without a file (the menu) opens the hub, and a second hub
+# started with an APK hands it to the running one (single instance) and exits.
 #
 # When python3-gi and at-spi2-registryd are available, both runs use a private
 # D-Bus session with accessibility on (tests/hub/a11y-bus.py), so the debug build
@@ -79,7 +81,7 @@ run_hub() {
 }
 
 # Coordinates: rows are 66 px tall from y=61 (no icons in this prefix); the
-# sidebar items sit at y=74/110/146/182. The wait lets the closed dialog finish
+# sidebar items sit at y=74/110/146/182/218. The wait lets the closed dialog finish
 # fading out (it still takes clicks inside its box meanwhile); the Appearance
 # click then follows the page switch with no wait on purpose.
 cat > "$root/ui.steps" << EOF
@@ -105,7 +107,7 @@ wait 500
 expect-pixel 700 600 #0a0a0a 8
 click 75 146
 wait-log "^hub: page Developer"
-click 62 182
+click 62 218
 wait-log "^hub: page About"
 screenshot $root/about.png
 EOF
@@ -131,6 +133,34 @@ grep -q '^hub: droiduin install: done' "$root/install.log" || {
 }
 grep -q '^com\.example\.hello	' "$root/prefix/data/system/packages.list" || {
     echo "FAIL: hello not in packages.list" >&2
+    exit 1
+}
+# Run 3: the menu entry's `--install %f` without a file opens the hub; a second
+# droiduin-hub (opening an APK from the file manager) hands its APK to it and exits.
+sh tests/apks/intents/build.sh > /dev/null
+cat > "$root/again.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: started again: " 30000
+wait-log "^hub: droiduin install: " 180000
+wait-log "^hub: packages.list reloaded [(]3 apps[)]" 20000
+EOF
+run_hub again --install &
+again=$!
+pids="$pids $again"
+wait_for "$root/again.log" '^hub: first frame'
+# shellcheck disable=SC2086 # hub_env is a list of assignments
+out=$(env -u WAYLAND_DISPLAY $hub_env target/debug/droiduin-hub \
+    --install tests/apks/intents/build/intents.apk 2>&1) || {
+    echo "FAIL: second hub: $out" >&2
+    exit 1
+}
+echo "$out" | grep -q '^hub: already running: ok$' || {
+    echo "FAIL: second hub did not hand over: $out" >&2
+    exit 1
+}
+wait "$again"
+grep -q '^com\.example\.intents	' "$root/prefix/data/system/packages.list" || {
+    echo "FAIL: intents not installed through the running hub" >&2
     exit 1
 }
 echo "ok: hub smoke"

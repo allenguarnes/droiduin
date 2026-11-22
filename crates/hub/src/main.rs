@@ -8,7 +8,12 @@
 //! is unavailable). `--page apps|app:<package>|preferences|developer|components|about` opens
 //! that page
 //! (`app:<package>`: Apps, filtered to the package); apps' Android settings intents
-//! (`Settings.ACTION_*`) arrive this way.
+//! (`Settings.ACTION_*`) arrive this way. `--install` without an APK (the desktop entry's
+//! `--install %f` launched from the menu) opens the hub.
+//!
+//! One hub per prefix (`prefix::instance`, `hub.sock` in the prefix): a later `droiduin-hub`
+//! hands its arguments to the running one, which installs and switches page as if it had been
+//! started with them, raises its window, and exits.
 
 mod about;
 mod apps;
@@ -85,6 +90,27 @@ struct Hub {
     developer: Entity<DeveloperPage>,
     components: Entity<ComponentsPage>,
     about: Entity<AboutPage>,
+}
+
+impl Hub {
+    /// What a command line asks for: install an APK, then show a page (and an app).
+    fn apply(&mut self, args: Args, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(apk) = &args.install {
+            self.apps.update(cx, |p, cx| p.install_apk(apk, cx));
+        }
+        let Some((page, package)) = args.page else {
+            return;
+        };
+        if let Some(package) = package {
+            self.apps
+                .update(cx, |p, cx| p.show_package(&package, window, cx));
+        }
+        if self.page != page {
+            eprintln!("hub: page {}", page.title());
+            self.page = page;
+            cx.notify();
+        }
+    }
 }
 
 impl Render for Hub {
@@ -188,10 +214,10 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
     let mut out = Args::default();
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("--install") if out.install.is_none() => match args.next() {
-                Some(apk) => out.install = Some(PathBuf::from(apk)),
-                None => return Err("--install needs an APK".into()),
-            },
+            // Without an APK: `--install %f` from the menu, with no file.
+            Some("--install") if out.install.is_none() => {
+                out.install = args.next().map(PathBuf::from);
+            }
             Some("--page") if out.page.is_none() => match args.next() {
                 Some(page) => out.page = Some(parse_page(&page.to_string_lossy())?),
                 None => return Err("--page needs a page".into()),
@@ -202,9 +228,60 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
     Ok(out)
 }
 
+/// `args` as a command line for the running hub: the APK path absolute (its working
+/// directory differs).
+fn message(args: &Args) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(apk) = &args.install {
+        let apk = std::path::absolute(apk).unwrap_or_else(|_| apk.clone());
+        out.extend(["--install".to_owned(), apk.display().to_string()]);
+    }
+    if let Some((page, package)) = &args.page {
+        let name = match (page, package) {
+            (_, Some(package)) => format!("app:{package}"),
+            (Page::Apps, None) => "apps".into(),
+            (Page::Appearance, None) => "preferences".into(),
+            (Page::Developer, None) => "developer".into(),
+            (Page::Components, None) => "components".into(),
+            (Page::About, None) => "about".into(),
+        };
+        out.extend(["--page".to_owned(), name]);
+    }
+    out
+}
+
+/// Serves later hubs' command lines on a thread, as [`Args`] on the returned channel.
+fn serve(primary: prefix::instance::Primary) -> async_channel::Receiver<Args> {
+    let (tx, rx) = async_channel::unbounded();
+    std::thread::spawn(move || {
+        loop {
+            let request = match primary.accept() {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("hub: request dropped: {e}");
+                    continue;
+                }
+            };
+            let args = parse_args(request.message.iter().map(OsString::from));
+            let reply = match args {
+                Ok(args) => {
+                    eprintln!("hub: started again: {:?}", request.message);
+                    if tx.send_blocking(args).is_err() {
+                        return;
+                    }
+                    "ok".to_owned()
+                }
+                Err(e) => format!("failed: {e}"),
+            };
+            _ = request.reply(&reply);
+        }
+    });
+    rx
+}
+
 fn main() {
     let started = std::time::Instant::now();
-    let Args { install, page } = parse_args(std::env::args_os().skip(1)).unwrap_or_else(|e| {
+    let args = parse_args(std::env::args_os().skip(1)).unwrap_or_else(|e| {
         eprintln!("droiduin-hub: {e}\n{USAGE}");
         std::process::exit(2);
     });
@@ -212,8 +289,22 @@ fn main() {
         eprintln!("hub: {e}");
         std::process::exit(1);
     });
+    let later = match prefix::instance::claim(&prefix.root, "hub", &message(&args)) {
+        Ok(prefix::instance::Instance::Primary(primary)) => serve(primary),
+        Ok(prefix::instance::Instance::Forwarded(reply)) => {
+            eprintln!("hub: already running: {reply}");
+            return;
+        }
+        Err(e) => {
+            eprintln!("hub: {e}");
+            std::process::exit(1);
+        }
+    };
     let app = Application::with_platform(gpui_platform::current_platform(false))
         .with_assets(gpui_kit_assets::Assets);
+    // The first command line, applied once the window exists.
+    let first_page = args.page.as_ref().map_or(Page::Apps, |p| p.0);
+    let pending = std::cell::RefCell::new(args);
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
         let prefs = Prefs::new(cx, &prefix.root);
@@ -233,22 +324,30 @@ fn main() {
         cx.open_window(options, |window, cx| {
             window.set_window_title("Droiduin Hub");
             let apps = cx.new(|cx| AppsPage::new(prefix.clone(), window, cx));
-            if let Some(apk) = &install {
-                apps.update(cx, |p, cx| p.install_apk(apk, cx));
-            }
-            let (page, package) = page.clone().unwrap_or((Page::Apps, None));
-            if let Some(package) = package {
-                apps.update(cx, |p, cx| p.show_package(&package, window, cx));
-            }
+            let page = first_page;
             eprintln!("hub: page {}", page.title());
-            let hub = cx.new(|cx| Hub {
-                page,
-                apps,
-                appearance: cx.new(|cx| AppearancePage::new(prefs.clone(), window, cx)),
-                developer: cx.new(|cx| DeveloperPage::new(prefs.clone(), window, cx)),
-                components: cx.new(|cx| ComponentsPage::new(&prefix, cx)),
-                about: cx.new(|_| AboutPage::new(&prefix)),
+            let later = later.clone();
+            let hub = cx.new(|cx| {
+                cx.spawn_in(window, async move |hub: gpui::WeakEntity<Hub>, cx| {
+                    while let Ok(args) = later.recv().await {
+                        _ = hub.update_in(cx, |hub, window, cx| {
+                            hub.apply(args, window, cx);
+                            window.activate_window();
+                        });
+                    }
+                })
+                .detach();
+                Hub {
+                    page,
+                    apps,
+                    appearance: cx.new(|cx| AppearancePage::new(prefs.clone(), window, cx)),
+                    developer: cx.new(|cx| DeveloperPage::new(prefs.clone(), window, cx)),
+                    components: cx.new(|cx| ComponentsPage::new(&prefix, cx)),
+                    about: cx.new(|_| AboutPage::new(&prefix)),
+                }
             });
+            let first = std::mem::take(&mut *pending.borrow_mut());
+            hub.update(cx, |hub, cx| hub.apply(first, window, cx));
             window.on_next_frame(move |_, _| {
                 eprintln!("hub: first frame after {:?}", started.elapsed());
             });
@@ -279,7 +378,7 @@ mod tests {
             parse(&["--install", "a b.apk"]).map(|a| a.install),
             Ok(Some(PathBuf::from("a b.apk")))
         );
-        assert!(parse(&["--install"]).is_err());
+        assert_eq!(parse(&["--install"]), Ok(Args::default()));
         assert!(parse(&["--install", "a.apk", "--install", "b.apk"]).is_err());
         assert!(parse(&["a.apk"]).is_err());
     }
@@ -307,5 +406,18 @@ mod tests {
         let both = parse(&["--install", "a.apk", "--page", "developer"]).unwrap();
         assert_eq!(both.install, Some(PathBuf::from("a.apk")));
         assert_eq!(both.page, Some((Page::Developer, None)));
+    }
+
+    #[test]
+    fn message_round_trips() {
+        for args in [
+            &["--install", "/a b.apk", "--page", "app:com.x"][..],
+            &["--page", "developer"],
+            &[],
+        ] {
+            let parsed = parse(args).unwrap();
+            let again = parse_args(message(&parsed).iter().map(OsString::from)).unwrap();
+            assert_eq!(again, parsed);
+        }
     }
 }

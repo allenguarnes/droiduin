@@ -1,0 +1,21 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="compose" android:enabled="true"
+        android:icon="@drawable/ic_compose" android:shortcutShortLabel="@string/compose_short"
+        android:shortcutLongLabel="@string/compose_long">
+        <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="com.example.intents"
+            android:targetClass="com.example.intents.ViewActivity"
+            android:data="myscheme://compose">
+            <extra android:name="s" android:value="from-shortcut" />
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="off" android:enabled="false"
+        android:shortcutShortLabel="@string/off">
+        <intent android:action="android.intent.action.VIEW" android:data="myscheme://off" />
+    </shortcut>
+    <shortcut android:shortcutId="new note" android:shortcutShortLabel="@string/note">
+        <intent android:action="com.example.intents.NOTE"
+            android:targetPackage="com.example.intents"
+            android:targetClass="com.example.intents.MainActivity" />
+    </shortcut>
+</shortcuts>

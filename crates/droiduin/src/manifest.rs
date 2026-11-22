@@ -1,5 +1,6 @@
 //! What the launcher and the installer need from an APK's binary `AndroidManifest.xml`:
-//! the package, version, launcher activity, theme, label, icons and app category.
+//! the package, version, launcher activity, theme, label, icons and app category, the
+//! desktop handlers its VIEW intent filters ask for, and its static shortcuts resource.
 //!
 //! Attribute ids are from AOSP `frameworks/base/core/res/res/values/public.xml`; an
 //! attribute is found by id first, then by name in the android namespace.
@@ -17,6 +18,10 @@ const ATTR_LABEL: u32 = 0x0101_0001;
 const ATTR_ICON: u32 = 0x0101_0002;
 const ATTR_NAME: u32 = 0x0101_0003;
 const ATTR_ENABLED: u32 = 0x0101_000e;
+const ATTR_EXPORTED: u32 = 0x0101_0010;
+const ATTR_RESOURCE: u32 = 0x0101_0025;
+const ATTR_MIME_TYPE: u32 = 0x0101_0026;
+const ATTR_SCHEME: u32 = 0x0101_0027;
 const ATTR_TARGET_ACTIVITY: u32 = 0x0101_0202;
 const ATTR_VERSION_CODE: u32 = 0x0101_021b;
 const ATTR_VERSION_NAME: u32 = 0x0101_021c;
@@ -24,6 +29,12 @@ const ATTR_ROUND_ICON: u32 = 0x0101_052c;
 const ATTR_APP_CATEGORY: u32 = 0x0101_0545;
 const ACTION_MAIN: &str = "android.intent.action.MAIN";
 const CATEGORY_LAUNCHER: &str = "android.intent.category.LAUNCHER";
+const ACTION_VIEW: &str = "android.intent.action.VIEW";
+const CATEGORY_DEFAULT: &str = "android.intent.category.DEFAULT";
+const META_SHORTCUTS: &str = "android.app.shortcuts";
+/// Web links stay with the user's browser: browser-like apps claim them, and an Android app
+/// should not compete for them.
+const WEB_SCHEMES: [&str; 2] = ["http", "https"];
 
 /// Class names are fully qualified.
 #[derive(Debug, PartialEq)]
@@ -49,6 +60,35 @@ pub struct Manifest {
     pub round_icon: u32,
     /// `<application android:appCategory>` (`ApplicationInfo.CATEGORY_*`), if set.
     pub category: Option<i32>,
+    /// Desktop `MimeType=` values for the VIEW intent filters of enabled, exported
+    /// activities, sorted: `x-scheme-handler/<scheme>` and MIME types (see [`filter_handlers`]).
+    pub handlers: Vec<String>,
+    /// What those filters asked for that is not a handler (web schemes, wildcard types).
+    pub skipped_handlers: Vec<String>,
+    /// The `android.app.shortcuts` XML resource of the launcher activity, 0 if none.
+    pub shortcuts: u32,
+}
+
+/// The `<activity>` or `<activity-alias>` being read.
+struct Component {
+    /// The activity it launches.
+    target: String,
+    enabled: bool,
+    exported: Option<bool>,
+    launcher: bool,
+    looks: Looks,
+    shortcuts: u32,
+}
+
+/// The `<intent-filter>` being read.
+#[derive(Default)]
+struct Filter {
+    main: bool,
+    launcher: bool,
+    view: bool,
+    default: bool,
+    schemes: Vec<String>,
+    types: Vec<String>,
 }
 
 /// `android:theme`, `android:label` and the icons of an `<application>` or `<activity>`.
@@ -107,11 +147,10 @@ impl Manifest {
         let mut application = None;
         let mut category = None;
         let mut app_looks = Looks::default();
-        let mut activity: Option<(String, Looks)> = None;
-        // The <activity> or <activity-alias> being read: (launch target, enabled, is
-        // launcher, looks).
-        let mut component: Option<(String, bool, bool, Looks)> = None;
-        let (mut has_main, mut has_launcher) = (false, false);
+        let mut activity: Option<(String, Looks, u32)> = None;
+        let mut component: Option<Component> = None;
+        let mut filter = Filter::default();
+        let (mut handlers, mut skipped) = (Vec::new(), Vec::new());
         loop {
             match p.next()? {
                 Event::EndDocument => break,
@@ -144,36 +183,64 @@ impl Manifest {
                             };
                             let target = string_attr(&p, attr.0, attr.1)?
                                 .ok_or_else(|| format!("<{name}> without android:{}", attr.1))?;
-                            component = Some((
-                                qualify(pkg, &target),
-                                enabled(&p)?,
-                                false,
-                                Looks::read(&p)?,
-                            ));
+                            component = Some(Component {
+                                target: qualify(pkg, &target),
+                                enabled: enabled(&p)?,
+                                exported: bool_attr(&p, ATTR_EXPORTED, "exported")?,
+                                launcher: false,
+                                looks: Looks::read(&p)?,
+                                shortcuts: 0,
+                            });
                         }
-                        (4, "intent-filter") => (has_main, has_launcher) = (false, false),
+                        (4, "meta-data") => {
+                            if string_attr(&p, ATTR_NAME, "name")?.as_deref()
+                                == Some(META_SHORTCUTS)
+                                && let Some(c) = component.as_mut()
+                            {
+                                c.shortcuts =
+                                    reference_attr(&p, ATTR_RESOURCE, "resource")?.unwrap_or(0);
+                            }
+                        }
+                        (4, "intent-filter") => filter = Filter::default(),
                         (5, "action") => {
-                            has_main |=
-                                string_attr(&p, ATTR_NAME, "name")?.as_deref() == Some(ACTION_MAIN)
+                            let action = string_attr(&p, ATTR_NAME, "name")?;
+                            filter.main |= action.as_deref() == Some(ACTION_MAIN);
+                            filter.view |= action.as_deref() == Some(ACTION_VIEW);
                         }
                         (5, "category") => {
-                            has_launcher |= string_attr(&p, ATTR_NAME, "name")?.as_deref()
-                                == Some(CATEGORY_LAUNCHER)
+                            let category = string_attr(&p, ATTR_NAME, "name")?;
+                            filter.launcher |= category.as_deref() == Some(CATEGORY_LAUNCHER);
+                            filter.default |= category.as_deref() == Some(CATEGORY_DEFAULT);
+                        }
+                        (5, "data") => {
+                            if let Some(scheme) = string_attr(&p, ATTR_SCHEME, "scheme")? {
+                                filter.schemes.push(scheme.to_ascii_lowercase());
+                            }
+                            if let Some(t) = string_attr(&p, ATTR_MIME_TYPE, "mimeType")? {
+                                filter.types.push(t.to_ascii_lowercase());
+                            }
                         }
                         _ => {}
                     }
                 }
                 Event::EndTag => match (p.depth(), p.name()?.map(|n| n.to_string()).as_deref()) {
-                    (4, Some("intent-filter")) if has_main && has_launcher => {
-                        if let Some(c) = component.as_mut() {
-                            c.2 = true;
+                    (4, Some("intent-filter")) => {
+                        let Some(c) = component.as_mut() else {
+                            continue;
+                        };
+                        c.launcher |= filter.main && filter.launcher;
+                        // A component with filters is exported unless it says otherwise.
+                        if filter.view && filter.default && c.enabled && c.exported != Some(false) {
+                            filter_handlers(&filter, &mut handlers, &mut skipped);
                         }
                     }
                     (3, Some("activity" | "activity-alias")) => {
-                        if let Some((target, true, true, looks)) = component.take()
+                        if let Some(c) = component.take()
+                            && c.enabled
+                            && c.launcher
                             && activity.is_none()
                         {
-                            activity = Some((target, looks));
+                            activity = Some((c.target, c.looks, c.shortcuts));
                         }
                     }
                     _ => {}
@@ -181,11 +248,15 @@ impl Manifest {
                 _ => {}
             }
         }
+        for list in [&mut handlers, &mut skipped] {
+            list.sort();
+            list.dedup();
+        }
         let package = package.ok_or("<manifest> has no package")?;
         if !is_valid_package(&package) {
             return Err(format!("invalid package name {package:?}").into());
         }
-        let (activity, looks) =
+        let (activity, looks, shortcuts) =
             activity.ok_or("no enabled activity with a MAIN/LAUNCHER intent filter")?;
         let looks = looks.or(app_looks);
         Ok(Manifest {
@@ -198,13 +269,45 @@ impl Manifest {
             icon: looks.icon.unwrap_or(0),
             round_icon: looks.round_icon.unwrap_or(0),
             category,
+            handlers,
+            skipped_handlers: skipped,
+            shortcuts,
             package,
         })
     }
 }
 
+/// The desktop handlers of one VIEW + DEFAULT intent filter. Desktop launches deliver a
+/// `file://` URI (with its MIME type) or a URI of the handled scheme (without one), so: MIME
+/// types for filters that take `file:` data (no scheme, or `file`), and
+/// `x-scheme-handler/<scheme>` for filters without MIME types. Web schemes are never claimed
+/// (see [`WEB_SCHEMES`]); `file` and `content` are no scheme handlers; wildcard types
+/// (`image/*`) are not in the desktop's MIME database, so they are skipped too.
+fn filter_handlers(filter: &Filter, out: &mut Vec<String>, skipped: &mut Vec<String>) {
+    let takes_files = filter.schemes.is_empty() || filter.schemes.iter().any(|s| s == "file");
+    if takes_files {
+        for t in &filter.types {
+            if t.contains('*') || !t.contains('/') {
+                skipped.push(t.clone());
+            } else {
+                out.push(t.clone());
+            }
+        }
+    }
+    if !filter.types.is_empty() {
+        return;
+    }
+    for scheme in &filter.schemes {
+        if WEB_SCHEMES.contains(&scheme.as_str()) {
+            skipped.push(scheme.clone());
+        } else if !matches!(scheme.as_str(), "file" | "content") {
+            out.push(format!("x-scheme-handler/{scheme}"));
+        }
+    }
+}
+
 /// The index of `android:<name>` (found by resource id, else by name).
-fn attr_index(p: &XmlParser, res_id: u32, name: &str) -> Result<Option<usize>> {
+pub(crate) fn attr_index(p: &XmlParser, res_id: u32, name: &str) -> Result<Option<usize>> {
     Ok(match p.find_attribute_by_id(res_id) {
         Some(i) => Some(i),
         None => p.find_attribute(Some(ANDROID_NS), name)?,
@@ -212,7 +315,7 @@ fn attr_index(p: &XmlParser, res_id: u32, name: &str) -> Result<Option<usize>> {
 }
 
 /// The string value of `android:<name>`.
-fn string_attr(p: &XmlParser, res_id: u32, name: &str) -> Result<Option<String>> {
+pub(crate) fn string_attr(p: &XmlParser, res_id: u32, name: &str) -> Result<Option<String>> {
     Ok(attr_index(p, res_id, name)?
         .map(|i| attr_string(p, i))
         .transpose()?
@@ -220,7 +323,7 @@ fn string_attr(p: &XmlParser, res_id: u32, name: &str) -> Result<Option<String>>
 }
 
 /// `android:<name>` as a nonzero resource reference.
-fn reference_attr(p: &XmlParser, res_id: u32, name: &str) -> Result<Option<u32>> {
+pub(crate) fn reference_attr(p: &XmlParser, res_id: u32, name: &str) -> Result<Option<u32>> {
     Ok(attr_index(p, res_id, name)?
         .and_then(|i| p.attribute(i))
         .and_then(|a| match a.value.typed() {
@@ -241,7 +344,7 @@ fn int_attr(p: &XmlParser, res_id: u32, name: &str) -> Result<Option<i64>> {
     })
 }
 
-fn attr_string(p: &XmlParser, i: usize) -> Result<Option<String>> {
+pub(crate) fn attr_string(p: &XmlParser, i: usize) -> Result<Option<String>> {
     let Some(attr) = p.attribute(i) else {
         return Ok(None);
     };
@@ -252,6 +355,16 @@ fn attr_string(p: &XmlParser, i: usize) -> Result<Option<String>> {
         Typed::String(idx) => Some(p.strings().get(idx)?.to_string()),
         _ => None,
     })
+}
+
+/// `android:<name>` as a literal boolean.
+pub(crate) fn bool_attr(p: &XmlParser, res_id: u32, name: &str) -> Result<Option<bool>> {
+    Ok(attr_index(p, res_id, name)?
+        .and_then(|i| p.attribute(i))
+        .and_then(|a| match a.value.typed() {
+            Typed::Boolean(b) => Some(b),
+            _ => None,
+        }))
 }
 
 /// `android:enabled`: false only for a literal `false` (a resource reference counts as enabled).
@@ -271,7 +384,7 @@ pub fn is_valid_package(name: &str) -> bool {
 }
 
 /// Manifest class names: `.Foo` and `Foo` (no dot) are relative to the package.
-fn qualify(package: &str, name: &str) -> String {
+pub(crate) fn qualify(package: &str, name: &str) -> String {
     if name.starts_with('.') {
         format!("{package}{name}")
     } else if !name.contains('.') {
@@ -284,6 +397,44 @@ fn qualify(package: &str, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn handlers(schemes: &[&str], types: &[&str]) -> (Vec<String>, Vec<String>) {
+        let filter = Filter {
+            schemes: schemes.iter().map(|s| s.to_string()).collect(),
+            types: types.iter().map(|s| s.to_string()).collect(),
+            ..Filter::default()
+        };
+        let (mut out, mut skipped) = (Vec::new(), Vec::new());
+        filter_handlers(&filter, &mut out, &mut skipped);
+        (out, skipped)
+    }
+
+    #[test]
+    fn maps_view_filters_to_handlers() {
+        let none: Vec<String> = Vec::new();
+        assert_eq!(
+            handlers(&["myscheme", "https", "http"], &[]),
+            (
+                vec!["x-scheme-handler/myscheme".into()],
+                vec!["https".into(), "http".into()]
+            )
+        );
+        assert_eq!(
+            handlers(&[], &["text/plain", "image/*"]),
+            (vec!["text/plain".into()], vec!["image/*".into()])
+        );
+        assert_eq!(
+            handlers(&["file"], &["application/pdf"]).0,
+            ["application/pdf"]
+        );
+        // content: only: desktop files arrive as file:// URIs, which would not match.
+        assert_eq!(
+            handlers(&["content"], &["application/pdf"]),
+            (none.clone(), none.clone())
+        );
+        // A scheme with a type needs a typed intent, which scheme launches lack.
+        assert_eq!(handlers(&["geo"], &["text/plain"]), (none.clone(), none));
+    }
 
     #[test]
     fn qualifies_relative_class_names() {
