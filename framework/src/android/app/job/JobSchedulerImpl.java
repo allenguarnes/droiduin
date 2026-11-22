@@ -355,12 +355,15 @@ public final class JobSchedulerImpl extends JobScheduler {
             }
         }
 
-        /** {@link JobService#jobFinished}: from any thread; the rest runs on the main thread. */
+        /**
+         * {@link JobService#jobFinished}: from any thread, always asynchronous as on Android
+         * (a caller iterating listeners must not see {@code onDestroy} run inside its call).
+         */
         void finish(boolean reschedule) {
-            if (Looper.myLooper() != sHandler.getLooper()) {
-                sHandler.post(() -> finish(reschedule));
-                return;
-            }
+            sHandler.post(() -> finishNow(reschedule));
+        }
+
+        private void finishNow(boolean reschedule) {
             synchronized (sLock) {
                 if (mDone) {
                     return;
