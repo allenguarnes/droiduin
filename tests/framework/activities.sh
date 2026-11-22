@@ -1,0 +1,125 @@
+#!/bin/sh
+# End-to-end activity stack test: builds the activities test APK and runs it headless. The
+# app scripts itself (explicit start for a result, implicit start, singleTop, CLEAR_TOP,
+# Back) and logs each lifecycle step; the log must show Android's order. Also checks Java
+# resources and ServiceLoader from the APK, and that the started-Activity count seen by
+# ActivityLifecycleCallbacks (as ProcessLifecycleOwner counts) never drops to zero midway.
+# Then a live phase in a headless cage (wl-inject): a click on Main starts Second in the same
+# window (its color replaces Main's), Escape goes back to Main (its color again), and Escape
+# on Main ends the app.
+set -eu
+cd "$(dirname "$0")/../.."
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+sh tests/apks/activities/build.sh > /dev/null
+cargo build -q -p droiduin -p wl-inject
+
+root=target/framework-tests/activities
+rm -rf "$root"
+log=$(DROIDUIN_ROOT=$root timeout 60 target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 \
+    tests/apks/activities/build/activities.apk 2>&1) || {
+    echo "FAIL: droiduin run exited nonzero:" >&2
+    echo "$log" >&2
+    exit 1
+}
+
+got=$(echo "$log" | grep '^D/Acts: ' | sed 's/^D\/Acts: //' || true)
+want='resources sql=CREATE TABLE habits (id INTEGER); service=hello manifest=null dex=null
+Main.onCreate root=true caller=null cmp=.MainActivity extra=null
+process started
+Main.onStart
+Main.onResume
+Main.onPause
+Second.onCreate root=false caller=.MainActivity cmp=.SecondActivity extra=result
+Second.onStart
+Second.onResume
+Main.onStop
+Second.onPause
+Main.onRestart
+Main.onStart
+Main.onActivityResult 7 -1 answer
+Main.onResume
+Second.onStop
+Second.onDestroy
+Main.onPause
+Third.onCreate root=false caller=null cmp=.ThirdActivity extra=implicit
+Third.onStart
+Third.onResume
+Main.onStop
+Third.onPause
+Third.onNewIntent extra=again
+Third.onResume
+Third.onPause
+Second.onCreate root=false caller=null cmp=.SecondActivity extra=clear
+Second.onStart
+Second.onResume
+Third.onStop
+Second.onPause
+Main.onRestart
+Main.onStart
+Main.onNewIntent extra=cleared
+Main.onResume
+Second.onStop
+Second.onDestroy
+Third.onDestroy
+Main.resolve https://example.org/third/1 -> com.example.activities/.ThirdActivity
+Main.resolve https://example.org/other -> android/com.android.internal.app.ResolverActivity
+Main.resolve content://nothing/here -> null
+Main.not found: No Activity found to handle Intent { act=com.example.activities.NOPE }
+Main.onPause
+Second.onCreate root=false caller=null cmp=.SecondActivity extra=back
+Second.onStart
+Second.onResume
+Main.onStop
+Second.onPause
+Main.onRestart
+Main.onStart
+Main.onResume
+Second.onStop
+Second.onDestroy
+Main.onPause
+process stopped
+Main.onStop
+Main.onDestroy'
+if [ "$got" != "$want" ]; then
+    echo "FAIL: activities log differs" >&2
+    printf '%s\n' "$want" > "$root/want.txt"
+    printf '%s\n' "$got" > "$root/got.txt"
+    diff -u "$root/want.txt" "$root/got.txt" >&2 || true
+    echo "full log:" >&2
+    echo "$log" >&2
+    exit 1
+fi
+
+live=$root/live
+mkdir -p "$live"
+cat > "$live/steps" <<'STEPS'
+wait-log "^D/Acts: Main.onResume$" 30000
+wait 500
+expect-pixel 200 200 #3060c0 8
+click 200 200
+wait-log "^D/Acts: Main.onStop$"
+wait 500
+expect-pixel 200 200 #c03030 8
+key Escape
+wait-log "^D/Acts: Second.onDestroy$"
+wait 500
+expect-pixel 200 200 #3060c0 8
+key Escape
+wait-log "^D/Acts: Main.onDestroy$"
+STEPS
+target/debug/wl-inject --size 480x800 --log "$live/app.log" --script "$live/steps" -- \
+    env DROIDUIN_ROOT="$live/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Ddroiduin.activities_live=1 \
+    tests/apks/activities/build/activities.apk || {
+    echo "FAIL: live phase: wl-inject failed; app log:" >&2
+    grep -v '\[INFO\]' "$live/app.log" >&2 || true
+    exit 1
+}
+if grep -q 'NotImplemented\|^Exception in thread' "$live/app.log"; then
+    echo "FAIL: live phase: framework gaps or uncaught exceptions:" >&2
+    grep -B2 -A6 'NotImplemented\|^Exception in thread' "$live/app.log" >&2
+    exit 1
+fi
+echo "ok: activities ($(echo "$got" | wc -l) steps; live: one window, click, Escape twice)"
