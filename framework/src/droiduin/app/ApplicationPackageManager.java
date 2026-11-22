@@ -373,6 +373,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.content.pm.ApplicationInfo getApplicationInfo(String p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException {
+        if (mPackageName.equals(p0)) return app();
         throw new NameNotFoundException(String.valueOf(p0));
     }
 
@@ -482,7 +483,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public String getNameForUid(int p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getNameForUid(int)");
+        return p0 == android.os.Process.myUid() ? mPackageName : null;
     }
 
     @Override
@@ -568,7 +569,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public String[] getPackagesForUid(int p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getPackagesForUid(int)");
+        // Only this app is installed under its uid; other uids are unknown.
+        return p0 == android.os.Process.myUid() ? new String[] {mPackageName} : null;
     }
 
     @Override

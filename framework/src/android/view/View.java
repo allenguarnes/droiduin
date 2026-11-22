@@ -1677,6 +1677,14 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     // Drawing
 
     public void invalidate() {
+        invalidateInternal();
+    }
+
+    /**
+     * Not virtual: the dirty-rect overloads land here, as on Android, so an app's
+     * {@code invalidate()} override that invalidates a drawable does not recurse.
+     */
+    private void invalidateInternal() {
         if (mAttachInfo != null && (isShownForDraw() || (mPrivateFlags & PFLAG_DRAWN) != 0)) {
             mPrivateFlags |= PFLAG_INVALIDATED;
             mAttachInfo.root.invalidate();
@@ -1688,11 +1696,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     public void invalidate(int l, int t, int r, int b) {
-        invalidate();
+        invalidateInternal();
     }
 
     @Deprecated public void invalidate(android.graphics.Rect dirty) {
-        invalidate();
+        invalidateInternal();
     }
 
     public void postInvalidate() {

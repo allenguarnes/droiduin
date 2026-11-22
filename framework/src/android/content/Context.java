@@ -236,7 +236,7 @@ public abstract class Context {
     public abstract java.io.File getDataDir();
     public abstract java.io.File getDatabasePath(String p0);
     public int getDeviceId() {
-        throw new droiduin.NotImplemented("android.content.Context#getDeviceId()");
+        return DEVICE_ID_DEFAULT;
     }
     public abstract java.io.File getDir(String p0, int p1);
     public android.view.Display getDisplay() {
@@ -330,7 +330,7 @@ public abstract class Context {
         getApplicationContext().registerComponentCallbacks(callback);
     }
     public void registerDeviceIdChangeListener(java.util.concurrent.Executor p0, java.util.function.IntConsumer p1) {
-        throw new droiduin.NotImplemented("android.content.Context#registerDeviceIdChangeListener(java.util.concurrent.Executor,java.util.function.IntConsumer)");
+        // The device id never changes (there are no virtual devices): nothing to report.
     }
     public abstract android.content.Intent registerReceiver(android.content.BroadcastReceiver p0, android.content.IntentFilter p1);
     public abstract android.content.Intent registerReceiver(android.content.BroadcastReceiver p0, android.content.IntentFilter p1, int p2);
@@ -393,7 +393,7 @@ public abstract class Context {
         getApplicationContext().unregisterComponentCallbacks(callback);
     }
     public void unregisterDeviceIdChangeListener(java.util.function.IntConsumer p0) {
-        throw new droiduin.NotImplemented("android.content.Context#unregisterDeviceIdChangeListener(java.util.function.IntConsumer)");
+
     }
     public abstract void unregisterReceiver(android.content.BroadcastReceiver p0);
     public void updateServiceGroup(android.content.ServiceConnection p0, int p1, int p2) {
