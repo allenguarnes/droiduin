@@ -25,17 +25,24 @@ use std::{
 };
 
 use jni::{JNIEnv, JavaVM, objects::JValue};
-use prefix::{Prefix, packages};
+use prefix::{
+    Prefix,
+    instance::{self, Instance},
+    packages,
+};
 
 use crate::{
     Result, USAGE, cds, exec, install, jvm,
     jvm::JvmClassInfo,
-    live_settings,
+    launch, live_settings,
     manifest::{self, Manifest},
+    shortcuts,
     translate::AppJar,
 };
 
 const LAUNCHER_CLASS: &str = "droiduin/app/Launcher";
+/// `prefix::instance` name of the app process, in its data dir.
+const LAUNCH_SOCKET: &str = ".droiduin_launch";
 
 /// `--framework`, `--vm` and `-J` options shared by `run` and `install`, then the rest.
 pub(crate) struct VmArgs {
@@ -75,10 +82,27 @@ pub fn run(args: &[String]) -> Result<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
     let (vm_args, rest) = VmArgs::parse(args)?;
-    let [target] = rest else {
+    let [target, intent_opts @ ..] = rest else {
         return Err(USAGE.into());
     };
+    let mut intent = launch::Intent::parse(intent_opts)?;
     let prefix = Prefix::from_env()?;
+    let apk = resolve_target(&prefix, target)?;
+    let manifest = Manifest::read(&apk)?;
+    let data_dir = prefix.data_dir(&manifest.package);
+    if let Some(id) = &intent.shortcut {
+        intent.args = shortcuts::intent(&apk, &data_dir, id)?;
+    }
+    // One process per package: a running one gets the intent instead.
+    let mut message = vec![env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default()];
+    message.extend(intent.args.iter().cloned());
+    let primary = match instance::claim(&data_dir, LAUNCH_SOCKET, &message)? {
+        Instance::Primary(p) => p,
+        Instance::Forwarded(reply) => {
+            eprintln!("I/droiduin: {} is running: {reply}", manifest.package);
+            return Ok(());
+        }
+    };
     let t0 = Instant::now();
     match android_paths(&prefix.root) {
         Ok(()) => eprintln!(
@@ -89,11 +113,7 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     let settings = live_settings::start(&prefix.root);
     let framework = prefix.framework_dir(vm_args.framework.as_deref())?;
-    let apk = resolve_target(&prefix, target)?;
-    let manifest = Manifest::read(&apk)?;
     let app_dir = prefix.app_dir(&manifest.package);
-    let data_dir = prefix.data_dir(&manifest.package);
-    fs::create_dir_all(&data_dir)?;
 
     let mut jar = AppJar::check(&apk, &app_dir)?;
     let archive = app_dir.join("app.jsa");
@@ -159,7 +179,7 @@ pub fn run(args: &[String]) -> Result<()> {
         t0.elapsed().as_micros()
     );
 
-    let launcher_args = [
+    let mut launcher_args = vec![
         manifest.package,
         manifest.activity,
         apk.canonicalize()?.display().to_string(),
@@ -169,8 +189,10 @@ pub fn run(args: &[String]) -> Result<()> {
         manifest.label,
         jar.path.display().to_string(),
     ];
+    launcher_args.extend(intent.args);
     let launcher_args: Vec<&String> = launcher_args.iter().collect();
     let mut env = vm.get_env()?;
+    launch::serve(primary, env.get_java_vm()?);
     live_settings::attach_vm(env.get_java_vm()?);
     exec::run_main(&mut env, LAUNCHER_CLASS, &launcher_args)?;
     exit_vm(&mut env)

@@ -11,6 +11,7 @@ mod ffmpeg;
 mod geoclue;
 mod install;
 mod jvm;
+mod launch;
 mod live_settings;
 mod manifest;
 mod mpris;
@@ -18,6 +19,7 @@ mod natives;
 mod ndk;
 mod run;
 mod setup;
+mod shortcuts;
 mod translate;
 mod webview;
 
@@ -33,9 +35,15 @@ const USAGE: &str = "usage:
   droiduin install [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <app.apk>
   droiduin list
   droiduin run [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <package|app.apk>
+      [--action <A>] [--data <uri|path>] [--type <mime>] [--component <class>]
+      [--extra|--ei|--el|--ez <key>=<value>]... [--view <uri|path>] [--shortcut <id>]
   droiduin setup [--framework <dir>]
   droiduin translate [--classpath <framework.jar>] <input.apk|.jar|.dex> <output.jar>
   droiduin uninstall [--keep-data] <package>
+
+run starts the app with that intent (an action without a dot is android.intent.action.<A>;
+--view is --action VIEW --data; --ei/--el/--ez are int/long/boolean extras), or hands it to
+the app's running process; with no intent, a running app's window is raised.
 
 The prefix is $DROIDUIN_ROOT (default ~/.droiduin); desktop entries and icons go to
 $XDG_DATA_HOME (default ~/.local/share).
@@ -57,6 +65,8 @@ fn main() {
         Some("cds-base") => cds::build_base(&args[1..]),
         Some("clear-data") => install::clear_data(&args[1..]),
         Some("demo-window") => display::demo::run(&args[1..]),
+        // Internal: the framework runs it when the app's shortcuts change.
+        Some("desktop-entry") => install::desktop_entry(&args[1..]),
         Some("exec") => exec::run(&args[1..]),
         Some("exec-native") => ndk::exec::run(&args[1..]),
         Some("install") => install::install(&args[1..]),

@@ -37,6 +37,11 @@ import java.util.List;
  * <p>The task has one window ({@link droiduin.display.Window}): the resumed Activity's decor
  * is swapped into it, so starting an Activity opens no new toplevel, but asks the compositor
  * to focus the window if it lacks focus. Closing the window finishes the whole task.
+ *
+ * <p>Intents from outside the app (a later {@code droiduin run}, see {@link Launcher}) start
+ * like the app's own, but only its own activities handle them. Focus requests may carry an
+ * xdg-activation token from the desktop ({@link #offerActivationToken}): one a later launch
+ * or a notification action brought, valid for {@link #TOKEN_MS}.
  */
 public final class ActivityTask {
     /** {@code Activity.getTaskId()}: there is one task. */
@@ -44,7 +49,13 @@ public final class ActivityTask {
     /** How long the main loop may stay busy after the last Activity is destroyed. */
     private static final long END_DEADLINE_MS = 1000;
 
+    /** How long an offered activation token is used for the next focus request. */
+    private static final long TOKEN_MS = 10_000;
+
     private static ActivityTask sCurrent;
+    /** The desktop's activation token for the next focus request; guarded by the class. */
+    private static String sToken;
+    private static long sTokenTime;
 
     private final String mPackageName;
     private final ApplicationPackageManager mPackageManager;
@@ -107,6 +118,64 @@ public final class ActivityTask {
         mTemplate = first;
         mStack.add(first);
         first.launchOrThrow();
+    }
+
+    /**
+     * An intent from outside the app, on the main thread: started as {@code startActivity}
+     * from a non-Activity context when the app's own activities handle it, else only the window
+     * is raised. {@code token} is the launcher's activation token, or null.
+     */
+    void startExternal(Intent intent, String token) {
+        offerActivationToken(token);
+        if (mPackageManager.queryOwn(intent, PackageManager.MATCH_DEFAULT_ONLY).isEmpty()) {
+            android.util.Log.w("ActivityTask", "No activity of " + mPackageName + " handles "
+                    + intent);
+            activate();
+            return;
+        }
+        start(null, new Intent[] {intent}, -1);
+    }
+
+    /** A later launch without an intent: focus the window. */
+    void raise(String token) {
+        offerActivationToken(token);
+        activate();
+    }
+
+    /**
+     * {@code token}, an xdg-activation token from the desktop (a notification action's, or a
+     * later launch's), for the next focus request within {@link #TOKEN_MS}; null does nothing.
+     */
+    public static void offerActivationToken(String token) {
+        if (token != null && !token.isEmpty()) {
+            synchronized (ActivityTask.class) {
+                sToken = token;
+                sTokenTime = android.os.SystemClock.uptimeMillis();
+            }
+        }
+    }
+
+    /** The offered activation token if still fresh, once; else null. */
+    private static String takeActivationToken() {
+        synchronized (ActivityTask.class) {
+            String token = sToken;
+            sToken = null;
+            boolean fresh = android.os.SystemClock.uptimeMillis() - sTokenTime < TOKEN_MS;
+            return fresh ? token : null;
+        }
+    }
+
+    /** Asks the compositor to focus the window (a no-op while it has focus). */
+    private void activate() {
+        String token = takeActivationToken();
+        if (token != null) {
+            android.util.Log.i("ActivityTask", "activation token " + token);
+        }
+        if (mWindow != null) {
+            // ponytail: the window asks with a token for its latest input serial; requesting
+            // with the desktop's token needs a token-taking Window.requestActivation.
+            mWindow.requestActivation();
+        }
     }
 
     /** What closing the window does: finish every Activity, from the loop. */
@@ -272,11 +341,9 @@ public final class ActivityTask {
             public void run() {
                 mPendingLaunches--;
                 launch(caller, resolved, infos, requestCode);
-                // Started from input in another window, or a notification action: ask for
-                // focus (a no-op while the window has it).
-                if (mWindow != null) {
-                    mWindow.requestActivation();
-                }
+                // Started from input in another window, a notification action or a later
+                // launch: ask for focus (a no-op while the window has it).
+                activate();
             }
         });
     }

@@ -2,8 +2,13 @@
 //! `.desktop` entry in `$XDG_DATA_HOME/applications/` and hicolor theme icons in
 //! `$XDG_DATA_HOME/icons/` (default `~/.local/share`).
 //!
-//! Specs: Desktop Entry Specification 1.5 (value escaping, the `Exec` quoting rules) and the
-//! Icon Theme Specification (`hicolor/<size>x<size>/apps/<name>.png`).
+//! An app's entry also lists the URI schemes and MIME types it handles (`MimeType=`, with
+//! `Exec` taking `--view %u`), never as the default handler (no `mimeapps.list` change), and
+//! its shortcuts as desktop actions (`Actions=`, `[Desktop Action <id>]`).
+//!
+//! Specs: Desktop Entry Specification 1.5 (value escaping, the `Exec` quoting rules, field
+//! codes, additional actions) and the Icon Theme Specification
+//! (`hicolor/<size>x<size>/apps/<name>.png`).
 
 use std::{
     env, fs, io,
@@ -42,19 +47,37 @@ pub fn entry_path(data_home: &Path, package: &str) -> PathBuf {
 }
 
 pub fn icon_path(data_home: &Path, package: &str, size: u32) -> PathBuf {
+    named_icon_path(data_home, &app_id(package), size)
+}
+
+/// The hicolor PNG of icon `name` at `size`.
+pub fn named_icon_path(data_home: &Path, name: &str, size: u32) -> PathBuf {
     data_home
         .join(format!("icons/hicolor/{size}x{size}/apps"))
-        .join(format!("{}.png", app_id(package)))
+        .join(format!("{name}.png"))
 }
 
 /// What a desktop entry says about an app.
 pub struct Entry<'a> {
     pub package: &'a str,
     pub label: &'a str,
-    /// The command line: the program, then its arguments, unquoted.
+    /// The command line: the program, then its arguments, unquoted. With `handlers`,
+    /// `--view %u` follows.
     pub exec: &'a [String],
     /// `ApplicationInfo.CATEGORY_*` from the manifest, if any.
     pub category: Option<i32>,
+    /// `MimeType=` values: `x-scheme-handler/<scheme>` and MIME types.
+    pub handlers: &'a [String],
+    pub actions: &'a [Action],
+}
+
+/// A `[Desktop Action <id>]` group.
+pub struct Action {
+    /// The action identifier: ASCII letters, digits and `-`.
+    pub id: String,
+    pub name: String,
+    pub exec: Vec<String>,
+    pub icon: Option<String>,
 }
 
 impl Entry<'_> {
@@ -64,6 +87,9 @@ impl Entry<'_> {
         escape_value(self.label, &mut out);
         out.push_str("\nExec=");
         exec_value(self.exec, &mut out);
+        if !self.handlers.is_empty() {
+            out.push_str(" --view %u");
+        }
         out.push_str(&format!(
             "\nIcon={id}\nStartupWMClass={id}\nTerminal=false\n",
             id = app_id(self.package)
@@ -71,8 +97,37 @@ impl Entry<'_> {
         if let Some(categories) = self.category.and_then(categories) {
             out.push_str(&format!("Categories={categories}\n"));
         }
+        if !self.handlers.is_empty() {
+            out.push_str("MimeType=");
+            list_value(self.handlers.iter().map(String::as_str), &mut out);
+        }
+        if !self.actions.is_empty() {
+            out.push_str("Actions=");
+            list_value(self.actions.iter().map(|a| a.id.as_str()), &mut out);
+        }
+        for action in self.actions {
+            out.push_str(&format!("\n[Desktop Action {}]\nName=", action.id));
+            escape_value(&action.name, &mut out);
+            out.push_str("\nExec=");
+            exec_value(&action.exec, &mut out);
+            out.push('\n');
+            if let Some(icon) = &action.icon {
+                out.push_str(&format!("Icon={icon}\n"));
+            }
+        }
         out
     }
+}
+
+/// A `;`-terminated list value, its items escaped (`;` as `\;`). Ends the line.
+fn list_value<'a>(items: impl Iterator<Item = &'a str>, out: &mut String) {
+    for item in items {
+        let mut value = String::new();
+        escape_value(item, &mut value);
+        out.push_str(&value.replace(';', "\\;"));
+        out.push(';');
+    }
+    out.push('\n');
 }
 
 /// Freedesktop categories for an `ApplicationInfo.CATEGORY_*` value (main category first,
@@ -149,13 +204,6 @@ fn quote_arg(arg: &str) -> String {
     out
 }
 
-/// Writes the entry, then refreshes the desktop database if the tool is installed.
-pub fn install_entry(data_home: &Path, entry: &Entry) -> Result<()> {
-    write_entry(&entry_path(data_home, entry.package), &entry.format())?;
-    refresh(data_home);
-    Ok(())
-}
-
 /// Writes `text` to the `.desktop` file `path` (write then rename).
 pub fn write_entry(path: &Path, text: &str) -> Result<()> {
     fs::create_dir_all(path.parent().unwrap())?;
@@ -165,10 +213,23 @@ pub fn write_entry(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Removes the entry and icons of `package` (missing files are fine), then refreshes caches.
+/// Removes the entry and icons of `package` (shortcut icons too; missing files are fine),
+/// then refreshes caches.
 pub fn uninstall(data_home: &Path, package: &str) -> Result<()> {
-    let paths = std::iter::once(entry_path(data_home, package))
-        .chain(ICON_SIZES.iter().map(|&s| icon_path(data_home, package, s)));
+    let mut paths = vec![entry_path(data_home, package)];
+    let prefix = format!("{}.", app_id(package));
+    for size in ICON_SIZES {
+        let icon = icon_path(data_home, package, size);
+        paths.push(icon.clone());
+        let Ok(dir) = fs::read_dir(icon.parent().unwrap()) else {
+            continue;
+        };
+        for e in dir.flatten() {
+            if e.file_name().to_string_lossy().starts_with(&prefix) {
+                paths.push(e.path());
+            }
+        }
+    }
     for path in paths {
         match fs::remove_file(&path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
@@ -222,6 +283,8 @@ mod tests {
             label: "Calc",
             exec: &exec,
             category: Some(7),
+            handlers: &[],
+            actions: &[],
         };
         assert_eq!(
             entry.format(),
@@ -244,6 +307,8 @@ mod tests {
             label: "Two\nlines \\ ok",
             exec: &exec,
             category: None,
+            handlers: &[],
+            actions: &[],
         };
         let text = entry.format();
         assert!(text.contains("Name=Two\\nlines \\\\ ok\n"), "{text}");
@@ -253,6 +318,40 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("Categories="));
+    }
+
+    #[test]
+    fn formats_handlers_and_actions() {
+        let exec = ["droiduin".to_owned(), "run".to_owned(), "a.b".to_owned()];
+        let actions = [Action {
+            id: "new-20note".into(),
+            name: "New; note".into(),
+            exec: vec![
+                "droiduin".into(),
+                "run".into(),
+                "--shortcut".into(),
+                "new note".into(),
+            ],
+            icon: Some("droiduin-a.b.shortcut.new-20note".into()),
+        }];
+        let entry = Entry {
+            package: "a.b",
+            label: "A",
+            exec: &exec,
+            category: None,
+            handlers: &["x-scheme-handler/myscheme".into(), "text/plain".into()],
+            actions: &actions,
+        };
+        assert_eq!(
+            entry.format(),
+            "[Desktop Entry]\nType=Application\nVersion=1.5\nName=A\n\
+             Exec=droiduin run a.b --view %u\n\
+             Icon=droiduin-a.b\nStartupWMClass=droiduin-a.b\nTerminal=false\n\
+             MimeType=x-scheme-handler/myscheme;text/plain;\nActions=new-20note;\n\
+             \n[Desktop Action new-20note]\nName=New; note\n\
+             Exec=droiduin run --shortcut \"new note\"\n\
+             Icon=droiduin-a.b.shortcut.new-20note\n"
+        );
     }
 
     #[test]

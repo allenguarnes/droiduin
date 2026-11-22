@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Intents</string>
+    <string name="compose_short">Compose</string>
+    <string name="compose_long">Compose a message</string>
+    <string name="note">New note</string>
+    <string name="off">Off</string>
+</resources>

@@ -9,6 +9,9 @@
 //! its data dir is kept, and the translation and CDS archive are redone if the dex changed.
 //! The APK's signer certificates go to `data/app/<pkg>/signatures` ([`store_signers`]), where
 //! the framework's PackageManager reads them; signatures are parsed, never verified.
+//!
+//! `droiduin desktop-entry <pkg>` (internal: the framework runs it when the app's dynamic
+//! shortcuts change) rewrites an installed app's desktop entry, if it has one.
 
 use std::{
     env,
@@ -37,6 +40,7 @@ use crate::{
     manifest::{self, Manifest},
     natives,
     run::{VmArgs, app_vm},
+    shortcuts,
     translate::AppJar,
 };
 
@@ -79,27 +83,27 @@ pub fn install(args: &[String]) -> Result<()> {
     fs::create_dir_all(&data_dir)?;
     link_lib_dir(&app_dir.join("lib"), &data_dir)?;
 
-    // The entry runs whatever framework the prefix has at launch time (`droiduin setup`
-    // updates it), never the --framework dir this install happened to use.
-    let mut exec = desktop::launcher(&env::current_exe()?)?;
-    exec.extend(["run".to_owned(), package.clone()]);
     if vm_args.framework.is_some() && prefix.framework_dir(None).is_err() {
         eprintln!(
             "W/droiduin: {} has no framework yet: the menu entry needs `droiduin setup`",
             prefix.root.display()
         );
     }
-    desktop::install_entry(
-        &data_home,
-        &desktop::Entry {
-            package,
-            label: &label,
-            exec: &exec,
-            category: manifest.category,
-        },
-    )?;
-
     let base = app_dir.join("base.apk");
+    let text = entry_text(&prefix, &data_home, &manifest, &label, &base)?;
+    desktop::write_entry(&desktop::entry_path(&data_home, package), &text)?;
+    desktop::refresh(&data_home);
+    if !manifest.handlers.is_empty() {
+        println!("Opens {}", manifest.handlers.join(" "));
+    }
+    if !manifest.skipped_handlers.is_empty() {
+        println!(
+            "Not registered for {} (web links stay with the browser; wildcard types are not \
+             desktop MIME types)",
+            manifest.skipped_handlers.join(" ")
+        );
+    }
+
     packages::update(&prefix.packages_list(), |installed| {
         installed.retain(|p| &p.name != package);
         installed.push(Package {
@@ -118,6 +122,77 @@ pub fn install(args: &[String]) -> Result<()> {
         "Installed {package} {} ({label}), icon: {icon_source}",
         manifest.version_name
     );
+    Ok(())
+}
+
+/// The desktop entry of an installed app: launched through this binary with whatever
+/// framework the prefix has at launch time (`droiduin setup` updates it), never a
+/// `--framework` dir; its handlers; its shortcuts as actions (`run --shortcut <id>`).
+fn entry_text(
+    prefix: &Prefix,
+    data_home: &Path,
+    manifest: &Manifest,
+    label: &str,
+    base: &Path,
+) -> Result<String> {
+    let package = &manifest.package;
+    let mut exec = desktop::launcher(&env::current_exe()?)?;
+    exec.extend(["run".to_owned(), package.clone()]);
+    let found = shortcuts::all(base, manifest, &prefix.data_dir(package));
+    let found = found.unwrap_or_else(|e| {
+        eprintln!("W/droiduin: {package}: no shortcuts: {e}");
+        Vec::new()
+    });
+    let actions: Vec<desktop::Action> = found
+        .into_iter()
+        .map(|s| {
+            let icon = shortcuts::icon_name(package, &s.id);
+            let has_icon = s.icon != 0 && desktop::named_icon_path(data_home, &icon, 48).is_file();
+            let mut action_exec = exec.clone();
+            action_exec.extend(["--shortcut".to_owned(), s.id.clone()]);
+            desktop::Action {
+                id: shortcuts::action_id(&s.id),
+                name: s.label,
+                exec: action_exec,
+                icon: has_icon.then_some(icon),
+            }
+        })
+        .collect();
+    Ok(desktop::Entry {
+        package,
+        label,
+        exec: &exec,
+        category: manifest.category,
+        handlers: &manifest.handlers,
+        actions: &actions,
+    }
+    .format())
+}
+
+/// `droiduin desktop-entry <pkg>`: rewrites the desktop entry of an installed app that has
+/// one (its shortcuts changed); nothing for apps run from an APK or without an entry.
+pub fn desktop_entry(args: &[String]) -> Result<()> {
+    let [package] = args else {
+        return Err(USAGE.into());
+    };
+    if !manifest::is_valid_package(package) {
+        return Err(format!("invalid package name {package:?}").into());
+    }
+    let prefix = Prefix::from_env()?;
+    let data_home = desktop::data_home()?;
+    let path = desktop::entry_path(&data_home, package);
+    let installed = packages::read(&prefix.packages_list())?
+        .into_iter()
+        .find(|p| &p.name == package);
+    let (Some(installed), true) = (installed, path.is_file()) else {
+        return Ok(());
+    };
+    let base = PathBuf::from(&installed.apk);
+    let manifest = Manifest::read(&base)?;
+    let text = entry_text(&prefix, &data_home, &manifest, &installed.label, &base)?;
+    if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+        desktop::write_entry(&path, &text)?;
+    }
     Ok(())
 }
 
@@ -171,7 +246,49 @@ fn install_files(
         })
         .unwrap_or_default();
     let mut env = vm.get_env()?;
-    export_icons(&mut env, manifest, &base, &legacy, &icons)
+    let looks = Icon {
+        package,
+        label: &manifest.label,
+        icon: manifest.icon,
+        round_icon: manifest.round_icon,
+    };
+    let done = export_icons(&mut env, &looks, &base, &legacy, &icons)?;
+    export_shortcut_icons(&mut env, manifest, &base, &data_home);
+    Ok(done)
+}
+
+/// Renders the icons of the static shortcuts like app icons (see [`shortcuts::icon_name`]),
+/// into the app icons' directories. A shortcut whose icon fails keeps its action, without an icon.
+fn export_shortcut_icons(env: &mut JNIEnv, manifest: &Manifest, apk: &Path, data_home: &Path) {
+    let found = shortcuts::static_shortcuts(apk, manifest).unwrap_or_else(|e| {
+        eprintln!("W/droiduin: {}: no shortcuts: {e}", manifest.package);
+        Vec::new()
+    });
+    for s in found.iter().filter(|s| s.icon != 0) {
+        let name = shortcuts::icon_name(&manifest.package, &s.id);
+        let paths: Vec<PathBuf> = desktop::ICON_SIZES
+            .iter()
+            .map(|&size| desktop::named_icon_path(data_home, &name, size))
+            .collect();
+        let looks = Icon {
+            package: &manifest.package,
+            label: &s.label,
+            icon: s.icon,
+            round_icon: 0,
+        };
+        if let Err(e) = export_icons(env, &looks, apk, &[], &paths) {
+            eprintln!("W/droiduin: shortcut {}: no icon: {e}", s.id);
+        }
+    }
+}
+
+/// What `AppIcon.export` draws: an app's launcher icon or a shortcut's icon.
+struct Icon<'a> {
+    package: &'a str,
+    /// As `Launcher` takes labels: `@0x<id>`, else literal text.
+    label: &'a str,
+    icon: u32,
+    round_icon: u32,
 }
 
 pub fn uninstall(args: &[String]) -> Result<()> {
@@ -378,16 +495,16 @@ fn remove_dir(dir: &Path) -> Result<()> {
 /// [`desktop::ICON_SIZES`] entry). Returns the resolved label and which icon it drew.
 fn export_icons(
     env: &mut JNIEnv,
-    manifest: &Manifest,
+    looks: &Icon,
     apk: &Path,
     legacy: &[u8],
     icons: &[PathBuf],
 ) -> Result<(String, String)> {
     let result = (|| -> jni::errors::Result<(String, String)> {
         natives::register(env)?;
-        let package = JObject::from(env.new_string(&manifest.package)?);
+        let package = JObject::from(env.new_string(looks.package)?);
         let apk = JObject::from(env.new_string(apk.display().to_string())?);
-        let label = JObject::from(env.new_string(&manifest.label)?);
+        let label = JObject::from(env.new_string(looks.label)?);
         let legacy = JObject::from(env.byte_array_from_slice(legacy)?);
         let sizes = env.new_int_array(icons.len() as jsize)?;
         let sizes_vec: Vec<i32> = desktop::ICON_SIZES.iter().map(|&s| s as i32).collect();
@@ -408,8 +525,8 @@ fn export_icons(
                     JValue::Object(&package),
                     JValue::Object(&apk),
                     JValue::Object(&label),
-                    JValue::Int(manifest.icon as i32),
-                    JValue::Int(manifest.round_icon as i32),
+                    JValue::Int(looks.icon as i32),
+                    JValue::Int(looks.round_icon as i32),
                     JValue::Object(&legacy),
                     JValue::Object(&sizes),
                     JValue::Object(&paths),

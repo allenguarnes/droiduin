@@ -4,10 +4,16 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The app's shortcuts, in memory for the life of the process: dynamic shortcuts can be set,
- * added, updated, removed and listed (with AOSP's mandatory fields and per-activity limit).
- * There is no launcher to show them, so nothing is pinned or declared in the manifest (enabling
- * does nothing, disabling removes dynamic ones), pin requests are unsupported and usage reports
+ * The app's shortcuts: dynamic shortcuts can be set, added, updated, removed and listed (with
+ * AOSP's mandatory fields and per-activity limit), and shortcuts disabled and enabled again.
+ * The desktop shows them as actions of the app's desktop entry: the dynamic ones and the
+ * disabled ids persist in {@code <data dir>/.droiduin_shortcuts} (one record per line,
+ * tab-separated, {@code \\}, tab and newline escaped: {@code dynamic <id> <short label>
+ * <intent options>...} as {@link droiduin.app.Launcher#intentArgs} writes them, and
+ * {@code disabled <id>}), and each change runs {@code droiduin desktop-entry <package>}, which
+ * rewrites the entry with them and the manifest's static shortcuts. Only the last intent of a
+ * shortcut is kept, with its string, int, long and boolean extras; icons of dynamic
+ * shortcuts are not shown. Nothing is pinned, pin requests are unsupported and usage reports
  * are dropped.
  */
 public class ShortcutManager {
@@ -23,12 +29,24 @@ public class ShortcutManager {
 
     private static ShortcutManager sInstance;
 
+    /** Desktop entry rewrites run one at a time (each reads the store when it runs). */
+    private static final Object DESKTOP_ENTRY_LOCK = new Object();
+
     /** Dynamic shortcuts in publish order; guarded by {@code this}. */
     private final ArrayList<ShortcutInfo> mDynamic = new ArrayList<>();
+    /** Disabled shortcut ids; guarded by {@code this}. */
+    private final java.util.LinkedHashSet<String> mDisabled = new java.util.LinkedHashSet<>();
     private final float mDensity;
+    private final String mPackageName;
+    private final java.io.File mStore;
+    /** The store's text as last read or written; guarded by {@code this}. */
+    private String mStored = "";
 
     ShortcutManager(android.content.Context context) {
         mDensity = context.getResources().getDisplayMetrics().density;
+        mPackageName = context.getPackageName();
+        mStore = new java.io.File(context.getDataDir(), ".droiduin_shortcuts");
+        load(context);
     }
 
     /** The process-wide manager (the {@code shortcut} system service). */
@@ -58,23 +76,27 @@ public class ShortcutManager {
                 mDynamic.add(s.asDynamic(now));
             }
         }
+        persist();
         return true;
     }
 
     public android.content.Intent createShortcutResultIntent(android.content.pm.ShortcutInfo p0) {
         throw new droiduin.NotImplemented("android.content.pm.ShortcutManager#createShortcutResultIntent(android.content.pm.ShortcutInfo)");
     }
-    /** AOSP: disabled shortcuts leave the dynamic set (pinned ones would stay, disabled). */
-    public void disableShortcuts(List<String> shortcutIds) {
+    /** AOSP: disabled shortcuts leave the dynamic set; manifest ones leave the desktop. */
+    public synchronized void disableShortcuts(List<String> shortcutIds) {
+        mDisabled.addAll(shortcutIds);
         removeDynamicShortcuts(shortcutIds);
     }
 
     public void disableShortcuts(List<String> shortcutIds, CharSequence disabledMessage) {
-        removeDynamicShortcuts(shortcutIds);
+        disableShortcuts(shortcutIds);
     }
 
-    /** Re-enables pinned or manifest shortcuts, of which there are none here. */
-    public void enableShortcuts(List<String> shortcutIds) {
+    /** Shows disabled manifest shortcuts again. */
+    public synchronized void enableShortcuts(List<String> shortcutIds) {
+        mDisabled.removeAll(shortcutIds);
+        persist();
     }
 
     public synchronized List<ShortcutInfo> getDynamicShortcuts() {
@@ -130,10 +152,12 @@ public class ShortcutManager {
             mDynamic.remove(last);
         }
         mDynamic.add(shortcut.asDynamic(System.currentTimeMillis()));
+        persist();
     }
 
     public synchronized void removeAllDynamicShortcuts() {
         mDynamic.clear();
+        persist();
     }
 
     public synchronized void removeDynamicShortcuts(List<String> shortcutIds) {
@@ -143,6 +167,7 @@ public class ShortcutManager {
                 mDynamic.remove(at);
             }
         }
+        persist();
     }
 
     /** Long-lived shortcuts are kept only as dynamic ones here. */
@@ -171,6 +196,7 @@ public class ShortcutManager {
             }
             mDynamic.add(s.asDynamic(now));
         }
+        persist();
         return true;
     }
 
@@ -183,7 +209,106 @@ public class ShortcutManager {
                 mDynamic.set(at, s.asDynamic(now));
             }
         }
+        persist();
         return true;
+    }
+
+    /** Reads the store a previous run of the app left. */
+    private void load(android.content.Context context) {
+        try {
+            mStored = new String(java.nio.file.Files.readAllBytes(mStore.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8);
+        } catch (java.io.IOException e) {
+            return; // none yet
+        }
+        for (String line : mStored.split("\n")) {
+            String[] f = line.split("\t", -1);
+            for (int i = 0; i < f.length; i++) {
+                f[i] = unescape(f[i]);
+            }
+            if (f.length >= 3 && f[0].equals("dynamic")) {
+                android.content.Intent intent = droiduin.app.Launcher.parseIntent(mPackageName,
+                        f, 3);
+                mDynamic.add(new ShortcutInfo.Builder(context, f[1]).setShortLabel(f[2])
+                        .setIntent(intent).build().asDynamic(0));
+            } else if (f.length == 2 && f[0].equals("disabled")) {
+                mDisabled.add(f[1]);
+            }
+        }
+    }
+
+    /** Writes the store if it changed and has the desktop entry rewritten. */
+    private void persist() {
+        StringBuilder out = new StringBuilder();
+        for (ShortcutInfo s : mDynamic) {
+            out.append("dynamic\t").append(escape(s.getId())).append('\t')
+                    .append(escape(String.valueOf(s.getShortLabel())));
+            for (String arg : droiduin.app.Launcher.intentArgs(s.getIntent(), mPackageName)) {
+                out.append('\t').append(escape(arg));
+            }
+            out.append('\n');
+        }
+        for (String id : mDisabled) {
+            out.append("disabled\t").append(escape(id)).append('\n');
+        }
+        String text = out.toString();
+        if (text.equals(mStored)) {
+            return;
+        }
+        try {
+            java.io.File tmp = new java.io.File(mStore.getPath() + ".tmp");
+            java.nio.file.Files.write(tmp.toPath(),
+                    text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.nio.file.Files.move(tmp.toPath(), mStore.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            mStored = text;
+        } catch (java.io.IOException e) {
+            android.util.Log.w("ShortcutManager", "Shortcuts not stored: " + e);
+            return;
+        }
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                rewriteDesktopEntry();
+            }
+        }, "ShortcutsDesktopEntry");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Runs {@code droiduin desktop-entry} (this process's binary): the store changed. */
+    private void rewriteDesktopEntry() {
+        synchronized (DESKTOP_ENTRY_LOCK) {
+            try {
+                String exe = java.nio.file.Files.readSymbolicLink(
+                        java.nio.file.Paths.get("/proc/self/exe")).toString();
+                Process p = new ProcessBuilder(exe, "desktop-entry", mPackageName)
+                        .inheritIO().start();
+                if (p.waitFor() != 0) {
+                    android.util.Log.w("ShortcutManager", "desktop-entry exited " + p.exitValue());
+                }
+            } catch (java.io.IOException | InterruptedException e) {
+                android.util.Log.w("ShortcutManager", "Desktop entry not updated: " + e);
+            }
+        }
+    }
+
+    private static String escape(String s) {
+        return s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n");
+    }
+
+    private static String unescape(String s) {
+        StringBuilder out = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\' && i + 1 < s.length()) {
+                char n = s.charAt(++i);
+                out.append(n == 't' ? '\t' : n == 'n' ? '\n' : n);
+            } else {
+                out.append(c);
+            }
+        }
+        return out.toString();
     }
 
     private int indexOf(String id) {
