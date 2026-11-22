@@ -911,14 +911,13 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     @Deprecated public final void setProgress(int p0) {
         throw new droiduin.NotImplemented("android.app.Activity#setProgress(int)");
     }
+    // Title bar progress (FEATURE_PROGRESS / FEATURE_INDETERMINATE_PROGRESS): there is no
+    // title bar to show it in, as with AOSP's action bar themes since API 21; accepted, unshown.
     @Deprecated public final void setProgressBarIndeterminate(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setProgressBarIndeterminate(boolean)");
     }
     @Deprecated public final void setProgressBarIndeterminateVisibility(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setProgressBarIndeterminateVisibility(boolean)");
     }
     @Deprecated public final void setProgressBarVisibility(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setProgressBarVisibility(boolean)");
     }
     public void setRecentsScreenshotEnabled(boolean p0) {
         throw new droiduin.NotImplemented("android.app.Activity#setRecentsScreenshotEnabled(boolean)");
