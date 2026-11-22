@@ -425,9 +425,12 @@ public final class Launcher {
                         .newInstance();
         access.attachApplication(app, appContext);
         appContext.setApplication(app);
+        ApplicationPackageManager pm = resources.packageManager(packageName, dataDir);
+        // AOSP handleBindApplication: providers between attachBaseContext and onCreate.
+        Broadcasts.registerManifest(app, pm);
+        Providers.install(app, pm);
         app.onCreate();
 
-        ApplicationPackageManager pm = resources.packageManager(packageName, dataDir);
         ManifestInfo.ActivityEntry entry =
                 pm.activity(new ComponentName(packageName, activityClass));
         android.content.pm.ActivityInfo info;

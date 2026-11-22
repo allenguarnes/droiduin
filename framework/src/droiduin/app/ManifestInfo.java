@@ -12,8 +12,9 @@ import java.io.File;
 /**
  * Reads the app's compiled {@code AndroidManifest.xml} (through the resources) into what
  * Android's package manager would report: the {@link ApplicationInfo} (SDK levels, application
- * flags, class, theme, label and icon, plus the install paths) and the activities with their
- * intent filters.
+ * flags, class, theme, label and icon, plus the install paths), the activities with their
+ * intent filters, and the providers, services and receivers ({@link #components}), with the
+ * {@code <meta-data>} of each component.
  */
 final class ManifestInfo {
     private static final String TAG = "ManifestInfo";
@@ -52,6 +53,45 @@ final class ManifestInfo {
         if (info.targetSdkVersion == 0) {
             info.targetSdkVersion = info.minSdkVersion;
         }
+        return info;
+    }
+
+    /**
+     * A PackageInfo with the package name, the {@code <manifest>} version attributes and the
+     * install times (the APK's modification time: there is no install record).
+     */
+    static android.content.pm.PackageInfo packageInfo(Resources res, ApplicationInfo app) {
+        android.content.pm.PackageInfo info = new android.content.pm.PackageInfo();
+        info.packageName = app.packageName;
+        info.applicationInfo = app;
+        info.firstInstallTime = info.lastUpdateTime = new File(app.sourceDir).lastModified();
+        long major = 0;
+        try (XmlResourceParser p = res.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+            int type;
+            while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
+                if (type != XmlPullParser.START_TAG) {
+                    continue;
+                }
+                for (int i = 0; i < p.getAttributeCount(); i++) {
+                    switch (p.getAttributeNameResource(i)) {
+                        case android.R.attr.versionCode ->
+                                info.versionCode = p.getAttributeIntValue(i, 0);
+                        case android.R.attr.versionCodeMajor ->
+                                major = p.getAttributeIntValue(i, 0);
+                        case android.R.attr.versionName -> {
+                            int ref = p.getAttributeResourceValue(i, 0);
+                            info.versionName = ref != 0 ? res.getString(ref)
+                                    : p.getAttributeValue(i);
+                        }
+                        default -> { }
+                    }
+                }
+                break; // only the root <manifest>
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Cannot read the version of " + app.packageName + ": " + e);
+        }
+        info.setLongVersionCode(major << 32 | (info.versionCode & 0xffffffffL));
         return info;
     }
 
@@ -94,6 +134,253 @@ final class ManifestInfo {
         }
     }
 
+    /** A {@code <provider>}, {@code <service>} or {@code <receiver>} and its intent filters. */
+    static final class ComponentEntry {
+        /** A ProviderInfo, ServiceInfo, or an ActivityInfo for a receiver (as on Android). */
+        final android.content.pm.ComponentInfo info;
+        final android.content.IntentFilter[] filters;
+
+        ComponentEntry(android.content.pm.ComponentInfo info,
+                android.content.IntentFilter[] filters) {
+            this.info = info;
+            this.filters = filters;
+        }
+    }
+
+    /**
+     * The manifest's {@code tag} components ({@code provider}, {@code service} or
+     * {@code receiver}) in declaration order. {@code exported} defaults as on Android from
+     * API 17: false for providers, else whether the component has intent filters.
+     */
+    static java.util.List<ComponentEntry> components(Resources res, ApplicationInfo app,
+            String tag) {
+        return parse(res, app, tag, null);
+    }
+
+    /**
+     * The {@code tag} components; for {@code activity} also the aliases, flagged in
+     * {@code aliases} (one entry per component).
+     */
+    private static java.util.List<ComponentEntry> parse(Resources res, ApplicationInfo app,
+            String tag, java.util.List<Boolean> aliases) {
+        java.util.ArrayList<ComponentEntry> out = new java.util.ArrayList<>();
+        try (XmlResourceParser p = res.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+            android.content.pm.ComponentInfo info = null;
+            Boolean exported = null;
+            java.util.ArrayList<android.content.IntentFilter> filters = new java.util.ArrayList<>();
+            android.content.IntentFilter filter = null;
+            int type;
+            while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
+                int depth = p.getDepth();
+                if (type == XmlPullParser.END_TAG) {
+                    if (depth == 3 && info != null) {
+                        info.exported = exported != null ? exported
+                                : !tag.equals("provider") && !filters.isEmpty();
+                        out.add(new ComponentEntry(info,
+                                filters.toArray(new android.content.IntentFilter[0])));
+                        info = null;
+                    }
+                    continue;
+                }
+                if (type != XmlPullParser.START_TAG) {
+                    continue;
+                }
+                String name = p.getName();
+                boolean alias = tag.equals("activity") && name.equals("activity-alias");
+                if (depth == 3 && (name.equals(tag) || alias)) {
+                    info = switch (tag) {
+                        case "provider" -> new android.content.pm.ProviderInfo();
+                        case "service" -> new android.content.pm.ServiceInfo();
+                        default -> new android.content.pm.ActivityInfo();
+                    };
+                    info.applicationInfo = app;
+                    info.packageName = app.packageName;
+                    info.processName = app.processName;
+                    if (aliases != null) {
+                        aliases.add(alias);
+                        ((android.content.pm.ActivityInfo) info).taskAffinity = app.packageName;
+                    }
+                    exported = null;
+                    filters.clear();
+                    filter = null;
+                    for (int i = 0; i < p.getAttributeCount(); i++) {
+                        if (p.getAttributeNameResource(i) == android.R.attr.exported) {
+                            exported = p.getAttributeBooleanValue(i, false);
+                        } else if (aliases != null) {
+                            activityAttribute(p, i, (android.content.pm.ActivityInfo) info);
+                        } else {
+                            componentAttribute(p, i, info);
+                        }
+                    }
+                } else if (info != null && depth == 4 && name.equals("meta-data")) {
+                    metaData(p, res, info);
+                } else if (info != null && depth == 4 && name.equals("intent-filter")) {
+                    filter = new android.content.IntentFilter();
+                    for (int i = 0; i < p.getAttributeCount(); i++) {
+                        if (p.getAttributeNameResource(i) == android.R.attr.priority) {
+                            filter.setPriority(p.getAttributeIntValue(i, 0));
+                        }
+                    }
+                    filters.add(filter);
+                } else if (info != null && depth == 5 && filter != null) {
+                    filterElement(p, name, filter);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Cannot read the <" + tag + "> elements of " + app.packageName + ": "
+                    + e);
+        }
+        return out;
+    }
+
+    /** An attribute of a provider, service or receiver (exported is handled by the caller). */
+    private static void componentAttribute(XmlResourceParser p, int i,
+            android.content.pm.ComponentInfo info) {
+        int attr = p.getAttributeNameResource(i);
+        switch (attr) {
+            case android.R.attr.name -> info.name = className(info.packageName,
+                    p.getAttributeValue(i));
+            case android.R.attr.enabled -> info.enabled = p.getAttributeBooleanValue(i, true);
+            case android.R.attr.directBootAware ->
+                    info.directBootAware = p.getAttributeBooleanValue(i, false);
+            case android.R.attr.process -> {
+                String process = p.getAttributeValue(i);
+                if (process != null) {
+                    info.processName = process.startsWith(":") ? info.packageName + process
+                            : process;
+                }
+            }
+            case android.R.attr.label -> {
+                info.labelRes = p.getAttributeResourceValue(i, 0);
+                if (info.labelRes == 0) {
+                    info.nonLocalizedLabel = p.getAttributeValue(i);
+                }
+            }
+            case android.R.attr.icon -> info.icon = p.getAttributeResourceValue(i, 0);
+            default -> {
+                if (info instanceof android.content.pm.ProviderInfo provider) {
+                    providerAttribute(p, i, attr, provider);
+                } else if (info instanceof android.content.pm.ServiceInfo service) {
+                    serviceAttribute(p, i, attr, service);
+                } else if (attr == android.R.attr.permission) {
+                    ((android.content.pm.ActivityInfo) info).permission = p.getAttributeValue(i);
+                }
+            }
+        }
+    }
+
+    private static void providerAttribute(XmlResourceParser p, int i, int attr,
+            android.content.pm.ProviderInfo info) {
+        switch (attr) {
+            case android.R.attr.authorities -> info.authority = p.getAttributeValue(i);
+            case android.R.attr.grantUriPermissions ->
+                    info.grantUriPermissions = p.getAttributeBooleanValue(i, false);
+            case android.R.attr.initOrder -> info.initOrder = p.getAttributeIntValue(i, 0);
+            case android.R.attr.multiprocess ->
+                    info.multiprocess = p.getAttributeBooleanValue(i, false);
+            case android.R.attr.syncable -> info.isSyncable = p.getAttributeBooleanValue(i, false);
+            case android.R.attr.permission ->
+                    info.readPermission = info.writePermission = p.getAttributeValue(i);
+            case android.R.attr.readPermission -> info.readPermission = p.getAttributeValue(i);
+            case android.R.attr.writePermission -> info.writePermission = p.getAttributeValue(i);
+            default -> { }
+        }
+    }
+
+    private static void serviceAttribute(XmlResourceParser p, int i, int attr,
+            android.content.pm.ServiceInfo info) {
+        switch (attr) {
+            case android.R.attr.permission -> info.permission = p.getAttributeValue(i);
+            case android.R.attr.foregroundServiceType ->
+                    info.mForegroundServiceType = p.getAttributeIntValue(i, 0);
+            case android.R.attr.stopWithTask -> {
+                if (p.getAttributeBooleanValue(i, false)) {
+                    info.flags |= android.content.pm.ServiceInfo.FLAG_STOP_WITH_TASK;
+                }
+            }
+            case android.R.attr.isolatedProcess -> {
+                if (p.getAttributeBooleanValue(i, false)) {
+                    info.flags |= android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS;
+                }
+            }
+            default -> { }
+        }
+    }
+
+    /**
+     * A {@code <meta-data>} into {@code info.metaData}, typed as AOSP
+     * ParsingPackageUtils.parseMetaData does: {@code android:resource} is the resource id;
+     * {@code android:value} is a boolean, int, float or string (a reference resolved).
+     */
+    private static void metaData(XmlResourceParser p, Resources res,
+            android.content.pm.PackageItemInfo info) {
+        String name = null;
+        int valueIndex = -1;
+        int resource = 0;
+        for (int i = 0; i < p.getAttributeCount(); i++) {
+            switch (p.getAttributeNameResource(i)) {
+                case android.R.attr.name -> name = p.getAttributeValue(i);
+                case android.R.attr.value -> valueIndex = i;
+                case android.R.attr.resource -> resource = p.getAttributeResourceValue(i, 0);
+                default -> { }
+            }
+        }
+        if (name == null) {
+            return;
+        }
+        if (info.metaData == null) {
+            info.metaData = new android.os.Bundle();
+        }
+        android.os.Bundle data = info.metaData;
+        if (resource != 0) {
+            data.putInt(name, resource);
+            return;
+        }
+        if (valueIndex < 0) {
+            return;
+        }
+        int ref = p.getAttributeResourceValue(valueIndex, 0);
+        if (ref != 0) {
+            android.util.TypedValue v = new android.util.TypedValue();
+            try {
+                res.getValue(ref, v, true);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Cannot resolve meta-data " + name + ": " + e);
+                return;
+            }
+            if (v.type == android.util.TypedValue.TYPE_INT_BOOLEAN) {
+                data.putBoolean(name, v.data != 0);
+            } else if (v.type >= android.util.TypedValue.TYPE_FIRST_INT
+                    && v.type <= android.util.TypedValue.TYPE_LAST_INT) {
+                data.putInt(name, v.data);
+            } else if (v.type == android.util.TypedValue.TYPE_FLOAT) {
+                data.putFloat(name, v.getFloat());
+            } else {
+                CharSequence s = v.coerceToString();
+                data.putString(name, s != null ? s.toString() : null);
+            }
+            return;
+        }
+        // The parser hides the value's type: an int-typed value reads the same with any
+        // default, and a boolean coerces to "true"/"false" (a string literal reads as no int).
+        int a = p.getAttributeIntValue(valueIndex, 0);
+        int b = p.getAttributeIntValue(valueIndex, 1);
+        String text = p.getAttributeValue(valueIndex);
+        if (a == b) {
+            if ("true".equals(text) || "false".equals(text)) {
+                data.putBoolean(name, a != 0);
+            } else {
+                data.putInt(name, a);
+            }
+            return;
+        }
+        try {
+            data.putFloat(name, p.getAttributeFloatValue(valueIndex, 0f));
+        } catch (RuntimeException notFloat) {
+            data.putString(name, text);
+        }
+    }
+
     /** An {@code <activity>} or {@code <activity-alias>} and its intent filters. */
     static final class ActivityEntry {
         final android.content.pm.ActivityInfo info;
@@ -112,59 +399,10 @@ final class ManifestInfo {
      * (AOSP ParsedActivityUtils.parseActivityAlias).
      */
     static java.util.List<ActivityEntry> activities(Resources res, ApplicationInfo app) {
-        java.util.ArrayList<ActivityEntry> out = new java.util.ArrayList<>();
         java.util.ArrayList<Boolean> aliases = new java.util.ArrayList<>();
-        try (XmlResourceParser p = res.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
-            android.content.pm.ActivityInfo info = null;
-            Boolean exported = null;
-            java.util.ArrayList<android.content.IntentFilter> filters = new java.util.ArrayList<>();
-            android.content.IntentFilter filter = null;
-            int type;
-            while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
-                int depth = p.getDepth();
-                if (type == XmlPullParser.END_TAG) {
-                    if (depth == 3 && info != null) {
-                        info.exported = exported != null ? exported : !filters.isEmpty();
-                        out.add(new ActivityEntry(info,
-                                filters.toArray(new android.content.IntentFilter[0])));
-                        info = null;
-                    }
-                    continue;
-                }
-                if (type != XmlPullParser.START_TAG) {
-                    continue;
-                }
-                String tag = p.getName();
-                if (depth == 3 && (tag.equals("activity") || tag.equals("activity-alias"))) {
-                    info = new android.content.pm.ActivityInfo();
-                    info.applicationInfo = app;
-                    info.packageName = app.packageName;
-                    info.processName = app.processName;
-                    info.taskAffinity = app.packageName;
-                    exported = null;
-                    filters.clear();
-                    for (int i = 0; i < p.getAttributeCount(); i++) {
-                        if (p.getAttributeNameResource(i) == android.R.attr.exported) {
-                            exported = p.getAttributeBooleanValue(i, false);
-                        } else {
-                            activityAttribute(p, i, info);
-                        }
-                    }
-                    aliases.add(tag.equals("activity-alias"));
-                } else if (info != null && depth == 4 && tag.equals("intent-filter")) {
-                    filter = new android.content.IntentFilter();
-                    for (int i = 0; i < p.getAttributeCount(); i++) {
-                        if (p.getAttributeNameResource(i) == android.R.attr.priority) {
-                            filter.setPriority(p.getAttributeIntValue(i, 0));
-                        }
-                    }
-                    filters.add(filter);
-                } else if (info != null && depth == 5 && filter != null) {
-                    filterElement(p, tag, filter);
-                }
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "Cannot read the activities of " + app.packageName + ": " + e);
+        java.util.ArrayList<ActivityEntry> out = new java.util.ArrayList<>();
+        for (ComponentEntry e : parse(res, app, "activity", aliases)) {
+            out.add(new ActivityEntry((android.content.pm.ActivityInfo) e.info, e.filters));
         }
         for (int i = 0; i < out.size(); i++) {
             if (aliases.get(i)) {
@@ -179,6 +417,7 @@ final class ManifestInfo {
         String pkg = info.packageName;
         switch (p.getAttributeNameResource(i)) {
             case android.R.attr.name -> info.name = className(pkg, p.getAttributeValue(i));
+            case android.R.attr.permission -> info.permission = p.getAttributeValue(i);
             case android.R.attr.targetActivity ->
                     info.targetActivity = className(pkg, p.getAttributeValue(i));
             case android.R.attr.theme -> info.theme = p.getAttributeResourceValue(i, 0);

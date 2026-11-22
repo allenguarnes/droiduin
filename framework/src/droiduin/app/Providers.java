@@ -1,0 +1,62 @@
+package droiduin.app;
+
+import android.content.ContentProvider;
+import android.content.Context;
+import android.content.pm.ProviderInfo;
+
+import java.util.ArrayList;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * The app's content providers, all in this process. As AOSP
+ * {@code ActivityThread.handleBindApplication} does, the bootstrap creates every enabled
+ * {@code <provider>} of the manifest after {@code Application.attachBaseContext} and before
+ * {@code Application.onCreate}, highest {@code initOrder} first, and attaches it to the
+ * Application ({@link ContentProvider#attachInfo}, which calls {@code onCreate}). This is
+ * what runs {@code androidx.startup.InitializationProvider} and the like. Then
+ * {@link android.content.ContentResolver} finds a provider by authority here.
+ */
+public final class Providers {
+    private static final String TAG = "Providers";
+
+    /** Created providers by authority. */
+    private static final ConcurrentHashMap<String, ContentProvider> sByAuthority =
+            new ConcurrentHashMap<>();
+
+    private Providers() {}
+
+    /** Creates and attaches the app's enabled providers. A failing provider is fatal. */
+    static void install(Context app, ApplicationPackageManager pm) {
+        ArrayList<ProviderInfo> infos = new ArrayList<>();
+        for (ManifestInfo.ComponentEntry e : pm.providers()) {
+            ProviderInfo info = (ProviderInfo) e.info;
+            if (info.isEnabled() && info.name != null && info.authority != null) {
+                infos.add(info);
+            }
+        }
+        // Stable: equal initOrder keeps manifest order.
+        infos.sort((a, b) -> Integer.compare(b.initOrder, a.initOrder));
+        for (ProviderInfo info : infos) {
+            long start = System.nanoTime();
+            ContentProvider provider;
+            try {
+                provider = (ContentProvider) app.getClassLoader().loadClass(info.name)
+                        .getDeclaredConstructor().newInstance();
+                provider.attachInfo(app, new ProviderInfo(info));
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                throw new RuntimeException("Unable to get provider " + info.name + ": " + e, e);
+            }
+            for (String authority : info.authority.split(";")) {
+                sByAuthority.put(authority, provider);
+            }
+            android.util.Log.d(TAG, new StringBuilder("Installed ").append(info.name)
+                    .append(" in ").append((System.nanoTime() - start) / 1000).append(" us")
+                    .toString());
+        }
+    }
+
+    /** The app's provider for {@code authority}, or null (no such provider). */
+    public static ContentProvider get(String authority) {
+        return authority != null ? sByAuthority.get(authority) : null;
+    }
+}

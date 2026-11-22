@@ -1,10 +1,11 @@
 package droiduin.app;
 
 /**
- * The app's {@link android.content.pm.PackageManager}. It knows the app's own activities from
- * its manifest: {@link #getActivityInfo}, {@link #queryIntentActivities} and
- * {@link #resolveActivity} match them (and the intents the host handles, see
- * {@link HostIntents}). Droiduin keeps no package database, so other lookups by name answer
+ * The app's {@link android.content.pm.PackageManager}. It knows the app's own package and
+ * components from its manifest: {@link #getPackageInfo}, the {@code get*Info} lookups, and
+ * the intent queries for activities (plus the intents the host handles, see
+ * {@link HostIntents}), services and receivers, and providers by authority. Component
+ * enabled states set at runtime last until the process exits. Droiduin keeps no package database, so other lookups by name answer
  * {@link NameNotFoundException}, which apps (AppCompat's manifest checks, for one) treat as
  * "not declared". Other queries throw {@link droiduin.NotImplemented}.
  */
@@ -22,11 +23,164 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     private final String mPackageName;
     private final java.io.File mDataDir;
 
+    private java.util.List<ManifestInfo.ComponentEntry> mProviders;
+    private java.util.List<ManifestInfo.ComponentEntry> mServices;
+    private java.util.List<ManifestInfo.ComponentEntry> mReceivers;
+    /** {@code setComponentEnabledSetting} states by class name. */
+    private final java.util.HashMap<String, Integer> mEnabledSettings = new java.util.HashMap<>();
+    /** The manifest's {@code enabled} of components whose state was set, by class name. */
+    private final java.util.HashMap<String, Boolean> mManifestEnabled = new java.util.HashMap<>();
+
     ApplicationPackageManager(ContextImpl.SharedResources resources, String packageName,
             java.io.File dataDir) {
         mResources = resources;
         mPackageName = packageName;
         mDataDir = dataDir;
+    }
+
+    private android.content.pm.ApplicationInfo app() {
+        return mResources.applicationInfo(mPackageName, mDataDir);
+    }
+
+    /** The manifest's providers, read on first use. */
+    synchronized java.util.List<ManifestInfo.ComponentEntry> providers() {
+        if (mProviders == null) {
+            mProviders = ManifestInfo.components(mResources.get(), app(), "provider");
+        }
+        return mProviders;
+    }
+
+    /** The manifest's services, read on first use. */
+    synchronized java.util.List<ManifestInfo.ComponentEntry> services() {
+        if (mServices == null) {
+            mServices = ManifestInfo.components(mResources.get(), app(), "service");
+        }
+        return mServices;
+    }
+
+    /** The manifest's receivers, read on first use. */
+    synchronized java.util.List<ManifestInfo.ComponentEntry> receivers() {
+        if (mReceivers == null) {
+            mReceivers = ManifestInfo.components(mResources.get(), app(), "receiver");
+        }
+        return mReceivers;
+    }
+
+    /** The entry of {@code list} that {@code component} names, or null. */
+    private ManifestInfo.ComponentEntry find(java.util.List<ManifestInfo.ComponentEntry> list,
+            android.content.ComponentName component) {
+        if (component == null || !mPackageName.equals(component.getPackageName())) {
+            return null;
+        }
+        for (ManifestInfo.ComponentEntry e : list) {
+            if (component.getClassName().equals(e.info.name)) {
+                return e;
+            }
+        }
+        return null;
+    }
+
+    /** The app's service {@code component} names, or null. */
+    android.content.pm.ServiceInfo service(android.content.ComponentName component) {
+        ManifestInfo.ComponentEntry e = find(services(), component);
+        return e != null ? (android.content.pm.ServiceInfo) e.info : null;
+    }
+
+    /**
+     * The app's enabled components of {@code list} (services or receivers) that
+     * {@code intent} resolves to, best first: as {@link #queryOwn} for activities, without
+     * the default-category rule.
+     */
+    java.util.List<android.content.pm.ResolveInfo> queryComponents(
+            java.util.List<ManifestInfo.ComponentEntry> list, android.content.Intent intent) {
+        java.util.ArrayList<android.content.pm.ResolveInfo> out = new java.util.ArrayList<>();
+        android.content.ComponentName component = intent.getComponent();
+        if (component != null) {
+            ManifestInfo.ComponentEntry e = find(list, component);
+            if (e != null && e.info.isEnabled()) {
+                out.add(resolveInfo(e.info, new android.content.pm.ResolveInfo()));
+            }
+            return out;
+        }
+        if (intent.getPackage() != null && !mPackageName.equals(intent.getPackage())) {
+            return out;
+        }
+        for (ManifestInfo.ComponentEntry e : list) {
+            if (e.info.isEnabled()) {
+                android.content.pm.ResolveInfo best = bestMatch(e.filters, intent, false);
+                if (best != null) {
+                    out.add(resolveInfo(e.info, best));
+                }
+            }
+        }
+        out.sort(BEST_FIRST);
+        return out;
+    }
+
+    private static android.content.pm.ResolveInfo resolveInfo(
+            android.content.pm.ComponentInfo info, android.content.pm.ResolveInfo ri) {
+        if (info instanceof android.content.pm.ServiceInfo service) {
+            ri.serviceInfo = service;
+        } else if (info instanceof android.content.pm.ProviderInfo provider) {
+            ri.providerInfo = provider;
+        } else {
+            ri.activityInfo = (android.content.pm.ActivityInfo) info;
+        }
+        return ri;
+    }
+
+    /**
+     * The best of {@code filters} for {@code intent} (AOSP resolve order: priority, then
+     * match quality) as a ResolveInfo without its component, or null if none matches. With
+     * {@code defaultOnly}, only filters with {@code CATEGORY_DEFAULT} count.
+     */
+    private static android.content.pm.ResolveInfo bestMatch(android.content.IntentFilter[] filters,
+            android.content.Intent intent, boolean defaultOnly) {
+        android.content.pm.ResolveInfo best = null;
+        for (android.content.IntentFilter f : filters) {
+            boolean isDefault = f.hasCategory(android.content.Intent.CATEGORY_DEFAULT);
+            if (defaultOnly && !isDefault) {
+                continue;
+            }
+            int match = f.match(intent.getAction(), intent.getType(), intent.getScheme(),
+                    intent.getData(), intent.getCategories(), "PackageManager");
+            if (match >= 0 && (best == null || f.getPriority() > best.priority
+                    || f.getPriority() == best.priority && match > best.match)) {
+                best = new android.content.pm.ResolveInfo();
+                best.filter = f;
+                best.priority = f.getPriority();
+                best.match = match;
+                best.isDefault = isDefault;
+            }
+        }
+        return best;
+    }
+
+    /** The provider of {@code authority} (one of its {@code ;}-separated authorities), or null. */
+    private android.content.pm.ProviderInfo provider(String authority) {
+        for (ManifestInfo.ComponentEntry e : providers()) {
+            android.content.pm.ProviderInfo info = (android.content.pm.ProviderInfo) e.info;
+            if (info.authority != null
+                    && java.util.Arrays.asList(info.authority.split(";")).contains(authority)) {
+                return info;
+            }
+        }
+        return null;
+    }
+
+    /** {@code info}, or null when it is disabled and {@code flags} do not ask for those. */
+    private static <T extends android.content.pm.ComponentInfo> T enabledOrNull(T info,
+            long flags) {
+        return info.isEnabled() || (flags & MATCH_DISABLED_COMPONENTS) != 0 ? info : null;
+    }
+
+    /** {@code info} as a lookup returns it: without meta-data unless {@code flags} ask. */
+    private static android.content.pm.PackageItemInfo stripped(
+            android.content.pm.PackageItemInfo info, long flags) {
+        if ((flags & GET_META_DATA) == 0) {
+            info.metaData = null;
+        }
+        return info;
     }
 
     /** The app's activity or alias {@code component} names, or null. */
@@ -70,25 +224,9 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
             if (!e.info.isEnabled()) {
                 continue;
             }
-            android.content.pm.ResolveInfo best = null;
-            for (android.content.IntentFilter f : e.filters) {
-                boolean isDefault = f.hasCategory(android.content.Intent.CATEGORY_DEFAULT);
-                if (defaultOnly && !isDefault) {
-                    continue;
-                }
-                int match = f.match(intent.getAction(), intent.getType(), intent.getScheme(),
-                        intent.getData(), intent.getCategories(), "PackageManager");
-                if (match >= 0 && (best == null || f.getPriority() > best.priority
-                        || f.getPriority() == best.priority && match > best.match)) {
-                    best = new android.content.pm.ResolveInfo();
-                    best.activityInfo = e.info;
-                    best.filter = f;
-                    best.priority = f.getPriority();
-                    best.match = match;
-                    best.isDefault = isDefault;
-                }
-            }
+            android.content.pm.ResolveInfo best = bestMatch(e.filters, intent, defaultOnly);
             if (best != null) {
+                best.activityInfo = e.info;
                 out.add(best);
             }
         }
@@ -256,7 +394,13 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public int getComponentEnabledSetting(android.content.ComponentName p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getComponentEnabledSetting(android.content.ComponentName)");
+        if (!mPackageName.equals(p0.getPackageName())) {
+            throw new IllegalArgumentException("Unknown component: " + p0);
+        }
+        synchronized (this) {
+            Integer state = mEnabledSettings.get(p0.getClassName());
+            return state != null ? state : COMPONENT_ENABLED_STATE_DEFAULT;
+        }
     }
 
     @Override
@@ -338,12 +482,63 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.content.pm.PackageInfo getPackageInfo(String p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException {
-        throw new NameNotFoundException(String.valueOf(p0));
+        if (!mPackageName.equals(p0)) {
+            throw new NameNotFoundException(p0);
+        }
+        android.content.pm.PackageInfo info = ManifestInfo.packageInfo(mResources.get(), app());
+        if ((p1 & GET_ACTIVITIES) != 0) {
+            java.util.ArrayList<android.content.pm.ActivityInfo> list = new java.util.ArrayList<>();
+            for (ManifestInfo.ActivityEntry e : mResources.activities(mPackageName, mDataDir)) {
+                if (enabledOrNull(e.info, p1) != null) {
+                    list.add((android.content.pm.ActivityInfo) stripped(
+                            new android.content.pm.ActivityInfo(e.info), p1));
+                }
+            }
+            info.activities = list.isEmpty() ? null
+                    : list.toArray(new android.content.pm.ActivityInfo[0]);
+        }
+        if ((p1 & GET_SERVICES) != 0) {
+            java.util.ArrayList<android.content.pm.ServiceInfo> list = new java.util.ArrayList<>();
+            for (ManifestInfo.ComponentEntry e : services()) {
+                if (enabledOrNull(e.info, p1) != null) {
+                    list.add((android.content.pm.ServiceInfo) stripped(
+                            new android.content.pm.ServiceInfo(
+                                    (android.content.pm.ServiceInfo) e.info), p1));
+                }
+            }
+            info.services = list.isEmpty() ? null
+                    : list.toArray(new android.content.pm.ServiceInfo[0]);
+        }
+        if ((p1 & GET_PROVIDERS) != 0) {
+            java.util.ArrayList<android.content.pm.ProviderInfo> list = new java.util.ArrayList<>();
+            for (ManifestInfo.ComponentEntry e : providers()) {
+                if (enabledOrNull(e.info, p1) != null) {
+                    list.add((android.content.pm.ProviderInfo) stripped(
+                            new android.content.pm.ProviderInfo(
+                                    (android.content.pm.ProviderInfo) e.info), p1));
+                }
+            }
+            info.providers = list.isEmpty() ? null
+                    : list.toArray(new android.content.pm.ProviderInfo[0]);
+        }
+        if ((p1 & GET_RECEIVERS) != 0) {
+            java.util.ArrayList<android.content.pm.ActivityInfo> list = new java.util.ArrayList<>();
+            for (ManifestInfo.ComponentEntry e : receivers()) {
+                if (enabledOrNull(e.info, p1) != null) {
+                    list.add((android.content.pm.ActivityInfo) stripped(
+                            new android.content.pm.ActivityInfo(
+                                    (android.content.pm.ActivityInfo) e.info), p1));
+                }
+            }
+            info.receivers = list.isEmpty() ? null
+                    : list.toArray(new android.content.pm.ActivityInfo[0]);
+        }
+        return info;
     }
 
     @Override
     public android.content.pm.PackageInfo getPackageInfo(android.content.pm.VersionedPackage p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException {
-        throw new NameNotFoundException(String.valueOf(p0));
+        return getPackageInfo(p0.getPackageName(), p1);
     }
 
     @Override
@@ -388,12 +583,22 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.content.pm.ProviderInfo getProviderInfo(android.content.ComponentName p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException {
-        throw new NameNotFoundException(String.valueOf(p0));
+        ManifestInfo.ComponentEntry e = find(providers(), p0);
+        if (e == null) {
+            throw new NameNotFoundException(String.valueOf(p0));
+        }
+        return (android.content.pm.ProviderInfo) stripped(
+                new android.content.pm.ProviderInfo((android.content.pm.ProviderInfo) e.info), p1);
     }
 
     @Override
     public android.content.pm.ActivityInfo getReceiverInfo(android.content.ComponentName p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException {
-        throw new NameNotFoundException(String.valueOf(p0));
+        ManifestInfo.ComponentEntry e = find(receivers(), p0);
+        if (e == null) {
+            throw new NameNotFoundException(String.valueOf(p0));
+        }
+        return (android.content.pm.ActivityInfo) stripped(
+                new android.content.pm.ActivityInfo((android.content.pm.ActivityInfo) e.info), p1);
     }
 
     @Override
@@ -413,7 +618,12 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.content.pm.ServiceInfo getServiceInfo(android.content.ComponentName p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException {
-        throw new NameNotFoundException(String.valueOf(p0));
+        android.content.pm.ServiceInfo info = service(p0);
+        if (info == null) {
+            throw new NameNotFoundException(String.valueOf(p0));
+        }
+        return (android.content.pm.ServiceInfo) stripped(
+                new android.content.pm.ServiceInfo(info), p1);
     }
 
     @Override
@@ -495,12 +705,22 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public java.util.List<android.content.pm.ResolveInfo> queryBroadcastReceivers(android.content.Intent p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#queryBroadcastReceivers(android.content.Intent,int)");
+        return queryComponents(receivers(), p0);
     }
 
     @Override
     public java.util.List<android.content.pm.ProviderInfo> queryContentProviders(String p0, int p1, int p2) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#queryContentProviders(java.lang.String,int,int)");
+        java.util.ArrayList<android.content.pm.ProviderInfo> out = new java.util.ArrayList<>();
+        if (p0 == null || p0.equals(mPackageName)) {
+            for (ManifestInfo.ComponentEntry e : providers()) {
+                android.content.pm.ProviderInfo info = (android.content.pm.ProviderInfo) e.info;
+                if (enabledOrNull(info, p2) != null) {
+                    out.add((android.content.pm.ProviderInfo) stripped(
+                            new android.content.pm.ProviderInfo(info), p2));
+                }
+            }
+        }
+        return out;
     }
 
     @Override
@@ -530,7 +750,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public java.util.List<android.content.pm.ResolveInfo> queryIntentServices(android.content.Intent p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#queryIntentServices(android.content.Intent,int)");
+        return queryComponents(services(), p0);
     }
 
     @Override
@@ -556,12 +776,17 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.content.pm.ProviderInfo resolveContentProvider(String p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#resolveContentProvider(java.lang.String,int)");
+        android.content.pm.ProviderInfo info = provider(p0);
+        return info != null && enabledOrNull(info, p1) != null
+                ? (android.content.pm.ProviderInfo) stripped(
+                        new android.content.pm.ProviderInfo(info), p1)
+                : null;
     }
 
     @Override
     public android.content.pm.ResolveInfo resolveService(android.content.Intent p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#resolveService(android.content.Intent,int)");
+        java.util.List<android.content.pm.ResolveInfo> found = queryComponents(services(), p0);
+        return found.isEmpty() ? null : found.get(0);
     }
 
     @Override
@@ -576,7 +801,33 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public void setComponentEnabledSetting(android.content.ComponentName p0, int p1, int p2) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#setComponentEnabledSetting(android.content.ComponentName,int,int)");
+        android.content.pm.ComponentInfo info = null;
+        ManifestInfo.ActivityEntry activity = activity(p0);
+        if (activity != null) {
+            info = activity.info;
+        } else {
+            for (java.util.List<ManifestInfo.ComponentEntry> list
+                    : java.util.List.of(services(), receivers(), providers())) {
+                ManifestInfo.ComponentEntry e = find(list, p0);
+                if (e != null) {
+                    info = e.info;
+                    break;
+                }
+            }
+        }
+        if (info == null) {
+            throw new IllegalArgumentException("Unknown component: " + p0);
+        }
+        synchronized (this) {
+            mManifestEnabled.putIfAbsent(info.name, info.enabled);
+            if (p1 == COMPONENT_ENABLED_STATE_DEFAULT) {
+                mEnabledSettings.remove(info.name);
+            } else {
+                mEnabledSettings.put(info.name, p1);
+            }
+            info.enabled = p1 == COMPONENT_ENABLED_STATE_ENABLED
+                    || p1 == COMPONENT_ENABLED_STATE_DEFAULT && mManifestEnabled.get(info.name);
+        }
     }
 
     @Override
