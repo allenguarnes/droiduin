@@ -23,7 +23,8 @@ import android.widget.Toast;
 
 /**
  * Sub-window test app: the buttons open an AlertDialog, a PopupMenu, a PopupWindow and a
- * Toast, and a list's rows have a context menu (long-press); every outcome is logged with tag
+ * Toast, and a list's rows and the Toast button have a context menu (long-press, or a right
+ * click); every outcome is logged with tag
  * "Popup" (dismissals numbered, the toast's time on screen in ms). With -Dpopup.dialog=1 the dialog opens from onCreate (for headless
  * snapshots). With -Dpopup.actionbar=1 the Activity runs on Theme.Material.Light, whose window
  * decor has the framework action bar: the label as title, a subtitle, the up button and an
@@ -77,6 +78,8 @@ public class MainActivity extends Activity {
         list.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1,
                 new String[] {"One", "Two", "Three"}));
         registerForContextMenu(list);
+        // A secondary (right) mouse press opens it too, without clicking the button.
+        registerForContextMenu(findViewById(R.id.toast));
         if (System.getProperty("popup.dialog") != null) {
             showDialog();
         }
@@ -101,6 +104,12 @@ public class MainActivity extends Activity {
 
     @Override
     public void onCreateContextMenu(ContextMenu menu, View v, ContextMenu.ContextMenuInfo info) {
+        if (v.getId() == R.id.toast) {
+            menu.setHeaderTitle("Button");
+            menu.add(Menu.NONE, 3, Menu.NONE, "Copy");
+            Log.d(TAG, "context menu for button");
+            return;
+        }
         AdapterView.AdapterContextMenuInfo item = (AdapterView.AdapterContextMenuInfo) info;
         menu.setHeaderTitle("Row " + item.position);
         menu.add(Menu.NONE, 1, Menu.NONE, "Edit");
@@ -110,6 +119,10 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean onContextItemSelected(MenuItem item) {
+        if (item.getItemId() == 3) {
+            Log.d(TAG, "context Copy");
+            return true;
+        }
         AdapterView.AdapterContextMenuInfo info =
                 (AdapterView.AdapterContextMenuInfo) item.getMenuInfo();
         Log.d(TAG, "context " + item.getTitle() + " position=" + info.position + " id="

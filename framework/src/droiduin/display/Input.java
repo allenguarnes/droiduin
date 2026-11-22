@@ -15,8 +15,12 @@ import droiduin.view.ViewRoot;
  * {@link ViewRoot}, stamped with {@link SystemClock#uptimeMillis} at dispatch.
  *
  * <ul>
- *   <li>Pointer: the primary button is a touch-like gesture (DOWN, MOVE while pressed, UP)
- *       from {@code SOURCE_MOUSE} with {@code TOOL_TYPE_MOUSE} and the button state.
+ *   <li>Pointer: as Android's cursor input mapper, the first pressed button starts a
+ *       touch-like gesture (DOWN, MOVE while any button is held, UP when the last one is
+ *       released) from {@code SOURCE_MOUSE} with {@code TOOL_TYPE_MOUSE} and the button
+ *       state, so a secondary press reaches {@code View.performButtonActionOnTouchDown}
+ *       (context menu). ponytail: no ACTION_BUTTON_PRESS/RELEASE yet (MotionEvent has no
+ *       action-button setter), so {@code OnContextClickListener} fires only from that path.
  *       Without it the pointer hovers: HOVER_ENTER, HOVER_MOVE and HOVER_EXIT go through the
  *       window's generic motion dispatch, and, as Android's input dispatcher does, a press
  *       exits the hover and a release enters it again. The wheel and touchpad scroll as
@@ -95,8 +99,7 @@ final class Input {
         if (root == null) {
             return;
         }
-        final boolean primary = button == BTN_LEFT;
-        final boolean dragging = (mButtons & MotionEvent.BUTTON_PRIMARY) != 0;
+        final boolean dragging = mButtons != 0;
         switch (kind) {
             case 0: // enter
                 if (!dragging) {
@@ -115,25 +118,33 @@ final class Input {
                     hover(root, MotionEvent.ACTION_HOVER_MOVE, x, y);
                 }
                 break;
-            case 3: // button down
-                if (primary && !dragging) {
+            case 3: { // button down
+                final int bit = buttonBit(button);
+                if (bit == 0 || (mButtons & bit) != 0) {
+                    break;
+                }
+                mButtons |= bit;
+                if (!dragging) {
                     if (mHovering) {
                         hover(root, MotionEvent.ACTION_HOVER_EXIT, x, y);
                     }
-                    mButtons |= MotionEvent.BUTTON_PRIMARY;
                     mPointerDownTime = SystemClock.uptimeMillis();
                     sendPointer(root, MotionEvent.ACTION_DOWN, x, y);
-                } else {
-                    mButtons |= buttonBit(button);
                 }
                 break;
-            case 4: // button up
-                mButtons &= ~buttonBit(button);
-                if (primary && dragging) {
+            }
+            case 4: { // button up
+                final int bit = buttonBit(button);
+                if ((mButtons & bit) == 0) {
+                    break;
+                }
+                mButtons &= ~bit;
+                if (mButtons == 0) {
                     sendPointer(root, MotionEvent.ACTION_UP, x, y);
                     hover(root, MotionEvent.ACTION_HOVER_ENTER, x, y);
                 }
                 break;
+            }
             default:
                 break;
         }

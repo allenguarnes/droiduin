@@ -2437,6 +2437,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         OnScrollChangeListener mOnScrollChangeListener;
         OnGenericMotionListener mOnGenericMotionListener;
         OnHoverListener mOnHoverListener;
+        OnContextClickListener mOnContextClickListener;
         java.util.ArrayList<OnLayoutChangeListener> mOnLayoutChangeListeners;
         java.util.ArrayList<OnAttachStateChangeListener> mOnAttachStateChangeListeners;
     }
@@ -2671,6 +2672,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
                 case MotionEvent.ACTION_DOWN:
                     mHasPerformedLongPress = false;
+                    if (performButtonActionOnTouchDown(event)) {
+                        break;
+                    }
                     if (isInScrollingContainer()) {
                         // For views inside a scrolling container, delay the pressed feedback
                         // for a short period in case this is a scroll.
@@ -2708,6 +2712,21 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                     }
                     break;
             }
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * AOSP: a secondary mouse button press opens the context menu at the pointer, and the
+     * gesture's UP is cancelled so it doesn't click.
+     */
+    @droiduin.Internal
+    protected boolean performButtonActionOnTouchDown(MotionEvent event) {
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE)
+                && (event.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0) {
+            showContextMenu(event.getX(), event.getY());
+            mPrivateFlags |= PFLAG_CANCEL_NEXT_UP_EVENT;
             return true;
         }
         return false;
@@ -4359,11 +4378,19 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
         return performAccessibilityActionInternal(p0, p1);
     }
-    public boolean performContextClick(float p0, float p1) {
-        throw new droiduin.NotImplemented("android.view.View#performContextClick(float,float)");
+    public boolean performContextClick(float x, float y) {
+        return performContextClick();
     }
     public boolean performContextClick() {
-        throw new droiduin.NotImplemented("android.view.View#performContextClick()");
+        boolean handled = false;
+        ListenerInfo li = mListenerInfo;
+        if (li != null && li.mOnContextClickListener != null) {
+            handled = li.mOnContextClickListener.onContextClick(View.this);
+        }
+        if (handled) {
+            performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+        }
+        return handled;
     }
     public android.view.ContentInfo performReceiveContent(android.view.ContentInfo p0) {
         throw new droiduin.NotImplemented("android.view.View#performReceiveContent(android.view.ContentInfo)");
@@ -4806,8 +4833,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setOnCapturedPointerListener(android.view.View.OnCapturedPointerListener p0) {
         throw new droiduin.NotImplemented("android.view.View#setOnCapturedPointerListener(android.view.View.OnCapturedPointerListener)");
     }
-    public void setOnContextClickListener(android.view.View.OnContextClickListener p0) {
-        throw new droiduin.NotImplemented("android.view.View#setOnContextClickListener(android.view.View.OnContextClickListener)");
+    public void setOnContextClickListener(android.view.View.OnContextClickListener l) {
+        if (!isContextClickable()) {
+            setContextClickable(true);
+        }
+        getListenerInfo().mOnContextClickListener = l;
     }
     public void setOnCreateContextMenuListener(OnCreateContextMenuListener l) {
         if (!isLongClickable()) {

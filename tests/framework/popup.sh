@@ -9,7 +9,8 @@
 #    with a grab) opens below its anchor and an item is clicked, then it opens again and
 #    Escape dismisses it; the PopupWindow opens and a click outside it dismisses it; a
 #    long-press on a list row opens its context menu at the pointer, an item is picked
-#    (AdapterContextMenuInfo of the row), then another row's menu is dismissed by Escape; the
+#    (AdapterContextMenuInfo of the row), then another row's menu is dismissed by Escape; a
+#    right click on the Toast button opens its context menu (and doesn't click it); the
 #    Toast appears near the bottom and goes away after LENGTH_SHORT (2 s). Each step is
 #    checked in the app's log and in screenshots by pixel probes.
 # 3. Live again with the dialog opened from onCreate: it must wait for the Activity window
@@ -147,6 +148,13 @@ wait 500
 key Escape
 wait-log "^D/Popup: context menu closed"
 wait 300
+click 124 292 right
+wait-log "^D/Popup: context menu for button"
+wait 500
+screenshot $root/context-right.png
+key Escape
+wait-log "^D/Popup: context menu closed"
+wait 300
 click 124 292
 wait-log "^D/Popup: toast shown"
 wait 500
@@ -221,9 +229,10 @@ if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
     grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log" >&2
     exit 1
 fi
+[ "$(grep -c '^D/Popup: toast shown' "$log")" = 1 ] || fail "right click clicked the button" "$log"
 # LENGTH_SHORT is 2 s; allow for the frame and log latency.
 shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
 [ "$shown" -ge 1900 ] && [ "$shown" -le 2600 ] || fail "toast shown for $shown ms" "$log"
 echo "ok: popup (headless dialog snapshot; dialog OK/Escape, menu item/Escape, popup outside" \
-    "click, context menu item/Escape, toast ${shown} ms; dialog from onCreate; action bar" \
+    "click, context menu item/Escape, right-click context menu, toast ${shown} ms; dialog from onCreate; action bar" \
     "snapshot, up/action/overflow item)"
