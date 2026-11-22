@@ -104,6 +104,7 @@ public class MainActivity extends Activity {
         sensors();
         battery();
         appOps();
+        usageStats();
         uiContexts();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
@@ -151,6 +152,21 @@ public class MainActivity extends Activity {
                 + " op=" + AppOpsManager.permissionToOp("android.permission.CAMERA") + ","
                 + AppOpsManager.permissionToOp("android.permission.INTERNET")
                 + " unknown=" + unknown);
+    }
+
+    /** Usage stats: no history recorded, the app always active. */
+    private void usageStats() {
+        android.app.usage.UsageStatsManager usage =
+                getSystemService(android.app.usage.UsageStatsManager.class);
+        long now = System.currentTimeMillis();
+        android.app.usage.UsageEvents events = usage.queryEvents(now - 86_400_000L, now);
+        android.app.usage.UsageEvents.Event event = new android.app.usage.UsageEvents.Event();
+        Log.d(TAG, "usageStats same=" + (usage == getSystemService(Context.USAGE_STATS_SERVICE))
+                + " events=" + events.hasNextEvent() + "," + events.getNextEvent(event)
+                + " type=" + event.getEventType() + " stats=" + usage.queryUsageStats(
+                        android.app.usage.UsageStatsManager.INTERVAL_DAILY, 0, now).size()
+                + " bucket=" + usage.getAppStandbyBucket()
+                + " inactive=" + usage.isAppInactive(getPackageName()));
     }
 
     /** UI contexts: the Activity, its wrappers and window contexts; not the Application. */
