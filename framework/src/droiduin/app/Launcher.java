@@ -379,6 +379,48 @@ public final class Launcher {
         final long start = System.nanoTime();
         final String packageName = args[0];
         android.os.Process.setProcessName(packageName);
+        Thread.setDefaultUncaughtExceptionHandler(new KillApplicationHandler());
+        try {
+            start(args, start);
+        } catch (Throwable t) {
+            // As on Android, the main thread's uncaught exceptions go through its handler
+            // (the app's, or ours by default); it returns only when an app handler swallowed it.
+            final Thread main = Thread.currentThread();
+            main.getUncaughtExceptionHandler().uncaughtException(main, t);
+            throw t;
+        }
+    }
+
+    /**
+     * AOSP {@code RuntimeInit.KillApplicationHandler} with its {@code LoggingHandler}: logs
+     * {@code FATAL EXCEPTION: <thread>} and the trace under {@code AndroidRuntime}, then ends
+     * the process with exit code 10. Installed as the default handler before any app code
+     * runs, so apps that wrap {@link Thread#getDefaultUncaughtExceptionHandler()} chain to it.
+     */
+    private static final class KillApplicationHandler implements Thread.UncaughtExceptionHandler {
+        private volatile boolean mCrashing;
+
+        @Override
+        public void uncaughtException(Thread t, Throwable e) {
+            try {
+                if (mCrashing) {
+                    return;
+                }
+                mCrashing = true;
+                Log.e("AndroidRuntime", "FATAL EXCEPTION: " + t.getName() + "\nProcess: "
+                        + android.os.Process.myProcessName() + ", PID: "
+                        + android.os.Process.myPid(), e);
+            } catch (Throwable t2) {
+                // Logging must not stop the process from ending.
+            } finally {
+                System.exit(10);
+            }
+        }
+    }
+
+    private static void start(String[] args, long start)
+            throws ReflectiveOperationException, java.io.IOException {
+        final String packageName = args[0];
         final String activityClass = args[1];
         final String apkPath = args[2];
         final File dataDir = new File(args[3]);
