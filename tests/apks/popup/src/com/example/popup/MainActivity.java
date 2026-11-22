@@ -1,0 +1,150 @@
+package com.example.popup;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.MenuItem;
+import android.view.View;
+import android.widget.PopupMenu;
+import android.widget.PopupWindow;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/**
+ * Sub-window test app: the buttons open an AlertDialog, a PopupMenu, a PopupWindow and a
+ * Toast, and every outcome is logged with tag "Popup" (dismissals numbered, the toast's time
+ * on screen in ms). With -Dpopup.dialog=1 the dialog opens from onCreate (for headless
+ * snapshots).
+ */
+public class MainActivity extends Activity {
+    private static final String TAG = "Popup";
+    private int mDialogs;
+    private int mMenus;
+    private long mToastShownAt;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+        findViewById(R.id.dialog).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showDialog();
+            }
+        });
+        findViewById(R.id.menu).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showMenu(v);
+            }
+        });
+        findViewById(R.id.popup).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showPopup(v);
+            }
+        });
+        findViewById(R.id.toast).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showToast();
+            }
+        });
+        if (System.getProperty("popup.dialog") != null) {
+            showDialog();
+        }
+    }
+
+    private void showDialog() {
+        DialogInterface.OnClickListener buttons = new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                Log.d(TAG, which == DialogInterface.BUTTON_POSITIVE ? "dialog OK" : "dialog Cancel");
+            }
+        };
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Title")
+                .setMessage("Message text")
+                .setPositiveButton("OK", buttons)
+                .setNegativeButton("Cancel", buttons)
+                .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                    @Override
+                    public void onCancel(DialogInterface d) {
+                        Log.d(TAG, "dialog canceled");
+                    }
+                })
+                .setOnDismissListener(new DialogInterface.OnDismissListener() {
+                    @Override
+                    public void onDismiss(DialogInterface d) {
+                        Log.d(TAG, "dialog dismissed " + ++mDialogs);
+                    }
+                })
+                .create();
+        dialog.show();
+        Log.d(TAG, "dialog shown");
+    }
+
+    private void showMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.inflate(R.menu.popup);
+        menu.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
+            @Override
+            public boolean onMenuItemClick(MenuItem item) {
+                Log.d(TAG, "menu " + item.getTitle());
+                return true;
+            }
+        });
+        menu.setOnDismissListener(new PopupMenu.OnDismissListener() {
+            @Override
+            public void onDismiss(PopupMenu m) {
+                Log.d(TAG, "menu dismissed " + ++mMenus);
+            }
+        });
+        menu.show();
+        Log.d(TAG, "menu shown");
+    }
+
+    private void showPopup(View anchor) {
+        float density = getResources().getDisplayMetrics().density;
+        TextView content = new TextView(this);
+        content.setText("Popup window");
+        content.setTextColor(Color.WHITE);
+        content.setGravity(Gravity.CENTER);
+        PopupWindow popup = new PopupWindow(content, Math.round(200 * density),
+                Math.round(100 * density), true);
+        popup.setBackgroundDrawable(new ColorDrawable(0xff2e7d32));
+        popup.setOutsideTouchable(true);
+        popup.setOnDismissListener(new PopupWindow.OnDismissListener() {
+            @Override
+            public void onDismiss() {
+                Log.d(TAG, "popup dismissed");
+            }
+        });
+        popup.showAsDropDown(anchor);
+        Log.d(TAG, "popup shown");
+    }
+
+    private void showToast() {
+        Toast toast = Toast.makeText(this, R.string.toast, Toast.LENGTH_SHORT);
+        toast.addCallback(new Toast.Callback() {
+            @Override
+            public void onToastShown() {
+                mToastShownAt = SystemClock.uptimeMillis();
+                Log.d(TAG, "toast shown");
+            }
+
+            @Override
+            public void onToastHidden() {
+                Log.d(TAG, "toast hidden after "
+                        + (SystemClock.uptimeMillis() - mToastShownAt) + " ms");
+            }
+        });
+        toast.show();
+    }
+}

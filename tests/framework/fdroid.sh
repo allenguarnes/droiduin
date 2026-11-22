@@ -7,10 +7,12 @@
 #
 # Runs the app inside a headless cage through tools/wl-inject (420x900 output, density 1)
 # with a fresh prefix and checks: the main screen (display card, key and history handle
-# pixels), 12+7=19 typed with real pointer clicks (the app logs each evaluation), and a
-# resize to 900x600: landscape, so the Activity relaunches with its saved state into the
-# app's layout-land (scientific keys left of the digits), keeping 19. Escape (Back) then
-# closes the app.
+# pixels), 12+7=19 typed with real pointer clicks (the app logs each evaluation), the
+# overflow menu (an AppCompat popup menu: ListPopupWindow over a PopupWindow) opened from the
+# top-right button, whose "Clear History" item empties the saved history, and a resize to
+# 900x600: landscape, so the Activity relaunches with its saved state into the app's
+# layout-land (scientific keys left of the digits), keeping 19. Escape (Back) then closes
+# the app.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -63,6 +65,14 @@ wait-log "^Equation BigDecimal : 19$"
 move 10 450
 wait 300
 screenshot $root/result.png
+click 400 20
+wait 1500
+screenshot $root/menu.png
+expect-pixel 300 140 #eef0ff 6
+expect-pixel 241 64 #1d1b20 40
+click 285 65
+wait 1000
+expect-pixel 300 140 #dce2f9 6
 resize 900 600
 wait 800
 screenshot $root/resized.png
@@ -94,10 +104,15 @@ check "launch" '^I/Launcher: Resumed com.darkempire78.opencalculator/.activities
 check "input 12+7" '^Equation BigDecimal : 12+7$'
 check "result 19" '^Equation BigDecimal : 19$'
 check "relaunch" '^I/Launcher: Relaunching com.darkempire78.opencalculator/.activities.MainActivity'
+prefs=$root/prefix/data/data/com.darkempire78.opencalculator/shared_prefs/com.darkempire78.opencalculator_preferences.xml
+grep -q 'HISTORY_ELEMENTS">\[\]<' "$prefs" || {
+    echo "FAIL: Clear History left the history: $(cat "$prefs")" >&2
+    exit 1
+}
 if grep -q 'NotImplemented\|^Exception in thread' "$log"; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
     grep -B2 -A6 'NotImplemented\|^Exception in thread' "$log" >&2
     exit 1
 fi
 grep -e '^I/Launcher: ' -e '^I/Window: ' "$log" | sed 's/^/  /'
-echo "ok: fdroid (OpenCalc main screen, 12+7=19 by pointer, landscape relaunch)"
+echo "ok: fdroid (OpenCalc main screen, 12+7=19 by pointer, overflow menu, landscape relaunch)"

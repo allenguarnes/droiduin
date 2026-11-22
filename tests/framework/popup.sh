@@ -1,0 +1,163 @@
+#!/bin/sh
+# End-to-end test of sub-windows (dialogs, popups, toasts) with the popup test APK.
+#
+# 1. Headless: the AlertDialog opens from onCreate (-Dpopup.dialog=1) and the snapshot
+#    composites it over the Activity; its card and title text are probed.
+# 2. Live, inside a headless cage through tools/wl-inject (420x900 output, density 1), with
+#    real pointer and keyboard input: the AlertDialog (a toplevel transient for the Activity)
+#    opens, OK is clicked, it opens again and Escape cancels it; the PopupMenu (an xdg_popup
+#    with a grab) opens below its anchor and an item is clicked, then it opens again and
+#    Escape dismisses it; the PopupWindow opens and a click outside it dismisses it; the
+#    Toast appears near the bottom and goes away after LENGTH_SHORT (2 s). Each step is
+#    checked in the app's log and in screenshots by pixel probes.
+# 3. Live again with the dialog opened from onCreate: it must wait for the Activity window
+#    to be mapped (else the compositor sees no parent and maximizes it), then OK closes it.
+set -eu
+cd "$(dirname "$0")/../.."
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+[ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
+sh tests/apks/popup/build.sh > /dev/null
+cargo build -q -p droiduin -p wl-inject
+apk=tests/apks/popup/build/popup.apk
+
+root=target/framework-tests/popup
+rm -rf "$root" && mkdir -p "$root"
+log=$root/app.log
+
+fail() {
+    echo "FAIL: $1; app log:" >&2
+    grep -v '\[INFO\]' "$2" >&2 || true
+    exit 1
+}
+
+# ---- 1. headless snapshot with the dialog composited ----
+DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.dialog=1 \
+    -J-Ddroiduin.snapshot="$PWD/$root/dialog-headless.png" "$apk" > "$root/headless.log" 2>&1 ||
+    fail "headless run" "$root/headless.log"
+# `Probe <png> <x> <y> <rgb> <tolerance>...`: each pixel within tolerance per channel.
+cat > "$root/Probe.java" <<'EOF'
+import java.awt.image.BufferedImage;
+import java.io.File;
+import javax.imageio.ImageIO;
+
+public class Probe {
+    public static void main(String[] a) throws Exception {
+        BufferedImage img = ImageIO.read(new File(a[0]));
+        for (int i = 1; i + 3 < a.length; i += 4) {
+            int x = Integer.parseInt(a[i]), y = Integer.parseInt(a[i + 1]);
+            int want = Integer.parseInt(a[i + 2].substring(1), 16);
+            int tol = Integer.parseInt(a[i + 3]);
+            int got = img.getRGB(x, y) & 0xffffff;
+            for (int s = 0; s < 24; s += 8) {
+                if (Math.abs((got >> s & 0xff) - (want >> s & 0xff)) > tol) {
+                    System.err.printf("FAIL: %s (%d,%d) is #%06x, want %s%n", a[0], x, y, got,
+                            a[i + 2]);
+                    System.exit(1);
+                }
+            }
+        }
+    }
+}
+EOF
+# The dialog card (white) is centered: x 26..393, y 368..532; its title at (51,393).
+java "$root/Probe.java" "$root/dialog-headless.png" 60 380 "#ffffff" 4 51 393 "#212121" 40 \
+    300 600 "#fafafa" 4 || fail "headless dialog snapshot" "$root/headless.log"
+
+# ---- 2. live sub-windows with real input ----
+# Buttons (200x56 dp at density 1, inset 4 dp): Dialog (124,52), Menu (124,132),
+# Popup (124,212), Toast (124,292). Dialog OK is at (347,500). The menu opens below the
+# Menu button with Alpha, Beta, Gamma at y 185, 232, 280. The PopupWindow (200x100 dp, green)
+# opens below the Popup button. The toast's text is centered near the bottom (y 830).
+cat > "$root/steps" <<STEPS
+wait-log "^I/Window: First frame on screen" 30000
+move 300 700
+wait 300
+click 124 52
+wait-log "^D/Popup: dialog shown"
+wait 1000
+screenshot $root/dialog.png
+expect-pixel 60 380 #ffffff 4
+expect-pixel 51 393 #212121 40
+click 347 500
+wait-log "^D/Popup: dialog OK"
+wait-log "^D/Popup: dialog dismissed 1"
+wait 300
+expect-pixel 60 380 #fafafa 4
+click 124 52
+wait-log "^D/Popup: dialog shown"
+wait 500
+key Escape
+wait-log "^D/Popup: dialog canceled"
+wait-log "^D/Popup: dialog dismissed 2"
+wait 300
+click 124 132
+wait-log "^D/Popup: menu shown"
+wait 500
+screenshot $root/menu.png
+expect-pixel 41 188 #212121 40
+click 56 232
+wait-log "^D/Popup: menu Beta"
+wait-log "^D/Popup: menu dismissed 1"
+wait 300
+expect-pixel 41 188 #fafafa 4
+click 124 132
+wait 500
+key Escape
+wait-log "^D/Popup: menu dismissed 2"
+wait 300
+click 124 212
+wait-log "^D/Popup: popup shown"
+wait 500
+screenshot $root/popup.png
+expect-pixel 100 330 #2e7d32 4
+click 350 700
+wait-log "^D/Popup: popup dismissed"
+wait 300
+expect-pixel 100 330 #fafafa 4
+click 124 292
+wait-log "^D/Popup: toast shown"
+wait 500
+screenshot $root/toast.png
+expect-pixel 156 830 #212121 40
+wait-log "^D/Popup: toast hidden" 4000
+wait 300
+expect-pixel 156 830 #fafafa 4
+key Escape
+wait-exit 10000
+STEPS
+
+target/debug/wl-inject --size 420x900 --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 "$apk" || fail "wl-inject failed" "$log"
+
+# ---- 3. a dialog shown before the Activity window is mapped ----
+early=$root/early.log
+cat > "$root/steps-early" <<STEPS
+wait-log "^I/Window: First frame on screen" 30000
+wait 1000
+screenshot $root/early.png
+expect-pixel 60 380 #ffffff 4
+expect-pixel 60 300 #d6d7d7 6
+click 347 500
+wait-log "^D/Popup: dialog OK"
+wait 300
+key Escape
+wait-exit 10000
+STEPS
+target/debug/wl-inject --size 420x900 --log "$early" --script "$root/steps-early" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dpopup.dialog=1 "$apk" || fail "early dialog" "$early"
+cat "$early" >> "$log"
+
+if grep -q 'NotImplemented\|^Exception in thread' "$log"; then
+    echo "FAIL: framework gaps or uncaught exceptions:" >&2
+    grep -B2 -A6 'NotImplemented\|^Exception in thread' "$log" >&2
+    exit 1
+fi
+# LENGTH_SHORT is 2 s; allow for the frame and log latency.
+shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
+[ "$shown" -ge 1900 ] && [ "$shown" -le 2600 ] || fail "toast shown for $shown ms" "$log"
+echo "ok: popup (headless dialog snapshot; dialog OK/Escape, menu item/Escape, popup outside" \
+    "click, toast ${shown} ms; dialog from onCreate)"
