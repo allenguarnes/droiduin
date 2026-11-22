@@ -15,7 +15,7 @@
 # watcher thread), the sensor service without sensors (and its rotation math), the battery
 # service (host sysfs, values only range-checked), app ops (install-time grant), RemoteCallbackList,
 # usage stats (none), ART's hidden VMRuntime by reflection (exemptions a no-op, raw
-# addresses refused), the hidden ServiceManager and Context.getThemeResId by reflection, the uimode service (normal type, night mode from the store), UI
+# addresses refused), the hidden ServiceManager and Context.getThemeResId by reflection, the op package, memory callbacks and reportFullyDrawn (one line), the uimode service (normal type, night mode from the store), UI
 # contexts, the vibrator and camera services (none), storage stats (prefix volume, app dirs),
 # the VM system properties as ART reports them, android.system.Os and StatFs on Android
 # paths, text to speech without an engine, the sync framework without accounts, the
@@ -80,6 +80,7 @@ D/System: appOps same=true usage=0 camera=0 contacts=1 alert=3 pip=0 other=1 sta
 D/System: usageStats same=true events=false,false type=0 stats=0 bucket=10 inactive=false
 D/System: vmRuntime is64Bit=true vmInstructionSet=x86_64 vmVersion=2.1.0 getTargetSdkVersion=35 isJavaDebuggable=false exempt=ok same=true nonMovable=UnsupportedOperationException addressOf=UnsupportedOperationException
 D/System: serviceManager get=null check=null list=0 themeResId=true,0
+D/System: reports op=com.example.system,true
 D/System: uiMode same=true type=1 night=1 config=16 contrast=0.0
 D/System: callbacks replaced=true broadcast=2 cookies=[-, again] after=1 again=IllegalState killed=false,0
 D/System: uiContext activity=true wrapper=true config=true app=false window=true display=false device=0,0 listener=ok
@@ -114,6 +115,13 @@ if [ "$got" != "$want" ]; then
     exit 1
 fi
 lines=$(echo "$got" | wc -l)
+
+# reportFullyDrawn, called twice, logs once.
+fully=$(echo "$log" | grep -c '^I/Activity: Fully drawn com.example.system/.MainActivity$' || true)
+[ "$fully" = 1 ] || {
+    echo "FAIL: reportFullyDrawn logged $fully times (want 1)" >&2
+    exit 1
+}
 
 # Settings intents: hub pages for what Droiduin owns, desktop modules (KDE here) for what the
 # desktop owns, nothing for the rest; headless, nothing is started.

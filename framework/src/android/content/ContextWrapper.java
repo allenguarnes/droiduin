@@ -176,6 +176,10 @@ public class ContextWrapper extends android.content.Context {
     public String getPackageName() {
         return mBase.getPackageName();
     }
+    @Override
+    public String getOpPackageName() {
+        return mBase.getOpPackageName();
+    }
     public String getPackageResourcePath() {
         return mBase.getPackageResourcePath();
     }

@@ -502,8 +502,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void onLocalVoiceInteractionStopped() {
         throw new droiduin.NotImplemented("android.app.Activity#onLocalVoiceInteractionStopped()");
     }
+    /** Never delivered here; an override's super call is a no-op. */
     public void onLowMemory() {
-        throw new droiduin.NotImplemented("android.app.Activity#onLowMemory()");
+        mCalled = true;
     }
     public boolean onMenuItemSelected(int p0, android.view.MenuItem p1) {
         switch (p0) {
@@ -732,8 +733,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public boolean onTrackballEvent(android.view.MotionEvent p0) {
         throw new droiduin.NotImplemented("android.app.Activity#onTrackballEvent(android.view.MotionEvent)");
     }
+    /** Never delivered here (no memory pressure signal); an override's super call is a no-op. */
     public void onTrimMemory(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onTrimMemory(int)");
+        mCalled = true;
     }
     public void onUserInteraction() {
     }
@@ -814,8 +816,12 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
             mManagedDialogs.remove(id);
         }
     }
+    /** Logged once per Activity, as Android's "Fully drawn" line; there is no activity manager. */
     public void reportFullyDrawn() {
-        throw new droiduin.NotImplemented("android.app.Activity#reportFullyDrawn()");
+        if (!mReportedFullyDrawn) {
+            mReportedFullyDrawn = true;
+            android.util.Log.i("Activity", "Fully drawn " + getComponentName().flattenToShortString());
+        }
     }
     public android.view.DragAndDropPermissions requestDragAndDropPermissions(android.view.DragEvent p0) {
         throw new droiduin.NotImplemented("android.app.Activity#requestDragAndDropPermissions(android.view.DragEvent)");
@@ -1204,6 +1210,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private Application mApplication;
     private android.content.Intent mIntent;
     private android.content.ComponentName mComponent;
+    private boolean mReportedFullyDrawn;
     /** The last {@link #setTaskDescription}; null until then. */
     private android.app.ActivityManager.TaskDescription mTaskDescription;
     /** This Activity's manifest entry; null if the manifest lacks it. */

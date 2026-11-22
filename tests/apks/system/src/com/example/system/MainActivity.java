@@ -110,6 +110,7 @@ public class MainActivity extends Activity {
         usageStats();
         vmRuntime();
         serviceManager();
+        activityReports();
         uiMode();
         callbackList();
         uiContexts();
@@ -266,6 +267,19 @@ public class MainActivity extends Activity {
             sb.append(' ').append(e);
         }
         Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * The op package (the app's own, through the Activity's wrapper too), memory callbacks
+     * (no-ops) and reportFullyDrawn (one log line however often it is called).
+     */
+    private void activityReports() {
+        onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+        onLowMemory();
+        reportFullyDrawn();
+        reportFullyDrawn();
+        Log.d(TAG, "reports op=" + getOpPackageName() + ","
+                + getApplicationContext().getOpPackageName().equals(getPackageName()));
     }
 
     /** The simple name of what {@code call} throws, unwrapping reflection. */

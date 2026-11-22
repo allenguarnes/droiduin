@@ -613,6 +613,12 @@ public final class ContextImpl extends Context {
         return mPackageName;
     }
 
+    /** App ops are attributed to the app's own package. */
+    @Override
+    public String getOpPackageName() {
+        return mPackageName;
+    }
+
     @Override
     public String getPackageResourcePath() {
         return mApkPath;
