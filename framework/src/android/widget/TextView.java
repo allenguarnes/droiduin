@@ -92,6 +92,11 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private java.util.Locale mTextLocale;
     private boolean mShowSoftInputOnFocus = true;
     private int mImeOptions;
+    /** Pixel width and height bounds (AOSP's PIXELS mode); ems and lines modes are separate. */
+    private int mMinWidthPx;
+    private int mMaxWidthPx = Integer.MAX_VALUE;
+    private int mMinHeightPx;
+    private int mMaxHeightPx = Integer.MAX_VALUE;
     private CharSequence mHint;
     private ColorStateList mTextColor;
     private ColorStateList mHintTextColor;
@@ -713,6 +718,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 }
             }
             width += hPad;
+            width = Math.min(Math.max(width, mMinWidthPx), mMaxWidthPx);
             width = Math.max(width, getSuggestedMinimumWidth());
             if (widthMode == MeasureSpec.AT_MOST) {
                 width = Math.min(widthSize, width);
@@ -731,7 +737,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
                     textHeight = Math.max(textHeight, mDrawables[i].getBounds().height());
                 }
             }
-            height = textHeight + vPad;
+            height = Math.min(Math.max(textHeight + vPad, mMinHeightPx), mMaxHeightPx);
             height = Math.max(height, getSuggestedMinimumHeight());
             if (heightMode == MeasureSpec.AT_MOST) {
                 height = Math.min(heightSize, height);
@@ -1094,19 +1100,19 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getMaxEms()");
     }
     public int getMaxHeight() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getMaxHeight()");
+        return mMaxHeightPx;
     }
     public int getMaxWidth() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getMaxWidth()");
+        return mMaxWidthPx;
     }
     public int getMinEms() {
         throw new droiduin.NotImplemented("android.widget.TextView#getMinEms()");
     }
     public int getMinHeight() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getMinHeight()");
+        return mMinHeightPx;
     }
     public int getMinWidth() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getMinWidth()");
+        return mMinWidthPx;
     }
     public android.graphics.Paint.FontMetrics getMinimumFontMetrics() {
         throw new droiduin.NotImplemented("android.widget.TextView#getMinimumFontMetrics()");
@@ -1443,7 +1449,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setFreezesText(boolean)");
     }
     public void setHeight(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setHeight(int)");
+        mMinHeightPx = mMaxHeightPx = p0;
+        requestLayout();
+        invalidate();
     }
     public void setHighlightColor(int p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setHighlightColor(int)");
@@ -1519,19 +1527,27 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setMaxEms(int)");
     }
     public void setMaxHeight(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setMaxHeight(int)");
+        mMaxHeightPx = p0;
+        requestLayout();
+        invalidate();
     }
     public void setMaxWidth(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setMaxWidth(int)");
+        mMaxWidthPx = p0;
+        requestLayout();
+        invalidate();
     }
     public void setMinEms(int p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setMinEms(int)");
     }
     public void setMinHeight(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setMinHeight(int)");
+        mMinHeightPx = p0;
+        requestLayout();
+        invalidate();
     }
     public void setMinWidth(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setMinWidth(int)");
+        mMinWidthPx = p0;
+        requestLayout();
+        invalidate();
     }
     public void setMinimumFontMetrics(android.graphics.Paint.FontMetrics p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setMinimumFontMetrics(android.graphics.Paint.FontMetrics)");
@@ -1664,7 +1680,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setUseBoundsForWidth(boolean)");
     }
     public void setWidth(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setWidth(int)");
+        mMinWidthPx = mMaxWidthPx = p0;
+        requestLayout();
+        invalidate();
     }
     public static interface OnEditorActionListener {
         public boolean onEditorAction(android.widget.TextView p0, int p1, android.view.KeyEvent p2);
