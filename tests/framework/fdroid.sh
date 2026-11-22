@@ -8,7 +8,9 @@
 # Runs the app inside a headless cage through tools/wl-inject (420x900 output, density 1)
 # with a fresh prefix and checks: the main screen (display card, key and history handle
 # pixels), 12+7=19 typed with real pointer clicks (the app logs each evaluation), and a
-# resize to 900x600 that relayouts the screen. Escape (Back) then closes the app.
+# resize to 900x600: landscape, so the Activity relaunches with its saved state into the
+# app's layout-land (scientific keys left of the digits), keeping 19. Escape (Back) then
+# closes the app.
 set -eu
 cd "$(dirname "$0")/../.."
 apk=target/apks/opencalc.apk
@@ -63,7 +65,9 @@ resize 900 600
 wait 800
 screenshot $root/resized.png
 expect-pixel 400 100 #dce2f9 6
-expect-pixel 450 180 #000000 40
+expect-pixel 450 243 #000000 40
+expect-pixel 392 290 #f1f0f7 6
+expect-pixel 172 290 #ffffff 6
 key Escape
 wait-exit 10000
 STEPS
@@ -87,10 +91,11 @@ check() {
 check "launch" '^I/Launcher: Resumed com.darkempire78.opencalculator/.activities.MainActivity'
 check "input 12+7" '^Equation BigDecimal : 12+7$'
 check "result 19" '^Equation BigDecimal : 19$'
+check "relaunch" '^I/Launcher: Relaunching com.darkempire78.opencalculator/.activities.MainActivity'
 if grep -q 'NotImplemented\|^Exception in thread' "$log"; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
     grep -B2 -A6 'NotImplemented\|^Exception in thread' "$log" >&2
     exit 1
 fi
 grep -e '^I/Launcher: ' -e '^I/Window: ' "$log" | sed 's/^/  /'
-echo "ok: fdroid (OpenCalc main screen, 12+7=19 by pointer, resize)"
+echo "ok: fdroid (OpenCalc main screen, 12+7=19 by pointer, landscape relaunch)"

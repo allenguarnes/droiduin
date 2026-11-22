@@ -389,6 +389,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int PFLAG_FORCE_LAYOUT = 0x00001000;
     private static final int PFLAG_LAYOUT_REQUIRED = 0x00002000;
     private static final int PFLAG_PRESSED = 0x00004000;
+    private static final int PFLAG_SAVE_STATE_CALLED = 0x00020000;
     private static final int PFLAG_DRAWABLE_STATE_DIRTY = 0x00000400;
     private static final int PFLAG_PREPRESSED = 0x02000000;
     private static final int PFLAG_HOVERED = 0x10000000;
@@ -503,6 +504,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private CharSequence mTooltipText = null;
     private PointerIcon mPointerIcon = null;
     private boolean mSaveEnabled = true;
+    private boolean mSaveFromParentEnabled = true;
     private boolean mVerticalScrollBar = false;
     private boolean mHorizontalScrollBar = false;
     private int mScrollBarStyle = SCROLLBARS_INSIDE_OVERLAY;
@@ -3398,10 +3400,30 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#dispatchProvideStructure(android.view.ViewStructure)");
     }
     protected void dispatchRestoreInstanceState(android.util.SparseArray<android.os.Parcelable> p0) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchRestoreInstanceState(android.util.SparseArray)");
+        if (mID != NO_ID) {
+            android.os.Parcelable state = p0.get(mID);
+            if (state != null) {
+                mPrivateFlags &= ~PFLAG_SAVE_STATE_CALLED;
+                onRestoreInstanceState(state);
+                if ((mPrivateFlags & PFLAG_SAVE_STATE_CALLED) == 0) {
+                    throw new IllegalStateException(
+                            "Derived class did not call super.onRestoreInstanceState()");
+                }
+            }
+        }
     }
     protected void dispatchSaveInstanceState(android.util.SparseArray<android.os.Parcelable> p0) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchSaveInstanceState(android.util.SparseArray)");
+        if (mID != NO_ID && mSaveEnabled) {
+            mPrivateFlags &= ~PFLAG_SAVE_STATE_CALLED;
+            android.os.Parcelable state = onSaveInstanceState();
+            if ((mPrivateFlags & PFLAG_SAVE_STATE_CALLED) == 0) {
+                throw new IllegalStateException(
+                        "Derived class did not call super.onSaveInstanceState()");
+            }
+            if (state != null) {
+                p0.put(mID, state);
+            }
+        }
     }
     public void dispatchScrollCaptureSearch(android.graphics.Rect p0, android.graphics.Point p1, java.util.function.Consumer<android.view.ScrollCaptureTarget> p2) {
         throw new droiduin.NotImplemented("android.view.View#dispatchScrollCaptureSearch(android.graphics.Rect,android.graphics.Point,java.util.function.Consumer)");
@@ -3940,7 +3962,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mSaveEnabled;
     }
     public boolean isSaveFromParentEnabled() {
-        throw new droiduin.NotImplemented("android.view.View#isSaveFromParentEnabled()");
+        return mSaveFromParentEnabled;
     }
     public boolean isScreenReaderFocusable() {
         return mScreenReaderFocusable;
@@ -4060,13 +4082,29 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#onResolvePointerIcon(android.view.MotionEvent,int)");
     }
     protected void onRestoreInstanceState(android.os.Parcelable p0) {
-        throw new droiduin.NotImplemented("android.view.View#onRestoreInstanceState(android.os.Parcelable)");
+        mPrivateFlags |= PFLAG_SAVE_STATE_CALLED;
+        if (p0 != null && !(p0 instanceof AbsSavedState)) {
+            throw new IllegalArgumentException("Wrong state class, expecting View State but "
+                    + "received " + p0.getClass().toString() + " instead. This usually happens "
+                    + "when two views of different type have the same id in the same hierarchy. "
+                    + "This view's id is " + resolveId(getId()) + ". Make sure other views do "
+                    + "not use the same id.");
+        }
+    }
+
+    private String resolveId(int id) {
+        try {
+            return mContext.getResources().getResourceName(id);
+        } catch (RuntimeException e) {
+            return "#" + Integer.toHexString(id);
+        }
     }
     public void onRtlPropertiesChanged(int p0) {
         throw new droiduin.NotImplemented("android.view.View#onRtlPropertiesChanged(int)");
     }
     protected android.os.Parcelable onSaveInstanceState() {
-        throw new droiduin.NotImplemented("android.view.View#onSaveInstanceState()");
+        mPrivateFlags |= PFLAG_SAVE_STATE_CALLED;
+        return BaseSavedState.EMPTY_STATE;
     }
     public void onScreenStateChanged(int p0) {
         throw new droiduin.NotImplemented("android.view.View#onScreenStateChanged(int)");
@@ -4162,13 +4200,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#restoreDefaultFocus()");
     }
     public void restoreHierarchyState(android.util.SparseArray<android.os.Parcelable> p0) {
-        throw new droiduin.NotImplemented("android.view.View#restoreHierarchyState(android.util.SparseArray)");
+        dispatchRestoreInstanceState(p0);
     }
     public final void saveAttributeDataForStyleable(android.content.Context p0, int[] p1, android.util.AttributeSet p2, android.content.res.TypedArray p3, int p4, int p5) {
         // Only the layout inspector reads saved attribute data (debug view attributes).
     }
     public void saveHierarchyState(android.util.SparseArray<android.os.Parcelable> p0) {
-        throw new droiduin.NotImplemented("android.view.View#saveHierarchyState(android.util.SparseArray)");
+        dispatchSaveInstanceState(p0);
     }
     public void setAccessibilityDataSensitive(int p0) {
 
@@ -4451,7 +4489,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mSaveEnabled = p0;
     }
     public void setSaveFromParentEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setSaveFromParentEnabled(boolean)");
+        mSaveFromParentEnabled = p0;
     }
     public void setScaleX(float p0) {
         if (mScaleX != p0) {
@@ -4649,19 +4687,34 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#sendAccessibilityEventUnchecked(android.view.View,android.view.accessibility.AccessibilityEvent)");
         }
     }
+    /** Base class for View state; AOSP's extra fields (autofill, activity request) are not kept. */
     public static class BaseSavedState extends android.view.AbsSavedState {
-        public static final android.os.Parcelable.Creator<android.view.View.BaseSavedState> CREATOR = null;
+        public static final android.os.Parcelable.Creator<android.view.View.BaseSavedState> CREATOR =
+                new android.os.Parcelable.ClassLoaderCreator<BaseSavedState>() {
+                    @Override
+                    public BaseSavedState createFromParcel(android.os.Parcel in) {
+                        return new BaseSavedState(in);
+                    }
+
+                    @Override
+                    public BaseSavedState createFromParcel(android.os.Parcel in,
+                            ClassLoader loader) {
+                        return new BaseSavedState(in, loader);
+                    }
+
+                    @Override
+                    public BaseSavedState[] newArray(int size) {
+                        return new BaseSavedState[size];
+                    }
+                };
         public BaseSavedState(android.os.Parcel p0) {
-            super(droiduin.NotImplemented.<android.os.Parcelable>fail("android.view.View.BaseSavedState#<init>(android.os.Parcel)"));
-            throw new droiduin.NotImplemented("android.view.View.BaseSavedState#<init>(android.os.Parcel)");
+            this(p0, null);
         }
         public BaseSavedState(android.os.Parcel p0, ClassLoader p1) {
-            super(droiduin.NotImplemented.<android.os.Parcelable>fail("android.view.View.BaseSavedState#<init>(android.os.Parcel,java.lang.ClassLoader)"));
-            throw new droiduin.NotImplemented("android.view.View.BaseSavedState#<init>(android.os.Parcel,java.lang.ClassLoader)");
+            super(p0, p1);
         }
         public BaseSavedState(android.os.Parcelable p0) {
-            super(droiduin.NotImplemented.<android.os.Parcelable>fail("android.view.View.BaseSavedState#<init>(android.os.Parcelable)"));
-            throw new droiduin.NotImplemented("android.view.View.BaseSavedState#<init>(android.os.Parcelable)");
+            super(p0);
         }
     }
     public static class DragShadowBuilder {

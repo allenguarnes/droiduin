@@ -2084,10 +2084,33 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         throw new droiduin.NotImplemented("android.view.ViewGroup#debug(int)");
     }
     protected void dispatchFreezeSelfOnly(android.util.SparseArray<android.os.Parcelable> p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#dispatchFreezeSelfOnly(android.util.SparseArray)");
+        super.dispatchSaveInstanceState(p0);
+    }
+
+    @Override
+    protected void dispatchSaveInstanceState(android.util.SparseArray<android.os.Parcelable> p0) {
+        super.dispatchSaveInstanceState(p0);
+        for (int i = 0; i < mChildrenCount; i++) {
+            View c = mChildren[i];
+            if (c.isSaveFromParentEnabled()) {
+                c.dispatchSaveInstanceState(p0);
+            }
+        }
+    }
+
+    @Override
+    protected void dispatchRestoreInstanceState(
+            android.util.SparseArray<android.os.Parcelable> p0) {
+        super.dispatchRestoreInstanceState(p0);
+        for (int i = 0; i < mChildrenCount; i++) {
+            View c = mChildren[i];
+            if (c.isSaveFromParentEnabled()) {
+                c.dispatchRestoreInstanceState(p0);
+            }
+        }
     }
     protected void dispatchThawSelfOnly(android.util.SparseArray<android.os.Parcelable> p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#dispatchThawSelfOnly(android.util.SparseArray)");
+        super.dispatchRestoreInstanceState(p0);
     }
     public void endViewTransition(android.view.View p0) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#endViewTransition(android.view.View)");

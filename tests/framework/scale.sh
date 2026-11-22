@@ -6,7 +6,8 @@
 # from its first frame: the view dump shows 1280x720 px with the 200x56 dp
 # Button at 400x112 px, and the screenshot shows the Button at that size. (An
 # app inflated at density 1, the scale arriving only after its first frame,
-# draws the Button 200 px wide in the centre, missing the probed pixel.)
+# draws the Button 200 px wide in the centre, missing the probed pixel.) The output scale
+# then drops to 1: a density change, so the Activity relaunches and draws at density 1.
 set -eu
 cd "$(dirname "$0")/../.."
 [ -f target/framework/framework.jar ] || sh framework/build.sh
@@ -26,6 +27,14 @@ move 100 100
 wait 300
 screenshot target/framework-tests/scale/shot.png
 expect-pixel 460 440 #d5d7d6 8
+# Back to scale 1 after the first frame: the density change relaunches the Activity, which
+# inflates again at density 1 (Button 200x56 at [540,358][740,414]).
+scale 1
+wait-log "^I/Launcher: Relaunching .* for config changes 0x1000$"
+wait 300
+screenshot target/framework-tests/scale/scale1.png
+expect-pixel 560 370 #d5d7d6 8
+expect-pixel 460 440 #edecf3 8
 key Escape
 wait-exit 10000
 EOF2
@@ -48,4 +57,4 @@ check() {
 check "2x first layout" '^D/ViewRoot: first measure+layout 1280x720 '
 # 400 px wide, centred; its y depends on the status text's line height.
 check "button at density 2" '^D/ViewRoot:       android.widget.Button app:id/button \[440,[0-9]*\]\[840,[0-9]*\]$'
-echo "ok: scale (output scale 2 -> density 2, 1280x720 px buffer for a 640x360 window)"
+echo "ok: scale (output scale 2 -> density 2, 1280x720 px buffer for a 640x360 window; scale 1 relaunches at density 1)"

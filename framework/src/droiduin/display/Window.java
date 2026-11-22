@@ -23,8 +23,9 @@ import droiduin.view.ViewRoot;
  * frame's callback is outstanding waits for it; otherwise the frame runs right away. Nothing
  * is drawn without a request.
  *
- * <p>Configure events resize the root and update the Resources' {@code DisplayMetrics} and
- * {@code Configuration}; close finishes the Activity. With {@code -Ddroiduin.snapshot=<png>},
+ * <p>Configure events update the Resources' {@code DisplayMetrics} and {@code Configuration},
+ * let the launcher handle the configuration change (it may relaunch the Activity), then
+ * resize the root; close finishes the Activity. With {@code -Ddroiduin.snapshot=<png>},
  * the first drawn frame is also rasterized to that file and the Activity finishes (this works
  * headless too).
  */
@@ -47,6 +48,7 @@ public final class Window implements FrameSink {
     private final Input mInput = new Input();
     private ViewRoot mRoot;
     private Runnable mFinish;
+    private Runnable mConfigurationCallback;
     private boolean mCloseRequested;
 
     private boolean mConfigured;
@@ -139,6 +141,15 @@ public final class Window implements FrameSink {
         if (mCloseRequested) {
             finish.run();
         }
+    }
+
+    /**
+     * {@code callback} runs after a configure changed the Resources' configuration of an
+     * attached window, before the root is resized: it may relaunch the Activity, which
+     * attaches a new root.
+     */
+    public void setConfigurationCallback(Runnable callback) {
+        mConfigurationCallback = callback;
     }
 
     /** Destroys the window and closes the display connection; before the Looper quits. */
@@ -242,6 +253,9 @@ public final class Window implements FrameSink {
             m.widthPixels = width;
             m.heightPixels = height;
             mResources.updateConfiguration(AppResources.configuration(m), m);
+            if (mRoot != null && mConfigurationCallback != null) {
+                mConfigurationCallback.run();
+            }
             if (mRoot != null) {
                 mRoot.setWindowSize(width, height);
             }

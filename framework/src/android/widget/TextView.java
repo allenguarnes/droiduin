@@ -54,6 +54,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         android.R.attr.lineSpacingExtra,
         android.R.attr.lineSpacingMultiplier,
         android.R.attr.includeFontPadding,
+        android.R.attr.freezesText,
     };
     private static final int A_TEXT_APPEARANCE = 0;
     private static final int A_TEXT_SIZE = 1;
@@ -70,6 +71,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private static final int A_LINE_SPACING_EXTRA = 12;
     private static final int A_LINE_SPACING_MULTIPLIER = 13;
     private static final int A_INCLUDE_FONT_PADDING = 14;
+    private static final int A_FREEZES_TEXT = 15;
     /** {@code android:ellipsize="end"}. */
     private static final int ELLIPSIZE_END = 3;
 
@@ -81,6 +83,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private java.util.ArrayList<android.text.TextWatcher> mListeners;
     private ChangeWatcher mChangeWatcher;
     private boolean mCursorVisible = true;
+    private boolean mFreezesText;
     /** Compound drawables: left, top, right, bottom (start/end map to left/right: LTR only). */
     private final Drawable[] mDrawables = new Drawable[4];
     private int mDrawablePadding;
@@ -188,6 +191,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
                     break;
                 case A_INCLUDE_FONT_PADDING:
                     mIncludePad = a.getBoolean(attr, true);
+                    break;
+                case A_FREEZES_TEXT:
+                    mFreezesText = a.getBoolean(attr, false);
                     break;
                 default:
                     break;
@@ -1044,7 +1050,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getFontVariationSettings()");
     }
     public boolean getFreezesText() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getFreezesText()");
+        return mFreezesText;
     }
     public int getHighlightColor() {
         throw new droiduin.NotImplemented("android.widget.TextView#getHighlightColor()");
@@ -1294,10 +1300,41 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#onPrivateIMECommand(java.lang.String,android.os.Bundle)");
     }
     public void onRestoreInstanceState(android.os.Parcelable p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#onRestoreInstanceState(android.os.Parcelable)");
+        if (!(p0 instanceof SavedState ss)) {
+            super.onRestoreInstanceState(p0);
+            return;
+        }
+        super.onRestoreInstanceState(ss.getSuperState());
+        if (ss.text != null) {
+            setText(ss.text);
+        }
+        if (ss.selStart >= 0 && ss.selEnd >= 0 && mText instanceof android.text.Spannable sp) {
+            int len = mText.length();
+            if (ss.selStart <= len && ss.selEnd <= len) {
+                android.text.Selection.setSelection(sp, ss.selStart, ss.selEnd);
+            }
+        }
     }
+    /** AOSP: the text when frozen (EditText always is), and the selection when there is one. */
     public android.os.Parcelable onSaveInstanceState() {
-        throw new droiduin.NotImplemented("android.widget.TextView#onSaveInstanceState()");
+        android.os.Parcelable superState = super.onSaveInstanceState();
+        final boolean freezesText = getFreezesText();
+        final int start = getSelectionStart();
+        final int end = getSelectionEnd();
+        final boolean hasSelection = start >= 0 || end >= 0;
+        if (!freezesText && !hasSelection) {
+            return superState;
+        }
+        SavedState ss = new SavedState(superState);
+        if (freezesText) {
+            ss.text = mText.toString();
+        }
+        if (hasSelection) {
+            ss.selStart = start;
+            ss.selEnd = end;
+        }
+        ss.frozenWithFocus = isFocused() && start >= 0 && end >= 0;
+        return ss;
     }
     protected void onSelectionChanged(int p0, int p1) {
         throw new droiduin.NotImplemented("android.widget.TextView#onSelectionChanged(int,int)");
@@ -1461,7 +1498,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setFrame(int,int,int,int)");
     }
     public void setFreezesText(boolean p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setFreezesText(boolean)");
+        mFreezesText = p0;
     }
     public void setHeight(int p0) {
         mMinHeightPx = mMaxHeightPx = p0;
@@ -1702,10 +1739,65 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public static interface OnEditorActionListener {
         public boolean onEditorAction(android.widget.TextView p0, int p1, android.view.KeyEvent p2);
     }
+    /** TextView state (AOSP layout): selection, frozen text, focus; errors are not kept. */
     public static class SavedState extends android.view.View.BaseSavedState {
-        public static final android.os.Parcelable.Creator<android.widget.TextView.SavedState> CREATOR = null;
-        SavedState() {
-            super(droiduin.NotImplemented.<android.os.Parcel>fail("android.widget.TextView.SavedState#<init>()"));
+        int selStart = -1;
+        int selEnd = -1;
+        CharSequence text;
+        boolean frozenWithFocus;
+
+        SavedState(android.os.Parcelable superState) {
+            super(superState);
         }
+
+        private SavedState(android.os.Parcel in, ClassLoader loader) {
+            super(in, loader);
+            selStart = in.readInt();
+            selEnd = in.readInt();
+            frozenWithFocus = in.readInt() != 0;
+            text = TextUtils.CHAR_SEQUENCE_CREATOR.createFromParcel(in);
+            if (in.readInt() != 0) {
+                TextUtils.CHAR_SEQUENCE_CREATOR.createFromParcel(in); // error, not shown
+            }
+        }
+
+        @Override
+        public void writeToParcel(android.os.Parcel out, int flags) {
+            super.writeToParcel(out, flags);
+            out.writeInt(selStart);
+            out.writeInt(selEnd);
+            out.writeInt(frozenWithFocus ? 1 : 0);
+            TextUtils.writeToParcel(text, out, flags);
+            out.writeInt(0);
+        }
+
+        @Override
+        public String toString() {
+            String str = "TextView.SavedState{"
+                    + Integer.toHexString(System.identityHashCode(this))
+                    + " start=" + selStart + " end=" + selEnd;
+            if (text != null) {
+                str += " text=" + text;
+            }
+            return str + "}";
+        }
+
+        public static final android.os.Parcelable.Creator<android.widget.TextView.SavedState> CREATOR =
+                new android.os.Parcelable.ClassLoaderCreator<SavedState>() {
+                    @Override
+                    public SavedState createFromParcel(android.os.Parcel in) {
+                        return new SavedState(in, null);
+                    }
+
+                    @Override
+                    public SavedState createFromParcel(android.os.Parcel in, ClassLoader l) {
+                        return new SavedState(in, l);
+                    }
+
+                    @Override
+                    public SavedState[] newArray(int size) {
+                        return new SavedState[size];
+                    }
+                };
     }
 }

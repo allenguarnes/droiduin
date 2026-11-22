@@ -29,7 +29,180 @@ import java.io.File;
 public final class Launcher {
     private static final String TAG = "Launcher";
 
-    private Launcher() {}
+    private final AppAccess mAccess;
+    private final String mPackageName;
+    private final String mApkPath;
+    private final File mDataDir;
+    private final ClassLoader mLoader;
+    private final Looper mMainLooper;
+    private final ContextImpl.SharedResources mResources;
+    private final Application mApp;
+    private final String mActivityClass;
+    private final ComponentName mComponent;
+    private final int mTheme;
+    private final droiduin.display.Window mWindow;
+    private final Handler mMain;
+    /** {@code android:configChanges}: changes the Activity handles without a relaunch. */
+    private final int mConfigChanges;
+    /** The configuration the current Activity was created with or last told about. */
+    private final android.content.res.Configuration mConfig =
+            new android.content.res.Configuration();
+    private Activity mActivity;
+
+    private Launcher(AppAccess access, String packageName, String apkPath, File dataDir,
+            ClassLoader loader, Looper mainLooper, ContextImpl.SharedResources resources,
+            Application app, String activityClass, int theme, droiduin.display.Window window) {
+        mAccess = access;
+        mPackageName = packageName;
+        mApkPath = apkPath;
+        mDataDir = dataDir;
+        mLoader = loader;
+        mMainLooper = mainLooper;
+        mResources = resources;
+        mApp = app;
+        mActivityClass = activityClass;
+        mComponent = new ComponentName(packageName, activityClass);
+        mTheme = theme;
+        mWindow = window;
+        mMain = new Handler(mainLooper);
+        mConfigChanges = ManifestInfo.configChanges(resources.get(), packageName, activityClass);
+        if (window != null) {
+            window.setConfigurationCallback(new Runnable() {
+                @Override
+                public void run() {
+                    onConfigurationChanged();
+                }
+            });
+        }
+    }
+
+    /**
+     * Creates the Activity and drives it to resumed, restoring {@code state} and handing it
+     * {@code retained} ({@code getLastNonConfigurationInstance}) when relaunching.
+     */
+    private void launch(android.os.Bundle state, Object retained)
+            throws ReflectiveOperationException {
+        ContextImpl activityContext = new ContextImpl(mPackageName, mApkPath, mDataDir, mLoader,
+                mMainLooper, mResources);
+        activityContext.setApplication(mApp);
+        Intent intent = new Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(mComponent);
+        final Activity activity = (Activity) mLoader.loadClass(mActivityClass)
+                .getDeclaredConstructor().newInstance();
+        mActivity = activity;
+        mConfig.setTo(mResources.get().getConfiguration());
+        // finish() only requests the teardown; it runs from the loop, after the caller
+        // returns. Inner classes, not lambdas: bootstrapping capturing lambdas costs
+        // milliseconds at startup.
+        final Runnable teardown = new Runnable() {
+            @Override
+            public void run() {
+                mAccess.performTeardown(activity);
+                if (mWindow != null) {
+                    mWindow.close();
+                }
+                mMainLooper.quitSafely();
+            }
+        };
+        Runnable finishRequest = new Runnable() {
+            @Override
+            public void run() {
+                mMain.post(teardown);
+            }
+        };
+        Runnable recreateRequest = new Runnable() {
+            @Override
+            public void run() {
+                mMain.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mActivity == activity && !activity.isFinishing()) {
+                            relaunch(0);
+                        }
+                    }
+                });
+            }
+        };
+
+        mAccess.attachActivity(activity, activityContext, mApp, intent, mComponent,
+                finishRequest);
+        mAccess.setRelaunchState(activity, recreateRequest, retained);
+        if (mTheme != 0) {
+            activity.setTheme(mTheme);
+        }
+        mAccess.performCreate(activity, state);
+        if (!activity.isFinishing()) {
+            mAccess.performStart(activity);
+        }
+        if (activity.isFinishing()) {
+            return;
+        }
+        if (state != null) {
+            mAccess.performRestoreInstanceState(activity, state);
+        }
+        mAccess.performPostCreate(activity, state);
+        mAccess.performResume(activity);
+        // Activity.performResume attached the decor to its window root.
+        android.view.View decor = activity.getWindow().peekDecorView();
+        if (mWindow != null && decor != null
+                && decor.getParent() instanceof droiduin.view.ViewRoot) {
+            mWindow.attach((droiduin.view.ViewRoot) decor.getParent(), new Runnable() {
+                @Override
+                public void run() {
+                    activity.finish();
+                }
+            });
+        }
+    }
+
+    /**
+     * The window's configuration changed (its Resources already updated). As on Android, a
+     * change the manifest's {@code configChanges} handles goes to
+     * {@code onConfigurationChanged}; an unhandled density change relaunches the Activity, and
+     * so does an orientation change once the app has used resources with orientation
+     * alternatives (a {@code layout-land}). Other unhandled changes (size: every resize) only
+     * relayout, unlike Android, which would relaunch for them too.
+     */
+    private void onConfigurationChanged() {
+        Activity activity = mActivity;
+        if (activity == null || activity.isFinishing()) {
+            return;
+        }
+        android.content.res.Configuration config = mResources.get().getConfiguration();
+        int diff = mConfig.diff(config);
+        if (diff == 0) {
+            return;
+        }
+        int relaunchFor = android.content.pm.ActivityInfo.CONFIG_DENSITY;
+        if ((mResources.get().getAssets().getUsedChangingConfigurations()
+                & android.content.pm.ActivityInfo.CONFIG_ORIENTATION) != 0) {
+            relaunchFor |= android.content.pm.ActivityInfo.CONFIG_ORIENTATION;
+        }
+        if ((diff & relaunchFor & ~mConfigChanges) != 0) {
+            relaunch(diff);
+            return;
+        }
+        mConfig.setTo(config);
+        if ((diff & ~mConfigChanges) == 0) {
+            mAccess.performConfigurationChanged(activity, new android.content.res.Configuration(
+                    config));
+        }
+    }
+
+    /** Saves, destroys and recreates the Activity in the same window (AOSP relaunch). */
+    private void relaunch(int changes) {
+        Activity old = mActivity;
+        Log.i(TAG, "Relaunching " + mComponent.flattenToShortString() + " for config changes 0x"
+                + Integer.toHexString(changes));
+        android.os.Bundle state = mAccess.performStopForRelaunch(old, changes);
+        Object retained = mAccess.performDestroyForRelaunch(old);
+        try {
+            launch(state, retained);
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException("Cannot relaunch " + mActivityClass, e);
+        }
+    }
 
     public static void main(String[] args)
             throws ReflectiveOperationException, java.io.IOException {
@@ -67,7 +240,6 @@ public final class Launcher {
         if (window == null && System.getProperty("droiduin.snapshot") != null) {
             window = droiduin.display.Window.headless(resources.get());
         }
-        final droiduin.display.Window activityWindow = window;
         ContextImpl appContext =
                 new ContextImpl(packageName, apkPath, dataDir, loader, mainLooper, resources);
         Application app = applicationClass == null ? new Application()
@@ -77,61 +249,13 @@ public final class Launcher {
         appContext.setApplication(app);
         app.onCreate();
 
-        ContextImpl activityContext =
-                new ContextImpl(packageName, apkPath, dataDir, loader, mainLooper, resources);
-        activityContext.setApplication(app);
-        ComponentName component = new ComponentName(packageName, activityClass);
-        Intent intent = new Intent(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_LAUNCHER)
-                .setComponent(component);
-        final Activity activity = (Activity) loader.loadClass(activityClass)
-                .getDeclaredConstructor().newInstance();
-        final Handler main = new Handler(mainLooper);
-        // finish() only requests the teardown; it runs from the loop, after the caller
-        // returns. Inner classes, not lambdas: bootstrapping capturing lambdas costs
-        // milliseconds at startup.
-        final Runnable teardown = new Runnable() {
-            @Override
-            public void run() {
-                access.performTeardown(activity);
-                if (activityWindow != null) {
-                    activityWindow.close();
-                }
-                mainLooper.quitSafely();
-            }
-        };
-        Runnable finishRequest = new Runnable() {
-            @Override
-            public void run() {
-                main.post(teardown);
-            }
-        };
-
-        access.attachActivity(activity, activityContext, app, intent, component, finishRequest);
-        if (theme != 0) {
-            activity.setTheme(theme);
-        }
-        access.performCreate(activity, null);
-        if (!activity.isFinishing()) {
-            access.performStart(activity);
-        }
-        if (!activity.isFinishing()) {
-            access.performPostCreate(activity, null);
-            access.performResume(activity);
-            Log.i(TAG, new StringBuilder("Resumed ").append(component.flattenToShortString())
-                    .append(" in ").append((System.nanoTime() - start) / 1_000_000).append(" ms")
-                    .toString());
-            // Activity.performResume attached the decor to its window root.
-            android.view.View decor = activity.getWindow().peekDecorView();
-            if (window != null && decor != null
-                    && decor.getParent() instanceof droiduin.view.ViewRoot) {
-                window.attach((droiduin.view.ViewRoot) decor.getParent(), new Runnable() {
-                    @Override
-                    public void run() {
-                        activity.finish();
-                    }
-                });
-            }
+        Launcher launcher = new Launcher(access, packageName, apkPath, dataDir, loader,
+                mainLooper, resources, app, activityClass, theme, window);
+        launcher.launch(null, null);
+        if (launcher.mActivity != null && !launcher.mActivity.isFinishing()) {
+            Log.i(TAG, new StringBuilder("Resumed ")
+                    .append(launcher.mComponent.flattenToShortString()).append(" in ")
+                    .append((System.nanoTime() - start) / 1_000_000).append(" ms").toString());
         }
         Looper.loop();
     }

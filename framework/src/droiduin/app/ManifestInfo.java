@@ -93,6 +93,38 @@ final class ManifestInfo {
         }
     }
 
+    /**
+     * The {@code android:configChanges} flags ({@code ActivityInfo.CONFIG_*}) of the
+     * {@code <activity>} or {@code <activity-alias>} named {@code activityClass}; 0 if none.
+     */
+    static int configChanges(Resources res, String packageName, String activityClass) {
+        try (XmlResourceParser p = res.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+            int type;
+            while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
+                if (type != XmlPullParser.START_TAG || p.getDepth() != 3
+                        || !p.getName().equals("activity")) {
+                    continue;
+                }
+                int flags = 0;
+                String name = null;
+                for (int i = 0; i < p.getAttributeCount(); i++) {
+                    switch (p.getAttributeNameResource(i)) {
+                        case android.R.attr.name -> name = className(packageName,
+                                p.getAttributeValue(i));
+                        case android.R.attr.configChanges -> flags = p.getAttributeIntValue(i, 0);
+                        default -> { }
+                    }
+                }
+                if (activityClass.equals(name)) {
+                    return flags;
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Cannot read the manifest of " + packageName + ": " + e);
+        }
+        return 0;
+    }
+
     private static void flag(ApplicationInfo info, int flag, boolean on) {
         info.flags = on ? info.flags | flag : info.flags & ~flag;
     }

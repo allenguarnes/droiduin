@@ -18,6 +18,8 @@ import android.widget.FrameLayout;
  * body here throw {@link droiduin.NotImplemented}.
  */
 public final class PhoneWindow extends Window {
+    private static final String VIEWS_TAG = "android:views";
+    private static final String FOCUSED_ID_TAG = "android:focusedViewId";
     private final LayoutInflater mLayoutInflater;
     private DecorView mDecor;
     private ViewGroup mContentParent;
@@ -234,12 +236,38 @@ public final class PhoneWindow extends Window {
 
     @Override
     public void restoreHierarchyState(android.os.Bundle p0) {
-        throw new droiduin.NotImplemented("droiduin.view.PhoneWindow#restoreHierarchyState(android.os.Bundle)");
+        if (mContentParent == null) {
+            return;
+        }
+        android.util.SparseArray<android.os.Parcelable> states =
+                p0.getSparseParcelableArray(VIEWS_TAG);
+        if (states != null) {
+            mContentParent.restoreHierarchyState(states);
+        }
+        int focusedId = p0.getInt(FOCUSED_ID_TAG, View.NO_ID);
+        if (focusedId != View.NO_ID) {
+            View focus = mContentParent.findViewById(focusedId);
+            if (focus != null) {
+                focus.requestFocus();
+            }
+        }
     }
 
+    /** AOSP PhoneWindow: the content views' states and the focused view (no panels). */
     @Override
     public android.os.Bundle saveHierarchyState() {
-        throw new droiduin.NotImplemented("droiduin.view.PhoneWindow#saveHierarchyState()");
+        android.os.Bundle outState = new android.os.Bundle();
+        if (mContentParent == null) {
+            return outState;
+        }
+        android.util.SparseArray<android.os.Parcelable> states = new android.util.SparseArray<>();
+        mContentParent.saveHierarchyState(states);
+        outState.putSparseParcelableArray(VIEWS_TAG, states);
+        View focused = mContentParent.findFocus();
+        if (focused != null && focused.getId() != View.NO_ID) {
+            outState.putInt(FOCUSED_ID_TAG, focused.getId());
+        }
+        return outState;
     }
 
     @Override
