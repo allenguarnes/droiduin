@@ -3,7 +3,8 @@
 //! allocator or thread conflicts, and a crash stays here).
 //!
 //! ```text
-//! droiduin-webview --check <cef dir>              exit 0 if <cef dir>/libcef.so supports our API version
+//! droiduin-webview --api-version                 print the CEF Stable API version we use
+//! droiduin-webview --check <cef dir>              exit 0 if <cef dir>/libcef.so supports it
 //! droiduin-webview --fd <n> --data-dir <dir>       serve the app on inherited socket <n>
 //! ```
 //!
@@ -35,7 +36,8 @@ use webview::protocol::Event;
 
 use crate::cef::{CefStr, MainArgs, Object, call, set_string, *};
 
-const USAGE: &str = "usage: droiduin-webview --check <cef dir> | --fd <n> --data-dir <dir>";
+const USAGE: &str =
+    "usage: droiduin-webview --api-version | --check <cef dir> | --fd <n> --data-dir <dir>";
 
 fn main() -> ExitCode {
     // Before any thread starts (CEF's included): Chromium must not find the desktop session.
@@ -49,6 +51,10 @@ fn main() -> ExitCode {
         return subprocess();
     }
     match &args[..] {
+        [flag] if flag == "--api-version" => {
+            println!("{CEF_API_VERSION}");
+            ExitCode::SUCCESS
+        }
         [flag, dir] if flag == "--check" => match cef::load(Path::new(dir)) {
             Ok(_) => {
                 println!("ok: {dir} supports CEF API version {CEF_API_VERSION}");
