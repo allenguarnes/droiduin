@@ -1,0 +1,168 @@
+package android.os;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/**
+ * Battery state from the host's system battery in {@code /sys/class/power_supply} (a
+ * supply of type Battery whose scope is not Device, so a mouse's battery doesn't count). A
+ * machine without one reports a full battery that is not charging. Properties sysfs doesn't
+ * give read as unsupported ({@code Integer.MIN_VALUE}, {@code Long.MIN_VALUE}, null).
+ */
+public class BatteryManager {
+    public static final String ACTION_CHARGING = "android.os.action.CHARGING";
+    public static final String ACTION_DISCHARGING = "android.os.action.DISCHARGING";
+    public static final int BATTERY_CAPACITY_LEVEL_CRITICAL = 1;
+    public static final int BATTERY_CAPACITY_LEVEL_FULL = 5;
+    public static final int BATTERY_CAPACITY_LEVEL_HIGH = 4;
+    public static final int BATTERY_CAPACITY_LEVEL_LOW = 2;
+    public static final int BATTERY_CAPACITY_LEVEL_NORMAL = 3;
+    public static final int BATTERY_CAPACITY_LEVEL_UNKNOWN = 0;
+    public static final int BATTERY_CAPACITY_LEVEL_UNSUPPORTED = -1;
+    public static final int BATTERY_HEALTH_COLD = 7;
+    public static final int BATTERY_HEALTH_DEAD = 4;
+    public static final int BATTERY_HEALTH_GOOD = 2;
+    public static final int BATTERY_HEALTH_OVERHEAT = 3;
+    public static final int BATTERY_HEALTH_OVER_VOLTAGE = 5;
+    public static final int BATTERY_HEALTH_UNKNOWN = 1;
+    public static final int BATTERY_HEALTH_UNSPECIFIED_FAILURE = 6;
+    public static final int BATTERY_PLUGGED_AC = 1;
+    public static final int BATTERY_PLUGGED_DOCK = 8;
+    public static final int BATTERY_PLUGGED_USB = 2;
+    public static final int BATTERY_PLUGGED_WIRELESS = 4;
+    public static final int BATTERY_PROPERTY_CAPACITY = 4;
+    public static final int BATTERY_PROPERTY_CHARGE_COUNTER = 1;
+    public static final int BATTERY_PROPERTY_CURRENT_AVERAGE = 3;
+    public static final int BATTERY_PROPERTY_CURRENT_NOW = 2;
+    public static final int BATTERY_PROPERTY_ENERGY_COUNTER = 5;
+    public static final int BATTERY_PROPERTY_STATE_OF_HEALTH = 10;
+    public static final int BATTERY_PROPERTY_STATUS = 6;
+    public static final int BATTERY_STATUS_CHARGING = 2;
+    public static final int BATTERY_STATUS_DISCHARGING = 3;
+    public static final int BATTERY_STATUS_FULL = 5;
+    public static final int BATTERY_STATUS_NOT_CHARGING = 4;
+    public static final int BATTERY_STATUS_UNKNOWN = 1;
+    public static final String EXTRA_BATTERY_LOW = "battery_low";
+    public static final String EXTRA_CAPACITY_LEVEL = "android.os.extra.CAPACITY_LEVEL";
+    public static final String EXTRA_CHARGING_STATUS = "android.os.extra.CHARGING_STATUS";
+    public static final String EXTRA_CYCLE_COUNT = "android.os.extra.CYCLE_COUNT";
+    public static final String EXTRA_HEALTH = "health";
+    public static final String EXTRA_ICON_SMALL = "icon-small";
+    public static final String EXTRA_LEVEL = "level";
+    public static final String EXTRA_PLUGGED = "plugged";
+    public static final String EXTRA_PRESENT = "present";
+    public static final String EXTRA_SCALE = "scale";
+    public static final String EXTRA_STATUS = "status";
+    public static final String EXTRA_TECHNOLOGY = "technology";
+    public static final String EXTRA_TEMPERATURE = "temperature";
+    public static final String EXTRA_VOLTAGE = "voltage";
+
+    private static final Path POWER_SUPPLY = Path.of("/sys/class/power_supply");
+    private static final BatteryManager INSTANCE = new BatteryManager();
+
+    BatteryManager() {
+    }
+
+    /** The process's battery service. */
+    @droiduin.Internal
+    public static BatteryManager get() {
+        return INSTANCE;
+    }
+
+    /** -1: no estimate. */
+    public long computeChargeTimeRemaining() {
+        return -1;
+    }
+
+    public int getIntProperty(int id) {
+        final Path battery = systemBattery();
+        switch (id) {
+            case BATTERY_PROPERTY_CAPACITY:
+                if (battery == null) {
+                    return 100;
+                }
+                final long capacity = readLong(battery.resolve("capacity"));
+                return capacity == Long.MIN_VALUE ? Integer.MIN_VALUE : (int) capacity;
+            case BATTERY_PROPERTY_STATUS:
+                return status(battery);
+            default:
+                return Integer.MIN_VALUE;
+        }
+    }
+
+    /** Charge in µAh and energy in nWh, when the battery reports them. */
+    public long getLongProperty(int id) {
+        final Path battery = systemBattery();
+        if (battery == null) {
+            return Long.MIN_VALUE;
+        }
+        switch (id) {
+            case BATTERY_PROPERTY_CHARGE_COUNTER:
+                return readLong(battery.resolve("charge_now"));
+            case BATTERY_PROPERTY_ENERGY_COUNTER: {
+                final long microWattHours = readLong(battery.resolve("energy_now"));
+                return microWattHours == Long.MIN_VALUE ? Long.MIN_VALUE
+                        : microWattHours * 1000;
+            }
+            default:
+                return Long.MIN_VALUE;
+        }
+    }
+
+    public String getStringProperty(int id) {
+        return null;
+    }
+
+    public boolean isCharging() {
+        return status(systemBattery()) == BATTERY_STATUS_CHARGING;
+    }
+
+    private static int status(Path battery) {
+        if (battery == null) {
+            return BATTERY_STATUS_FULL;
+        }
+        switch (read(battery.resolve("status"))) {
+            case "Charging":
+                return BATTERY_STATUS_CHARGING;
+            case "Discharging":
+                return BATTERY_STATUS_DISCHARGING;
+            case "Not charging":
+                return BATTERY_STATUS_NOT_CHARGING;
+            case "Full":
+                return BATTERY_STATUS_FULL;
+            default:
+                return BATTERY_STATUS_UNKNOWN;
+        }
+    }
+
+    /** The first system battery, or null. */
+    private static Path systemBattery() {
+        try (var supplies = Files.list(POWER_SUPPLY)) {
+            return supplies.sorted()
+                    .filter(p -> read(p.resolve("type")).equals("Battery")
+                            && !read(p.resolve("scope")).equals("Device"))
+                    .findFirst().orElse(null);
+        } catch (IOException | UncheckedIOException e) {
+            return null;
+        }
+    }
+
+    /** A sysfs attribute, trimmed; empty if unreadable. */
+    private static String read(Path file) {
+        try {
+            return Files.readString(file).trim();
+        } catch (IOException | UncheckedIOException e) {
+            return "";
+        }
+    }
+
+    private static long readLong(Path file) {
+        try {
+            return Long.parseLong(read(file));
+        } catch (NumberFormatException e) {
+            return Long.MIN_VALUE;
+        }
+    }
+}

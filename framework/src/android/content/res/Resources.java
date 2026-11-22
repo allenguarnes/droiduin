@@ -611,14 +611,47 @@ public class Resources {
     @Deprecated public android.graphics.Movie getMovie(int p0) throws android.content.res.Resources.NotFoundException {
         throw new droiduin.NotImplemented("android.content.res.Resources#getMovie(int)");
     }
-    public String getQuantityString(int p0, int p1, java.lang.Object... p2) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#getQuantityString(int,int,java.lang.Object...)");
+    public String getQuantityString(int id, int quantity, java.lang.Object... formatArgs) throws android.content.res.Resources.NotFoundException {
+        final String raw = getQuantityText(id, quantity).toString();
+        return String.format(configLocale(), raw, formatArgs);
     }
-    public String getQuantityString(int p0, int p1) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#getQuantityString(int,int)");
+    public String getQuantityString(int id, int quantity) throws android.content.res.Resources.NotFoundException {
+        return getQuantityText(id, quantity).toString();
     }
-    public CharSequence getQuantityText(int p0, int p1) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#getQuantityText(int,int)");
+    /**
+     * The plurals item for {@code quantity}'s category in the configuration's language
+     * ({@link droiduin.res.PluralRules}), falling back to {@code other} (AOSP ResourcesImpl).
+     */
+    public CharSequence getQuantityText(int id, int quantity) throws android.content.res.Resources.NotFoundException {
+        final int category = droiduin.res.PluralRules.select(configLocale(), quantity);
+        CharSequence res = getBagText(id, category);
+        if (res == null && category != droiduin.res.PluralRules.OTHER) {
+            res = getBagText(id, droiduin.res.PluralRules.OTHER);
+        }
+        if (res != null) {
+            return res;
+        }
+        throw new NotFoundException("Plural resource ID #0x" + Integer.toHexString(id)
+                + " quantity=" + quantity + " item=" + droiduin.res.PluralRules.name(category));
+    }
+
+    /** Item {@code key} of bag {@code id} as text, or null. */
+    private CharSequence getBagText(int id, int key) {
+        final TypedValue value = obtainTempTypedValue();
+        try {
+            if (mAssets.getResourceBagValue(id, key, value)) {
+                return value.type == TypedValue.TYPE_STRING ? value.string
+                        : value.coerceToString();
+            }
+            return null;
+        } finally {
+            releaseTempTypedValue(value);
+        }
+    }
+
+    private java.util.Locale configLocale() {
+        final java.util.Locale locale = mConfiguration.locale;
+        return locale != null ? locale : java.util.Locale.getDefault();
     }
     public String getResourceEntryName(int p0) throws android.content.res.Resources.NotFoundException {
         String str = mAssets.getResourceName(p0, 3);
@@ -645,8 +678,7 @@ public class Resources {
     }
     public String getString(int p0, java.lang.Object... p1) throws android.content.res.Resources.NotFoundException {
         final String raw = getString(p0);
-        java.util.Locale locale = mConfiguration.locale;
-        return String.format(locale != null ? locale : java.util.Locale.getDefault(), raw, p1);
+        return String.format(configLocale(), raw, p1);
     }
     public String[] getStringArray(int p0) throws android.content.res.Resources.NotFoundException {
         final TypedArray a = obtainTypedArray(p0);

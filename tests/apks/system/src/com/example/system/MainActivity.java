@@ -47,6 +47,7 @@ import android.view.WindowMetrics;
 import android.widget.TextClock;
 import android.widget.Toolbar;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -97,6 +98,9 @@ public class MainActivity extends Activity {
         storage();
         keyboardShortcuts();
         inputMethod();
+        fileObserver();
+        sensors();
+        battery();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
@@ -539,6 +543,191 @@ public class MainActivity extends Activity {
         dialog.onPointerCaptureChanged(true);
         sb.append(" dialogDefaults=").append(data.size());
         Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * FileObserver over inotify in the data dir: a directory observer sees create, close-write
+     * and delete; a second observer of the same directory (delete only) shares the watch and
+     * sees only its events, and stopping it leaves the first watching; a file's own events come
+     * with a null path; one watcher thread serves them all.
+     */
+    private void fileObserver() {
+        StringBuilder sb = new StringBuilder("fileObserver");
+        File dir = new File(getFilesDir(), "observed");
+        dir.mkdirs();
+        final StringBuilder events = new StringBuilder();
+        final StringBuilder deletes = new StringBuilder();
+        android.os.FileObserver all = new android.os.FileObserver(dir,
+                android.os.FileObserver.CREATE | android.os.FileObserver.CLOSE_WRITE
+                        | android.os.FileObserver.DELETE) {
+            @Override
+            public void onEvent(int event, String path) {
+                record(events, event, path);
+            }
+        };
+        android.os.FileObserver deleteOnly = new android.os.FileObserver(dir.getPath(),
+                android.os.FileObserver.DELETE) {
+            @Override
+            public void onEvent(int event, String path) {
+                record(deletes, event, path);
+            }
+        };
+        try {
+            all.startWatching();
+            deleteOnly.startWatching();
+            touchAndDelete(new File(dir, "a.txt"));
+            sb.append(" dir=").append(await(events, "D:a.txt"))
+                    .append(" deleteOnly=").append(await(deletes, "D:a.txt"));
+            deleteOnly.stopWatching();
+            synchronized (events) {
+                events.setLength(0);
+            }
+            touchAndDelete(new File(dir, "b.txt"));
+            sb.append(" after=").append(await(events, "D:b.txt"));
+
+            File file = new File(dir, "self.txt");
+            write(file);
+            final StringBuilder self = new StringBuilder();
+            android.os.FileObserver own = new android.os.FileObserver(
+                    java.util.Arrays.asList(new File(dir, "missing"), file),
+                    android.os.FileObserver.MODIFY) {
+                @Override
+                public void onEvent(int event, String path) {
+                    record(self, event, path);
+                }
+            };
+            own.startWatching();
+            write(file);
+            sb.append(" self=").append(await(self, "M:null"));
+            own.stopWatching();
+            all.stopWatching();
+            synchronized (events) {
+                events.setLength(0);
+            }
+            touchAndDelete(new File(dir, "c.txt"));
+            Thread.sleep(100);
+            synchronized (events) {
+                sb.append(" stopped=").append(events);
+            }
+        } catch (Exception e) {
+            sb.append(' ').append(e);
+        }
+        int threads = 0;
+        for (Thread t : Thread.getAllStackTraces().keySet()) {
+            if (t.getName().equals("FileObserver")) {
+                threads++;
+            }
+        }
+        sb.append(" threads=").append(threads);
+        Log.d(TAG, sb.toString());
+    }
+
+    private static void record(StringBuilder into, int event, String path) {
+        String name;
+        switch (event & android.os.FileObserver.ALL_EVENTS) {
+            case android.os.FileObserver.CREATE: name = "C"; break;
+            case android.os.FileObserver.CLOSE_WRITE: name = "W"; break;
+            case android.os.FileObserver.DELETE: name = "D"; break;
+            case android.os.FileObserver.MODIFY: name = "M"; break;
+            default: name = Integer.toHexString(event); break;
+        }
+        synchronized (into) {
+            if (into.length() > 0) {
+                into.append(',');
+            }
+            into.append(name).append(':').append(path);
+            into.notifyAll();
+        }
+    }
+
+    /** Waits up to 2 s for {@code events} to end with {@code last}; returns them. */
+    private static String await(StringBuilder events, String last) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 2000;
+        synchronized (events) {
+            while (!events.toString().endsWith(last) && System.currentTimeMillis() < deadline) {
+                events.wait(50);
+            }
+            return events.toString();
+        }
+    }
+
+    private static void write(File file) throws java.io.IOException {
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(file, true)) {
+            out.write('x');
+        }
+    }
+
+    private static void touchAndDelete(File file) throws java.io.IOException {
+        write(file);
+        file.delete();
+    }
+
+    /**
+     * The sensor service without sensors: empty lists, null defaults, listeners refused; the
+     * coordinate math still works (gravity down Z, field toward north: identity rotation).
+     */
+    private void sensors() {
+        android.hardware.SensorManager sm = (android.hardware.SensorManager)
+                getSystemService(SENSOR_SERVICE);
+        android.hardware.SensorEventListener listener =
+                new android.hardware.SensorEventListener() {
+                    @Override
+                    public void onSensorChanged(android.hardware.SensorEvent event) {
+                    }
+
+                    @Override
+                    public void onAccuracyChanged(android.hardware.Sensor sensor, int accuracy) {
+                    }
+                };
+        StringBuilder sb = new StringBuilder("sensors");
+        sb.append(" same=").append(sm == getSystemService(android.hardware.SensorManager.class))
+                .append(" all=").append(sm.getSensorList(android.hardware.Sensor.TYPE_ALL).size())
+                .append(" accel=").append(sm.getDefaultSensor(
+                        android.hardware.Sensor.TYPE_ACCELEROMETER))
+                .append(',').append(sm.getDefaultSensor(
+                        android.hardware.Sensor.TYPE_GRAVITY, true))
+                .append(" register=").append(sm.registerListener(listener, null,
+                        android.hardware.SensorManager.SENSOR_DELAY_UI))
+                .append(" flush=").append(sm.flush(listener))
+                .append(" dynamic=").append(sm.isDynamicSensorDiscoverySupported()).append(',')
+                .append(sm.getDynamicSensorList(android.hardware.Sensor.TYPE_ALL).size());
+        sm.unregisterListener(listener);
+        sm.registerDynamicSensorCallback(new android.hardware.SensorManager.DynamicSensorCallback() {
+        });
+        try {
+            sm.requestTriggerSensor(null, null);
+        } catch (IllegalArgumentException e) {
+            sb.append(" trigger=IllegalArgument");
+        }
+        float[] r = new float[9];
+        boolean ok = android.hardware.SensorManager.getRotationMatrix(r, null,
+                new float[] {0, 0, 9.81f}, new float[] {0, 30, -30});
+        float[] orientation = android.hardware.SensorManager.getOrientation(r, new float[3]);
+        float[] remapped = new float[9];
+        android.hardware.SensorManager.remapCoordinateSystem(r,
+                android.hardware.SensorManager.AXIS_X, android.hardware.SensorManager.AXIS_Z,
+                remapped);
+        sb.append(" rotation=").append(ok).append(' ').append(java.util.Arrays.toString(r))
+                .append(" azimuth=").append(orientation[0])
+                .append(" remapped=").append(java.util.Arrays.toString(remapped));
+        Log.d(TAG, sb.toString());
+    }
+
+    /** The battery service: values in range whatever the host has (or a full battery). */
+    private void battery() {
+        android.os.BatteryManager bm = (android.os.BatteryManager)
+                getSystemService(BATTERY_SERVICE);
+        int capacity = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        int status = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_STATUS);
+        Log.d(TAG, "battery same=" + (bm == getSystemService(android.os.BatteryManager.class))
+                + " capacity=" + (capacity >= 0 && capacity <= 100)
+                + " status=" + (status >= 1 && status <= 5)
+                + " charging=" + (bm.isCharging()
+                        == (status == android.os.BatteryManager.BATTERY_STATUS_CHARGING))
+                + " unsupported=" + bm.getIntProperty(
+                        android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+                + "," + bm.getStringProperty(0) + " remaining="
+                + bm.computeChargeTimeRemaining());
     }
 
     // ---- small util classes ----

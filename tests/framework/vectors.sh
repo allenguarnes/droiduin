@@ -2,7 +2,7 @@
 # End-to-end vector drawable test: builds framework.jar and framework-res.apk (if missing) and the
 # vectors test APK, runs it headless with `droiduin run` at density 2, and checks the app's log:
 # <vector> inflation and the drawable cache, path data (arcs, Q/T reflection, even-odd fill),
-# group transforms, linear/radial/sweep <aapt:attr> gradients, trims (including a wrapped offset
+# a repeated tint invalidating once, group transforms, linear/radial/sweep <aapt:attr> gradients, trims (including a wrapped offset
 # and a curve), clip paths scoped to their group, a theme tint, a stateful color list under root
 # alpha (one layer, per-instance state), auto-mirroring, an <animated-vector> started and stopped
 # (drawn at its end), and four framework-res vectors through the theme (ic_menu_copy_material,
@@ -33,6 +33,7 @@ log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework
 
 got=$(echo "$log" | grep '^[DE]/Vectors: ' || true)
 want='D/Vectors: icon VectorDrawable 48x48 alpha=255 stateful=false
+D/Vectors: tint invalidations=1 shared=true
 D/Vectors: cache shared state=true mutated distinct=true
 D/Vectors: animated 48x48 running before=false after start=true
 D/Vectors: stateful=true alpha=127 shared after press=false

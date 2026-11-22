@@ -659,7 +659,14 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.content.pm.FeatureInfo[] getSystemAvailableFeatures() {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getSystemAvailableFeatures()");
+        final android.content.pm.FeatureInfo[] out =
+                new android.content.pm.FeatureInfo[FEATURES.size()];
+        int i = 0;
+        for (String name : new java.util.TreeSet<>(FEATURES)) {
+            out[i] = new android.content.pm.FeatureInfo();
+            out[i++].name = name;
+        }
+        return out;
     }
 
     @Override

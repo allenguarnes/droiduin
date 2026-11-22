@@ -29,7 +29,10 @@ import javax.imageio.ImageIO;
  * {@code notimpl-partial} (it throws it on some path), {@code missing-fw} (an Android class
  * or member framework.jar lacks) and {@code missing-java} (a {@code java.*}-style class or
  * member the host JDK lacks: Android-only API).
- * <li>{@code blank <png>}: prints the fraction of pixels that share the most common color.
+ * <li>{@code blank <png>}: prints how much structure the picture has: its edge pixels (a
+ * neighbor below or to the right differs by more than 48 in summed RGB) in units of the
+ * picture's width. A blank window scores 0; real screens score from about 3 (an empty note:
+ * three menu icons and a hint) up, however much of them is one background.
  * </ul>
  */
 public final class Compat {
@@ -48,12 +51,24 @@ public final class Compat {
         BufferedImage img = ImageIO.read(png);
         int w = img.getWidth(), h = img.getHeight();
         int[] px = img.getRGB(0, 0, w, h, null, 0, w);
-        Map<Integer, Integer> counts = new HashMap<>();
-        int top = 0;
-        for (int p : px) {
-            top = Math.max(top, counts.merge(p, 1, Integer::sum));
+        long edges = 0;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int p = px[y * w + x];
+                if (x + 1 < w && rgbDistance(p, px[y * w + x + 1]) > 48) {
+                    edges++;
+                }
+                if (y + 1 < h && rgbDistance(p, px[(y + 1) * w + x]) > 48) {
+                    edges++;
+                }
+            }
         }
-        System.out.printf("%.4f%n", (double) top / px.length);
+        System.out.printf("%.2f%n", (double) edges / w);
+    }
+
+    private static int rgbDistance(int a, int b) {
+        return Math.abs(((a >> 16) & 255) - ((b >> 16) & 255))
+                + Math.abs(((a >> 8) & 255) - ((b >> 8) & 255)) + Math.abs((a & 255) - (b & 255));
     }
 
     // ---- class files ----

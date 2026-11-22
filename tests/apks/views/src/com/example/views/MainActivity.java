@@ -75,6 +75,9 @@ public class MainActivity extends Activity {
                 scaleGestures();
                 pointerIcons();
                 autoSize();
+                viewStubs();
+                textAppearanceSpans();
+                bringIntoView();
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
             }
@@ -196,6 +199,139 @@ public class MainActivity extends Activity {
                 .append(" strike=").append((tv.getPaintFlags()
                         & android.graphics.Paint.STRIKE_THRU_TEXT_FLAG) != 0)
                 .append(" paint=").append(tv.getPaint().isStrikeThruText());
+        Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * ViewStub: hidden until made visible, then replaced in its parent by its layout (inflated
+     * id, the stub's layout params, the listener); afterwards visibility goes to the inflated
+     * view. A second stub is configured from code; one without a layout or parent throws.
+     */
+    private void viewStubs() {
+        StringBuilder sb = new StringBuilder("stub");
+        android.view.ViewGroup frame = (android.view.ViewGroup) getLayoutInflater()
+                .inflate(R.layout.stub, null);
+        android.view.ViewStub stub = (android.view.ViewStub) frame.findViewById(R.id.stub);
+        sb.append(" visibility=").append(stub.getVisibility())
+                .append(" ids=").append(stub.getInflatedId() == R.id.stub_root)
+                .append(',').append(stub.getLayoutResource() == R.layout.stub_content)
+                .append(" inflater=").append(stub.getLayoutInflater() != null);
+        final View[] seen = new View[1];
+        stub.setOnInflateListener(new android.view.ViewStub.OnInflateListener() {
+            @Override
+            public void onInflate(android.view.ViewStub s, View inflated) {
+                seen[0] = inflated;
+            }
+        });
+        stub.setVisibility(View.VISIBLE);
+        View first = frame.getChildAt(0);
+        sb.append(" shown=").append(first == seen[0]).append(',')
+                .append(first.getId() == R.id.stub_root).append(',')
+                .append(((TextView) first).getText()).append(',')
+                .append(first.getLayoutParams().width).append('x')
+                .append(first.getLayoutParams().height).append(" parent=")
+                .append(stub.getParent()).append(" children=").append(frame.getChildCount());
+        stub.setVisibility(View.GONE);
+        sb.append(" hidden=").append(first.getVisibility());
+
+        android.view.ViewStub stub2 = (android.view.ViewStub) frame.findViewById(R.id.stub2);
+        try {
+            stub2.inflate();
+        } catch (IllegalArgumentException e) {
+            sb.append(" nolayout=IllegalArgument");
+        }
+        stub2.setLayoutResource(R.layout.stub_content);
+        stub2.setInflatedId(R.id.stub_two);
+        View second = stub2.inflate();
+        sb.append(" code=").append(frame.indexOfChild(second)).append(',')
+                .append(second.getId() == R.id.stub_two);
+        try {
+            new android.view.ViewStub(this, R.layout.stub_content).inflate();
+        } catch (IllegalStateException e) {
+            sb.append(" detached=IllegalState");
+        }
+        Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * TextAppearanceSpan from an app style and a framework one (theme color resolved), applied
+     * to a paint, explicit values, and a parcel round trip.
+     */
+    private void textAppearanceSpans() {
+        StringBuilder sb = new StringBuilder("appearance");
+        android.text.style.TextAppearanceSpan span =
+                new android.text.style.TextAppearanceSpan(this, R.style.SpanAppearance);
+        android.text.TextPaint paint = new android.text.TextPaint();
+        span.updateDrawState(paint);
+        sb.append(" family=").append(span.getFamily()).append(" style=")
+                .append(span.getTextStyle()).append(" size=").append(span.getTextSize())
+                .append(" color=").append(Integer.toHexString(span.getTextColor()
+                        .getDefaultColor()))
+                .append(" locales=").append(span.getTextLocales())
+                .append(" paint size=").append(paint.getTextSize())
+                .append(" color=").append(Integer.toHexString(paint.getColor()))
+                .append(" link=").append(Integer.toHexString(paint.linkColor))
+                .append(" fakeBold=").append(paint.isFakeBoldText())
+                .append(" spacing=").append(paint.getLetterSpacing())
+                .append(" features=").append(paint.getFontFeatureSettings())
+                .append(" shadow=").append(paint.getShadowLayerRadius()).append(',')
+                .append(paint.getShadowLayerDx()).append(',').append(paint.getShadowLayerDy())
+                .append(',').append(Integer.toHexString(paint.getShadowLayerColor()));
+        android.text.style.TextAppearanceSpan large = new android.text.style.TextAppearanceSpan(
+                this, android.R.style.TextAppearance_Large);
+        sb.append(" large size=").append(large.getTextSize()).append(" color=")
+                .append(large.getTextColor() != null);
+        android.text.style.TextAppearanceSpan plain = new android.text.style.TextAppearanceSpan(
+                "serif", android.graphics.Typeface.ITALIC, 30,
+                android.content.res.ColorStateList.valueOf(0xff445566), null);
+        android.os.Parcel parcel = android.os.Parcel.obtain();
+        span.writeToParcel(parcel, 0);
+        parcel.setDataPosition(0);
+        android.text.style.TextAppearanceSpan back =
+                new android.text.style.TextAppearanceSpan(parcel);
+        parcel.recycle();
+        sb.append(" plain=").append(plain.getFamily()).append(',').append(plain.getTextStyle())
+                .append(',').append(plain.getTextSize()).append(" parcel=")
+                .append(back.getTextSize()).append(',').append(back.getFamily()).append(',')
+                .append(Integer.toHexString(back.getTextColor().getDefaultColor())).append(',')
+                .append(back.getTextLocales()).append(',').append(back.getLetterSpacing())
+                .append(" type=").append(span.getSpanTypeId());
+        Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * TextView scrolling: a single line scrolls sideways to show its end and back to its
+     * start; a fixed-height multi-line view scrolls down to its last line; horizontal
+     * scrolling follows setSingleLine and setHorizontallyScrolling.
+     */
+    private void bringIntoView() {
+        StringBuilder sb = new StringBuilder("scroll");
+        TextView single = new TextView(this);
+        single.setSingleLine(true);
+        single.setText("The quick brown fox jumps over the lazy dog, twice over");
+        single.measure(View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(60, View.MeasureSpec.EXACTLY));
+        single.layout(0, 0, 100, 60);
+        boolean end = single.bringPointIntoView(single.length());
+        int endX = single.getScrollX();
+        boolean start = single.bringPointIntoView(0);
+        sb.append(" single end=").append(end).append(',').append(endX > 0)
+                .append(" start=").append(start).append(',').append(single.getScrollX())
+                .append(" again=").append(single.bringPointIntoView(0))
+                .append(" scrollable=").append(single.isHorizontallyScrollable());
+        TextView multi = new TextView(this);
+        multi.setText("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight");
+        multi.measure(View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(60, View.MeasureSpec.EXACTLY));
+        multi.layout(0, 0, 300, 60);
+        multi.bringPointIntoView(multi.length());
+        int lastBottom = multi.getLayout().getLineBottom(multi.getLineCount() - 1);
+        sb.append(" multi y=").append(multi.getScrollY() == lastBottom - 60)
+                .append(" scrollable=").append(multi.isHorizontallyScrollable());
+        multi.setHorizontallyScrolling(true);
+        sb.append(',').append(multi.isHorizontallyScrollable())
+                .append(" padding=").append(multi.getExtendedPaddingTop()).append(',')
+                .append(multi.getExtendedPaddingBottom());
         Log.d(TAG, sb.toString());
     }
 

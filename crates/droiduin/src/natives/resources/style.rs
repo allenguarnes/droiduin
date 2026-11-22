@@ -157,6 +157,16 @@ pub(crate) fn resolve_reference(tables: &Tables, v: &mut Selected) {
     }
 }
 
+/// Item `key` of bag `resid` (e.g. a plurals quantity, `ResTable_map::ATTR_ONE`), references
+/// resolved (AOSP `AssetManager2::GetBag` + `ResolveReference`); `None` when `resid` is not a
+/// bag or lacks the item.
+pub(crate) fn bag_value(tables: &Tables, resid: u32, key: u32) -> Option<Selected> {
+    let bag = tables.bag(resid)?;
+    let mut v = Selected::from_bag(&bag, bag.find(key)?);
+    resolve_reference(tables, &mut v);
+    Some(v)
+}
+
 /// The items of array resource `resid` (`<array>`, `<string-array>`,
 /// `<integer-array>`), references resolved, as `TypedArray` rows written to
 /// `out` (AOSP `AssetManager::GetResourceArray`). False when `resid` is not a bag.

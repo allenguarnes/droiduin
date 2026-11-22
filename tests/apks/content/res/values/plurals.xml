@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="files">
+        <item quantity="one">%d file</item>
+        <item quantity="other">%d files</item>
+    </plurals>
+    <!-- No "other": a quantity whose category is missing throws. -->
+    <plurals name="only_one">
+        <item quantity="one">just one</item>
+    </plurals>
+</resources>

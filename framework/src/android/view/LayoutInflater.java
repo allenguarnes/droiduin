@@ -308,7 +308,12 @@ public abstract class LayoutInflater {
             Object[] args = mConstructorArgs;
             args[1] = attrs;
             try {
-                return constructor.newInstance(args);
+                final View view = constructor.newInstance(args);
+                if (view instanceof ViewStub) {
+                    // Inflate the stub's layout later with the same context.
+                    ((ViewStub) view).setLayoutInflater(cloneInContext((Context) args[0]));
+                }
+                return view;
             } finally {
                 mConstructorArgs[0] = lastContext;
             }

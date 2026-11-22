@@ -100,7 +100,9 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         preferences();
         arrays();
+        plurals();
         storage();
+        statFsAndFeatures();
         files();
         WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         Log.d(TAG, "display modes=" + wm.getDefaultDisplay().getSupportedModes().length
@@ -209,6 +211,76 @@ public class MainActivity extends Activity {
         Log.d(TAG, "arrays " + Arrays.toString(res.getStringArray(R.array.words)) + " "
                 + Arrays.toString(res.getIntArray(R.array.numbers)) + " "
                 + res.getTextArray(R.array.words)[1] + " typed=" + typed + " string=" + missing);
+    }
+
+    /**
+     * Plurals: English one/other; Russian (values-ru) one/few/many by CLDR rules; a language
+     * whose category the default bag lacks (Arabic zero/two/few) falls back to other; a
+     * missing category without other throws.
+     */
+    private void plurals() {
+        StringBuilder sb = new StringBuilder("plurals");
+        Resources res = getResources();
+        sb.append(" en=").append(res.getQuantityString(R.plurals.files, 1, 1)).append('|')
+                .append(res.getQuantityString(R.plurals.files, 0, 0)).append('|')
+                .append(res.getQuantityText(R.plurals.files, 5));
+        Resources ru = localized("ru");
+        sb.append(" ru=");
+        for (int n : new int[] {1, 2, 5, 11, 21, 22, 112}) {
+            sb.append(ru.getQuantityString(R.plurals.files, n, n)).append('|');
+        }
+        Resources ar = localized("ar");
+        sb.append(" ar=").append(ar.getQuantityString(R.plurals.files, 0)).append('|')
+                .append(ar.getQuantityString(R.plurals.files, 1)).append('|')
+                .append(ar.getQuantityString(R.plurals.files, 2));
+        sb.append(" one=").append(res.getQuantityString(R.plurals.only_one, 1));
+        try {
+            res.getQuantityString(R.plurals.only_one, 3);
+            sb.append(" missing=found");
+        } catch (Resources.NotFoundException e) {
+            sb.append(" missing=").append(e.getMessage().replaceAll("0x[0-9a-f]+", "N"));
+        }
+        Log.d(TAG, sb.toString());
+    }
+
+    private Resources localized(String language) {
+        android.content.res.Configuration config = new android.content.res.Configuration(
+                getResources().getConfiguration());
+        config.setLocale(new java.util.Locale(language));
+        return createConfigurationContext(config).getResources();
+    }
+
+    /**
+     * StatFs on the data dir (consistent sizes, a bad path refused), the system feature list
+     * (agrees with hasSystemFeature) and persisted URI permissions (accepted, none listed).
+     */
+    private void statFsAndFeatures() {
+        StringBuilder sb = new StringBuilder("statfs");
+        android.os.StatFs fs = new android.os.StatFs(getFilesDir().getPath());
+        sb.append(" sizes=").append(fs.getTotalBytes() > 0
+                && fs.getAvailableBytes() <= fs.getFreeBytes()
+                && fs.getFreeBytes() <= fs.getTotalBytes())
+                .append(" blocks=").append(fs.getBlockCountLong() * fs.getBlockSizeLong()
+                        <= fs.getTotalBytes() && fs.getAvailableBlocksLong() > 0);
+        try {
+            new android.os.StatFs("/nonexistent/droiduin");
+            sb.append(" bad=ok");
+        } catch (IllegalArgumentException e) {
+            sb.append(" bad=IllegalArgument");
+        }
+        android.content.pm.PackageManager pm = getPackageManager();
+        sb.append(" features=");
+        boolean agree = true;
+        for (android.content.pm.FeatureInfo f : pm.getSystemAvailableFeatures()) {
+            sb.append(f.name.replace("android.hardware.", "")).append(',');
+            agree &= pm.hasSystemFeature(f.name);
+        }
+        android.net.Uri doc = android.net.Uri.parse("content://com.example.docs/document/1");
+        getContentResolver().takePersistableUriPermission(doc,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        sb.append(" agree=").append(agree).append(" persisted=")
+                .append(getContentResolver().getPersistedUriPermissions().size());
+        Log.d(TAG, sb.toString());
     }
 
     private void storage() {
