@@ -117,7 +117,7 @@ public class BaseDexClassLoader extends ClassLoader {
         mDomain = domain;
         mError = error;
         if (jar != null) {
-            resources.add(0, new ZipResources(classes, false));
+            resources.add(0, new ZipResources(classes, jar));
         }
         mResources = resources.toArray(new ZipResources[0]);
     }

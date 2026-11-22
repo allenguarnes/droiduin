@@ -78,6 +78,19 @@ public class MainActivity extends Activity {
                 + dcl.findLibrary("foo").endsWith("/files/libs/libfoo.so") + " noLib="
                 + dcl.findLibrary("bar"));
         Log.d(TAG, "toString " + dcl.toString().replace(files.getPath(), "<files>"));
+        // The translated jar's entries, served from its mapping.
+        URL own = app.getResource("com/example/dexload/MainActivity.class");
+        java.net.URLConnection conn = own.openConnection();
+        byte[] cls = read(conn.getInputStream());
+        int classUrls = java.util.Collections.list(
+                dcl.getResources(PLUGIN.replace('.', '/') + ".class")).size();
+        Log.d(TAG, "classResource magic=" + Integer.toHexString(((cls[0] & 0xff) << 24)
+                | ((cls[1] & 0xff) << 16) | ((cls[2] & 0xff) << 8) | (cls[3] & 0xff))
+                + " length=" + (conn.getContentLengthLong() == cls.length)
+                + " jar=" + own.toString().startsWith("jar:file:")
+                + " dir=" + (app.getResource("com/example/dexload/") != null)
+                + " noDir=" + app.getResource("com/example/nope/")
+                + " plugin=" + classUrls);
 
         byte[] bytes = read(getAssets().open("plugin.dex"));
         ByteBuffer buffer = ByteBuffer.wrap(bytes);
