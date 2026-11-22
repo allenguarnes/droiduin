@@ -29,7 +29,8 @@ pub fn data_home() -> Result<PathBuf> {
     )
 }
 
-/// Desktop file id and icon name of `package`.
+/// Desktop file id and icon name of `package`, and the Wayland `app_id` (and so the
+/// `StartupWMClass`) of its windows, which is how compositors find its entry and icon.
 pub(crate) fn app_id(package: &str) -> String {
     format!("droiduin-{package}")
 }
@@ -64,9 +65,8 @@ impl Entry<'_> {
         out.push_str("\nExec=");
         exec_value(self.exec, &mut out);
         out.push_str(&format!(
-            "\nIcon={id}\nStartupWMClass={pkg}\nTerminal=false\n",
-            id = app_id(self.package),
-            pkg = self.package
+            "\nIcon={id}\nStartupWMClass={id}\nTerminal=false\n",
+            id = app_id(self.package)
         ));
         if let Some(categories) = self.category.and_then(categories) {
             out.push_str(&format!("Categories={categories}\n"));
@@ -227,7 +227,7 @@ mod tests {
             entry.format(),
             "[Desktop Entry]\nType=Application\nVersion=1.5\nName=Calc\n\
              Exec=/opt/droiduin/bin/droiduin run com.example.calc\n\
-             Icon=droiduin-com.example.calc\nStartupWMClass=com.example.calc\n\
+             Icon=droiduin-com.example.calc\nStartupWMClass=droiduin-com.example.calc\n\
              Terminal=false\nCategories=Office;\n"
         );
     }

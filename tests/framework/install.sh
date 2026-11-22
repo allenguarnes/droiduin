@@ -134,7 +134,7 @@ Version=1.5
 Name=Calculator
 Exec=env DROIDUIN_ROOT=$DROIDUIN_ROOT $droiduin run --framework $PWD/$fw com.example.calc
 Icon=droiduin-com.example.calc
-StartupWMClass=com.example.calc
+StartupWMClass=droiduin-com.example.calc
 Terminal=false"
 [ "$(cat "$entry")" = "$want" ] || {
     printf '%s\n' "$want" > "$work/want.desktop"
