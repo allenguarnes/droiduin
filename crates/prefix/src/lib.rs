@@ -12,6 +12,7 @@
 //! ```
 
 pub mod components;
+pub mod instance;
 pub mod packages;
 
 use std::{

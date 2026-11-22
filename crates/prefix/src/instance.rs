@@ -1,0 +1,163 @@
+//! Single-instance processes: the app processes of `droiduin run` (one per package) and the
+//! hub (one per prefix).
+//!
+//! The first process to lock `<dir>/<name>.lock` is the primary: it listens on
+//! `<dir>/<name>.sock` for as long as it runs (the lock goes with the process). A later process
+//! connects instead, sends its message (a list of strings) and gets one reply line back. A
+//! process that finds the lock taken but no one listening yet (the primary is still starting)
+//! retries until the primary listens or the lock is free again.
+//!
+//! Sockets are bound and connected through `/proc/self/fd/<dir fd>/<name>.sock`, so the
+//! `sun_path` limit (108 bytes) never applies to `dir`. The socket is mode 0600.
+//!
+//! Wire format: the strings, each followed by a NUL, then end of stream (the client shuts down
+//! its write side); the reply is a line of text, then end of stream.
+
+use std::{
+    fs::{self, File},
+    io::{self, BufRead, BufReader, Read, Write},
+    os::{
+        fd::AsRawFd,
+        unix::{
+            fs::PermissionsExt,
+            net::{UnixListener, UnixStream},
+        },
+    },
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+
+/// How long a later process waits for the primary to listen and reply.
+const WAIT: Duration = Duration::from_secs(10);
+
+/// How [`claim`] went.
+pub enum Instance {
+    /// This process is the primary: serve messages with [`Primary::accept`].
+    Primary(Primary),
+    /// Another process is the primary and took the message; its reply.
+    Forwarded(String),
+}
+
+/// The primary's lock and listening socket.
+pub struct Primary {
+    _lock: File,
+    listener: UnixListener,
+}
+
+/// One message from a later process. Reply with [`Request::reply`].
+pub struct Request {
+    pub message: Vec<String>,
+    stream: UnixStream,
+}
+
+/// Becomes the primary for `<dir>/<name>`, or hands `message` to the running one.
+pub fn claim(dir: &Path, name: &str, message: &[String]) -> io::Result<Instance> {
+    fs::create_dir_all(dir)?;
+    let dir_fd = File::open(dir)?;
+    let sock = format!("/proc/self/fd/{}/{name}.sock", dir_fd.as_raw_fd());
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(format!("{name}.lock")))?;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => {
+                // A socket left by a primary that ended is stale.
+                match fs::remove_file(&sock) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                }
+                let listener = UnixListener::bind(&sock)?;
+                fs::set_permissions(&sock, fs::Permissions::from_mode(0o600))?;
+                return Ok(Instance::Primary(Primary {
+                    _lock: lock,
+                    listener,
+                }));
+            }
+            Err(fs::TryLockError::WouldBlock) => {}
+            Err(fs::TryLockError::Error(e)) => return Err(e),
+        }
+        // Not listening yet, or it ended before replying: try again.
+        if let Ok(reply) = forward(&sock, message) {
+            return Ok(Instance::Forwarded(reply));
+        }
+        if Instant::now() > deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{}: the running instance does not answer", dir.display()),
+            ));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn forward(sock: &str, message: &[String]) -> io::Result<String> {
+    let mut stream = UnixStream::connect(sock)?;
+    stream.set_read_timeout(Some(WAIT))?;
+    let mut out = Vec::new();
+    for s in message {
+        out.extend_from_slice(s.as_bytes());
+        out.push(0);
+    }
+    stream.write_all(&out)?;
+    stream.shutdown(std::net::Shutdown::Write)?;
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply)?;
+    if reply.is_empty() {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(reply.trim_end().to_owned())
+}
+
+impl Primary {
+    /// Waits for the next message. A connection that sends a malformed message (not UTF-8)
+    /// or none within the timeout is an error; the caller goes on accepting.
+    pub fn accept(&self) -> io::Result<Request> {
+        let (mut stream, _) = self.listener.accept()?;
+        stream.set_read_timeout(Some(WAIT))?;
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes)?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "message is not UTF-8"))?;
+        let message = text.split_terminator('\0').map(str::to_owned).collect();
+        Ok(Request { message, stream })
+    }
+}
+
+impl Request {
+    /// Sends the reply line (without a newline in it) and closes the connection.
+    pub fn reply(mut self, text: &str) -> io::Result<()> {
+        writeln!(self.stream, "{text}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn second_claim_forwards_to_the_primary() {
+        let dir = std::env::temp_dir().join(format!("prefix-instance-{}", std::process::id()));
+        // A long directory: sun_path would not hold it.
+        let dir = dir.join("d".repeat(120));
+        let Instance::Primary(primary) = claim(&dir, "app", &[]).unwrap() else {
+            panic!("first claim is not the primary");
+        };
+        let server = thread::spawn(move || {
+            let request = primary.accept().unwrap();
+            let got = request.message.clone();
+            request.reply("ok").unwrap();
+            got
+        });
+        let message = ["--action".to_owned(), String::new(), "a b".to_owned()];
+        match claim(&dir, "app", &message).unwrap() {
+            Instance::Forwarded(reply) => assert_eq!(reply, "ok"),
+            Instance::Primary(_) => panic!("second claim is a primary"),
+        }
+        assert_eq!(server.join().unwrap(), message);
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+}
