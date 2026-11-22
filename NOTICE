@@ -79,6 +79,8 @@ Apache License, Version 2.0:
   framework/src/android/os/Parcel.java                      frameworks/base core/java/android/os/Parcel.java
   framework/src/android/os/PatternMatcher.java              frameworks/base core/java/android/os/PatternMatcher.java
   framework/src/android/app/{Dialog,AlertDialog}.java  frameworks/base core/java/android/app/
+  framework/src/android/widget/{ViewAnimator,ViewSwitcher,ViewFlipper}.java  frameworks/base core/java/android/widget/
+  framework/src/android/content/Intent.java (parseIntent)  frameworks/base core/java/android/content/Intent.java
   framework/src/android/view/MenuInflater.java  frameworks/base core/java/android/view/MenuInflater.java
   framework/src/android/widget/{AdapterView,ArrayAdapter,BaseAdapter,HeaderViewListAdapter,CheckedTextView,RelativeLayout,PopupWindow,ListPopupWindow,PopupMenu,DropDownListView,MenuPopupWindow,ForwardingListener,MenuItemHoverListener}.java  frameworks/base core/java/android/widget/
   framework/src/com/android/internal/app/AlertController.java  frameworks/base core/java/com/android/internal/app/AlertController.java
