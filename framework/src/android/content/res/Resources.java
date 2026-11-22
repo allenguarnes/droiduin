@@ -272,8 +272,112 @@ public class Resources {
         return h;
     }
 
+    /** Font resources loaded so far, by cookie and file (AOSP's {@code sTypefaceCache}). */
+    private static final java.util.HashMap<String, android.graphics.Typeface> sFonts =
+            new java.util.HashMap<>();
+
+    /**
+     * The font file or {@code <font-family>} XML {@code value} names (AOSP
+     * ResourcesImpl.loadFont); null if it can't be loaded, e.g. a downloadable font family.
+     */
     android.graphics.Typeface getFont(TypedValue value, int id) {
-        throw new droiduin.NotImplemented("android.content.res.Resources#getFont(TypedValue,int)");
+        if (value.string == null) {
+            throw new NotFoundException("Resource \"" + getResourceName(id) + "\" ("
+                    + Integer.toHexString(id) + ") is not a Font: " + value);
+        }
+        String file = value.string.toString();
+        if (!file.startsWith("res/")) {
+            return null;
+        }
+        String key = value.assetCookie + ":" + file;
+        synchronized (sFonts) {
+            android.graphics.Typeface t = sFonts.get(key);
+            if (t != null) {
+                return t;
+            }
+        }
+        android.graphics.Typeface t;
+        try {
+            if (file.endsWith(".xml")) {
+                t = loadFontFamily(file, id, value.assetCookie);
+            } else {
+                byte[] data;
+                try (java.io.InputStream in = mAssets.openNonAsset(value.assetCookie, file)) {
+                    data = in.readAllBytes();
+                }
+                t = android.graphics.Typeface.fromFontData(data, 0, null, -1, -1);
+            }
+        } catch (java.io.IOException | org.xmlpull.v1.XmlPullParserException e) {
+            return null;
+        }
+        if (t != null) {
+            synchronized (sFonts) {
+                sFonts.put(key, t);
+            }
+        }
+        return t;
+    }
+
+    /** A {@code <font-family>} of font files; null for a downloadable (provider) family. */
+    private android.graphics.Typeface loadFontFamily(String file, int id, int cookie)
+            throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
+        android.graphics.fonts.FontFamily.Builder family = null;
+        try (XmlResourceParser p = loadXmlResourceParser(file, id, cookie, "font")) {
+            for (int ev; (ev = p.next()) != XmlResourceParser.END_DOCUMENT;) {
+                if (ev != XmlResourceParser.START_TAG || !"font".equals(p.getName())) {
+                    continue;
+                }
+                int font = fontAttr(p, "font");
+                if (font == 0) {
+                    continue;
+                }
+                android.graphics.fonts.Font.Builder b =
+                        new android.graphics.fonts.Font.Builder(this, font)
+                                .setTtcIndex(fontAttr(p, "ttcIndex"))
+                                .setSlant(fontAttr(p, "fontStyle"));
+                int weight = fontAttr(p, "fontWeight");
+                if (weight > 0) {
+                    b.setWeight(weight);
+                }
+                String axes = p.getAttributeValue(ANDROID_NS, "fontVariationSettings");
+                if (axes == null) {
+                    axes = p.getAttributeValue(AUTO_NS, "fontVariationSettings");
+                }
+                b.setFontVariationSettings(axes);
+                android.graphics.fonts.Font f = b.build();
+                if (family == null) {
+                    family = new android.graphics.fonts.FontFamily.Builder(f);
+                } else {
+                    try {
+                        family.addFont(f);
+                    } catch (IllegalArgumentException duplicateStyle) {
+                        // AOSP keeps the first font of a style.
+                    }
+                }
+            }
+        }
+        return family == null ? null
+                : new android.graphics.Typeface.CustomFallbackBuilder(family.build()).build();
+    }
+
+    private static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
+    private static final String AUTO_NS = "http://schemas.android.com/apk/res-auto";
+
+    /**
+     * Integer or reference attribute {@code name} of a {@code <font>}, android or app
+     * namespace; 0 if absent, except -1 for an absent fontStyle.
+     */
+    private static int fontAttr(XmlResourceParser p, String name) {
+        int absent = name.equals("fontStyle") ? -1 : 0;
+        for (String ns : new String[] {ANDROID_NS, AUTO_NS}) {
+            int v = name.equals("font")
+                    ? p.getAttributeResourceValue(ns, name, absent)
+                    : p.getAttributeIntValue(ns, name, absent);
+            if (v != absent) {
+                return v;
+            }
+        }
+        return absent;
     }
     @Deprecated public Resources(android.content.res.AssetManager p0, android.util.DisplayMetrics p1, android.content.res.Configuration p2) {
         mAssets = p0;
@@ -421,7 +525,18 @@ public class Resources {
         }
     }
     public android.graphics.Typeface getFont(int p0) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#getFont(int)");
+        final TypedValue value = obtainTempTypedValue();
+        try {
+            getValue(p0, value, true);
+            android.graphics.Typeface t = getFont(value, p0);
+            if (t != null) {
+                return t;
+            }
+        } finally {
+            releaseTempTypedValue(value);
+        }
+        throw new NotFoundException("Font resource ID #0x" + Integer.toHexString(p0)
+                + " could not be retrieved.");
     }
     public float getFraction(int p0, int p1, int p2) {
         final TypedValue value = obtainTempTypedValue();

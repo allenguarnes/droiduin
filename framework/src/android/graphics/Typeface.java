@@ -3,7 +3,9 @@ package android.graphics;
 /**
  * A font family at a weight and slant, backed by a Skia typeface: the bundled Roboto
  * (sans-serif, sans-serif-condensed, at any weight) and Droid Sans Mono (monospace), mapped as in
- * AOSP fonts.xml, else the system font manager (fontconfig). Rust keeps the typefaces in a table;
+ * AOSP fonts.xml, else the system font manager (fontconfig), or font files the app loads (assets,
+ * files, {@code Font}s), whose family name is {@code "\0"} and their native face ids. Each file
+ * loads once per source (cached as AOSP's dynamic typeface cache). Rust keeps the typefaces in a table;
  * {@link #mId} indexes it, and one Java object exists per id, so typefaces compare by identity as
  * in Android.
  */
@@ -102,7 +104,7 @@ public class Typeface {
     }
 
     public final String getSystemFontFamilyName() {
-        return mFamily;
+        return mFamily.startsWith("\0") ? null : mFamily;
     }
 
     private static int styled(int base, int style) {
@@ -135,69 +137,201 @@ public class Typeface {
     /** Matches {@code family} at {@code weight}/{@code italic}; returns its table index. */
     private static native int nCreate(String family, int weight, boolean italic);
 
-    // Not implemented yet.
+    /** Loaded typefaces by source and style, as AOSP's {@code sDynamicTypefaceCache}. */
+    private static final java.util.HashMap<String, Typeface> sDynamic = new java.util.HashMap<>();
+
+    /**
+     * Registers font file {@code data} as a new face ({@code weight} <= 0 and {@code italic}
+     * < 0 take the font's own style) and returns it as a typeface; null if it is not a font.
+     */
+    @droiduin.Internal
+    public static Typeface fromFontData(byte[] data, int ttcIndex,
+            android.graphics.fonts.FontVariationAxis[] axes, int weight, int italic) {
+        int n = axes == null ? 0 : axes.length;
+        int[] tags = new int[n];
+        float[] values = new float[n];
+        for (int i = 0; i < n; i++) {
+            String t = axes[i].getTag();
+            tags[i] = t.charAt(0) << 24 | t.charAt(1) << 16 | t.charAt(2) << 8 | t.charAt(3);
+            values[i] = axes[i].getStyleValue();
+        }
+        int[] style = new int[2];
+        int id = nCreateFromData(data, ttcIndex, tags, values, weight, italic, style);
+        return id < 0 ? null : get("\0" + id, style[0], style[0], style[1] != 0);
+    }
+
     public static android.graphics.Typeface createFromAsset(android.content.res.AssetManager p0, String p1) {
-        throw new droiduin.NotImplemented("android.graphics.Typeface#createFromAsset(android.content.res.AssetManager,java.lang.String)");
+        java.util.Objects.requireNonNull(p0, "mgr");
+        java.util.Objects.requireNonNull(p1, "path");
+        Typeface t = new Builder(p0, p1).build();
+        if (t != null) {
+            return t;
+        }
+        try (java.io.InputStream in = p0.open(p1)) {
+            return DEFAULT;
+        } catch (java.io.IOException e) {
+            throw new RuntimeException("Font asset not found " + p1);
+        }
     }
     public static android.graphics.Typeface createFromFile(java.io.File p0) {
-        throw new droiduin.NotImplemented("android.graphics.Typeface#createFromFile(java.io.File)");
+        Typeface t = new Builder(p0).build();
+        if (t != null) {
+            return t;
+        }
+        if (!p0.exists()) {
+            throw new RuntimeException("Font asset not found " + p0.getAbsolutePath());
+        }
+        return DEFAULT;
     }
     public static android.graphics.Typeface createFromFile(String p0) {
-        throw new droiduin.NotImplemented("android.graphics.Typeface#createFromFile(java.lang.String)");
+        java.util.Objects.requireNonNull(p0, "path");
+        return createFromFile(new java.io.File(p0));
     }
+    /** A typeface from one font file; {@link #build} returns null (or the fallback) on failure. */
     public static final class Builder {
+        private final android.graphics.fonts.Font.Builder mFont;
+        /** The source part of the cache key; null for a descriptor (not cached). */
+        private final String mKey;
+        private String mFallback;
+        private int mWeight = -1;
+        private int mItalic = -1;
+        private int mTtcIndex;
+        private android.graphics.fonts.FontVariationAxis[] mAxes;
+
         public Builder(java.io.File p0) {
-            throw new droiduin.NotImplemented("android.graphics.Typeface.Builder#<init>(java.io.File)");
+            mFont = new android.graphics.fonts.Font.Builder(p0);
+            mKey = "file:" + p0.getAbsolutePath();
         }
         public Builder(java.io.FileDescriptor p0) {
-            throw new droiduin.NotImplemented("android.graphics.Typeface.Builder#<init>(java.io.FileDescriptor)");
+            android.os.ParcelFileDescriptor pfd;
+            try {
+                pfd = android.os.ParcelFileDescriptor.dup(p0);
+            } catch (java.io.IOException e) {
+                pfd = null;
+            }
+            mFont = pfd == null ? null : new android.graphics.fonts.Font.Builder(pfd);
+            mKey = null;
         }
         public Builder(String p0) {
-            throw new droiduin.NotImplemented("android.graphics.Typeface.Builder#<init>(java.lang.String)");
+            this(new java.io.File(p0));
         }
         public Builder(android.content.res.AssetManager p0, String p1) {
-            throw new droiduin.NotImplemented("android.graphics.Typeface.Builder#<init>(android.content.res.AssetManager,java.lang.String)");
+            mFont = new android.graphics.fonts.Font.Builder(p0, p1);
+            mKey = "asset:" + System.identityHashCode(p0) + ":" + p1;
         }
         public android.graphics.Typeface build() {
-            throw new droiduin.NotImplemented("android.graphics.Typeface.Builder#build()");
+            String key = mKey == null ? null : mKey + "#" + mTtcIndex + "#" + mWeight + "#"
+                    + mItalic + "#" + android.graphics.fonts.FontVariationAxis
+                            .toFontVariationSettings(mAxes);
+            if (key != null) {
+                synchronized (sDynamic) {
+                    Typeface t = sDynamic.get(key);
+                    if (t != null) {
+                        return t;
+                    }
+                }
+            }
+            Typeface t;
+            try {
+                if (mFont == null) {
+                    throw new java.io.IOException("bad file descriptor");
+                }
+                mFont.setTtcIndex(mTtcIndex).setFontVariationSettings(mAxes).setSlant(mItalic);
+                if (mWeight > 0) {
+                    mFont.setWeight(mWeight);
+                }
+                t = mFont.build().typeface();
+            } catch (java.io.IOException | IllegalArgumentException e) {
+                if (mFallback == null) {
+                    return null;
+                }
+                int w = mWeight > 0 ? mWeight : 400;
+                return create(create(mFallback, NORMAL), w, mItalic == 1);
+            }
+            if (key != null) {
+                synchronized (sDynamic) {
+                    sDynamic.put(key, t);
+                }
+            }
+            return t;
         }
         public android.graphics.Typeface.Builder setFallback(String p0) {
-            throw new droiduin.NotImplemented("android.graphics.Typeface.Builder#setFallback(java.lang.String)");
+            mFallback = p0;
+            return this;
         }
         public android.graphics.Typeface.Builder setFontVariationSettings(String p0) {
-            throw new droiduin.NotImplemented("android.graphics.Typeface.Builder#setFontVariationSettings(java.lang.String)");
+            mAxes = android.graphics.fonts.FontVariationAxis.fromFontVariationSettings(p0);
+            return this;
         }
         public android.graphics.Typeface.Builder setFontVariationSettings(android.graphics.fonts.FontVariationAxis[] p0) {
-            throw new droiduin.NotImplemented("android.graphics.Typeface.Builder#setFontVariationSettings(android.graphics.fonts.FontVariationAxis[])");
+            mAxes = p0 == null ? null : p0.clone();
+            return this;
         }
         public android.graphics.Typeface.Builder setItalic(boolean p0) {
-            throw new droiduin.NotImplemented("android.graphics.Typeface.Builder#setItalic(boolean)");
+            mItalic = p0 ? 1 : 0;
+            return this;
         }
         public android.graphics.Typeface.Builder setTtcIndex(int p0) {
-            throw new droiduin.NotImplemented("android.graphics.Typeface.Builder#setTtcIndex(int)");
+            mTtcIndex = p0;
+            return this;
         }
         public android.graphics.Typeface.Builder setWeight(int p0) {
-            throw new droiduin.NotImplemented("android.graphics.Typeface.Builder#setWeight(int)");
+            mWeight = p0;
+            return this;
         }
     }
+    /**
+     * A typeface over a family of loaded fonts: a style picks the closest font and synthesizes
+     * what it lacks. ponytail: custom fallback families are kept but not searched (missing glyphs
+     * go to the system fallback); search them in shaping if an app relies on one.
+     */
     public static final class CustomFallbackBuilder {
+        private final android.graphics.fonts.FontFamily mFamily;
+        private final java.util.ArrayList<android.graphics.fonts.FontFamily> mFallbacks =
+                new java.util.ArrayList<>();
+        private android.graphics.fonts.FontStyle mStyle = new android.graphics.fonts.FontStyle();
+
         public CustomFallbackBuilder(android.graphics.fonts.FontFamily p0) {
-            throw new droiduin.NotImplemented("android.graphics.Typeface.CustomFallbackBuilder#<init>(android.graphics.fonts.FontFamily)");
+            mFamily = java.util.Objects.requireNonNull(p0, "family");
         }
         public android.graphics.Typeface.CustomFallbackBuilder addCustomFallback(android.graphics.fonts.FontFamily p0) {
-            throw new droiduin.NotImplemented("android.graphics.Typeface.CustomFallbackBuilder#addCustomFallback(android.graphics.fonts.FontFamily)");
+            java.util.Objects.requireNonNull(p0, "family");
+            if (mFallbacks.size() + 1 >= getMaxCustomFallbackCount()) {
+                throw new IllegalArgumentException("Custom fallback limit exceeded("
+                        + getMaxCustomFallbackCount() + ")");
+            }
+            mFallbacks.add(p0);
+            return this;
         }
         public android.graphics.Typeface build() {
-            throw new droiduin.NotImplemented("android.graphics.Typeface.CustomFallbackBuilder#build()");
+            StringBuilder family = new StringBuilder("\0");
+            for (int i = 0; i < mFamily.getSize(); i++) {
+                if (i > 0) {
+                    family.append(',');
+                }
+                family.append(mFamily.getFont(i).typeface().mId);
+            }
+            int w = mStyle.getWeight();
+            return get(family.toString(), w, w,
+                    mStyle.getSlant() == android.graphics.fonts.FontStyle.FONT_SLANT_ITALIC);
         }
         public static int getMaxCustomFallbackCount() {
-            throw new droiduin.NotImplemented("android.graphics.Typeface.CustomFallbackBuilder#getMaxCustomFallbackCount()");
+            return 64;
         }
         public android.graphics.Typeface.CustomFallbackBuilder setStyle(android.graphics.fonts.FontStyle p0) {
-            throw new droiduin.NotImplemented("android.graphics.Typeface.CustomFallbackBuilder#setStyle(android.graphics.fonts.FontStyle)");
+            mStyle = java.util.Objects.requireNonNull(p0, "style");
+            return this;
         }
         public android.graphics.Typeface.CustomFallbackBuilder setSystemFallback(String p0) {
-            throw new droiduin.NotImplemented("android.graphics.Typeface.CustomFallbackBuilder#setSystemFallback(java.lang.String)");
+            java.util.Objects.requireNonNull(p0, "familyName");
+            return this;
         }
     }
+
+    /**
+     * Registers font file {@code data}; returns the face id, -1 if it is not a font, and writes
+     * {@code [weight, italic]} to {@code outStyle}.
+     */
+    private static native int nCreateFromData(byte[] data, int ttcIndex, int[] axisTags,
+            float[] axisValues, int weight, int italic, int[] outStyle);
 }

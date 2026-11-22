@@ -8,6 +8,11 @@
 //! `droiduin.fonts` property); without it every family comes from fontconfig. Scripts the face
 //! lacks fall back to fontconfig at shaping time ([`fallback`]).
 //!
+//! Font files an app loads (`Typeface.createFromAsset`, `Font.Builder`, ...) become faces of
+//! their own ([`typeface_from_data`]); a family of them is named `"\0<id>,<id>,..."`, and a
+//! style request picks the closest of those faces as minikin does (weight distance in hundreds,
+//! plus 2 for a slant mismatch).
+//!
 //! A face missing the requested weight or slant is synthesized as minikin does: fake bold when
 //! the request is at least 600 and 200 heavier than the face, fake italic as a skew.
 //!
@@ -147,6 +152,9 @@ impl Table {
 
     /// The face for `name` at `weight`/`italic`, or `None` if nothing matches at all.
     fn face(&mut self, name: &str, weight: i32, italic: bool) -> Option<Face> {
+        if let Some(ids) = name.strip_prefix('\0') {
+            return self.loaded_face(name, ids, weight, italic);
+        }
         self.load();
         let roboto = |width: f32| {
             let coords = [
@@ -193,6 +201,64 @@ impl Table {
             typeface,
         })
     }
+
+    /// The face of loaded-font family `name` (comma-separated face ids `ids`) closest to
+    /// `weight`/`italic`, synthesizing what it lacks.
+    fn loaded_face(&self, name: &str, ids: &str, weight: i32, italic: bool) -> Option<Face> {
+        let base = ids
+            .split(',')
+            .filter_map(|id| self.faces.get(id.parse::<usize>().ok()?))
+            .min_by_key(|f| (f.weight - weight).abs() + if f.italic != italic { 200 } else { 0 })?;
+        Some(Face {
+            family: name.into(),
+            weight,
+            italic,
+            fake_bold: weight >= 600 && weight - base.weight >= 200,
+            fake_italic: italic && !base.italic,
+            typeface: base.typeface.clone(),
+        })
+    }
+}
+
+/// Registers font file `bytes` (face `ttc_index` of a collection, at variation `axes` as
+/// `(tag, value)`) as a new face. Its weight and slant come from the font unless `weight` is
+/// positive or `italic` given. Returns the face's id, weight and italic; `None` if the bytes
+/// are not a font.
+pub(crate) fn typeface_from_data(
+    bytes: &[u8],
+    ttc_index: u32,
+    axes: &[(u32, f32)],
+    weight: i32,
+    italic: Option<bool>,
+) -> Option<(i32, i32, bool)> {
+    let mut typeface = FontMgr::new().new_from_data(Data::new_copy(bytes), ttc_index)?;
+    if !axes.is_empty() {
+        let coords: Vec<Coordinate> = axes
+            .iter()
+            .map(|&(tag, value)| Coordinate {
+                axis: FourByteTag::new(tag),
+                value,
+            })
+            .collect();
+        let args = FontArguments::new().set_variation_design_position(VariationPosition {
+            coordinates: &coords,
+        });
+        typeface = typeface.clone_with_arguments(&args)?;
+    }
+    let style = typeface.font_style();
+    let weight = if weight > 0 { weight } else { *style.weight() };
+    let italic = italic.unwrap_or(style.slant() != Slant::Upright);
+    let mut t = table();
+    let id = t.faces.len();
+    t.faces.push(Face {
+        family: format!("\0{id}").into(),
+        weight,
+        italic,
+        typeface,
+        fake_bold: false,
+        fake_italic: false,
+    });
+    Some((id as i32, weight, italic))
 }
 
 fn coord(tag: &[u8; 4], value: f32) -> Coordinate {
@@ -366,5 +432,31 @@ pub(super) mod tests {
         // Mono has no bold face: synthesized.
         let mono_bold = typeface_id("monospace", 700, false).unwrap();
         assert!(table().faces[mono_bold as usize].fake_bold);
+    }
+
+    #[test]
+    fn loaded_fonts() {
+        if !bundled() {
+            eprintln!("skipped: run framework/fonts/build.sh");
+            return;
+        }
+        let bytes = std::fs::read(dir().unwrap().join("DroidSansMono.ttf")).unwrap();
+        assert!(typeface_from_data(b"not a font", 0, &[], 0, None).is_none());
+        let (id, weight, italic) = typeface_from_data(&bytes, 0, &[], 0, None).unwrap();
+        assert_eq!((weight, italic), (400, false));
+        let (bold, ..) = typeface_from_data(&bytes, 0, &[], 700, None).unwrap();
+        let family = format!("\0{id},{bold}");
+        // The family's own faces resolve to themselves; styles in between pick the closest.
+        assert_eq!(typeface_id(&format!("\0{id}"), 400, false), Some(id));
+        let semi = typeface_id(&family, 600, false).unwrap() as usize;
+        let t = table();
+        let semi = &t.faces[semi];
+        assert!(
+            !semi.fake_bold
+                && semi.typeface.unique_id() == t.faces[bold as usize].typeface.unique_id()
+        );
+        drop(t);
+        let italic = typeface_id(&family, 400, true).unwrap() as usize;
+        assert!(table().faces[italic].fake_italic);
     }
 }

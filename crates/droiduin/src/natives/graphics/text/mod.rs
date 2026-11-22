@@ -57,7 +57,10 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     )?;
     env.register_native_methods(
         "android/graphics/Typeface",
-        &[m!("nCreate", "(Ljava/lang/String;IZ)I", typeface_create)],
+        &[
+            m!("nCreate", "(Ljava/lang/String;IZ)I", typeface_create),
+            m!("nCreateFromData", "([BI[I[FII[I)I", typeface_from_data),
+        ],
     )?;
     env.register_native_methods(
         "android/text/Layout",
@@ -329,6 +332,44 @@ extern "system" fn typeface_create<'l>(
             throw(&mut env, "java/lang/RuntimeException", "no system typeface");
             0
         }
+    }
+}
+
+/// `Typeface.nCreateFromData`: registers font file `data` (see [`fonts::typeface_from_data`];
+/// `weight` <= 0 and `italic` < 0 take the font's own) and writes `[weight, italic]` to
+/// `out_style`. Returns the face id, or -1 if `data` is not a font.
+#[allow(clippy::too_many_arguments)]
+extern "system" fn typeface_from_data<'l>(
+    env: JNIEnv<'l>,
+    _: JClass<'l>,
+    data: JByteArray<'l>,
+    ttc_index: jint,
+    axis_tags: JIntArray<'l>,
+    axis_values: JFloatArray<'l>,
+    weight: jint,
+    italic: jint,
+    out_style: JIntArray<'l>,
+) -> jint {
+    let read = (|| {
+        let bytes = env.convert_byte_array(&data).ok()?;
+        let n = env.get_array_length(&axis_tags).ok()? as usize;
+        let (mut tags, mut values) = (vec![0; n], vec![0.0; n]);
+        env.get_int_array_region(&axis_tags, 0, &mut tags).ok()?;
+        env.get_float_array_region(&axis_values, 0, &mut values)
+            .ok()?;
+        let axes: Vec<(u32, f32)> = tags.iter().map(|&t| t as u32).zip(values).collect();
+        Some((bytes, axes))
+    })();
+    let Some((bytes, axes)) = read else {
+        return -1;
+    };
+    let italic = (italic >= 0).then_some(italic > 0);
+    match fonts::typeface_from_data(&bytes, ttc_index.max(0) as u32, &axes, weight, italic) {
+        Some((id, weight, italic)) => {
+            let _ = env.set_int_array_region(&out_style, 0, &[weight, italic as jint]);
+            id
+        }
+        None => -1,
     }
 }
 
