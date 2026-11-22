@@ -8,9 +8,9 @@ import java.io.File;
 /**
  * The base {@link Context} of an app: package identity, data directories under the app's
  * data dir ({@code ~/.droiduin/data/data/<pkg>/}), main looper and class loader. System
- * services other than the {@code LayoutInflater}, {@code WindowManager}, the clipboard and the
- * (disabled) accessibility manager are not available yet ({@link #getSystemService} returns
- * null). Broadcasts stay in the process ({@link Broadcasts}). Resources load lazily on first use and are
+ * services other than the {@code LayoutInflater}, {@code WindowManager}, the clipboard, the
+ * (disabled) accessibility manager, the in-process job scheduler and an inert (disabled) Wi-Fi
+ * manager are not available yet ({@link #getSystemService} returns null). Broadcasts stay in the process ({@link Broadcasts}). Resources load lazily on first use and are
  * shared by every context of the app. Members without a body here throw
  * {@link droiduin.NotImplemented}.
  */
@@ -31,6 +31,10 @@ public final class ContextImpl extends Context {
     private android.content.ContentResolver mContentResolver;
     /** Resources for an override configuration ({@link #createConfigurationContext}). */
     private android.content.res.Resources mResourcesOverride;
+    /** Made by {@link #createDeviceProtectedStorageContext}; same data dir (no file encryption). */
+    private boolean mDeviceProtected;
+    private android.app.job.JobScheduler mJobScheduler;
+    private android.net.wifi.WifiManager mWifiManager;
 
     ContextImpl(String packageName, String apkPath, File dataDir, ClassLoader classLoader,
             Looper mainLooper, SharedResources resources) {
@@ -240,9 +244,19 @@ public final class ContextImpl extends Context {
         throw new droiduin.NotImplemented("android.content.Context#createContextForSplit(java.lang.String)");
     }
 
+    /**
+     * A context over the same data directory: there is no file-based encryption, so device and
+     * credential protected storage are one place (as on a device without FBE).
+     */
     @Override
     public android.content.Context createDeviceProtectedStorageContext() {
-        throw new droiduin.NotImplemented("android.content.Context#createDeviceProtectedStorageContext()");
+        ContextImpl c = new ContextImpl(mPackageName, mApkPath, mDataDir, mClassLoader,
+                mMainLooper, mResources);
+        c.mApplication = mApplication;
+        c.mResourcesOverride = mResourcesOverride;
+        c.mThemeResource = mThemeResource;
+        c.mDeviceProtected = true;
+        return c;
     }
 
     @Override
@@ -505,6 +519,18 @@ public final class ContextImpl extends Context {
             }
             return mClipboard;
         }
+        if (JOB_SCHEDULER_SERVICE.equals(name)) {
+            if (mJobScheduler == null) {
+                mJobScheduler = android.app.job.JobSchedulerImpl.create(this);
+            }
+            return mJobScheduler;
+        }
+        if (WIFI_SERVICE.equals(name)) {
+            if (mWifiManager == null) {
+                mWifiManager = android.net.wifi.WifiManager.create();
+            }
+            return mWifiManager;
+        }
         return null;
     }
 
@@ -518,6 +544,12 @@ public final class ContextImpl extends Context {
         }
         if (serviceClass == android.view.accessibility.AccessibilityManager.class) {
             return ACCESSIBILITY_SERVICE;
+        }
+        if (serviceClass == android.app.job.JobScheduler.class) {
+            return JOB_SCHEDULER_SERVICE;
+        }
+        if (serviceClass == android.net.wifi.WifiManager.class) {
+            return WIFI_SERVICE;
         }
         return serviceClass == android.content.ClipboardManager.class ? CLIPBOARD_SERVICE : null;
     }
@@ -558,7 +590,7 @@ public final class ContextImpl extends Context {
 
     @Override
     public boolean isDeviceProtectedStorage() {
-        throw new droiduin.NotImplemented("android.content.Context#isDeviceProtectedStorage()");
+        return mDeviceProtected;
     }
 
     @Override
@@ -566,8 +598,17 @@ public final class ContextImpl extends Context {
         throw new droiduin.NotImplemented("android.content.Context#moveDatabaseFrom(android.content.Context,java.lang.String)");
     }
 
+    /**
+     * Storage contexts of this app share one data dir, so moving between them finds the file
+     * already in place.
+     */
     @Override
-    public boolean moveSharedPreferencesFrom(android.content.Context p0, String p1) {
+    public boolean moveSharedPreferencesFrom(android.content.Context sourceContext, String name) {
+        File source = new File(new File(sourceContext.getDataDir(), "shared_prefs"), name + ".xml");
+        File target = getSharedPreferencesPath(name);
+        if (source.getAbsoluteFile().equals(target.getAbsoluteFile())) {
+            return true;
+        }
         throw new droiduin.NotImplemented("android.content.Context#moveSharedPreferencesFrom(android.content.Context,java.lang.String)");
     }
 
