@@ -68,10 +68,88 @@ public class MainActivity extends Activity {
                 icons();
                 html();
                 progressBars();
+                scaleGestures();
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
             }
         });
+    }
+
+    /**
+     * ScaleGestureDetector: a synthetic two-finger pinch out (span 400 to 800 px, past the 27 mm minimum) scales by 2
+     * in total around the fingers' midpoint; a double tap held and dragged down quick-scales up.
+     */
+    private void scaleGestures() {
+        final StringBuilder seen = new StringBuilder();
+        final float[] total = {1f};
+        android.view.ScaleGestureDetector d = new android.view.ScaleGestureDetector(this,
+                new android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    @Override
+                    public boolean onScaleBegin(android.view.ScaleGestureDetector g) {
+                        seen.append("begin@").append((int) g.getFocusX()).append(',')
+                                .append((int) g.getFocusY()).append(' ');
+                        total[0] = 1f;
+                        return true;
+                    }
+
+                    @Override
+                    public boolean onScale(android.view.ScaleGestureDetector g) {
+                        total[0] *= g.getScaleFactor();
+                        return true;
+                    }
+
+                    @Override
+                    public void onScaleEnd(android.view.ScaleGestureDetector g) {
+                        seen.append("end ");
+                    }
+                });
+        long t = SystemClock.uptimeMillis();
+        pinch(d, t, MotionEvent.ACTION_DOWN, 1, 200);
+        pinch(d, t + 10, MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, 200);
+        for (int i = 1; i <= 10; i++) {
+            pinch(d, t + 10 + i * 20, MotionEvent.ACTION_MOVE, 2, 200 + i * 20);
+        }
+        pinch(d, t + 250, MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, 400);
+        pinch(d, t + 260, MotionEvent.ACTION_UP, 1, 400);
+        String pinch = seen + "scale=" + Math.round(total[0] * 100) / 100f;
+        seen.setLength(0);
+        // Quick scale: tap, then down again and drag 200 px down within the double-tap timeout.
+        t += 1000;
+        long[][] steps = {{0, MotionEvent.ACTION_DOWN, 300}, {50, MotionEvent.ACTION_UP, 300},
+                {150, MotionEvent.ACTION_DOWN, 300}, {200, MotionEvent.ACTION_MOVE, 400},
+                {250, MotionEvent.ACTION_MOVE, 500}, {300, MotionEvent.ACTION_UP, 500}};
+        long down = t;
+        for (long[] step : steps) {
+            if (step[1] == MotionEvent.ACTION_DOWN) {
+                down = t + step[0];
+            }
+            MotionEvent e = MotionEvent.obtain(down, t + step[0], (int) step[1], 200, step[2], 0);
+            d.onTouchEvent(e);
+            e.recycle();
+        }
+        Log.d(TAG, "scale pinch " + pinch + " quick=" + d.isQuickScaleEnabled() + " " + seen
+                + "up=" + (total[0] > 1));
+    }
+
+    /** One pinch event: {@code count} fingers on a horizontal line at y 500, each {@code half} px off x 400. */
+    private static void pinch(android.view.ScaleGestureDetector d, long time, int action, int count,
+            float half) {
+        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[count];
+        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[count];
+        for (int i = 0; i < count; i++) {
+            props[i] = new MotionEvent.PointerProperties();
+            props[i].id = i;
+            props[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            coords[i] = new MotionEvent.PointerCoords();
+            coords[i].x = i == 0 ? 400 - half : 400 + half;
+            coords[i].y = 500;
+            coords[i].pressure = 1;
+            coords[i].size = 1;
+        }
+        MotionEvent e = MotionEvent.obtain(time, time, action, count, props, coords, 0, 0, 1, 1,
+                0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+        d.onTouchEvent(e);
+        e.recycle();
     }
 
     /** Scroller: a scroll's bounds, abort, fling distance (as OverScroller's) and clamping. */
