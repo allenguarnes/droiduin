@@ -2,8 +2,8 @@ package android.content;
 
 /**
  * A description of an operation to perform. Holds action, data, type, package, component,
- * categories and flags; extras and parceling throw {@link droiduin.NotImplemented} (no
- * {@code Bundle} yet), so the extra getters return their defaults.
+ * categories, flags and extras (a {@link android.os.Bundle}, kept in process). Parceling,
+ * selectors, clip data and URI forms throw {@link droiduin.NotImplemented}.
  */
 public class Intent implements java.lang.Cloneable, android.os.Parcelable {
     public static final String ACTION_AIRPLANE_MODE_CHANGED = "android.intent.action.AIRPLANE_MODE";
@@ -362,6 +362,9 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         if (o.mCategories != null) {
             mCategories = new java.util.LinkedHashSet<>(o.mCategories);
         }
+        if (o.mExtras != null) {
+            mExtras = new android.os.Bundle(o.mExtras);
+        }
     }
     public Intent(String action) {
         mAction = action != null ? action.intern() : null;
@@ -393,10 +396,19 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         return new Intent(this);
     }
     public android.content.Intent cloneFilter() {
-        throw new droiduin.NotImplemented("android.content.Intent#cloneFilter()");
+        Intent filter = new Intent(this);
+        filter.mExtras = null;
+        return filter;
     }
     public static android.content.Intent createChooser(android.content.Intent p0, CharSequence p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#createChooser(android.content.Intent,java.lang.CharSequence)");
+        Intent chooser = new Intent(ACTION_CHOOSER);
+        chooser.putExtra(EXTRA_INTENT, p0);
+        if (p1 != null) {
+            chooser.putExtra(EXTRA_TITLE, p1);
+        }
+        chooser.addFlags(p0.getFlags() & (FLAG_GRANT_READ_URI_PERMISSION
+                | FLAG_GRANT_WRITE_URI_PERMISSION));
+        return chooser;
     }
     public static android.content.Intent createChooser(android.content.Intent p0, CharSequence p1, android.content.IntentSender p2) {
         throw new droiduin.NotImplemented("android.content.Intent#createChooser(android.content.Intent,java.lang.CharSequence,android.content.IntentSender)");
@@ -408,46 +420,51 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         throw new droiduin.NotImplemented("android.content.Intent#fillIn(android.content.Intent,int)");
     }
     public boolean filterEquals(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#filterEquals(android.content.Intent)");
+        return p0 != null && java.util.Objects.equals(mAction, p0.mAction)
+                && java.util.Objects.equals(mData, p0.mData)
+                && java.util.Objects.equals(mType, p0.mType)
+                && java.util.Objects.equals(mPackage, p0.mPackage)
+                && java.util.Objects.equals(mComponent, p0.mComponent)
+                && java.util.Objects.equals(mCategories, p0.mCategories);
     }
     public int filterHashCode() {
-        throw new droiduin.NotImplemented("android.content.Intent#filterHashCode()");
+        return java.util.Objects.hash(mAction, mData, mType, mPackage, mComponent, mCategories);
     }
     public String getAction() {
         return mAction;
     }
     public boolean[] getBooleanArrayExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getBooleanArrayExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getBooleanArray(p0);
     }
     public boolean getBooleanExtra(String name, boolean defaultValue) {
-        return defaultValue;
+        return mExtras == null ? defaultValue : mExtras.getBoolean(name, defaultValue);
     }
     public android.os.Bundle getBundleExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getBundleExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getBundle(p0);
     }
     public byte[] getByteArrayExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getByteArrayExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getByteArray(p0);
     }
     public byte getByteExtra(String p0, byte p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#getByteExtra(java.lang.String,byte)");
+        return mExtras == null ? p1 : mExtras.getByte(p0, p1);
     }
     public java.util.Set<java.lang.String> getCategories() {
         return mCategories;
     }
     public char[] getCharArrayExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getCharArrayExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getCharArray(p0);
     }
     public char getCharExtra(String p0, char p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#getCharExtra(java.lang.String,char)");
+        return mExtras == null ? p1 : mExtras.getChar(p0, p1);
     }
     public CharSequence[] getCharSequenceArrayExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getCharSequenceArrayExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getCharSequenceArray(p0);
     }
     public java.util.ArrayList<java.lang.CharSequence> getCharSequenceArrayListExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getCharSequenceArrayListExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getCharSequenceArrayList(p0);
     }
     public CharSequence getCharSequenceExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getCharSequenceExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getCharSequence(p0);
     }
     public android.content.ClipData getClipData() {
         throw new droiduin.NotImplemented("android.content.Intent#getClipData()");
@@ -459,37 +476,37 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         return mData;
     }
     public String getDataString() {
-        throw new droiduin.NotImplemented("android.content.Intent#getDataString()");
+        return mData != null ? mData.toString() : null;
     }
     public double[] getDoubleArrayExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getDoubleArrayExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getDoubleArray(p0);
     }
     public double getDoubleExtra(String p0, double p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#getDoubleExtra(java.lang.String,double)");
+        return mExtras == null ? p1 : mExtras.getDouble(p0, p1);
     }
     public android.os.Bundle getExtras() {
-        return null;
+        return mExtras != null ? new android.os.Bundle(mExtras) : null;
     }
     public int getFlags() {
         return mFlags;
     }
     public float[] getFloatArrayExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getFloatArrayExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getFloatArray(p0);
     }
     public float getFloatExtra(String p0, float p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#getFloatExtra(java.lang.String,float)");
+        return mExtras == null ? p1 : mExtras.getFloat(p0, p1);
     }
     public String getIdentifier() {
         throw new droiduin.NotImplemented("android.content.Intent#getIdentifier()");
     }
     public int[] getIntArrayExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getIntArrayExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getIntArray(p0);
     }
     public int getIntExtra(String name, int defaultValue) {
-        return defaultValue;
+        return mExtras == null ? defaultValue : mExtras.getInt(name, defaultValue);
     }
     public java.util.ArrayList<java.lang.Integer> getIntegerArrayListExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getIntegerArrayListExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getIntegerArrayList(p0);
     }
     @Deprecated public static android.content.Intent getIntent(String p0) throws java.net.URISyntaxException {
         throw new droiduin.NotImplemented("android.content.Intent#getIntent(java.lang.String)");
@@ -498,31 +515,31 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         throw new droiduin.NotImplemented("android.content.Intent#getIntentOld(java.lang.String)");
     }
     public long[] getLongArrayExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getLongArrayExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getLongArray(p0);
     }
     public long getLongExtra(String name, long defaultValue) {
-        return defaultValue;
+        return mExtras == null ? defaultValue : mExtras.getLong(name, defaultValue);
     }
     public String getPackage() {
         return mPackage;
     }
     @Deprecated public android.os.Parcelable[] getParcelableArrayExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getParcelableArrayExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getParcelableArray(p0);
     }
     public <T> T[] getParcelableArrayExtra(String p0, Class<T> p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#getParcelableArrayExtra(java.lang.String,java.lang.Class)");
+        return mExtras == null ? null : mExtras.getParcelableArray(p0, p1);
     }
     @Deprecated public <T extends android.os.Parcelable> java.util.ArrayList<T> getParcelableArrayListExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getParcelableArrayListExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getParcelableArrayList(p0);
     }
     public <T> java.util.ArrayList<T> getParcelableArrayListExtra(String p0, Class<? extends T> p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#getParcelableArrayListExtra(java.lang.String,java.lang.Class)");
+        return mExtras == null ? null : mExtras.getParcelableArrayList(p0, p1);
     }
     @Deprecated public <T extends android.os.Parcelable> T getParcelableExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getParcelableExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getParcelable(p0);
     }
     public <T> T getParcelableExtra(String p0, Class<T> p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#getParcelableExtra(java.lang.String,java.lang.Class)");
+        return mExtras == null ? null : mExtras.getParcelable(p0, p1);
     }
     public String getScheme() {
         return mData != null ? mData.getScheme() : null;
@@ -531,28 +548,28 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         throw new droiduin.NotImplemented("android.content.Intent#getSelector()");
     }
     @Deprecated public java.io.Serializable getSerializableExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getSerializableExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getSerializable(p0);
     }
     public <T extends java.io.Serializable> T getSerializableExtra(String p0, Class<T> p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#getSerializableExtra(java.lang.String,java.lang.Class)");
+        return mExtras == null ? null : mExtras.getSerializable(p0, p1);
     }
     public short[] getShortArrayExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getShortArrayExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getShortArray(p0);
     }
     public short getShortExtra(String p0, short p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#getShortExtra(java.lang.String,short)");
+        return mExtras == null ? p1 : mExtras.getShort(p0, p1);
     }
     public android.graphics.Rect getSourceBounds() {
         throw new droiduin.NotImplemented("android.content.Intent#getSourceBounds()");
     }
     public String[] getStringArrayExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getStringArrayExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getStringArray(p0);
     }
     public java.util.ArrayList<java.lang.String> getStringArrayListExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#getStringArrayListExtra(java.lang.String)");
+        return mExtras == null ? null : mExtras.getStringArrayList(p0);
     }
     public String getStringExtra(String p0) {
-        return null;
+        return mExtras == null ? null : mExtras.getString(p0);
     }
     public String getType() {
         return mType;
@@ -561,7 +578,7 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         return mCategories != null && mCategories.contains(category);
     }
     public boolean hasExtra(String p0) {
-        return false;
+        return mExtras != null && mExtras.containsKey(p0);
     }
     public boolean hasFileDescriptors() {
         throw new droiduin.NotImplemented("android.content.Intent#hasFileDescriptors()");
@@ -570,13 +587,18 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         throw new droiduin.NotImplemented("android.content.Intent#isMismatchingFilter()");
     }
     public static android.content.Intent makeMainActivity(android.content.ComponentName p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#makeMainActivity(android.content.ComponentName)");
+        Intent intent = new Intent(ACTION_MAIN);
+        intent.setComponent(p0);
+        intent.addCategory(CATEGORY_LAUNCHER);
+        return intent;
     }
     public static android.content.Intent makeMainSelectorActivity(String p0, String p1) {
         throw new droiduin.NotImplemented("android.content.Intent#makeMainSelectorActivity(java.lang.String,java.lang.String)");
     }
     public static android.content.Intent makeRestartActivityTask(android.content.ComponentName p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#makeRestartActivityTask(android.content.ComponentName)");
+        Intent intent = makeMainActivity(p0);
+        intent.addFlags(FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK);
+        return intent;
     }
     public static String normalizeMimeType(String p0) {
         throw new droiduin.NotImplemented("android.content.Intent#normalizeMimeType(java.lang.String)");
@@ -588,94 +610,126 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         throw new droiduin.NotImplemented("android.content.Intent#parseUri(java.lang.String,int)");
     }
     public android.content.Intent putCharSequenceArrayListExtra(String p0, java.util.ArrayList<java.lang.CharSequence> p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putCharSequenceArrayListExtra(java.lang.String,java.util.ArrayList)");
+        extras().putCharSequenceArrayList(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, boolean p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,boolean)");
+        extras().putBoolean(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, byte p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,byte)");
+        extras().putByte(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, char p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,char)");
+        extras().putChar(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, short p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,short)");
+        extras().putShort(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,int)");
+        extras().putInt(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, long p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,long)");
+        extras().putLong(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, float p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,float)");
+        extras().putFloat(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, double p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,double)");
+        extras().putDouble(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,java.lang.String)");
+        extras().putString(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, CharSequence p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,java.lang.CharSequence)");
+        extras().putCharSequence(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, android.os.Parcelable p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,android.os.Parcelable)");
+        extras().putParcelable(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, android.os.Parcelable[] p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,android.os.Parcelable[])");
+        extras().putParcelableArray(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, java.io.Serializable p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,java.io.Serializable)");
+        extras().putSerializable(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, boolean[] p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,boolean[])");
+        extras().putBooleanArray(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, byte[] p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,byte[])");
+        extras().putByteArray(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, short[] p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,short[])");
+        extras().putShortArray(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, char[] p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,char[])");
+        extras().putCharArray(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, int[] p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,int[])");
+        extras().putIntArray(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, long[] p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,long[])");
+        extras().putLongArray(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, float[] p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,float[])");
+        extras().putFloatArray(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, double[] p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,double[])");
+        extras().putDoubleArray(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, String[] p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,java.lang.String[])");
+        extras().putStringArray(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, CharSequence[] p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,java.lang.CharSequence[])");
+        extras().putCharSequenceArray(p0, p1);
+        return this;
     }
     public android.content.Intent putExtra(String p0, android.os.Bundle p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtra(java.lang.String,android.os.Bundle)");
+        extras().putBundle(p0, p1);
+        return this;
     }
     public android.content.Intent putExtras(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtras(android.content.Intent)");
+        if (p0.mExtras != null) {
+            extras().putAll(p0.mExtras);
+        }
+        return this;
     }
     public android.content.Intent putExtras(android.os.Bundle p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#putExtras(android.os.Bundle)");
+        extras().putAll(p0);
+        return this;
     }
     public android.content.Intent putIntegerArrayListExtra(String p0, java.util.ArrayList<java.lang.Integer> p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putIntegerArrayListExtra(java.lang.String,java.util.ArrayList)");
+        extras().putIntegerArrayList(p0, p1);
+        return this;
     }
     public android.content.Intent putParcelableArrayListExtra(String p0, java.util.ArrayList<? extends android.os.Parcelable> p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putParcelableArrayListExtra(java.lang.String,java.util.ArrayList)");
+        extras().putParcelableArrayList(p0, p1);
+        return this;
     }
     public android.content.Intent putStringArrayListExtra(String p0, java.util.ArrayList<java.lang.String> p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#putStringArrayListExtra(java.lang.String,java.util.ArrayList)");
+        extras().putStringArrayList(p0, p1);
+        return this;
     }
     public void readFromParcel(android.os.Parcel p0) {
         throw new droiduin.NotImplemented("android.content.Intent#readFromParcel(android.os.Parcel)");
@@ -689,7 +743,12 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         }
     }
     public void removeExtra(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#removeExtra(java.lang.String)");
+        if (mExtras != null) {
+            mExtras.remove(p0);
+            if (mExtras.isEmpty()) {
+                mExtras = null;
+            }
+        }
     }
     public void removeFlags(int flags) {
         mFlags &= ~flags;
@@ -698,16 +757,33 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         throw new droiduin.NotImplemented("android.content.Intent#removeLaunchSecurityProtection()");
     }
     public android.content.Intent replaceExtras(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#replaceExtras(android.content.Intent)");
+        mExtras = p0.mExtras != null ? new android.os.Bundle(p0.mExtras) : null;
+        return this;
     }
     public android.content.Intent replaceExtras(android.os.Bundle p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#replaceExtras(android.os.Bundle)");
+        mExtras = p0 != null ? new android.os.Bundle(p0) : null;
+        return this;
     }
     public android.content.ComponentName resolveActivity(android.content.pm.PackageManager p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#resolveActivity(android.content.pm.PackageManager)");
+        if (mComponent != null) {
+            return mComponent;
+        }
+        android.content.pm.ResolveInfo info = p0.resolveActivity(this,
+                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+        return info != null ? new ComponentName(info.activityInfo.packageName,
+                info.activityInfo.name) : null;
     }
     public android.content.pm.ActivityInfo resolveActivityInfo(android.content.pm.PackageManager p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#resolveActivityInfo(android.content.pm.PackageManager,int)");
+        if (mComponent != null) {
+            try {
+                return p0.getActivityInfo(mComponent, p1);
+            } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+                return null;
+            }
+        }
+        android.content.pm.ResolveInfo info = p0.resolveActivity(this,
+                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY | p1);
+        return info != null ? info.activityInfo : null;
     }
     public String resolveType(android.content.Context p0) {
         return mType != null || mData == null ? mType : resolveType(p0.getContentResolver());
@@ -764,7 +840,9 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         throw new droiduin.NotImplemented("android.content.Intent#setDataAndTypeAndNormalize(android.net.Uri,java.lang.String)");
     }
     public void setExtrasClassLoader(ClassLoader p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#setExtrasClassLoader(java.lang.ClassLoader)");
+        if (mExtras != null) {
+            mExtras.setClassLoader(p0);
+        }
     }
     public android.content.Intent setFlags(int flags) {
         mFlags = flags;
@@ -833,6 +911,14 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
     private ComponentName mComponent;
     private int mFlags;
     private java.util.Set<String> mCategories;
+    private android.os.Bundle mExtras;
+
+    private android.os.Bundle extras() {
+        if (mExtras == null) {
+            mExtras = new android.os.Bundle();
+        }
+        return mExtras;
+    }
 
     @Override
     public String toString() {
@@ -842,6 +928,9 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         }
         if (mCategories != null) {
             b.append(" cat=").append(mCategories);
+        }
+        if (mData != null) {
+            b.append(" dat=").append(mData);
         }
         if (mType != null) {
             b.append(" typ=").append(mType);
@@ -854,6 +943,9 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         }
         if (mComponent != null) {
             b.append(" cmp=").append(mComponent.flattenToShortString());
+        }
+        if (mExtras != null) {
+            b.append(" (has extras)");
         }
         return b.append(" }").toString();
     }

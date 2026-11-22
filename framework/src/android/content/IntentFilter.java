@@ -19,15 +19,17 @@
 package android.content;
 
 public class IntentFilter implements android.os.Parcelable {
-    // Droiduin: actions, categories, schemes, MIME types and priority, with AOSP's matching
-    // rules. Authorities, paths, scheme-specific parts, relative filter groups, Parcel and XML
-    // are not implemented (their members throw droiduin.NotImplemented), so a filter never has
-    // them and matchData only checks schemes and types.
+    // Droiduin: actions, categories, schemes, authorities, paths, MIME types and priority, with
+    // AOSP's matching rules. Scheme-specific parts, relative filter groups, Parcel and XML are
+    // not implemented (their members throw droiduin.NotImplemented), so a filter never has
+    // them.
     private int mPriority;
     private final java.util.ArrayList<String> mActions;
     private java.util.ArrayList<String> mCategories;
     private java.util.ArrayList<String> mDataSchemes;
     private java.util.ArrayList<String> mDataTypes;
+    private java.util.ArrayList<AuthorityEntry> mDataAuthorities;
+    private java.util.ArrayList<android.os.PatternMatcher> mDataPaths;
     private boolean mHasPartialTypes;
 
     public static final android.os.Parcelable.Creator<android.content.IntentFilter> CREATOR = null;
@@ -65,6 +67,8 @@ public class IntentFilter implements android.os.Parcelable {
         mCategories = copy(p0.mCategories);
         mDataSchemes = copy(p0.mDataSchemes);
         mDataTypes = copy(p0.mDataTypes);
+        mDataAuthorities = copy(p0.mDataAuthorities);
+        mDataPaths = copy(p0.mDataPaths);
         mHasPartialTypes = p0.mHasPartialTypes;
     }
     public final java.util.Iterator<java.lang.String> actionsIterator() {
@@ -84,10 +88,16 @@ public class IntentFilter implements android.os.Parcelable {
         }
     }
     public final void addDataAuthority(String p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.IntentFilter#addDataAuthority(java.lang.String,java.lang.String)");
+        if (mDataAuthorities == null) {
+            mDataAuthorities = new java.util.ArrayList<>();
+        }
+        mDataAuthorities.add(new AuthorityEntry(p0.intern(), p1 != null ? p1.intern() : null));
     }
     public final void addDataPath(String p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.IntentFilter#addDataPath(java.lang.String,int)");
+        if (mDataPaths == null) {
+            mDataPaths = new java.util.ArrayList<>();
+        }
+        mDataPaths.add(new android.os.PatternMatcher(p0.intern(), p1));
     }
     public final void addDataScheme(String p0) {
         if (mDataSchemes == null) {
@@ -128,7 +138,7 @@ public class IntentFilter implements android.os.Parcelable {
         throw new droiduin.NotImplemented("android.content.IntentFilter#asPredicateWithTypeResolution(android.content.ContentResolver)");
     }
     public final java.util.Iterator<android.content.IntentFilter.AuthorityEntry> authoritiesIterator() {
-        throw new droiduin.NotImplemented("android.content.IntentFilter#authoritiesIterator()");
+        return mDataAuthorities != null ? mDataAuthorities.iterator() : null;
     }
     public final java.util.Iterator<java.lang.String> categoriesIterator() {
         return mCategories != null ? mCategories.iterator() : null;
@@ -143,10 +153,10 @@ public class IntentFilter implements android.os.Parcelable {
         return mCategories != null ? mCategories.size() : 0;
     }
     public final int countDataAuthorities() {
-        return 0;
+        return mDataAuthorities != null ? mDataAuthorities.size() : 0;
     }
     public final int countDataPaths() {
-        return 0;
+        return mDataPaths != null ? mDataPaths.size() : 0;
     }
     public final int countDataSchemeSpecificParts() {
         return 0;
@@ -180,10 +190,10 @@ public class IntentFilter implements android.os.Parcelable {
         return mCategories.get(p0);
     }
     public final android.content.IntentFilter.AuthorityEntry getDataAuthority(int p0) {
-        throw new droiduin.NotImplemented("android.content.IntentFilter#getDataAuthority(int)");
+        return mDataAuthorities.get(p0);
     }
     public final android.os.PatternMatcher getDataPath(int p0) {
-        throw new droiduin.NotImplemented("android.content.IntentFilter#getDataPath(int)");
+        return mDataPaths.get(p0);
     }
     public final String getDataScheme(int p0) {
         return mDataSchemes.get(p0);
@@ -208,10 +218,18 @@ public class IntentFilter implements android.os.Parcelable {
         return mCategories != null && mCategories.contains(p0);
     }
     public final boolean hasDataAuthority(android.net.Uri p0) {
-        throw new droiduin.NotImplemented("android.content.IntentFilter#hasDataAuthority(android.net.Uri)");
+        return matchDataAuthority(p0) >= 0;
     }
     public final boolean hasDataPath(String p0) {
-        throw new droiduin.NotImplemented("android.content.IntentFilter#hasDataPath(java.lang.String)");
+        if (mDataPaths == null) {
+            return false;
+        }
+        for (int i = 0; i < mDataPaths.size(); i++) {
+            if (mDataPaths.get(i).match(p0)) {
+                return true;
+            }
+        }
+        return false;
     }
     public final boolean hasDataScheme(String p0) {
         return mDataSchemes != null && mDataSchemes.contains(p0);
@@ -272,6 +290,19 @@ public class IntentFilter implements android.os.Parcelable {
             } else {
                 return NO_MATCH_DATA;
             }
+            if (mDataAuthorities != null) {
+                final int authMatch = matchDataAuthority(p2);
+                if (authMatch < 0) {
+                    return NO_MATCH_DATA;
+                }
+                if (mDataPaths == null) {
+                    match = authMatch;
+                } else if (hasDataPath(p2.getPath())) {
+                    match = MATCH_CATEGORY_PATH;
+                } else {
+                    return NO_MATCH_DATA;
+                }
+            }
         } else {
             // Special case: match either an Intent with no data URI,
             // or with a scheme: URI.
@@ -297,10 +328,19 @@ public class IntentFilter implements android.os.Parcelable {
         return match + MATCH_ADJUSTMENT_NORMAL;
     }
     public final int matchDataAuthority(android.net.Uri p0) {
-        throw new droiduin.NotImplemented("android.content.IntentFilter#matchDataAuthority(android.net.Uri)");
+        if (p0 == null || mDataAuthorities == null) {
+            return NO_MATCH_DATA;
+        }
+        for (int i = 0; i < mDataAuthorities.size(); i++) {
+            final int match = mDataAuthorities.get(i).match(p0);
+            if (match >= 0) {
+                return match;
+            }
+        }
+        return NO_MATCH_DATA;
     }
     public final java.util.Iterator<android.os.PatternMatcher> pathsIterator() {
-        throw new droiduin.NotImplemented("android.content.IntentFilter#pathsIterator()");
+        return mDataPaths != null ? mDataPaths.iterator() : null;
     }
     public void readFromXml(org.xmlpull.v1.XmlPullParser p0) throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
         throw new droiduin.NotImplemented("android.content.IntentFilter#readFromXml(org.xmlpull.v1.XmlPullParser)");
@@ -324,17 +364,49 @@ public class IntentFilter implements android.os.Parcelable {
         throw new droiduin.NotImplemented("android.content.IntentFilter#writeToXml(org.xmlpull.v1.XmlSerializer)");
     }
     public static final class AuthorityEntry {
+        private final String mOrigHost;
+        private final String mHost;
+        private final boolean mWild;
+        private final int mPort;
         public AuthorityEntry(String p0, String p1) {
-            throw new droiduin.NotImplemented("android.content.IntentFilter.AuthorityEntry#<init>(java.lang.String,java.lang.String)");
+            mOrigHost = p0;
+            mWild = p0.length() > 0 && p0.charAt(0) == '*';
+            mHost = mWild ? p0.substring(1).intern() : p0;
+            mPort = p1 != null ? Integer.parseInt(p1) : -1;
         }
         public String getHost() {
-            throw new droiduin.NotImplemented("android.content.IntentFilter.AuthorityEntry#getHost()");
+            return mOrigHost;
         }
         public int getPort() {
-            throw new droiduin.NotImplemented("android.content.IntentFilter.AuthorityEntry#getPort()");
+            return mPort;
         }
         public int match(android.net.Uri p0) {
-            throw new droiduin.NotImplemented("android.content.IntentFilter.AuthorityEntry#match(android.net.Uri)");
+            String host = p0.getHost();
+            if (host == null) {
+                return NO_MATCH_DATA;
+            }
+            if (mWild) {
+                if (host.length() < mHost.length()) {
+                    return NO_MATCH_DATA;
+                }
+                host = host.substring(host.length() - mHost.length());
+            }
+            if (host.compareToIgnoreCase(mHost) != 0) {
+                return NO_MATCH_DATA;
+            }
+            if (mPort >= 0) {
+                return mPort == p0.getPort() ? MATCH_CATEGORY_PORT : NO_MATCH_DATA;
+            }
+            return MATCH_CATEGORY_HOST;
+        }
+        @Override
+        public boolean equals(Object obj) {
+            return obj instanceof AuthorityEntry other && mWild == other.mWild
+                    && mHost.equals(other.mHost) && mPort == other.mPort;
+        }
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hash(mWild, mHost, mPort);
         }
     }
     public static class MalformedMimeTypeException extends android.util.AndroidException {
@@ -346,7 +418,7 @@ public class IntentFilter implements android.os.Parcelable {
         }
     }
 
-    private static java.util.ArrayList<String> copy(java.util.ArrayList<String> list) {
+    private static <T> java.util.ArrayList<T> copy(java.util.ArrayList<T> list) {
         return list != null ? new java.util.ArrayList<>(list) : null;
     }
 
