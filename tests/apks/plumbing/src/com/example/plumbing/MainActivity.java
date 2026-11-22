@@ -1080,6 +1080,8 @@ public class MainActivity extends Activity {
 
         sb.append(" crashHandler=").append(Thread.getDefaultUncaughtExceptionHandler() != null);
         Log.d(TAG, sb.toString());
+    }
+
     /**
      * Bitmap canvases batch their draws until the pixels are read: many draws then a read, a
      * path clip and a difference clip that stay exact across reads (also inside a save), the
