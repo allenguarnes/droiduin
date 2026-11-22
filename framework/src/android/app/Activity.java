@@ -786,7 +786,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
                     + "android:windowActionBar to false in your theme to use a Toolbar instead.");
         }
         mActionBar = p0 == null ? null : new droiduin.view.ToolbarActionBar(p0,
-                getTitle() != null ? getTitle() : mWindow.titleOrLabel(), this, false);
+                mWindow.titleOrLabel(), this, false);
     }
     public void setAllowCrossUidActivitySwitchFromBelow(boolean p0) {
         throw new droiduin.NotImplemented("android.app.Activity#setAllowCrossUidActivitySwitchFromBelow(boolean)");
@@ -1126,12 +1126,41 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException e) {
             mActivityInfo = null;
         }
+        mTitle = loadLabel(mActivityInfo);
         mFinishRequest = finishRequest;
         mUiThread = Thread.currentThread();
         mHandler = new android.os.Handler(android.os.Looper.getMainLooper());
         mWindow = new droiduin.view.PhoneWindow(this);
         mWindow.setCallback(this);
         mWindow.setWindowManager(null, null, null);
+    }
+
+    /**
+     * AOSP {@code ComponentInfo.loadLabel}, as Android titles a new Activity: its label, else
+     * its application's, else its class name.
+     */
+    private CharSequence loadLabel(android.content.pm.ActivityInfo info) {
+        if (info == null) {
+            return null;
+        }
+        if (info.nonLocalizedLabel != null) {
+            return info.nonLocalizedLabel;
+        }
+        try {
+            if (info.labelRes != 0) {
+                return getResources().getText(info.labelRes);
+            }
+            final android.content.pm.ApplicationInfo app = info.applicationInfo;
+            if (app != null && app.nonLocalizedLabel != null) {
+                return app.nonLocalizedLabel;
+            }
+            if (app != null && app.labelRes != 0) {
+                return getResources().getText(app.labelRes);
+            }
+        } catch (android.content.res.Resources.NotFoundException e) {
+            // Fall back to the name, as Android does.
+        }
+        return info.name;
     }
 
     final void performCreate(android.os.Bundle icicle) {

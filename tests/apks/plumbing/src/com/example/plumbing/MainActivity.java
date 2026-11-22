@@ -1299,6 +1299,7 @@ public class MainActivity extends Activity {
         });
         edit.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         sb.append(" editorAction=").append(actions);
+        sb.append(" title=").append(getTitle());
         Log.d(TAG, sb.toString());
     }
 

@@ -182,33 +182,10 @@ public final class PhoneWindow extends Window {
         mActionBar = new ToolbarActionBar(bar, titleOrLabel(), getCallback(), true);
     }
 
-    /**
-     * The window's title, else the Activity's label (else its application's), as AOSP titles
-     * new Activity windows.
-     */
+    /** The window's title, else its Activity's (its label until it sets one, as AOSP). */
     public CharSequence titleOrLabel() {
-        if (mTitle != null || !(getContext() instanceof android.app.Activity activity)) {
-            return mTitle;
-        }
-        try {
-            final android.content.pm.ActivityInfo info = activity.getPackageManager()
-                    .getActivityInfo(activity.getComponentName(), 0);
-            if (info.nonLocalizedLabel != null) {
-                return info.nonLocalizedLabel;
-            }
-            if (info.labelRes != 0) {
-                return activity.getResources().getText(info.labelRes);
-            }
-            final android.content.pm.ApplicationInfo app = info.applicationInfo;
-            if (app != null && app.nonLocalizedLabel != null) {
-                return app.nonLocalizedLabel;
-            }
-            return app != null && app.labelRes != 0
-                    ? activity.getResources().getText(app.labelRes) : null;
-        } catch (android.content.pm.PackageManager.NameNotFoundException
-                | RuntimeException e) {
-            return null;
-        }
+        return mTitle == null && getContext() instanceof android.app.Activity activity
+                ? activity.getTitle() : mTitle;
     }
 
     /** The decor's action bar, installing the decor first (AOSP initWindowDecorActionBar). */
