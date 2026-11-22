@@ -16,6 +16,7 @@
 //! The JavaScript bridge (`addJavascriptInterface`) has its own socket, which renderers call
 //! directly (design in `webview::bridge`): [`start`] listens at `<data dir>/bridge` and names
 //! it to the helper; the JavaBridge thread serves it ([`take_bridge`], `natives/webview.rs`).
+//! Each view's bridge key ([`bridge_keys`]) is issued at its creation and revoked at its close.
 
 pub mod frames;
 
@@ -40,7 +41,7 @@ use std::{
 };
 
 use ::webview::{
-    bridge::{self, Server},
+    bridge::{self, Keys, Server},
     channel::{self, Receiver},
     protocol::{Event, Request},
 };
@@ -69,6 +70,12 @@ struct Connection {
 static CONNECTION: Mutex<Option<Connection>> = Mutex::new(None);
 /// The bridge's listening socket, until the JavaBridge thread takes it.
 static BRIDGE: Mutex<Option<Server>> = Mutex::new(None);
+static BRIDGE_KEYS: OnceLock<Keys> = OnceLock::new();
+
+/// The views' JavaScript bridge keys, which the bridge checks renderers against.
+pub fn bridge_keys() -> &'static Keys {
+    BRIDGE_KEYS.get_or_init(Keys::default)
+}
 static COOKIE_IDS: AtomicU32 = AtomicU32::new(1);
 static COOKIE_WAITERS: OnceLock<Mutex<HashMap<u32, mpsc::Sender<Event>>>> = OnceLock::new();
 
@@ -92,7 +99,7 @@ pub fn start(data_dir: &Path, deliver: fn(Event)) -> Result<(), String> {
     std::fs::create_dir_all(data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
     // Without the bridge socket pages still work; only addJavascriptInterface does not.
     let bridge_path = data_dir.join("bridge");
-    let server = Server::listen(&bridge_path)
+    let server = Server::listen(&bridge_path, bridge_keys().clone())
         .inspect_err(|e| {
             eprintln!(
                 "webview: no JavaScript bridge: {}: {e}",

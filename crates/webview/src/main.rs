@@ -154,14 +154,7 @@ fn initialize(data_dir: &Path) -> Result<(), String> {
     let dir = cef_dir()?;
     let cef = cef::load(&dir)?;
     std::fs::create_dir_all(data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
-    let args = MainArgs::from_env();
-    // SAFETY: the browser process: returns -1 at once.
-    let code = unsafe { cef.cef_execute_process(&args.raw, new_app(), std::ptr::null_mut()) };
-    if code >= 0 {
-        return Err(format!(
-            "cef_execute_process returned {code} in the browser process"
-        ));
-    }
+    // Before CEF reads the command line: the switches depend on it.
     let sandboxed = match sandbox::detect() {
         Ok(()) => {
             eprintln!("webview: renderers run in Chromium's namespace sandbox");
@@ -174,6 +167,14 @@ fn initialize(data_dir: &Path) -> Result<(), String> {
             false
         }
     };
+    let args = MainArgs::from_env();
+    // SAFETY: the browser process: returns -1 at once.
+    let code = unsafe { cef.cef_execute_process(&args.raw, new_app(), std::ptr::null_mut()) };
+    if code >= 0 {
+        return Err(format!(
+            "cef_execute_process returned {code} in the browser process"
+        ));
+    }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut settings = cef_settings_t {
         size: size_of::<cef_settings_t>(),
@@ -209,6 +210,13 @@ fn initialize(data_dir: &Path) -> Result<(), String> {
 
 /// Our `cef_app_t`: adds the isolation switches to every process's command line, and
 /// handles renderers (`renderer`).
+///
+/// Without a renderer sandbox, remote content is refused (`sandbox`). Page loads and
+/// subresources go through the request handler (`resource`), but WebSockets (and other
+/// network-service connections, such as WebTransport) do not: so the browser process also
+/// maps every host name, IP literals included, to "not found" (`--host-resolver-rules`, which
+/// Chromium hands to its network service), and every network connection fails before a
+/// socket opens.
 fn new_app() -> *mut cef_app_t {
     Object::create(
         cef_app_t {
@@ -228,7 +236,7 @@ unsafe extern "C" fn get_render_process_handler(
 
 unsafe extern "C" fn on_before_command_line_processing(
     _: *mut cef_app_t,
-    _: *const cef_string_t,
+    process_type: *const cef_string_t,
     command_line: *mut cef_command_line_t,
 ) {
     let mut switches = vec![
@@ -240,6 +248,10 @@ unsafe extern "C" fn on_before_command_line_processing(
     ];
     if std::env::var_os("DROIDUIN_AUDIO").is_some_and(|a| a == "null") {
         switches.push(("mute-audio", ""));
+    }
+    // The browser process (no type) knows whether renderers are sandboxed.
+    if cef::string(process_type).is_empty() && !sandbox::remote_allowed() {
+        switches.push(("host-resolver-rules", "MAP * ~NOTFOUND"));
     }
     for (name, value) in switches {
         let name = CefStr::new(name);

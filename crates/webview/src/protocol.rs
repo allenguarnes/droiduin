@@ -69,7 +69,7 @@ macro_rules! wire_int {
         }
     )*};
 }
-wire_int!(u8, u16, u32, i32, u64, f32, f64);
+wire_int!(u8, u16, u32, i32, u64, u128, f32, f64);
 
 impl Wire for bool {
     fn put(&self, out: &mut Vec<u8>) {
@@ -368,8 +368,9 @@ pub mod meta {
 messages! {
     /// App to helper.
     Request {
-        /// A new browser, `width` x `height` px, showing nothing until a load.
-        1 Create { view: u32, width: u32, height: u32, scale: f32, settings: Settings },
+        /// A new browser, `width` x `height` px, showing nothing until a load. `bridge_key` is
+        /// the view's secret for the JavaScript bridge (see [`crate::bridge`]).
+        1 Create { view: u32, width: u32, height: u32, scale: f32, settings: Settings, bridge_key: u128 },
         2 Resize { view: u32, width: u32, height: u32, scale: f32 },
         3 Close { view: u32 },
         /// `headers`: extra request headers for this navigation, `Name: value` lines.
@@ -443,6 +444,8 @@ messages! {
         14 Cookies { id: u32, value: String },
         /// The cookie of [`Request::SetCookie`] `id` was stored (or refused).
         15 CookieSet { id: u32, ok: bool },
+        /// The page wants this cursor over the view: an Android `PointerIcon.TYPE_*` value.
+        16 Cursor { view: u32, icon: i32 },
     }
 }
 
@@ -452,9 +455,12 @@ messages! {
         /// A renderer's own bridge socket rides along (on the broker connection).
         1 Connect {},
         /// A script context of view `view` was created: answered by [`BridgeReply::Context`].
-        2 Context { view: u32 },
+        /// `key` is the view's bridge key; once it is accepted, this connection may call the
+        /// view's objects.
+        2 Context { view: u32, key: u128 },
         /// `object.method(args)` from a page of view `view`: answered by
-        /// [`BridgeReply::Value`] or [`BridgeReply::Error`].
+        /// [`BridgeReply::Value`] or [`BridgeReply::Error`] (refused unless this connection
+        /// presented the view's key).
         3 Call { view: u32, object: String, method: String, args: Vec<JsValue> },
     }
 }
@@ -507,6 +513,7 @@ mod tests {
                 height: 480,
                 scale: 2.0,
                 settings: settings(),
+                bridge_key: u128::MAX - 1,
             },
             Request::LoadData {
                 view: 2,
@@ -585,7 +592,10 @@ mod tests {
     fn bridge_messages_round_trip() {
         let requests = [
             BridgeRequest::Connect {},
-            BridgeRequest::Context { view: 3 },
+            BridgeRequest::Context {
+                view: 3,
+                key: 0x0123_4567_89ab_cdef_0011_2233_4455_6677,
+            },
             BridgeRequest::Call {
                 view: 3,
                 object: "app".into(),

@@ -9,6 +9,8 @@ import android.net.Uri;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.PointerIcon;
+import android.view.ViewParent;
 
 /**
  * A view of web content, rendered by Chromium (CEF) in the {@code droiduin-webview} helper
@@ -21,8 +23,9 @@ import android.view.MotionEvent;
  * {@code evaluateJavascript}, {@code addJavascriptInterface} ({@link JavascriptBridge}), the
  * settings {@link WebViewSettings} lists, the main {@link WebViewClient} and
  * {@link WebChromeClient} callbacks, pointer, wheel and key input (and {@code <select>}
- * popups, drawn into the page's frames), focus, size and density, {@code onPause} and
- * {@code pauseTimers}. The rest still throws.
+ * popups, drawn into the page's frames), the page's cursor (as the view's
+ * {@link PointerIcon}), focus, size and density, {@code onPause} and {@code pauseTimers}. The
+ * rest still throws.
  */
 
 public class WebView extends android.widget.AbsoluteLayout implements android.view.ViewGroup.OnHierarchyChangeListener, android.view.ViewTreeObserver.OnGlobalFocusChangeListener {
@@ -469,6 +472,8 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     private int mProgress = 100;
     private boolean mCanGoBack;
     private boolean mCanGoForward;
+    /** The pointer hovers over the view (between hover enter and exit). */
+    private boolean mHovered;
     private int mNextScript = 1;
     private final java.util.HashMap<Integer, ValueCallback<String>> mPendingScripts =
             new java.util.HashMap<>();
@@ -666,6 +671,9 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                     mChromeClient.onReceivedTitle(this, s1);
                 }
                 break;
+            case WebViewHost.EV_CURSOR:
+                showCursor(PointerIcon.getSystemIcon(getContext(), a));
+                break;
             case WebViewHost.EV_STATE:
                 if (s1 != null && !s1.isEmpty()) {
                     mUrl = s1;
@@ -811,6 +819,25 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         return WebViewHost.BUTTON_LEFT;
     }
 
+    /**
+     * The page's cursor: the view's pointer icon, which the window resolves on the next hover
+     * move. Chromium answers a move after the window resolved it, so while the pointer is
+     * over the view the cursor changes now (as Android's {@code setPointerIcon} refreshes it).
+     */
+    private void showCursor(PointerIcon icon) {
+        setPointerIcon(icon);
+        if (!mHovered) {
+            return;
+        }
+        ViewParent parent = getParent();
+        while (parent instanceof android.view.View v) {
+            parent = v.getParent();
+        }
+        if (parent instanceof droiduin.view.ViewRoot root) {
+            droiduin.display.Cursor.show(root, icon);
+        }
+    }
+
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
         if (!mCreated) {
@@ -822,9 +849,11 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_HOVER_ENTER:
             case MotionEvent.ACTION_HOVER_MOVE:
+                mHovered = true;
                 WebViewHost.nMouse(mId, WebViewHost.MOUSE_MOVE, x, y, 0, 0, meta, 0, 0);
                 return true;
             case MotionEvent.ACTION_HOVER_EXIT:
+                mHovered = false;
                 WebViewHost.nMouse(mId, WebViewHost.MOUSE_LEAVE, x, y, 0, 0, meta, 0, 0);
                 return true;
             case MotionEvent.ACTION_SCROLL: {

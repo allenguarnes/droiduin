@@ -18,7 +18,9 @@
 #    run sandboxed (/proc: no_new_privs, seccomp filter, nested PID and user namespaces).
 #    Cookies with Expires are set before any WebView exists; then a page from a local server
 #    (127.0.0.1, server.log) loads with an extra header, the cookie and DOM storage turned
-#    on. A second run pretends user namespaces are missing: the server's page is refused.
+#    on. A checks run with two WebViews: bridge isolation, the page's cursor, a WebSocket,
+#    and the features built on DevTools methods (see there). A second run pretends user
+#    namespaces are missing: the server's page and a WebSocket to it are refused.
 #    The first page is local (a data: URL); the link's navigation is cancelled.
 #    Then the repaint check: frames drawn straight from the helper's triple-buffered shared
 #    memory stay correct while consecutive frames change different rectangles (180 frames
@@ -142,17 +144,30 @@ import http.server, sys
 log = open(sys.argv[1], "a", buffering=1)
 PAGE = (b"<html><head><title>server</title></head><body>served<script>"
         b"droid.log('server storage on ' + (window.localStorage !== null))</script></body></html>")
+# The checks run's WebView B (MainActivity.Checks).
+B = (b"<html><body style=height:100vh onclick=\"console.log('go')\">b<script>b.log('B sees a=' + typeof window.a + ' b=' + typeof window.b);"
+     b"setInterval(function() { console.log('tick') }, 50);"
+     b"document.addEventListener('visibilitychange',"
+     b" function() { console.log('visibility ' + document.visibilityState) });"
+     b"new WebSocket('ws://' + location.host + '/ws');</script></body></html>")
+cached = 0
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        global cached
         log.write(self.requestline + "\n" + str(self.headers))
-        ok = self.path == "/page"
-        self.send_response(200 if ok else 404)
-        self.send_header("Content-Type", "text/html")
-        self.send_header("Content-Length", str(len(PAGE) if ok else 0))
+        body, kind, extra = {"/page": PAGE, "/b": B, "/b2": B}.get(self.path), "text/html", {}
+        if self.path == "/cached":
+            cached += 1
+            body, kind, extra = str(cached).encode(), "text/plain", {"Cache-Control": "max-age=3600"}
+        self.send_response(200 if body is not None else 404)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body or b"")))
+        for k, v in extra.items():
+            self.send_header(k, v)
         self.end_headers()
-        if ok:
-            self.wfile.write(PAGE)
+        if body:
+            self.wfile.write(body)
 
     def log_message(self, *args):
         pass
@@ -267,6 +282,59 @@ while pgrep -f "$prefix/data/data/com.example.webview/app_webview" > /dev/null; 
 done
 grep -e '^I/WebView: ' -e '^D/WebTest: bridge rtt' "$log" | sed 's/^/  /'
 
+# Two WebViews (MainActivity.Checks): each page sees only its own injected object (the bridge
+# refusing a renderer that forges another view's id is crates/webview/tests/bridge.rs: a
+# real page cannot choose the id); the page's cursor over A's input, link and blank space;
+# a WebSocket from B connects (sandboxed renderers may reach the network); then, once B is
+# clicked, the features built on DevTools methods, some of them experimental, so that a CEF
+# update that changes them fails here: live font size, clearCache, onPause/onResume,
+# pauseTimers, clearHistory.
+log=$root/checks.log
+: > "$root/server.log"
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: bridge A sees" 60000
+wait-log "^D/WebTest: bridge B sees" 30000
+wait 300
+cursor on
+move 100 20
+wait-log "^I/droiduin: cursor text$" 10000
+move 20 80
+wait-log "^I/droiduin: cursor pointer$" 10000
+move 600 200
+wait 500
+click 600 540
+wait-log "^D/WebTest: checks done$" 30000
+key Escape
+wait-exit 15000
+EOF
+DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+    "-J-Dwebtest.server=$server" -J-Dwebtest.mode=checks "$apk" ||
+    fail "wl-inject failed (checks)" "$log"
+check "$log" "bridge isolation (A)" '^D/WebTest: bridge A sees a=object b=undefined$'
+check "$log" "bridge isolation (B)" '^D/WebTest: bridge B sees a=undefined b=object$'
+# The cursor: I-beam over the input, then the hand over the link, then the arrow.
+cursors=$(grep '^I/droiduin: cursor ' "$log" | sed 's/^I.droiduin: cursor //' | tr '\n' ' ')
+case "$cursors" in
+    *"text pointer default"*) ;;
+    *) fail "cursor: shapes were '$cursors', want 'text pointer default' in order" "$log" ;;
+esac
+check "$root/server.log" "WebSocket with a sandbox" '^GET /ws HTTP/1.1$'
+check "$log" "live font size" '^D/WebTest: devtools font "31px"$'
+check "$log" "cache filled" '^D/WebTest: devtools cache before 1 1$'
+check "$log" "clearCache" '^D/WebTest: devtools cache after 2$'
+check "$log" "onPause/onResume" '^D/WebTest: devtools visibility hidden visible$'
+check "$log" "pauseTimers" '^D/WebTest: devtools timers paused=0 resumed=true$'
+check "$log" "clearHistory" '^D/WebTest: devtools history 2 -> 1$'
+if grep -q '^webview: DevTools call' "$log"; then
+    fail "a DevTools method failed" "$log"
+fi
+if grep -q '^webview: bridge request refused' "$log"; then
+    fail "the bridge refused a page's own view" "$log"
+fi
+echo "ok: webview checks (bridge isolation, cursor, WebSocket, DevTools methods, onPause)"
+
 # Without user namespaces (pretended): no sandbox, so the server's page is refused with an
 # error page and a load error; the app's own page and the bridge still work.
 log=$root/nosandbox.log
@@ -274,6 +342,7 @@ log=$root/nosandbox.log
 cat > "$root/steps" <<'EOF'
 wait-log "^D/WebTest: error -1 http://127.0.0.1:[0-9]*/page$" 60000
 wait-log "^D/WebTest: title Webpage not available$" 10000
+wait-log "^D/WebTest: console ws closed" 10000
 key Escape
 wait-exit 15000
 EOF
@@ -285,8 +354,13 @@ DROIDUIN_AUDIO=null DROIDUIN_WEBVIEW_ASSUME_NO_USERNS=1 target/debug/wl-inject -
 check "$log" "no sandbox" "^webview: Chromium's sandbox is unavailable (user namespaces assumed unavailable"
 check "$log" "refused" '^webview: refusing remote content without a renderer sandbox: http://127.0.0.1:[0-9]*/page$'
 check "$log" "bridge without sandbox" '^D/WebTest: bridge hello hi js7 on JavaBridge background$'
+# WebSockets bypass the request handler: the host resolver refuses them.
+check "$log" "WebSocket refused" '^D/WebTest: console ws closed 1006$'
 if grep -q '^GET /page' "$root/server.log"; then
     fail "the server's page loaded without a sandbox" "$log"
+fi
+if grep -q '^GET /ws' "$root/server.log"; then
+    fail "a WebSocket connected without a sandbox" "$log"
 fi
 echo "ok: webview with CEF $version"
 

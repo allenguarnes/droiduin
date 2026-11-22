@@ -4,10 +4,12 @@ import android.app.Activity;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
+import android.widget.LinearLayout;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -39,7 +41,13 @@ import java.util.Collections;
  * cookies with {@code Expires} before any WebView exists and logs what {@code getCookie}
  * returns; once an option is picked, DOM storage is turned on and the server's {@code page}
  * loads with an extra header. {@code webtest.mode=blocked} loads the server's page right after
- * the first page instead (the run without a renderer sandbox, which must refuse it).
+ * the first page instead, once a WebSocket to the server, opened by an app page at a file: URL,
+ * closed (the run without a renderer sandbox, which must refuse both), logging the
+ * close code.
+ *
+ * <p>{@code webtest.mode=checks} ({@link Checks}) shows two WebViews, one above the other,
+ * each with its own injected object, for bridge isolation, the cursor and the DevTools-based
+ * features.
  *
  * <p>{@code webtest.mode=repaint} shows {@link #REPAINT} instead: three 100x100 boxes (top-left,
  * at (400, 300), bottom-right) over a full-window background. On load the page repaints one
@@ -233,6 +241,10 @@ public class MainActivity extends Activity {
             repaint();
             return;
         }
+        if ("checks".equals(System.getProperty("webtest.mode"))) {
+            new Checks(this, server).start();
+            return;
+        }
         if (server != null) {
             CookieManager cookies = CookieManager.getInstance();
             cookies.setCookie(server, "exp=1; Expires=Wed, 21 Oct 2037 07:28:00 GMT");
@@ -260,7 +272,13 @@ public class MainActivity extends Activity {
                 if (data) {
                     view.evaluateJavascript("6*7", value -> Log.d(TAG, "js " + value));
                     if (blocked && server != null) {
-                        view.loadUrl(server + "page");
+                        // An app page at a file: URL (Chromium lets only pages it considers
+                        // local, as file: ones, reach 127.0.0.1) opens a WebSocket to the
+                        // server; once it closed, the server's page loads.
+                        view.loadDataWithBaseURL("file:///android_asset/ws.html", "<script>"
+                                + "var w = new WebSocket('ws" + server.substring(4) + "ws');"
+                                + "w.onclose = function(e) { console.log('ws closed ' + e.code) }"
+                                + "</script>", "text/html", null, null);
                     }
                 }
             }
@@ -285,6 +303,9 @@ public class MainActivity extends Activity {
             @Override
             public boolean onConsoleMessage(ConsoleMessage message) {
                 Log.d(TAG, "console " + message.message());
+                if (blocked && server != null && message.message().startsWith("ws closed")) {
+                    web.loadUrl(server + "page");
+                }
                 return true;
             }
         });
@@ -318,5 +339,156 @@ public class MainActivity extends Activity {
             }
         });
         web.loadData(REPAINT, "text/html", null);
+    }
+
+    /**
+     * {@code webtest.mode=checks}: WebView A (top half) shows a data page with an input at
+     * y 0..40 and a link at y 60..100 (CSS px) and gets object {@code a}; WebView B (bottom
+     * half) loads the server's {@code b} page and gets object {@code b}. Each page logs which
+     * of the two objects it sees ({@code bridge A sees a=object b=undefined}). B's page also
+     * opens a WebSocket to the server (it must connect: renderers are sandboxed here).
+     *
+     * <p>Once B's page is clicked (after the cursor checks: {@code pauseTimers} freezes A
+     * too), B runs the checks one after another, each logging one
+     * {@code devtools} line: a live default font size (the body's computed size), the HTTP
+     * cache (two fetches of a cacheable resource, {@code clearCache}, a third fetch: the
+     * server counts them), {@code onPause}/{@code onResume} (the page's visibility changes),
+     * {@code pauseTimers}/{@code resumeTimers} (the page's 50 ms interval stops, then runs
+     * again) and {@code clearHistory} ({@code history.length} after a second page). Then
+     * {@code checks done}.
+     */
+    static final class Checks {
+        private static final String PAGE_A = "<html><body style=margin:0>"
+                + "<input style=position:absolute;left:0;top:0;width:300px;height:40px>"
+                + "<a href=#x style=position:absolute;left:0;top:60px;font-size:30px;"
+                + "line-height:40px>link</a>"
+                + "<script>a.log('A sees a=' + typeof window.a + ' b=' + typeof window.b)"
+                + "</script></body></html>";
+
+        private final MainActivity activity;
+        private final String server;
+        private final Handler handler = new Handler(Looper.getMainLooper());
+        private WebView b;
+        private int ticks;
+        private boolean started;
+        private final StringBuilder visibility = new StringBuilder();
+
+        Checks(MainActivity activity, String server) {
+            this.activity = activity;
+            this.server = server;
+        }
+
+        void start() {
+            LinearLayout column = new LinearLayout(activity);
+            column.setOrientation(LinearLayout.VERTICAL);
+            WebView a = new WebView(activity);
+            b = new WebView(activity);
+            column.addView(a, new LinearLayout.LayoutParams(-1, 0, 1));
+            column.addView(b, new LinearLayout.LayoutParams(-1, 0, 1));
+            activity.setContentView(column);
+            for (WebView v : new WebView[] {a, b}) {
+                v.getSettings().setJavaScriptEnabled(true);
+            }
+            a.addJavascriptInterface(new Bridge(), "a");
+            b.addJavascriptInterface(new Bridge(), "b");
+            b.setWebViewClient(new WebViewClient() {
+                @Override
+                public void onPageFinished(WebView view, String url) {
+                    if (url.endsWith("/b2")) {
+                        history();
+                    }
+                }
+            });
+            b.setWebChromeClient(new WebChromeClient() {
+                @Override
+                public boolean onConsoleMessage(ConsoleMessage message) {
+                    String m = message.message();
+                    if (m.equals("tick")) {
+                        ticks++;
+                    } else if (m.equals("go") && !started) {
+                        started = true;
+                        fontSize();
+                    } else if (m.startsWith("visibility ")) {
+                        visibility.append(m.substring(11)).append(' ');
+                    } else if (m.startsWith("fetched ")) {
+                        fetched(m);
+                    }
+                    return true;
+                }
+            });
+            a.loadData(PAGE_A, "text/html", null);
+            b.loadUrl(server + "b");
+        }
+
+        private void evaluate(String script, String label) {
+            b.evaluateJavascript(script, v -> Log.d(TAG, "devtools " + label + " " + v));
+        }
+
+        private void later(long ms, Runnable r) {
+            handler.postDelayed(r, ms);
+        }
+
+        private void fontSize() {
+            b.getSettings().setDefaultFontSize(31);
+            later(300, () -> {
+                evaluate("getComputedStyle(document.body).fontSize", "font");
+                cache();
+            });
+        }
+
+        private void cache() {
+            b.evaluateJavascript("fetch('/cached').then(r => r.text()).then(t => fetch('/cached')"
+                    + ".then(r => r.text()).then(u => console.log('fetched ' + t + ' ' + u)))",
+                    null);
+        }
+
+        private void fetched(String m) {
+            if (m.split(" ").length == 3) {
+                Log.d(TAG, "devtools cache before " + m.substring(8));
+                b.clearCache(true);
+                later(300, () -> b.evaluateJavascript("fetch('/cached').then(r => r.text())"
+                        + ".then(t => console.log('fetched ' + t))", null));
+            } else {
+                Log.d(TAG, "devtools cache after " + m.substring(8));
+                lifecycle();
+            }
+        }
+
+        private void lifecycle() {
+            b.onPause();
+            later(500, () -> {
+                b.onResume();
+                later(500, () -> {
+                    Log.d(TAG, "devtools visibility " + visibility.toString().trim());
+                    timers();
+                });
+            });
+        }
+
+        private void timers() {
+            b.pauseTimers();
+            later(200, () -> {
+                int before = ticks;
+                later(800, () -> {
+                    int paused = ticks - before;
+                    b.resumeTimers();
+                    later(600, () -> {
+                        Log.d(TAG, "devtools timers paused=" + paused + " resumed="
+                                + (ticks - before - paused > 0));
+                        b.loadUrl(server + "b2");
+                    });
+                });
+            });
+        }
+
+        private void history() {
+            b.evaluateJavascript("history.length", before -> {
+                b.clearHistory();
+                later(300, () -> b.evaluateJavascript("history.length", after -> {
+                    Log.d(TAG, "devtools history " + before + " -> " + after);
+                    Log.d(TAG, "checks done");
+                }));
+            });
+        }
     }
 }
