@@ -1,29 +1,27 @@
-//! The `libandroid` / `libjnigraphics` / `libnativewindow` pieces NDK libraries use, over
-//! the framework's Java objects through JNI:
+//! The `libandroid` pieces NDK libraries use over the framework's Java objects through JNI
+//! (native windows are in [`super::window`]):
 //! - `AAssetManager_*` / `AAsset_*`: an asset is read whole through `AssetManager.open`.
-//! - `AndroidBitmap_*`: `lockPixels` copies the bitmap's pixels out (`getPixels`) as
-//!   premultiplied RGBA bytes, `unlockPixels` copies them back (`setPixels`).
-//! - `ANativeWindow_*`: no native windows yet; `ANativeWindow_fromSurface` returns null
-//!   (callers treat that as failure).
+//! - `AConfiguration_*`: a snapshot of `Resources.getSystem().getConfiguration()` (density,
+//!   orientation, screen size, locale, UI mode).
 //!
-//! Spec references: NDK `android/asset_manager.h`, `android/bitmap.h`,
-//! `android/native_window.h` @ android-15.0.0_r36.
+//! Spec references: NDK `android/asset_manager.h`, `android/configuration.h` @
+//! android-15.0.0_r36.
 
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
     ptr,
-    sync::{Mutex, OnceLock},
+    sync::OnceLock,
 };
 
 use jni::{
     JNIEnv, JavaVM,
-    objects::{GlobalRef, JByteArray, JIntArray, JObject, JValue},
+    objects::{GlobalRef, JByteArray, JObject, JString, JValue},
     sys,
 };
 
 use ::libc::off_t;
 
-static VM: OnceLock<JavaVM> = OnceLock::new();
+pub(super) static VM: OnceLock<JavaVM> = OnceLock::new();
 
 /// Records the VM, for the functions that get no `JNIEnv` (`AAssetManager_open`).
 pub(crate) fn set_vm(vm: JavaVM) {
@@ -47,30 +45,35 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
             asset_fd as *const () as usize
         }
         b"AAsset_close" => asset_close as *const () as usize,
-        b"AndroidBitmap_getInfo" => bitmap_get_info as *const () as usize,
-        b"AndroidBitmap_lockPixels" => bitmap_lock as *const () as usize,
-        b"AndroidBitmap_unlockPixels" => bitmap_unlock as *const () as usize,
-        b"ANativeWindow_fromSurface" => window_from_surface as *const () as usize,
-        b"ANativeWindow_acquire" | b"ANativeWindow_release" => window_noop as *const () as usize,
-        b"ANativeWindow_getWidth"
-        | b"ANativeWindow_getHeight"
-        | b"ANativeWindow_getFormat"
-        | b"ANativeWindow_setBuffersGeometry"
-        | b"ANativeWindow_lock"
-        | b"ANativeWindow_unlockAndPost" => window_error as *const () as usize,
+        b"AConfiguration_new" => config_new as *const () as usize,
+        b"AConfiguration_delete" => config_delete as *const () as usize,
+        b"AConfiguration_fromAssetManager" => config_from_assets as *const () as usize,
+        b"AConfiguration_copy" => config_copy as *const () as usize,
+        b"AConfiguration_getDensity" => config_density as *const () as usize,
+        b"AConfiguration_getOrientation" => config_orientation as *const () as usize,
+        b"AConfiguration_getSdkVersion" => config_sdk as *const () as usize,
+        b"AConfiguration_getScreenWidthDp" => config_width_dp as *const () as usize,
+        b"AConfiguration_getScreenHeightDp" => config_height_dp as *const () as usize,
+        b"AConfiguration_getSmallestScreenWidthDp" => config_smallest_dp as *const () as usize,
+        b"AConfiguration_getUiModeType" => config_ui_type as *const () as usize,
+        b"AConfiguration_getUiModeNight" => config_ui_night as *const () as usize,
+        b"AConfiguration_getTouchscreen" => config_touchscreen as *const () as usize,
+        b"AConfiguration_getLanguage" => config_language as *const () as usize,
+        b"AConfiguration_getCountry" => config_country as *const () as usize,
+        b"AConfiguration_getLayoutDirection" => config_layout_direction as *const () as usize,
         _ => return None,
     })
 }
 
 /// # Safety
 /// `env` is the calling thread's `JNIEnv`.
-unsafe fn env<'a>(env: *mut sys::JNIEnv) -> Option<JNIEnv<'a>> {
+pub(super) unsafe fn env<'a>(env: *mut sys::JNIEnv) -> Option<JNIEnv<'a>> {
     // SAFETY: per the contract.
     unsafe { JNIEnv::from_raw(env) }.ok()
 }
 
 /// Clears a pending Java exception after a failed call, logging it.
-fn clear(env: &mut JNIEnv) {
+pub(super) fn clear(env: &mut JNIEnv) {
     if env.exception_check().unwrap_or(false) {
         let _ = env.exception_describe();
         let _ = env.exception_clear();
@@ -224,271 +227,177 @@ unsafe extern "C" fn asset_close(a: *mut c_void) {
     }
 }
 
-// ---- bitmaps ----
+// ---- configuration ----
 
-const RESULT_SUCCESS: c_int = 0;
-const RESULT_BAD_PARAMETER: c_int = -1;
-const RESULT_JNI_EXCEPTION: c_int = -2;
-const FORMAT_RGBA_8888: i32 = 1;
-
-/// `AndroidBitmapInfo`.
-#[repr(C)]
-struct BitmapInfo {
-    width: u32,
-    height: u32,
-    stride: u32,
-    format: i32,
-    flags: u32,
+/// An `AConfiguration*`.
+#[derive(Clone, Copy)]
+struct Config {
+    density: i32,
+    orientation: i32,
+    width_dp: i32,
+    height_dp: i32,
+    smallest_dp: i32,
+    ui_mode: i32,
+    language: [u8; 2],
+    country: [u8; 2],
+    rtl: bool,
 }
 
-/// A bitmap's dimensions and NDK format.
-fn bitmap_info(env: &mut JNIEnv, bitmap: &JObject) -> jni::errors::Result<BitmapInfo> {
-    let width = env.call_method(bitmap, "getWidth", "()I", &[])?.i()? as u32;
-    let height = env.call_method(bitmap, "getHeight", "()I", &[])?.i()? as u32;
-    let stride = env.call_method(bitmap, "getRowBytes", "()I", &[])?.i()? as u32;
-    let opaque = !env.call_method(bitmap, "hasAlpha", "()Z", &[])?.z()?;
-    let config = env
-        .call_method(
-            bitmap,
-            "getConfig",
-            "()Landroid/graphics/Bitmap$Config;",
+const DEFAULT_CONFIG: Config = Config {
+    density: 160,
+    orientation: 1,
+    width_dp: 0,
+    height_dp: 0,
+    smallest_dp: 0,
+    ui_mode: 0x11, // UI_MODE_TYPE_NORMAL | UI_MODE_NIGHT_NO
+    language: [0; 2],
+    country: [0; 2],
+    rtl: false,
+};
+
+extern "C" fn config_new() -> *mut Config {
+    Box::into_raw(Box::new(DEFAULT_CONFIG))
+}
+
+/// # Safety
+/// `c` is null or from [`config_new`], not used afterwards.
+unsafe extern "C" fn config_delete(c: *mut Config) {
+    if !c.is_null() {
+        // SAFETY: per the contract.
+        drop(unsafe { Box::from_raw(c) });
+    }
+}
+
+/// # Safety
+/// `dst` and `src` are live configurations.
+unsafe extern "C" fn config_copy(dst: *mut Config, src: *const Config) {
+    // SAFETY: per the contract.
+    unsafe { *dst = *src };
+}
+
+/// The process configuration, read through `Resources.getSystem().getConfiguration()`.
+fn read_config(env: &mut JNIEnv) -> jni::errors::Result<Config> {
+    let res = env
+        .call_static_method(
+            "android/content/res/Resources",
+            "getSystem",
+            "()Landroid/content/res/Resources;",
             &[],
         )?
         .l()?;
-    let name = env
-        .call_method(&config, "name", "()Ljava/lang/String;", &[])?
+    let c = env
+        .call_method(
+            &res,
+            "getConfiguration",
+            "()Landroid/content/res/Configuration;",
+            &[],
+        )?
         .l()?;
-    let name: String = env.get_string(&name.into())?.into();
-    let format = match name.as_str() {
-        "ARGB_8888" => FORMAT_RGBA_8888,
-        "RGB_565" => 4,
-        "ARGB_4444" => 7,
-        "ALPHA_8" => 8,
-        "RGBA_F16" => 9,
-        "RGBA_1010102" => 10,
-        _ => 0,
+    let mut int = |name: &str| env.get_field(&c, name, "I").and_then(|v| v.i());
+    let mut out = Config {
+        density: int("densityDpi")?,
+        orientation: int("orientation")?,
+        width_dp: int("screenWidthDp")?,
+        height_dp: int("screenHeightDp")?,
+        smallest_dp: int("smallestScreenWidthDp")?,
+        ui_mode: int("uiMode")?,
+        ..DEFAULT_CONFIG
     };
-    Ok(BitmapInfo {
-        width,
-        height,
-        stride,
-        format,
-        flags: opaque as u32, // ANDROID_BITMAP_FLAGS_ALPHA_OPAQUE, else premultiplied
-    })
-}
-
-/// # Safety
-/// JNI calling convention; `info` is null or writable.
-unsafe extern "C" fn bitmap_get_info(
-    env: *mut sys::JNIEnv,
-    bitmap: sys::jobject,
-    info: *mut BitmapInfo,
-) -> c_int {
-    // SAFETY: per the contract.
-    let Some(mut env) = (unsafe { self::env(env) }) else {
-        return RESULT_BAD_PARAMETER;
-    };
-    if bitmap.is_null() {
-        return RESULT_BAD_PARAMETER;
-    }
-    // SAFETY: a live reference from the caller.
-    let bitmap = unsafe { JObject::from_raw(bitmap) };
-    match bitmap_info(&mut env, &bitmap) {
-        Ok(i) => {
-            if !info.is_null() {
-                // SAFETY: per the contract.
-                unsafe { *info = i };
-            }
-            RESULT_SUCCESS
-        }
-        Err(_) => {
-            clear(&mut env);
-            RESULT_JNI_EXCEPTION
-        }
-    }
-}
-
-/// A locked bitmap's pixel copy.
-struct Locked {
-    bitmap: GlobalRef,
-    width: u32,
-    height: u32,
-    pixels: Box<[u8]>,
-}
-
-// ponytail: pixels are copied through getPixels/setPixels (a few ms per screen-sized
-// page); direct access to the Skia pixels needs a hook in the graphics natives.
-static LOCKED: Mutex<Vec<Locked>> = Mutex::new(Vec::new());
-
-/// # Safety
-/// JNI calling convention; `addr` is null or writable.
-unsafe extern "C" fn bitmap_lock(
-    env: *mut sys::JNIEnv,
-    bitmap: sys::jobject,
-    addr: *mut *mut c_void,
-) -> c_int {
-    // SAFETY: per the contract.
-    let Some(mut env) = (unsafe { self::env(env) }) else {
-        return RESULT_BAD_PARAMETER;
-    };
-    if bitmap.is_null() {
-        return RESULT_BAD_PARAMETER;
-    }
-    // SAFETY: a live reference from the caller.
-    let bitmap = unsafe { JObject::from_raw(bitmap) };
-    let result = (|| -> jni::errors::Result<Option<Locked>> {
-        let info = bitmap_info(&mut env, &bitmap)?;
-        if info.format != FORMAT_RGBA_8888 {
-            return Ok(None);
-        }
-        let (w, h) = (info.width as i32, info.height as i32);
-        let argb = env.new_int_array(w * h)?;
-        env.call_method(
-            &bitmap,
-            "getPixels",
-            "([IIIIIII)V",
-            &[
-                JValue::Object(&argb),
-                0.into(),
-                w.into(),
-                0.into(),
-                0.into(),
-                w.into(),
-                h.into(),
-            ],
-        )?;
-        let mut ints = vec![0i32; (w * h) as usize];
-        env.get_int_array_region(&argb, 0, &mut ints)?;
-        Ok(Some(Locked {
-            bitmap: env.new_global_ref(&bitmap)?,
-            width: info.width,
-            height: info.height,
-            pixels: argb_to_rgba_premul(&ints).into_boxed_slice(),
-        }))
-    })();
-    match result {
-        Ok(Some(mut locked)) => {
-            if !addr.is_null() {
-                // SAFETY: per the contract.
-                unsafe { *addr = locked.pixels.as_mut_ptr().cast() };
-            }
-            LOCKED
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(locked);
-            RESULT_SUCCESS
-        }
-        Ok(None) => {
-            eprintln!("W/droiduin: AndroidBitmap_lockPixels: only ARGB_8888 bitmaps are supported");
-            RESULT_BAD_PARAMETER
-        }
-        Err(_) => {
-            clear(&mut env);
-            RESULT_JNI_EXCEPTION
-        }
-    }
-}
-
-/// # Safety
-/// JNI calling convention.
-unsafe extern "C" fn bitmap_unlock(env: *mut sys::JNIEnv, bitmap: sys::jobject) -> c_int {
-    // SAFETY: per the contract.
-    let Some(mut env) = (unsafe { self::env(env) }) else {
-        return RESULT_BAD_PARAMETER;
-    };
-    // SAFETY: a live reference from the caller.
-    let bitmap = unsafe { JObject::from_raw(bitmap) };
-    let locked = {
-        let mut all = LOCKED.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(i) = all.iter().position(|l| {
-            env.is_same_object(l.bitmap.as_obj(), &bitmap)
-                .unwrap_or(false)
-        }) else {
-            return RESULT_BAD_PARAMETER;
-        };
-        all.swap_remove(i)
-    };
-    let result = (|| -> jni::errors::Result<()> {
-        let (w, h) = (locked.width as i32, locked.height as i32);
-        let ints = rgba_premul_to_argb(&locked.pixels);
-        let argb: JIntArray = env.new_int_array(w * h)?;
-        env.set_int_array_region(&argb, 0, &ints)?;
-        env.call_method(
-            &bitmap,
-            "setPixels",
-            "([IIIIIII)V",
-            &[
-                JValue::Object(&argb),
-                0.into(),
-                w.into(),
-                0.into(),
-                0.into(),
-                w.into(),
-                h.into(),
-            ],
-        )?;
-        Ok(())
-    })();
-    match result {
-        Ok(()) => RESULT_SUCCESS,
-        Err(_) => {
-            clear(&mut env);
-            RESULT_JNI_EXCEPTION
-        }
-    }
-}
-
-/// Unpremultiplied ARGB ints (`getPixels`) to premultiplied RGBA bytes (Android's
-/// `ARGB_8888` memory layout).
-fn argb_to_rgba_premul(argb: &[i32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(argb.len() * 4);
-    for &c in argb {
-        let [b, g, r, a] = (c as u32).to_le_bytes();
-        let m = |v: u8| ((v as u32 * a as u32 + 127) / 255) as u8;
-        out.extend_from_slice(&[m(r), m(g), m(b), a]);
-    }
-    out
-}
-
-/// The inverse of [`argb_to_rgba_premul`].
-fn rgba_premul_to_argb(rgba: &[u8]) -> Vec<i32> {
-    rgba.as_chunks::<4>()
-        .0
-        .iter()
-        .map(|p| {
-            let a = p[3] as u32;
-            let u = |v: u8| ((v as u32 * 255 + a / 2).checked_div(a).unwrap_or(0)).min(255);
-            ((a << 24) | (u(p[0]) << 16) | (u(p[1]) << 8) | u(p[2])) as i32
+    let locale = env
+        .call_static_method(
+            "java/util/Locale",
+            "getDefault",
+            "()Ljava/util/Locale;",
+            &[],
+        )?
+        .l()?;
+    let mut two = |method: &str| -> jni::errors::Result<[u8; 2]> {
+        let s = env
+            .call_method(&locale, method, "()Ljava/lang/String;", &[])?
+            .l()?;
+        let s: String = env.get_string(&JString::from(s))?.into();
+        Ok(match s.as_bytes() {
+            [a, b] => [*a, *b],
+            _ => [0; 2],
         })
-        .collect()
+    };
+    out.language = two("getLanguage")?;
+    out.country = two("getCountry")?;
+    out.rtl = env.call_method(&c, "getLayoutDirection", "()I", &[])?.i()? == 1;
+    Ok(out)
 }
 
-// ---- native windows ----
-
-extern "C" fn window_from_surface(_env: *mut sys::JNIEnv, _surface: sys::jobject) -> *mut c_void {
-    eprintln!("W/droiduin: ANativeWindow_fromSurface: native windows are not supported yet");
-    ptr::null_mut()
-}
-
-extern "C" fn window_noop(_w: *mut c_void) {}
-
-extern "C" fn window_error(_w: *mut c_void) -> c_int {
-    -::libc::EINVAL
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pixels_round_trip_through_premultiplied_rgba() {
-        let argb = [0xff11_2233u32 as i32, 0x8040_80c0u32 as i32, 0];
-        let rgba = argb_to_rgba_premul(&argb);
-        assert_eq!(&rgba[..4], &[0x11, 0x22, 0x33, 0xff]);
-        assert_eq!(&rgba[4..8], &[0x20, 0x40, 0x60, 0x80]);
-        // Opaque and transparent pixels round-trip exactly; translucent ones lose a bit.
-        let back = rgba_premul_to_argb(&rgba);
-        assert_eq!((back[0], back[2]), (argb[0], argb[2]));
-        assert_eq!(back[1] as u32, 0x8040_80bf);
+/// # Safety
+/// `c` is a live configuration; `_mgr` an asset manager (the process has one configuration).
+unsafe extern "C" fn config_from_assets(c: *mut Config, _mgr: *mut c_void) {
+    let Some(vm) = VM.get() else { return };
+    let Ok(mut env) = vm.attach_current_thread_permanently() else {
+        return;
+    };
+    match read_config(&mut env) {
+        // SAFETY: per the contract.
+        Ok(read) => unsafe { *c = read },
+        Err(_) => clear(&mut env),
     }
+}
+
+/// # Safety (all getters)
+/// `c` is a live configuration.
+unsafe fn cfg<'a>(c: *const Config) -> &'a Config {
+    // SAFETY: per the contract.
+    unsafe { &*c }
+}
+
+unsafe extern "C" fn config_density(c: *const Config) -> i32 {
+    unsafe { cfg(c) }.density
+}
+
+unsafe extern "C" fn config_orientation(c: *const Config) -> i32 {
+    unsafe { cfg(c) }.orientation
+}
+
+extern "C" fn config_sdk(_c: *const Config) -> i32 {
+    35
+}
+
+unsafe extern "C" fn config_width_dp(c: *const Config) -> i32 {
+    unsafe { cfg(c) }.width_dp
+}
+
+unsafe extern "C" fn config_height_dp(c: *const Config) -> i32 {
+    unsafe { cfg(c) }.height_dp
+}
+
+unsafe extern "C" fn config_smallest_dp(c: *const Config) -> i32 {
+    unsafe { cfg(c) }.smallest_dp
+}
+
+unsafe extern "C" fn config_ui_type(c: *const Config) -> i32 {
+    unsafe { cfg(c) }.ui_mode & 0x0f
+}
+
+unsafe extern "C" fn config_ui_night(c: *const Config) -> i32 {
+    (unsafe { cfg(c) }.ui_mode & 0x30) >> 4
+}
+
+extern "C" fn config_touchscreen(_c: *const Config) -> i32 {
+    3 // ACONFIGURATION_TOUCHSCREEN_FINGER
+}
+
+unsafe extern "C" fn config_layout_direction(c: *const Config) -> i32 {
+    if unsafe { cfg(c) }.rtl { 2 } else { 1 } // ACONFIGURATION_LAYOUTDIR_RTL / LTR
+}
+
+/// # Safety
+/// `c` is a live configuration; `out` holds 2 bytes.
+unsafe extern "C" fn config_language(c: *const Config, out: *mut u8) {
+    // SAFETY: per the contract.
+    unsafe { ptr::copy_nonoverlapping(cfg(c).language.as_ptr(), out, 2) };
+}
+
+/// # Safety
+/// As [`config_language`].
+unsafe extern "C" fn config_country(c: *const Config, out: *mut u8) {
+    // SAFETY: per the contract.
+    unsafe { ptr::copy_nonoverlapping(cfg(c).country.as_ptr(), out, 2) };
 }

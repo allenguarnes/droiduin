@@ -1,25 +1,70 @@
 //! The bionic compatibility shim: the system libraries an NDK library may name in
 //! `DT_NEEDED`, and what each of their symbols binds to.
 //!
-//! A lookup asks the translated functions first ([`bionic`], [`stdio`], [`signal`],
-//! [`netdb`], [`sem`], [`pattern`], [`dl`], [`log`], [`android`]), refuses the names whose bionic ABI differs from glibc's and that have no
+//! A lookup asks the translated functions first (libc: [`bionic`], [`stdio`], [`signal`],
+//! [`netdb`], [`sem`], [`pattern`], [`dl`]; [`log`]; libandroid and friends: [`android`],
+//! [`bitmap`], [`window`]; [`egl`]; [`opensles`]), refuses the names whose bionic ABI differs from glibc's and that have no
 //! translation yet ([`UNSUPPORTED`]), then forwards to the host library with the same ABI
 //! (`dlsym` on its own handle, never `RTLD_DEFAULT`, so nothing else in the process, such
 //! as libjvm or Skia, answers). See the parent module for which ABIs match and why.
+//!
+//! The pieces over the framework (bitmaps, SurfaceView surfaces, the app's EGL display)
+//! reach the natives through [`Platform`], which `natives/ndk.rs` installs at startup.
 
 mod android;
 mod bionic;
+mod bitmap;
 mod dl;
+mod egl;
 mod log;
 mod netdb;
+mod opensles;
 mod pattern;
 mod sem;
 mod signal;
 mod stdio;
+mod window;
 
-use std::{ffi::CString, sync::OnceLock};
+use std::{
+    ffi::CString,
+    sync::{Arc, OnceLock},
+};
+
+use jni::JNIEnv;
 
 pub(crate) use android::set_vm;
+
+use crate::display::Subsurface;
+
+/// What the shim needs from the framework natives (private to `natives`), installed once
+/// by `natives/ndk.rs`.
+pub(crate) struct Platform {
+    /// A new reference to the subsurface behind a `Surface.nativeHandle()`.
+    pub subsurface: fn(i64) -> Option<Arc<Subsurface>>,
+    /// The pixels (address, row bytes) of a `Bitmap.nativeHandle()`, marked as changed
+    /// (its cached image is dropped).
+    pub bitmap_pixels: fn(i64) -> Option<(*mut u8, usize)>,
+    /// `natives/egl.rs`: the app's default display, config attributes, window surfaces on
+    /// subsurfaces, swaps, swap interval, terminate and pending errors.
+    pub egl_default_display: fn() -> usize,
+    pub egl_config_attribs: fn(usize, &mut Vec<i32>),
+    pub egl_window_surface: fn(usize, usize, Arc<Subsurface>, &[i32]) -> usize,
+    pub egl_destroy_surface: fn(usize, usize) -> u32,
+    pub egl_swap: fn(&mut JNIEnv, usize, usize) -> u32,
+    pub egl_swap_interval: fn(usize, i32) -> u32,
+    pub egl_terminate: fn(usize) -> u32,
+    pub egl_error: fn() -> i32,
+}
+
+static PLATFORM: OnceLock<Platform> = OnceLock::new();
+
+pub(crate) fn set_platform(p: Platform) {
+    let _ = PLATFORM.set(p);
+}
+
+fn platform() -> Option<&'static Platform> {
+    PLATFORM.get()
+}
 
 /// A bionic system library, and the host library that implements its ABI, if any.
 pub(crate) struct SystemLib {
@@ -37,7 +82,7 @@ const fn sys(name: &'static str, host: Option<&'static str>) -> SystemLib {
 }
 
 /// The NDK's stable system libraries that apps link against and we provide.
-static SYSTEM_LIBS: [SystemLib; 9] = [
+static SYSTEM_LIBS: [SystemLib; 14] = [
     sys("libc.so", Some("libc.so.6")),
     sys("libm.so", Some("libm.so.6")),
     // glibc 2.34+ has dlopen and friends in libc; ours come from the translated table.
@@ -50,6 +95,13 @@ static SYSTEM_LIBS: [SystemLib; 9] = [
     // Bionic's minimal libstdc++ (operator new/delete, __cxa_guard_*): Itanium C++ ABI,
     // the same in the host's.
     sys("libstdc++.so", Some("libstdc++.so.6")),
+    // EGL and GLES go to the host's (glvnd or the driver's); GLES calls follow the context
+    // EGL made current.
+    sys("libEGL.so", Some("libEGL.so.1")),
+    sys("libGLESv1_CM.so", Some("libGLESv1_CM.so.1")),
+    sys("libGLESv2.so", Some("libGLESv2.so.2")),
+    sys("libGLESv3.so", Some("libGLESv2.so.2")),
+    sys("libOpenSLES.so", None),
 ];
 
 /// The system library named `name` (a file name such as `libc.so`).
@@ -96,6 +148,10 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| dl::lookup(name))
         .or_else(|| log::lookup(name))
         .or_else(|| android::lookup(name))
+        .or_else(|| bitmap::lookup(name))
+        .or_else(|| window::lookup(name))
+        .or_else(|| egl::lookup(name))
+        .or_else(|| opensles::lookup(name))
     {
         return Some(a);
     }

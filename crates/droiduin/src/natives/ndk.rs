@@ -1,6 +1,7 @@
 //! Natives of `droiduin.runtime.NativeLoader` and `JniOnLoad`: loading an app's NDK library
 //! with our ELF loader (`crate::ndk`), binding its `Java_*` functions, and calling its
-//! `JNI_OnLoad` with the real `JavaVM*`.
+//! `JNI_OnLoad` with the real `JavaVM*`. Also hands the bionic shim the framework natives
+//! it builds on (bitmaps, SurfaceView surfaces, the app's EGL), [`ndk::shim::Platform`].
 
 use std::{ffi::c_void, path::Path, ptr, sync::Mutex, time::Instant};
 
@@ -10,6 +11,7 @@ use jni::{
     sys::{jclass, jint, jlong},
 };
 
+use super::{egl, graphics::bitmap::from_handle};
 use crate::ndk;
 
 const NATIVE_LOADER: &str = "droiduin/runtime/NativeLoader";
@@ -26,6 +28,18 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         Err(e) => return Err(e),
     }
     ndk::shim::set_vm(env.get_java_vm()?);
+    ndk::shim::set_platform(ndk::shim::Platform {
+        subsurface: super::surface::subsurface,
+        bitmap_pixels,
+        egl_default_display: egl::default_display,
+        egl_config_attribs: egl::config_attribs,
+        egl_window_surface: egl::window_surface,
+        egl_destroy_surface: egl::destroy_window,
+        egl_swap: egl::swap,
+        egl_swap_interval: egl::set_swap_interval,
+        egl_terminate: egl::terminate_display,
+        egl_error: egl::take_error,
+    });
     env.register_native_methods(
         NATIVE_LOADER,
         &[
@@ -48,6 +62,21 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     )?;
     let trampoline = env.find_class(JNI_ON_LOAD)?;
     register_trampoline(env, &trampoline)
+}
+
+/// The pixels of a live native bitmap handle, marked changed (for `AndroidBitmap_*`).
+fn bitmap_pixels(handle: i64) -> Option<(*mut u8, usize)> {
+    if handle == 0 {
+        return None;
+    }
+    // SAFETY: the caller holds the Java Bitmap, which keeps its handle until recycled.
+    let bitmap = unsafe { from_handle(handle) };
+    bitmap
+        .draw(|c| {
+            c.peek_pixels()
+                .map(|p| (p.writable_addr().cast::<u8>(), p.row_bytes()))
+        })
+        .flatten()
 }
 
 fn register_trampoline(env: &mut JNIEnv, class: &JClass) -> jni::errors::Result<()> {
