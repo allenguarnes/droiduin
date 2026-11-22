@@ -8,7 +8,7 @@ import android.os.Bundle;
  * The misc phase's checks, one per resume: managed dialogs (showDialog creates once and
  * prepares on every show; a showing dialog comes back after recreate; removeDialog forgets
  * it), the Window.Callback panel defaults, transition overrides (stored), the requested orientation (manifest,
- * then stored), then Back.
+ * then stored), window modes, start records and bubble metadata, then Back.
  */
 public class MiscActivity extends LoggingActivity {
     /** The phase's progress, across the recreated instances. */
@@ -69,11 +69,47 @@ public class MiscActivity extends LoggingActivity {
                         android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
                 log("orientation manifest=" + manifest + " requested="
                         + getRequestedOrientation());
+                modes();
                 pressBack();
                 break;
             default:
                 break;
         }
+    }
+
+    /**
+     * Window modes (never multi-window or picture-in-picture), app start records (none kept,
+     * listeners accepted) and a notification's bubble metadata (stored).
+     */
+    private void modes() {
+        android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+        java.util.function.Consumer<android.app.ApplicationStartInfo> listener =
+                new java.util.function.Consumer<android.app.ApplicationStartInfo>() {
+                    @Override
+                    public void accept(android.app.ApplicationStartInfo info) {
+                        log("start info " + info);
+                    }
+                };
+        am.addApplicationStartInfoCompletionListener(getMainExecutor(), listener);
+        am.removeApplicationStartInfoCompletionListener(listener);
+        android.app.Notification.BubbleMetadata bubble =
+                new android.app.Notification.BubbleMetadata.Builder("chat")
+                        .setDesiredHeight(300).setAutoExpandBubble(true).build();
+        android.app.Notification n = new android.app.Notification.Builder(this, "c")
+                .setBubbleMetadata(bubble).build();
+        String noTarget;
+        try {
+            new android.app.Notification.BubbleMetadata.Builder().build();
+            noTarget = "built";
+        } catch (NullPointerException e) {
+            noTarget = "NullPointer";
+        }
+        log("modes multi=" + isInMultiWindowMode() + " pip=" + isInPictureInPictureMode()
+                + " starts=" + am.getHistoricalProcessStartReasons(5).size()
+                + " bubble=" + n.getBubbleMetadata().getShortcutId() + ","
+                + n.getBubbleMetadata().getDesiredHeight() + ","
+                + n.getBubbleMetadata().getAutoExpandBubble() + ","
+                + n.getBubbleMetadata().isNotificationSuppressed() + " noTarget=" + noTarget);
     }
 
     /** Calls the panel callbacks as the window does; the options menu has one item. */

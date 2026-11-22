@@ -23,10 +23,12 @@ public class ActivityManager {
         throw new droiduin.NotImplemented("android.app.ActivityManager#addAppTask(android.app.Activity,android.content.Intent,android.app.ActivityManager.TaskDescription,android.graphics.Bitmap)");
     }
     public void addApplicationStartInfoCompletionListener(java.util.concurrent.Executor p0, java.util.function.Consumer<android.app.ApplicationStartInfo> p1) {
-        throw new droiduin.NotImplemented("android.app.ActivityManager#addApplicationStartInfoCompletionListener(java.util.concurrent.Executor,java.util.function.Consumer)");
+        // No start records are kept, so none ever completes.
+        java.util.Objects.requireNonNull(p0);
+        java.util.Objects.requireNonNull(p1);
     }
     public void addStartInfoTimestamp(int p0, long p1) {
-        throw new droiduin.NotImplemented("android.app.ActivityManager#addStartInfoTimestamp(int,long)");
+        // No start records are kept.
     }
     public void appNotResponding(String p0) {
         throw new droiduin.NotImplemented("android.app.ActivityManager#appNotResponding(java.lang.String)");
@@ -53,7 +55,7 @@ public class ActivityManager {
         return new java.util.ArrayList<>(); // no exit records are kept
     }
     public java.util.List<android.app.ApplicationStartInfo> getHistoricalProcessStartReasons(int p0) {
-        throw new droiduin.NotImplemented("android.app.ActivityManager#getHistoricalProcessStartReasons(int)");
+        return new java.util.ArrayList<>(); // no start records are kept
     }
     public int getLargeMemoryClass() {
         return Math.max(getMemoryClass(), Math.min(heapMegabytes(), 512));
@@ -163,7 +165,7 @@ public class ActivityManager {
         throw new droiduin.NotImplemented("android.app.ActivityManager#moveTaskToFront(int,int,android.os.Bundle)");
     }
     public void removeApplicationStartInfoCompletionListener(java.util.function.Consumer<android.app.ApplicationStartInfo> p0) {
-        throw new droiduin.NotImplemented("android.app.ActivityManager#removeApplicationStartInfoCompletionListener(java.util.function.Consumer)");
+        java.util.Objects.requireNonNull(p0);
     }
     @Deprecated public void restartPackage(String p0) {
         throw new droiduin.NotImplemented("android.app.ActivityManager#restartPackage(java.lang.String)");

@@ -298,10 +298,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#isImmersive()");
     }
     public boolean isInMultiWindowMode() {
-        throw new droiduin.NotImplemented("android.app.Activity#isInMultiWindowMode()");
+        return false; // one window per Activity, never split
     }
     public boolean isInPictureInPictureMode() {
-        throw new droiduin.NotImplemented("android.app.Activity#isInPictureInPictureMode()");
+        return false;
     }
     public boolean isLaunchedFromBubble() {
         throw new droiduin.NotImplemented("android.app.Activity#isLaunchedFromBubble()");
@@ -492,10 +492,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return true;
     }
     public void onMultiWindowModeChanged(boolean p0, android.content.res.Configuration p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onMultiWindowModeChanged(boolean,android.content.res.Configuration)");
+        onMultiWindowModeChanged(p0);
     }
     @Deprecated public void onMultiWindowModeChanged(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onMultiWindowModeChanged(boolean)");
     }
     /** AOSP: up to the manifest parent, rebuilding the task if its affinity differs. */
     public boolean onNavigateUp() {
@@ -549,10 +548,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#onPerformDirectAction(java.lang.String,android.os.Bundle,android.os.CancellationSignal,java.util.function.Consumer)");
     }
     public void onPictureInPictureModeChanged(boolean p0, android.content.res.Configuration p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onPictureInPictureModeChanged(boolean,android.content.res.Configuration)");
+        onPictureInPictureModeChanged(p0);
     }
     @Deprecated public void onPictureInPictureModeChanged(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onPictureInPictureModeChanged(boolean)");
     }
     public boolean onPictureInPictureRequested() {
         throw new droiduin.NotImplemented("android.app.Activity#onPictureInPictureRequested()");

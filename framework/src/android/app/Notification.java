@@ -153,6 +153,7 @@ public class Notification implements android.os.Parcelable {
     private android.graphics.drawable.Icon mSmallIcon;
     private android.graphics.drawable.Icon mLargeIcon;
     private String mShortcutId;
+    private BubbleMetadata mBubbleMetadata;
     private int mBadgeIcon;
     private int mGroupAlert;
     private CharSequence mSettingsText;
@@ -211,6 +212,7 @@ public class Notification implements android.os.Parcelable {
         n.mSmallIcon = mSmallIcon;
         n.mLargeIcon = mLargeIcon;
         n.mShortcutId = mShortcutId;
+        n.mBubbleMetadata = mBubbleMetadata;
         n.mBadgeIcon = mBadgeIcon;
         n.mGroupAlert = mGroupAlert;
         n.mSettingsText = mSettingsText;
@@ -232,7 +234,7 @@ public class Notification implements android.os.Parcelable {
         return mBadgeIcon;
     }
     public android.app.Notification.BubbleMetadata getBubbleMetadata() {
-        throw new droiduin.NotImplemented("android.app.Notification#getBubbleMetadata()");
+        return mBubbleMetadata;
     }
     public String getChannelId() {
         return mChannelId;
@@ -569,82 +571,150 @@ public class Notification implements android.os.Parcelable {
             return this;
         }
     }
+    /**
+     * How a notification shows as a bubble: a shortcut or an intent and icon, size and flags.
+     * Stored only; the desktop has no bubbles.
+     */
     public static final class BubbleMetadata implements android.os.Parcelable {
         public static final android.os.Parcelable.Creator<android.app.Notification.BubbleMetadata> CREATOR = null;
+        private static final int FLAG_AUTO_EXPAND_BUBBLE = 0x1;
+        private static final int FLAG_SUPPRESS_NOTIFICATION = 0x2;
+        private static final int FLAG_SUPPRESSABLE_BUBBLE = 0x4;
+        private String mShortcutId;
+        private android.app.PendingIntent mIntent;
+        private android.graphics.drawable.Icon mIcon;
+        private int mDesiredHeight;
+        private int mDesiredHeightResId;
+        private android.app.PendingIntent mDeleteIntent;
+        private int mFlags;
         BubbleMetadata() {
         }
         public int describeContents() {
-            throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata#describeContents()");
+            return 0;
         }
         public boolean getAutoExpandBubble() {
-            throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata#getAutoExpandBubble()");
+            return (mFlags & FLAG_AUTO_EXPAND_BUBBLE) != 0;
         }
         public android.app.PendingIntent getDeleteIntent() {
-            throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata#getDeleteIntent()");
+            return mDeleteIntent;
         }
         public int getDesiredHeight() {
-            throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata#getDesiredHeight()");
+            return mDesiredHeight;
         }
         public int getDesiredHeightResId() {
-            throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata#getDesiredHeightResId()");
+            return mDesiredHeightResId;
         }
         public android.graphics.drawable.Icon getIcon() {
-            throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata#getIcon()");
+            return mIcon;
         }
         public android.app.PendingIntent getIntent() {
-            throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata#getIntent()");
+            return mIntent;
         }
         public String getShortcutId() {
-            throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata#getShortcutId()");
+            return mShortcutId;
         }
         public boolean isBubbleSuppressable() {
-            throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata#isBubbleSuppressable()");
+            return (mFlags & FLAG_SUPPRESSABLE_BUBBLE) != 0;
         }
+        /** Never suppressed: nothing shows bubbles. */
         public boolean isBubbleSuppressed() {
-            throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata#isBubbleSuppressed()");
+            return false;
         }
         public boolean isNotificationSuppressed() {
-            throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata#isNotificationSuppressed()");
+            return (mFlags & FLAG_SUPPRESS_NOTIFICATION) != 0;
         }
         public void writeToParcel(android.os.Parcel p0, int p1) {
             throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata#writeToParcel(android.os.Parcel,int)");
         }
         public static final class Builder {
+            private final BubbleMetadata mB = new BubbleMetadata();
+
             @Deprecated public Builder() {
-                throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata.Builder#<init>()");
             }
             public Builder(String p0) {
-                throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata.Builder#<init>(java.lang.String)");
+                if (p0 == null || p0.isEmpty()) {
+                    throw new NullPointerException("Bubble requires a non-null shortcut id");
+                }
+                mB.mShortcutId = p0;
             }
             public Builder(android.app.PendingIntent p0, android.graphics.drawable.Icon p1) {
-                throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata.Builder#<init>(android.app.PendingIntent,android.graphics.drawable.Icon)");
+                if (p0 == null) {
+                    throw new NullPointerException("Bubble requires non-null pending intent");
+                }
+                if (p1 == null) {
+                    throw new NullPointerException("Bubbles require non-null icon");
+                }
+                mB.mIntent = p0;
+                mB.mIcon = p1;
             }
             public android.app.Notification.BubbleMetadata build() {
-                throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata.Builder#build()");
+                if (mB.mShortcutId == null && mB.mIntent == null) {
+                    throw new NullPointerException(
+                            "Must supply pending intent or shortcut to bubble");
+                }
+                if (mB.mShortcutId == null && mB.mIcon == null) {
+                    throw new NullPointerException("Must supply an icon or shortcut for the bubble");
+                }
+                BubbleMetadata b = new BubbleMetadata();
+                b.mShortcutId = mB.mShortcutId;
+                b.mIntent = mB.mIntent;
+                b.mIcon = mB.mIcon;
+                b.mDesiredHeight = mB.mDesiredHeight;
+                b.mDesiredHeightResId = mB.mDesiredHeightResId;
+                b.mDeleteIntent = mB.mDeleteIntent;
+                b.mFlags = mB.mFlags;
+                return b;
             }
             public android.app.Notification.BubbleMetadata.Builder setAutoExpandBubble(boolean p0) {
-                throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata.Builder#setAutoExpandBubble(boolean)");
+                return flag(FLAG_AUTO_EXPAND_BUBBLE, p0);
             }
             public android.app.Notification.BubbleMetadata.Builder setDeleteIntent(android.app.PendingIntent p0) {
-                throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata.Builder#setDeleteIntent(android.app.PendingIntent)");
+                mB.mDeleteIntent = p0;
+                return this;
             }
+            /** As AOSP: a height in dp clears a resource height, and the other way round. */
             public android.app.Notification.BubbleMetadata.Builder setDesiredHeight(int p0) {
-                throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata.Builder#setDesiredHeight(int)");
+                mB.mDesiredHeight = Math.max(p0, 0);
+                mB.mDesiredHeightResId = 0;
+                return this;
             }
             public android.app.Notification.BubbleMetadata.Builder setDesiredHeightResId(int p0) {
-                throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata.Builder#setDesiredHeightResId(int)");
+                mB.mDesiredHeightResId = p0;
+                mB.mDesiredHeight = 0;
+                return this;
             }
             public android.app.Notification.BubbleMetadata.Builder setIcon(android.graphics.drawable.Icon p0) {
-                throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata.Builder#setIcon(android.graphics.drawable.Icon)");
+                if (mB.mShortcutId != null) {
+                    throw new IllegalStateException(
+                            "Created as a shortcut bubble, cannot set an Icon");
+                }
+                if (p0 == null) {
+                    throw new NullPointerException("Bubbles require non-null icon");
+                }
+                mB.mIcon = p0;
+                return this;
             }
             public android.app.Notification.BubbleMetadata.Builder setIntent(android.app.PendingIntent p0) {
-                throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata.Builder#setIntent(android.app.PendingIntent)");
+                if (mB.mShortcutId != null) {
+                    throw new IllegalStateException(
+                            "Created as a shortcut bubble, cannot set a PendingIntent");
+                }
+                if (p0 == null) {
+                    throw new NullPointerException("Bubble requires non-null pending intent");
+                }
+                mB.mIntent = p0;
+                return this;
             }
             public android.app.Notification.BubbleMetadata.Builder setSuppressNotification(boolean p0) {
-                throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata.Builder#setSuppressNotification(boolean)");
+                return flag(FLAG_SUPPRESS_NOTIFICATION, p0);
             }
             public android.app.Notification.BubbleMetadata.Builder setSuppressableBubble(boolean p0) {
-                throw new droiduin.NotImplemented("android.app.Notification.BubbleMetadata.Builder#setSuppressableBubble(boolean)");
+                return flag(FLAG_SUPPRESSABLE_BUBBLE, p0);
+            }
+
+            private Builder flag(int flag, boolean on) {
+                mB.mFlags = on ? mB.mFlags | flag : mB.mFlags & ~flag;
+                return this;
             }
         }
     }
@@ -744,7 +814,8 @@ public class Notification implements android.os.Parcelable {
             return this;
         }
         public android.app.Notification.Builder setBubbleMetadata(android.app.Notification.BubbleMetadata p0) {
-            throw new droiduin.NotImplemented("android.app.Notification.Builder#setBubbleMetadata(android.app.Notification.BubbleMetadata)");
+            mN.mBubbleMetadata = p0;
+            return this;
         }
         public android.app.Notification.Builder setCategory(String p0) {
             mN.category = p0;
