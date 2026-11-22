@@ -240,6 +240,14 @@ public class PathParser {
         return true;
     }
 
+    /** Whether {@code a} and {@code b} are the same commands with the same floats. */
+    @Internal
+    public static boolean equalPathData(PathData a, PathData b) {
+        return canMorph(a, b) && a.mPointCount == b.mPointCount
+                && java.util.Arrays.equals(a.mPoints, 0, a.mPointCount, b.mPoints, 0,
+                        b.mPointCount);
+    }
+
     /**
      * Writes into {@code out} the floats of {@code from} and {@code to} interpolated at
      * {@code fraction}; false (and {@code out} unchanged) when they cannot morph.

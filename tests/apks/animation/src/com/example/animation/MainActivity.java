@@ -186,6 +186,7 @@ public class MainActivity extends Activity {
         t = sets(t + 1000);
         t = inflated(t + 1000);
         t = vectors(t + 1000);
+        t = vectorProperties(t + 1000);
         t = ripple(t + 1000);
         t = selectors(t + 1000);
         t = frameAnimations(t + 1000);
@@ -623,6 +624,120 @@ public class MainActivity extends Activity {
         probe(png, "trim end right", 240 + 4 * 20, 60 + 4 * 23);
         frame(t + 1200);
         return t + 1500;
+    }
+
+    /** Hidden API: a vector node's animatable property, read through its Property object. */
+    private static Object nodeValue(AnimatedVectorDrawable avd, String target, String name)
+            throws Exception {
+        Object state = field(avd, "mState");
+        Object vd = field(state, "mVectorDrawable");
+        Method byName = vd.getClass().getDeclaredMethod("getTargetByName", String.class);
+        byName.setAccessible(true);
+        Object node = byName.invoke(vd, target);
+        Method getProperty = null;
+        for (Class<?> k = node.getClass(); getProperty == null && k != null;
+                k = k.getSuperclass()) {
+            for (Method m : k.getDeclaredMethods()) {
+                if (m.getName().equals("getProperty")) {
+                    getProperty = m;
+                }
+            }
+        }
+        getProperty.setAccessible(true);
+        Object v = ((android.util.Property) getProperty.invoke(node, name)).get(node);
+        return v instanceof Integer ? hex((Integer) v) : f3((Float) v);
+    }
+
+    private static Object field(Object o, String name) throws Exception {
+        java.lang.reflect.Field f = o.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(o);
+    }
+
+    /**
+     * Every animatable vector attribute at 50% (group transforms, path paints and trims, the
+     * root alpha; some animators give only an end value, so the start is read back), the
+     * invalidations of a start delay (none: nothing changes), and in pixels a clip path morph,
+     * a fill alpha and a stroke width.
+     */
+    private long vectorProperties(long t) throws Exception {
+        final AnimatedVectorDrawable props = (AnimatedVectorDrawable) getDrawable(
+                R.drawable.props_avd);
+        final int[] invalidations = new int[1];
+        props.setCallback(new Drawable.Callback() {
+            @Override
+            public void invalidateDrawable(Drawable who) {
+                invalidations[0]++;
+            }
+
+            @Override
+            public void scheduleDrawable(Drawable who, Runnable what, long when) {}
+
+            @Override
+            public void unscheduleDrawable(Drawable who, Runnable what) {}
+        });
+        props.setBounds(0, 0, 48, 48);
+        props.start();
+        frame(t);
+        int started = invalidations[0];
+        for (long ms = 16; ms <= 96; ms += 16) {
+            frame(t + ms);
+        }
+        int delay = invalidations[0] - started;
+        frame(t + 200);
+        String[][] all = {
+            {"g", "rotation", "pivotX", "pivotY", "scaleX", "scaleY", "translateX",
+                "translateY"},
+            {"p", "strokeWidth", "strokeColor", "strokeAlpha", "fillColor", "fillAlpha",
+                "trimPathStart", "trimPathEnd", "trimPathOffset"},
+            {"root", "alpha"},
+        };
+        for (String[] names : all) {
+            StringBuilder sb = new StringBuilder("vector props " + names[0] + " 50%:");
+            for (int i = 1; i < names.length; i++) {
+                sb.append(' ').append(names[i]).append('=')
+                        .append(nodeValue(props, names[0], names[i]));
+            }
+            log(sb.toString());
+        }
+        int during = invalidations[0];
+        frame(t + 300);
+        frame(t + 316);
+        int ended = invalidations[0];
+        frame(t + 332);
+        frame(t + 348);
+        log("vector props invalidations delay=" + delay + " running=" + (during > started)
+                + " after end=" + (invalidations[0] - ended) + " running=" + props.isRunning()
+                + " rotation=" + nodeValue(props, "g", "rotation"));
+
+        AnimatedVectorDrawable paint = (AnimatedVectorDrawable) getDrawable(
+                R.drawable.paint_avd);
+        DisplayList dl = new DisplayList();
+        Canvas c = dl.beginRecording(W, H);
+        Paint white = new Paint();
+        white.setColor(Color.WHITE);
+        c.drawRect(0, 0, W, H, white);
+        paint.start();
+        frame(t + 400);
+        paint.setBounds(0, 0, 80, 80);
+        paint.draw(c);
+        frame(t + 500);
+        paint.setBounds(100, 0, 180, 80);
+        paint.draw(c);
+        dl.endRecording();
+        Bitmap png = render(dl, "vector-props");
+        // 4 px per unit: the clip's right edge 10 -> 15, fill alpha 1 -> 0.5, stroke 1 -> 3.
+        probe(png, "clip 0% at 12.5", 50, 20);
+        probe(png, "clip 50% at 12.5", 100 + 50, 20);
+        probe(png, "clip 50% at 17.5", 100 + 70, 20);
+        log("probe fill alpha 0% blue=" + hex(png.getPixel(20, 20)) + " 50% half blue="
+                + near(png.getPixel(100 + 20, 20), 0xff8080ff));
+        probe(png, "stroke 0% at 16", 40, 64);
+        probe(png, "stroke 50% at 16", 100 + 40, 64);
+        probe(png, "stroke 50% at 17", 100 + 40, 68);
+        frame(t + 700);
+        frame(t + 716);
+        return t + 800;
     }
 
     private Bitmap render(DisplayList dl, String name) {

@@ -7,7 +7,9 @@
 # repeat/reverse, start delay, reverse()); ObjectAnimator by name, Property, argb, holders and
 # path motion; AnimatorSet ordering; inflated keyframes and path motion; PathMeasure; animated
 # vectors (rotation, trim, path morph, color) rendered at 0/50/100% and with animator
-# duration scale 0 (one frame lands on the end); a ripple mid-enter, after
+# duration scale 0 (one frame lands on the end); every animatable vector attribute at 50%
+# (read back through the nodes' Property objects), no invalidation during a start delay, and
+# a clip path morph, fill alpha and stroke width in pixels; a ripple mid-enter, after
 # its exit and focused; the framework checkbox <animated-selector> from unchecked to checked;
 # a frame-animation transition; AnimationDrawable, TransitionDrawable, View.animate(); view
 # animations drawn through a parent (translate with fillAfter, alpha on a hidden view with a
@@ -107,6 +109,17 @@ D/Animation: probe trim 0% left = ffffffff
 D/Animation: probe trim 50% left = ff000000
 D/Animation: probe trim 50% right = ffffffff
 D/Animation: probe trim end right = ff000000
+D/Animation: vector props g 50%: rotation=45.000 pivotX=5.000 pivotY=3.000 scaleX=2.000 scaleY=0.500 translateX=2.000 translateY=0.000
+D/Animation: vector props p 50%: strokeWidth=2.000 strokeColor=ffbababa strokeAlpha=0.500 fillColor=ffba00ba fillAlpha=0.500 trimPathStart=0.100 trimPathEnd=0.800 trimPathOffset=0.250
+D/Animation: vector props root 50%: alpha=0.500
+D/Animation: vector props invalidations delay=0 running=true after end=0 running=false rotation=90.000
+D/Animation: probe clip 0% at 12.5 = ffffffff
+D/Animation: probe clip 50% at 12.5 = ff8080ff
+D/Animation: probe clip 50% at 17.5 = ffffffff
+D/Animation: probe fill alpha 0% blue=ff0000ff 50% half blue=true
+D/Animation: probe stroke 0% at 16 = ffffffff
+D/Animation: probe stroke 50% at 16 = ff000000
+D/Animation: probe stroke 50% at 17 = ffffffff
 D/Animation: ripple invalidations pressed=true after exit=0
 D/Animation: probe ripple mid hotspot = ff0000ff
 D/Animation: probe ripple mid center = ff0000ff

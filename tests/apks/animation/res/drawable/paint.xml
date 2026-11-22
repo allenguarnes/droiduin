@@ -1,0 +1,12 @@
+<!-- 4 px per unit at density 2: a fill clipped to x < 10 and a 1-unit line at y 15. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="40dp" android:height="40dp"
+    android:viewportWidth="20" android:viewportHeight="20">
+    <group>
+        <clip-path android:name="clip" android:pathData="M0,0 L10,0 L10,10 L0,10 Z" />
+        <path android:name="fill" android:fillColor="#FF0000FF"
+            android:pathData="M0,0 L20,0 L20,10 L0,10 Z" />
+    </group>
+    <path android:name="line" android:strokeColor="#FF000000" android:strokeWidth="1"
+        android:pathData="M0,15 L20,15" />
+</vector>

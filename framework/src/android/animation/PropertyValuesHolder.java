@@ -1202,11 +1202,10 @@ public class PropertyValuesHolder implements Cloneable {
 
         @Override
         public void setProperty(Property property) {
-            if (property instanceof IntProperty) {
-                mIntProperty = (IntProperty) property;
-            } else {
-                super.setProperty(property);
-            }
+            // Unlike AOSP, mProperty is set too: setupSetterAndGetter then reads start values
+            // through the property instead of looking for getter methods by reflection.
+            super.setProperty(property);
+            mIntProperty = property instanceof IntProperty ? (IntProperty) property : null;
         }
 
         @Override
@@ -1340,11 +1339,10 @@ public class PropertyValuesHolder implements Cloneable {
 
         @Override
         public void setProperty(Property property) {
-            if (property instanceof FloatProperty) {
-                mFloatProperty = (FloatProperty) property;
-            } else {
-                super.setProperty(property);
-            }
+            // Unlike AOSP, mProperty is set too: setupSetterAndGetter then reads start values
+            // through the property instead of looking for getter methods by reflection.
+            super.setProperty(property);
+            mFloatProperty = property instanceof FloatProperty ? (FloatProperty) property : null;
         }
 
         @Override

@@ -408,6 +408,7 @@ public class VectorDrawable extends Drawable {
     public Drawable mutate() {
         if (!mMutated && super.mutate() == this) {
             mVectorState = new VectorDrawableState(mVectorState);
+            mVectorState.mDrawable = this;
             mMutated = true;
         }
         return this;
@@ -548,6 +549,8 @@ public class VectorDrawable extends Drawable {
     abstract static class VNode {
         int mChangingConfigurations;
         String mName;
+        /** The state whose targets include this node, told when an animator changes it. */
+        VectorDrawableState mOwner;
 
         abstract VNode copy();
 
@@ -556,10 +559,18 @@ public class VectorDrawable extends Drawable {
             return null;
         }
 
-        /** Adds this node and its named descendants to {@code targets}. */
-        void collectTargets(HashMap<String, Object> targets) {
+        /** Adds this node and its named descendants to {@code targets} of {@code owner}. */
+        void collectTargets(HashMap<String, Object> targets, VectorDrawableState owner) {
             if (mName != null) {
                 targets.put(mName, this);
+                mOwner = owner;
+            }
+        }
+
+        /** An animatable attribute changed: renditions are stale and the drawable redraws. */
+        final void changed() {
+            if (mOwner != null) {
+                mOwner.onTreeChanged(true);
             }
         }
 
@@ -598,6 +609,11 @@ public class VectorDrawable extends Drawable {
         final Paint mPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
         /** Bumped when the tree's colors change, so renditions redraw. */
         int mContent;
+        /**
+         * The drawable that mutated into this state, so owns it alone; null while shared.
+         * Animated nodes invalidate it ({@link #onTreeChanged}).
+         */
+        VectorDrawable mDrawable;
         /** Cached renditions by size, least recently used replaced first. */
         static final int RENDITIONS = 2;
         static final int MAX_RENDITION = 2048;
@@ -648,7 +664,24 @@ public class VectorDrawable extends Drawable {
         }
 
         void setAlpha(float alpha) {
-            mRootAlpha = alpha;
+            if (mRootAlpha != alpha) {
+                mRootAlpha = alpha;
+                onTreeChanged(false);
+            }
+        }
+
+        /**
+         * An animator changed the tree ({@code content}: more than the root alpha): the
+         * renditions are stale and the owning drawable redraws. Unchanged values never get
+         * here, so an animation invalidates only on the frames that change something.
+         */
+        void onTreeChanged(boolean content) {
+            if (content) {
+                mContent++;
+            }
+            if (mDrawable != null) {
+                mDrawable.invalidateSelf();
+            }
         }
 
         /** The node named {@code name}, this state for the root name, or null. */
@@ -656,7 +689,7 @@ public class VectorDrawable extends Drawable {
             if (mTargets == null) {
                 mTargets = new HashMap<>();
                 if (mRootGroup != null) {
-                    mRootGroup.collectTargets(mTargets);
+                    mRootGroup.collectTargets(mTargets, this);
                 }
                 if (mRootName != null) {
                     mTargets.put(mRootName, this);
