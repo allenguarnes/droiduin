@@ -711,6 +711,8 @@ public final class ContextImpl extends Context {
                 c -> android.hardware.SensorManager.get());
         service(BATTERY_SERVICE, android.os.BatteryManager.class, false,
                 c -> android.os.BatteryManager.get());
+        service(LOCATION_SERVICE, android.location.LocationManager.class, true,
+                android.location.LocationManager::create);
     }
 
     /** This context's per-context services, made on first use. */
