@@ -7,8 +7,9 @@
 //! end of a socketpair and loses `WAYLAND_DISPLAY`/`DISPLAY`; it exits when this process
 //! closes the socket (exit included) or dies.
 //!
-//! A reader thread receives events. Frame buffers ([`frames`]) are mapped here and copied
-//! into the WebView's bitmap on the main thread; everything else goes to Java
+//! A reader thread receives events. Frame buffers ([`frames`]) are mapped here and their
+//! frames drawn straight from the mapping, each slot handed back on its own release socket
+//! (sent to the helper first, as `Request::Releases`); everything else goes to Java
 //! (`android.webkit.WebViewHost.onEvent`) through the `deliver` callback, which posts to the
 //! main Looper. Synchronous answers (cookies read and stored) wait here with a timeout.
 //!
@@ -23,12 +24,15 @@ use std::{
     io,
     os::{
         fd::{AsRawFd, OwnedFd},
-        unix::{net::UnixStream, process::CommandExt as _},
+        unix::{
+            net::{UnixDatagram, UnixStream},
+            process::CommandExt as _,
+        },
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Mutex, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU32, Ordering},
         mpsc,
     },
@@ -40,6 +44,7 @@ use ::webview::{
     channel::{self, Receiver},
     protocol::{Event, Request},
 };
+use rustix::fd::AsFd;
 
 /// How long `CookieManager.getCookie`/`setCookie` wait for the helper.
 const COOKIE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -125,15 +130,18 @@ pub fn start(data_dir: &Path, deliver: fn(Event)) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("{}: {e}", helper.display()))?;
     drop(theirs);
+    let (releases, helper_releases) = UnixDatagram::pair().map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(4096);
+    Request::Releases {}.encode(&mut out);
+    channel::send(&ours, &out, Some(helper_releases.as_fd())).map_err(|e| e.to_string())?;
+    drop(helper_releases);
+    let releases = Arc::new(frames::Releases::new(releases).map_err(|e| e.to_string())?);
     let reader = ours.try_clone().map_err(|e| e.to_string())?;
     std::thread::Builder::new()
         .name("webview-events".into())
-        .spawn(move || read_loop(Receiver::new(reader), child, deliver))
+        .spawn(move || read_loop(Receiver::new(reader), child, releases, deliver))
         .map_err(|e| e.to_string())?;
-    *connection = Some(Connection {
-        socket: ours,
-        out: Vec::with_capacity(4096),
-    });
+    *connection = Some(Connection { socket: ours, out });
     *BRIDGE.lock().unwrap_or_else(|e| e.into_inner()) = server;
     Ok(())
 }
@@ -194,7 +202,12 @@ pub fn set_cookie(url: &str, value: &str) -> bool {
     )
 }
 
-fn read_loop(mut rx: Receiver, mut child: std::process::Child, deliver: fn(Event)) {
+fn read_loop(
+    mut rx: Receiver,
+    mut child: std::process::Child,
+    releases: Arc<frames::Releases>,
+    deliver: fn(Event),
+) {
     loop {
         let event = match rx.recv(Event::decode) {
             Ok(Some(e)) => e,
@@ -207,16 +220,18 @@ fn read_loop(mut rx: Receiver, mut child: std::process::Child, deliver: fn(Event
         match event {
             Event::Buffer {
                 view,
+                generation,
                 width,
                 height,
+                slots,
             } => match rx.take_fd() {
-                Some(fd) => frames::set_buffer(view, fd, width, height),
+                Some(fd) => {
+                    frames::set_buffer(view, fd, generation, (width, height, slots), &releases)
+                }
                 None => eprintln!("webview: frame buffer without a descriptor"),
             },
-            Event::Frame {
-                view, x, y, w, h, ..
-            } => {
-                frames::damage(view, x, y, w, h);
+            Event::Frame { view, slot, .. } => {
+                frames::frame(view, slot);
                 deliver(event);
             }
             Event::Cookies { id, .. } | Event::CookieSet { id, .. } => {

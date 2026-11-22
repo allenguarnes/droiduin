@@ -142,8 +142,10 @@ mod tests {
         let mut bytes = Vec::new();
         Event::Buffer {
             view: 1,
+            generation: 1,
             width: 2,
             height: 3,
+            slots: 3,
         }
         .encode(&mut bytes);
         send(&a, &bytes, Some(file.as_fd())).unwrap();

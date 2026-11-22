@@ -88,6 +88,18 @@ impl NativeBitmap {
         self.mutate(|bitmap| skia_safe::Canvas::from_bitmap(bitmap, None).map(|c| f(&c)))
     }
 
+    /// Makes `image`, of the bitmap's size with its pixels kept elsewhere (a WebView frame in
+    /// shared memory), what replay draws until the next mutation or image. False if the size
+    /// differs.
+    pub fn show(&self, image: Image) -> bool {
+        let mut p = self.lock();
+        if (image.width(), image.height()) != (p.bitmap.width(), p.bitmap.height()) {
+            return false;
+        }
+        p.image = Some(image);
+        true
+    }
+
     fn mutate<R>(&self, f: impl FnOnce(&Bitmap) -> R) -> R {
         let mut p = self.lock();
         p.image = None;
@@ -336,6 +348,15 @@ fn new_bitmap(width: i32, height: i32, config: i32, has_alpha: bool) -> Option<N
     let bitmap = alloc(&ImageInfo::new((width, height), ct, alpha, None))?;
     bitmap.erase_color(Color::TRANSPARENT);
     Some(NativeBitmap::new(bitmap, None, false))
+}
+
+/// The handle of a `width x height` N32 bitmap drawn from images kept elsewhere
+/// ([`NativeBitmap::show`]). Its own pixels are allocated but not written, so they stay
+/// untouched memory. 0 if the size is invalid.
+pub(crate) fn external_handle(width: i32, height: i32) -> jlong {
+    alloc(&ImageInfo::new_n32_premul((width, height), None)).map_or(0, |b| {
+        Arc::into_raw(Arc::new(NativeBitmap::new(b, None, false))) as jlong
+    })
 }
 
 pub(super) extern "system" fn free<'l>(_: JNIEnv<'l>, _: JClass<'l>, h: jlong) {

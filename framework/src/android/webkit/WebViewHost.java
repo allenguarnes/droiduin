@@ -316,8 +316,14 @@ final class WebViewHost {
     static native void nKey(int view, int kind, int keyCode, int character, int meta,
             boolean repeat);
     static native void nFocus(int view, boolean focused);
-    static native long nFrameSize(int view);
-    static native boolean nCopyFrame(int view, long bitmap);
+    /**
+     * Shows the view's newest frame in {@code bitmap} ({@code width} x {@code height}, from
+     * {@link #nFrameBitmap}; 0 for none): 0 once shown, -1 if there is no new frame, else the
+     * frame's size {@code width << 32 | height}, which {@code bitmap} does not fit.
+     */
+    static native long nShowFrame(int view, long bitmap, int width, int height);
+    /** A bitmap handle for {@link #nShowFrame} ({@code Bitmap.fromDecode}); 0 on failure. */
+    static native long nFrameBitmap(int width, int height);
     static native void nReply(int id, boolean cancel);
     static native void nAssetReply(int id, byte[] data, String mime);
     static native boolean nSetCookie(String url, String value);
