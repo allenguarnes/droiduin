@@ -15,7 +15,8 @@
 # Canvases.java; drawable, resource and RenderNode checks in MainActivity. Prints the app's
 # decode, cache, bitmap replay and canvas batch timings.
 # offsets, then re-recorded alone, then discarded; view trees drawn the same way: custom child
-# drawing order and Z order (pixels and tap hit-testing), clip to a round-rect outline, and
+# drawing order and Z order (pixels and tap hit-testing), clip to a round-rect outline,
+# foreground gravity (a color without intrinsic height under fill_horizontal|top), and
 # elevation shadows (darker below the card than above it; shadow colors), render node
 # shadows only inside Canvas.enableZ, and a view blurred by a RenderEffect. Prints the cost of
 # ten elevated cards. Prints the app's decode, cache and bitmap
@@ -105,6 +106,8 @@ D/Drawables: probe order z = ff00ff00
 D/Drawables: order tap reversed=red z=green
 D/Drawables: probe outline clip corner = ffffffff
 D/Drawables: probe outline clip center = ff0000ff
+D/Drawables: probe foreground top gravity = ff0000ff
+D/Drawables: probe foreground fill = ffffffff
 D/Drawables: shadow below darker=true above shaded=true far clear=true card=ffffffff gray=true
 D/Drawables: shadow colored red=true
 D/Drawables: node shadow accelerated=true outside z=ffffffff in z darker=true
