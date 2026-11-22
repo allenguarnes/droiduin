@@ -1,4 +1,4 @@
-//! `android.opengl.GLES20/30/31/32/31Ext` and `GLUtils` natives: the app's GLES calls go
+//! `android.opengl.GLES10/10Ext/11/11Ext/20/30/31/32/31Ext` and `GLUtils` natives: the app's GLES calls go
 //! straight to the host driver, on whichever thread has the app's EGL context current.
 //!
 //! Entry points are resolved on first call ([`Proc`]): `dlsym` in the host `libGLESv2`, else
@@ -85,7 +85,11 @@ fn resolve(name: &CStr) -> *mut c_void {
 /// Binds the GLES classes present on the classpath.
 pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     type Table = fn() -> Vec<NativeMethod>;
-    let classes: [(&str, Table); 5] = [
+    let classes: [(&str, Table); 9] = [
+        ("android/opengl/GLES10", gles::gles10),
+        ("android/opengl/GLES10Ext", gles::gles10ext),
+        ("android/opengl/GLES11", gles::gles11),
+        ("android/opengl/GLES11Ext", gles::gles11ext),
         ("android/opengl/GLES20", gles::gles20),
         ("android/opengl/GLES30", gles::gles30),
         ("android/opengl/GLES31", gles::gles31),

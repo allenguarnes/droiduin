@@ -3,7 +3,11 @@ package javax.microedition.khronos.egl;
 import android.opengl.EGL14;
 
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
+import java.util.Optional;
 
 import javax.microedition.khronos.opengles.GL;
 import javax.microedition.khronos.opengles.GL10;
@@ -18,8 +22,9 @@ import javax.microedition.khronos.opengles.GL11ExtensionPack;
  * EGL14 ones; the "no object" values are the {@link EGL10} singletons, which apps compare
  * by identity.
  *
- * <p>{@link EGLContext#getGL} gives a {@link GL10} whose GLES 1.x calls throw
- * {@code NotImplemented}: apps that render with {@code GLES20} and up ignore it.
+ * <p>{@link EGLContext#getGL} gives a {@link GL10} (and GL11, extensions) whose calls go to the
+ * static {@code android.opengl.GLES10/11} bindings of the same name, as AOSP's
+ * {@code GLImpl} goes to the same native functions.
  */
 final class EglImpl implements EGL11 {
     static final Ctx NO_CONTEXT = new Ctx(EGL14.EGL_NO_CONTEXT);
@@ -107,7 +112,35 @@ final class EglImpl implements EGL11 {
         }
     }
 
-    /** A GL10 whose GLES 1.x calls are not implemented. */
+    /**
+     * The static binding each GL interface method forwards to: the same name and parameters in
+     * GLES11 (which inherits GLES10's), GLES11Ext or GLES10Ext; GL11ExtensionPack's unsuffixed
+     * names are GLES11Ext's {@code OES} ones. Null when there is none.
+     */
+    private static final java.util.concurrent.ConcurrentHashMap<Method, Optional<Method>>
+            TARGETS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static Optional<Method> target(Method m) {
+        Class<?>[] types = m.getParameterTypes();
+        for (Class<?> c : new Class<?>[] {android.opengl.GLES11.class,
+                android.opengl.GLES11Ext.class, android.opengl.GLES10Ext.class}) {
+            for (String name : new String[] {m.getName(), m.getName() + "OES"}) {
+                try {
+                    Method t = c.getMethod(name, types);
+                    if (Modifier.isStatic(t.getModifiers())
+                            && t.getReturnType() == m.getReturnType()) {
+                        return Optional.of(t);
+                    }
+                } catch (NoSuchMethodException e) {
+                    // next candidate
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    // ponytail: reflective forwarding (a cached Method.invoke per call, boxed arguments);
+    // generate a GL10 implementation with direct calls if a GLES 1.x app is GL-call bound.
     private static GL gl10() {
         InvocationHandler h = (proxy, method, args) -> {
             switch (method.getName()) {
@@ -116,9 +149,15 @@ final class EglImpl implements EGL11 {
                 case "equals":
                     return proxy == args[0];
                 case "toString":
-                    return "GL10(GLES 1.x unsupported)";
+                    return "GL10";
                 default:
-                    throw new droiduin.NotImplemented("GLES 1.x: " + method.getName());
+                    Method t = TARGETS.computeIfAbsent(method, EglImpl::target).orElseThrow(
+                            () -> new droiduin.NotImplemented("GLES 1.x: " + method.getName()));
+                    try {
+                        return t.invoke(null, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
             }
         };
         return (GL) Proxy.newProxyInstance(GL10.class.getClassLoader(), new Class<?>[] {

@@ -30,7 +30,7 @@ import javax.microedition.khronos.opengles.GL10;
  * textured from an orange (#ff9800) Bitmap uploaded with GLUtils, then reads its center and
  * corner pixels back with glReadPixels and logs them. Space hides the SurfaceView (its
  * surface is destroyed) and the GLSurfaceView moves up into its place. With -Dgl.texture=1 it
- * opens {@link TextureActivity} instead.
+ * opens {@link TextureActivity} instead, with -Dgl.es1=1 {@link Gles1Activity}.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Gl";
@@ -41,6 +41,11 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         if (System.getProperty("gl.texture") != null) {
             startActivity(new Intent(this, TextureActivity.class));
+            finish();
+            return;
+        }
+        if (System.getProperty("gl.es1") != null) {
+            startActivity(new Intent(this, Gles1Activity.class));
             finish();
             return;
         }

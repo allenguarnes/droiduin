@@ -10,5 +10,6 @@
             </intent-filter>
         </activity>
         <activity android:name=".TextureActivity" />
+        <activity android:name=".Gles1Activity" />
     </application>
 </manifest>

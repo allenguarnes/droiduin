@@ -13,13 +13,7637 @@ use std::ffi::c_void;
 
 use jni::{
     NativeMethod,
-    sys::{jboolean, jclass, jfloat, jint, jlong, jobject},
+    sys::{jboolean, jbyte, jclass, jfloat, jint, jlong, jobject, jshort},
 };
 
 use super::{
     Proc,
     args::{self, Env},
 };
+
+extern "system" fn gles10_glActiveTexture_0(env: Env, _: jclass, texture: jint) {
+    static F: Proc = Proc::new(c"glActiveTexture");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glActiveTexture` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(texture as u32) };
+}
+
+extern "system" fn gles10_glAlphaFunc_1(env: Env, _: jclass, func: jint, ref_: jfloat) {
+    static F: Proc = Proc::new(c"glAlphaFunc");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glAlphaFunc` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(func as u32, ref_ as f32) };
+}
+
+extern "system" fn gles10_glAlphaFuncx_2(env: Env, _: jclass, func: jint, ref_: jint) {
+    static F: Proc = Proc::new(c"glAlphaFuncx");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glAlphaFuncx` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(func as u32, ref_ as i32) };
+}
+
+extern "system" fn gles10_glBindTexture_3(env: Env, _: jclass, target: jint, texture: jint) {
+    static F: Proc = Proc::new(c"glBindTexture");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glBindTexture` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, texture as u32) };
+}
+
+extern "system" fn gles10_glBlendFunc_4(env: Env, _: jclass, sfactor: jint, dfactor: jint) {
+    static F: Proc = Proc::new(c"glBlendFunc");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glBlendFunc` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(sfactor as u32, dfactor as u32) };
+}
+
+extern "system" fn gles10_glClear_5(env: Env, _: jclass, mask: jint) {
+    static F: Proc = Proc::new(c"glClear");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glClear` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(mask as u32) };
+}
+
+extern "system" fn gles10_glClearColor_6(
+    env: Env,
+    _: jclass,
+    red: jfloat,
+    green: jfloat,
+    blue: jfloat,
+    alpha: jfloat,
+) {
+    static F: Proc = Proc::new(c"glClearColor");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32, f32, f32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glClearColor` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(red as f32, green as f32, blue as f32, alpha as f32) };
+}
+
+extern "system" fn gles10_glClearColorx_7(
+    env: Env,
+    _: jclass,
+    red: jint,
+    green: jint,
+    blue: jint,
+    alpha: jint,
+) {
+    static F: Proc = Proc::new(c"glClearColorx");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glClearColorx` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(red as i32, green as i32, blue as i32, alpha as i32) };
+}
+
+extern "system" fn gles10_glClearDepthf_8(env: Env, _: jclass, depth: jfloat) {
+    static F: Proc = Proc::new(c"glClearDepthf");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glClearDepthf` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(depth as f32) };
+}
+
+extern "system" fn gles10_glClearDepthx_9(env: Env, _: jclass, depth: jint) {
+    static F: Proc = Proc::new(c"glClearDepthx");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glClearDepthx` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(depth as i32) };
+}
+
+extern "system" fn gles10_glClearStencil_10(env: Env, _: jclass, s: jint) {
+    static F: Proc = Proc::new(c"glClearStencil");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glClearStencil` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(s as i32) };
+}
+
+extern "system" fn gles10_glClientActiveTexture_11(env: Env, _: jclass, texture: jint) {
+    static F: Proc = Proc::new(c"glClientActiveTexture");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glClientActiveTexture` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(texture as u32) };
+}
+
+extern "system" fn gles10_glColor4f_12(
+    env: Env,
+    _: jclass,
+    red: jfloat,
+    green: jfloat,
+    blue: jfloat,
+    alpha: jfloat,
+) {
+    static F: Proc = Proc::new(c"glColor4f");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32, f32, f32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glColor4f` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(red as f32, green as f32, blue as f32, alpha as f32) };
+}
+
+extern "system" fn gles10_glColor4x_13(
+    env: Env,
+    _: jclass,
+    red: jint,
+    green: jint,
+    blue: jint,
+    alpha: jint,
+) {
+    static F: Proc = Proc::new(c"glColor4x");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glColor4x` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(red as i32, green as i32, blue as i32, alpha as i32) };
+}
+
+extern "system" fn gles10_glColorMask_14(
+    env: Env,
+    _: jclass,
+    red: jboolean,
+    green: jboolean,
+    blue: jboolean,
+    alpha: jboolean,
+) {
+    static F: Proc = Proc::new(c"glColorMask");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u8, u8, u8, u8)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glColorMask` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(red as u8, green as u8, blue as u8, alpha as u8) };
+}
+
+extern "system" fn gles10_glColorPointerBounds_15(
+    env: Env,
+    _: jclass,
+    size: jint,
+    type_: jint,
+    stride: jint,
+    pointer: jobject,
+    _remaining: jint,
+) {
+    static F: Proc = Proc::new(c"glColorPointer");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, u32, i32, *mut c_void)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: as above; `pointer` is a local reference of this call.
+    let Some(pointer) = (unsafe { args::buffer(env, pointer, "pointer", false, true) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut pointer = unsafe { pointer.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glColorPointer` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(size as i32, type_ as u32, stride as i32, pointer.ptr()) };
+}
+
+extern "system" fn gles10_glCompressedTexImage2D_16(
+    env: Env,
+    _: jclass,
+    target: jint,
+    level: jint,
+    internalformat: jint,
+    width: jint,
+    height: jint,
+    border: jint,
+    imageSize: jint,
+    data: jobject,
+) {
+    static F: Proc = Proc::new(c"glCompressedTexImage2D");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe {
+        F.get::<unsafe extern "C" fn(u32, i32, u32, i32, i32, i32, i32, *mut c_void)>(env)
+    }) else {
+        return;
+    };
+    // SAFETY: as above; `data` is a local reference of this call.
+    let Some(data) = (unsafe { args::buffer(env, data, "data", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut data = unsafe { data.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glCompressedTexImage2D` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            target as u32,
+            level as i32,
+            internalformat as u32,
+            width as i32,
+            height as i32,
+            border as i32,
+            imageSize as i32,
+            data.ptr(),
+        )
+    };
+}
+
+extern "system" fn gles10_glCompressedTexSubImage2D_17(
+    env: Env,
+    _: jclass,
+    target: jint,
+    level: jint,
+    xoffset: jint,
+    yoffset: jint,
+    width: jint,
+    height: jint,
+    format: jint,
+    imageSize: jint,
+    data: jobject,
+) {
+    static F: Proc = Proc::new(c"glCompressedTexSubImage2D");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe {
+        F.get::<unsafe extern "C" fn(u32, i32, i32, i32, i32, i32, u32, i32, *mut c_void)>(env)
+    }) else {
+        return;
+    };
+    // SAFETY: as above; `data` is a local reference of this call.
+    let Some(data) = (unsafe { args::buffer(env, data, "data", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut data = unsafe { data.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glCompressedTexSubImage2D` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            target as u32,
+            level as i32,
+            xoffset as i32,
+            yoffset as i32,
+            width as i32,
+            height as i32,
+            format as u32,
+            imageSize as i32,
+            data.ptr(),
+        )
+    };
+}
+
+extern "system" fn gles10_glCopyTexImage2D_18(
+    env: Env,
+    _: jclass,
+    target: jint,
+    level: jint,
+    internalformat: jint,
+    x: jint,
+    y: jint,
+    width: jint,
+    height: jint,
+    border: jint,
+) {
+    static F: Proc = Proc::new(c"glCopyTexImage2D");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) =
+        (unsafe { F.get::<unsafe extern "C" fn(u32, i32, u32, i32, i32, i32, i32, i32)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glCopyTexImage2D` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            target as u32,
+            level as i32,
+            internalformat as u32,
+            x as i32,
+            y as i32,
+            width as i32,
+            height as i32,
+            border as i32,
+        )
+    };
+}
+
+extern "system" fn gles10_glCopyTexSubImage2D_19(
+    env: Env,
+    _: jclass,
+    target: jint,
+    level: jint,
+    xoffset: jint,
+    yoffset: jint,
+    x: jint,
+    y: jint,
+    width: jint,
+    height: jint,
+) {
+    static F: Proc = Proc::new(c"glCopyTexSubImage2D");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) =
+        (unsafe { F.get::<unsafe extern "C" fn(u32, i32, i32, i32, i32, i32, i32, i32)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glCopyTexSubImage2D` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            target as u32,
+            level as i32,
+            xoffset as i32,
+            yoffset as i32,
+            x as i32,
+            y as i32,
+            width as i32,
+            height as i32,
+        )
+    };
+}
+
+extern "system" fn gles10_glCullFace_20(env: Env, _: jclass, mode: jint) {
+    static F: Proc = Proc::new(c"glCullFace");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glCullFace` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(mode as u32) };
+}
+
+extern "system" fn gles10_glDeleteTextures_21(
+    env: Env,
+    _: jclass,
+    n: jint,
+    textures: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glDeleteTextures");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `textures` is a local reference of this call.
+    let Some(textures) = (unsafe { args::array(env, textures, offset, 4, "textures", false) })
+    else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { textures.check(env, (n as i64) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut textures = unsafe { textures.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glDeleteTextures` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(n as i32, textures.ptr()) };
+}
+
+extern "system" fn gles10_glDeleteTextures_22(env: Env, _: jclass, n: jint, textures: jobject) {
+    static F: Proc = Proc::new(c"glDeleteTextures");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `textures` is a local reference of this call.
+    let Some(textures) = (unsafe { args::buffer(env, textures, "textures", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { textures.check(env, (n as i64) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut textures = unsafe { textures.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glDeleteTextures` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(n as i32, textures.ptr()) };
+}
+
+extern "system" fn gles10_glDepthFunc_23(env: Env, _: jclass, func: jint) {
+    static F: Proc = Proc::new(c"glDepthFunc");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glDepthFunc` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(func as u32) };
+}
+
+extern "system" fn gles10_glDepthMask_24(env: Env, _: jclass, flag: jboolean) {
+    static F: Proc = Proc::new(c"glDepthMask");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u8)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glDepthMask` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(flag as u8) };
+}
+
+extern "system" fn gles10_glDepthRangef_25(env: Env, _: jclass, zNear: jfloat, zFar: jfloat) {
+    static F: Proc = Proc::new(c"glDepthRangef");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glDepthRangef` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(zNear as f32, zFar as f32) };
+}
+
+extern "system" fn gles10_glDepthRangex_26(env: Env, _: jclass, zNear: jint, zFar: jint) {
+    static F: Proc = Proc::new(c"glDepthRangex");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glDepthRangex` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(zNear as i32, zFar as i32) };
+}
+
+extern "system" fn gles10_glDisable_27(env: Env, _: jclass, cap: jint) {
+    static F: Proc = Proc::new(c"glDisable");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glDisable` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(cap as u32) };
+}
+
+extern "system" fn gles10_glDisableClientState_28(env: Env, _: jclass, array: jint) {
+    static F: Proc = Proc::new(c"glDisableClientState");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glDisableClientState` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(array as u32) };
+}
+
+extern "system" fn gles10_glDrawArrays_29(
+    env: Env,
+    _: jclass,
+    mode: jint,
+    first: jint,
+    count: jint,
+) {
+    static F: Proc = Proc::new(c"glDrawArrays");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glDrawArrays` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(mode as u32, first as i32, count as i32) };
+}
+
+extern "system" fn gles10_glDrawElements_30(
+    env: Env,
+    _: jclass,
+    mode: jint,
+    count: jint,
+    type_: jint,
+    indices: jobject,
+) {
+    static F: Proc = Proc::new(c"glDrawElements");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32, u32, *mut c_void)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: as above; `indices` is a local reference of this call.
+    let Some(indices) = (unsafe { args::buffer(env, indices, "indices", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe {
+        indices.check(
+            env,
+            (count as i64) * 1,
+            c"java/lang/ArrayIndexOutOfBoundsException",
+        )
+    } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut indices = unsafe { indices.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glDrawElements` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(mode as u32, count as i32, type_ as u32, indices.ptr()) };
+}
+
+extern "system" fn gles10_glEnable_31(env: Env, _: jclass, cap: jint) {
+    static F: Proc = Proc::new(c"glEnable");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glEnable` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(cap as u32) };
+}
+
+extern "system" fn gles10_glEnableClientState_32(env: Env, _: jclass, array: jint) {
+    static F: Proc = Proc::new(c"glEnableClientState");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glEnableClientState` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(array as u32) };
+}
+
+extern "system" fn gles10_glFinish_33(env: Env, _: jclass) {
+    static F: Proc = Proc::new(c"glFinish");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn()>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glFinish` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f() };
+}
+
+extern "system" fn gles10_glFlush_34(env: Env, _: jclass) {
+    static F: Proc = Proc::new(c"glFlush");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn()>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glFlush` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f() };
+}
+
+extern "system" fn gles10_glFogf_35(env: Env, _: jclass, pname: jint, param: jfloat) {
+    static F: Proc = Proc::new(c"glFogf");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glFogf` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, param as f32) };
+}
+
+extern "system" fn gles10_glFogfv_36(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glFogfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glFogfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glFogfv_37(env: Env, _: jclass, pname: jint, params: jobject) {
+    static F: Proc = Proc::new(c"glFogfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glFogfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glFogx_38(env: Env, _: jclass, pname: jint, param: jint) {
+    static F: Proc = Proc::new(c"glFogx");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glFogx` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, param as i32) };
+}
+
+extern "system" fn gles10_glFogxv_39(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glFogxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glFogxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glFogxv_40(env: Env, _: jclass, pname: jint, params: jobject) {
+    static F: Proc = Proc::new(c"glFogxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glFogxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glFrontFace_41(env: Env, _: jclass, mode: jint) {
+    static F: Proc = Proc::new(c"glFrontFace");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glFrontFace` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(mode as u32) };
+}
+
+extern "system" fn gles10_glFrustumf_42(
+    env: Env,
+    _: jclass,
+    left: jfloat,
+    right: jfloat,
+    bottom: jfloat,
+    top: jfloat,
+    zNear: jfloat,
+    zFar: jfloat,
+) {
+    static F: Proc = Proc::new(c"glFrustumf");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32, f32, f32, f32, f32, f32)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glFrustumf` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            left as f32,
+            right as f32,
+            bottom as f32,
+            top as f32,
+            zNear as f32,
+            zFar as f32,
+        )
+    };
+}
+
+extern "system" fn gles10_glFrustumx_43(
+    env: Env,
+    _: jclass,
+    left: jint,
+    right: jint,
+    bottom: jint,
+    top: jint,
+    zNear: jint,
+    zFar: jint,
+) {
+    static F: Proc = Proc::new(c"glFrustumx");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32, i32, i32, i32)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glFrustumx` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            left as i32,
+            right as i32,
+            bottom as i32,
+            top as i32,
+            zNear as i32,
+            zFar as i32,
+        )
+    };
+}
+
+extern "system" fn gles10_glGenTextures_44(
+    env: Env,
+    _: jclass,
+    n: jint,
+    textures: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGenTextures");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `textures` is a local reference of this call.
+    let Some(textures) = (unsafe { args::array(env, textures, offset, 4, "textures", false) })
+    else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { textures.check(env, (n as i64) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut textures = unsafe { textures.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGenTextures` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(n as i32, textures.ptr()) };
+}
+
+extern "system" fn gles10_glGenTextures_45(env: Env, _: jclass, n: jint, textures: jobject) {
+    static F: Proc = Proc::new(c"glGenTextures");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `textures` is a local reference of this call.
+    let Some(textures) = (unsafe { args::buffer(env, textures, "textures", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { textures.check(env, (n as i64) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut textures = unsafe { textures.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGenTextures` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(n as i32, textures.ptr()) };
+}
+
+extern "system" fn gles10_glGetError_46(env: Env, _: jclass) -> jint {
+    static F: Proc = Proc::new(c"glGetError");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn() -> u32>(env) }) else {
+        return Default::default();
+    };
+    // SAFETY: the arguments are converted as the C prototype `glGetError` takes them, and every pointer is pinned and size-checked above.
+    let r = unsafe { f() };
+    r as jint
+}
+
+extern "system" fn gles10_glGetIntegerv_47(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetIntegerv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetIntegerv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glGetIntegerv_48(env: Env, _: jclass, pname: jint, params: jobject) {
+    static F: Proc = Proc::new(c"glGetIntegerv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetIntegerv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glHint_50(env: Env, _: jclass, target: jint, mode: jint) {
+    static F: Proc = Proc::new(c"glHint");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glHint` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, mode as u32) };
+}
+
+extern "system" fn gles10_glLightModelf_51(env: Env, _: jclass, pname: jint, param: jfloat) {
+    static F: Proc = Proc::new(c"glLightModelf");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glLightModelf` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, param as f32) };
+}
+
+extern "system" fn gles10_glLightModelfv_52(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glLightModelfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLightModelfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glLightModelfv_53(env: Env, _: jclass, pname: jint, params: jobject) {
+    static F: Proc = Proc::new(c"glLightModelfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLightModelfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glLightModelx_54(env: Env, _: jclass, pname: jint, param: jint) {
+    static F: Proc = Proc::new(c"glLightModelx");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glLightModelx` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, param as i32) };
+}
+
+extern "system" fn gles10_glLightModelxv_55(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glLightModelxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLightModelxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glLightModelxv_56(env: Env, _: jclass, pname: jint, params: jobject) {
+    static F: Proc = Proc::new(c"glLightModelxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLightModelxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glLightf_57(
+    env: Env,
+    _: jclass,
+    light: jint,
+    pname: jint,
+    param: jfloat,
+) {
+    static F: Proc = Proc::new(c"glLightf");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glLightf` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(light as u32, pname as u32, param as f32) };
+}
+
+extern "system" fn gles10_glLightfv_58(
+    env: Env,
+    _: jclass,
+    light: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glLightfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLightfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(light as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glLightfv_59(
+    env: Env,
+    _: jclass,
+    light: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glLightfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLightfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(light as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glLightx_60(env: Env, _: jclass, light: jint, pname: jint, param: jint) {
+    static F: Proc = Proc::new(c"glLightx");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glLightx` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(light as u32, pname as u32, param as i32) };
+}
+
+extern "system" fn gles10_glLightxv_61(
+    env: Env,
+    _: jclass,
+    light: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glLightxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLightxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(light as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glLightxv_62(
+    env: Env,
+    _: jclass,
+    light: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glLightxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLightxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(light as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glLineWidth_63(env: Env, _: jclass, width: jfloat) {
+    static F: Proc = Proc::new(c"glLineWidth");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glLineWidth` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(width as f32) };
+}
+
+extern "system" fn gles10_glLineWidthx_64(env: Env, _: jclass, width: jint) {
+    static F: Proc = Proc::new(c"glLineWidthx");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glLineWidthx` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(width as i32) };
+}
+
+extern "system" fn gles10_glLoadIdentity_65(env: Env, _: jclass) {
+    static F: Proc = Proc::new(c"glLoadIdentity");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn()>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glLoadIdentity` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f() };
+}
+
+extern "system" fn gles10_glLoadMatrixf_66(env: Env, _: jclass, m: jobject, offset: jint) {
+    static F: Proc = Proc::new(c"glLoadMatrixf");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `m` is a local reference of this call.
+    let Some(m) = (unsafe { args::array(env, m, offset, 4, "m", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { m.check(env, (16) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut m = unsafe { m.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLoadMatrixf` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(m.ptr()) };
+}
+
+extern "system" fn gles10_glLoadMatrixf_67(env: Env, _: jclass, m: jobject) {
+    static F: Proc = Proc::new(c"glLoadMatrixf");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `m` is a local reference of this call.
+    let Some(m) = (unsafe { args::buffer(env, m, "m", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { m.check(env, (16) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut m = unsafe { m.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLoadMatrixf` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(m.ptr()) };
+}
+
+extern "system" fn gles10_glLoadMatrixx_68(env: Env, _: jclass, m: jobject, offset: jint) {
+    static F: Proc = Proc::new(c"glLoadMatrixx");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `m` is a local reference of this call.
+    let Some(m) = (unsafe { args::array(env, m, offset, 4, "m", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { m.check(env, (16) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut m = unsafe { m.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLoadMatrixx` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(m.ptr()) };
+}
+
+extern "system" fn gles10_glLoadMatrixx_69(env: Env, _: jclass, m: jobject) {
+    static F: Proc = Proc::new(c"glLoadMatrixx");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `m` is a local reference of this call.
+    let Some(m) = (unsafe { args::buffer(env, m, "m", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { m.check(env, (16) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut m = unsafe { m.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLoadMatrixx` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(m.ptr()) };
+}
+
+extern "system" fn gles10_glLogicOp_70(env: Env, _: jclass, opcode: jint) {
+    static F: Proc = Proc::new(c"glLogicOp");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glLogicOp` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(opcode as u32) };
+}
+
+extern "system" fn gles10_glMaterialf_71(
+    env: Env,
+    _: jclass,
+    face: jint,
+    pname: jint,
+    param: jfloat,
+) {
+    static F: Proc = Proc::new(c"glMaterialf");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glMaterialf` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(face as u32, pname as u32, param as f32) };
+}
+
+extern "system" fn gles10_glMaterialfv_72(
+    env: Env,
+    _: jclass,
+    face: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glMaterialfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glMaterialfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(face as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glMaterialfv_73(
+    env: Env,
+    _: jclass,
+    face: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glMaterialfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glMaterialfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(face as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glMaterialx_74(
+    env: Env,
+    _: jclass,
+    face: jint,
+    pname: jint,
+    param: jint,
+) {
+    static F: Proc = Proc::new(c"glMaterialx");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glMaterialx` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(face as u32, pname as u32, param as i32) };
+}
+
+extern "system" fn gles10_glMaterialxv_75(
+    env: Env,
+    _: jclass,
+    face: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glMaterialxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glMaterialxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(face as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glMaterialxv_76(
+    env: Env,
+    _: jclass,
+    face: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glMaterialxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glMaterialxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(face as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glMatrixMode_77(env: Env, _: jclass, mode: jint) {
+    static F: Proc = Proc::new(c"glMatrixMode");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glMatrixMode` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(mode as u32) };
+}
+
+extern "system" fn gles10_glMultMatrixf_78(env: Env, _: jclass, m: jobject, offset: jint) {
+    static F: Proc = Proc::new(c"glMultMatrixf");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `m` is a local reference of this call.
+    let Some(m) = (unsafe { args::array(env, m, offset, 4, "m", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { m.check(env, (16) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut m = unsafe { m.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glMultMatrixf` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(m.ptr()) };
+}
+
+extern "system" fn gles10_glMultMatrixf_79(env: Env, _: jclass, m: jobject) {
+    static F: Proc = Proc::new(c"glMultMatrixf");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `m` is a local reference of this call.
+    let Some(m) = (unsafe { args::buffer(env, m, "m", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { m.check(env, (16) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut m = unsafe { m.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glMultMatrixf` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(m.ptr()) };
+}
+
+extern "system" fn gles10_glMultMatrixx_80(env: Env, _: jclass, m: jobject, offset: jint) {
+    static F: Proc = Proc::new(c"glMultMatrixx");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `m` is a local reference of this call.
+    let Some(m) = (unsafe { args::array(env, m, offset, 4, "m", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { m.check(env, (16) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut m = unsafe { m.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glMultMatrixx` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(m.ptr()) };
+}
+
+extern "system" fn gles10_glMultMatrixx_81(env: Env, _: jclass, m: jobject) {
+    static F: Proc = Proc::new(c"glMultMatrixx");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `m` is a local reference of this call.
+    let Some(m) = (unsafe { args::buffer(env, m, "m", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { m.check(env, (16) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut m = unsafe { m.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glMultMatrixx` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(m.ptr()) };
+}
+
+extern "system" fn gles10_glMultiTexCoord4f_82(
+    env: Env,
+    _: jclass,
+    target: jint,
+    s: jfloat,
+    t: jfloat,
+    r_: jfloat,
+    q: jfloat,
+) {
+    static F: Proc = Proc::new(c"glMultiTexCoord4f");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, f32, f32, f32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glMultiTexCoord4f` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, s as f32, t as f32, r_ as f32, q as f32) };
+}
+
+extern "system" fn gles10_glMultiTexCoord4x_83(
+    env: Env,
+    _: jclass,
+    target: jint,
+    s: jint,
+    t: jint,
+    r_: jint,
+    q: jint,
+) {
+    static F: Proc = Proc::new(c"glMultiTexCoord4x");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32, i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glMultiTexCoord4x` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, s as i32, t as i32, r_ as i32, q as i32) };
+}
+
+extern "system" fn gles10_glNormal3f_84(env: Env, _: jclass, nx: jfloat, ny: jfloat, nz: jfloat) {
+    static F: Proc = Proc::new(c"glNormal3f");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32, f32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glNormal3f` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(nx as f32, ny as f32, nz as f32) };
+}
+
+extern "system" fn gles10_glNormal3x_85(env: Env, _: jclass, nx: jint, ny: jint, nz: jint) {
+    static F: Proc = Proc::new(c"glNormal3x");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glNormal3x` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(nx as i32, ny as i32, nz as i32) };
+}
+
+extern "system" fn gles10_glNormalPointerBounds_86(
+    env: Env,
+    _: jclass,
+    type_: jint,
+    stride: jint,
+    pointer: jobject,
+    _remaining: jint,
+) {
+    static F: Proc = Proc::new(c"glNormalPointer");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `pointer` is a local reference of this call.
+    let Some(pointer) = (unsafe { args::buffer(env, pointer, "pointer", false, true) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut pointer = unsafe { pointer.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glNormalPointer` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(type_ as u32, stride as i32, pointer.ptr()) };
+}
+
+extern "system" fn gles10_glOrthof_87(
+    env: Env,
+    _: jclass,
+    left: jfloat,
+    right: jfloat,
+    bottom: jfloat,
+    top: jfloat,
+    zNear: jfloat,
+    zFar: jfloat,
+) {
+    static F: Proc = Proc::new(c"glOrthof");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32, f32, f32, f32, f32, f32)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glOrthof` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            left as f32,
+            right as f32,
+            bottom as f32,
+            top as f32,
+            zNear as f32,
+            zFar as f32,
+        )
+    };
+}
+
+extern "system" fn gles10_glOrthox_88(
+    env: Env,
+    _: jclass,
+    left: jint,
+    right: jint,
+    bottom: jint,
+    top: jint,
+    zNear: jint,
+    zFar: jint,
+) {
+    static F: Proc = Proc::new(c"glOrthox");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32, i32, i32, i32)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glOrthox` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            left as i32,
+            right as i32,
+            bottom as i32,
+            top as i32,
+            zNear as i32,
+            zFar as i32,
+        )
+    };
+}
+
+extern "system" fn gles10_glPixelStorei_89(env: Env, _: jclass, pname: jint, param: jint) {
+    static F: Proc = Proc::new(c"glPixelStorei");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glPixelStorei` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, param as i32) };
+}
+
+extern "system" fn gles10_glPointSize_90(env: Env, _: jclass, size: jfloat) {
+    static F: Proc = Proc::new(c"glPointSize");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glPointSize` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(size as f32) };
+}
+
+extern "system" fn gles10_glPointSizex_91(env: Env, _: jclass, size: jint) {
+    static F: Proc = Proc::new(c"glPointSizex");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glPointSizex` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(size as i32) };
+}
+
+extern "system" fn gles10_glPolygonOffset_92(env: Env, _: jclass, factor: jfloat, units: jfloat) {
+    static F: Proc = Proc::new(c"glPolygonOffset");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glPolygonOffset` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(factor as f32, units as f32) };
+}
+
+extern "system" fn gles10_glPolygonOffsetx_93(env: Env, _: jclass, factor: jint, units: jint) {
+    static F: Proc = Proc::new(c"glPolygonOffsetx");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glPolygonOffsetx` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(factor as i32, units as i32) };
+}
+
+extern "system" fn gles10_glPopMatrix_94(env: Env, _: jclass) {
+    static F: Proc = Proc::new(c"glPopMatrix");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn()>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glPopMatrix` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f() };
+}
+
+extern "system" fn gles10_glPushMatrix_95(env: Env, _: jclass) {
+    static F: Proc = Proc::new(c"glPushMatrix");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn()>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glPushMatrix` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f() };
+}
+
+extern "system" fn gles10_glReadPixels_96(
+    env: Env,
+    _: jclass,
+    x: jint,
+    y: jint,
+    width: jint,
+    height: jint,
+    format: jint,
+    type_: jint,
+    pixels: jobject,
+) {
+    static F: Proc = Proc::new(c"glReadPixels");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) =
+        (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32, i32, u32, u32, *mut c_void)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: as above; `pixels` is a local reference of this call.
+    let Some(pixels) = (unsafe { args::buffer(env, pixels, "pixels", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { pixels.check(env, (1) * 1, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut pixels = unsafe { pixels.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glReadPixels` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            x as i32,
+            y as i32,
+            width as i32,
+            height as i32,
+            format as u32,
+            type_ as u32,
+            pixels.ptr(),
+        )
+    };
+}
+
+extern "system" fn gles10_glRotatef_97(
+    env: Env,
+    _: jclass,
+    angle: jfloat,
+    x: jfloat,
+    y: jfloat,
+    z: jfloat,
+) {
+    static F: Proc = Proc::new(c"glRotatef");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32, f32, f32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glRotatef` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(angle as f32, x as f32, y as f32, z as f32) };
+}
+
+extern "system" fn gles10_glRotatex_98(
+    env: Env,
+    _: jclass,
+    angle: jint,
+    x: jint,
+    y: jint,
+    z: jint,
+) {
+    static F: Proc = Proc::new(c"glRotatex");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glRotatex` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(angle as i32, x as i32, y as i32, z as i32) };
+}
+
+extern "system" fn gles10_glSampleCoverage_99(
+    env: Env,
+    _: jclass,
+    value: jfloat,
+    invert: jboolean,
+) {
+    static F: Proc = Proc::new(c"glSampleCoverage");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32, u8)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glSampleCoverage` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(value as f32, invert as u8) };
+}
+
+extern "system" fn gles10_glSampleCoveragex_100(
+    env: Env,
+    _: jclass,
+    value: jint,
+    invert: jboolean,
+) {
+    static F: Proc = Proc::new(c"glSampleCoveragex");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, u8)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glSampleCoveragex` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(value as i32, invert as u8) };
+}
+
+extern "system" fn gles10_glScalef_101(env: Env, _: jclass, x: jfloat, y: jfloat, z: jfloat) {
+    static F: Proc = Proc::new(c"glScalef");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32, f32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glScalef` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(x as f32, y as f32, z as f32) };
+}
+
+extern "system" fn gles10_glScalex_102(env: Env, _: jclass, x: jint, y: jint, z: jint) {
+    static F: Proc = Proc::new(c"glScalex");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glScalex` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(x as i32, y as i32, z as i32) };
+}
+
+extern "system" fn gles10_glScissor_103(
+    env: Env,
+    _: jclass,
+    x: jint,
+    y: jint,
+    width: jint,
+    height: jint,
+) {
+    static F: Proc = Proc::new(c"glScissor");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glScissor` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(x as i32, y as i32, width as i32, height as i32) };
+}
+
+extern "system" fn gles10_glShadeModel_104(env: Env, _: jclass, mode: jint) {
+    static F: Proc = Proc::new(c"glShadeModel");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glShadeModel` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(mode as u32) };
+}
+
+extern "system" fn gles10_glStencilFunc_105(
+    env: Env,
+    _: jclass,
+    func: jint,
+    ref_: jint,
+    mask: jint,
+) {
+    static F: Proc = Proc::new(c"glStencilFunc");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32, u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glStencilFunc` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(func as u32, ref_ as i32, mask as u32) };
+}
+
+extern "system" fn gles10_glStencilMask_106(env: Env, _: jclass, mask: jint) {
+    static F: Proc = Proc::new(c"glStencilMask");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glStencilMask` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(mask as u32) };
+}
+
+extern "system" fn gles10_glStencilOp_107(
+    env: Env,
+    _: jclass,
+    fail: jint,
+    zfail: jint,
+    zpass: jint,
+) {
+    static F: Proc = Proc::new(c"glStencilOp");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glStencilOp` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(fail as u32, zfail as u32, zpass as u32) };
+}
+
+extern "system" fn gles10_glTexCoordPointerBounds_108(
+    env: Env,
+    _: jclass,
+    size: jint,
+    type_: jint,
+    stride: jint,
+    pointer: jobject,
+    _remaining: jint,
+) {
+    static F: Proc = Proc::new(c"glTexCoordPointer");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, u32, i32, *mut c_void)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: as above; `pointer` is a local reference of this call.
+    let Some(pointer) = (unsafe { args::buffer(env, pointer, "pointer", false, true) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut pointer = unsafe { pointer.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexCoordPointer` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(size as i32, type_ as u32, stride as i32, pointer.ptr()) };
+}
+
+extern "system" fn gles10_glTexEnvf_109(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    param: jfloat,
+) {
+    static F: Proc = Proc::new(c"glTexEnvf");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glTexEnvf` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, param as f32) };
+}
+
+extern "system" fn gles10_glTexEnvfv_110(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glTexEnvfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexEnvfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glTexEnvfv_111(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glTexEnvfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexEnvfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glTexEnvx_112(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    param: jint,
+) {
+    static F: Proc = Proc::new(c"glTexEnvx");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glTexEnvx` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, param as i32) };
+}
+
+extern "system" fn gles10_glTexEnvxv_113(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glTexEnvxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexEnvxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glTexEnvxv_114(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glTexEnvxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexEnvxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles10_glTexImage2D_115(
+    env: Env,
+    _: jclass,
+    target: jint,
+    level: jint,
+    internalformat: jint,
+    width: jint,
+    height: jint,
+    border: jint,
+    format: jint,
+    type_: jint,
+    pixels: jobject,
+) {
+    static F: Proc = Proc::new(c"glTexImage2D");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe {
+        F.get::<unsafe extern "C" fn(u32, i32, i32, i32, i32, i32, u32, u32, *mut c_void)>(env)
+    }) else {
+        return;
+    };
+    // SAFETY: as above; `pixels` is a local reference of this call.
+    let Some(pixels) = (unsafe { args::buffer(env, pixels, "pixels", true, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut pixels = unsafe { pixels.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexImage2D` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            target as u32,
+            level as i32,
+            internalformat as i32,
+            width as i32,
+            height as i32,
+            border as i32,
+            format as u32,
+            type_ as u32,
+            pixels.ptr(),
+        )
+    };
+}
+
+extern "system" fn gles10_glTexParameterf_116(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    param: jfloat,
+) {
+    static F: Proc = Proc::new(c"glTexParameterf");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glTexParameterf` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, param as f32) };
+}
+
+extern "system" fn gles10_glTexParameterx_117(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    param: jint,
+) {
+    static F: Proc = Proc::new(c"glTexParameterx");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glTexParameterx` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, param as i32) };
+}
+
+extern "system" fn gles10_glTexSubImage2D_118(
+    env: Env,
+    _: jclass,
+    target: jint,
+    level: jint,
+    xoffset: jint,
+    yoffset: jint,
+    width: jint,
+    height: jint,
+    format: jint,
+    type_: jint,
+    pixels: jobject,
+) {
+    static F: Proc = Proc::new(c"glTexSubImage2D");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe {
+        F.get::<unsafe extern "C" fn(u32, i32, i32, i32, i32, i32, u32, u32, *mut c_void)>(env)
+    }) else {
+        return;
+    };
+    // SAFETY: as above; `pixels` is a local reference of this call.
+    let Some(pixels) = (unsafe { args::buffer(env, pixels, "pixels", true, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut pixels = unsafe { pixels.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexSubImage2D` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            target as u32,
+            level as i32,
+            xoffset as i32,
+            yoffset as i32,
+            width as i32,
+            height as i32,
+            format as u32,
+            type_ as u32,
+            pixels.ptr(),
+        )
+    };
+}
+
+extern "system" fn gles10_glTranslatef_119(env: Env, _: jclass, x: jfloat, y: jfloat, z: jfloat) {
+    static F: Proc = Proc::new(c"glTranslatef");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32, f32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glTranslatef` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(x as f32, y as f32, z as f32) };
+}
+
+extern "system" fn gles10_glTranslatex_120(env: Env, _: jclass, x: jint, y: jint, z: jint) {
+    static F: Proc = Proc::new(c"glTranslatex");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glTranslatex` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(x as i32, y as i32, z as i32) };
+}
+
+extern "system" fn gles10_glVertexPointerBounds_121(
+    env: Env,
+    _: jclass,
+    size: jint,
+    type_: jint,
+    stride: jint,
+    pointer: jobject,
+    _remaining: jint,
+) {
+    static F: Proc = Proc::new(c"glVertexPointer");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, u32, i32, *mut c_void)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: as above; `pointer` is a local reference of this call.
+    let Some(pointer) = (unsafe { args::buffer(env, pointer, "pointer", false, true) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut pointer = unsafe { pointer.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glVertexPointer` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(size as i32, type_ as u32, stride as i32, pointer.ptr()) };
+}
+
+extern "system" fn gles10_glViewport_122(
+    env: Env,
+    _: jclass,
+    x: jint,
+    y: jint,
+    width: jint,
+    height: jint,
+) {
+    static F: Proc = Proc::new(c"glViewport");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glViewport` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(x as i32, y as i32, width as i32, height as i32) };
+}
+
+/// `android.opengl.GLES10` natives.
+pub(super) fn gles10() -> Vec<NativeMethod> {
+    let m = |name: &str, sig: &str, fn_ptr: *mut c_void| NativeMethod {
+        name: name.into(),
+        sig: sig.into(),
+        fn_ptr,
+    };
+    vec![
+        m(
+            "glActiveTexture",
+            "(I)V",
+            gles10_glActiveTexture_0 as *mut c_void,
+        ),
+        m("glAlphaFunc", "(IF)V", gles10_glAlphaFunc_1 as *mut c_void),
+        m(
+            "glAlphaFuncx",
+            "(II)V",
+            gles10_glAlphaFuncx_2 as *mut c_void,
+        ),
+        m(
+            "glBindTexture",
+            "(II)V",
+            gles10_glBindTexture_3 as *mut c_void,
+        ),
+        m("glBlendFunc", "(II)V", gles10_glBlendFunc_4 as *mut c_void),
+        m("glClear", "(I)V", gles10_glClear_5 as *mut c_void),
+        m(
+            "glClearColor",
+            "(FFFF)V",
+            gles10_glClearColor_6 as *mut c_void,
+        ),
+        m(
+            "glClearColorx",
+            "(IIII)V",
+            gles10_glClearColorx_7 as *mut c_void,
+        ),
+        m(
+            "glClearDepthf",
+            "(F)V",
+            gles10_glClearDepthf_8 as *mut c_void,
+        ),
+        m(
+            "glClearDepthx",
+            "(I)V",
+            gles10_glClearDepthx_9 as *mut c_void,
+        ),
+        m(
+            "glClearStencil",
+            "(I)V",
+            gles10_glClearStencil_10 as *mut c_void,
+        ),
+        m(
+            "glClientActiveTexture",
+            "(I)V",
+            gles10_glClientActiveTexture_11 as *mut c_void,
+        ),
+        m("glColor4f", "(FFFF)V", gles10_glColor4f_12 as *mut c_void),
+        m("glColor4x", "(IIII)V", gles10_glColor4x_13 as *mut c_void),
+        m(
+            "glColorMask",
+            "(ZZZZ)V",
+            gles10_glColorMask_14 as *mut c_void,
+        ),
+        m(
+            "glColorPointerBounds",
+            "(IIILjava/nio/Buffer;I)V",
+            gles10_glColorPointerBounds_15 as *mut c_void,
+        ),
+        m(
+            "glCompressedTexImage2D",
+            "(IIIIIIILjava/nio/Buffer;)V",
+            gles10_glCompressedTexImage2D_16 as *mut c_void,
+        ),
+        m(
+            "glCompressedTexSubImage2D",
+            "(IIIIIIIILjava/nio/Buffer;)V",
+            gles10_glCompressedTexSubImage2D_17 as *mut c_void,
+        ),
+        m(
+            "glCopyTexImage2D",
+            "(IIIIIIII)V",
+            gles10_glCopyTexImage2D_18 as *mut c_void,
+        ),
+        m(
+            "glCopyTexSubImage2D",
+            "(IIIIIIII)V",
+            gles10_glCopyTexSubImage2D_19 as *mut c_void,
+        ),
+        m("glCullFace", "(I)V", gles10_glCullFace_20 as *mut c_void),
+        m(
+            "glDeleteTextures",
+            "(I[II)V",
+            gles10_glDeleteTextures_21 as *mut c_void,
+        ),
+        m(
+            "glDeleteTextures",
+            "(ILjava/nio/IntBuffer;)V",
+            gles10_glDeleteTextures_22 as *mut c_void,
+        ),
+        m("glDepthFunc", "(I)V", gles10_glDepthFunc_23 as *mut c_void),
+        m("glDepthMask", "(Z)V", gles10_glDepthMask_24 as *mut c_void),
+        m(
+            "glDepthRangef",
+            "(FF)V",
+            gles10_glDepthRangef_25 as *mut c_void,
+        ),
+        m(
+            "glDepthRangex",
+            "(II)V",
+            gles10_glDepthRangex_26 as *mut c_void,
+        ),
+        m("glDisable", "(I)V", gles10_glDisable_27 as *mut c_void),
+        m(
+            "glDisableClientState",
+            "(I)V",
+            gles10_glDisableClientState_28 as *mut c_void,
+        ),
+        m(
+            "glDrawArrays",
+            "(III)V",
+            gles10_glDrawArrays_29 as *mut c_void,
+        ),
+        m(
+            "glDrawElements",
+            "(IIILjava/nio/Buffer;)V",
+            gles10_glDrawElements_30 as *mut c_void,
+        ),
+        m("glEnable", "(I)V", gles10_glEnable_31 as *mut c_void),
+        m(
+            "glEnableClientState",
+            "(I)V",
+            gles10_glEnableClientState_32 as *mut c_void,
+        ),
+        m("glFinish", "()V", gles10_glFinish_33 as *mut c_void),
+        m("glFlush", "()V", gles10_glFlush_34 as *mut c_void),
+        m("glFogf", "(IF)V", gles10_glFogf_35 as *mut c_void),
+        m("glFogfv", "(I[FI)V", gles10_glFogfv_36 as *mut c_void),
+        m(
+            "glFogfv",
+            "(ILjava/nio/FloatBuffer;)V",
+            gles10_glFogfv_37 as *mut c_void,
+        ),
+        m("glFogx", "(II)V", gles10_glFogx_38 as *mut c_void),
+        m("glFogxv", "(I[II)V", gles10_glFogxv_39 as *mut c_void),
+        m(
+            "glFogxv",
+            "(ILjava/nio/IntBuffer;)V",
+            gles10_glFogxv_40 as *mut c_void,
+        ),
+        m("glFrontFace", "(I)V", gles10_glFrontFace_41 as *mut c_void),
+        m(
+            "glFrustumf",
+            "(FFFFFF)V",
+            gles10_glFrustumf_42 as *mut c_void,
+        ),
+        m(
+            "glFrustumx",
+            "(IIIIII)V",
+            gles10_glFrustumx_43 as *mut c_void,
+        ),
+        m(
+            "glGenTextures",
+            "(I[II)V",
+            gles10_glGenTextures_44 as *mut c_void,
+        ),
+        m(
+            "glGenTextures",
+            "(ILjava/nio/IntBuffer;)V",
+            gles10_glGenTextures_45 as *mut c_void,
+        ),
+        m("glGetError", "()I", gles10_glGetError_46 as *mut c_void),
+        m(
+            "glGetIntegerv",
+            "(I[II)V",
+            gles10_glGetIntegerv_47 as *mut c_void,
+        ),
+        m(
+            "glGetIntegerv",
+            "(ILjava/nio/IntBuffer;)V",
+            gles10_glGetIntegerv_48 as *mut c_void,
+        ),
+        m("glHint", "(II)V", gles10_glHint_50 as *mut c_void),
+        m(
+            "glLightModelf",
+            "(IF)V",
+            gles10_glLightModelf_51 as *mut c_void,
+        ),
+        m(
+            "glLightModelfv",
+            "(I[FI)V",
+            gles10_glLightModelfv_52 as *mut c_void,
+        ),
+        m(
+            "glLightModelfv",
+            "(ILjava/nio/FloatBuffer;)V",
+            gles10_glLightModelfv_53 as *mut c_void,
+        ),
+        m(
+            "glLightModelx",
+            "(II)V",
+            gles10_glLightModelx_54 as *mut c_void,
+        ),
+        m(
+            "glLightModelxv",
+            "(I[II)V",
+            gles10_glLightModelxv_55 as *mut c_void,
+        ),
+        m(
+            "glLightModelxv",
+            "(ILjava/nio/IntBuffer;)V",
+            gles10_glLightModelxv_56 as *mut c_void,
+        ),
+        m("glLightf", "(IIF)V", gles10_glLightf_57 as *mut c_void),
+        m("glLightfv", "(II[FI)V", gles10_glLightfv_58 as *mut c_void),
+        m(
+            "glLightfv",
+            "(IILjava/nio/FloatBuffer;)V",
+            gles10_glLightfv_59 as *mut c_void,
+        ),
+        m("glLightx", "(III)V", gles10_glLightx_60 as *mut c_void),
+        m("glLightxv", "(II[II)V", gles10_glLightxv_61 as *mut c_void),
+        m(
+            "glLightxv",
+            "(IILjava/nio/IntBuffer;)V",
+            gles10_glLightxv_62 as *mut c_void,
+        ),
+        m("glLineWidth", "(F)V", gles10_glLineWidth_63 as *mut c_void),
+        m(
+            "glLineWidthx",
+            "(I)V",
+            gles10_glLineWidthx_64 as *mut c_void,
+        ),
+        m(
+            "glLoadIdentity",
+            "()V",
+            gles10_glLoadIdentity_65 as *mut c_void,
+        ),
+        m(
+            "glLoadMatrixf",
+            "([FI)V",
+            gles10_glLoadMatrixf_66 as *mut c_void,
+        ),
+        m(
+            "glLoadMatrixf",
+            "(Ljava/nio/FloatBuffer;)V",
+            gles10_glLoadMatrixf_67 as *mut c_void,
+        ),
+        m(
+            "glLoadMatrixx",
+            "([II)V",
+            gles10_glLoadMatrixx_68 as *mut c_void,
+        ),
+        m(
+            "glLoadMatrixx",
+            "(Ljava/nio/IntBuffer;)V",
+            gles10_glLoadMatrixx_69 as *mut c_void,
+        ),
+        m("glLogicOp", "(I)V", gles10_glLogicOp_70 as *mut c_void),
+        m(
+            "glMaterialf",
+            "(IIF)V",
+            gles10_glMaterialf_71 as *mut c_void,
+        ),
+        m(
+            "glMaterialfv",
+            "(II[FI)V",
+            gles10_glMaterialfv_72 as *mut c_void,
+        ),
+        m(
+            "glMaterialfv",
+            "(IILjava/nio/FloatBuffer;)V",
+            gles10_glMaterialfv_73 as *mut c_void,
+        ),
+        m(
+            "glMaterialx",
+            "(III)V",
+            gles10_glMaterialx_74 as *mut c_void,
+        ),
+        m(
+            "glMaterialxv",
+            "(II[II)V",
+            gles10_glMaterialxv_75 as *mut c_void,
+        ),
+        m(
+            "glMaterialxv",
+            "(IILjava/nio/IntBuffer;)V",
+            gles10_glMaterialxv_76 as *mut c_void,
+        ),
+        m(
+            "glMatrixMode",
+            "(I)V",
+            gles10_glMatrixMode_77 as *mut c_void,
+        ),
+        m(
+            "glMultMatrixf",
+            "([FI)V",
+            gles10_glMultMatrixf_78 as *mut c_void,
+        ),
+        m(
+            "glMultMatrixf",
+            "(Ljava/nio/FloatBuffer;)V",
+            gles10_glMultMatrixf_79 as *mut c_void,
+        ),
+        m(
+            "glMultMatrixx",
+            "([II)V",
+            gles10_glMultMatrixx_80 as *mut c_void,
+        ),
+        m(
+            "glMultMatrixx",
+            "(Ljava/nio/IntBuffer;)V",
+            gles10_glMultMatrixx_81 as *mut c_void,
+        ),
+        m(
+            "glMultiTexCoord4f",
+            "(IFFFF)V",
+            gles10_glMultiTexCoord4f_82 as *mut c_void,
+        ),
+        m(
+            "glMultiTexCoord4x",
+            "(IIIII)V",
+            gles10_glMultiTexCoord4x_83 as *mut c_void,
+        ),
+        m("glNormal3f", "(FFF)V", gles10_glNormal3f_84 as *mut c_void),
+        m("glNormal3x", "(III)V", gles10_glNormal3x_85 as *mut c_void),
+        m(
+            "glNormalPointerBounds",
+            "(IILjava/nio/Buffer;I)V",
+            gles10_glNormalPointerBounds_86 as *mut c_void,
+        ),
+        m("glOrthof", "(FFFFFF)V", gles10_glOrthof_87 as *mut c_void),
+        m("glOrthox", "(IIIIII)V", gles10_glOrthox_88 as *mut c_void),
+        m(
+            "glPixelStorei",
+            "(II)V",
+            gles10_glPixelStorei_89 as *mut c_void,
+        ),
+        m("glPointSize", "(F)V", gles10_glPointSize_90 as *mut c_void),
+        m(
+            "glPointSizex",
+            "(I)V",
+            gles10_glPointSizex_91 as *mut c_void,
+        ),
+        m(
+            "glPolygonOffset",
+            "(FF)V",
+            gles10_glPolygonOffset_92 as *mut c_void,
+        ),
+        m(
+            "glPolygonOffsetx",
+            "(II)V",
+            gles10_glPolygonOffsetx_93 as *mut c_void,
+        ),
+        m("glPopMatrix", "()V", gles10_glPopMatrix_94 as *mut c_void),
+        m("glPushMatrix", "()V", gles10_glPushMatrix_95 as *mut c_void),
+        m(
+            "glReadPixels",
+            "(IIIIIILjava/nio/Buffer;)V",
+            gles10_glReadPixels_96 as *mut c_void,
+        ),
+        m("glRotatef", "(FFFF)V", gles10_glRotatef_97 as *mut c_void),
+        m("glRotatex", "(IIII)V", gles10_glRotatex_98 as *mut c_void),
+        m(
+            "glSampleCoverage",
+            "(FZ)V",
+            gles10_glSampleCoverage_99 as *mut c_void,
+        ),
+        m(
+            "glSampleCoveragex",
+            "(IZ)V",
+            gles10_glSampleCoveragex_100 as *mut c_void,
+        ),
+        m("glScalef", "(FFF)V", gles10_glScalef_101 as *mut c_void),
+        m("glScalex", "(III)V", gles10_glScalex_102 as *mut c_void),
+        m("glScissor", "(IIII)V", gles10_glScissor_103 as *mut c_void),
+        m(
+            "glShadeModel",
+            "(I)V",
+            gles10_glShadeModel_104 as *mut c_void,
+        ),
+        m(
+            "glStencilFunc",
+            "(III)V",
+            gles10_glStencilFunc_105 as *mut c_void,
+        ),
+        m(
+            "glStencilMask",
+            "(I)V",
+            gles10_glStencilMask_106 as *mut c_void,
+        ),
+        m(
+            "glStencilOp",
+            "(III)V",
+            gles10_glStencilOp_107 as *mut c_void,
+        ),
+        m(
+            "glTexCoordPointerBounds",
+            "(IIILjava/nio/Buffer;I)V",
+            gles10_glTexCoordPointerBounds_108 as *mut c_void,
+        ),
+        m("glTexEnvf", "(IIF)V", gles10_glTexEnvf_109 as *mut c_void),
+        m(
+            "glTexEnvfv",
+            "(II[FI)V",
+            gles10_glTexEnvfv_110 as *mut c_void,
+        ),
+        m(
+            "glTexEnvfv",
+            "(IILjava/nio/FloatBuffer;)V",
+            gles10_glTexEnvfv_111 as *mut c_void,
+        ),
+        m("glTexEnvx", "(III)V", gles10_glTexEnvx_112 as *mut c_void),
+        m(
+            "glTexEnvxv",
+            "(II[II)V",
+            gles10_glTexEnvxv_113 as *mut c_void,
+        ),
+        m(
+            "glTexEnvxv",
+            "(IILjava/nio/IntBuffer;)V",
+            gles10_glTexEnvxv_114 as *mut c_void,
+        ),
+        m(
+            "glTexImage2D",
+            "(IIIIIIIILjava/nio/Buffer;)V",
+            gles10_glTexImage2D_115 as *mut c_void,
+        ),
+        m(
+            "glTexParameterf",
+            "(IIF)V",
+            gles10_glTexParameterf_116 as *mut c_void,
+        ),
+        m(
+            "glTexParameterx",
+            "(III)V",
+            gles10_glTexParameterx_117 as *mut c_void,
+        ),
+        m(
+            "glTexSubImage2D",
+            "(IIIIIIIILjava/nio/Buffer;)V",
+            gles10_glTexSubImage2D_118 as *mut c_void,
+        ),
+        m(
+            "glTranslatef",
+            "(FFF)V",
+            gles10_glTranslatef_119 as *mut c_void,
+        ),
+        m(
+            "glTranslatex",
+            "(III)V",
+            gles10_glTranslatex_120 as *mut c_void,
+        ),
+        m(
+            "glVertexPointerBounds",
+            "(IIILjava/nio/Buffer;I)V",
+            gles10_glVertexPointerBounds_121 as *mut c_void,
+        ),
+        m(
+            "glViewport",
+            "(IIII)V",
+            gles10_glViewport_122 as *mut c_void,
+        ),
+    ]
+}
+
+extern "system" fn gles10ext_glQueryMatrixxOES_0(
+    env: Env,
+    _: jclass,
+    mantissa: jobject,
+    mantissaOffset: jint,
+    exponent: jobject,
+    exponentOffset: jint,
+) -> jint {
+    static F: Proc = Proc::new(c"glQueryMatrixxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32>(env) })
+    else {
+        return Default::default();
+    };
+    // SAFETY: as above; `mantissa` is a local reference of this call.
+    let Some(mantissa) =
+        (unsafe { args::array(env, mantissa, mantissaOffset, 4, "mantissa", false) })
+    else {
+        return Default::default();
+    };
+    // SAFETY: as above.
+    if !unsafe { mantissa.check(env, (16) * 4, c"java/lang/IllegalArgumentException") } {
+        return Default::default();
+    }
+    // SAFETY: as above; `exponent` is a local reference of this call.
+    let Some(exponent) =
+        (unsafe { args::array(env, exponent, exponentOffset, 4, "exponent", false) })
+    else {
+        return Default::default();
+    };
+    // SAFETY: as above.
+    if !unsafe { exponent.check(env, (16) * 4, c"java/lang/IllegalArgumentException") } {
+        return Default::default();
+    }
+    // SAFETY: as above.
+    let mut mantissa = unsafe { mantissa.pin(env, true) };
+    // SAFETY: as above.
+    let mut exponent = unsafe { exponent.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glQueryMatrixxOES` takes them, and every pointer is pinned and size-checked above.
+    let r = unsafe { f(mantissa.ptr(), exponent.ptr()) };
+    r as jint
+}
+
+extern "system" fn gles10ext_glQueryMatrixxOES_1(
+    env: Env,
+    _: jclass,
+    mantissa: jobject,
+    exponent: jobject,
+) -> jint {
+    static F: Proc = Proc::new(c"glQueryMatrixxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32>(env) })
+    else {
+        return Default::default();
+    };
+    // SAFETY: as above; `mantissa` is a local reference of this call.
+    let Some(mantissa) = (unsafe { args::buffer(env, mantissa, "mantissa", false, false) }) else {
+        return Default::default();
+    };
+    // SAFETY: as above.
+    if !unsafe { mantissa.check(env, (16) * 4, c"java/lang/IllegalArgumentException") } {
+        return Default::default();
+    }
+    // SAFETY: as above; `exponent` is a local reference of this call.
+    let Some(exponent) = (unsafe { args::buffer(env, exponent, "exponent", false, false) }) else {
+        return Default::default();
+    };
+    // SAFETY: as above.
+    if !unsafe { exponent.check(env, (16) * 4, c"java/lang/IllegalArgumentException") } {
+        return Default::default();
+    }
+    // SAFETY: as above.
+    let mut mantissa = unsafe { mantissa.pin(env, true) };
+    // SAFETY: as above.
+    let mut exponent = unsafe { exponent.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glQueryMatrixxOES` takes them, and every pointer is pinned and size-checked above.
+    let r = unsafe { f(mantissa.ptr(), exponent.ptr()) };
+    r as jint
+}
+
+/// `android.opengl.GLES10Ext` natives.
+pub(super) fn gles10ext() -> Vec<NativeMethod> {
+    let m = |name: &str, sig: &str, fn_ptr: *mut c_void| NativeMethod {
+        name: name.into(),
+        sig: sig.into(),
+        fn_ptr,
+    };
+    vec![
+        m(
+            "glQueryMatrixxOES",
+            "([II[II)I",
+            gles10ext_glQueryMatrixxOES_0 as *mut c_void,
+        ),
+        m(
+            "glQueryMatrixxOES",
+            "(Ljava/nio/IntBuffer;Ljava/nio/IntBuffer;)I",
+            gles10ext_glQueryMatrixxOES_1 as *mut c_void,
+        ),
+    ]
+}
+
+extern "system" fn gles11_glBindBuffer_0(env: Env, _: jclass, target: jint, buffer: jint) {
+    static F: Proc = Proc::new(c"glBindBuffer");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glBindBuffer` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, buffer as u32) };
+}
+
+extern "system" fn gles11_glBufferData_1(
+    env: Env,
+    _: jclass,
+    target: jint,
+    size: jint,
+    data: jobject,
+    usage: jint,
+) {
+    static F: Proc = Proc::new(c"glBufferData");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, isize, *mut c_void, u32)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: as above; `data` is a local reference of this call.
+    let Some(data) = (unsafe { args::buffer(env, data, "data", true, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe {
+        data.check(
+            env,
+            (size as i64) * 1,
+            c"java/lang/IllegalArgumentException",
+        )
+    } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut data = unsafe { data.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glBufferData` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, size as isize, data.ptr(), usage as u32) };
+}
+
+extern "system" fn gles11_glBufferSubData_2(
+    env: Env,
+    _: jclass,
+    target: jint,
+    offset: jint,
+    size: jint,
+    data: jobject,
+) {
+    static F: Proc = Proc::new(c"glBufferSubData");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, isize, isize, *mut c_void)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: as above; `data` is a local reference of this call.
+    let Some(data) = (unsafe { args::buffer(env, data, "data", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe {
+        data.check(
+            env,
+            (size as i64) * 1,
+            c"java/lang/IllegalArgumentException",
+        )
+    } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut data = unsafe { data.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glBufferSubData` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, offset as isize, size as isize, data.ptr()) };
+}
+
+extern "system" fn gles11_glClipPlanef_3(
+    env: Env,
+    _: jclass,
+    plane: jint,
+    equation: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glClipPlanef");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `equation` is a local reference of this call.
+    let Some(equation) = (unsafe { args::array(env, equation, offset, 4, "equation", false) })
+    else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut equation = unsafe { equation.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glClipPlanef` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(plane as u32, equation.ptr()) };
+}
+
+extern "system" fn gles11_glClipPlanef_4(env: Env, _: jclass, plane: jint, equation: jobject) {
+    static F: Proc = Proc::new(c"glClipPlanef");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `equation` is a local reference of this call.
+    let Some(equation) = (unsafe { args::buffer(env, equation, "equation", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut equation = unsafe { equation.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glClipPlanef` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(plane as u32, equation.ptr()) };
+}
+
+extern "system" fn gles11_glClipPlanex_5(
+    env: Env,
+    _: jclass,
+    plane: jint,
+    equation: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glClipPlanex");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `equation` is a local reference of this call.
+    let Some(equation) = (unsafe { args::array(env, equation, offset, 4, "equation", false) })
+    else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut equation = unsafe { equation.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glClipPlanex` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(plane as u32, equation.ptr()) };
+}
+
+extern "system" fn gles11_glClipPlanex_6(env: Env, _: jclass, plane: jint, equation: jobject) {
+    static F: Proc = Proc::new(c"glClipPlanex");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `equation` is a local reference of this call.
+    let Some(equation) = (unsafe { args::buffer(env, equation, "equation", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut equation = unsafe { equation.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glClipPlanex` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(plane as u32, equation.ptr()) };
+}
+
+extern "system" fn gles11_glColor4ub_7(
+    env: Env,
+    _: jclass,
+    red: jbyte,
+    green: jbyte,
+    blue: jbyte,
+    alpha: jbyte,
+) {
+    static F: Proc = Proc::new(c"glColor4ub");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u8, u8, u8, u8)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glColor4ub` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(red as u8, green as u8, blue as u8, alpha as u8) };
+}
+
+extern "system" fn gles11_glColorPointer_8(
+    env: Env,
+    _: jclass,
+    size: jint,
+    type_: jint,
+    stride: jint,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glColorPointer");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, u32, i32, *mut c_void)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glColorPointer` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            size as i32,
+            type_ as u32,
+            stride as i32,
+            offset as isize as *mut c_void,
+        )
+    };
+}
+
+extern "system" fn gles11_glDeleteBuffers_9(
+    env: Env,
+    _: jclass,
+    n: jint,
+    buffers: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glDeleteBuffers");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `buffers` is a local reference of this call.
+    let Some(buffers) = (unsafe { args::array(env, buffers, offset, 4, "buffers", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { buffers.check(env, (n as i64) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut buffers = unsafe { buffers.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glDeleteBuffers` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(n as i32, buffers.ptr()) };
+}
+
+extern "system" fn gles11_glDeleteBuffers_10(env: Env, _: jclass, n: jint, buffers: jobject) {
+    static F: Proc = Proc::new(c"glDeleteBuffers");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `buffers` is a local reference of this call.
+    let Some(buffers) = (unsafe { args::buffer(env, buffers, "buffers", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { buffers.check(env, (n as i64) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut buffers = unsafe { buffers.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glDeleteBuffers` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(n as i32, buffers.ptr()) };
+}
+
+extern "system" fn gles11_glDrawElements_11(
+    env: Env,
+    _: jclass,
+    mode: jint,
+    count: jint,
+    type_: jint,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glDrawElements");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32, u32, *mut c_void)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glDrawElements` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            mode as u32,
+            count as i32,
+            type_ as u32,
+            offset as isize as *mut c_void,
+        )
+    };
+}
+
+extern "system" fn gles11_glGenBuffers_12(
+    env: Env,
+    _: jclass,
+    n: jint,
+    buffers: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGenBuffers");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `buffers` is a local reference of this call.
+    let Some(buffers) = (unsafe { args::array(env, buffers, offset, 4, "buffers", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { buffers.check(env, (n as i64) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut buffers = unsafe { buffers.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGenBuffers` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(n as i32, buffers.ptr()) };
+}
+
+extern "system" fn gles11_glGenBuffers_13(env: Env, _: jclass, n: jint, buffers: jobject) {
+    static F: Proc = Proc::new(c"glGenBuffers");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `buffers` is a local reference of this call.
+    let Some(buffers) = (unsafe { args::buffer(env, buffers, "buffers", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { buffers.check(env, (n as i64) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut buffers = unsafe { buffers.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGenBuffers` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(n as i32, buffers.ptr()) };
+}
+
+extern "system" fn gles11_glGetBooleanv_14(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetBooleanv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 1, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 1, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetBooleanv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetBooleanv_15(env: Env, _: jclass, pname: jint, params: jobject) {
+    static F: Proc = Proc::new(c"glGetBooleanv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 1, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetBooleanv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetBufferParameteriv_16(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetBufferParameteriv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetBufferParameteriv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetBufferParameteriv_17(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetBufferParameteriv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetBufferParameteriv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetClipPlanef_18(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    eqn: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetClipPlanef");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `eqn` is a local reference of this call.
+    let Some(eqn) = (unsafe { args::array(env, eqn, offset, 4, "eqn", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { eqn.check(env, (4) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut eqn = unsafe { eqn.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetClipPlanef` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, eqn.ptr()) };
+}
+
+extern "system" fn gles11_glGetClipPlanef_19(env: Env, _: jclass, pname: jint, eqn: jobject) {
+    static F: Proc = Proc::new(c"glGetClipPlanef");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `eqn` is a local reference of this call.
+    let Some(eqn) = (unsafe { args::buffer(env, eqn, "eqn", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { eqn.check(env, (4) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut eqn = unsafe { eqn.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetClipPlanef` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, eqn.ptr()) };
+}
+
+extern "system" fn gles11_glGetClipPlanex_20(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    eqn: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetClipPlanex");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `eqn` is a local reference of this call.
+    let Some(eqn) = (unsafe { args::array(env, eqn, offset, 4, "eqn", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { eqn.check(env, (4) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut eqn = unsafe { eqn.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetClipPlanex` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, eqn.ptr()) };
+}
+
+extern "system" fn gles11_glGetClipPlanex_21(env: Env, _: jclass, pname: jint, eqn: jobject) {
+    static F: Proc = Proc::new(c"glGetClipPlanex");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `eqn` is a local reference of this call.
+    let Some(eqn) = (unsafe { args::buffer(env, eqn, "eqn", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { eqn.check(env, (4) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut eqn = unsafe { eqn.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetClipPlanex` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, eqn.ptr()) };
+}
+
+extern "system" fn gles11_glGetFixedv_22(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetFixedv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetFixedv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetFixedv_23(env: Env, _: jclass, pname: jint, params: jobject) {
+    static F: Proc = Proc::new(c"glGetFixedv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetFixedv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetFloatv_24(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetFloatv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetFloatv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetFloatv_25(env: Env, _: jclass, pname: jint, params: jobject) {
+    static F: Proc = Proc::new(c"glGetFloatv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetFloatv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetLightfv_26(
+    env: Env,
+    _: jclass,
+    light: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetLightfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetLightfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(light as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetLightfv_27(
+    env: Env,
+    _: jclass,
+    light: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetLightfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetLightfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(light as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetLightxv_28(
+    env: Env,
+    _: jclass,
+    light: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetLightxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetLightxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(light as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetLightxv_29(
+    env: Env,
+    _: jclass,
+    light: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetLightxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetLightxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(light as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetMaterialfv_30(
+    env: Env,
+    _: jclass,
+    face: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetMaterialfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetMaterialfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(face as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetMaterialfv_31(
+    env: Env,
+    _: jclass,
+    face: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetMaterialfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetMaterialfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(face as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetMaterialxv_32(
+    env: Env,
+    _: jclass,
+    face: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetMaterialxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetMaterialxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(face as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetMaterialxv_33(
+    env: Env,
+    _: jclass,
+    face: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetMaterialxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetMaterialxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(face as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetTexEnvfv_34(
+    env: Env,
+    _: jclass,
+    env_: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetTexEnvfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexEnvfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(env_ as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetTexEnvfv_35(
+    env: Env,
+    _: jclass,
+    env_: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetTexEnvfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexEnvfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(env_ as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetTexEnviv_36(
+    env: Env,
+    _: jclass,
+    env_: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetTexEnviv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexEnviv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(env_ as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetTexEnviv_37(
+    env: Env,
+    _: jclass,
+    env_: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetTexEnviv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexEnviv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(env_ as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetTexEnvxv_38(
+    env: Env,
+    _: jclass,
+    env_: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetTexEnvxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexEnvxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(env_ as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetTexEnvxv_39(
+    env: Env,
+    _: jclass,
+    env_: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetTexEnvxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexEnvxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(env_ as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetTexParameterfv_40(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetTexParameterfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexParameterfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetTexParameterfv_41(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetTexParameterfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexParameterfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetTexParameteriv_42(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetTexParameteriv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexParameteriv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetTexParameteriv_43(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetTexParameteriv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexParameteriv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetTexParameterxv_44(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetTexParameterxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexParameterxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glGetTexParameterxv_45(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetTexParameterxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexParameterxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glIsBuffer_46(env: Env, _: jclass, buffer: jint) -> jboolean {
+    static F: Proc = Proc::new(c"glIsBuffer");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32) -> u8>(env) }) else {
+        return Default::default();
+    };
+    // SAFETY: the arguments are converted as the C prototype `glIsBuffer` takes them, and every pointer is pinned and size-checked above.
+    let r = unsafe { f(buffer as u32) };
+    (r != 0) as jboolean
+}
+
+extern "system" fn gles11_glIsEnabled_47(env: Env, _: jclass, cap: jint) -> jboolean {
+    static F: Proc = Proc::new(c"glIsEnabled");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32) -> u8>(env) }) else {
+        return Default::default();
+    };
+    // SAFETY: the arguments are converted as the C prototype `glIsEnabled` takes them, and every pointer is pinned and size-checked above.
+    let r = unsafe { f(cap as u32) };
+    (r != 0) as jboolean
+}
+
+extern "system" fn gles11_glIsTexture_48(env: Env, _: jclass, texture: jint) -> jboolean {
+    static F: Proc = Proc::new(c"glIsTexture");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32) -> u8>(env) }) else {
+        return Default::default();
+    };
+    // SAFETY: the arguments are converted as the C prototype `glIsTexture` takes them, and every pointer is pinned and size-checked above.
+    let r = unsafe { f(texture as u32) };
+    (r != 0) as jboolean
+}
+
+extern "system" fn gles11_glNormalPointer_49(
+    env: Env,
+    _: jclass,
+    type_: jint,
+    stride: jint,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glNormalPointer");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glNormalPointer` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(type_ as u32, stride as i32, offset as isize as *mut c_void) };
+}
+
+extern "system" fn gles11_glPointParameterf_50(env: Env, _: jclass, pname: jint, param: jfloat) {
+    static F: Proc = Proc::new(c"glPointParameterf");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glPointParameterf` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, param as f32) };
+}
+
+extern "system" fn gles11_glPointParameterfv_51(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glPointParameterfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glPointParameterfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glPointParameterfv_52(env: Env, _: jclass, pname: jint, params: jobject) {
+    static F: Proc = Proc::new(c"glPointParameterfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glPointParameterfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glPointParameterx_53(env: Env, _: jclass, pname: jint, param: jint) {
+    static F: Proc = Proc::new(c"glPointParameterx");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glPointParameterx` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, param as i32) };
+}
+
+extern "system" fn gles11_glPointParameterxv_54(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glPointParameterxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glPointParameterxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glPointParameterxv_55(env: Env, _: jclass, pname: jint, params: jobject) {
+    static F: Proc = Proc::new(c"glPointParameterxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glPointParameterxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glPointSizePointerOESBounds_56(
+    env: Env,
+    _: jclass,
+    type_: jint,
+    stride: jint,
+    pointer: jobject,
+    _remaining: jint,
+) {
+    static F: Proc = Proc::new(c"glPointSizePointerOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `pointer` is a local reference of this call.
+    let Some(pointer) = (unsafe { args::buffer(env, pointer, "pointer", false, true) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut pointer = unsafe { pointer.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glPointSizePointerOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(type_ as u32, stride as i32, pointer.ptr()) };
+}
+
+extern "system" fn gles11_glTexCoordPointer_57(
+    env: Env,
+    _: jclass,
+    size: jint,
+    type_: jint,
+    stride: jint,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glTexCoordPointer");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, u32, i32, *mut c_void)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glTexCoordPointer` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            size as i32,
+            type_ as u32,
+            stride as i32,
+            offset as isize as *mut c_void,
+        )
+    };
+}
+
+extern "system" fn gles11_glTexEnvi_58(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    param: jint,
+) {
+    static F: Proc = Proc::new(c"glTexEnvi");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glTexEnvi` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, param as i32) };
+}
+
+extern "system" fn gles11_glTexEnviv_59(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glTexEnviv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexEnviv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glTexEnviv_60(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glTexEnviv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexEnviv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glTexParameterfv_61(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glTexParameterfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexParameterfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glTexParameterfv_62(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glTexParameterfv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexParameterfv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glTexParameteri_63(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    param: jint,
+) {
+    static F: Proc = Proc::new(c"glTexParameteri");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glTexParameteri` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, param as i32) };
+}
+
+extern "system" fn gles11_glTexParameteriv_64(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glTexParameteriv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexParameteriv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glTexParameteriv_65(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glTexParameteriv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexParameteriv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glTexParameterxv_66(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glTexParameterxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexParameterxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glTexParameterxv_67(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glTexParameterxv");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexParameterxv` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11_glVertexPointer_68(
+    env: Env,
+    _: jclass,
+    size: jint,
+    type_: jint,
+    stride: jint,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glVertexPointer");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, u32, i32, *mut c_void)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glVertexPointer` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            size as i32,
+            type_ as u32,
+            stride as i32,
+            offset as isize as *mut c_void,
+        )
+    };
+}
+
+/// `android.opengl.GLES11` natives.
+pub(super) fn gles11() -> Vec<NativeMethod> {
+    let m = |name: &str, sig: &str, fn_ptr: *mut c_void| NativeMethod {
+        name: name.into(),
+        sig: sig.into(),
+        fn_ptr,
+    };
+    vec![
+        m(
+            "glBindBuffer",
+            "(II)V",
+            gles11_glBindBuffer_0 as *mut c_void,
+        ),
+        m(
+            "glBufferData",
+            "(IILjava/nio/Buffer;I)V",
+            gles11_glBufferData_1 as *mut c_void,
+        ),
+        m(
+            "glBufferSubData",
+            "(IIILjava/nio/Buffer;)V",
+            gles11_glBufferSubData_2 as *mut c_void,
+        ),
+        m(
+            "glClipPlanef",
+            "(I[FI)V",
+            gles11_glClipPlanef_3 as *mut c_void,
+        ),
+        m(
+            "glClipPlanef",
+            "(ILjava/nio/FloatBuffer;)V",
+            gles11_glClipPlanef_4 as *mut c_void,
+        ),
+        m(
+            "glClipPlanex",
+            "(I[II)V",
+            gles11_glClipPlanex_5 as *mut c_void,
+        ),
+        m(
+            "glClipPlanex",
+            "(ILjava/nio/IntBuffer;)V",
+            gles11_glClipPlanex_6 as *mut c_void,
+        ),
+        m("glColor4ub", "(BBBB)V", gles11_glColor4ub_7 as *mut c_void),
+        m(
+            "glColorPointer",
+            "(IIII)V",
+            gles11_glColorPointer_8 as *mut c_void,
+        ),
+        m(
+            "glDeleteBuffers",
+            "(I[II)V",
+            gles11_glDeleteBuffers_9 as *mut c_void,
+        ),
+        m(
+            "glDeleteBuffers",
+            "(ILjava/nio/IntBuffer;)V",
+            gles11_glDeleteBuffers_10 as *mut c_void,
+        ),
+        m(
+            "glDrawElements",
+            "(IIII)V",
+            gles11_glDrawElements_11 as *mut c_void,
+        ),
+        m(
+            "glGenBuffers",
+            "(I[II)V",
+            gles11_glGenBuffers_12 as *mut c_void,
+        ),
+        m(
+            "glGenBuffers",
+            "(ILjava/nio/IntBuffer;)V",
+            gles11_glGenBuffers_13 as *mut c_void,
+        ),
+        m(
+            "glGetBooleanv",
+            "(I[ZI)V",
+            gles11_glGetBooleanv_14 as *mut c_void,
+        ),
+        m(
+            "glGetBooleanv",
+            "(ILjava/nio/IntBuffer;)V",
+            gles11_glGetBooleanv_15 as *mut c_void,
+        ),
+        m(
+            "glGetBufferParameteriv",
+            "(II[II)V",
+            gles11_glGetBufferParameteriv_16 as *mut c_void,
+        ),
+        m(
+            "glGetBufferParameteriv",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11_glGetBufferParameteriv_17 as *mut c_void,
+        ),
+        m(
+            "glGetClipPlanef",
+            "(I[FI)V",
+            gles11_glGetClipPlanef_18 as *mut c_void,
+        ),
+        m(
+            "glGetClipPlanef",
+            "(ILjava/nio/FloatBuffer;)V",
+            gles11_glGetClipPlanef_19 as *mut c_void,
+        ),
+        m(
+            "glGetClipPlanex",
+            "(I[II)V",
+            gles11_glGetClipPlanex_20 as *mut c_void,
+        ),
+        m(
+            "glGetClipPlanex",
+            "(ILjava/nio/IntBuffer;)V",
+            gles11_glGetClipPlanex_21 as *mut c_void,
+        ),
+        m(
+            "glGetFixedv",
+            "(I[II)V",
+            gles11_glGetFixedv_22 as *mut c_void,
+        ),
+        m(
+            "glGetFixedv",
+            "(ILjava/nio/IntBuffer;)V",
+            gles11_glGetFixedv_23 as *mut c_void,
+        ),
+        m(
+            "glGetFloatv",
+            "(I[FI)V",
+            gles11_glGetFloatv_24 as *mut c_void,
+        ),
+        m(
+            "glGetFloatv",
+            "(ILjava/nio/FloatBuffer;)V",
+            gles11_glGetFloatv_25 as *mut c_void,
+        ),
+        m(
+            "glGetLightfv",
+            "(II[FI)V",
+            gles11_glGetLightfv_26 as *mut c_void,
+        ),
+        m(
+            "glGetLightfv",
+            "(IILjava/nio/FloatBuffer;)V",
+            gles11_glGetLightfv_27 as *mut c_void,
+        ),
+        m(
+            "glGetLightxv",
+            "(II[II)V",
+            gles11_glGetLightxv_28 as *mut c_void,
+        ),
+        m(
+            "glGetLightxv",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11_glGetLightxv_29 as *mut c_void,
+        ),
+        m(
+            "glGetMaterialfv",
+            "(II[FI)V",
+            gles11_glGetMaterialfv_30 as *mut c_void,
+        ),
+        m(
+            "glGetMaterialfv",
+            "(IILjava/nio/FloatBuffer;)V",
+            gles11_glGetMaterialfv_31 as *mut c_void,
+        ),
+        m(
+            "glGetMaterialxv",
+            "(II[II)V",
+            gles11_glGetMaterialxv_32 as *mut c_void,
+        ),
+        m(
+            "glGetMaterialxv",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11_glGetMaterialxv_33 as *mut c_void,
+        ),
+        m(
+            "glGetTexEnvfv",
+            "(II[FI)V",
+            gles11_glGetTexEnvfv_34 as *mut c_void,
+        ),
+        m(
+            "glGetTexEnvfv",
+            "(IILjava/nio/FloatBuffer;)V",
+            gles11_glGetTexEnvfv_35 as *mut c_void,
+        ),
+        m(
+            "glGetTexEnviv",
+            "(II[II)V",
+            gles11_glGetTexEnviv_36 as *mut c_void,
+        ),
+        m(
+            "glGetTexEnviv",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11_glGetTexEnviv_37 as *mut c_void,
+        ),
+        m(
+            "glGetTexEnvxv",
+            "(II[II)V",
+            gles11_glGetTexEnvxv_38 as *mut c_void,
+        ),
+        m(
+            "glGetTexEnvxv",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11_glGetTexEnvxv_39 as *mut c_void,
+        ),
+        m(
+            "glGetTexParameterfv",
+            "(II[FI)V",
+            gles11_glGetTexParameterfv_40 as *mut c_void,
+        ),
+        m(
+            "glGetTexParameterfv",
+            "(IILjava/nio/FloatBuffer;)V",
+            gles11_glGetTexParameterfv_41 as *mut c_void,
+        ),
+        m(
+            "glGetTexParameteriv",
+            "(II[II)V",
+            gles11_glGetTexParameteriv_42 as *mut c_void,
+        ),
+        m(
+            "glGetTexParameteriv",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11_glGetTexParameteriv_43 as *mut c_void,
+        ),
+        m(
+            "glGetTexParameterxv",
+            "(II[II)V",
+            gles11_glGetTexParameterxv_44 as *mut c_void,
+        ),
+        m(
+            "glGetTexParameterxv",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11_glGetTexParameterxv_45 as *mut c_void,
+        ),
+        m("glIsBuffer", "(I)Z", gles11_glIsBuffer_46 as *mut c_void),
+        m("glIsEnabled", "(I)Z", gles11_glIsEnabled_47 as *mut c_void),
+        m("glIsTexture", "(I)Z", gles11_glIsTexture_48 as *mut c_void),
+        m(
+            "glNormalPointer",
+            "(III)V",
+            gles11_glNormalPointer_49 as *mut c_void,
+        ),
+        m(
+            "glPointParameterf",
+            "(IF)V",
+            gles11_glPointParameterf_50 as *mut c_void,
+        ),
+        m(
+            "glPointParameterfv",
+            "(I[FI)V",
+            gles11_glPointParameterfv_51 as *mut c_void,
+        ),
+        m(
+            "glPointParameterfv",
+            "(ILjava/nio/FloatBuffer;)V",
+            gles11_glPointParameterfv_52 as *mut c_void,
+        ),
+        m(
+            "glPointParameterx",
+            "(II)V",
+            gles11_glPointParameterx_53 as *mut c_void,
+        ),
+        m(
+            "glPointParameterxv",
+            "(I[II)V",
+            gles11_glPointParameterxv_54 as *mut c_void,
+        ),
+        m(
+            "glPointParameterxv",
+            "(ILjava/nio/IntBuffer;)V",
+            gles11_glPointParameterxv_55 as *mut c_void,
+        ),
+        m(
+            "glPointSizePointerOESBounds",
+            "(IILjava/nio/Buffer;I)V",
+            gles11_glPointSizePointerOESBounds_56 as *mut c_void,
+        ),
+        m(
+            "glTexCoordPointer",
+            "(IIII)V",
+            gles11_glTexCoordPointer_57 as *mut c_void,
+        ),
+        m("glTexEnvi", "(III)V", gles11_glTexEnvi_58 as *mut c_void),
+        m(
+            "glTexEnviv",
+            "(II[II)V",
+            gles11_glTexEnviv_59 as *mut c_void,
+        ),
+        m(
+            "glTexEnviv",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11_glTexEnviv_60 as *mut c_void,
+        ),
+        m(
+            "glTexParameterfv",
+            "(II[FI)V",
+            gles11_glTexParameterfv_61 as *mut c_void,
+        ),
+        m(
+            "glTexParameterfv",
+            "(IILjava/nio/FloatBuffer;)V",
+            gles11_glTexParameterfv_62 as *mut c_void,
+        ),
+        m(
+            "glTexParameteri",
+            "(III)V",
+            gles11_glTexParameteri_63 as *mut c_void,
+        ),
+        m(
+            "glTexParameteriv",
+            "(II[II)V",
+            gles11_glTexParameteriv_64 as *mut c_void,
+        ),
+        m(
+            "glTexParameteriv",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11_glTexParameteriv_65 as *mut c_void,
+        ),
+        m(
+            "glTexParameterxv",
+            "(II[II)V",
+            gles11_glTexParameterxv_66 as *mut c_void,
+        ),
+        m(
+            "glTexParameterxv",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11_glTexParameterxv_67 as *mut c_void,
+        ),
+        m(
+            "glVertexPointer",
+            "(IIII)V",
+            gles11_glVertexPointer_68 as *mut c_void,
+        ),
+    ]
+}
+
+extern "system" fn gles11ext_glBlendEquationSeparateOES_0(
+    env: Env,
+    _: jclass,
+    modeRGB: jint,
+    modeAlpha: jint,
+) {
+    static F: Proc = Proc::new(c"glBlendEquationSeparateOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glBlendEquationSeparateOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(modeRGB as u32, modeAlpha as u32) };
+}
+
+extern "system" fn gles11ext_glBlendFuncSeparateOES_1(
+    env: Env,
+    _: jclass,
+    srcRGB: jint,
+    dstRGB: jint,
+    srcAlpha: jint,
+    dstAlpha: jint,
+) {
+    static F: Proc = Proc::new(c"glBlendFuncSeparateOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, u32, u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glBlendFuncSeparateOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            srcRGB as u32,
+            dstRGB as u32,
+            srcAlpha as u32,
+            dstAlpha as u32,
+        )
+    };
+}
+
+extern "system" fn gles11ext_glBlendEquationOES_2(env: Env, _: jclass, mode: jint) {
+    static F: Proc = Proc::new(c"glBlendEquationOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glBlendEquationOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(mode as u32) };
+}
+
+extern "system" fn gles11ext_glDrawTexsOES_3(
+    env: Env,
+    _: jclass,
+    x: jshort,
+    y: jshort,
+    z: jshort,
+    width: jshort,
+    height: jshort,
+) {
+    static F: Proc = Proc::new(c"glDrawTexsOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i16, i16, i16, i16, i16)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glDrawTexsOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(x as i16, y as i16, z as i16, width as i16, height as i16) };
+}
+
+extern "system" fn gles11ext_glDrawTexiOES_4(
+    env: Env,
+    _: jclass,
+    x: jint,
+    y: jint,
+    z: jint,
+    width: jint,
+    height: jint,
+) {
+    static F: Proc = Proc::new(c"glDrawTexiOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glDrawTexiOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(x as i32, y as i32, z as i32, width as i32, height as i32) };
+}
+
+extern "system" fn gles11ext_glDrawTexxOES_5(
+    env: Env,
+    _: jclass,
+    x: jint,
+    y: jint,
+    z: jint,
+    width: jint,
+    height: jint,
+) {
+    static F: Proc = Proc::new(c"glDrawTexxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glDrawTexxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(x as i32, y as i32, z as i32, width as i32, height as i32) };
+}
+
+extern "system" fn gles11ext_glDrawTexsvOES_6(env: Env, _: jclass, coords: jobject, offset: jint) {
+    static F: Proc = Proc::new(c"glDrawTexsvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `coords` is a local reference of this call.
+    let Some(coords) = (unsafe { args::array(env, coords, offset, 2, "coords", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { coords.check(env, (5) * 2, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut coords = unsafe { coords.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glDrawTexsvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coords.ptr()) };
+}
+
+extern "system" fn gles11ext_glDrawTexsvOES_7(env: Env, _: jclass, coords: jobject) {
+    static F: Proc = Proc::new(c"glDrawTexsvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `coords` is a local reference of this call.
+    let Some(coords) = (unsafe { args::buffer(env, coords, "coords", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { coords.check(env, (5) * 2, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut coords = unsafe { coords.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glDrawTexsvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coords.ptr()) };
+}
+
+extern "system" fn gles11ext_glDrawTexivOES_8(env: Env, _: jclass, coords: jobject, offset: jint) {
+    static F: Proc = Proc::new(c"glDrawTexivOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `coords` is a local reference of this call.
+    let Some(coords) = (unsafe { args::array(env, coords, offset, 4, "coords", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { coords.check(env, (5) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut coords = unsafe { coords.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glDrawTexivOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coords.ptr()) };
+}
+
+extern "system" fn gles11ext_glDrawTexivOES_9(env: Env, _: jclass, coords: jobject) {
+    static F: Proc = Proc::new(c"glDrawTexivOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `coords` is a local reference of this call.
+    let Some(coords) = (unsafe { args::buffer(env, coords, "coords", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { coords.check(env, (5) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut coords = unsafe { coords.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glDrawTexivOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coords.ptr()) };
+}
+
+extern "system" fn gles11ext_glDrawTexxvOES_10(env: Env, _: jclass, coords: jobject, offset: jint) {
+    static F: Proc = Proc::new(c"glDrawTexxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `coords` is a local reference of this call.
+    let Some(coords) = (unsafe { args::array(env, coords, offset, 4, "coords", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { coords.check(env, (5) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut coords = unsafe { coords.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glDrawTexxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coords.ptr()) };
+}
+
+extern "system" fn gles11ext_glDrawTexxvOES_11(env: Env, _: jclass, coords: jobject) {
+    static F: Proc = Proc::new(c"glDrawTexxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `coords` is a local reference of this call.
+    let Some(coords) = (unsafe { args::buffer(env, coords, "coords", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { coords.check(env, (5) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut coords = unsafe { coords.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glDrawTexxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coords.ptr()) };
+}
+
+extern "system" fn gles11ext_glDrawTexfOES_12(
+    env: Env,
+    _: jclass,
+    x: jfloat,
+    y: jfloat,
+    z: jfloat,
+    width: jfloat,
+    height: jfloat,
+) {
+    static F: Proc = Proc::new(c"glDrawTexfOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32, f32, f32, f32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glDrawTexfOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(x as f32, y as f32, z as f32, width as f32, height as f32) };
+}
+
+extern "system" fn gles11ext_glDrawTexfvOES_13(env: Env, _: jclass, coords: jobject, offset: jint) {
+    static F: Proc = Proc::new(c"glDrawTexfvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `coords` is a local reference of this call.
+    let Some(coords) = (unsafe { args::array(env, coords, offset, 4, "coords", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { coords.check(env, (5) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut coords = unsafe { coords.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glDrawTexfvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coords.ptr()) };
+}
+
+extern "system" fn gles11ext_glDrawTexfvOES_14(env: Env, _: jclass, coords: jobject) {
+    static F: Proc = Proc::new(c"glDrawTexfvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `coords` is a local reference of this call.
+    let Some(coords) = (unsafe { args::buffer(env, coords, "coords", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { coords.check(env, (5) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut coords = unsafe { coords.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glDrawTexfvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coords.ptr()) };
+}
+
+extern "system" fn gles11ext_glAlphaFuncxOES_17(env: Env, _: jclass, func: jint, ref_: jint) {
+    static F: Proc = Proc::new(c"glAlphaFuncxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glAlphaFuncxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(func as u32, ref_ as i32) };
+}
+
+extern "system" fn gles11ext_glClearColorxOES_18(
+    env: Env,
+    _: jclass,
+    red: jint,
+    green: jint,
+    blue: jint,
+    alpha: jint,
+) {
+    static F: Proc = Proc::new(c"glClearColorxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glClearColorxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(red as i32, green as i32, blue as i32, alpha as i32) };
+}
+
+extern "system" fn gles11ext_glClearDepthxOES_19(env: Env, _: jclass, depth: jint) {
+    static F: Proc = Proc::new(c"glClearDepthxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glClearDepthxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(depth as i32) };
+}
+
+extern "system" fn gles11ext_glClipPlanexOES_20(
+    env: Env,
+    _: jclass,
+    plane: jint,
+    equation: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glClipPlanexOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `equation` is a local reference of this call.
+    let Some(equation) = (unsafe { args::array(env, equation, offset, 4, "equation", false) })
+    else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut equation = unsafe { equation.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glClipPlanexOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(plane as u32, equation.ptr()) };
+}
+
+extern "system" fn gles11ext_glClipPlanexOES_21(
+    env: Env,
+    _: jclass,
+    plane: jint,
+    equation: jobject,
+) {
+    static F: Proc = Proc::new(c"glClipPlanexOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `equation` is a local reference of this call.
+    let Some(equation) = (unsafe { args::buffer(env, equation, "equation", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut equation = unsafe { equation.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glClipPlanexOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(plane as u32, equation.ptr()) };
+}
+
+extern "system" fn gles11ext_glColor4xOES_22(
+    env: Env,
+    _: jclass,
+    red: jint,
+    green: jint,
+    blue: jint,
+    alpha: jint,
+) {
+    static F: Proc = Proc::new(c"glColor4xOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glColor4xOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(red as i32, green as i32, blue as i32, alpha as i32) };
+}
+
+extern "system" fn gles11ext_glDepthRangexOES_23(env: Env, _: jclass, zNear: jint, zFar: jint) {
+    static F: Proc = Proc::new(c"glDepthRangexOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glDepthRangexOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(zNear as i32, zFar as i32) };
+}
+
+extern "system" fn gles11ext_glFogxOES_24(env: Env, _: jclass, pname: jint, param: jint) {
+    static F: Proc = Proc::new(c"glFogxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glFogxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, param as i32) };
+}
+
+extern "system" fn gles11ext_glFogxvOES_25(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glFogxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glFogxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glFogxvOES_26(env: Env, _: jclass, pname: jint, params: jobject) {
+    static F: Proc = Proc::new(c"glFogxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glFogxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glFrustumxOES_27(
+    env: Env,
+    _: jclass,
+    left: jint,
+    right: jint,
+    bottom: jint,
+    top: jint,
+    zNear: jint,
+    zFar: jint,
+) {
+    static F: Proc = Proc::new(c"glFrustumxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32, i32, i32, i32)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glFrustumxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            left as i32,
+            right as i32,
+            bottom as i32,
+            top as i32,
+            zNear as i32,
+            zFar as i32,
+        )
+    };
+}
+
+extern "system" fn gles11ext_glGetClipPlanexOES_28(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    eqn: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetClipPlanexOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `eqn` is a local reference of this call.
+    let Some(eqn) = (unsafe { args::array(env, eqn, offset, 4, "eqn", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { eqn.check(env, (4) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut eqn = unsafe { eqn.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetClipPlanexOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, eqn.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetClipPlanexOES_29(env: Env, _: jclass, pname: jint, eqn: jobject) {
+    static F: Proc = Proc::new(c"glGetClipPlanexOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `eqn` is a local reference of this call.
+    let Some(eqn) = (unsafe { args::buffer(env, eqn, "eqn", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { eqn.check(env, (4) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut eqn = unsafe { eqn.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetClipPlanexOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, eqn.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetFixedvOES_30(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetFixedvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetFixedvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetFixedvOES_31(env: Env, _: jclass, pname: jint, params: jobject) {
+    static F: Proc = Proc::new(c"glGetFixedvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetFixedvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetLightxvOES_32(
+    env: Env,
+    _: jclass,
+    light: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetLightxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetLightxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(light as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetLightxvOES_33(
+    env: Env,
+    _: jclass,
+    light: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetLightxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetLightxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(light as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetMaterialxvOES_34(
+    env: Env,
+    _: jclass,
+    face: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetMaterialxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetMaterialxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(face as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetMaterialxvOES_35(
+    env: Env,
+    _: jclass,
+    face: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetMaterialxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetMaterialxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(face as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetTexEnvxvOES_36(
+    env: Env,
+    _: jclass,
+    env_: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetTexEnvxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexEnvxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(env_ as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetTexEnvxvOES_37(
+    env: Env,
+    _: jclass,
+    env_: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetTexEnvxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexEnvxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(env_ as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetTexParameterxvOES_38(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetTexParameterxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexParameterxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetTexParameterxvOES_39(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetTexParameterxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexParameterxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glLightModelxOES_40(env: Env, _: jclass, pname: jint, param: jint) {
+    static F: Proc = Proc::new(c"glLightModelxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glLightModelxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, param as i32) };
+}
+
+extern "system" fn gles11ext_glLightModelxvOES_41(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glLightModelxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLightModelxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glLightModelxvOES_42(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glLightModelxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLightModelxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glLightxOES_43(
+    env: Env,
+    _: jclass,
+    light: jint,
+    pname: jint,
+    param: jint,
+) {
+    static F: Proc = Proc::new(c"glLightxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glLightxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(light as u32, pname as u32, param as i32) };
+}
+
+extern "system" fn gles11ext_glLightxvOES_44(
+    env: Env,
+    _: jclass,
+    light: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glLightxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLightxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(light as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glLightxvOES_45(
+    env: Env,
+    _: jclass,
+    light: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glLightxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLightxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(light as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glLineWidthxOES_46(env: Env, _: jclass, width: jint) {
+    static F: Proc = Proc::new(c"glLineWidthxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glLineWidthxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(width as i32) };
+}
+
+extern "system" fn gles11ext_glLoadMatrixxOES_47(env: Env, _: jclass, m: jobject, offset: jint) {
+    static F: Proc = Proc::new(c"glLoadMatrixxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `m` is a local reference of this call.
+    let Some(m) = (unsafe { args::array(env, m, offset, 4, "m", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut m = unsafe { m.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLoadMatrixxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(m.ptr()) };
+}
+
+extern "system" fn gles11ext_glLoadMatrixxOES_48(env: Env, _: jclass, m: jobject) {
+    static F: Proc = Proc::new(c"glLoadMatrixxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `m` is a local reference of this call.
+    let Some(m) = (unsafe { args::buffer(env, m, "m", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut m = unsafe { m.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glLoadMatrixxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(m.ptr()) };
+}
+
+extern "system" fn gles11ext_glMaterialxOES_49(
+    env: Env,
+    _: jclass,
+    face: jint,
+    pname: jint,
+    param: jint,
+) {
+    static F: Proc = Proc::new(c"glMaterialxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glMaterialxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(face as u32, pname as u32, param as i32) };
+}
+
+extern "system" fn gles11ext_glMaterialxvOES_50(
+    env: Env,
+    _: jclass,
+    face: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glMaterialxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glMaterialxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(face as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glMaterialxvOES_51(
+    env: Env,
+    _: jclass,
+    face: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glMaterialxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glMaterialxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(face as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glMultMatrixxOES_52(env: Env, _: jclass, m: jobject, offset: jint) {
+    static F: Proc = Proc::new(c"glMultMatrixxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `m` is a local reference of this call.
+    let Some(m) = (unsafe { args::array(env, m, offset, 4, "m", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut m = unsafe { m.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glMultMatrixxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(m.ptr()) };
+}
+
+extern "system" fn gles11ext_glMultMatrixxOES_53(env: Env, _: jclass, m: jobject) {
+    static F: Proc = Proc::new(c"glMultMatrixxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(*mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `m` is a local reference of this call.
+    let Some(m) = (unsafe { args::buffer(env, m, "m", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut m = unsafe { m.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glMultMatrixxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(m.ptr()) };
+}
+
+extern "system" fn gles11ext_glMultiTexCoord4xOES_54(
+    env: Env,
+    _: jclass,
+    target: jint,
+    s: jint,
+    t: jint,
+    r_: jint,
+    q: jint,
+) {
+    static F: Proc = Proc::new(c"glMultiTexCoord4xOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32, i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glMultiTexCoord4xOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, s as i32, t as i32, r_ as i32, q as i32) };
+}
+
+extern "system" fn gles11ext_glNormal3xOES_55(env: Env, _: jclass, nx: jint, ny: jint, nz: jint) {
+    static F: Proc = Proc::new(c"glNormal3xOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glNormal3xOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(nx as i32, ny as i32, nz as i32) };
+}
+
+extern "system" fn gles11ext_glOrthoxOES_56(
+    env: Env,
+    _: jclass,
+    left: jint,
+    right: jint,
+    bottom: jint,
+    top: jint,
+    zNear: jint,
+    zFar: jint,
+) {
+    static F: Proc = Proc::new(c"glOrthoxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32, i32, i32, i32)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glOrthoxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            left as i32,
+            right as i32,
+            bottom as i32,
+            top as i32,
+            zNear as i32,
+            zFar as i32,
+        )
+    };
+}
+
+extern "system" fn gles11ext_glPointParameterxOES_57(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    param: jint,
+) {
+    static F: Proc = Proc::new(c"glPointParameterxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glPointParameterxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, param as i32) };
+}
+
+extern "system" fn gles11ext_glPointParameterxvOES_58(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glPointParameterxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glPointParameterxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glPointParameterxvOES_59(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glPointParameterxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glPointParameterxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glPointSizexOES_60(env: Env, _: jclass, size: jint) {
+    static F: Proc = Proc::new(c"glPointSizexOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glPointSizexOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(size as i32) };
+}
+
+extern "system" fn gles11ext_glPolygonOffsetxOES_61(
+    env: Env,
+    _: jclass,
+    factor: jint,
+    units: jint,
+) {
+    static F: Proc = Proc::new(c"glPolygonOffsetxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glPolygonOffsetxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(factor as i32, units as i32) };
+}
+
+extern "system" fn gles11ext_glRotatexOES_62(
+    env: Env,
+    _: jclass,
+    angle: jint,
+    x: jint,
+    y: jint,
+    z: jint,
+) {
+    static F: Proc = Proc::new(c"glRotatexOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glRotatexOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(angle as i32, x as i32, y as i32, z as i32) };
+}
+
+extern "system" fn gles11ext_glSampleCoveragexOES_63(
+    env: Env,
+    _: jclass,
+    value: jint,
+    invert: jboolean,
+) {
+    static F: Proc = Proc::new(c"glSampleCoveragexOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, u8)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glSampleCoveragexOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(value as i32, invert as u8) };
+}
+
+extern "system" fn gles11ext_glScalexOES_64(env: Env, _: jclass, x: jint, y: jint, z: jint) {
+    static F: Proc = Proc::new(c"glScalexOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glScalexOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(x as i32, y as i32, z as i32) };
+}
+
+extern "system" fn gles11ext_glTexEnvxOES_65(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    param: jint,
+) {
+    static F: Proc = Proc::new(c"glTexEnvxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glTexEnvxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, param as i32) };
+}
+
+extern "system" fn gles11ext_glTexEnvxvOES_66(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glTexEnvxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexEnvxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glTexEnvxvOES_67(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glTexEnvxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexEnvxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glTexParameterxOES_68(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    param: jint,
+) {
+    static F: Proc = Proc::new(c"glTexParameterxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glTexParameterxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, param as i32) };
+}
+
+extern "system" fn gles11ext_glTexParameterxvOES_69(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glTexParameterxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexParameterxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glTexParameterxvOES_70(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glTexParameterxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexParameterxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glTranslatexOES_71(env: Env, _: jclass, x: jint, y: jint, z: jint) {
+    static F: Proc = Proc::new(c"glTranslatexOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glTranslatexOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(x as i32, y as i32, z as i32) };
+}
+
+extern "system" fn gles11ext_glIsRenderbufferOES_72(
+    env: Env,
+    _: jclass,
+    renderbuffer: jint,
+) -> jboolean {
+    static F: Proc = Proc::new(c"glIsRenderbufferOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32) -> u8>(env) }) else {
+        return Default::default();
+    };
+    // SAFETY: the arguments are converted as the C prototype `glIsRenderbufferOES` takes them, and every pointer is pinned and size-checked above.
+    let r = unsafe { f(renderbuffer as u32) };
+    (r != 0) as jboolean
+}
+
+extern "system" fn gles11ext_glBindRenderbufferOES_73(
+    env: Env,
+    _: jclass,
+    target: jint,
+    renderbuffer: jint,
+) {
+    static F: Proc = Proc::new(c"glBindRenderbufferOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glBindRenderbufferOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, renderbuffer as u32) };
+}
+
+extern "system" fn gles11ext_glDeleteRenderbuffersOES_74(
+    env: Env,
+    _: jclass,
+    n: jint,
+    renderbuffers: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glDeleteRenderbuffersOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `renderbuffers` is a local reference of this call.
+    let Some(renderbuffers) =
+        (unsafe { args::array(env, renderbuffers, offset, 4, "renderbuffers", false) })
+    else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { renderbuffers.check(env, (n as i64) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut renderbuffers = unsafe { renderbuffers.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glDeleteRenderbuffersOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(n as i32, renderbuffers.ptr()) };
+}
+
+extern "system" fn gles11ext_glDeleteRenderbuffersOES_75(
+    env: Env,
+    _: jclass,
+    n: jint,
+    renderbuffers: jobject,
+) {
+    static F: Proc = Proc::new(c"glDeleteRenderbuffersOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `renderbuffers` is a local reference of this call.
+    let Some(renderbuffers) =
+        (unsafe { args::buffer(env, renderbuffers, "renderbuffers", false, false) })
+    else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { renderbuffers.check(env, (n as i64) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut renderbuffers = unsafe { renderbuffers.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glDeleteRenderbuffersOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(n as i32, renderbuffers.ptr()) };
+}
+
+extern "system" fn gles11ext_glGenRenderbuffersOES_76(
+    env: Env,
+    _: jclass,
+    n: jint,
+    renderbuffers: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGenRenderbuffersOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `renderbuffers` is a local reference of this call.
+    let Some(renderbuffers) =
+        (unsafe { args::array(env, renderbuffers, offset, 4, "renderbuffers", false) })
+    else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { renderbuffers.check(env, (n as i64) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut renderbuffers = unsafe { renderbuffers.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGenRenderbuffersOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(n as i32, renderbuffers.ptr()) };
+}
+
+extern "system" fn gles11ext_glGenRenderbuffersOES_77(
+    env: Env,
+    _: jclass,
+    n: jint,
+    renderbuffers: jobject,
+) {
+    static F: Proc = Proc::new(c"glGenRenderbuffersOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `renderbuffers` is a local reference of this call.
+    let Some(renderbuffers) =
+        (unsafe { args::buffer(env, renderbuffers, "renderbuffers", false, false) })
+    else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { renderbuffers.check(env, (n as i64) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut renderbuffers = unsafe { renderbuffers.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGenRenderbuffersOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(n as i32, renderbuffers.ptr()) };
+}
+
+extern "system" fn gles11ext_glRenderbufferStorageOES_78(
+    env: Env,
+    _: jclass,
+    target: jint,
+    internalformat: jint,
+    width: jint,
+    height: jint,
+) {
+    static F: Proc = Proc::new(c"glRenderbufferStorageOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, i32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glRenderbufferStorageOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            target as u32,
+            internalformat as u32,
+            width as i32,
+            height as i32,
+        )
+    };
+}
+
+extern "system" fn gles11ext_glGetRenderbufferParameterivOES_79(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetRenderbufferParameterivOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetRenderbufferParameterivOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetRenderbufferParameterivOES_80(
+    env: Env,
+    _: jclass,
+    target: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetRenderbufferParameterivOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetRenderbufferParameterivOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glIsFramebufferOES_81(
+    env: Env,
+    _: jclass,
+    framebuffer: jint,
+) -> jboolean {
+    static F: Proc = Proc::new(c"glIsFramebufferOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32) -> u8>(env) }) else {
+        return Default::default();
+    };
+    // SAFETY: the arguments are converted as the C prototype `glIsFramebufferOES` takes them, and every pointer is pinned and size-checked above.
+    let r = unsafe { f(framebuffer as u32) };
+    (r != 0) as jboolean
+}
+
+extern "system" fn gles11ext_glBindFramebufferOES_82(
+    env: Env,
+    _: jclass,
+    target: jint,
+    framebuffer: jint,
+) {
+    static F: Proc = Proc::new(c"glBindFramebufferOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glBindFramebufferOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, framebuffer as u32) };
+}
+
+extern "system" fn gles11ext_glDeleteFramebuffersOES_83(
+    env: Env,
+    _: jclass,
+    n: jint,
+    framebuffers: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glDeleteFramebuffersOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `framebuffers` is a local reference of this call.
+    let Some(framebuffers) =
+        (unsafe { args::array(env, framebuffers, offset, 4, "framebuffers", false) })
+    else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { framebuffers.check(env, (n as i64) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut framebuffers = unsafe { framebuffers.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glDeleteFramebuffersOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(n as i32, framebuffers.ptr()) };
+}
+
+extern "system" fn gles11ext_glDeleteFramebuffersOES_84(
+    env: Env,
+    _: jclass,
+    n: jint,
+    framebuffers: jobject,
+) {
+    static F: Proc = Proc::new(c"glDeleteFramebuffersOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `framebuffers` is a local reference of this call.
+    let Some(framebuffers) =
+        (unsafe { args::buffer(env, framebuffers, "framebuffers", false, false) })
+    else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { framebuffers.check(env, (n as i64) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut framebuffers = unsafe { framebuffers.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glDeleteFramebuffersOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(n as i32, framebuffers.ptr()) };
+}
+
+extern "system" fn gles11ext_glGenFramebuffersOES_85(
+    env: Env,
+    _: jclass,
+    n: jint,
+    framebuffers: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGenFramebuffersOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `framebuffers` is a local reference of this call.
+    let Some(framebuffers) =
+        (unsafe { args::array(env, framebuffers, offset, 4, "framebuffers", false) })
+    else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { framebuffers.check(env, (n as i64) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut framebuffers = unsafe { framebuffers.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGenFramebuffersOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(n as i32, framebuffers.ptr()) };
+}
+
+extern "system" fn gles11ext_glGenFramebuffersOES_86(
+    env: Env,
+    _: jclass,
+    n: jint,
+    framebuffers: jobject,
+) {
+    static F: Proc = Proc::new(c"glGenFramebuffersOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `framebuffers` is a local reference of this call.
+    let Some(framebuffers) =
+        (unsafe { args::buffer(env, framebuffers, "framebuffers", false, false) })
+    else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { framebuffers.check(env, (n as i64) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut framebuffers = unsafe { framebuffers.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGenFramebuffersOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(n as i32, framebuffers.ptr()) };
+}
+
+extern "system" fn gles11ext_glCheckFramebufferStatusOES_87(
+    env: Env,
+    _: jclass,
+    target: jint,
+) -> jint {
+    static F: Proc = Proc::new(c"glCheckFramebufferStatusOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32) -> u32>(env) }) else {
+        return Default::default();
+    };
+    // SAFETY: the arguments are converted as the C prototype `glCheckFramebufferStatusOES` takes them, and every pointer is pinned and size-checked above.
+    let r = unsafe { f(target as u32) };
+    r as jint
+}
+
+extern "system" fn gles11ext_glFramebufferRenderbufferOES_88(
+    env: Env,
+    _: jclass,
+    target: jint,
+    attachment: jint,
+    renderbuffertarget: jint,
+    renderbuffer: jint,
+) {
+    static F: Proc = Proc::new(c"glFramebufferRenderbufferOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, u32, u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glFramebufferRenderbufferOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            target as u32,
+            attachment as u32,
+            renderbuffertarget as u32,
+            renderbuffer as u32,
+        )
+    };
+}
+
+extern "system" fn gles11ext_glFramebufferTexture2DOES_89(
+    env: Env,
+    _: jclass,
+    target: jint,
+    attachment: jint,
+    textarget: jint,
+    texture: jint,
+    level: jint,
+) {
+    static F: Proc = Proc::new(c"glFramebufferTexture2DOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, u32, u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glFramebufferTexture2DOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            target as u32,
+            attachment as u32,
+            textarget as u32,
+            texture as u32,
+            level as i32,
+        )
+    };
+}
+
+extern "system" fn gles11ext_glGetFramebufferAttachmentParameterivOES_90(
+    env: Env,
+    _: jclass,
+    target: jint,
+    attachment: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetFramebufferAttachmentParameterivOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, u32, *mut c_void)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetFramebufferAttachmentParameterivOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, attachment as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetFramebufferAttachmentParameterivOES_91(
+    env: Env,
+    _: jclass,
+    target: jint,
+    attachment: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetFramebufferAttachmentParameterivOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, u32, *mut c_void)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetFramebufferAttachmentParameterivOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32, attachment as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGenerateMipmapOES_92(env: Env, _: jclass, target: jint) {
+    static F: Proc = Proc::new(c"glGenerateMipmapOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glGenerateMipmapOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(target as u32) };
+}
+
+extern "system" fn gles11ext_glCurrentPaletteMatrixOES_93(
+    env: Env,
+    _: jclass,
+    matrixpaletteindex: jint,
+) {
+    static F: Proc = Proc::new(c"glCurrentPaletteMatrixOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glCurrentPaletteMatrixOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(matrixpaletteindex as u32) };
+}
+
+extern "system" fn gles11ext_glLoadPaletteFromModelViewMatrixOES_94(env: Env, _: jclass) {
+    static F: Proc = Proc::new(c"glLoadPaletteFromModelViewMatrixOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn()>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glLoadPaletteFromModelViewMatrixOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f() };
+}
+
+extern "system" fn gles11ext_glMatrixIndexPointerOESBounds_95(
+    env: Env,
+    _: jclass,
+    size: jint,
+    type_: jint,
+    stride: jint,
+    pointer: jobject,
+    _remaining: jint,
+) {
+    static F: Proc = Proc::new(c"glMatrixIndexPointerOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, u32, i32, *mut c_void)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: as above; `pointer` is a local reference of this call.
+    let Some(pointer) = (unsafe { args::buffer(env, pointer, "pointer", false, true) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut pointer = unsafe { pointer.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glMatrixIndexPointerOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(size as i32, type_ as u32, stride as i32, pointer.ptr()) };
+}
+
+extern "system" fn gles11ext_glWeightPointerOESBounds_96(
+    env: Env,
+    _: jclass,
+    size: jint,
+    type_: jint,
+    stride: jint,
+    pointer: jobject,
+    _remaining: jint,
+) {
+    static F: Proc = Proc::new(c"glWeightPointerOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(i32, u32, i32, *mut c_void)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: as above; `pointer` is a local reference of this call.
+    let Some(pointer) = (unsafe { args::buffer(env, pointer, "pointer", false, true) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut pointer = unsafe { pointer.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glWeightPointerOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(size as i32, type_ as u32, stride as i32, pointer.ptr()) };
+}
+
+extern "system" fn gles11ext_glDepthRangefOES_97(env: Env, _: jclass, zNear: jfloat, zFar: jfloat) {
+    static F: Proc = Proc::new(c"glDepthRangefOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glDepthRangefOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(zNear as f32, zFar as f32) };
+}
+
+extern "system" fn gles11ext_glFrustumfOES_98(
+    env: Env,
+    _: jclass,
+    left: jfloat,
+    right: jfloat,
+    bottom: jfloat,
+    top: jfloat,
+    zNear: jfloat,
+    zFar: jfloat,
+) {
+    static F: Proc = Proc::new(c"glFrustumfOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32, f32, f32, f32, f32, f32)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glFrustumfOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            left as f32,
+            right as f32,
+            bottom as f32,
+            top as f32,
+            zNear as f32,
+            zFar as f32,
+        )
+    };
+}
+
+extern "system" fn gles11ext_glOrthofOES_99(
+    env: Env,
+    _: jclass,
+    left: jfloat,
+    right: jfloat,
+    bottom: jfloat,
+    top: jfloat,
+    zNear: jfloat,
+    zFar: jfloat,
+) {
+    static F: Proc = Proc::new(c"glOrthofOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32, f32, f32, f32, f32, f32)>(env) })
+    else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glOrthofOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe {
+        f(
+            left as f32,
+            right as f32,
+            bottom as f32,
+            top as f32,
+            zNear as f32,
+            zFar as f32,
+        )
+    };
+}
+
+extern "system" fn gles11ext_glClipPlanefOES_100(
+    env: Env,
+    _: jclass,
+    plane: jint,
+    equation: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glClipPlanefOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `equation` is a local reference of this call.
+    let Some(equation) = (unsafe { args::array(env, equation, offset, 4, "equation", false) })
+    else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut equation = unsafe { equation.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glClipPlanefOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(plane as u32, equation.ptr()) };
+}
+
+extern "system" fn gles11ext_glClipPlanefOES_101(
+    env: Env,
+    _: jclass,
+    plane: jint,
+    equation: jobject,
+) {
+    static F: Proc = Proc::new(c"glClipPlanefOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `equation` is a local reference of this call.
+    let Some(equation) = (unsafe { args::buffer(env, equation, "equation", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut equation = unsafe { equation.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glClipPlanefOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(plane as u32, equation.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetClipPlanefOES_102(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    eqn: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetClipPlanefOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `eqn` is a local reference of this call.
+    let Some(eqn) = (unsafe { args::array(env, eqn, offset, 4, "eqn", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { eqn.check(env, (4) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut eqn = unsafe { eqn.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetClipPlanefOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, eqn.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetClipPlanefOES_103(
+    env: Env,
+    _: jclass,
+    pname: jint,
+    eqn: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetClipPlanefOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `eqn` is a local reference of this call.
+    let Some(eqn) = (unsafe { args::buffer(env, eqn, "eqn", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { eqn.check(env, (4) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut eqn = unsafe { eqn.pin(env, true) };
+    // SAFETY: the arguments are converted as the C prototype `glGetClipPlanefOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(pname as u32, eqn.ptr()) };
+}
+
+extern "system" fn gles11ext_glClearDepthfOES_104(env: Env, _: jclass, depth: jfloat) {
+    static F: Proc = Proc::new(c"glClearDepthfOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glClearDepthfOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(depth as f32) };
+}
+
+extern "system" fn gles11ext_glTexGenfOES_105(
+    env: Env,
+    _: jclass,
+    coord: jint,
+    pname: jint,
+    param: jfloat,
+) {
+    static F: Proc = Proc::new(c"glTexGenfOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, f32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glTexGenfOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coord as u32, pname as u32, param as f32) };
+}
+
+extern "system" fn gles11ext_glTexGenfvOES_106(
+    env: Env,
+    _: jclass,
+    coord: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glTexGenfvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexGenfvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coord as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glTexGenfvOES_107(
+    env: Env,
+    _: jclass,
+    coord: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glTexGenfvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexGenfvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coord as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glTexGeniOES_108(
+    env: Env,
+    _: jclass,
+    coord: jint,
+    pname: jint,
+    param: jint,
+) {
+    static F: Proc = Proc::new(c"glTexGeniOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glTexGeniOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coord as u32, pname as u32, param as i32) };
+}
+
+extern "system" fn gles11ext_glTexGenivOES_109(
+    env: Env,
+    _: jclass,
+    coord: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glTexGenivOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexGenivOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coord as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glTexGenivOES_110(
+    env: Env,
+    _: jclass,
+    coord: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glTexGenivOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexGenivOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coord as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glTexGenxOES_111(
+    env: Env,
+    _: jclass,
+    coord: jint,
+    pname: jint,
+    param: jint,
+) {
+    static F: Proc = Proc::new(c"glTexGenxOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, i32)>(env) }) else {
+        return;
+    };
+    // SAFETY: the arguments are converted as the C prototype `glTexGenxOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coord as u32, pname as u32, param as i32) };
+}
+
+extern "system" fn gles11ext_glTexGenxvOES_112(
+    env: Env,
+    _: jclass,
+    coord: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glTexGenxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexGenxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coord as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glTexGenxvOES_113(
+    env: Env,
+    _: jclass,
+    coord: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glTexGenxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin(env, false) };
+    // SAFETY: the arguments are converted as the C prototype `glTexGenxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coord as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetTexGenfvOES_114(
+    env: Env,
+    _: jclass,
+    coord: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetTexGenfvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexGenfvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coord as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetTexGenfvOES_115(
+    env: Env,
+    _: jclass,
+    coord: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetTexGenfvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexGenfvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coord as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetTexGenivOES_116(
+    env: Env,
+    _: jclass,
+    coord: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetTexGenivOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexGenivOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coord as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetTexGenivOES_117(
+    env: Env,
+    _: jclass,
+    coord: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetTexGenivOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexGenivOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coord as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetTexGenxvOES_118(
+    env: Env,
+    _: jclass,
+    coord: jint,
+    pname: jint,
+    params: jobject,
+    offset: jint,
+) {
+    static F: Proc = Proc::new(c"glGetTexGenxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::array(env, params, offset, 4, "params", false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexGenxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coord as u32, pname as u32, params.ptr()) };
+}
+
+extern "system" fn gles11ext_glGetTexGenxvOES_119(
+    env: Env,
+    _: jclass,
+    coord: jint,
+    pname: jint,
+    params: jobject,
+) {
+    static F: Proc = Proc::new(c"glGetTexGenxvOES");
+    // SAFETY: `env` is the calling thread's JNIEnv; the resolved symbol has this C signature.
+    let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32, u32, *mut c_void)>(env) }) else {
+        return;
+    };
+    // SAFETY: as above; `params` is a local reference of this call.
+    let Some(params) = (unsafe { args::buffer(env, params, "params", false, false) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    if !unsafe { params.check(env, (1) * 4, c"java/lang/IllegalArgumentException") } {
+        return;
+    }
+    // SAFETY: as above.
+    let mut params = unsafe { params.pin_scratch(env) };
+    // SAFETY: the arguments are converted as the C prototype `glGetTexGenxvOES` takes them, and every pointer is pinned and size-checked above.
+    unsafe { f(coord as u32, pname as u32, params.ptr()) };
+}
+
+/// `android.opengl.GLES11Ext` natives.
+pub(super) fn gles11ext() -> Vec<NativeMethod> {
+    let m = |name: &str, sig: &str, fn_ptr: *mut c_void| NativeMethod {
+        name: name.into(),
+        sig: sig.into(),
+        fn_ptr,
+    };
+    vec![
+        m(
+            "glBlendEquationSeparateOES",
+            "(II)V",
+            gles11ext_glBlendEquationSeparateOES_0 as *mut c_void,
+        ),
+        m(
+            "glBlendFuncSeparateOES",
+            "(IIII)V",
+            gles11ext_glBlendFuncSeparateOES_1 as *mut c_void,
+        ),
+        m(
+            "glBlendEquationOES",
+            "(I)V",
+            gles11ext_glBlendEquationOES_2 as *mut c_void,
+        ),
+        m(
+            "glDrawTexsOES",
+            "(SSSSS)V",
+            gles11ext_glDrawTexsOES_3 as *mut c_void,
+        ),
+        m(
+            "glDrawTexiOES",
+            "(IIIII)V",
+            gles11ext_glDrawTexiOES_4 as *mut c_void,
+        ),
+        m(
+            "glDrawTexxOES",
+            "(IIIII)V",
+            gles11ext_glDrawTexxOES_5 as *mut c_void,
+        ),
+        m(
+            "glDrawTexsvOES",
+            "([SI)V",
+            gles11ext_glDrawTexsvOES_6 as *mut c_void,
+        ),
+        m(
+            "glDrawTexsvOES",
+            "(Ljava/nio/ShortBuffer;)V",
+            gles11ext_glDrawTexsvOES_7 as *mut c_void,
+        ),
+        m(
+            "glDrawTexivOES",
+            "([II)V",
+            gles11ext_glDrawTexivOES_8 as *mut c_void,
+        ),
+        m(
+            "glDrawTexivOES",
+            "(Ljava/nio/IntBuffer;)V",
+            gles11ext_glDrawTexivOES_9 as *mut c_void,
+        ),
+        m(
+            "glDrawTexxvOES",
+            "([II)V",
+            gles11ext_glDrawTexxvOES_10 as *mut c_void,
+        ),
+        m(
+            "glDrawTexxvOES",
+            "(Ljava/nio/IntBuffer;)V",
+            gles11ext_glDrawTexxvOES_11 as *mut c_void,
+        ),
+        m(
+            "glDrawTexfOES",
+            "(FFFFF)V",
+            gles11ext_glDrawTexfOES_12 as *mut c_void,
+        ),
+        m(
+            "glDrawTexfvOES",
+            "([FI)V",
+            gles11ext_glDrawTexfvOES_13 as *mut c_void,
+        ),
+        m(
+            "glDrawTexfvOES",
+            "(Ljava/nio/FloatBuffer;)V",
+            gles11ext_glDrawTexfvOES_14 as *mut c_void,
+        ),
+        m(
+            "glAlphaFuncxOES",
+            "(II)V",
+            gles11ext_glAlphaFuncxOES_17 as *mut c_void,
+        ),
+        m(
+            "glClearColorxOES",
+            "(IIII)V",
+            gles11ext_glClearColorxOES_18 as *mut c_void,
+        ),
+        m(
+            "glClearDepthxOES",
+            "(I)V",
+            gles11ext_glClearDepthxOES_19 as *mut c_void,
+        ),
+        m(
+            "glClipPlanexOES",
+            "(I[II)V",
+            gles11ext_glClipPlanexOES_20 as *mut c_void,
+        ),
+        m(
+            "glClipPlanexOES",
+            "(ILjava/nio/IntBuffer;)V",
+            gles11ext_glClipPlanexOES_21 as *mut c_void,
+        ),
+        m(
+            "glColor4xOES",
+            "(IIII)V",
+            gles11ext_glColor4xOES_22 as *mut c_void,
+        ),
+        m(
+            "glDepthRangexOES",
+            "(II)V",
+            gles11ext_glDepthRangexOES_23 as *mut c_void,
+        ),
+        m("glFogxOES", "(II)V", gles11ext_glFogxOES_24 as *mut c_void),
+        m(
+            "glFogxvOES",
+            "(I[II)V",
+            gles11ext_glFogxvOES_25 as *mut c_void,
+        ),
+        m(
+            "glFogxvOES",
+            "(ILjava/nio/IntBuffer;)V",
+            gles11ext_glFogxvOES_26 as *mut c_void,
+        ),
+        m(
+            "glFrustumxOES",
+            "(IIIIII)V",
+            gles11ext_glFrustumxOES_27 as *mut c_void,
+        ),
+        m(
+            "glGetClipPlanexOES",
+            "(I[II)V",
+            gles11ext_glGetClipPlanexOES_28 as *mut c_void,
+        ),
+        m(
+            "glGetClipPlanexOES",
+            "(ILjava/nio/IntBuffer;)V",
+            gles11ext_glGetClipPlanexOES_29 as *mut c_void,
+        ),
+        m(
+            "glGetFixedvOES",
+            "(I[II)V",
+            gles11ext_glGetFixedvOES_30 as *mut c_void,
+        ),
+        m(
+            "glGetFixedvOES",
+            "(ILjava/nio/IntBuffer;)V",
+            gles11ext_glGetFixedvOES_31 as *mut c_void,
+        ),
+        m(
+            "glGetLightxvOES",
+            "(II[II)V",
+            gles11ext_glGetLightxvOES_32 as *mut c_void,
+        ),
+        m(
+            "glGetLightxvOES",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11ext_glGetLightxvOES_33 as *mut c_void,
+        ),
+        m(
+            "glGetMaterialxvOES",
+            "(II[II)V",
+            gles11ext_glGetMaterialxvOES_34 as *mut c_void,
+        ),
+        m(
+            "glGetMaterialxvOES",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11ext_glGetMaterialxvOES_35 as *mut c_void,
+        ),
+        m(
+            "glGetTexEnvxvOES",
+            "(II[II)V",
+            gles11ext_glGetTexEnvxvOES_36 as *mut c_void,
+        ),
+        m(
+            "glGetTexEnvxvOES",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11ext_glGetTexEnvxvOES_37 as *mut c_void,
+        ),
+        m(
+            "glGetTexParameterxvOES",
+            "(II[II)V",
+            gles11ext_glGetTexParameterxvOES_38 as *mut c_void,
+        ),
+        m(
+            "glGetTexParameterxvOES",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11ext_glGetTexParameterxvOES_39 as *mut c_void,
+        ),
+        m(
+            "glLightModelxOES",
+            "(II)V",
+            gles11ext_glLightModelxOES_40 as *mut c_void,
+        ),
+        m(
+            "glLightModelxvOES",
+            "(I[II)V",
+            gles11ext_glLightModelxvOES_41 as *mut c_void,
+        ),
+        m(
+            "glLightModelxvOES",
+            "(ILjava/nio/IntBuffer;)V",
+            gles11ext_glLightModelxvOES_42 as *mut c_void,
+        ),
+        m(
+            "glLightxOES",
+            "(III)V",
+            gles11ext_glLightxOES_43 as *mut c_void,
+        ),
+        m(
+            "glLightxvOES",
+            "(II[II)V",
+            gles11ext_glLightxvOES_44 as *mut c_void,
+        ),
+        m(
+            "glLightxvOES",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11ext_glLightxvOES_45 as *mut c_void,
+        ),
+        m(
+            "glLineWidthxOES",
+            "(I)V",
+            gles11ext_glLineWidthxOES_46 as *mut c_void,
+        ),
+        m(
+            "glLoadMatrixxOES",
+            "([II)V",
+            gles11ext_glLoadMatrixxOES_47 as *mut c_void,
+        ),
+        m(
+            "glLoadMatrixxOES",
+            "(Ljava/nio/IntBuffer;)V",
+            gles11ext_glLoadMatrixxOES_48 as *mut c_void,
+        ),
+        m(
+            "glMaterialxOES",
+            "(III)V",
+            gles11ext_glMaterialxOES_49 as *mut c_void,
+        ),
+        m(
+            "glMaterialxvOES",
+            "(II[II)V",
+            gles11ext_glMaterialxvOES_50 as *mut c_void,
+        ),
+        m(
+            "glMaterialxvOES",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11ext_glMaterialxvOES_51 as *mut c_void,
+        ),
+        m(
+            "glMultMatrixxOES",
+            "([II)V",
+            gles11ext_glMultMatrixxOES_52 as *mut c_void,
+        ),
+        m(
+            "glMultMatrixxOES",
+            "(Ljava/nio/IntBuffer;)V",
+            gles11ext_glMultMatrixxOES_53 as *mut c_void,
+        ),
+        m(
+            "glMultiTexCoord4xOES",
+            "(IIIII)V",
+            gles11ext_glMultiTexCoord4xOES_54 as *mut c_void,
+        ),
+        m(
+            "glNormal3xOES",
+            "(III)V",
+            gles11ext_glNormal3xOES_55 as *mut c_void,
+        ),
+        m(
+            "glOrthoxOES",
+            "(IIIIII)V",
+            gles11ext_glOrthoxOES_56 as *mut c_void,
+        ),
+        m(
+            "glPointParameterxOES",
+            "(II)V",
+            gles11ext_glPointParameterxOES_57 as *mut c_void,
+        ),
+        m(
+            "glPointParameterxvOES",
+            "(I[II)V",
+            gles11ext_glPointParameterxvOES_58 as *mut c_void,
+        ),
+        m(
+            "glPointParameterxvOES",
+            "(ILjava/nio/IntBuffer;)V",
+            gles11ext_glPointParameterxvOES_59 as *mut c_void,
+        ),
+        m(
+            "glPointSizexOES",
+            "(I)V",
+            gles11ext_glPointSizexOES_60 as *mut c_void,
+        ),
+        m(
+            "glPolygonOffsetxOES",
+            "(II)V",
+            gles11ext_glPolygonOffsetxOES_61 as *mut c_void,
+        ),
+        m(
+            "glRotatexOES",
+            "(IIII)V",
+            gles11ext_glRotatexOES_62 as *mut c_void,
+        ),
+        m(
+            "glSampleCoveragexOES",
+            "(IZ)V",
+            gles11ext_glSampleCoveragexOES_63 as *mut c_void,
+        ),
+        m(
+            "glScalexOES",
+            "(III)V",
+            gles11ext_glScalexOES_64 as *mut c_void,
+        ),
+        m(
+            "glTexEnvxOES",
+            "(III)V",
+            gles11ext_glTexEnvxOES_65 as *mut c_void,
+        ),
+        m(
+            "glTexEnvxvOES",
+            "(II[II)V",
+            gles11ext_glTexEnvxvOES_66 as *mut c_void,
+        ),
+        m(
+            "glTexEnvxvOES",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11ext_glTexEnvxvOES_67 as *mut c_void,
+        ),
+        m(
+            "glTexParameterxOES",
+            "(III)V",
+            gles11ext_glTexParameterxOES_68 as *mut c_void,
+        ),
+        m(
+            "glTexParameterxvOES",
+            "(II[II)V",
+            gles11ext_glTexParameterxvOES_69 as *mut c_void,
+        ),
+        m(
+            "glTexParameterxvOES",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11ext_glTexParameterxvOES_70 as *mut c_void,
+        ),
+        m(
+            "glTranslatexOES",
+            "(III)V",
+            gles11ext_glTranslatexOES_71 as *mut c_void,
+        ),
+        m(
+            "glIsRenderbufferOES",
+            "(I)Z",
+            gles11ext_glIsRenderbufferOES_72 as *mut c_void,
+        ),
+        m(
+            "glBindRenderbufferOES",
+            "(II)V",
+            gles11ext_glBindRenderbufferOES_73 as *mut c_void,
+        ),
+        m(
+            "glDeleteRenderbuffersOES",
+            "(I[II)V",
+            gles11ext_glDeleteRenderbuffersOES_74 as *mut c_void,
+        ),
+        m(
+            "glDeleteRenderbuffersOES",
+            "(ILjava/nio/IntBuffer;)V",
+            gles11ext_glDeleteRenderbuffersOES_75 as *mut c_void,
+        ),
+        m(
+            "glGenRenderbuffersOES",
+            "(I[II)V",
+            gles11ext_glGenRenderbuffersOES_76 as *mut c_void,
+        ),
+        m(
+            "glGenRenderbuffersOES",
+            "(ILjava/nio/IntBuffer;)V",
+            gles11ext_glGenRenderbuffersOES_77 as *mut c_void,
+        ),
+        m(
+            "glRenderbufferStorageOES",
+            "(IIII)V",
+            gles11ext_glRenderbufferStorageOES_78 as *mut c_void,
+        ),
+        m(
+            "glGetRenderbufferParameterivOES",
+            "(II[II)V",
+            gles11ext_glGetRenderbufferParameterivOES_79 as *mut c_void,
+        ),
+        m(
+            "glGetRenderbufferParameterivOES",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11ext_glGetRenderbufferParameterivOES_80 as *mut c_void,
+        ),
+        m(
+            "glIsFramebufferOES",
+            "(I)Z",
+            gles11ext_glIsFramebufferOES_81 as *mut c_void,
+        ),
+        m(
+            "glBindFramebufferOES",
+            "(II)V",
+            gles11ext_glBindFramebufferOES_82 as *mut c_void,
+        ),
+        m(
+            "glDeleteFramebuffersOES",
+            "(I[II)V",
+            gles11ext_glDeleteFramebuffersOES_83 as *mut c_void,
+        ),
+        m(
+            "glDeleteFramebuffersOES",
+            "(ILjava/nio/IntBuffer;)V",
+            gles11ext_glDeleteFramebuffersOES_84 as *mut c_void,
+        ),
+        m(
+            "glGenFramebuffersOES",
+            "(I[II)V",
+            gles11ext_glGenFramebuffersOES_85 as *mut c_void,
+        ),
+        m(
+            "glGenFramebuffersOES",
+            "(ILjava/nio/IntBuffer;)V",
+            gles11ext_glGenFramebuffersOES_86 as *mut c_void,
+        ),
+        m(
+            "glCheckFramebufferStatusOES",
+            "(I)I",
+            gles11ext_glCheckFramebufferStatusOES_87 as *mut c_void,
+        ),
+        m(
+            "glFramebufferRenderbufferOES",
+            "(IIII)V",
+            gles11ext_glFramebufferRenderbufferOES_88 as *mut c_void,
+        ),
+        m(
+            "glFramebufferTexture2DOES",
+            "(IIIII)V",
+            gles11ext_glFramebufferTexture2DOES_89 as *mut c_void,
+        ),
+        m(
+            "glGetFramebufferAttachmentParameterivOES",
+            "(III[II)V",
+            gles11ext_glGetFramebufferAttachmentParameterivOES_90 as *mut c_void,
+        ),
+        m(
+            "glGetFramebufferAttachmentParameterivOES",
+            "(IIILjava/nio/IntBuffer;)V",
+            gles11ext_glGetFramebufferAttachmentParameterivOES_91 as *mut c_void,
+        ),
+        m(
+            "glGenerateMipmapOES",
+            "(I)V",
+            gles11ext_glGenerateMipmapOES_92 as *mut c_void,
+        ),
+        m(
+            "glCurrentPaletteMatrixOES",
+            "(I)V",
+            gles11ext_glCurrentPaletteMatrixOES_93 as *mut c_void,
+        ),
+        m(
+            "glLoadPaletteFromModelViewMatrixOES",
+            "()V",
+            gles11ext_glLoadPaletteFromModelViewMatrixOES_94 as *mut c_void,
+        ),
+        m(
+            "glMatrixIndexPointerOESBounds",
+            "(IIILjava/nio/Buffer;I)V",
+            gles11ext_glMatrixIndexPointerOESBounds_95 as *mut c_void,
+        ),
+        m(
+            "glWeightPointerOESBounds",
+            "(IIILjava/nio/Buffer;I)V",
+            gles11ext_glWeightPointerOESBounds_96 as *mut c_void,
+        ),
+        m(
+            "glDepthRangefOES",
+            "(FF)V",
+            gles11ext_glDepthRangefOES_97 as *mut c_void,
+        ),
+        m(
+            "glFrustumfOES",
+            "(FFFFFF)V",
+            gles11ext_glFrustumfOES_98 as *mut c_void,
+        ),
+        m(
+            "glOrthofOES",
+            "(FFFFFF)V",
+            gles11ext_glOrthofOES_99 as *mut c_void,
+        ),
+        m(
+            "glClipPlanefOES",
+            "(I[FI)V",
+            gles11ext_glClipPlanefOES_100 as *mut c_void,
+        ),
+        m(
+            "glClipPlanefOES",
+            "(ILjava/nio/FloatBuffer;)V",
+            gles11ext_glClipPlanefOES_101 as *mut c_void,
+        ),
+        m(
+            "glGetClipPlanefOES",
+            "(I[FI)V",
+            gles11ext_glGetClipPlanefOES_102 as *mut c_void,
+        ),
+        m(
+            "glGetClipPlanefOES",
+            "(ILjava/nio/FloatBuffer;)V",
+            gles11ext_glGetClipPlanefOES_103 as *mut c_void,
+        ),
+        m(
+            "glClearDepthfOES",
+            "(F)V",
+            gles11ext_glClearDepthfOES_104 as *mut c_void,
+        ),
+        m(
+            "glTexGenfOES",
+            "(IIF)V",
+            gles11ext_glTexGenfOES_105 as *mut c_void,
+        ),
+        m(
+            "glTexGenfvOES",
+            "(II[FI)V",
+            gles11ext_glTexGenfvOES_106 as *mut c_void,
+        ),
+        m(
+            "glTexGenfvOES",
+            "(IILjava/nio/FloatBuffer;)V",
+            gles11ext_glTexGenfvOES_107 as *mut c_void,
+        ),
+        m(
+            "glTexGeniOES",
+            "(III)V",
+            gles11ext_glTexGeniOES_108 as *mut c_void,
+        ),
+        m(
+            "glTexGenivOES",
+            "(II[II)V",
+            gles11ext_glTexGenivOES_109 as *mut c_void,
+        ),
+        m(
+            "glTexGenivOES",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11ext_glTexGenivOES_110 as *mut c_void,
+        ),
+        m(
+            "glTexGenxOES",
+            "(III)V",
+            gles11ext_glTexGenxOES_111 as *mut c_void,
+        ),
+        m(
+            "glTexGenxvOES",
+            "(II[II)V",
+            gles11ext_glTexGenxvOES_112 as *mut c_void,
+        ),
+        m(
+            "glTexGenxvOES",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11ext_glTexGenxvOES_113 as *mut c_void,
+        ),
+        m(
+            "glGetTexGenfvOES",
+            "(II[FI)V",
+            gles11ext_glGetTexGenfvOES_114 as *mut c_void,
+        ),
+        m(
+            "glGetTexGenfvOES",
+            "(IILjava/nio/FloatBuffer;)V",
+            gles11ext_glGetTexGenfvOES_115 as *mut c_void,
+        ),
+        m(
+            "glGetTexGenivOES",
+            "(II[II)V",
+            gles11ext_glGetTexGenivOES_116 as *mut c_void,
+        ),
+        m(
+            "glGetTexGenivOES",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11ext_glGetTexGenivOES_117 as *mut c_void,
+        ),
+        m(
+            "glGetTexGenxvOES",
+            "(II[II)V",
+            gles11ext_glGetTexGenxvOES_118 as *mut c_void,
+        ),
+        m(
+            "glGetTexGenxvOES",
+            "(IILjava/nio/IntBuffer;)V",
+            gles11ext_glGetTexGenxvOES_119 as *mut c_void,
+        ),
+    ]
+}
 
 extern "system" fn gles20_glActiveTexture_0(env: Env, _: jclass, texture: jint) {
     static F: Proc = Proc::new(c"glActiveTexture");
@@ -13084,7 +20708,7 @@ extern "system" fn gles32_glColorMaski_23(
     env: Env,
     _: jclass,
     index: jint,
-    r: jboolean,
+    r_: jboolean,
     g: jboolean,
     b: jboolean,
     a: jboolean,
@@ -13095,7 +20719,7 @@ extern "system" fn gles32_glColorMaski_23(
         return;
     };
     // SAFETY: the arguments are converted as the C prototype `glColorMaski` takes them, and every pointer is pinned and size-checked above.
-    unsafe { f(index as u32, r as u8, g as u8, b as u8, a as u8) };
+    unsafe { f(index as u32, r_ as u8, g as u8, b as u8, a as u8) };
 }
 
 extern "system" fn gles32_glIsEnabledi_24(
@@ -14850,7 +22474,7 @@ extern "system" fn gles31ext_glColorMaskiEXT_25(
     env: Env,
     _: jclass,
     index: jint,
-    r: jboolean,
+    r_: jboolean,
     g: jboolean,
     b: jboolean,
     a: jboolean,
@@ -14861,7 +22485,7 @@ extern "system" fn gles31ext_glColorMaskiEXT_25(
         return;
     };
     // SAFETY: the arguments are converted as the C prototype `glColorMaskiEXT` takes them, and every pointer is pinned and size-checked above.
-    unsafe { f(index as u32, r as u8, g as u8, b as u8, a as u8) };
+    unsafe { f(index as u32, r_ as u8, g as u8, b as u8, a as u8) };
 }
 
 extern "system" fn gles31ext_glIsEnablediEXT_26(
