@@ -520,6 +520,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private WindowInsetsAnimation.Callback mWindowInsetsAnimationCallback;
     private boolean mFitsSystemWindows;
     private int mSystemUiVisibility;
+    private OnSystemUiVisibilityChangeListener mOnSystemUiVisibilityChangeListener;
     private int mOverScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS;
     private int mTransientStateCount;
     private boolean mScrollContainer;
@@ -3817,8 +3818,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void dispatchStartTemporaryDetach() {
         throw new droiduin.NotImplemented("android.view.View#dispatchStartTemporaryDetach()");
     }
+    /** Tells the listener, with the public flags only (AOSP PUBLIC_STATUS_BAR_VISIBILITY_MASK). */
     @Deprecated public void dispatchSystemUiVisibilityChanged(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchSystemUiVisibilityChanged(int)");
+        if (mOnSystemUiVisibilityChangeListener != null) {
+            mOnSystemUiVisibilityChangeListener.onSystemUiVisibilityChange(p0 & 0x00003ff7);
+        }
     }
     public boolean dispatchTrackballEvent(android.view.MotionEvent p0) {
         throw new droiduin.NotImplemented("android.view.View#dispatchTrackballEvent(android.view.MotionEvent)");
@@ -5183,8 +5187,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mReceiveContentMimeTypes = p0;
         mOnReceiveContentListener = p1;
     }
+    /**
+     * Stored; the desktop's bars never change visibility, so it hears only
+     * {@link #dispatchSystemUiVisibilityChanged} calls.
+     */
     @Deprecated public void setOnSystemUiVisibilityChangeListener(android.view.View.OnSystemUiVisibilityChangeListener p0) {
-        throw new droiduin.NotImplemented("android.view.View#setOnSystemUiVisibilityChangeListener(android.view.View.OnSystemUiVisibilityChangeListener)");
+        mOnSystemUiVisibilityChangeListener = p0;
     }
     public void setOutlineAmbientShadowColor(int color) {
         if (mAmbientShadowColor != color) {

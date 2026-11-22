@@ -287,6 +287,15 @@ public class MainActivity extends Activity {
         reportFullyDrawn();
         Log.d(TAG, "reports op=" + getOpPackageName() + ","
                 + getApplicationContext().getOpPackageName().equals(getPackageName()));
+        // System UI visibility listeners hear dispatches down the tree (public flags only).
+        final StringBuilder sysUi = new StringBuilder();
+        android.widget.FrameLayout parent = new android.widget.FrameLayout(this);
+        android.view.View child = new android.view.View(this);
+        parent.addView(child);
+        child.setOnSystemUiVisibilityChangeListener(v -> sysUi.append(v));
+        parent.dispatchSystemUiVisibilityChanged(
+                android.view.View.SYSTEM_UI_FLAG_FULLSCREEN | 0x8);
+        Log.d(TAG, "sysUi heard=" + sysUi);
         // A launcher's view of itself: labels fall back to the application's, then sort.
         android.content.pm.PackageManager pm = getPackageManager();
         java.util.List<android.content.pm.ResolveInfo> found = pm.queryIntentActivities(
