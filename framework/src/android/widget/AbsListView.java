@@ -29,10 +29,12 @@ import java.util.List;
  * then clicks it ({@link #performItemClick}), which also updates single and multiple choice
  * state; checked state reaches {@link Checkable} items (else activation). The selector
  * drawable marks the pressed item, and in non-touch mode the selected one; arrow keys move
- * the selection and Enter clicks it.
+ * the selection and Enter clicks it; holding a press long-clicks the item. Text filtering
+ * filters a {@link Filterable} adapter (without AOSP's popup). Saved state keeps the scroll
+ * position, selection, choices and filter text.
  *
- * <p>Not implemented: fast scroll, text filtering, edge effects, transcript mode,
- * stack-from-bottom, the scrolling cache, accessibility and multi-choice action modes.
+ * <p>Not implemented: fast scroll, edge effects, transcript mode, stack-from-bottom, the
+ * scrolling cache, accessibility and multi-choice action modes.
  */
 public abstract class AbsListView extends android.widget.AdapterView<android.widget.ListAdapter> implements android.widget.Filter.FilterListener, android.text.TextWatcher, android.view.ViewTreeObserver.OnGlobalLayoutListener, android.view.ViewTreeObserver.OnTouchModeChangeListener {
     public static final int CHOICE_MODE_MULTIPLE = 2;
@@ -86,6 +88,9 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
     private OnScrollListener mOnScrollListener;
     private int mLastScrollState = OnScrollListener.SCROLL_STATE_IDLE;
     private float mVelocityScale = 1.0f;
+    private String mFilterText;
+    private int mTopEdgeEffectColor;
+    private int mBottomEdgeEffectColor;
 
     private final Runnable mCheckForTap = new Runnable() {
         @Override
@@ -104,9 +109,45 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
                     refreshDrawableState();
                 }
                 mTouchMode = TOUCH_MODE_DONE_WAITING;
+                if (isLongClickable() && !mDataChanged) {
+                    postDelayed(mCheckForLongPress, ViewConfiguration.getLongPressTimeout()
+                            - ViewConfiguration.getTapTimeout());
+                }
             }
         }
     };
+
+    /** AOSP {@code CheckForLongPress}: a press held on an item long-clicks it. */
+    private final Runnable mCheckForLongPress = new Runnable() {
+        @Override
+        public void run() {
+            if (mTouchMode != TOUCH_MODE_DONE_WAITING) {
+                return;
+            }
+            final int position = mMotionPosition;
+            final View child = getChildAt(position - mFirstPosition);
+            if (child == null || mDataChanged || mAdapter == null || position >= mItemCount) {
+                return;
+            }
+            if (performLongPress(child, position, mAdapter.getItemId(position))) {
+                mTouchMode = TOUCH_MODE_REST;
+                setPressed(false);
+                child.setPressed(false);
+                updateSelectorState();
+            }
+        }
+    };
+
+    boolean performLongPress(View child, int position, long id) {
+        boolean handled = false;
+        if (mOnItemLongClickListener != null) {
+            handled = mOnItemLongClickListener.onItemLongClick(this, child, position, id);
+        }
+        if (handled) {
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        }
+        return handled;
+    }
 
     private final Runnable mFlingRunnable = new Runnable() {
         @Override
@@ -697,6 +738,7 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
         mTouchMode = TOUCH_MODE_SCROLL;
         mLastY = y;
         removeCallbacks(mCheckForTap);
+        removeCallbacks(mCheckForLongPress);
         setPressed(false);
         final View motionView = getChildAt(mMotionPosition - mFirstPosition);
         if (motionView != null) {
@@ -749,6 +791,7 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
                             child.setPressed(false);
                             setPressed(false);
                             removeCallbacks(mCheckForTap);
+                            removeCallbacks(mCheckForLongPress);
                             mTouchMode = TOUCH_MODE_REST;
                             updateSelectorState();
                         }
@@ -767,6 +810,7 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
                 return true;
             case MotionEvent.ACTION_CANCEL:
                 removeCallbacks(mCheckForTap);
+                removeCallbacks(mCheckForLongPress);
                 setPressed(false);
                 final View child = getChildAt(mMotionPosition - mFirstPosition);
                 if (child != null) {
@@ -795,6 +839,7 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
             case TOUCH_MODE_TAP:
             case TOUCH_MODE_DONE_WAITING: {
                 removeCallbacks(mCheckForTap);
+                removeCallbacks(mCheckForLongPress);
                 final int position = mMotionPosition;
                 final View child = getChildAt(position - mFirstPosition);
                 if (child != null && !mDataChanged
@@ -984,6 +1029,7 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
         super.onDetachedFromWindow();
         getViewTreeObserver().removeOnTouchModeChangeListener(this);
         removeCallbacks(mCheckForTap);
+        removeCallbacks(mCheckForLongPress);
         endFling();
         mRecycler.clear();
     }
@@ -1361,19 +1407,36 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
     }
 
     public boolean hasTextFilter() {
-        return false;
+        return mFilterText != null;
     }
 
     @Override
     protected boolean isInFilterMode() {
-        return false;
+        return mFilterText != null && mFilterText.length() > 0;
     }
 
     public CharSequence getTextFilter() {
-        return null;
+        return mFilterText;
     }
 
     public void clearTextFilter() {
+        if (mFilterText != null) {
+            setFilterText(null);
+        }
+    }
+
+    /**
+     * Filters the adapter (if it is {@link Filterable}) by {@code filterText}; null or empty
+     * clears the filter. AOSP also shows the text in a popup, which is not implemented.
+     */
+    public void setFilterText(String filterText) {
+        mFilterText = filterText == null || filterText.isEmpty() ? null : filterText;
+        if (mTextFilterEnabled && mAdapter instanceof Filterable) {
+            final Filter f = ((Filterable) mAdapter).getFilter();
+            if (f != null) {
+                f.filter(mFilterText, this);
+            }
+        }
     }
 
     public void setOnScrollListener(android.widget.AbsListView.OnScrollListener p0) {
@@ -1479,19 +1542,125 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
         public void adjustListItemSelectionBounds(android.graphics.Rect p0);
     }
 
-    // ---- not implemented yet ----
-
     public int getBottomEdgeEffectColor() {
-        throw new droiduin.NotImplemented("android.widget.AbsListView#getBottomEdgeEffectColor()");
+        return mBottomEdgeEffectColor;
     }
 
     public int getTopEdgeEffectColor() {
-        throw new droiduin.NotImplemented("android.widget.AbsListView#getTopEdgeEffectColor()");
+        return mTopEdgeEffectColor;
     }
 
-    public void onInitializeAccessibilityNodeInfoForItem(android.view.View p0, int p1, android.view.accessibility.AccessibilityNodeInfo p2) {
-        throw new droiduin.NotImplemented("android.widget.AbsListView#onInitializeAccessibilityNodeInfoForItem(android.view.View,int,android.view.accessibility.AccessibilityNodeInfo)");
+    @Override
+    public android.os.Parcelable onSaveInstanceState() {
+        final SavedState ss = new SavedState(super.onSaveInstanceState());
+        ss.firstPosition = mFirstPosition;
+        ss.viewTop = getChildCount() > 0 ? getChildAt(0).getTop() - mListPadding.top : 0;
+        ss.selectedPosition = mSelectedPosition;
+        ss.checkState = mCheckStates != null ? mCheckStates.clone() : null;
+        ss.checkedItemCount = mCheckedItemCount;
+        ss.filter = mFilterText;
+        return ss;
     }
+
+    @Override
+    public void onRestoreInstanceState(android.os.Parcelable state) {
+        if (!(state instanceof SavedState)) {
+            super.onRestoreInstanceState(state);
+            return;
+        }
+        final SavedState ss = (SavedState) state;
+        super.onRestoreInstanceState(ss.getSuperState());
+        mFirstPosition = Math.max(0, ss.firstPosition);
+        mSpecificTop = mListPadding.top + ss.viewTop;
+        mLayoutMode = LAYOUT_SPECIFIC;
+        if (ss.selectedPosition >= 0 && !isInTouchMode()) {
+            setSelectedPositionInt(ss.selectedPosition);
+            setNextSelectedPositionInt(ss.selectedPosition);
+        }
+        if (ss.checkState != null) {
+            mCheckStates = ss.checkState;
+            mCheckedItemCount = ss.checkedItemCount;
+        }
+        if (ss.filter != null) {
+            setFilterText(ss.filter);
+        }
+        requestLayout();
+    }
+
+    /** The scroll position, selection, choices and filter text (a subset of AOSP's). */
+    static class SavedState extends BaseSavedState {
+        int firstPosition;
+        int viewTop;
+        int selectedPosition;
+        SparseBooleanArray checkState;
+        int checkedItemCount;
+        String filter;
+
+        SavedState(android.os.Parcelable superState) {
+            super(superState);
+        }
+
+        private SavedState(android.os.Parcel in) {
+            super(in);
+            firstPosition = in.readInt();
+            viewTop = in.readInt();
+            selectedPosition = in.readInt();
+            checkState = in.readSparseBooleanArray();
+            checkedItemCount = in.readInt();
+            filter = in.readString();
+        }
+
+        @Override
+        public void writeToParcel(android.os.Parcel out, int flags) {
+            super.writeToParcel(out, flags);
+            out.writeInt(firstPosition);
+            out.writeInt(viewTop);
+            out.writeInt(selectedPosition);
+            out.writeSparseBooleanArray(checkState);
+            out.writeInt(checkedItemCount);
+            out.writeString(filter);
+        }
+
+        public static final android.os.Parcelable.Creator<SavedState> CREATOR =
+                new android.os.Parcelable.Creator<SavedState>() {
+            @Override
+            public SavedState createFromParcel(android.os.Parcel in) {
+                return new SavedState(in);
+            }
+
+            @Override
+            public SavedState[] newArray(int size) {
+                return new SavedState[size];
+            }
+        };
+    }
+
+    /** No-op: accessibility nodes are not populated. */
+    public void onInitializeAccessibilityNodeInfoForItem(android.view.View p0, int p1, android.view.accessibility.AccessibilityNodeInfo p2) {
+    }
+
+    public void setBottomEdgeEffectColor(int p0) {
+        mBottomEdgeEffectColor = p0;
+    }
+
+    public void setEdgeEffectColor(int p0) {
+        mTopEdgeEffectColor = p0;
+        mBottomEdgeEffectColor = p0;
+    }
+
+    /** No effect: the fast scroller is not drawn. */
+    public void setFastScrollStyle(int p0) {
+    }
+
+    /** No effect: the modal multi-choice action mode is not implemented. */
+    public void setMultiChoiceModeListener(android.widget.AbsListView.MultiChoiceModeListener p0) {
+    }
+
+    public void setTopEdgeEffectColor(int p0) {
+        mTopEdgeEffectColor = p0;
+    }
+
+    // ---- not implemented yet ----
 
     public boolean onRemoteAdapterConnected() {
         throw new droiduin.NotImplemented("android.widget.AbsListView#onRemoteAdapterConnected()");
@@ -1501,39 +1670,10 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
         throw new droiduin.NotImplemented("android.widget.AbsListView#onRemoteAdapterDisconnected()");
     }
 
-    public void onRestoreInstanceState(android.os.Parcelable p0) {
-        throw new droiduin.NotImplemented("android.widget.AbsListView#onRestoreInstanceState(android.os.Parcelable)");
-    }
-
-    public android.os.Parcelable onSaveInstanceState() {
-        throw new droiduin.NotImplemented("android.widget.AbsListView#onSaveInstanceState()");
-    }
-
-    public void setBottomEdgeEffectColor(int p0) {
-        throw new droiduin.NotImplemented("android.widget.AbsListView#setBottomEdgeEffectColor(int)");
-    }
-
-    public void setEdgeEffectColor(int p0) {
-        throw new droiduin.NotImplemented("android.widget.AbsListView#setEdgeEffectColor(int)");
-    }
-
-    public void setFastScrollStyle(int p0) {
-        throw new droiduin.NotImplemented("android.widget.AbsListView#setFastScrollStyle(int)");
-    }
-
-    public void setFilterText(String p0) {
-        throw new droiduin.NotImplemented("android.widget.AbsListView#setFilterText(java.lang.String)");
-    }
-
-    public void setMultiChoiceModeListener(android.widget.AbsListView.MultiChoiceModeListener p0) {
-        throw new droiduin.NotImplemented("android.widget.AbsListView#setMultiChoiceModeListener(android.widget.AbsListView.MultiChoiceModeListener)");
-    }
+    /** Kept only: the modal multi-choice action mode is not implemented. */
 
     public void setRemoteViewsAdapter(android.content.Intent p0) {
         throw new droiduin.NotImplemented("android.widget.AbsListView#setRemoteViewsAdapter(android.content.Intent)");
     }
 
-    public void setTopEdgeEffectColor(int p0) {
-        throw new droiduin.NotImplemented("android.widget.AbsListView#setTopEdgeEffectColor(int)");
-    }
 }

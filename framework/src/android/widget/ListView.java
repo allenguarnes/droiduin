@@ -3,6 +3,7 @@ package android.widget;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
+import android.util.SparseBooleanArray;
 import android.view.View;
 import android.view.ViewGroup;
 
@@ -604,9 +605,26 @@ public class ListView extends android.widget.AbsListView {
         }
     }
 
-    // ---- not implemented yet ----
-
     @Deprecated public long[] getCheckItemIds() {
-        throw new droiduin.NotImplemented("android.widget.ListView#getCheckItemIds()");
+        if (mAdapter != null && mAdapter.hasStableIds()) {
+            return getCheckedItemIds();
+        }
+        if (mChoiceMode == CHOICE_MODE_NONE || mCheckStates == null || mAdapter == null) {
+            return new long[0];
+        }
+        final SparseBooleanArray states = mCheckStates;
+        int checked = 0;
+        for (int i = 0; i < states.size(); i++) {
+            if (states.valueAt(i)) {
+                checked++;
+            }
+        }
+        final long[] ids = new long[checked];
+        for (int i = 0, k = 0; i < states.size(); i++) {
+            if (states.valueAt(i)) {
+                ids[k++] = mAdapter.getItemId(states.keyAt(i));
+            }
+        }
+        return ids;
     }
 }
