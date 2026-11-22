@@ -2,15 +2,20 @@ package com.example.plumbing;
 
 import android.app.Activity;
 import android.app.Application;
+import android.app.LoaderManager;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.BroadcastReceiver;
+import android.content.AsyncTaskLoader;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.Loader;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
@@ -39,12 +44,18 @@ import android.view.Window;
 import android.view.WindowManager;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.TreeSet;
 
 import org.xmlpull.v1.XmlPullParser;
 
-/** Exercises startup plumbing, one log line per area, then finishes. */
+/**
+ * Exercises startup plumbing, one log line per area, then framework loaders (load, restart,
+ * destroy), then broadcasts, then finishes.
+ */
 public class MainActivity extends Activity {
     static final String TAG = "Plumbing";
 
@@ -107,7 +118,124 @@ public class MainActivity extends Activity {
                 + " xfermode=" + (paint.getXfermode() != null));
         jobs();
         services();
-        broadcasts();
+        shortcuts();
+        getLoaderManager().initLoader(1, null, mLoaderCallbacks);
+    }
+
+    // ---- framework loaders ----
+
+    /** Loads "<args>@<thread>" off the main thread. */
+    static final class TextLoader extends AsyncTaskLoader<String> {
+        private final String mText;
+        private String mResult;
+
+        TextLoader(Context context, String text) {
+            super(context);
+            mText = text;
+        }
+
+        @Override
+        protected void onStartLoading() {
+            if (mResult != null) {
+                deliverResult(mResult);
+            } else {
+                forceLoad();
+            }
+        }
+
+        @Override
+        public String loadInBackground() {
+            boolean main = Looper.myLooper() == Looper.getMainLooper();
+            return mText + (main ? "@main" : "@background");
+        }
+
+        @Override
+        public void deliverResult(String data) {
+            mResult = data;
+            super.deliverResult(data);
+        }
+    }
+
+    private final LoaderManager.LoaderCallbacks<String> mLoaderCallbacks =
+            new LoaderManager.LoaderCallbacks<String>() {
+                private int mFinished;
+
+                @Override
+                public Loader<String> onCreateLoader(int id, Bundle args) {
+                    return new TextLoader(MainActivity.this,
+                            args == null ? "first" : args.getString("text"));
+                }
+
+                @Override
+                public void onLoadFinished(final Loader<String> loader, String data) {
+                    boolean main = Looper.myLooper() == Looper.getMainLooper();
+                    Log.d(TAG, "loader " + loader.getId() + " finished " + data + " onMain=" + main
+                            + " started=" + loader.isStarted());
+                    if (++mFinished == 1) {
+                        Bundle args = new Bundle();
+                        args.putString("text", "second");
+                        // Not from inside onLoadFinished (AOSP warns about that).
+                        mHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                getLoaderManager().restartLoader(1, args, mLoaderCallbacks);
+                            }
+                        });
+                    } else {
+                        mHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                getLoaderManager().destroyLoader(1);
+                                Log.d(TAG, "loader destroyed get=" + getLoaderManager()
+                                        .getLoader(1) + " reset=" + loader.isReset());
+                                broadcasts();
+                            }
+                        });
+                    }
+                }
+
+                @Override
+                public void onLoaderReset(Loader<String> loader) {
+                    Log.d(TAG, "loader " + loader.getId() + " reset");
+                }
+            };
+
+    // ---- shortcuts ----
+
+    private ShortcutInfo shortcut(String id, int rank) {
+        return new ShortcutInfo.Builder(this, id).setShortLabel("Label " + id)
+                .setIntent(new Intent(Intent.ACTION_VIEW).setClass(this, MainActivity.class))
+                .setRank(rank).build();
+    }
+
+    private void shortcuts() {
+        ShortcutManager sm = getSystemService(ShortcutManager.class);
+        sm.setDynamicShortcuts(Arrays.asList(shortcut("a", 0), shortcut("b", 1)));
+        sm.addDynamicShortcuts(Collections.singletonList(shortcut("c", 2)));
+        sm.addDynamicShortcuts(Collections.singletonList(shortcut("a", 3)));
+        sm.reportShortcutUsed("a");
+        List<String> ids = new ArrayList<>();
+        for (ShortcutInfo s : sm.getDynamicShortcuts()) {
+            ids.add(s.getId() + ":" + s.getRank() + (s.isDynamic() ? "d" : ""));
+        }
+        String noAction;
+        try {
+            sm.addDynamicShortcuts(Collections.singletonList(new ShortcutInfo.Builder(this, "x")
+                    .setShortLabel("X").setIntent(new Intent()).build()));
+            noAction = "accepted";
+        } catch (IllegalArgumentException e) {
+            noAction = "IllegalArgument";
+        }
+        ShortcutInfo first = sm.getDynamicShortcuts().get(0);
+        sm.removeDynamicShortcuts(Collections.singletonList("b"));
+        int afterRemove = sm.getDynamicShortcuts().size();
+        sm.removeAllDynamicShortcuts();
+        Log.d(TAG, "shortcuts " + ids + " pkg=" + first.getPackage().equals(getPackageName())
+                + " label=" + first.getShortLabel() + " action=" + first.getIntent().getAction()
+                + " noAction=" + noAction + " afterRemove=" + afterRemove + " cleared="
+                + sm.getDynamicShortcuts().size() + " max=" + sm.getMaxShortcutCountPerActivity()
+                + " pin=" + sm.isRequestPinShortcutSupported() + " same="
+                + (sm == getApplicationContext().getSystemService(Context.SHORTCUT_SERVICE)));
     }
 
     /** JobScheduler bookkeeping (a job far in the future, so it never runs here). */

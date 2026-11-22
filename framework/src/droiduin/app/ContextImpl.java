@@ -531,6 +531,9 @@ public final class ContextImpl extends Context {
             }
             return mWifiManager;
         }
+        if (SHORTCUT_SERVICE.equals(name)) {
+            return android.content.pm.ShortcutManager.get(this);
+        }
         return null;
     }
 
@@ -550,6 +553,9 @@ public final class ContextImpl extends Context {
         }
         if (serviceClass == android.net.wifi.WifiManager.class) {
             return WIFI_SERVICE;
+        }
+        if (serviceClass == android.content.pm.ShortcutManager.class) {
+            return SHORTCUT_SERVICE;
         }
         return serviceClass == android.content.ClipboardManager.class ? CLIPBOARD_SERVICE : null;
     }
