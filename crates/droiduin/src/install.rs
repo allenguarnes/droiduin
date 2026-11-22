@@ -60,6 +60,9 @@ pub fn install(args: &[String]) -> Result<()> {
     let mut jar = AppJar::check(&base, &app_dir)?;
     if !jar.current {
         let _ = fs::remove_file(app_dir.join("app.jsa"));
+        // Runtime-loaded dex was translated against the old app classes (which of them
+        // are interfaces): translate it again.
+        remove_dir(&prefix.data_dir(package).join("code_cache/dex2class"))?;
     }
     fs::create_dir_all(prefix.data_dir(package))?;
 
