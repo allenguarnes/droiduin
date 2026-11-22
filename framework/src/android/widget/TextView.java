@@ -73,6 +73,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         android.R.attr.textColorLink,
         android.R.attr.autoLink,
         android.R.attr.linksClickable,
+        android.R.attr.textIsSelectable,
     };
     private static final int A_TEXT_APPEARANCE = 0;
     private static final int A_TEXT_SIZE = 1;
@@ -105,6 +106,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private static final int A_TEXT_COLOR_LINK = 28;
     private static final int A_AUTO_LINK = 29;
     private static final int A_LINKS_CLICKABLE = 30;
+    private static final int A_TEXT_IS_SELECTABLE = 31;
     private static final android.text.InputFilter[] NO_FILTERS = new android.text.InputFilter[0];
     private static final int DEFAULT_HIGHLIGHT_COLOR = 0x6633B5E5;
     /** {@code android:ellipsize="end"}. */
@@ -203,6 +205,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         int inputType = -1;
         int lines = -1;
         boolean singleLine = false;
+        boolean selectable = false;
         final int n = a.getIndexCount();
         for (int i = 0; i < n; i++) {
             final int attr = a.getIndex(i);
@@ -296,6 +299,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 case A_LINKS_CLICKABLE:
                     mLinksClickable = a.getBoolean(attr, true);
                     break;
+                case A_TEXT_IS_SELECTABLE:
+                    selectable = a.getBoolean(attr, false);
+                    break;
                 default:
                     break;
             }
@@ -338,6 +344,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
             mMovement = getDefaultMovementMethod();
         }
         setText(text);
+        if (selectable) {
+            setTextIsSelectable(true);
+        }
     }
 
     private void readTextAppearance(TypedArray a, int size, int color, int hint, int link) {
@@ -1244,6 +1253,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
     @Override
     public boolean onTouchEvent(android.view.MotionEvent event) {
         final boolean superResult = super.onTouchEvent(event);
+        if (mEditor != null && mEditor.onTouchEvent(event)) {
+            return true;
+        }
         if (mEditor != null && event.getActionMasked() == android.view.MotionEvent.ACTION_UP
                 && isFocused() && isEnabled()) {
             mEditor.onTap(event.getX(), event.getY());
@@ -1632,7 +1644,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#isSuggestionsEnabled()");
     }
     public boolean isTextSelectable() {
-        throw new droiduin.NotImplemented("android.widget.TextView#isTextSelectable()");
+        return mEditor != null && mEditor.mTextIsSelectable;
     }
     public boolean moveCursorToVisibleOffset() {
         throw new droiduin.NotImplemented("android.widget.TextView#moveCursorToVisibleOffset()");
@@ -2119,8 +2131,25 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public void setTextCursorDrawable(int p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setTextCursorDrawable(int)");
     }
-    public void setTextIsSelectable(boolean p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextIsSelectable(boolean)");
+    /** AOSP: selectable text is focusable and uses arrow-key movement over spannable text. */
+    public void setTextIsSelectable(boolean selectable) {
+        if (!selectable && mEditor == null) {
+            return;
+        }
+        if (mEditor == null) {
+            mEditor = new Editor(this);
+        }
+        if (mEditor.mTextIsSelectable == selectable) {
+            return;
+        }
+        mEditor.mTextIsSelectable = selectable;
+        setFocusableInTouchMode(selectable);
+        setFocusable(selectable);
+        setClickable(selectable);
+        setLongClickable(selectable);
+        setMovementMethod(selectable ? android.text.method.ArrowKeyMovementMethod.getInstance()
+                : null);
+        setText(mText, selectable ? BufferType.SPANNABLE : BufferType.NORMAL);
     }
     public final void setTextKeepState(CharSequence p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setTextKeepState(java.lang.CharSequence)");

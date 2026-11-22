@@ -31,7 +31,8 @@ import android.widget.TextView;
  * changes and the EditText's text are logged (tag {@code Clip}). With
  * {@code interactive.links}, the window shows two link TextViews at the top-left (tag
  * {@code Links}); with {@code interactive.back}, OnBackInvokedCallbacks take Back (tag
- * {@code Back}).
+ * {@code Back}); with {@code interactive.select}, a selectable (non-editable) TextView fills the
+ * window's top-left and clipboard changes are logged (tag {@code Select}).
  */
 public class MainActivity extends Activity {
     private TextView status;
@@ -60,6 +61,34 @@ public class MainActivity extends Activity {
         if (System.getProperty("interactive.back") != null) {
             registerBackCallbacks();
         }
+        if (System.getProperty("interactive.select") != null) {
+            showSelectable();
+        }
+    }
+
+    /** "alpha", "beta gamma" in two 60 px lines from the window's top-left, selectable. */
+    private void showSelectable() {
+        TextView text = new TextView(this);
+        text.setTextSize(TypedValue.COMPLEX_UNIT_PX, 60);
+        text.setIncludeFontPadding(false);
+        text.setText("alpha\nbeta gamma");
+        boolean before = text.isTextSelectable();
+        text.setTextIsSelectable(true);
+        Log.d("Select", "selectable " + before + "," + text.isTextSelectable() + " focusable="
+                + text.isFocusable() + "," + text.isFocusableInTouchMode() + " editable="
+                + (text.getText() instanceof Editable));
+        final ClipboardManager cm =
+                (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        cm.addPrimaryClipChangedListener(new ClipboardManager.OnPrimaryClipChangedListener() {
+            @Override
+            public void onPrimaryClipChanged() {
+                ClipData clip = cm.getPrimaryClip();
+                Log.d("Select", "changed " + (clip == null ? "(none)"
+                        : String.valueOf(clip.getItemAt(0).coerceToText(MainActivity.this))
+                                .replace('\n', '|')));
+            }
+        });
+        setContentView(text);
     }
 
     /**

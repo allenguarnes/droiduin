@@ -10,12 +10,18 @@ import android.text.Layout;
 import android.text.Selection;
 import android.text.Spannable;
 import android.text.TextPaint;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.ViewConfiguration;
+
+import java.text.BreakIterator;
 
 /**
- * The editing side of an editable {@link TextView} (AOSP's {@code Editor}, much reduced): the
- * blinking insertion cursor, the selection highlight, tap-to-place the cursor, and the
- * clipboard commands (select all, cut, copy, paste). There are no handles, action modes,
- * spell checking or input method connections.
+ * The editing side of an editable or selectable {@link TextView} (AOSP's {@code Editor}, much
+ * reduced): the blinking insertion cursor (editable text only), the selection highlight,
+ * tap-to-place the cursor, mouse selection (press and drag, Shift+click, double-click selects a
+ * word) and the clipboard commands (select all, cut, copy, paste). There are no handles,
+ * action modes or floating toolbar, spell checking or input method connections.
  */
 final class Editor {
     /** Blink half-period, as AOSP's {@code BLINK}: the cursor is on, then off, this long. */
@@ -36,13 +42,24 @@ final class Editor {
         }
     };
     private boolean mBlinkPosted;
+    /** {@link TextView#setTextIsSelectable}: focusable, selectable text without editing. */
+    boolean mTextIsSelectable;
+    /** Where the mouse drag that is selecting started; -1 when not dragging. */
+    private int mDragAnchor = -1;
+    /** Whether the drag left its anchor offset. */
+    private boolean mDragMoved;
+    /** When the last plain click (no drag, no double-click) ended, for double-clicks; or 0. */
+    private long mLastClickTime;
+    private float mLastDownX, mLastDownY;
 
     Editor(TextView textView) {
         mTextView = textView;
     }
 
     private boolean shouldBlink() {
-        if (!mTextView.isCursorVisible() || !mTextView.isFocused()
+        // AOSP Editor.isCursorVisible: only editable text shows the cursor.
+        if (!(mTextView.getText() instanceof Editable)
+                || !mTextView.isCursorVisible() || !mTextView.isFocused()
                 || !mTextView.hasWindowFocus() || !mTextView.isEnabled()) {
             return false;
         }
@@ -123,6 +140,89 @@ final class Editor {
                 Selection.setSelection(sp, offset);
             }
         }
+    }
+
+    /**
+     * Mouse selection, as AOSP's Editor does for {@code SOURCE_MOUSE}: a press focuses the
+     * view and places the cursor (Shift extends the selection), dragging selects from there,
+     * and a double-click selects the word. Touch input is left to the tap path.
+     *
+     * @return whether the event was used
+     */
+    boolean onTouchEvent(MotionEvent event) {
+        if (!event.isFromSource(InputDevice.SOURCE_MOUSE)
+                || !(mTextView.getText() instanceof Spannable sp) || !mTextView.isEnabled()
+                || mTextView.getLayout() == null) {
+            return false;
+        }
+        final int offset = mTextView.getOffsetForPosition(event.getX(), event.getY());
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN: {
+                if (!mTextView.isFocused() && !mTextView.requestFocus()) {
+                    return false;
+                }
+                final int slop = ViewConfiguration.get(mTextView.getContext())
+                        .getScaledDoubleTapSlop();
+                final float dx = event.getX() - mLastDownX;
+                final float dy = event.getY() - mLastDownY;
+                final boolean doubleClick = mLastClickTime != 0
+                        && event.getEventTime() - mLastClickTime
+                                <= ViewConfiguration.getDoubleTapTimeout()
+                        && dx * dx + dy * dy <= (float) slop * slop;
+                mDragMoved = false;
+                mLastDownX = event.getX();
+                mLastDownY = event.getY();
+                mDragAnchor = -1;
+                if (offset < 0) {
+                    return true;
+                }
+                if (doubleClick) {
+                    selectWord(sp, offset);
+                } else if ((event.getMetaState() & android.view.KeyEvent.META_SHIFT_ON) != 0
+                        && Selection.getSelectionStart(sp) >= 0) {
+                    mDragAnchor = Selection.getSelectionStart(sp);
+                    Selection.setSelection(sp, mDragAnchor, offset);
+                } else {
+                    mDragAnchor = offset;
+                    Selection.setSelection(sp, offset);
+                }
+                makeBlink();
+                return true;
+            }
+            case MotionEvent.ACTION_MOVE:
+                if (mDragAnchor >= 0 && offset >= 0 && (mDragMoved || offset != mDragAnchor)) {
+                    mDragMoved = true;
+                    mTextView.cancelLongPress();
+                    Selection.setSelection(sp, mDragAnchor, offset);
+                }
+                return mDragAnchor >= 0;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                // Used either way: the press already placed the cursor or selection.
+                mLastClickTime = mDragAnchor >= 0 && !mDragMoved ? event.getEventTime() : 0;
+                mDragAnchor = -1;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** Selects the word at {@code offset}, or the one just before it at a word's end. */
+    private static void selectWord(Spannable text, int offset) {
+        final int length = text.length();
+        if (length == 0) {
+            return;
+        }
+        int at = Math.min(offset, length - 1);
+        if (!Character.isLetterOrDigit(text.charAt(at)) && at > 0
+                && Character.isLetterOrDigit(text.charAt(at - 1))) {
+            at--;
+        }
+        BreakIterator words = BreakIterator.getWordInstance();
+        words.setText(text.toString());
+        final int end = words.following(at);
+        final int start = words.previous();
+        Selection.setSelection(text, start, end == BreakIterator.DONE ? length : end);
     }
 
     /** AOSP TextView.onTextContextMenuItem for the clipboard and selection commands. */

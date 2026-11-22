@@ -64,7 +64,19 @@ public class ArrowKeyMovementMethod extends BaseMovementMethod implements Moveme
                 }
                 break;
         }
-        return super.handleMovementKey(widget, buffer, keyCode, movementMetaState, event);
+        // Droiduin: Shift held on the key event selects too. Editable text records Shift in
+        // the buffer through its key listener; selectable text has none.
+        final boolean shift = event != null && event.isShiftPressed() && !isSelecting(buffer);
+        if (shift) {
+            MetaKeyKeyListener.startSelecting(widget, buffer);
+        }
+        try {
+            return super.handleMovementKey(widget, buffer, keyCode, movementMetaState, event);
+        } finally {
+            if (shift) {
+                MetaKeyKeyListener.stopSelecting(widget, buffer);
+            }
+        }
     }
 
     @Override

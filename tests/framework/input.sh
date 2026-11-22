@@ -5,7 +5,8 @@
 # repeat from a held key, the Button background (resting and hovered) in screenshots, and Escape
 # (BACK) finishing the Activity so the app and cage exit 0 with no message sent to the quit Looper.
 # A second run checks the clipboard against cage's Wayland selection (see the phase below), a
-# third clicks links (ClickableSpan, autoLink URL), a fourth checks OnBackInvokedCallbacks.
+# third clicks links (ClickableSpan, autoLink URL), a fourth checks OnBackInvokedCallbacks, a
+# fifth selects non-editable selectable text with the mouse and keys and copies it.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -197,4 +198,46 @@ if [ "$got" != "$want" ]; then
     echo "$got" >&2
     exit 1
 fi
-echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks)"
+# Selectable text ("alpha" on line 1, "beta gamma" on line 2, 60 px): a drag across line 1
+# selects "alpha"; a double-click on line 2 selects "beta", Shift+Right twice extends it; Ctrl+A
+# selects everything. Each Ctrl+C reaches cage's Wayland selection.
+slog=$root/select.log
+cat > "$root/select-steps" <<'EOF'
+wait-log "^I/Window: First frame on screen" 30000
+drag 2 30 1200 30
+keydown Control_L
+key c
+keyup Control_L
+wait-log "^D/Select: changed alpha$"
+expect-clipboard "alpha"
+click 10 100
+click 10 100
+keydown Shift_L
+key Right
+key Right
+keyup Shift_L
+keydown Control_L
+key c
+keyup Control_L
+wait-log "^D/Select: changed beta g$"
+expect-clipboard "beta g"
+keydown Control_L
+key a
+key c
+keyup Control_L
+wait-log "^D/Select: changed alpha[|]beta gamma$"
+expect-clipboard "alpha\nbeta gamma"
+key Escape
+wait-exit 10000
+EOF
+target/debug/wl-inject --log "$slog" --script "$root/select-steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dinteractive.select=1 \
+    tests/apks/interactive/build/interactive.apk || {
+    echo "FAIL: select phase failed; app log:" >&2
+    grep -v '\[INFO\]' "$slog" >&2 || true
+    exit 1
+}
+log=$slog
+check "selectable" '^D/Select: selectable false,true focusable=true,true editable=false$'
+echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text)"
