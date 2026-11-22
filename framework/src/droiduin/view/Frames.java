@@ -10,8 +10,10 @@ import android.view.animation.AnimationUtils;
 /**
  * The frame clock of one Looper thread, behind {@link Choreographer}. Callbacks are queued
  * by type and run once per frame in AOSP's order: input, animation ({@code FrameCallback}s),
- * then traversal (measure, layout, draw). A callback posted while a frame runs waits for the
- * next frame.
+ * then traversal (measure, layout, draw). As in AOSP, each type takes the callbacks due when
+ * its turn comes: one posted while a frame runs waits for the next frame if its type has run
+ * already, and runs in this frame if its type comes later (a window added from an animation
+ * callback gets its first traversal in the same frame).
  *
  * <p>Frames come from a driver: the display bridge calls {@link #setDriver} with a request
  * hook (it asks the compositor for a frame callback) and then {@link #doFrame} on each
@@ -177,8 +179,8 @@ public final class Frames {
         // Everything in the frame sees the frame's time as the animation clock (AOSP).
         AnimationUtils.lockAnimationClock(frameTimeNanos / 1_000_000L);
         try {
-            final long now = SystemClock.uptimeMillis();
             for (int type = 0; type < CALLBACK_COUNT; type++) {
+                final long now = SystemClock.uptimeMillis();
                 Queue q = mQueues[type];
                 if (mRunActions.length < q.count) {
                     mRunActions = new Object[q.count];
