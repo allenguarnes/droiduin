@@ -373,6 +373,18 @@ public final class ContextImpl extends Context {
         return DEVICE_ID_DEFAULT;
     }
 
+    /** Accepted (AOSP's argument checks); the device never changes, so it is never called. */
+    @Override
+    public void registerDeviceIdChangeListener(java.util.concurrent.Executor p0, java.util.function.IntConsumer p1) {
+        java.util.Objects.requireNonNull(p0, "executor cannot be null");
+        java.util.Objects.requireNonNull(p1, "listener cannot be null");
+    }
+
+    @Override
+    public void unregisterDeviceIdChangeListener(java.util.function.IntConsumer p0) {
+        java.util.Objects.requireNonNull(p0, "listener cannot be null");
+    }
+
     @Override
     public boolean isUiContext() {
         return mUiContext;

@@ -212,6 +212,12 @@ public class ContextWrapper extends android.content.Context {
     public int getDeviceId() {
         return mBase.getDeviceId();
     }
+    public void registerDeviceIdChangeListener(java.util.concurrent.Executor p0, java.util.function.IntConsumer p1) {
+        mBase.registerDeviceIdChangeListener(p0, p1);
+    }
+    public void unregisterDeviceIdChangeListener(java.util.function.IntConsumer p0) {
+        mBase.unregisterDeviceIdChangeListener(p0);
+    }
     public boolean isUiContext() {
         return mBase != null && mBase.isUiContext();
     }

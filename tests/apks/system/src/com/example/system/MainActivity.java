@@ -169,6 +169,14 @@ public class MainActivity extends Activity {
                 + " inactive=" + usage.isAppInactive(getPackageName()));
     }
 
+    /** A device id listener: accepted and removed (the device never changes). */
+    private String deviceListener() {
+        java.util.function.IntConsumer listener = id -> Log.d(TAG, "device changed " + id);
+        registerDeviceIdChangeListener(Runnable::run, listener);
+        unregisterDeviceIdChangeListener(listener);
+        return " listener=ok";
+    }
+
     /** UI contexts: the Activity, its wrappers and window contexts; not the Application. */
     private void uiContexts() {
         Context app = getApplicationContext();
@@ -178,7 +186,7 @@ public class MainActivity extends Activity {
                 + " app=" + app.isUiContext()
                 + " window=" + app.createWindowContext(2038, null).isUiContext()
                 + " display=" + app.createDisplayContext(getDisplay()).isUiContext()
-                + " device=" + getDeviceId() + "," + app.getDeviceId());
+                + " device=" + getDeviceId() + "," + app.getDeviceId() + deviceListener());
     }
 
     /**
