@@ -13,7 +13,7 @@
 # (a synthetic pinch, a double-tap-drag quick scale), PointerIcon (system, bitmap, XML, resolved
 # under a hover point), TextView auto-size (XML attributes, the largest size fitting a fixed
 # box, presets) and paint flags, ViewStub (inflating on visibility, listener, inflated id), TextAppearanceSpan (styles, paint, parcel), TextView bringPointIntoView
-# (sideways and down), SeekBar (arrow keys,
+# (sideways and down), SearchView (expand, query change and submit, close), SeekBar (arrow keys,
 # a synthetic drag, listener order), RatingBar (star tints), a synthetic
 # tap on a plain view (not handled) and on the Button (click), window focus, Tab and Enter
 # through the window root (focus, click), and Back finishing the Activity. Prints the app's
@@ -121,6 +121,7 @@ D/Views: autosize xml=1,20,80,4,16 box size=32 fits=true next=false ignored=true
 D/Views: stub visibility=8 ids=true,true inflater=true shown=true,true,Stubbed,40x60 parent=null children=2 hidden=8 nolayout=IllegalArgument code=1,true detached=IllegalState
 D/Views: appearance family=monospace style=1 size=20 color=ff112233 locales=[fr-FR] paint size=20.0 color=ff112233 link=ff00ff00 fakeBold=false spacing=0.1 features=smcp shadow=2.0,1.0,3.0,ff0000ff large size=44 color=true plain=serif,2,30 parcel=20,monospace,ff112233,[fr-FR],0.1 type=17
 D/Views: scroll single end=true,true start=true,0 again=false scrollable=true multi y=true scrollable=false,true padding=0,0
+D/Views: searchView iconified=true expanded=true hint=Find textHint=true query=typed events=open change:abc change:abcd submit:abcd change:typed submit:typed change: close after=true searchButton=true
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true
 D/Views: onWindowFocusChanged true

@@ -78,6 +78,7 @@ public class MainActivity extends Activity {
                 viewStubs();
                 textAppearanceSpans();
                 bringIntoView();
+                searchView();
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
             }
@@ -733,6 +734,57 @@ public class MainActivity extends Activity {
     }
 
     /** DOWN then UP at the center of {@code target}, in window coordinates. */
+    /**
+     * SearchView (detached): iconified by default, the search button expands it, query text
+     * changes and submits (setQuery, the editor's search action) reach OnQueryTextListener,
+     * the close button on an empty query calls OnCloseListener and iconifies it again;
+     * setSearchableInfo(null) is accepted.
+     */
+    private void searchView() {
+        final StringBuilder ev = new StringBuilder();
+        android.widget.SearchView sv = new android.widget.SearchView(this);
+        sv.setSearchableInfo(null);
+        sv.setQueryHint("Find");
+        sv.setSubmitButtonEnabled(true);
+        sv.setOnQueryTextListener(new android.widget.SearchView.OnQueryTextListener() {
+            @Override
+            public boolean onQueryTextSubmit(String query) {
+                ev.append("submit:").append(query).append(' ');
+                return false;
+            }
+
+            @Override
+            public boolean onQueryTextChange(String text) {
+                ev.append("change:").append(text).append(' ');
+                return false;
+            }
+        });
+        sv.setOnCloseListener(() -> {
+            ev.append("close ");
+            return false;
+        });
+        sv.setOnSearchClickListener(v -> ev.append("open "));
+        boolean iconified = sv.isIconified();
+        android.content.res.Resources res = getResources();
+        View searchButton = sv.findViewById(res.getIdentifier("search_button", "id", "android"));
+        View close = sv.findViewById(res.getIdentifier("search_close_btn", "id", "android"));
+        android.widget.EditText text = (android.widget.EditText) sv.findViewById(
+                res.getIdentifier("search_src_text", "id", "android"));
+        searchButton.performClick();
+        boolean expanded = !sv.isIconified() && searchButton.getVisibility() == View.GONE;
+        sv.setQuery("abc", false);
+        sv.setQuery("abcd", true);
+        text.setText("typed");
+        text.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        CharSequence query = sv.getQuery();
+        sv.setQuery("", false);
+        close.performClick();
+        Log.d(TAG, "searchView iconified=" + iconified + " expanded=" + expanded
+                + " hint=" + sv.getQueryHint() + " textHint=" + (text.getHint() != null)
+                + " query=" + query + " events=" + ev + "after=" + sv.isIconified()
+                + " searchButton=" + (searchButton.getVisibility() == View.VISIBLE));
+    }
+
     private void tap(View target) {
         int[] location = new int[2];
         target.getLocationInWindow(location);
