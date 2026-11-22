@@ -6,8 +6,10 @@
 //! for one worker thread that owns the bus connection, so the main thread never waits on a
 //! round trip. The worker maps keys to server ids (an update replaces its notification) and
 //! listens on the same connection for `ActionInvoked` and `NotificationClosed`, which it
-//! reports through `NotificationManager.onAction(int, String)` and `onClosed(int, int)`
-//! (those post to the main Looper).
+//! reports through `NotificationManager.onAction(int, String, String)` and
+//! `onClosed(int, int)` (those post to the main Looper). The server's `ActivationToken`
+//! (spec 1.2: sent just before `ActionInvoked`) goes with the action, so the app's window
+//! can ask for focus with it.
 //!
 //! The worker starts on the first `nNotify`. Without a session bus or a notification server
 //! it logs one line and exits; requests are then dropped and the framework only records
@@ -21,7 +23,7 @@ use std::{collections::HashMap, env, ffi::c_void, sync::OnceLock};
 use dbus_lite::{Arg, Connection, Signal, Value};
 use jni::{
     JNIEnv, JavaVM, NativeMethod,
-    objects::{JClass, JIntArray, JObjectArray, JString, JValue},
+    objects::{JClass, JIntArray, JObject, JObjectArray, JString, JValue},
     sys::jint,
 };
 
@@ -249,6 +251,8 @@ fn run(inbox: &Inbox<Request>, vm: &JavaVM) {
     }
     // Framework key -> server id, for the notifications currently shown.
     let mut ids: HashMap<i32, u32> = HashMap::new();
+    // Server id -> the activation token for its next action.
+    let mut tokens: HashMap<u32, String> = HashMap::new();
     loop {
         while let Some(request) = inbox.next() {
             match request {
@@ -279,7 +283,7 @@ fn run(inbox: &Inbox<Request>, vm: &JavaVM) {
         match conn.drain_signals() {
             Ok(signals) => {
                 for signal in signals {
-                    if let Err(e) = deliver(vm, &signal, &mut ids) {
+                    if let Err(e) = deliver(vm, &signal, &mut ids, &mut tokens) {
                         eprintln!("W/droiduin: notification event not delivered: {e}");
                     }
                 }
@@ -364,9 +368,15 @@ fn send_notify(
     }
 }
 
-/// `ActionInvoked(u id, s action_key)` and `NotificationClosed(u id, u reason)` of our
-/// notifications, to the framework. Other apps' notifications are not in `ids`.
-fn deliver(vm: &JavaVM, signal: &Signal, ids: &mut HashMap<i32, u32>) -> jni::errors::Result<()> {
+/// `ActionInvoked(u id, s action_key)` (with the token an `ActivationToken(u id, s token)`
+/// before it brought) and `NotificationClosed(u id, u reason)` of our notifications, to the
+/// framework. Other apps' notifications are not in `ids`.
+fn deliver(
+    vm: &JavaVM,
+    signal: &Signal,
+    ids: &mut HashMap<i32, u32>,
+    tokens: &mut HashMap<u32, String>,
+) -> jni::errors::Result<()> {
     if signal.interface != INTERFACE {
         return Ok(());
     }
@@ -377,20 +387,35 @@ fn deliver(vm: &JavaVM, signal: &Signal, ids: &mut HashMap<i32, u32>) -> jni::er
     let Some(key) = ids.iter().find(|(_, v)| **v == id).map(|(k, _)| *k) else {
         return Ok(());
     };
+    if let ("ActivationToken", Some(Value::Str(token))) =
+        (signal.member.as_str(), signal.body.get(1))
+    {
+        tokens.insert(id, token.clone());
+        return Ok(());
+    }
     let mut env = vm.attach_current_thread_permanently()?;
     let result = match (signal.member.as_str(), signal.body.get(1)) {
         ("ActionInvoked", Some(Value::Str(action))) => {
             let action = env.new_string(action)?;
+            let token = match tokens.remove(&id) {
+                Some(t) => JObject::from(env.new_string(t)?),
+                None => JObject::null(),
+            };
             env.call_static_method(
                 MANAGER,
                 "onAction",
-                "(ILjava/lang/String;)V",
-                &[JValue::Int(key), JValue::Object(&action)],
+                "(ILjava/lang/String;Ljava/lang/String;)V",
+                &[
+                    JValue::Int(key),
+                    JValue::Object(&action),
+                    JValue::Object(&token),
+                ],
             )
             .map(drop)
         }
         ("NotificationClosed", Some(Value::Uint(reason))) => {
             ids.remove(&key);
+            tokens.remove(&id);
             env.call_static_method(
                 MANAGER,
                 "onClosed",

@@ -405,11 +405,17 @@ public class NotificationManager {
         }
     }
 
-    /** The desktop invoked {@code action} of notification {@code key} (any thread). */
-    private static void onAction(int key, String action) {
+    /**
+     * The desktop invoked {@code action} of notification {@code key} (any thread), with the
+     * server's xdg-activation token for the window to take focus with, or null.
+     */
+    private static void onAction(int key, String action, String activationToken) {
         NotificationManager nm = sInstance;
         if (nm != null) {
-            nm.mHandler.post(() -> nm.invoke(key, action));
+            nm.mHandler.post(() -> {
+                droiduin.app.ActivityTask.offerActivationToken(activationToken);
+                nm.invoke(key, action);
+            });
         }
     }
 

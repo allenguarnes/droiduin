@@ -5,7 +5,8 @@
 # notifications test APK against them, and checks both sides: channels, Notify arguments
 # (summary, escaped body, actions, hints, image), an update replacing its notification,
 # cancel closing it, a button and a click sending their PendingIntents (with auto-cancel),
-# a dismissal sending the delete intent, and a custom layout without a title (drawn as the
+# a click's activation token (ActivationToken before ActionInvoked) reaching the activity start
+# its receiver makes, a dismissal sending the delete intent, and a custom layout without a title (drawn as the
 # image at the desktop notification width, its texts as summary and body). A second run on the bus without a server checks
 # that notifications are then only recorded.
 set -eu
@@ -21,6 +22,8 @@ cargo build -q -p dbus-lite --example fake_notifications
 root=target/framework-tests/notifications
 rm -rf "$root"
 mkdir -p "$root"
+# Desktop entries and icons never in the user's data home.
+export XDG_DATA_HOME=$PWD/$root/xdg
 apk=tests/apks/notifications/build/notifications.apk
 
 # Abstract socket: no path length limit, nothing to clean up.
@@ -70,8 +73,10 @@ wait_for() {
 }
 
 control() {
+    method=$1
+    shift
     dbus-send --bus="$addr" --print-reply --dest=org.freedesktop.Notifications \
-        /org/freedesktop/Notifications "org.droiduin.FakeNotifications.$1" "$2" "$3" > /dev/null
+        /org/freedesktop/Notifications "org.droiduin.FakeNotifications.$method" "$@" > /dev/null
 }
 
 dbus-daemon --config-file="$root/bus.conf" --nofork > "$root/bus.log" 2>&1 &
@@ -108,8 +113,9 @@ wait_for "$root/server.log" 'summary=Dismiss me'
 
 control Invoke uint32:1 string:action-0
 wait_for "$root/app.log" '^D/Notifications: receiver reply$'
-control Invoke uint32:1 string:default
+control Invoke uint32:1 string:default string:tok-click
 wait_for "$root/app.log" '^D/Notifications: receiver click$'
+wait_for "$root/app.log" '^I/ActivityTask: activation token tok-click$'
 wait_for "$root/server.log" '^CloseNotification id=1$'
 control Close uint32:3 uint32:2
 wait "$app" || fail "app exited nonzero"

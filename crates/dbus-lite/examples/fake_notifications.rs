@@ -7,8 +7,8 @@
 //! `WxH`), `CloseNotification id=…`, `GetCapabilities`. Newlines in strings print as `\n`.
 //!
 //! Test control on interface `org.droiduin.FakeNotifications` (e.g. with `dbus-send`):
-//! `Invoke(u id, s action)` emits `ActionInvoked`, `Close(u id, u reason)` emits
-//! `NotificationClosed`.
+//! `Invoke(u id, s action[, s token])` emits `ActionInvoked` (after `ActivationToken` with
+//! the token, if given), `Close(u id, u reason)` emits `NotificationClosed`.
 //!
 //! Spec: <https://specifications.freedesktop.org/notification-spec/latest/>.
 
@@ -89,6 +89,15 @@ fn main() -> io::Result<()> {
                     Some(Value::Str(s)) => s.as_str(),
                     _ => "default",
                 };
+                if let Some(Value::Str(token)) = call.body.get(2) {
+                    conn.emit(
+                        None,
+                        PATH,
+                        NAME,
+                        "ActivationToken",
+                        &[Arg::U32(uint(&call, 0)), Arg::Str(token)],
+                    )?;
+                }
                 conn.emit(
                     None,
                     PATH,
