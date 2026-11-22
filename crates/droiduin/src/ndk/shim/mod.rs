@@ -1,8 +1,8 @@
 //! The bionic compatibility shim: the system libraries an NDK library may name in
 //! `DT_NEEDED`, and what each of their symbols binds to.
 //!
-//! A lookup asks the translated functions first ([`bionic`], [`stdio`], [`dl`], [`log`],
-//! [`android`]), refuses the names whose bionic ABI differs from glibc's and that have no
+//! A lookup asks the translated functions first ([`bionic`], [`stdio`], [`signal`],
+//! [`netdb`], [`sem`], [`pattern`], [`dl`], [`log`], [`android`]), refuses the names whose bionic ABI differs from glibc's and that have no
 //! translation yet ([`UNSUPPORTED`]), then forwards to the host library with the same ABI
 //! (`dlsym` on its own handle, never `RTLD_DEFAULT`, so nothing else in the process, such
 //! as libjvm or Skia, answers). See the parent module for which ABIs match and why.
@@ -11,6 +11,10 @@ mod android;
 mod bionic;
 mod dl;
 mod log;
+mod netdb;
+mod pattern;
+mod sem;
+mod signal;
 mod stdio;
 
 use std::{ffi::CString, sync::OnceLock};
@@ -63,44 +67,32 @@ fn system_lib_at(handle: usize) -> Option<&'static SystemLib> {
 /// Bionic functions whose ABI differs from glibc's and that have no translation yet: they
 /// fail to bind (naming the symbol) instead of corrupting memory at run time.
 const UNSUPPORTED: &[&[u8]] = &[
-    // sigset_t is 8 bytes on bionic x86_64, 128 on glibc.
-    b"sigaction",
-    b"sigemptyset",
-    b"sigfillset",
-    b"sigaddset",
-    b"sigdelset",
-    b"sigismember",
-    b"sigprocmask",
-    b"pthread_sigmask",
-    b"sigsuspend",
-    b"sigpending",
-    b"sigwait",
-    b"sigtimedwait",
-    b"sigwaitinfo",
-    b"sigsetjmp",
-    b"siglongjmp",
-    b"signalfd",
-    b"ppoll",
-    b"pselect",
-    b"epoll_pwait",
-    // struct addrinfo has ai_canonname / ai_addr swapped.
-    b"getaddrinfo",
-    b"freeaddrinfo",
-    // sem_t is 16 bytes on bionic LP64, 32 on glibc.
-    b"sem_init",
-    b"sem_open",
-    // Different struct layouts (NetBSD-derived on bionic).
-    b"regcomp",
-    b"regexec",
-    b"regfree",
-    b"glob",
-    b"globfree",
+    // posix_spawnattr_t / posix_spawn_file_actions_t are pointers on bionic, structs of 336
+    // and 80 bytes on glibc.
+    b"posix_spawn",
+    b"posix_spawnp",
+    b"posix_spawnattr_init",
+    b"posix_spawnattr_destroy",
+    b"posix_spawnattr_setflags",
+    b"posix_spawnattr_setsigmask",
+    b"posix_spawnattr_setsigdefault",
+    b"posix_spawn_file_actions_init",
+    b"posix_spawn_file_actions_destroy",
+    b"posix_spawn_file_actions_addopen",
+    b"posix_spawn_file_actions_addclose",
+    b"posix_spawn_file_actions_adddup2",
+    // struct mallinfo has size_t fields on bionic, int on glibc (returned by value).
+    b"mallinfo",
 ];
 
 /// What `name` binds to in system library `lib`.
 pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
     if let Some(a) = bionic::lookup(name)
         .or_else(|| stdio::lookup(name))
+        .or_else(|| signal::lookup(name))
+        .or_else(|| netdb::lookup(name))
+        .or_else(|| sem::lookup(name))
+        .or_else(|| pattern::lookup(name))
         .or_else(|| dl::lookup(name))
         .or_else(|| log::lookup(name))
         .or_else(|| android::lookup(name))

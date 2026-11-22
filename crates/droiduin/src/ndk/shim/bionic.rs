@@ -42,9 +42,6 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"strtold" => strtold as *const () as usize,
         b"strtold_l" => strtold_l as *const () as usize,
         b"wcstold" => wcstold as *const () as usize,
-        // Bionic's jmp_buf is 88 bytes; glibc's setjmp saves the signal mask past that,
-        // _setjmp does not (and glibc's longjmp then leaves the mask alone).
-        b"setjmp" => glibc("_setjmp"),
         b"strerror_r" => glibc("__xpg_strerror_r"),
         b"__gnu_strerror_r" => glibc("strerror_r"),
         b"__system_property_get" => system_property_get as *const () as usize,

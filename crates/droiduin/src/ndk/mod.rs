@@ -32,7 +32,8 @@
 //!   `__sF` and its stdio functions map pointers into it to glibc's streams.
 //! - `sysconf` / `pathconf`: bionic's `_SC_*` / `_PC_*` numbers differ; translated.
 //! - `setjmp`/`longjmp`: bionic's `jmp_buf` is 88 bytes, glibc's `setjmp` saves the
-//!   signal mask past that; bionic `setjmp` binds to glibc `_setjmp` (68 bytes used).
+//!   signal mask past that; bionic `setjmp` binds to glibc `_setjmp` (68 bytes used), and
+//!   `sigsetjmp`/`siglongjmp` keep the mask in the rest of bionic's buffer.
 //! - `long double` is IEEE binary128 on bionic x86_64 (x87 80-bit on glibc): `strtold`,
 //!   `wcstold`, `strtold_l` are reimplemented over `strtod`.
 //! - `strerror_r` is POSIX on bionic (`__xpg_strerror_r`), `__gnu_strerror_r` the GNU one.
@@ -40,10 +41,12 @@
 //!   `__system_property_get`, `android_set_abort_message`, `android_get_device_api_level`.
 //! - `dl*` and `dl_iterate_phdr` answer for our libraries (`dl_iterate_phdr` then chains to
 //!   glibc's, so libc++'s unwinder finds every `PT_GNU_EH_FRAME`).
+//! - `sigset_t` is 8 bytes on bionic (128 on glibc): `sigaction` and every function taking
+//!   a set are translated; `struct addrinfo` swaps two fields and `AI_*`/`NI_*`/`EAI_*`
+//!   differ (`getaddrinfo`); `sem_t` is 16 bytes (32 on glibc), so semaphores are our own
+//!   futex words; `regex_t`/`regmatch_t` and `glob_t` are NetBSD's.
 //! - Known mismatches with no translation yet fail to bind instead of corrupting memory:
-//!   `sigset_t` is 8 bytes on bionic (128 on glibc) so `sigaction`/`sig*set`/`sigprocmask`;
-//!   `struct addrinfo` field order (`getaddrinfo`); `sem_t` (16 vs 32 bytes); `regex_t`,
-//!   `glob_t`.
+//!   `posix_spawn*` (pointer-sized attribute objects on bionic), `mallinfo`.
 //!
 //! **TLS:** bionic's TLS slots sit behind `%fs` as glibc's TCB does, and both keep the
 //! stack guard at `%fs:0x28`, so `-fstack-protector` code works unchanged. NDK code
@@ -64,6 +67,8 @@
 mod elf;
 pub(crate) mod jni_names;
 mod library;
+#[cfg(test)]
+mod scan;
 pub(crate) mod shim;
 mod tls;
 
