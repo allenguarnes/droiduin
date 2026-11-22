@@ -253,6 +253,10 @@ public final class ViewRoot implements ViewParent {
     }
 
     private void performTraversals() {
+        // AOSP: a traversal already taken for this frame when the window was removed.
+        if (!mAdded) {
+            return;
+        }
         final boolean first = mFirst;
         if (first) {
             ViewAccess.get().dispatchAttachedToWindow(mView, mAttachInfo);
