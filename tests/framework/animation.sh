@@ -7,13 +7,22 @@
 # repeat/reverse, start delay, reverse()); ObjectAnimator by name, Property, argb, holders and
 # path motion; AnimatorSet ordering; inflated keyframes and path motion; PathMeasure; animated
 # vectors (rotation, trim, path morph, color) rendered at 0/50/100% and with animator
-# duration scale 0 (one frame lands on the end); a ripple mid-enter, after
+# duration scale 0 (one frame lands on the end); every animatable vector attribute at 50%
+# (read back through the nodes' Property objects), no invalidation during a start delay, and
+# a clip path morph, fill alpha and stroke width in pixels; a ripple mid-enter, after
 # its exit and focused; the framework checkbox <animated-selector> from unchecked to checked;
+# framework CheckBox, RadioButton and Switch widgets clicked: mid-animation pixels differ from
+# the start and the end, and the end equals a twin checked without animation;
+# LayoutTransition on an attached LinearLayout (appearing, disappearing with the removed child
+# drawn until it is detached, hiding, changing; values and pixels at 50%) and
+# animateLayoutChanges from XML;
 # a frame-animation transition; AnimationDrawable, TransitionDrawable, View.animate(); view
 # animations drawn through a parent (translate with fillAfter, alpha on a hidden view with a
 # listener, duration scale 0, an inflated <set>) and their per-frame allocation; the
 # frame requests of the idle app; and no allocation in steady animation frames. Pixels are
-# probed in PNGs replayed in the app (Debug.renderPng). Prints the app's timings.
+# probed in PNGs replayed in the app (Debug.renderPng). Then a live phase clicks a framework
+# CheckBox in a headless cage through tools/wl-inject and compares screenshots (see below).
+# Prints the app's timings.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -21,7 +30,7 @@ export DROIDUIN_HOST=none
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/animation/build.sh > /dev/null
-cargo build -q
+cargo build -q -p droiduin -p wl-inject
 
 # A fresh prefix, so the translation is never a stale cached one.
 root=target/framework-tests/animation
@@ -107,6 +116,17 @@ D/Animation: probe trim 0% left = ffffffff
 D/Animation: probe trim 50% left = ff000000
 D/Animation: probe trim 50% right = ffffffff
 D/Animation: probe trim end right = ff000000
+D/Animation: vector props g 50%: rotation=45.000 pivotX=5.000 pivotY=3.000 scaleX=2.000 scaleY=0.500 translateX=2.000 translateY=0.000
+D/Animation: vector props p 50%: strokeWidth=2.000 strokeColor=ffbababa strokeAlpha=0.500 fillColor=ffba00ba fillAlpha=0.500 trimPathStart=0.100 trimPathEnd=0.800 trimPathOffset=0.250
+D/Animation: vector props root 50%: alpha=0.500
+D/Animation: vector props invalidations delay=0 running=true after end=0 running=false rotation=90.000
+D/Animation: probe clip 0% at 12.5 = ffffffff
+D/Animation: probe clip 50% at 12.5 = ff8080ff
+D/Animation: probe clip 50% at 17.5 = ffffffff
+D/Animation: probe fill alpha 0% blue=ff0000ff 50% half blue=true
+D/Animation: probe stroke 0% at 16 = ffffffff
+D/Animation: probe stroke 50% at 16 = ff000000
+D/Animation: probe stroke 50% at 17 = ffffffff
 D/Animation: ripple invalidations pressed=true after exit=0
 D/Animation: probe ripple mid hotspot = ff0000ff
 D/Animation: probe ripple mid center = ff0000ff
@@ -122,6 +142,20 @@ D/Animation: checkbox unchecking shows AnimatedVectorDrawable running=true
 D/Animation: selector transition AnimationDrawable mid frame=ff00ff00 settled=VectorDrawable
 D/Animation: probe checkbox unchecked inside transparent=true edge drawn=true
 D/Animation: probe checkbox end filled=true matches settled=true
+D/Animation: widget checkbox checked=true mid differs start=true end=true; end exact=true
+D/Animation: widget radio checked=true mid differs start=true end=true; end exact=true
+D/Animation: widget switch checked=true mid differs start=true end=true; end exact=true
+D/Animation: layout add 50% b alpha=0.500 a top=16 running=true
+D/Animation: probe layout add b half blue=true a moved=ffff0000 below=ffffffff
+D/Animation: layout add end b alpha=1.000 a top=40 running=false events=[b+2, a+0, b-2, a-0]
+D/Animation: layout remove 50% children=1 b parent kept=true attached=true alpha=0.500 a top=24
+D/Animation: probe layout remove b half blue=true a at 50=ffff0000
+D/Animation: layout remove end b parent=null attached=false a top=0 top pixel=ffff0000 events=[b+3, a+1, b-3, a-1]
+D/Animation: layout hide 50% a alpha=0.500 b top=24
+D/Animation: layout hide end a child=true attached=true visibility=8 b top=0 events=[a+3, b+1, a-3, b-1]
+D/Animation: layout change 50% b bottom=56
+D/Animation: layout change end b bottom=80 events=[b+4, b-4]
+D/Animation: layout xml animateLayoutChanges transition=true
 D/Animation: frames 3 oneshot=true running=true: ffff0000 ff00ff00 ff0000ff running=true
 D/Animation: transition crossfade=true first=ffff0000 second=ff0000ff reset=ffff0000
 D/Animation: view animate mid=0.750,20.000 end=0.500,40.000
@@ -145,5 +179,78 @@ if [ "$got" != "$want" ]; then
     exit 1
 fi
 
+# ---- live: the framework CheckBox clicked under cage ----
+# Density 1, animations 10 times slower (the app sets the scale): the CheckBox (32x32) is at
+# (200,200), its twin checked from the start at (400,200); the pointer leaves after the
+# click. Mid-animation pixels differ from
+# the start and the end, the end equals the twin, and the transition drew many frames.
+live=$root/live
+mkdir -p "$live"
+cat > "$live/steps" <<STEPS
+wait-log "^I/Window: First frame on screen" 30000
+wait-log "^D/Animation: live box 200 200 32 32 twin 400 200\$" 10000
+move 10 10
+wait 300
+screenshot $live/start.png
+click 216 216
+wait-log "^D/Animation: live checked=true\$"
+move 10 10
+wait 1200
+screenshot $live/mid.png
+wait-log "^D/Animation: live animated frames=" 20000
+# The press ripple and hover highlight behind the box fade out (also 10 times slower).
+wait 3000
+screenshot $live/end.png
+key Escape
+wait-exit 10000
+STEPS
+target/debug/wl-inject --log "$live/app.log" --script "$live/steps" -- \
+    env DROIDUIN_ROOT="$live/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Danimation.live=1 "$apk" || {
+    echo "FAIL: live checkbox: wl-inject failed; app log:" >&2
+    grep -v '\[INFO\]' "$live/app.log" >&2 || true
+    exit 1
+}
+# `Region <a.png> <ax> <ay> <b.png> <bx> <by> <w> <h>`: prints "same" or "differs".
+cat > "$live/Region.java" <<'JAVA'
+import java.awt.image.BufferedImage;
+import java.io.File;
+import javax.imageio.ImageIO;
+
+public class Region {
+    public static void main(String[] a) throws Exception {
+        BufferedImage p = ImageIO.read(new File(a[0]));
+        BufferedImage q = ImageIO.read(new File(a[3]));
+        int px = Integer.parseInt(a[1]), py = Integer.parseInt(a[2]);
+        int qx = Integer.parseInt(a[4]), qy = Integer.parseInt(a[5]);
+        int w = Integer.parseInt(a[6]), h = Integer.parseInt(a[7]);
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                if (p.getRGB(px + x, py + y) != q.getRGB(qx + x, qy + y)) {
+                    System.out.println("differs");
+                    return;
+                }
+            }
+        }
+        System.out.println("same");
+    }
+}
+JAVA
+# region <a> <ax> <b> <bx>: the 32x32 squares at y 200 of screenshots a and b.
+region() {
+    java "$live/Region.java" "$live/$1.png" "$2" 200 "$live/$3.png" "$4" 200 32 32
+}
+frames=$(sed -n 's/^D\/Animation: live animated frames=//p' "$live/app.log")
+got="mid vs start $(region mid 200 start 200), mid vs end $(region mid 200 end 200)"
+got="$got, end vs twin $(region end 200 end 400)"
+got="$got, frames over 10 $([ "${frames:-0}" -gt 10 ] && echo yes || echo no)"
+want_live="mid vs start differs, mid vs end differs, end vs twin same, frames over 10 yes"
+if [ "$got" != "$want_live" ]; then
+    echo "FAIL: live checkbox: $got (want $want_live; ${frames:-no} frames)" >&2
+    echo "screenshots in $live" >&2
+    exit 1
+fi
+
 echo "$log" | grep '^I/Animation: ' | sed 's/^/  /'
-echo "ok: animation ($(echo "$want" | wc -l) checks, renders in $root)"
+echo "  live checkbox: $frames frames drawn during the transition (10x slower)"
+echo "ok: animation ($(echo "$want" | wc -l) checks + live checkbox, renders in $root)"

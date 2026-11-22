@@ -5,6 +5,9 @@
         android:trimPathEnd="0.5" android:pathData="M2,6H22" />
     <path android:strokeColor="#FF000000" android:strokeWidth="4"
         android:trimPathEnd="0.5" android:trimPathOffset="0.75" android:pathData="M2,14H22" />
+    <!-- A negative offset does not wrap (fmod keeps the sign; AOSP): only [0, 0.25] shows. -->
+    <path android:strokeColor="#FF000000" android:strokeWidth="2"
+        android:trimPathEnd="0.5" android:trimPathOffset="-0.25" android:pathData="M2,10H22" />
     <path android:strokeColor="#FFFF0000" android:strokeWidth="2" android:strokeLineCap="round"
         android:trimPathStart="0.25" android:trimPathEnd="0.75"
         android:pathData="M4,20Q12,26 20,20" />

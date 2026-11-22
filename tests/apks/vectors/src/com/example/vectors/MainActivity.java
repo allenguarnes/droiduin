@@ -180,12 +180,16 @@ public class MainActivity extends Activity {
         int below = png.getPixel(180 + 24, 46);
         Log.d(TAG, "probe gradient sweep below mixed=" + (Color.red(below) > 150
                 && Color.blue(below) > 30 && Color.blue(below) < 100));
-        // trim: first half; a wrapped range [0.75, 1] + [0, 0.25]; the middle of a curve.
+        // trim: first half; a wrapped range [0.75, 1] + [0, 0.25]; a negative offset, not wrapped
+        // ([0, 0.25] only); the middle of a curve.
         probe(png, "trim half on", 240 + 8, 12);
         probe(png, "trim half off", 240 + 36, 12);
         probe(png, "trim wrap start", 240 + 8, 28);
         probe(png, "trim wrap middle", 240 + 24, 28);
         probe(png, "trim wrap end", 240 + 40, 28);
+        probe(png, "trim negative offset start", 240 + 8, 20);
+        probe(png, "trim negative offset middle", 240 + 18, 20);
+        probe(png, "trim negative offset end", 240 + 40, 20);
         probe(png, "trim curve middle", 240 + 24, 46);
         probe(png, "trim curve start", 240 + 9, 41);
         // clip: the left half of a red rect, the clip ended with its group.

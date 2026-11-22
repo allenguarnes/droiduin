@@ -48,9 +48,9 @@ import org.xmlpull.v1.XmlPullParserException;
  * property values holders get the vector nodes' {@link Property} objects, so frames set
  * values without reflection or boxing.
  *
- * <p>While the animators run, each draw invalidates the drawable for the next frame, so the
- * owning view redraws only while the animation runs, and the vector draws its tree directly
- * instead of re-rasterizing its cached rendition every frame.
+ * <p>The vector invalidates this drawable when an animator changes one of its nodes, so the
+ * owning view redraws only on frames that change something. While the animators run, the
+ * vector draws its tree directly instead of re-rasterizing its cached rendition every frame.
  */
 public class AnimatedVectorDrawable extends Drawable implements Animatable2 {
     private static final String LOGTAG = "AnimatedVectorDrawable";
@@ -237,11 +237,9 @@ public class AnimatedVectorDrawable extends Drawable implements Animatable2 {
 
     @Override
     public void draw(Canvas canvas) {
+        // Unlike AOSP's onDraw, no invalidation per frame: the vector invalidates when an
+        // animator changes one of its nodes, so start delays and holds draw nothing.
         final boolean started = mAnimatorSet != null && mAnimatorSet.isStarted();
-        if (started) {
-            // Redraw on the next frame while the animators run (AOSP onDraw).
-            invalidateSelf();
-        }
         final VectorDrawable vd = mState.mVectorDrawable;
         if (vd != null) {
             vd.setAnimating(started);

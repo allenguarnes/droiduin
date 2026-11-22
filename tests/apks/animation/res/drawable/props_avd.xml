@@ -1,0 +1,6 @@
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/props">
+    <target android:name="g" android:animation="@animator/group_props" />
+    <target android:name="p" android:animation="@animator/path_props" />
+    <target android:name="root" android:animation="@animator/root_props" />
+</animated-vector>

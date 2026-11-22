@@ -28,6 +28,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PathMeasure;
 import android.graphics.drawable.VectorDrawable.VNode;
+import android.graphics.drawable.VectorDrawable.VectorDrawableState;
 import android.util.AttributeSet;
 import android.util.FloatProperty;
 import android.util.IntProperty;
@@ -182,10 +183,10 @@ final class VectorDrawableNodes {
         }
 
         @Override
-        void collectTargets(HashMap<String, Object> targets) {
-            super.collectTargets(targets);
+        void collectTargets(HashMap<String, Object> targets, VectorDrawableState owner) {
+            super.collectTargets(targets, owner);
             for (int i = 0, n = mChildren.size(); i < n; i++) {
-                mChildren.get(i).collectTargets(targets);
+                mChildren.get(i).collectTargets(targets, owner);
             }
         }
 
@@ -203,6 +204,9 @@ final class VectorDrawableNodes {
 
         /** Sets an attribute of {@link #PROPERTY_NAMES} and updates the matrix. */
         void setFloat(int index, float v) {
+            if (getFloat(index) == v) {
+                return;
+            }
             switch (index) {
                 case 0: mTranslateX = v; break;
                 case 1: mTranslateY = v; break;
@@ -213,6 +217,7 @@ final class VectorDrawableNodes {
                 default: mRotate = v; break;
             }
             updateLocalMatrix();
+            changed();
         }
 
         @Override
@@ -318,6 +323,9 @@ final class VectorDrawableNodes {
         }
 
         void setPathData(PathParser.PathData data) {
+            if (mPathData != null && PathParser.equalPathData(mPathData, data)) {
+                return;
+            }
             if (mPathData == null) {
                 mPathData = new PathParser.PathData(data);
             } else {
@@ -329,6 +337,7 @@ final class VectorDrawableNodes {
             }
             PathParser.createPathFromPathData(mPath, mPathData);
             onPathChanged();
+            changed();
         }
 
         /** Rebuilds what derives from {@link #mPath}. */
@@ -610,16 +619,22 @@ final class VectorDrawableNodes {
 
         /** Sets a float attribute of {@link #PROPERTY_NAMES}. */
         void setFloat(int index, float v) {
+            if (getFloat(index) == v) {
+                return;
+            }
             switch (index) {
                 case 0:
                     mStrokeWidth = v;
                     mStrokePaint.setStrokeWidth(v);
+                    changed();
                     return;
                 case 2:
                     mStrokeAlpha = v;
+                    changed();
                     return;
                 case 4:
                     mFillAlpha = v;
+                    changed();
                     return;
                 case 5:
                     mTrimStart = v;
@@ -632,24 +647,33 @@ final class VectorDrawableNodes {
                     break;
             }
             buildRenderPath();
+            changed();
         }
 
         /** A solid stroke color; replaces a gradient. */
         void setStrokeColor(int strokeColor) {
+            if (mStrokeColor == strokeColor && mStrokeGradient == null) {
+                return;
+            }
             mStrokeColor = strokeColor;
             if (mStrokeGradient != null) {
                 mStrokeGradient = null;
                 mStrokePaint.setShader(null);
             }
+            changed();
         }
 
         /** A solid fill color; replaces a gradient. */
         void setFillColor(int fillColor) {
+            if (mFillColor == fillColor && mFillGradient == null) {
+                return;
+            }
             mFillColor = fillColor;
             if (mFillGradient != null) {
                 mFillGradient = null;
                 mFillPaint.setShader(null);
             }
+            changed();
         }
 
         /** The fill paint color before root alpha, 0 when nothing is filled (hwui). */

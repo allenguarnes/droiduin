@@ -276,6 +276,9 @@ public class LayoutTransition {
      */
     private boolean mAnimateParentHierarchy = true;
 
+    /** Whether the changing animations start at the next pre-draw. */
+    private boolean mTransitionStartRequested;
+
 
     /**
      * Constructs a LayoutTransition object. By default, the object will listen to layout
@@ -951,8 +954,8 @@ public class LayoutTransition {
                 // Cache the animation in case we need to cancel it later
                 currentChangingAnimations.put(child, anim);
 
-                // Droiduin: no ViewRootImpl transition queue; start before the next frame.
-                    parent.postOnAnimation(LayoutTransition.this::startChangingAnimations);
+                // Droiduin: no ViewRootImpl transition queue (see requestTransitionStart).
+                requestTransitionStart(parent);
 
                 // this only removes listeners whose views changed - must clear the
                 // other listeners later
@@ -1282,6 +1285,28 @@ public class LayoutTransition {
         if ((mTransitionTypes & FLAG_APPEARING) == FLAG_APPEARING) {
             runAppearingTransition(parent, child);
         }
+    }
+
+    /**
+     * Droiduin's {@code ViewRootImpl.requestTransitionStart}: the changing animations start at
+     * the next pre-draw, which follows the layout in the same traversal, as AOSP starts pending
+     * transitions right before drawing. Requests before then are one start.
+     */
+    private void requestTransitionStart(ViewGroup parent) {
+        if (mTransitionStartRequested) {
+            return;
+        }
+        mTransitionStartRequested = true;
+        final ViewTreeObserver observer = parent.getViewTreeObserver();
+        observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                observer.removeOnPreDrawListener(this);
+                mTransitionStartRequested = false;
+                startChangingAnimations();
+                return true;
+            }
+        });
     }
 
     private boolean hasListeners() {

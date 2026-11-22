@@ -4,6 +4,7 @@ import android.animation.Animator;
 import android.animation.AnimatorInflater;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.AnimatorSet;
+import android.animation.LayoutTransition;
 import android.animation.ArgbEvaluator;
 import android.animation.ObjectAnimator;
 import android.animation.PropertyValuesHolder;
@@ -49,7 +50,12 @@ import android.view.animation.OvershootInterpolator;
 import android.view.animation.PathInterpolator;
 import android.view.animation.Transformation;
 import android.view.animation.TranslateAnimation;
+import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.Switch;
 
 import droiduin.graphics.Debug;
 import droiduin.graphics.DisplayList;
@@ -81,6 +87,12 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        if (System.getProperty("animation.live") != null) {
+            setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+            super.onCreate(savedInstanceState);
+            live();
+            return;
+        }
         super.onCreate(savedInstanceState);
         mView = new View(this);
         setContentView(mView);
@@ -103,6 +115,70 @@ public class MainActivity extends Activity {
                     Log.e(TAG, "failed", e);
                     finish();
                 }
+            }
+        });
+    }
+
+    /**
+     * The live check (animation.sh under cage): an unchecked framework CheckBox to click and a
+     * twin checked from the start, with animations 10 times slower. Logs both positions, the
+     * click, and the frames drawn while the checkbox transition ran.
+     */
+    private void live() {
+        try {
+            setDurationScale(10f);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.WHITE);
+        final CheckBox box = new CheckBox(this);
+        final CheckBox twin = new CheckBox(this);
+        twin.setChecked(true);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = 200;
+        lp.topMargin = 200;
+        root.addView(box, lp);
+        lp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = 400;
+        lp.topMargin = 200;
+        root.addView(twin, lp);
+        setContentView(root);
+        // As in widgets(): AOSP's attach would jump the twin to its checked state.
+        twin.jumpDrawablesToCurrentState();
+        box.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton b, boolean checked) {
+                log("live checked=" + checked);
+            }
+        });
+        final int[] frames = new int[1];
+        root.getViewTreeObserver().addOnDrawListener(
+                new android.view.ViewTreeObserver.OnDrawListener() {
+                    @Override
+                    public void onDraw() {
+                        Drawable d = box.getButtonDrawable().getCurrent();
+                        boolean running = d instanceof Animatable2
+                                && ((Animatable2) d).isRunning();
+                        if (running) {
+                            frames[0]++;
+                        } else if (frames[0] > 0) {
+                            log("live animated frames=" + frames[0]);
+                            frames[0] = -1_000_000;
+                        }
+                    }
+                });
+        root.post(new Runnable() {
+            @Override
+            public void run() {
+                int[] a = new int[2];
+                int[] b = new int[2];
+                box.getLocationInWindow(a);
+                twin.getLocationInWindow(b);
+                log("live box " + a[0] + " " + a[1] + " " + box.getWidth() + " "
+                        + box.getHeight() + " twin " + b[0] + " " + b[1]);
             }
         });
     }
@@ -186,8 +262,11 @@ public class MainActivity extends Activity {
         t = sets(t + 1000);
         t = inflated(t + 1000);
         t = vectors(t + 1000);
+        t = vectorProperties(t + 1000);
         t = ripple(t + 1000);
         t = selectors(t + 1000);
+        t = widgets(t + 1000);
+        t = layoutTransitions(t + 1000);
         t = frameAnimations(t + 1000);
         t = viewAnimate(t + 1000);
         t = viewAnimations(t + 1000);
@@ -625,6 +704,120 @@ public class MainActivity extends Activity {
         return t + 1500;
     }
 
+    /** Hidden API: a vector node's animatable property, read through its Property object. */
+    private static Object nodeValue(AnimatedVectorDrawable avd, String target, String name)
+            throws Exception {
+        Object state = field(avd, "mState");
+        Object vd = field(state, "mVectorDrawable");
+        Method byName = vd.getClass().getDeclaredMethod("getTargetByName", String.class);
+        byName.setAccessible(true);
+        Object node = byName.invoke(vd, target);
+        Method getProperty = null;
+        for (Class<?> k = node.getClass(); getProperty == null && k != null;
+                k = k.getSuperclass()) {
+            for (Method m : k.getDeclaredMethods()) {
+                if (m.getName().equals("getProperty")) {
+                    getProperty = m;
+                }
+            }
+        }
+        getProperty.setAccessible(true);
+        Object v = ((android.util.Property) getProperty.invoke(node, name)).get(node);
+        return v instanceof Integer ? hex((Integer) v) : f3((Float) v);
+    }
+
+    private static Object field(Object o, String name) throws Exception {
+        java.lang.reflect.Field f = o.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(o);
+    }
+
+    /**
+     * Every animatable vector attribute at 50% (group transforms, path paints and trims, the
+     * root alpha; some animators give only an end value, so the start is read back), the
+     * invalidations of a start delay (none: nothing changes), and in pixels a clip path morph,
+     * a fill alpha and a stroke width.
+     */
+    private long vectorProperties(long t) throws Exception {
+        final AnimatedVectorDrawable props = (AnimatedVectorDrawable) getDrawable(
+                R.drawable.props_avd);
+        final int[] invalidations = new int[1];
+        props.setCallback(new Drawable.Callback() {
+            @Override
+            public void invalidateDrawable(Drawable who) {
+                invalidations[0]++;
+            }
+
+            @Override
+            public void scheduleDrawable(Drawable who, Runnable what, long when) {}
+
+            @Override
+            public void unscheduleDrawable(Drawable who, Runnable what) {}
+        });
+        props.setBounds(0, 0, 48, 48);
+        props.start();
+        frame(t);
+        int started = invalidations[0];
+        for (long ms = 16; ms <= 96; ms += 16) {
+            frame(t + ms);
+        }
+        int delay = invalidations[0] - started;
+        frame(t + 200);
+        String[][] all = {
+            {"g", "rotation", "pivotX", "pivotY", "scaleX", "scaleY", "translateX",
+                "translateY"},
+            {"p", "strokeWidth", "strokeColor", "strokeAlpha", "fillColor", "fillAlpha",
+                "trimPathStart", "trimPathEnd", "trimPathOffset"},
+            {"root", "alpha"},
+        };
+        for (String[] names : all) {
+            StringBuilder sb = new StringBuilder("vector props " + names[0] + " 50%:");
+            for (int i = 1; i < names.length; i++) {
+                sb.append(' ').append(names[i]).append('=')
+                        .append(nodeValue(props, names[0], names[i]));
+            }
+            log(sb.toString());
+        }
+        int during = invalidations[0];
+        frame(t + 300);
+        frame(t + 316);
+        int ended = invalidations[0];
+        frame(t + 332);
+        frame(t + 348);
+        log("vector props invalidations delay=" + delay + " running=" + (during > started)
+                + " after end=" + (invalidations[0] - ended) + " running=" + props.isRunning()
+                + " rotation=" + nodeValue(props, "g", "rotation"));
+
+        AnimatedVectorDrawable paint = (AnimatedVectorDrawable) getDrawable(
+                R.drawable.paint_avd);
+        DisplayList dl = new DisplayList();
+        Canvas c = dl.beginRecording(W, H);
+        Paint white = new Paint();
+        white.setColor(Color.WHITE);
+        c.drawRect(0, 0, W, H, white);
+        paint.start();
+        frame(t + 400);
+        paint.setBounds(0, 0, 80, 80);
+        paint.draw(c);
+        frame(t + 500);
+        paint.setBounds(100, 0, 180, 80);
+        paint.draw(c);
+        dl.endRecording();
+        Bitmap png = render(dl, "vector-props");
+        // 4 px per unit: the clip's right edge 10 -> 15, fill alpha 1 -> 0.5, stroke 1 -> 3.
+        probe(png, "clip 0% at 12.5", 50, 20);
+        probe(png, "clip 50% at 12.5", 100 + 50, 20);
+        probe(png, "clip 50% at 17.5", 100 + 70, 20);
+        log("probe fill alpha 0% blue=" + hex(png.getPixel(20, 20)) + " 50% half blue="
+                + near(png.getPixel(100 + 20, 20), 0xff8080ff));
+        probe(png, "stroke 0% at 16", 40, 64);
+        probe(png, "stroke 50% at 16", 100 + 40, 64);
+        probe(png, "stroke 50% at 17", 100 + 40, 68);
+        frame(t + 700);
+        frame(t + 716);
+        return t + 800;
+    }
+
     private Bitmap render(DisplayList dl, String name) {
         String out = System.getProperty("animation.out") + "/" + name + ".png";
         Debug.renderPng(dl, W, H, out);
@@ -815,6 +1008,205 @@ public class MainActivity extends Activity {
         return t + 2600;
     }
 
+    // ---- framework compound buttons ----
+
+    /**
+     * Framework CheckBox, RadioButton and Switch attached to the window, laid out by hand: one
+     * unchecked button is checked (a click) and drawn at the start, mid-animation and the end;
+     * a twin checked before attaching (no animation) is the reference end state.
+     */
+    private long widgets(long t) {
+        CompoundButton[] buttons = {new CheckBox(this), new RadioButton(this), new Switch(this)};
+        CompoundButton[] twins = {new CheckBox(this), new RadioButton(this), new Switch(this)};
+        String[] names = {"checkbox", "radio", "switch"};
+        FrameLayout host = new FrameLayout(this);
+        host.setBackgroundColor(Color.WHITE);
+        for (int i = 0; i < 3; i++) {
+            twins[i].setChecked(true);
+            host.addView(buttons[i], new FrameLayout.LayoutParams(120, 64));
+            host.addView(twins[i], new FrameLayout.LayoutParams(120, 64));
+        }
+        addContentView(host, new FrameLayout.LayoutParams(W, H));
+        // AOSP's View.onAttachedToWindow jumps drawables to their state; ours does not yet,
+        // so the twins (checked before attaching) would play their transition.
+        for (CompoundButton b : twins) {
+            b.jumpDrawablesToCurrentState();
+        }
+        host.measure(View.MeasureSpec.makeMeasureSpec(W, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(H, View.MeasureSpec.EXACTLY));
+        host.layout(0, 0, W, H);
+        for (int i = 0; i < 3; i++) {
+            buttons[i].layout(0, i * 64, 120, i * 64 + 64);
+            twins[i].layout(200, i * 64, 320, i * 64 + 64);
+        }
+        frame(t);
+        Bitmap start = drawAt(t + 16, host, "widgets-start");
+        inFrame(t + 32, new Runnable() {
+            @Override
+            public void run() {
+                for (CompoundButton b : buttons) {
+                    b.performClick();
+                }
+            }
+        });
+        frame(t + 48);
+        Bitmap mid = drawAt(t + 32 + 120, host, "widgets-mid");
+        for (long ms = 200; ms <= 1500; ms += 16) {
+            frame(t + ms);
+        }
+        Bitmap end = drawAt(t + 1516, host, "widgets-end");
+        for (int i = 0; i < 3; i++) {
+            int y = i * 64;
+            log("widget " + names[i] + " checked=" + buttons[i].isChecked() + " mid differs"
+                    + " start=" + !sameRegion(mid, start, 0, y, 120, 64) + " end="
+                    + !sameRegion(mid, end, 0, y, 120, 64) + "; end exact="
+                    + sameRegionAt(end, 0, 200, y, 120, 64));
+        }
+        ((android.view.ViewGroup) host.getParent()).removeView(host);
+        return t + 1600;
+    }
+
+    /**
+     * LayoutTransition on a vertical LinearLayout attached to the window (frames run the real
+     * traversals): every type 200 ms, linear, no delays. A child added on top fades in while
+     * the other moves down; a removed child stays drawn while it fades out and is detached at
+     * the end; a hidden child fades out and stays attached; a taller child (CHANGING) grows.
+     * Values and pixels at 50%. Then animateLayoutChanges from XML.
+     */
+    private long layoutTransitions(long t) {
+        LinearLayout host = new LinearLayout(this);
+        host.setOrientation(LinearLayout.VERTICAL);
+        host.setBackgroundColor(Color.WHITE);
+        View a = new View(this);
+        a.setBackgroundColor(Color.RED);
+        View b = new View(this);
+        b.setBackgroundColor(Color.BLUE);
+        host.addView(a, new LinearLayout.LayoutParams(100, 40));
+        addContentView(host, new FrameLayout.LayoutParams(100, 200));
+        frame(t);
+        LayoutTransition lt = new LayoutTransition();
+        lt.enableTransitionType(LayoutTransition.CHANGING);
+        lt.setDuration(200);
+        int[] types = {LayoutTransition.APPEARING, LayoutTransition.DISAPPEARING,
+            LayoutTransition.CHANGE_APPEARING, LayoutTransition.CHANGE_DISAPPEARING,
+            LayoutTransition.CHANGING};
+        for (int type : types) {
+            lt.setStartDelay(type, 0);
+            lt.setInterpolator(type, new LinearInterpolator());
+        }
+        final ArrayList<String> events = new ArrayList<>();
+        lt.addTransitionListener(new LayoutTransition.TransitionListener() {
+            @Override
+            public void startTransition(LayoutTransition tr, android.view.ViewGroup c, View v,
+                    int type) {
+                events.add((v == a ? "a" : "b") + "+" + type);
+            }
+
+            @Override
+            public void endTransition(LayoutTransition tr, android.view.ViewGroup c, View v,
+                    int type) {
+                events.add((v == a ? "a" : "b") + "-" + type);
+            }
+        });
+        host.setLayoutTransition(lt);
+        frame(t + 16);
+
+        // Appearing: b added above a; a moves down 40 px.
+        host.addView(b, 0, new LinearLayout.LayoutParams(100, 40));
+        frame(t + 32);
+        frame(t + 32 + 16);
+        Bitmap mid = drawAt(t + 132, host, "layout-add");
+        log("layout add 50% b alpha=" + f3(b.getAlpha()) + " a top=" + a.getTop()
+                + " running=" + lt.isRunning());
+        log("probe layout add b half blue=" + near(mid.getPixel(50, 10), 0xff8080ff)
+                + " a moved=" + hex(mid.getPixel(50, 50)) + " below=" + hex(mid.getPixel(50, 65)));
+        for (long ms = 148; ms <= 300; ms += 16) {
+            frame(t + ms);
+        }
+        log("layout add end b alpha=" + f3(b.getAlpha()) + " a top=" + a.getTop()
+                + " running=" + lt.isRunning() + " events=" + events);
+        events.clear();
+
+        // Disappearing: b removed; drawn while it fades, a moves back up.
+        host.removeView(b);
+        frame(t + 332);
+        frame(t + 332 + 16);
+        mid = drawAt(t + 432, host, "layout-remove");
+        log("layout remove 50% children=" + host.getChildCount() + " b parent kept="
+                + (b.getParent() == host) + " attached=" + b.isAttachedToWindow() + " alpha="
+                + f3(b.getAlpha()) + " a top=" + a.getTop());
+        log("probe layout remove b half blue=" + near(mid.getPixel(50, 10), 0xff8080ff)
+                + " a at 50=" + hex(mid.getPixel(50, 50)));
+        for (long ms = 448; ms <= 600; ms += 16) {
+            frame(t + ms);
+        }
+        Bitmap end = drawAt(t + 616, host, "layout-removed");
+        log("layout remove end b parent=" + b.getParent() + " attached="
+                + b.isAttachedToWindow() + " a top=" + a.getTop() + " top pixel="
+                + hex(end.getPixel(50, 10)) + " events=" + events);
+        events.clear();
+
+        // Hidden: a fades out and stays a child, attached.
+        host.addView(b, new LinearLayout.LayoutParams(100, 40));
+        for (long ms = 632; ms <= 900; ms += 16) {
+            frame(t + ms);
+        }
+        events.clear();
+        a.setVisibility(View.GONE);
+        frame(t + 916);
+        frame(t + 916 + 16);
+        frame(t + 1016);
+        log("layout hide 50% a alpha=" + f3(a.getAlpha()) + " b top=" + b.getTop());
+        for (long ms = 1032; ms <= 1200; ms += 16) {
+            frame(t + ms);
+        }
+        log("layout hide end a child=" + (a.getParent() == host) + " attached="
+                + a.isAttachedToWindow() + " visibility=" + a.getVisibility() + " b top="
+                + b.getTop() + " events=" + events);
+        events.clear();
+
+        // Changing: b grows from 40 to 80 px.
+        b.setLayoutParams(new LinearLayout.LayoutParams(100, 80));
+        frame(t + 1216);
+        frame(t + 1216 + 16);
+        frame(t + 1316);
+        log("layout change 50% b bottom=" + b.getBottom());
+        for (long ms = 1332; ms <= 1500; ms += 16) {
+            frame(t + ms);
+        }
+        log("layout change end b bottom=" + b.getBottom() + " events=" + events);
+        ((android.view.ViewGroup) host.getParent()).removeView(host);
+
+        View inflated = getLayoutInflater().inflate(R.layout.animated, null);
+        log("layout xml animateLayoutChanges transition="
+                + (((android.view.ViewGroup) inflated).getLayoutTransition() != null));
+        frame(t + 1516);
+        return t + 1600;
+    }
+
+    private static boolean sameRegion(Bitmap a, Bitmap b, int x, int y, int w, int h) {
+        for (int j = y; j < y + h; j++) {
+            for (int i = x; i < x + w; i++) {
+                if (a.getPixel(i, j) != b.getPixel(i, j)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Whether the region at {@code x0} equals the one at {@code x1} in the same bitmap. */
+    private static boolean sameRegionAt(Bitmap a, int x0, int x1, int y, int w, int h) {
+        for (int j = y; j < y + h; j++) {
+            for (int i = 0; i < w; i++) {
+                if (a.getPixel(x0 + i, j) != a.getPixel(x1 + i, j)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     // ---- frame animations, transitions ----
 
     private long frameAnimations(long t) {
@@ -934,7 +1326,7 @@ public class MainActivity extends Activity {
     }
 
     /** Draws {@code box} inside the frame at {@code ms} (the animation clock) and renders it. */
-    private Bitmap drawAt(long ms, final FrameLayout box, final String name) {
+    private Bitmap drawAt(long ms, final View box, final String name) {
         final DisplayList dl = new DisplayList();
         inFrame(ms, new Runnable() {
             @Override
