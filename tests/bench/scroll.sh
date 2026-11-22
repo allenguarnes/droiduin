@@ -116,18 +116,19 @@ run() {
     fi
     flags=
     if [ -n "$jfr" ]; then
+        flags="-J-XX:StartFlightRecording=settings=${JFC:-profile},method-profiling=max"
         # JFR stays off while droiduin dumps CDS archives (the first runs of a prefix): launch
-        # until the base and app archives exist.
+        # until the base and app archives exist and JFR starts.
         printf 'wait-log "^I/Window: First frame on screen" 60000\nwait 1500\nkey Escape\nwait-exit 20000\n' > "$dir/warm"
-        for _ in 1 2 3; do
+        for _ in 1 2 3 4 5; do
+            # shellcheck disable=SC2086
             timeout -k 5 120 "$bin/wl-inject" $size --log "$dir/warm.log" --script "$dir/warm" \
                 2> /dev/null -- "$bin/droiduin" run --framework target/framework $density \
-                ${extra:-} "$3" || true
-            sleep 2
-            grep -q "JFR will be disabled" "$dir/warm.log" || break
+                $flags ${extra:-} "$3" || true
+            sleep 3
+            grep -q "JFR will be disabled\|CDS: building\|cannot be used" "$dir/warm.log" || break
         done
     fi
-    [ -z "$jfr" ] || flags="-J-XX:StartFlightRecording=settings=profile,method-profiling=max,allocation-profiling=high"
     stats=$PWD/$dir/frames.txt
     set +e
     # shellcheck disable=SC2086
