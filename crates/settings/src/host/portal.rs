@@ -9,10 +9,8 @@
 use std::io;
 
 use super::Host;
-use crate::{
-    dbus::{Arg, Connection, Value},
-    store::{NightMode, TimeFormat},
-};
+use crate::store::{NightMode, TimeFormat};
+use dbus_lite::{Arg, Connection, Value};
 
 const DESTINATION: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";

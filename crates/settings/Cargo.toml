@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+dbus-lite = { version = "0.1.0", path = "../dbus-lite" }
 rustix = { version = "1.1.6", default-features = false, features = ["event", "fs", "process", "std"] }
 
 [dev-dependencies]

@@ -15,8 +15,8 @@
 //!   `system_on_surface_dark`, `system_primary_fixed`, ...) Android 15 derives from the same
 //!   seed at a contrast level.
 //!
-//! The crate has no async runtime and no dependency besides `rustix`: D-Bus is a small
-//! blocking client of its own, and the watcher is one thread blocked in `poll`.
+//! The crate has no async runtime and no dependencies besides `rustix` and `dbus-lite`, a
+//! small blocking D-Bus client of our own, and the watcher is one thread blocked in `poll`.
 //!
 //! # Integration contract for the runtime
 //!
@@ -63,7 +63,6 @@
 //! The GUI hub uses the same API: [`Store`] typed setters plus [`Store::save`] to edit,
 //! [`Snapshot::host`] to show what `follow_host` resolves to, and [`watch`] to stay current.
 
-mod dbus;
 mod effective;
 mod host;
 mod palette;

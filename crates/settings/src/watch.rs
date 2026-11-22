@@ -22,12 +22,12 @@ use rustix::{
 };
 
 use crate::{
-    dbus::Connection,
     effective::{self, Effective},
     host,
     host::Host,
     store::{Namespace, Store},
 };
+use dbus_lite::Connection;
 
 /// Changes arriving within this window are applied together (a desktop theme switch sends
 /// several portal signals).

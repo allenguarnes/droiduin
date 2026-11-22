@@ -1,9 +1,9 @@
-//! A minimal blocking D-Bus client for the session bus: SASL `EXTERNAL` authentication over a
+//! dbus-lite: a minimal blocking D-Bus client for the session bus: SASL `EXTERNAL` authentication over a
 //! Unix socket, method calls with string arguments, and signal delivery.
 //!
 //! It exists so that reading a handful of portal settings does not pull an async runtime
-//! into the binaries that use this crate. It supports exactly what the portal client needs:
-//! no fd passing, no server side, little-endian output.
+//! into the binaries that use it. std only: no fd passing, no server side, little-endian
+//! output.
 //!
 //! Spec: <https://dbus.freedesktop.org/doc/dbus-specification.html>.
 
@@ -16,13 +16,14 @@ use std::{
     os::{
         fd::{AsFd, BorrowedFd},
         linux::net::SocketAddrExt,
+        unix::fs::MetadataExt,
         unix::net::{SocketAddr, UnixStream},
     },
     path::PathBuf,
     time::Duration,
 };
 
-pub(crate) use wire::{Arg, Value};
+pub use wire::{Arg, Value};
 use wire::{ERROR, METHOD_RETURN, Message, SIGNAL};
 
 const BUS: &str = "org.freedesktop.DBus";
@@ -33,13 +34,13 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// A received signal.
 #[derive(Debug)]
-pub(crate) struct Signal {
+pub struct Signal {
     pub interface: String,
     pub member: String,
     pub body: Vec<Value>,
 }
 
-pub(crate) struct Connection {
+pub struct Connection {
     stream: UnixStream,
     /// Bytes read but not yet decoded.
     buf: Vec<u8>,
@@ -50,7 +51,7 @@ pub(crate) struct Connection {
 impl Connection {
     /// Connects to the session bus from `$DBUS_SESSION_BUS_ADDRESS`, else
     /// `$XDG_RUNTIME_DIR/bus`, and says `Hello`.
-    pub(crate) fn session() -> io::Result<Connection> {
+    pub fn session() -> io::Result<Connection> {
         let stream = connect_session()?;
         stream.set_read_timeout(Some(CALL_TIMEOUT))?;
         stream.set_write_timeout(Some(CALL_TIMEOUT))?;
@@ -66,7 +67,9 @@ impl Connection {
     }
 
     fn authenticate(&mut self) -> io::Result<()> {
-        let uid = rustix::process::getuid().as_raw().to_string();
+        // Our uid without libc: /proc/self belongs to the process's (effective) uid, which
+        // is what the bus reads from the socket's peer credentials.
+        let uid = std::fs::metadata("/proc/self")?.uid().to_string();
         let hex: String = uid.bytes().map(|b| format!("{b:02x}")).collect();
         self.stream
             .write_all(format!("\0AUTH EXTERNAL {hex}\r\n").as_bytes())?;
@@ -96,7 +99,7 @@ impl Connection {
     }
 
     /// Calls a method and returns the reply body. Signals that arrive meanwhile are queued.
-    pub(crate) fn call(
+    pub fn call(
         &mut self,
         destination: &str,
         path: &str,
@@ -133,19 +136,19 @@ impl Connection {
     }
 
     /// Subscribes to signals matching a match rule (`AddMatch`).
-    pub(crate) fn add_match(&mut self, rule: &str) -> io::Result<()> {
+    pub fn add_match(&mut self, rule: &str) -> io::Result<()> {
         self.call(BUS, BUS_PATH, BUS, "AddMatch", &[Arg::Str(rule)])
             .map(drop)
     }
 
     /// The socket, to wait for readability with `poll`.
-    pub(crate) fn fd(&self) -> BorrowedFd<'_> {
+    pub fn fd(&self) -> BorrowedFd<'_> {
         self.stream.as_fd()
     }
 
     /// Signals already received, then whatever the socket has without blocking (call after
     /// `poll` reports it readable). `Err` with `UnexpectedEof` when the bus went away.
-    pub(crate) fn drain_signals(&mut self) -> io::Result<Vec<Signal>> {
+    pub fn drain_signals(&mut self) -> io::Result<Vec<Signal>> {
         while let Some(msg) = self.next_message(false)? {
             if msg.kind == SIGNAL {
                 self.queue_signal(msg);

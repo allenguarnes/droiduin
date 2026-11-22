@@ -1201,6 +1201,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
+name = "dbus-lite"
+version = "0.1.0"
+
+[[package]]
 name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5875,6 +5879,7 @@ dependencies = [
 name = "settings"
 version = "0.1.0"
 dependencies = [
+ "dbus-lite",
  "prefix",
  "rustix",
 ]

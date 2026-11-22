@@ -1,0 +1,6 @@
+[package]
+name = "dbus-lite"
+description = "Minimal blocking D-Bus session bus client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true

@@ -21,10 +21,8 @@ mod portal;
 
 use std::{env, path::PathBuf};
 
-use crate::{
-    dbus::Connection,
-    store::{NightMode, TimeFormat},
-};
+use crate::store::{NightMode, TimeFormat};
+use dbus_lite::Connection;
 
 pub(crate) use portal::{is_setting_changed, subscribe};
 

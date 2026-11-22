@@ -8,7 +8,7 @@ use std::io;
 
 /// A decoded D-Bus value. Integers of every width are widened to `i64`/`u64`.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Value {
+pub enum Value {
     Bool(bool),
     Int(i64),
     Uint(u64),
@@ -23,7 +23,7 @@ pub(crate) enum Value {
 
 impl Value {
     /// Looks through variants.
-    pub(crate) fn inner(&self) -> &Value {
+    pub fn inner(&self) -> &Value {
         match self {
             Value::Variant(v) => v.inner(),
             v => v,
@@ -46,7 +46,7 @@ const DESTINATION: u8 = 6;
 const SIGNATURE: u8 = 8;
 
 /// An argument of an outgoing method call.
-pub(crate) enum Arg<'a> {
+pub enum Arg<'a> {
     Str(&'a str),
     StrArray(&'a [&'a str]),
 }
