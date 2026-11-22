@@ -1,0 +1,124 @@
+package com.example.notifications;
+
+import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationChannelGroup;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.service.notification.StatusBarNotification;
+import android.util.Log;
+
+/**
+ * Creates channels and posts notifications, then waits for the desktop (a fake server in the
+ * test) to click and dismiss them: the PendingIntents land in {@link Events}. With
+ * {@code -Dnotifications.offline=1} it finishes right after posting.
+ */
+public class MainActivity extends Activity {
+    static final String TAG = "Notifications";
+    private static MainActivity sCurrent;
+    private NotificationManager mNm;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        sCurrent = this;
+        mNm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        Log.d(TAG, "service same=" + (mNm == getSystemService(NotificationManager.class))
+                + " enabled=" + mNm.areNotificationsEnabled());
+
+        mNm.createNotificationChannelGroup(new NotificationChannelGroup("g", "Group"));
+        NotificationChannel chat = new NotificationChannel("chat", "Chat",
+                NotificationManager.IMPORTANCE_HIGH);
+        chat.setGroup("g");
+        mNm.createNotificationChannel(chat);
+        mNm.createNotificationChannel(new NotificationChannel("quiet", "Quiet",
+                NotificationManager.IMPORTANCE_LOW));
+        mNm.createNotificationChannel(new NotificationChannel("min", "Min",
+                NotificationManager.IMPORTANCE_MIN));
+        mNm.createNotificationChannel(new NotificationChannel("gone", "Gone",
+                NotificationManager.IMPORTANCE_DEFAULT));
+        mNm.deleteNotificationChannel("gone");
+        // Recreating lowers the importance, never raises it.
+        mNm.createNotificationChannel(new NotificationChannel("quiet", "Quiet 2",
+                NotificationManager.IMPORTANCE_HIGH));
+        StringBuilder channels = new StringBuilder();
+        for (NotificationChannel c : mNm.getNotificationChannels()) {
+            channels.append(' ').append(c.getId()).append(':').append(c.getName()).append(':')
+                    .append(c.getImportance()).append(':').append(c.getGroup());
+        }
+        Log.d(TAG, "channels" + channels + " group="
+                + mNm.getNotificationChannelGroup("g").getChannels().size());
+
+        Bitmap icon = Bitmap.createBitmap(4, 2, Bitmap.Config.ARGB_8888);
+        icon.eraseColor(Color.RED);
+        Notification.Builder a = new Notification.Builder(this, "chat")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Hello")
+                .setContentText("World")
+                .setSubText("sub")
+                .setLargeIcon(icon)
+                .setCategory(Notification.CATEGORY_MESSAGE)
+                .setAutoCancel(true)
+                .setContentIntent(event(1, "click"))
+                .setDeleteIntent(event(2, "delete-a"))
+                .addAction(new Notification.Action.Builder(null, "Reply", event(3, "reply"))
+                        .build());
+        mNm.notify(1, a.build());
+        // An update replaces the same desktop notification.
+        a.setStyle(new Notification.BigTextStyle().setBigContentTitle("Big title")
+                .bigText("Big <text> & more"));
+        mNm.notify(1, a.build());
+
+        mNm.notify("t", 2, new Notification.Builder(this, "quiet")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Progress")
+                .setProgress(200, 60, false)
+                .setOngoing(true)
+                .build());
+        mNm.cancel("t", 2);
+
+        mNm.notify(3, new Notification.Builder(this, "min")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Dismiss me")
+                .setStyle(new Notification.InboxStyle().addLine("one").addLine("two"))
+                .setTimeoutAfter(60000)
+                .setDeleteIntent(event(4, "delete"))
+                .build());
+
+        StringBuilder active = new StringBuilder();
+        for (StatusBarNotification s : mNm.getActiveNotifications()) {
+            active.append(' ').append(s.getId()).append(':').append(s.getTag()).append(':')
+                    .append(s.getNotification().extras.getCharSequence(Notification.EXTRA_TITLE))
+                    .append(':').append(s.getNotification().getChannelId());
+        }
+        Log.d(TAG, "active" + active);
+        Log.d(TAG, "posted");
+        if (System.getProperty("notifications.offline") != null) {
+            finishTest();
+        } else {
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                Log.d(TAG, "timed out");
+                finishTest();
+            }, 60000);
+        }
+    }
+
+    private PendingIntent event(int code, String what) {
+        return PendingIntent.getBroadcast(this, code,
+                new Intent(this, Events.class).putExtra("what", what),
+                PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    static void finishTest() {
+        MainActivity a = sCurrent;
+        Log.d(TAG, "done active=" + a.mNm.getActiveNotifications().length);
+        a.finish();
+    }
+}
