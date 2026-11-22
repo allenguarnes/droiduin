@@ -95,6 +95,17 @@ public final class ContextImpl extends Context {
             return r;
         }
 
+        private android.content.pm.ApplicationInfo mApplicationInfo;
+
+        /** The app's ApplicationInfo, read from its manifest on first use. */
+        synchronized android.content.pm.ApplicationInfo applicationInfo(String packageName,
+                File dataDir) {
+            if (mApplicationInfo == null) {
+                mApplicationInfo = ManifestInfo.read(get(), packageName, mApkPath, dataDir);
+            }
+            return mApplicationInfo;
+        }
+
         private final java.util.HashMap<android.content.res.Configuration,
                 android.content.res.Resources> mVariants = new java.util.HashMap<>();
     }
@@ -271,7 +282,7 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.pm.ApplicationInfo getApplicationInfo() {
-        throw new droiduin.NotImplemented("android.content.Context#getApplicationInfo()");
+        return mResources.applicationInfo(mPackageName, mDataDir);
     }
 
     @Override
