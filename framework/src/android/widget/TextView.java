@@ -5,6 +5,7 @@ import android.content.res.ColorStateList;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.text.BoringLayout;
@@ -57,6 +58,15 @@ public class TextView extends android.view.View implements android.view.ViewTree
         android.R.attr.freezesText,
         android.R.attr.inputType,
         android.R.attr.textColorHighlight,
+        android.R.attr.drawableTop,
+        android.R.attr.drawableBottom,
+        android.R.attr.drawableLeft,
+        android.R.attr.drawableRight,
+        android.R.attr.drawablePadding,
+        android.R.attr.drawableStart,
+        android.R.attr.drawableEnd,
+        android.R.attr.drawableTint,
+        android.R.attr.drawableTintMode,
     };
     private static final int A_TEXT_APPEARANCE = 0;
     private static final int A_TEXT_SIZE = 1;
@@ -76,6 +86,15 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private static final int A_FREEZES_TEXT = 15;
     private static final int A_INPUT_TYPE = 16;
     private static final int A_TEXT_COLOR_HIGHLIGHT = 17;
+    private static final int A_DRAWABLE_TOP = 18;
+    private static final int A_DRAWABLE_BOTTOM = 19;
+    private static final int A_DRAWABLE_LEFT = 20;
+    private static final int A_DRAWABLE_RIGHT = 21;
+    private static final int A_DRAWABLE_PADDING = 22;
+    private static final int A_DRAWABLE_START = 23;
+    private static final int A_DRAWABLE_END = 24;
+    private static final int A_DRAWABLE_TINT = 25;
+    private static final int A_DRAWABLE_TINT_MODE = 26;
     private static final int DEFAULT_HIGHLIGHT_COLOR = 0x6633B5E5;
     /** {@code android:ellipsize="end"}. */
     private static final int ELLIPSIZE_END = 3;
@@ -96,6 +115,11 @@ public class TextView extends android.view.View implements android.view.ViewTree
     /** Compound drawables: left, top, right, bottom (start/end map to left/right: LTR only). */
     private final Drawable[] mDrawables = new Drawable[4];
     private int mDrawablePadding;
+    /** Compound drawable tint (AOSP {@code Drawables.mTintList} and friends). */
+    private ColorStateList mDrawableTintList;
+    private android.graphics.BlendMode mDrawableBlendMode;
+    private boolean mHasDrawableTint;
+    private boolean mHasDrawableTintMode;
     private android.text.method.TransformationMethod mTransformation;
     private CharSequence mTransformed;
     private boolean mAllCaps;
@@ -160,6 +184,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         readTextAppearance(a, A_TEXT_SIZE, A_TEXT_COLOR, A_TEXT_COLOR_HINT);
 
         CharSequence text = "";
+        Drawable left = null, top = null, right = null, bottom = null, start = null, end = null;
         int inputType = -1;
         int lines = -1;
         boolean singleLine = false;
@@ -211,11 +236,52 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 case A_TEXT_COLOR_HIGHLIGHT:
                     mHighlightColor = a.getColor(attr, DEFAULT_HIGHLIGHT_COLOR);
                     break;
+                case A_DRAWABLE_TOP:
+                    top = a.getDrawable(attr);
+                    break;
+                case A_DRAWABLE_BOTTOM:
+                    bottom = a.getDrawable(attr);
+                    break;
+                case A_DRAWABLE_LEFT:
+                    left = a.getDrawable(attr);
+                    break;
+                case A_DRAWABLE_RIGHT:
+                    right = a.getDrawable(attr);
+                    break;
+                case A_DRAWABLE_PADDING:
+                    mDrawablePadding = a.getDimensionPixelSize(attr, 0);
+                    break;
+                case A_DRAWABLE_START:
+                    start = a.getDrawable(attr);
+                    break;
+                case A_DRAWABLE_END:
+                    end = a.getDrawable(attr);
+                    break;
+                case A_DRAWABLE_TINT:
+                    mDrawableTintList = a.getColorStateList(attr);
+                    mHasDrawableTint = true;
+                    break;
+                case A_DRAWABLE_TINT_MODE: {
+                    final PorterDuff.Mode mode = Drawable.parseTintMode(a.getInt(attr, -1), null);
+                    mDrawableBlendMode = mode != null ? Drawable.blendOf(mode) : null;
+                    mHasDrawableTintMode = true;
+                    break;
+                }
                 default:
                     break;
             }
         }
         a.recycle();
+        // Start/end win over left/right (LTR only).
+        if (start != null) {
+            left = start;
+        }
+        if (end != null) {
+            right = end;
+        }
+        if (left != null || top != null || right != null || bottom != null) {
+            setCompoundDrawablesWithIntrinsicBounds(left, top, right, bottom);
+        }
         if (lines >= 0) {
             mMinLines = mMaxLines = lines;
         }
@@ -1136,13 +1202,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return mDrawablePadding;
     }
     public android.graphics.BlendMode getCompoundDrawableTintBlendMode() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getCompoundDrawableTintBlendMode()");
+        return mDrawableBlendMode;
     }
     public android.content.res.ColorStateList getCompoundDrawableTintList() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getCompoundDrawableTintList()");
+        return mDrawableTintList;
     }
     public android.graphics.PorterDuff.Mode getCompoundDrawableTintMode() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getCompoundDrawableTintMode()");
+        return mDrawableBlendMode != null ? Drawable.porterDuff(mDrawableBlendMode) : null;
     }
     public android.graphics.drawable.Drawable[] getCompoundDrawables() {
         return mDrawables.clone();
@@ -1569,14 +1635,20 @@ public class TextView extends android.view.View implements android.view.ViewTree
             textChanged();
         }
     }
-    public void setCompoundDrawableTintBlendMode(android.graphics.BlendMode p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setCompoundDrawableTintBlendMode(android.graphics.BlendMode)");
+    public void setCompoundDrawableTintBlendMode(android.graphics.BlendMode blendMode) {
+        mDrawableBlendMode = blendMode;
+        mHasDrawableTintMode = true;
+        applyCompoundDrawableTint();
+        invalidate();
     }
-    public void setCompoundDrawableTintList(android.content.res.ColorStateList p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setCompoundDrawableTintList(android.content.res.ColorStateList)");
+    public void setCompoundDrawableTintList(android.content.res.ColorStateList tint) {
+        mDrawableTintList = tint;
+        mHasDrawableTint = true;
+        applyCompoundDrawableTint();
+        invalidate();
     }
-    public void setCompoundDrawableTintMode(android.graphics.PorterDuff.Mode p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setCompoundDrawableTintMode(android.graphics.PorterDuff.Mode)");
+    public void setCompoundDrawableTintMode(android.graphics.PorterDuff.Mode tintMode) {
+        setCompoundDrawableTintBlendMode(tintMode != null ? Drawable.blendOf(tintMode) : null);
     }
     public void setCompoundDrawables(android.graphics.drawable.Drawable p0, android.graphics.drawable.Drawable p1, android.graphics.drawable.Drawable p2, android.graphics.drawable.Drawable p3) {
         Drawable[] next = {p0, p1, p2, p3};
@@ -1593,7 +1665,33 @@ public class TextView extends android.view.View implements android.view.ViewTree
             }
             mDrawables[i] = next[i];
         }
+        applyCompoundDrawableTint();
         textChanged();
+    }
+
+    /** Applies the compound drawable tint to every compound drawable (AOSP). */
+    private void applyCompoundDrawableTint() {
+        if (!mHasDrawableTint && !mHasDrawableTintMode) {
+            return;
+        }
+        final int[] state = getDrawableState();
+        for (Drawable dr : mDrawables) {
+            if (dr == null) {
+                continue;
+            }
+            dr.mutate();
+            if (mHasDrawableTint) {
+                dr.setTintList(mDrawableTintList);
+            }
+            if (mHasDrawableTintMode) {
+                dr.setTintBlendMode(mDrawableBlendMode);
+            }
+            // The drawable (or one of its children) may not have been stateful before the
+            // tint, so set the state again.
+            if (dr.isStateful()) {
+                dr.setState(state);
+            }
+        }
     }
     public void setCompoundDrawablesRelative(android.graphics.drawable.Drawable p0, android.graphics.drawable.Drawable p1, android.graphics.drawable.Drawable p2, android.graphics.drawable.Drawable p3) {
         setCompoundDrawables(p0, p1, p2, p3);

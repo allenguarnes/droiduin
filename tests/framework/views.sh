@@ -3,7 +3,9 @@
 # the views test APK, runs it with `droiduin run` at density 2 with droiduin.dump_views=1,
 # and checks the dumped hierarchy bounds (fixed dp sizes: FrameLayout and LinearLayout
 # gravity, weights, margins, padding, <include>, <merge>, RelativeLayout rules; the GONE
-# ViewSwitcher child is left out), then the app's log: ViewSwitcher switching, a synthetic
+# ViewSwitcher child is left out), then the app's log: ViewSwitcher switching, Scroller
+# (scroll, abort, fling distance against OverScroller's, clamping), compound drawable tint
+# from code and XML (pixel probes), a synthetic
 # tap on a plain view (not handled) and on the Button (click), window focus, Tab and Enter
 # through the window root (focus, click), and Back finishing the Activity. Prints the app's
 # inflate and measure/layout timings.
@@ -80,6 +82,13 @@ D/Views: switcher displayed=0 visibility=0,8
 D/Views: switcher displayed=1 visibility=8,0
 D/Views: switcher displayed=0 visibility=0,8
 D/Views: factory children=2 next=1
+D/Views: scroller start finished=false final=110,0 duration=400
+D/Views: scroller abort finished=true curr=200,0 more=false
+D/Views: scroller 0 ms more=true curr=30 finished=true
+D/Views: scroller fling final=1295 overscroller=1294 duration=924 velocity>0=true
+D/Views: scroller fling clamped final=0
+D/Views: tint code=ff0000ff mode=SRC_IN; xml=ff00ff00 mode=SRC_IN padding=8
+D/Views: probe tint code = ff0000ff xml = ff00ff00
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true
 D/Views: onWindowFocusChanged true

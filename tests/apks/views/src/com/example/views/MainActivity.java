@@ -1,6 +1,12 @@
 package com.example.views;
 
 import android.app.Activity;
+import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.PorterDuff;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
@@ -10,11 +16,18 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.OverScroller;
+import android.widget.Scroller;
+import android.widget.TextView;
 import android.widget.ViewSwitcher;
+
+import droiduin.graphics.Debug;
+import droiduin.graphics.DisplayList;
 
 /**
  * Inflates a layout of fixed-size views, then, after the first layout: switches a ViewSwitcher's
- * children, taps the button with synthetic touch events through the decor view, clicks it
+ * children, checks Scroller (scroll, fling, clamping) and compound drawable tint (pixel
+ * probes of a TextView drawn into a recording canvas), taps the button with synthetic touch events through the decor view, clicks it
  * again from the keyboard (Tab, Enter), presses Back (which finishes the Activity), and times
  * inflating and laying out a 50-view layout.
  */
@@ -48,10 +61,74 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 switchViews();
+                scrollers();
+                compoundTint();
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
             }
         });
+    }
+
+    /** Scroller: a scroll's bounds, abort, fling distance (as OverScroller's) and clamping. */
+    private void scrollers() {
+        Scroller s = new Scroller(this);
+        s.startScroll(10, 20, 100, -20, 400);
+        Log.d(TAG, "scroller start finished=" + s.isFinished() + " final=" + s.getFinalX() + ","
+                + s.getFinalY() + " duration=" + s.getDuration());
+        s.setFinalX(200);
+        s.abortAnimation();
+        Log.d(TAG, "scroller abort finished=" + s.isFinished() + " curr=" + s.getCurrX() + ","
+                + s.getCurrY() + " more=" + s.computeScrollOffset());
+        s.startScroll(0, 0, 30, 0, 0);
+        boolean more = s.computeScrollOffset();
+        Log.d(TAG, "scroller 0 ms more=" + more + " curr=" + s.getCurrX() + " finished="
+                + s.isFinished());
+        Scroller f = new Scroller(this);
+        f.fling(0, 0, 4000, 0, 0, 100_000, 0, 0);
+        OverScroller o = new OverScroller(this);
+        o.fling(0, 0, 4000, 0, 0, 100_000, 0, 0);
+        f.computeScrollOffset();
+        Log.d(TAG, "scroller fling final=" + f.getFinalX() + " overscroller="
+                + o.getFinalX() + " duration=" + f.getDuration() + " velocity>0="
+                + (f.getCurrVelocity() > 0));
+        f.fling(50, 0, -4000, 0, 0, 100, 0, 0);
+        Log.d(TAG, "scroller fling clamped final=" + f.getFinalX());
+    }
+
+    /** Compound drawable tint from code and from XML, drawn and probed. */
+    private void compoundTint() {
+        TextView code = new TextView(this);
+        GradientDrawable square = new GradientDrawable();
+        square.setSize(20, 20);
+        square.setColor(0xffffffff);
+        code.setCompoundDrawablesWithIntrinsicBounds(square, null, null, null);
+        code.setCompoundDrawableTintList(ColorStateList.valueOf(0xff0000ff));
+        code.setCompoundDrawableTintMode(PorterDuff.Mode.SRC_IN);
+        TextView xml = (TextView) LayoutInflater.from(this).inflate(R.layout.tinted, null);
+        Log.d(TAG, "tint code=" + Integer.toHexString(
+                code.getCompoundDrawableTintList().getDefaultColor()) + " mode="
+                + code.getCompoundDrawableTintMode() + "; xml="
+                + Integer.toHexString(xml.getCompoundDrawableTintList().getDefaultColor())
+                + " mode=" + xml.getCompoundDrawableTintMode() + " padding="
+                + xml.getCompoundDrawablePadding());
+        int spec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        DisplayList dl = new DisplayList();
+        Canvas c = dl.beginRecording(100, 40);
+        c.drawColor(0xffffffff);
+        for (TextView tv : new TextView[] {code, xml}) {
+            tv.measure(spec, spec);
+            tv.layout(0, 0, tv.getMeasuredWidth(), tv.getMeasuredHeight());
+            tv.draw(c);
+            c.translate(50, 0);
+        }
+        dl.endRecording();
+        String out = getCacheDir() + "/tint.png";
+        Debug.renderPng(dl, 100, 40, out);
+        Bitmap png = BitmapFactory.decodeFile(out);
+        Log.d(TAG, "probe tint code = " + Integer.toHexString(png.getPixel(
+                code.getPaddingLeft() + 10, code.getHeight() / 2)) + " xml = "
+                + Integer.toHexString(png.getPixel(50 + xml.getPaddingLeft() + 10,
+                xml.getHeight() / 2)));
     }
 
     /** ViewSwitcher: the inflated one shows its next child; a factory-made one gets two. */
