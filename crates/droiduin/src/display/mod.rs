@@ -12,7 +12,10 @@
 //!
 //! Scaling: with `wp_fractional_scale_v1` + `wp_viewporter`, buffers are rendered at the
 //! fractional scale and mapped to the logical size by the viewport; otherwise the integer
-//! `wl_surface` buffer scale is used. See `metrics` for the density formula.
+//! `wl_surface` buffer scale is used: `preferred_buffer_scale` (`wl_compositor` v6), else the
+//! largest scale of the outputs the surface is on (both tracked by sctk). The compositor only
+//! names a surface's scale once it is mapped, so the first configure assumes the largest output
+//! scale (`metrics::initial_scale_120`). See `metrics` for the density formula.
 
 pub mod demo;
 mod event;
@@ -60,7 +63,7 @@ use wayland_client::{
 
 pub use event::{Event, PointerKind, TouchKind, WindowId};
 pub use metrics::WindowSize;
-use metrics::{SCALE_DENOM, dp_to_logical, user_factor};
+use metrics::{SCALE_DENOM, dp_to_logical, initial_scale_120, user_factor};
 use render::{Renderer, Target};
 
 /// A Wayland connection and the windows created on it.
@@ -101,6 +104,8 @@ struct Win {
     /// Kept alive for `preferred_scale` events.
     _fractional_scale: Option<WpFractionalScaleV1>,
     size: WindowSize,
+    /// The compositor has named this surface's scale; until then `size` uses a guess.
+    scale_known: bool,
     configured: bool,
     activated: bool,
 }
@@ -124,6 +129,12 @@ impl Display {
             .bind(&qh, 1..=1, NoEvents)
             .and_then(|m| Ok((m, globals.bind(&qh, 1..=1, NoEvents)?)))
             .ok();
+        // GPU buffers reach the compositor as dmabufs (or through legacy `wl_drm`). Without
+        // either, a GPU backend can only present through a software rasterizer, if at all.
+        let gpu_buffers = globals.contents().with_list(|list| {
+            list.iter()
+                .any(|g| g.interface == "zwp_linux_dmabuf_v1" || g.interface == "wl_drm")
+        });
         let state = State {
             registry: RegistryState::new(&globals),
             seat: SeatState::new(&globals, &qh),
@@ -142,7 +153,7 @@ impl Display {
             modifiers: Modifiers::default(),
             touches: Vec::with_capacity(10),
         };
-        let renderer = Renderer::spawn(&conn, state.shm.wl_shm(), &qh);
+        let renderer = Renderer::spawn(&conn, state.shm.wl_shm(), &qh, gpu_buffers);
         Ok(Display {
             renderer,
             recorder: PictureRecorder::new(),
@@ -190,6 +201,7 @@ impl Display {
             window,
             _fractional_scale: fractional_scale,
             size: WindowSize::new(w, h, SCALE_DENOM, s.factor),
+            scale_known: false,
             configured: false,
             activated: false,
         });
@@ -315,6 +327,16 @@ impl State {
             .map(|i| i as WindowId)
     }
 
+    /// Applies a scale the compositor named for the window's surface.
+    fn set_scale(&mut self, id: WindowId, scale_120: u32) {
+        let w = &mut self.windows[id as usize];
+        w.scale_known = true;
+        let s = w.size;
+        if s.scale_120 != scale_120 {
+            self.resize(id, (s.width_logical, s.height_logical), scale_120);
+        }
+    }
+
     /// Recomputes the window's size after a configure or scale change.
     fn resize(&mut self, id: WindowId, logical: (u32, u32), scale_120: u32) {
         let factor = self.factor;
@@ -343,9 +365,7 @@ impl CompositorHandler for State {
             return;
         }
         if let Some(id) = self.window_of(surface) {
-            let s = self.windows[id as usize].size;
-            let scale = factor.max(1) as u32 * SCALE_DENOM;
-            self.resize(id, (s.width_logical, s.height_logical), scale);
+            self.set_scale(id, factor.max(1) as u32 * SCALE_DENOM);
         }
     }
 
@@ -404,6 +424,15 @@ impl WindowHandler for State {
         let Some(id) = self.window_of(window.wl_surface()) else {
             return;
         };
+        let guess = (!self.windows[id as usize].scale_known).then(|| {
+            let output = &self.output;
+            initial_scale_120(
+                output
+                    .outputs()
+                    .filter_map(|o| output.info(&o))
+                    .map(|i| i.scale_factor),
+            )
+        });
         let w = &mut self.windows[id as usize];
         let s = w.size;
         let logical = (
@@ -412,7 +441,7 @@ impl WindowHandler for State {
         );
         w.configured = true;
         w.activated = configure.is_activated();
-        self.resize(id, logical, s.scale_120);
+        self.resize(id, logical, guess.unwrap_or(s.scale_120));
     }
 }
 
@@ -426,8 +455,7 @@ impl Dispatch2<WpFractionalScaleV1, State> for ScaleOf {
         _: &QueueHandle<State>,
     ) {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
-            let s = state.windows[self.0 as usize].size;
-            state.resize(self.0, (s.width_logical, s.height_logical), scale);
+            state.set_scale(self.0, scale);
         }
     }
 }

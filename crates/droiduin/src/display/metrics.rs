@@ -68,6 +68,15 @@ pub(crate) fn logical_to_px(logical: u32, scale_120: u32) -> u32 {
     ((logical as u64 * scale_120 as u64 + SCALE_DENOM as u64 / 2) / SCALE_DENOM as u64) as u32
 }
 
+/// Scale to assume until the compositor names the surface's own, which it does only once a
+/// buffer is mapped (`wl_surface.enter`, `preferred_buffer_scale`, fractional
+/// `preferred_scale`): the largest output scale. On one output, or several at the same scale,
+/// the first frame then already has its final density, so the framework never inflates at the
+/// wrong one.
+pub(crate) fn initial_scale_120(output_scales: impl IntoIterator<Item = i32>) -> u32 {
+    output_scales.into_iter().max().unwrap_or(1).max(1) as u32 * SCALE_DENOM
+}
+
 /// Logical surface length for a dp length at a user density factor.
 pub(crate) fn dp_to_logical(dp: u32, factor: f32) -> u32 {
     ((dp as f32 * factor).round() as u32).max(1)
@@ -106,6 +115,14 @@ mod tests {
         assert_eq!(s.density, 1.5);
         assert_eq!(s.dpi(), 240.0);
         assert_eq!(s.to_px(10.0), 15.0);
+    }
+
+    #[test]
+    fn initial_scale_is_largest_output_scale() {
+        assert_eq!(initial_scale_120([]), 120);
+        assert_eq!(initial_scale_120([2]), 240);
+        assert_eq!(initial_scale_120([1, 3, 2]), 360);
+        assert_eq!(initial_scale_120([0]), 120);
     }
 
     #[test]

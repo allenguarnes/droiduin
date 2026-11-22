@@ -344,6 +344,25 @@ impl Window {
             destroy();
             return Err(io::Error::other("vulkan: queue cannot present to surface"));
         }
+        // A WSI that reports support but offers no usable format or present mode fails at the
+        // first swapchain; catch it here, before the window commits to Vulkan.
+        // SAFETY: handles from this instance.
+        let (formats, modes) = unsafe {
+            (
+                gpu.surface_fn
+                    .get_physical_device_surface_formats(gpu.physical, vk_surface),
+                gpu.surface_fn
+                    .get_physical_device_surface_present_modes(gpu.physical, vk_surface),
+            )
+        };
+        if formats.ok().and_then(|f| pick_format(&f)).is_none()
+            || !modes.is_ok_and(|m| !m.is_empty())
+        {
+            destroy();
+            return Err(io::Error::other(
+                "vulkan: surface offers no 8-bit format or present mode",
+            ));
+        }
         let spare = gpu.semaphore().inspect_err(|_| destroy())?;
         Ok(Window {
             surface: vk_surface,

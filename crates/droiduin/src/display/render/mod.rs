@@ -8,8 +8,12 @@
 //!
 //! Backends, chosen once on the render thread (`DROIDUIN_RENDERER=vulkan|gl|raster`, default
 //! auto = Vulkan, then GL, then raster): [`vulkan`] (Ganesh on `VK_KHR_wayland_surface`),
-//! [`gl`] (Ganesh on GLES 3 over EGL/`wl_egl_window`), [`raster`] (`wl_shm`). Raster is always
-//! the last resort, including after a GPU backend fails mid-run.
+//! [`gl`] (Ganesh on GLES 3 over EGL/`wl_egl_window`), [`raster`] (`wl_shm`). Auto skips
+//! straight to raster when the compositor takes no GPU buffers (no `zwp_linux_dmabuf_v1` or
+//! `wl_drm`, e.g. a pixman-rendered headless compositor): there, loading the GPU drivers costs
+//! hundreds of ms only to fail at present or land on a software rasterizer. A backend that
+//! fails to draw, including when it cannot present to a window's surface, hands over to the
+//! next one in the order; raster is always last.
 
 mod gl;
 mod raster;
@@ -64,10 +68,12 @@ enum Kind {
     Raster,
 }
 
-/// Backends to try, in order, for a `DROIDUIN_RENDERER` value. Raster always comes last.
-fn order(choice: Option<&str>) -> Result<&'static [Kind], ()> {
+/// Backends to try, in order, for a `DROIDUIN_RENDERER` value, given whether the compositor
+/// takes GPU buffers. Raster always comes last.
+fn order(choice: Option<&str>, gpu_buffers: bool) -> Result<&'static [Kind], ()> {
     match choice {
-        None | Some("" | "auto") => Ok(&[Kind::Vulkan, Kind::Gl, Kind::Raster]),
+        None | Some("" | "auto") if gpu_buffers => Ok(&[Kind::Vulkan, Kind::Gl, Kind::Raster]),
+        None | Some("" | "auto") => Ok(&[Kind::Raster]),
         Some("vulkan") => Ok(&[Kind::Vulkan, Kind::Raster]),
         Some("gl") => Ok(&[Kind::Gl, Kind::Raster]),
         Some("raster") => Ok(&[Kind::Raster]),
@@ -127,9 +133,15 @@ pub(super) struct Renderer {
 }
 
 impl Renderer {
-    pub(super) fn spawn(conn: &Connection, shm: &WlShm, qh: &QueueHandle<State>) -> Renderer {
+    pub(super) fn spawn(
+        conn: &Connection,
+        shm: &WlShm,
+        qh: &QueueHandle<State>,
+        gpu_buffers: bool,
+    ) -> Renderer {
         let shared = Arc::new(Shared::default());
         let ctx = Ctx {
+            gpu_buffers,
             shared: shared.clone(),
             conn: conn.clone(),
             shm: shm.clone(),
@@ -202,6 +214,8 @@ impl Drop for Renderer {
 
 /// Everything the render thread owns.
 struct Ctx {
+    /// The compositor takes dmabufs (or `wl_drm` buffers).
+    gpu_buffers: bool,
     shared: Arc<Shared>,
     conn: Connection,
     shm: WlShm,
@@ -218,7 +232,10 @@ struct Win {
 
 impl Ctx {
     fn run(self) {
-        let mut backend = self.select();
+        let kinds = self.kinds();
+        // Index in `kinds` of the backend to try after the current one.
+        let mut next = 0;
+        let mut backend = self.select(kinds, &mut next);
         let mut wins: Vec<Win> = Vec::new();
         let mut damage: Vec<[i32; 4]> = Vec::with_capacity(8);
         loop {
@@ -248,12 +265,13 @@ impl Ctx {
             };
             let start = Instant::now();
             let win = &mut wins[id];
-            if let Err(e) = self.draw(&mut *backend, win, id, &picture, size, &damage) {
-                eprintln!("droiduin: render failed ({e}); falling back to raster");
-                backend = Box::new(raster::Raster::new(Shm::from(self.shm.clone())));
-                if let Err(e) = self.draw(&mut *backend, win, id, &picture, size, &damage) {
+            while let Err(e) = self.draw(&mut *backend, win, id, &picture, size, &damage) {
+                if next == kinds.len() {
                     eprintln!("droiduin: raster render failed: {e}");
+                    break;
                 }
+                eprintln!("droiduin: render failed ({e}); trying the next renderer");
+                backend = self.select(kinds, &mut next);
             }
             // The GPU WSIs flush their own commits; the shm path and bare commits need this.
             // The main thread may already be asleep in epoll. A full socket (WouldBlock) is
@@ -269,15 +287,25 @@ impl Ctx {
         }
     }
 
-    /// Picks the first backend that initializes and logs it.
-    fn select(&self) -> Box<dyn Backend> {
+    /// Backends to try, from `DROIDUIN_RENDERER`.
+    fn kinds(&self) -> &'static [Kind] {
         let env = std::env::var("DROIDUIN_RENDERER").ok();
-        let kinds = order(env.as_deref()).unwrap_or_else(|()| {
+        let kinds = order(env.as_deref(), self.gpu_buffers).unwrap_or_else(|()| {
             eprintln!("droiduin: unknown DROIDUIN_RENDERER={env:?}; using auto");
-            order(None).unwrap()
+            order(None, self.gpu_buffers).unwrap()
         });
+        if !self.gpu_buffers && kinds == [Kind::Raster] && env.as_deref() != Some("raster") {
+            eprintln!("droiduin: compositor takes no dmabufs; skipping GPU renderers");
+        }
+        kinds
+    }
+
+    /// Picks the first backend in `kinds[*next..]` that initializes, logs it and moves `next`
+    /// past it.
+    fn select(&self, kinds: &[Kind], next: &mut usize) -> Box<dyn Backend> {
         let display = self.conn.backend().display_ptr().cast();
-        for &kind in kinds {
+        while let Some(&kind) = kinds.get(*next) {
+            *next += 1;
             let start = Instant::now();
             let made: Result<(Box<dyn Backend>, String), String> = match kind {
                 Kind::Vulkan => vulkan::Vulkan::new(display).map(|(b, d)| (Box::new(b) as _, d)),
@@ -358,16 +386,27 @@ mod tests {
     #[test]
     fn auto_tries_vulkan_then_gl_then_raster() {
         let auto = [Kind::Vulkan, Kind::Gl, Kind::Raster];
-        assert_eq!(order(None), Ok(&auto[..]));
-        assert_eq!(order(Some("")), Ok(&auto[..]));
-        assert_eq!(order(Some("auto")), Ok(&auto[..]));
+        assert_eq!(order(None, true), Ok(&auto[..]));
+        assert_eq!(order(Some(""), true), Ok(&auto[..]));
+        assert_eq!(order(Some("auto"), true), Ok(&auto[..]));
+    }
+
+    #[test]
+    fn auto_without_gpu_buffers_is_raster_only() {
+        assert_eq!(order(None, false), Ok(&[Kind::Raster][..]));
+        assert_eq!(order(Some("auto"), false), Ok(&[Kind::Raster][..]));
+        // An explicit choice is still honored.
+        assert_eq!(order(Some("gl"), false), Ok(&[Kind::Gl, Kind::Raster][..]));
     }
 
     #[test]
     fn forced_backend_keeps_raster_as_last_resort() {
-        assert_eq!(order(Some("vulkan")), Ok(&[Kind::Vulkan, Kind::Raster][..]));
-        assert_eq!(order(Some("gl")), Ok(&[Kind::Gl, Kind::Raster][..]));
-        assert_eq!(order(Some("raster")), Ok(&[Kind::Raster][..]));
-        assert_eq!(order(Some("metal")), Err(()));
+        assert_eq!(
+            order(Some("vulkan"), true),
+            Ok(&[Kind::Vulkan, Kind::Raster][..])
+        );
+        assert_eq!(order(Some("gl"), true), Ok(&[Kind::Gl, Kind::Raster][..]));
+        assert_eq!(order(Some("raster"), true), Ok(&[Kind::Raster][..]));
+        assert_eq!(order(Some("metal"), true), Err(()));
     }
 }
