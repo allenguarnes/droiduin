@@ -14,6 +14,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
+import android.widget.RemoteViews;
 
 /**
  * Creates channels and posts notifications, then waits for the desktop (a fake server in the
@@ -99,6 +100,17 @@ public class MainActivity extends Activity {
                     .append(':').append(s.getNotification().getChannelId());
         }
         Log.d(TAG, "active" + active);
+
+        // A custom layout without a title: drawn as the image (360 dp wide, 40 dp high), its
+        // texts as the summary and body. Cancelled right away.
+        RemoteViews custom = new RemoteViews(getPackageName(), R.layout.custom);
+        custom.setTextViewText(R.id.custom_title, "Custom title");
+        custom.setTextViewText(R.id.custom_text, "Custom text");
+        mNm.notify(4, new Notification.Builder(this, "quiet")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setCustomContentView(custom)
+                .build());
+        mNm.cancel(4);
         Log.d(TAG, "posted");
         if (System.getProperty("notifications.offline") != null) {
             finishTest();

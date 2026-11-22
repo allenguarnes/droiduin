@@ -8,7 +8,10 @@ package android.app;
  * <p>Posted notifications are kept here per (tag, id) and reported by
  * {@link #getActiveNotifications}; each one maps to a desktop notification that updates in
  * place. The title, text and style data become the summary and body, the large icon or big
- * picture the image, the content intent the default action and each action a button. The
+ * picture the image, the content intent the default action and each action a button. A custom
+ * layout ({@code bigContentView}, else {@code contentView}) is applied off-screen, laid out at
+ * a desktop notification's width (360 dp, at most AOSP's 64 or 256 dp high) and drawn as the
+ * image; without a title, its texts become the summary and body. The
  * channel's importance (else the priority) sets urgency: low and min are silent, min is also
  * transient. Clicks and buttons send their PendingIntent on the main thread (then
  * auto-cancel); a dismissal sends the delete intent. Without a session bus or a notification
@@ -62,6 +65,11 @@ public class NotificationManager {
     private static final String ACTION_PREFIX = "action-";
     /** The image sent is scaled down to fit this many pixels on its longer side. */
     private static final int MAX_IMAGE = 256;
+    /** The width a custom layout is laid out and drawn at, dp: a desktop notification's. */
+    private static final int CUSTOM_WIDTH_DP = 360;
+    /** AOSP's height limits of custom layouts, collapsed and expanded, dp. */
+    private static final int CUSTOM_HEIGHT_DP = 64;
+    private static final int CUSTOM_BIG_HEIGHT_DP = 256;
     /** Messaging-style messages shown, newest last. */
     private static final int MAX_MESSAGES = 5;
     /** {@code NotificationClosed} reasons (Desktop Notifications spec). */
@@ -216,6 +224,27 @@ public class NotificationManager {
         if (subText != null && subText.length() > 0) {
             body = body == null || body.length() == 0 ? subText : body + "\n" + subText;
         }
+        // A custom layout is drawn as the image; its texts stand in for a missing title.
+        android.graphics.Bitmap custom = null;
+        android.widget.RemoteViews views = n.bigContentView != null ? n.bigContentView
+                : n.contentView;
+        if (views != null) {
+            android.view.View root = applyCustom(views,
+                    views == n.bigContentView ? CUSTOM_BIG_HEIGHT_DP : CUSTOM_HEIGHT_DP);
+            if (root != null) {
+                custom = draw(root);
+                if (title == null || title.length() == 0) {
+                    java.util.List<CharSequence> texts = new java.util.ArrayList<>();
+                    collectTexts(root, texts);
+                    if (!texts.isEmpty()) {
+                        title = texts.remove(0);
+                        if (body == null || body.length() == 0) {
+                            body = join(texts);
+                        }
+                    }
+                }
+            }
+        }
         if (image == null) {
             image = bitmapOf(n.getLargeIcon());
         }
@@ -254,7 +283,12 @@ public class NotificationManager {
 
         int width = 0;
         int[] pixels = null;
-        if (image != null && !image.isRecycled()) {
+        if (custom != null) {
+            // Drawn at the size it is shown at: not scaled down like other images.
+            width = custom.getWidth();
+            pixels = new int[width * custom.getHeight()];
+            custom.getPixels(pixels, 0, width, 0, 0, width, custom.getHeight());
+        } else if (image != null && !image.isRecycled()) {
             int w = image.getWidth();
             int h = image.getHeight();
             if (Math.max(w, h) > MAX_IMAGE) {
@@ -271,6 +305,62 @@ public class NotificationManager {
         nNotify(key, label(), mContext.getPackageName(), str(title), str(body),
                 actions.toArray(new String[0]), urgency, n.category, flags, progress, timeout,
                 width, pixels);
+    }
+
+    /**
+     * Applies {@code views} off-screen and lays it out at the desktop notification width and
+     * at most {@code maxHeightDp} high, as its root asks; null when it fails or is empty.
+     */
+    private android.view.View applyCustom(android.widget.RemoteViews views, int maxHeightDp) {
+        float density = mContext.getResources().getDisplayMetrics().density;
+        int width = Math.round(CUSTOM_WIDTH_DP * density);
+        int maxHeight = Math.round(maxHeightDp * density);
+        try {
+            android.widget.FrameLayout parent = new android.widget.FrameLayout(mContext);
+            android.view.View root = views.apply(mContext, parent);
+            android.view.ViewGroup.LayoutParams lp = root.getLayoutParams();
+            int heightSpec = android.view.ViewGroup.getChildMeasureSpec(
+                    android.view.View.MeasureSpec.makeMeasureSpec(maxHeight,
+                            android.view.View.MeasureSpec.AT_MOST),
+                    0, lp != null ? lp.height : android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+            root.measure(android.view.View.MeasureSpec.makeMeasureSpec(width,
+                    android.view.View.MeasureSpec.EXACTLY), heightSpec);
+            int height = Math.min(root.getMeasuredHeight(), maxHeight);
+            if (height <= 0) {
+                return null;
+            }
+            root.layout(0, 0, width, height);
+            return root;
+        } catch (RuntimeException e) {
+            android.util.Log.w(TAG, "Custom notification layout not drawn: " + e);
+            return null;
+        }
+    }
+
+    private static android.graphics.Bitmap draw(android.view.View root) {
+        android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(root.getWidth(),
+                root.getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
+        root.draw(new android.graphics.Canvas(b));
+        return b;
+    }
+
+    /** The non-empty texts of the visible TextViews under {@code view}, in layout order. */
+    private static void collectTexts(android.view.View view,
+            java.util.List<CharSequence> texts) {
+        if (view.getVisibility() != android.view.View.VISIBLE) {
+            return;
+        }
+        if (view instanceof android.widget.TextView) {
+            CharSequence t = ((android.widget.TextView) view).getText();
+            if (t != null && t.length() > 0) {
+                texts.add(t);
+            }
+        } else if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) view;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                collectTexts(g.getChildAt(i), texts);
+            }
+        }
     }
 
     private android.graphics.Bitmap bitmapOf(android.graphics.drawable.Icon icon) {
