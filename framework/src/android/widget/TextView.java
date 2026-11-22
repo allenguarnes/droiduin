@@ -5,6 +5,8 @@ import android.content.res.ColorStateList;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.text.BoringLayout;
 import android.text.Layout;
 import android.text.StaticLayout;
@@ -79,6 +81,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private java.util.ArrayList<android.text.TextWatcher> mListeners;
     private ChangeWatcher mChangeWatcher;
     private boolean mCursorVisible = true;
+    /** Compound drawables: left, top, right, bottom (start/end map to left/right: LTR only). */
+    private final Drawable[] mDrawables = new Drawable[4];
+    private int mDrawablePadding;
     private CharSequence mHint;
     private ColorStateList mTextColor;
     private ColorStateList mHintTextColor;
@@ -445,6 +450,12 @@ public class TextView extends android.view.View implements android.view.ViewTree
     @Override
     protected void drawableStateChanged() {
         super.drawableStateChanged();
+        final int[] state = getDrawableState();
+        for (Drawable d : mDrawables) {
+            if (d != null && d.isStateful() && d.setState(state)) {
+                invalidate();
+            }
+        }
         if (mTextColor != null && (mTextColor.isStateful()
                 || (mHintTextColor != null && mHintTextColor.isStateful()))) {
             updateTextColors();
@@ -585,7 +596,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
 
     public int getLineCount() {
         if (mLayoutWidth < 0) {
-            int width = getWidth() - getPaddingLeft() - getPaddingRight();
+            int width = getWidth() - getCompoundPaddingLeft() - getCompoundPaddingRight();
             makeLayout(Math.max(0, width));
         }
         return mLayout.getLineCount();
@@ -664,8 +675,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
         final int heightMode = MeasureSpec.getMode(heightMeasureSpec);
         final int widthSize = MeasureSpec.getSize(widthMeasureSpec);
         final int heightSize = MeasureSpec.getSize(heightMeasureSpec);
-        final int hPad = getPaddingLeft() + getPaddingRight();
-        final int vPad = getPaddingTop() + getPaddingBottom();
+        final int hPad = getCompoundPaddingLeft() + getCompoundPaddingRight();
+        final int vPad = getCompoundPaddingTop() + getCompoundPaddingBottom();
 
         int width;
         if (widthMode == MeasureSpec.EXACTLY) {
@@ -675,7 +686,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
             if (mHint != null) {
                 desired = Math.max(desired, desiredWidth(mHint));
             }
-            width = (int) Math.ceil(desired) + hPad;
+            width = (int) Math.ceil(desired);
+            for (int i = 1; i < 4; i += 2) {
+                if (mDrawables[i] != null) {
+                    width = Math.max(width, mDrawables[i].getBounds().width());
+                }
+            }
+            width += hPad;
             width = Math.max(width, getSuggestedMinimumWidth());
             if (widthMode == MeasureSpec.AT_MOST) {
                 width = Math.min(widthSize, width);
@@ -688,7 +705,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
             mLayoutWidth = -1; // Laid out when drawn or queried.
         } else {
             makeLayout(Math.max(0, width - hPad));
-            height = desiredHeight() + vPad;
+            int textHeight = desiredHeight();
+            for (int i = 0; i < 4; i += 2) {
+                if (mDrawables[i] != null) {
+                    textHeight = Math.max(textHeight, mDrawables[i].getBounds().height());
+                }
+            }
+            height = textHeight + vPad;
             height = Math.max(height, getSuggestedMinimumHeight());
             if (heightMode == MeasureSpec.AT_MOST) {
                 height = Math.min(heightSize, height);
@@ -699,14 +722,14 @@ public class TextView extends android.view.View implements android.view.ViewTree
 
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
-        if (w - getPaddingLeft() - getPaddingRight() != mLayoutWidth) {
+        if (w - getCompoundPaddingLeft() - getCompoundPaddingRight() != mLayoutWidth) {
             mLayoutWidth = -1;
         }
     }
 
     /** Offset of the text block from the top of the content box, per vertical gravity. */
     private int verticalOffset() {
-        final int box = getHeight() - getPaddingTop() - getPaddingBottom();
+        final int box = getHeight() - getCompoundPaddingTop() - getCompoundPaddingBottom();
         final int textHeight = mLayout.getHeight();
         if (textHeight >= box) {
             return 0;
@@ -722,7 +745,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
     }
 
     private void ensureLayout() {
-        final int width = Math.max(0, getWidth() - getPaddingLeft() - getPaddingRight());
+        final int width = Math.max(0,
+                getWidth() - getCompoundPaddingLeft() - getCompoundPaddingRight());
         if (mLayoutWidth != width) {
             makeLayout(width);
         }
@@ -731,11 +755,12 @@ public class TextView extends android.view.View implements android.view.ViewTree
     @Override
     public int getBaseline() {
         ensureLayout();
-        return getPaddingTop() + verticalOffset() + mLayout.getLineBaseline(0);
+        return getCompoundPaddingTop() + verticalOffset() + mLayout.getLineBaseline(0);
     }
 
     @Override
     protected void onDraw(android.graphics.Canvas canvas) {
+        drawCompoundDrawables(canvas);
         if (displayText().length() == 0 && !(mText instanceof android.text.Editable && isFocused())) {
             return;
         }
@@ -743,16 +768,84 @@ public class TextView extends android.view.View implements android.view.ViewTree
         final TextPaint paint = paint();
         paint.setColor(mText.length() == 0 ? getCurrentHintTextColor() : mCurTextColor);
         paint.drawableState = getDrawableState();
-        final int left = getPaddingLeft();
-        final int top = getPaddingTop();
+        final int left = getCompoundPaddingLeft();
+        final int top = getCompoundPaddingTop();
         final int saveCount = canvas.save();
         canvas.clipRect(getScrollX() + left, getScrollY() + top,
-                getScrollX() + getWidth() - getPaddingRight(),
-                getScrollY() + getHeight() - getPaddingBottom());
+                getScrollX() + getWidth() - getCompoundPaddingRight(),
+                getScrollY() + getHeight() - getCompoundPaddingBottom());
         canvas.translate(left, top + verticalOffset());
         mLayout.draw(canvas);
         drawCursor(canvas, paint);
         canvas.restoreToCount(saveCount);
+    }
+
+    /** Draws the compound drawables around the text box, centered on it (AOSP onDraw). */
+    private void drawCompoundDrawables(android.graphics.Canvas canvas) {
+        final Drawable[] d = mDrawables;
+        if (d[0] == null && d[1] == null && d[2] == null && d[3] == null) {
+            return;
+        }
+        final int compoundTop = getCompoundPaddingTop();
+        final int compoundBottom = getCompoundPaddingBottom();
+        final int compoundLeft = getCompoundPaddingLeft();
+        final int compoundRight = getCompoundPaddingRight();
+        final int scrollX = getScrollX();
+        final int scrollY = getScrollY();
+        final int vspace = getHeight() - compoundBottom - compoundTop;
+        final int hspace = getWidth() - compoundRight - compoundLeft;
+        for (int i = 0; i < 4; i++) {
+            final Drawable dr = d[i];
+            if (dr == null) {
+                continue;
+            }
+            final android.graphics.Rect b = dr.getBounds();
+            final float x;
+            final float y;
+            switch (i) {
+                case 0 -> {
+                    x = scrollX + getPaddingLeft();
+                    y = scrollY + compoundTop + (vspace - b.height()) / 2;
+                }
+                case 1 -> {
+                    x = scrollX + compoundLeft + (hspace - b.width()) / 2;
+                    y = scrollY + getPaddingTop();
+                }
+                case 2 -> {
+                    x = scrollX + getWidth() - getPaddingRight() - b.width();
+                    y = scrollY + compoundTop + (vspace - b.height()) / 2;
+                }
+                default -> {
+                    x = scrollX + compoundLeft + (hspace - b.width()) / 2;
+                    y = scrollY + getHeight() - getPaddingBottom() - b.height();
+                }
+            }
+            final int save = canvas.save();
+            canvas.translate(x - b.left, y - b.top);
+            dr.draw(canvas);
+            canvas.restoreToCount(save);
+        }
+    }
+
+    private int verticalOffsetIfLaidOut() {
+        return mLayoutWidth < 0 ? 0 : verticalOffset();
+    }
+
+    private Drawable drawable(int resId) {
+        return resId == 0 ? null : getContext().getDrawable(resId);
+    }
+
+    @Override
+    protected boolean verifyDrawable(Drawable who) {
+        if (super.verifyDrawable(who)) {
+            return true;
+        }
+        for (Drawable d : mDrawables) {
+            if (d == who) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** A steady insertion cursor in focused editable text (no blinking or selection yet). */
@@ -827,7 +920,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getBreakStrategy()");
     }
     public int getCompoundDrawablePadding() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getCompoundDrawablePadding()");
+        return mDrawablePadding;
     }
     public android.graphics.BlendMode getCompoundDrawableTintBlendMode() {
         throw new droiduin.NotImplemented("android.widget.TextView#getCompoundDrawableTintBlendMode()");
@@ -839,28 +932,33 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getCompoundDrawableTintMode()");
     }
     public android.graphics.drawable.Drawable[] getCompoundDrawables() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getCompoundDrawables()");
+        return mDrawables.clone();
     }
     public android.graphics.drawable.Drawable[] getCompoundDrawablesRelative() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getCompoundDrawablesRelative()");
+        // Left-to-right only: start is left.
+        return mDrawables.clone();
     }
     public int getCompoundPaddingBottom() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getCompoundPaddingBottom()");
+        Drawable d = mDrawables[3];
+        return getPaddingBottom() + (d == null ? 0 : d.getBounds().height() + mDrawablePadding);
     }
     public int getCompoundPaddingEnd() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getCompoundPaddingEnd()");
+        return getCompoundPaddingRight();
     }
     public int getCompoundPaddingLeft() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getCompoundPaddingLeft()");
+        Drawable d = mDrawables[0];
+        return getPaddingLeft() + (d == null ? 0 : d.getBounds().width() + mDrawablePadding);
     }
     public int getCompoundPaddingRight() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getCompoundPaddingRight()");
+        Drawable d = mDrawables[2];
+        return getPaddingRight() + (d == null ? 0 : d.getBounds().width() + mDrawablePadding);
     }
     public int getCompoundPaddingStart() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getCompoundPaddingStart()");
+        return getCompoundPaddingLeft();
     }
     public int getCompoundPaddingTop() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getCompoundPaddingTop()");
+        Drawable d = mDrawables[1];
+        return getPaddingTop() + (d == null ? 0 : d.getBounds().height() + mDrawablePadding);
     }
     public android.view.ActionMode.Callback getCustomInsertionActionModeCallback() {
         throw new droiduin.NotImplemented("android.widget.TextView#getCustomInsertionActionModeCallback()");
@@ -1064,28 +1162,28 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getTextSizeUnit()");
     }
     public int getTotalPaddingBottom() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTotalPaddingBottom()");
+        return getCompoundPaddingBottom();
     }
     public int getTotalPaddingEnd() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTotalPaddingEnd()");
+        return getTotalPaddingRight();
     }
     public int getTotalPaddingLeft() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTotalPaddingLeft()");
+        return getCompoundPaddingLeft();
     }
     public int getTotalPaddingRight() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTotalPaddingRight()");
+        return getCompoundPaddingRight();
     }
     public int getTotalPaddingStart() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTotalPaddingStart()");
+        return getTotalPaddingLeft();
     }
     public int getTotalPaddingTop() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTotalPaddingTop()");
+        return getCompoundPaddingTop() + verticalOffsetIfLaidOut();
     }
     public final android.text.method.TransformationMethod getTransformationMethod() {
         throw new droiduin.NotImplemented("android.widget.TextView#getTransformationMethod()");
     }
     public android.graphics.Typeface getTypeface() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTypeface()");
+        return paint().getTypeface();
     }
     public android.text.style.URLSpan[] getUrls() {
         throw new droiduin.NotImplemented("android.widget.TextView#getUrls()");
@@ -1188,7 +1286,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setBreakStrategy(int)");
     }
     public void setCompoundDrawablePadding(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setCompoundDrawablePadding(int)");
+        if (mDrawablePadding != p0) {
+            mDrawablePadding = p0;
+            textChanged();
+        }
     }
     public void setCompoundDrawableTintBlendMode(android.graphics.BlendMode p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setCompoundDrawableTintBlendMode(android.graphics.BlendMode)");
@@ -1200,22 +1301,42 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setCompoundDrawableTintMode(android.graphics.PorterDuff.Mode)");
     }
     public void setCompoundDrawables(android.graphics.drawable.Drawable p0, android.graphics.drawable.Drawable p1, android.graphics.drawable.Drawable p2, android.graphics.drawable.Drawable p3) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setCompoundDrawables(android.graphics.drawable.Drawable,android.graphics.drawable.Drawable,android.graphics.drawable.Drawable,android.graphics.drawable.Drawable)");
+        Drawable[] next = {p0, p1, p2, p3};
+        for (int i = 0; i < 4; i++) {
+            Drawable old = mDrawables[i];
+            if (old != null && old != next[i]) {
+                old.setCallback(null);
+            }
+            if (next[i] != null) {
+                next[i].setCallback(this);
+                if (next[i].isStateful()) {
+                    next[i].setState(getDrawableState());
+                }
+            }
+            mDrawables[i] = next[i];
+        }
+        textChanged();
     }
     public void setCompoundDrawablesRelative(android.graphics.drawable.Drawable p0, android.graphics.drawable.Drawable p1, android.graphics.drawable.Drawable p2, android.graphics.drawable.Drawable p3) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setCompoundDrawablesRelative(android.graphics.drawable.Drawable,android.graphics.drawable.Drawable,android.graphics.drawable.Drawable,android.graphics.drawable.Drawable)");
+        setCompoundDrawables(p0, p1, p2, p3);
     }
     public void setCompoundDrawablesRelativeWithIntrinsicBounds(int p0, int p1, int p2, int p3) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setCompoundDrawablesRelativeWithIntrinsicBounds(int,int,int,int)");
+        setCompoundDrawablesWithIntrinsicBounds(p0, p1, p2, p3);
     }
     public void setCompoundDrawablesRelativeWithIntrinsicBounds(android.graphics.drawable.Drawable p0, android.graphics.drawable.Drawable p1, android.graphics.drawable.Drawable p2, android.graphics.drawable.Drawable p3) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setCompoundDrawablesRelativeWithIntrinsicBounds(android.graphics.drawable.Drawable,android.graphics.drawable.Drawable,android.graphics.drawable.Drawable,android.graphics.drawable.Drawable)");
+        setCompoundDrawablesWithIntrinsicBounds(p0, p1, p2, p3);
     }
     public void setCompoundDrawablesWithIntrinsicBounds(int p0, int p1, int p2, int p3) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setCompoundDrawablesWithIntrinsicBounds(int,int,int,int)");
+        setCompoundDrawablesWithIntrinsicBounds(drawable(p0), drawable(p1), drawable(p2),
+                drawable(p3));
     }
     public void setCompoundDrawablesWithIntrinsicBounds(android.graphics.drawable.Drawable p0, android.graphics.drawable.Drawable p1, android.graphics.drawable.Drawable p2, android.graphics.drawable.Drawable p3) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setCompoundDrawablesWithIntrinsicBounds(android.graphics.drawable.Drawable,android.graphics.drawable.Drawable,android.graphics.drawable.Drawable,android.graphics.drawable.Drawable)");
+        for (Drawable d : new Drawable[] {p0, p1, p2, p3}) {
+            if (d != null) {
+                d.setBounds(0, 0, d.getIntrinsicWidth(), d.getIntrinsicHeight());
+            }
+        }
+        setCompoundDrawables(p0, p1, p2, p3);
     }
     public void setCursorVisible(boolean p0) {
         if (mCursorVisible != p0) {
@@ -1463,10 +1584,24 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setTransformationMethod(android.text.method.TransformationMethod)");
     }
     public void setTypeface(android.graphics.Typeface p0, int p1) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTypeface(android.graphics.Typeface,int)");
+        // AOSP: pick the styled family, then fake what it lacks.
+        if (p1 > 0) {
+            Typeface tf = p0 == null ? Typeface.defaultFromStyle(p1) : Typeface.create(p0, p1);
+            setTypeface(tf);
+            int need = p1 & ~(tf != null ? tf.getStyle() : 0);
+            paint().setFakeBoldText((need & Typeface.BOLD) != 0);
+            paint().setTextSkewX((need & Typeface.ITALIC) != 0 ? -0.25f : 0);
+        } else {
+            paint().setFakeBoldText(false);
+            paint().setTextSkewX(0);
+            setTypeface(p0);
+        }
     }
     public void setTypeface(android.graphics.Typeface p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTypeface(android.graphics.Typeface)");
+        if (paint().getTypeface() != p0) {
+            paint().setTypeface(p0);
+            textChanged();
+        }
     }
     public void setUseBoundsForWidth(boolean p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setUseBoundsForWidth(boolean)");
