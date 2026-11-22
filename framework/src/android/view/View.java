@@ -1849,9 +1849,18 @@ public class View implements android.view.accessibility.AccessibilityEventSource
      * long)}, software path): scroll animation ({@link #computeScroll}), the view animation
      * step, translation into the child's frame, the animation's matrix, the view's own
      * transform, alpha (times the animation's) as a layer, the clip to its bounds, then
-     * {@link #draw} or, for views that do not draw, only {@link #dispatchDraw}.
+     * {@link #draw} or, for views that do not draw, only {@link #dispatchDraw}. As in AOSP, a
+     * child wholly outside the clip draws nothing (not even its scroll step) when the parent
+     * clips children and the child has no animation, rotation or scale: a long ScrollView
+     * records only its visible rows.
      */
     final void drawFromParent(Canvas canvas, ViewGroup parent) {
+        if (mCurrentAnimation == null && mRotation == 0 && mScaleX == 1f && mScaleY == 1f
+                && parent.getClipChildren()
+                && canvas.quickReject(mLeft + mTranslationX, mTop + mTranslationY,
+                        mRight + mTranslationX, mBottom + mTranslationY)) {
+            return;
+        }
         computeScroll();
         final int sx = mScrollX;
         final int sy = mScrollY;
