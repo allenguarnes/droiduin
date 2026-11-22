@@ -11,6 +11,7 @@ mod file_observer;
 mod gl;
 mod graphics;
 mod message_queue;
+mod mpris;
 mod ndk;
 mod notifications;
 mod resources;
@@ -34,6 +35,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     gl::register(env)?;
     graphics::register(env)?;
     message_queue::register(env)?;
+    mpris::register(env)?;
     ndk::register(env)?;
     notifications::register(env)?;
     resources::register(env)?;
