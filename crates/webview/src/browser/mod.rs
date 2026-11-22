@@ -87,7 +87,14 @@ struct Pause {
 
 impl View {
     /// Creates the view's browser (asynchronously; see `on_after_created`).
-    pub fn create(id: u32, width: u32, height: u32, scale: f32, settings: Settings) -> Arc<View> {
+    pub fn create(
+        id: u32,
+        width: u32,
+        height: u32,
+        scale: f32,
+        settings: Settings,
+        bridge_key: u128,
+    ) -> Arc<View> {
         let view = Arc::new(View {
             id,
             browser: Mutex::new(None),
@@ -137,12 +144,18 @@ impl View {
             background_color: 0xffff_ffff,
             ..Default::default()
         };
-        // Tells the renderer which view the browser is (`renderer`).
+        // Tells the renderers hosting this browser which view it is and its bridge key
+        // (`renderer`; why only they get it: `webview::bridge`).
         // SAFETY: returns a new dictionary; create_browser takes its reference.
         let extra = unsafe { cef::lib().cef_dictionary_value_create() };
         if !extra.is_null() {
             let key = CefStr::new(renderer::VIEW_KEY);
             call!(extra, set_int, key.as_ptr(), id as i32);
+            let (key, value) = (
+                CefStr::new(renderer::BRIDGE_KEY),
+                CefStr::new(&format!("{bridge_key:032x}")),
+            );
+            call!(extra, set_string, key.as_ptr(), value.as_ptr());
         }
         // No initial navigation: Android reports no page for the empty WebView.
         let url = CefStr::new("");

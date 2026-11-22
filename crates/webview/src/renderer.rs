@@ -10,8 +10,9 @@
 //! app side take effect at the next page load, as on Android. With DOM storage off,
 //! `localStorage` and `sessionStorage` are null.
 //!
-//! The renderer learns which app view a browser belongs to from the browser's `extra_info`
-//! (`{"view": id}`, set by `browser`). The zygote opens the broker connection
+//! The renderer learns which app view a browser belongs to, and the view's bridge key, from
+//! the browser's `extra_info` (`{"view": id, "bridge_key": hex}`, set by `browser`); the key
+//! is what lets this renderer's connection reach the view's objects (`webview::bridge`). The zygote opens the broker connection
 //! ([`connect_broker`]) before it is sandboxed; renderers inherit it and open their own bridge
 //! socket on first use.
 
@@ -30,13 +31,15 @@ use crate::cef::{self, CefStr, Object, Ref, call, set_string, userfree, *};
 
 /// The `extra_info` key naming a browser's view.
 pub const VIEW_KEY: &str = "view";
+/// The `extra_info` key of the view's bridge key (32 hex digits).
+pub const BRIDGE_KEY: &str = "bridge_key";
 
 static BROKER: OnceLock<OwnedFd> = OnceLock::new();
 
 #[derive(Default)]
 struct Renderer {
-    /// CEF browser id to app view.
-    views: HashMap<i32, u32>,
+    /// CEF browser id to app view and its bridge key.
+    views: HashMap<i32, (u32, u128)>,
     /// This renderer's bridge socket, opened on first use.
     client: Option<Client>,
 }
@@ -111,10 +114,13 @@ unsafe extern "C" fn on_browser_created(
 ) {
     let id = call!(browser, get_identifier);
     if !extra_info.is_null() {
-        let key = CefStr::new(VIEW_KEY);
-        if call!(extra_info, has_key, key.as_ptr()) != 0 {
-            let view = call!(extra_info, get_int, key.as_ptr());
-            with(|r| r.views.insert(id, view as u32));
+        let (view, key) = (CefStr::new(VIEW_KEY), CefStr::new(BRIDGE_KEY));
+        if call!(extra_info, has_key, view.as_ptr()) != 0 {
+            let view = call!(extra_info, get_int, view.as_ptr()) as u32;
+            let key = userfree(call!(extra_info, get_string, key.as_ptr()));
+            if let Ok(key) = u128::from_str_radix(&key, 16) {
+                with(|r| r.views.insert(id, (view, key)));
+            }
         }
     }
     release!(browser, extra_info);
@@ -142,10 +148,11 @@ unsafe extern "C" fn on_context_created(
         return;
     };
     // Without a bridge (the app said why) the page gets nothing injected.
-    let Some(view) = with(|r| r.views.get(&id).copied()).filter(|_| BROKER.get().is_some()) else {
+    let Some((view, key)) = with(|r| r.views.get(&id).copied()).filter(|_| BROKER.get().is_some())
+    else {
         return;
     };
-    let (dom_storage, objects) = match call(&BridgeRequest::Context { view }) {
+    let (dom_storage, objects) = match call(&BridgeRequest::Context { view, key }) {
         Ok(BridgeReply::Context {
             dom_storage,
             objects,

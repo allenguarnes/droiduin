@@ -24,8 +24,32 @@
 //!
 //! Socket paths are reached through `/proc/self/fd/<dir>/<name>`, so the directory's path
 //! may be longer than `sun_path` allows.
+//!
+//! # Isolation between WebViews
+//!
+//! Threat: a compromised renderer (any page may exploit Chromium) sends whatever requests it
+//! likes, with any view id. It must reach only the objects of views whose pages it hosts, as
+//! on Android, where an app's objects are injected per WebView.
+//!
+//! So a request's view id is not trusted. The app gives each view a random 128-bit key
+//! ([`Keys::issue`]) and the helper's browser process hands it to Chromium as the browser's
+//! `extra_info`, which CEF delivers to `on_browser_created` only in the renderers that host a
+//! frame of that browser: the browser process looks the browser up by the frame's global id,
+//! whose process part comes from the IPC channel, not from the renderer. A connection gains a
+//! view by presenting its key in [`BridgeRequest::Context`]; [`BridgeRequest::Call`]s for views
+//! the connection has not gained, or whose key was revoked (the view closed), are refused.
+//! Connections are the unforgeable identity: each renderer makes its own socketpair, and a new
+//! connection over the broker starts with no views.
+//!
+//! What remains, by design: a renderer that hosts frames of several views (Chromium reuses a
+//! process for same-site pages, and a cross-site iframe's process gets its browser's key)
+//! holds all their keys. Such a renderer can already run script in all those pages, so the
+//! keys add no reach; Android's WebView even runs every WebView of an app in one renderer.
+//! The renderer's process sandbox (`sandbox` in the helper) is what stops it from going
+//! further.
 
 use std::{
+    collections::HashMap,
     ffi::OsStr,
     io,
     os::{
@@ -33,6 +57,7 @@ use std::{
         unix::{ffi::OsStrExt, net::UnixStream},
     },
     path::Path,
+    sync::{Arc, Mutex},
 };
 
 use rustix::{
@@ -83,6 +108,42 @@ pub fn connect(path: &Path) -> io::Result<OwnedFd> {
     Ok(socket)
 }
 
+/// The views' bridge keys, shared by the app's threads: issued when a view is created,
+/// revoked when it closes (see the module's isolation notes).
+#[derive(Clone, Default)]
+pub struct Keys(Arc<Mutex<HashMap<u32, u128>>>);
+
+impl Keys {
+    /// A new random key for `view`, replacing any earlier one.
+    pub fn issue(&self, view: u32) -> io::Result<u128> {
+        let mut bytes = [0; 16];
+        let mut filled = 0;
+        while filled < bytes.len() {
+            filled += rustix::rand::getrandom(
+                &mut bytes[filled..],
+                rustix::rand::GetRandomFlags::empty(),
+            )?;
+        }
+        let key = u128::from_le_bytes(bytes);
+        self.lock().insert(view, key);
+        Ok(key)
+    }
+
+    pub fn revoke(&self, view: u32) {
+        self.lock().remove(&view);
+    }
+
+    /// Whether `key` is `view`'s current key.
+    fn admits(&self, view: u32, key: u128) -> bool {
+        // XOR rather than `==`: no early exit for a renderer to time.
+        self.lock().get(&view).is_some_and(|k| k ^ key == 0)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u32, u128>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 /// A renderer's end of the bridge.
 pub struct Client {
     rx: Receiver,
@@ -118,17 +179,35 @@ impl Client {
     }
 }
 
+/// One connection to the app: a broker's or a renderer's.
+struct Connection {
+    rx: Receiver,
+    /// The views (and the keys) this connection presented.
+    views: Vec<(u32, u128)>,
+}
+
+impl Connection {
+    fn new(fd: OwnedFd) -> Connection {
+        Connection {
+            rx: Receiver::new(UnixStream::from(fd)),
+            views: Vec::new(),
+        }
+    }
+}
+
 /// The app's end: the listening socket and every connection made to it.
 pub struct Server {
     listener: OwnedFd,
+    keys: Keys,
     /// Broker connections and renderers' sockets alike.
-    connections: Vec<Receiver>,
+    connections: Vec<Connection>,
     out: Vec<u8>,
 }
 
 impl Server {
-    /// Listens at `path` (replacing a stale socket there).
-    pub fn listen(path: &Path) -> io::Result<Server> {
+    /// Listens at `path` (replacing a stale socket there); requests are checked against
+    /// `keys`.
+    pub fn listen(path: &Path, keys: Keys) -> io::Result<Server> {
         match std::fs::remove_file(path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -143,13 +222,14 @@ impl Server {
         listen(&listener, 16)?;
         Ok(Server {
             listener,
+            keys,
             connections: Vec::new(),
             out: Vec::with_capacity(256),
         })
     }
 
-    /// Serves requests until the listening socket fails; `handle` answers each call (on this
-    /// thread, one at a time).
+    /// Serves requests until the listening socket fails; `handle` answers each request the
+    /// connection's views allow (on this thread, one at a time).
     pub fn serve(mut self, mut handle: impl FnMut(BridgeRequest) -> BridgeReply) -> io::Error {
         let mut ready = Vec::new();
         loop {
@@ -160,7 +240,7 @@ impl Server {
                     .chain(
                         self.connections
                             .iter()
-                            .map(|c| PollFd::from_borrowed_fd(c.socket(), PollFlags::IN)),
+                            .map(|c| PollFd::from_borrowed_fd(c.rx.socket(), PollFlags::IN)),
                     )
                     .collect();
                 match poll(&mut fds, None) {
@@ -182,7 +262,7 @@ impl Server {
                         return io::Error::other("the bridge's listening socket failed");
                     }
                     match accept_with(&self.listener, SocketFlags::CLOEXEC) {
-                        Ok(fd) => self.connections.push(Receiver::new(UnixStream::from(fd))),
+                        Ok(fd) => self.connections.push(Connection::new(fd)),
                         Err(e) => eprintln!("webview: bridge accept failed: {e}"),
                     }
                 } else if !self.serve_one(i - 1, &mut handle) {
@@ -199,7 +279,7 @@ impl Server {
         handle: &mut impl FnMut(BridgeRequest) -> BridgeReply,
     ) -> bool {
         let connection = &mut self.connections[i];
-        let request = match connection.recv(BridgeRequest::decode) {
+        let request = match connection.rx.recv(BridgeRequest::decode) {
             Ok(Some(r)) => r,
             Ok(None) => return false,
             Err(e) => {
@@ -207,17 +287,37 @@ impl Server {
                 return false;
             }
         };
-        if let BridgeRequest::Connect {} = request {
-            match connection.take_fd() {
-                Some(fd) => self.connections.push(Receiver::new(UnixStream::from(fd))),
-                None => eprintln!("webview: bridge connection without a socket"),
+        let allowed = match request {
+            BridgeRequest::Connect {} => {
+                match connection.rx.take_fd() {
+                    Some(fd) => self.connections.push(Connection::new(fd)),
+                    None => eprintln!("webview: bridge connection without a socket"),
+                }
+                return true;
             }
-            return true;
-        }
-        let reply = handle(request);
+            BridgeRequest::Context { view, key } => {
+                let ok = self.keys.admits(view, key);
+                if ok && !connection.views.contains(&(view, key)) {
+                    connection.views.push((view, key));
+                }
+                ok
+            }
+            BridgeRequest::Call { view, .. } => connection
+                .views
+                .iter()
+                .any(|&(v, key)| v == view && self.keys.admits(v, key)),
+        };
+        let reply = if allowed {
+            handle(request)
+        } else {
+            eprintln!("webview: bridge request refused: not this renderer's view");
+            BridgeReply::Error {
+                message: "Not allowed".into(),
+            }
+        };
         self.out.clear();
         reply.encode(&mut self.out);
-        channel::send(self.connections[i].socket(), &self.out, None).is_ok()
+        channel::send(self.connections[i].rx.socket(), &self.out, None).is_ok()
     }
 }
 
@@ -234,7 +334,9 @@ mod tests {
             .join("x".repeat(120));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("bridge");
-        let server = Server::listen(&path).unwrap();
+        let keys = Keys::default();
+        let key = keys.issue(1).unwrap();
+        let server = Server::listen(&path, keys).unwrap();
         std::thread::spawn(move || {
             server.serve(|request| match request {
                 BridgeRequest::Call { args, .. } => BridgeReply::Value {
@@ -250,6 +352,9 @@ mod tests {
             .map(|_| Client::open(broker.as_fd()).unwrap())
             .collect();
         for (n, client) in clients.iter_mut().enumerate() {
+            client
+                .call(&BridgeRequest::Context { view: 1, key })
+                .unwrap();
             let reply = client
                 .call(&BridgeRequest::Call {
                     view: 1,
@@ -268,7 +373,7 @@ mod tests {
         drop(clients);
         let mut late = Client::open(broker.as_fd()).unwrap();
         assert!(matches!(
-            late.call(&BridgeRequest::Context { view: 1 }).unwrap(),
+            late.call(&BridgeRequest::Context { view: 1, key }).unwrap(),
             BridgeReply::Error { .. }
         ));
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();

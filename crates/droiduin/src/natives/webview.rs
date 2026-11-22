@@ -185,12 +185,18 @@ extern "system" fn create(
     user_agent: JString,
 ) {
     let settings = settings(&mut env, flags, &fonts, &user_agent);
+    // Without a key (no randomness) the view's pages get no injected objects.
+    let bridge_key = webview::bridge_keys()
+        .issue(view as u32)
+        .inspect_err(|e| eprintln!("webview: no JavaScript bridge key: {e}"))
+        .unwrap_or(0);
     webview::send(&Request::Create {
         view: view as u32,
         width: width.max(1) as u32,
         height: height.max(1) as u32,
         scale,
         settings,
+        bridge_key,
     });
 }
 
@@ -212,6 +218,7 @@ extern "system" fn resize(
 
 extern "system" fn close(_: JNIEnv, _: JClass, view: jint) {
     webview::frames::remove(view as u32);
+    webview::bridge_keys().revoke(view as u32);
     webview::send(&Request::Close { view: view as u32 });
 }
 
@@ -547,7 +554,7 @@ extern "system" fn bridge_serve(mut env: JNIEnv, _: JClass) {
 /// Answers one bridge request through Java.
 fn bridge_request(env: &mut JNIEnv, jni: &BridgeJni, request: BridgeRequest) -> BridgeReply {
     let result = match request {
-        BridgeRequest::Context { view } => bridge_context(env, jni, view),
+        BridgeRequest::Context { view, .. } => bridge_context(env, jni, view),
         BridgeRequest::Call {
             view,
             object,

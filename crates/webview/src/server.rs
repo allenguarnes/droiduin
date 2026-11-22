@@ -230,8 +230,9 @@ fn on_ui(request: Request) {
             height,
             scale,
             settings,
+            bridge_key,
         } => {
-            let created = View::create(view, width, height, scale, settings);
+            let created = View::create(view, width, height, scale, settings, bridge_key);
             if helper.timers_paused.load(Ordering::Relaxed) {
                 created.freeze(true);
             }
