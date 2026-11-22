@@ -12,7 +12,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URLConnection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -187,8 +186,7 @@ final class WebViewHost {
         try (InputStream in = open(app, path)) {
             if (in != null) {
                 data = readAll(in);
-                String guessed = URLConnection.guessContentTypeFromName(path);
-                mime = guessed != null ? guessed : mimeFromExtension(path);
+                mime = mimeFromExtension(path);
             }
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "Cannot load " + url + ": " + e);
@@ -221,31 +219,9 @@ final class WebViewHost {
     }
 
     private static String mimeFromExtension(String path) {
-        int dot = path.lastIndexOf('.');
-        String ext = dot >= 0 ? path.substring(dot + 1).toLowerCase(java.util.Locale.ROOT) : "";
-        switch (ext) {
-            case "js":
-            case "mjs":
-                return "text/javascript";
-            case "css":
-                return "text/css";
-            case "svg":
-                return "image/svg+xml";
-            case "webp":
-                return "image/webp";
-            case "json":
-                return "application/json";
-            case "woff":
-                return "font/woff";
-            case "woff2":
-                return "font/woff2";
-            case "ttf":
-                return "font/ttf";
-            case "wasm":
-                return "application/wasm";
-            default:
-                return "application/octet-stream";
-        }
+        String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(
+                MimeTypeMap.getFileExtensionFromUrl(path));
+        return type != null ? type : "application/octet-stream";
     }
 
     private static byte[] readAll(InputStream in) throws IOException {
