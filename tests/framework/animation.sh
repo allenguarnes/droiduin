@@ -8,7 +8,9 @@
 # path motion; AnimatorSet ordering; inflated keyframes and path motion; PathMeasure; animated
 # vectors (rotation, trim, path morph, color) rendered at 0/50/100%; a ripple mid-enter, after
 # its exit and focused; the framework checkbox <animated-selector> from unchecked to checked;
-# a frame-animation transition; AnimationDrawable, TransitionDrawable, View.animate(); the
+# a frame-animation transition; AnimationDrawable, TransitionDrawable, View.animate(); view
+# animations drawn through a parent (translate with fillAfter, alpha on a hidden view with a
+# listener, duration scale 0, an inflated <set>) and their per-frame allocation; the
 # frame requests of the idle app; and no allocation in steady animation frames. Pixels are
 # probed in PNGs replayed in the app (Debug.renderPng). Prints the app's timings.
 set -eu
@@ -120,6 +122,13 @@ D/Animation: frames 3 oneshot=true running=true: ffff0000 ff00ff00 ff0000ff runn
 D/Animation: transition crossfade=true first=ffff0000 second=ff0000ff reset=ffff0000
 D/Animation: view animate mid=0.750,20.000 end=0.500,40.000
 D/Animation: view animate by end=0.000
+D/Animation: view anim set=true started=false
+D/Animation: view anim translate mid: at 25 ffff0000 at 5 ffffffff; end: at 45 ffff0000 at 25 ffffffff
+D/Animation: view anim fillAfter kept=true ended=true events=[start, end] view=start end
+D/Animation: view anim alpha mid near half red=true end=ffffffff cleared=true events=[start, end] view=start end
+D/Animation: view anim scale 0 ended=true events=[start, end] at 45 ffff0000
+D/Animation: view anim xml 4 children duration=300 fillAfter=true mid=1.500,32.500,-10.000 alpha=0.750 end=0.000,-1.000,0.000 ended=true
+D/Animation: view anim steady draw allocation under 96 bytes=true
 D/Animation: steady frame allocation under 16 bytes=true
 D/Animation: idle frame requests=0 animators=0'
 if [ "$got" != "$want" ]; then

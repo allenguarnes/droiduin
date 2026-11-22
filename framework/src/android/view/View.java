@@ -28,6 +28,8 @@ import android.os.Handler;
 import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.util.TypedValue;
+import android.view.animation.Animation;
+import android.view.animation.Transformation;
 
 import droiduin.view.AttachInfo;
 
@@ -38,8 +40,8 @@ import droiduin.view.AttachInfo;
  * {@link ViewTreeObserver}. Layout direction is always LTR. Backgrounds are plain colors
  * (drawn without a Drawable) or Drawables that follow the drawable state and pad the view; a
  * foreground Drawable fills the view.
- * Transforms are limited to translation and alpha; there is no RenderNode, so every frame
- * redraws the whole tree. Members without a body here throw {@link droiduin.NotImplemented}.
+ * Transforms are translation, rotation, scale, alpha and a view animation
+ * ({@link #startAnimation}); there is no RenderNode, so every frame redraws the whole tree. Members without a body here throw {@link droiduin.NotImplemented}.
  */
 public class View implements android.view.accessibility.AccessibilityEventSource, android.graphics.drawable.Drawable.Callback, android.view.KeyEvent.Callback {
     public static final int ACCESSIBILITY_DATA_SENSITIVE_AUTO = 0;
@@ -396,6 +398,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     static final int PFLAG_CANCEL_NEXT_UP_EVENT = 0x04000000;
     private static final int PFLAG_ACTIVATED = 0x40000000;
     private static final int PFLAG_INVALIDATED = 0x80000000;
+    static final int PFLAG_ANIMATION_STARTED = 0x00010000;
 
     private static final int UNDEFINED_PADDING = Integer.MIN_VALUE;
     private static final int[] VISIBILITY_FLAGS = {VISIBLE, INVISIBLE, GONE};
@@ -555,6 +558,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private float mScaleX = 1f;
     private float mScaleY = 1f;
     private android.graphics.Matrix mMatrix;
+    /** The running or filled-after view animation ({@link #startAnimation}). */
+    private Animation mCurrentAnimation;
 
     int mViewFlags;
     int mPrivateFlags;
@@ -1709,10 +1714,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
     /**
      * Draws this view as a child of {@code parent} (AOSP {@code draw(Canvas, ViewGroup,
-     * long)}, software path): scroll animation ({@link #computeScroll}), translation into the
-     * child's frame, alpha as a layer, the clip
-     * to its bounds, then {@link #draw} or, for views that do not draw, only
-     * {@link #dispatchDraw}.
+     * long)}, software path): scroll animation ({@link #computeScroll}), the view animation
+     * step, translation into the child's frame, the animation's matrix, the view's own
+     * transform, alpha (times the animation's) as a layer, the clip to its bounds, then
+     * {@link #draw} or, for views that do not draw, only {@link #dispatchDraw}.
      */
     final void drawFromParent(Canvas canvas, ViewGroup parent) {
         computeScroll();
@@ -1720,8 +1725,22 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         final int sy = mScrollY;
         final int w = mRight - mLeft;
         final int h = mBottom - mTop;
+        final Animation a = mCurrentAnimation;
+        boolean more = false;
+        float alpha = mAlpha;
         final int saveCount = canvas.save();
-        canvas.translate(mLeft + mTranslationX - sx, mTop + mTranslationY - sy);
+        if (a != null) {
+            more = applyLegacyAnimation(parent, a);
+            final Transformation t = parent.getChildTransformation();
+            canvas.translate(mLeft, mTop);
+            if (a.willChangeTransformationMatrix()) {
+                canvas.concat(t.getMatrix());
+            }
+            canvas.translate(mTranslationX - sx, mTranslationY - sy);
+            alpha *= t.getAlpha();
+        } else {
+            canvas.translate(mLeft + mTranslationX - sx, mTop + mTranslationY - sy);
+        }
         if (mRotation != 0 || mScaleX != 1f || mScaleY != 1f) {
             final float px = getPivotX() + sx;
             final float py = getPivotY() + sy;
@@ -1730,24 +1749,52 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             canvas.scale(mScaleX, mScaleY);
             canvas.translate(-px, -py);
         }
-        if (mAlpha < 1f) {
-            if (mAlpha <= 0f) {
-                canvas.restoreToCount(saveCount);
-                return;
+        if (alpha > 0f) {
+            if (alpha < 1f) {
+                canvas.saveLayerAlpha(sx, sy, sx + w, sy + h, (int) (255 * alpha));
             }
-            canvas.saveLayerAlpha(sx, sy, sx + w, sy + h, (int) (255 * mAlpha));
-        }
-        if (parent.getClipChildren()) {
-            canvas.clipRect(sx, sy, sx + w, sy + h);
-        }
-        if ((mViewFlags & F_WILL_NOT_DRAW) != 0 && mBackground == null
-                && (mBackgroundColor >>> 24) == 0 && mForeground == null) {
-            mPrivateFlags |= PFLAG_DRAWN;
-            dispatchDraw(canvas);
-        } else {
-            draw(canvas);
+            if (parent.getClipChildren()) {
+                canvas.clipRect(sx, sy, sx + w, sy + h);
+            }
+            if ((mViewFlags & F_WILL_NOT_DRAW) != 0 && mBackground == null
+                    && (mBackgroundColor >>> 24) == 0 && mForeground == null) {
+                mPrivateFlags |= PFLAG_DRAWN;
+                dispatchDraw(canvas);
+            } else {
+                draw(canvas);
+            }
         }
         canvas.restoreToCount(saveCount);
+        if (a != null && !more) {
+            parent.finishAnimatingView(this, a);
+        }
+    }
+
+    /**
+     * Steps view animation {@code a} into the parent's child transformation (AOSP
+     * {@code applyLegacyAnimation}): initializes it on its first frame and keeps the window
+     * invalidated while it runs. No allocation once initialized. The time is the frame's
+     * animation clock, as for animators, rather than AOSP's drawing time (taken at the start
+     * of the draw, so nearly the same).
+     */
+    private boolean applyLegacyAnimation(ViewGroup parent, Animation a) {
+        if (!a.isInitialized()) {
+            a.initialize(mRight - mLeft, mBottom - mTop, parent.getWidth(), parent.getHeight());
+            a.initializeInvalidateRegion(0, 0, mRight - mLeft, mBottom - mTop);
+            if (mAttachInfo != null) {
+                a.setListenerHandler(mAttachInfo.handler);
+            }
+            onAnimationStart();
+        }
+        // Cleared first: an animation sets only its own part (AOSP clears on a parent flag).
+        final Transformation t = parent.getChildTransformation();
+        t.clear();
+        final boolean more = a.getTransformation(
+                android.view.animation.AnimationUtils.currentAnimationTimeMillis(), t, 1f);
+        if (more) {
+            parent.invalidate();
+        }
+        return more;
     }
 
     protected void onDraw(android.graphics.Canvas canvas) {
@@ -3350,7 +3397,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#checkInputConnectionProxy(android.view.View)");
     }
     public void clearAnimation() {
-        // View animations (android.view.animation) are not run, so none is ever active.
+        if (mCurrentAnimation != null) {
+            mCurrentAnimation.detach();
+        }
+        mCurrentAnimation = null;
+        invalidate();
     }
     public void clearPendingCredentialRequest() {
         throw new droiduin.NotImplemented("android.view.View#clearPendingCredentialRequest()");
@@ -3566,7 +3617,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return handwriting().delegatorPackage;
     }
     public android.view.animation.Animation getAnimation() {
-        throw new droiduin.NotImplemented("android.view.View#getAnimation()");
+        return mCurrentAnimation;
     }
     public android.graphics.Matrix getAnimationMatrix() {
         throw new droiduin.NotImplemented("android.view.View#getAnimationMatrix()");
@@ -4086,10 +4137,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#keyboardNavigationClusterSearch(android.view.View,int)");
     }
     protected void onAnimationEnd() {
-        throw new droiduin.NotImplemented("android.view.View#onAnimationEnd()");
+        mPrivateFlags &= ~PFLAG_ANIMATION_STARTED;
     }
     protected void onAnimationStart() {
-        throw new droiduin.NotImplemented("android.view.View#onAnimationStart()");
+        mPrivateFlags |= PFLAG_ANIMATION_STARTED;
     }
     /**
      * A view that fits system windows consumes the system window insets. ponytail: AOSP also
@@ -4443,8 +4494,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setAllowedHandwritingDelegatorPackage(String p0) {
         handwriting().delegatorPackage = p0;
     }
-    public void setAnimation(android.view.animation.Animation p0) {
-        throw new droiduin.NotImplemented("android.view.View#setAnimation(android.view.animation.Animation)");
+    /** Sets the animation to play when this view is next drawn; does not start it. */
+    public void setAnimation(android.view.animation.Animation animation) {
+        mCurrentAnimation = animation;
+        if (animation != null) {
+            animation.reset();
+        }
     }
     public void setAnimationMatrix(android.graphics.Matrix p0) {
         throw new droiduin.NotImplemented("android.view.View#setAnimationMatrix(android.graphics.Matrix)");
@@ -4898,8 +4953,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public android.view.ActionMode startActionMode(android.view.ActionMode.Callback p0, int p1) {
         throw new droiduin.NotImplemented("android.view.View#startActionMode(android.view.ActionMode.Callback,int)");
     }
-    public void startAnimation(android.view.animation.Animation p0) {
-        throw new droiduin.NotImplemented("android.view.View#startAnimation(android.view.animation.Animation)");
+    /** Starts {@code animation} on the next frame this view draws. */
+    public void startAnimation(android.view.animation.Animation animation) {
+        animation.setStartTime(Animation.START_ON_FIRST_FRAME);
+        setAnimation(animation);
+        invalidate();
     }
     @Deprecated public final boolean startDrag(android.content.ClipData p0, android.view.View.DragShadowBuilder p1, Object p2, int p3) {
         throw new droiduin.NotImplemented("android.view.View#startDrag(android.content.ClipData,android.view.View.DragShadowBuilder,java.lang.Object,int)");

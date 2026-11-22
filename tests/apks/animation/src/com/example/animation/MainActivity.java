@@ -15,6 +15,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PathMeasure;
@@ -33,6 +34,9 @@ import android.util.Log;
 import android.view.View;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.AccelerateInterpolator;
+import android.view.animation.AlphaAnimation;
+import android.view.animation.Animation;
+import android.view.animation.AnimationSet;
 import android.view.animation.AnimationUtils;
 import android.view.animation.AnticipateInterpolator;
 import android.view.animation.AnticipateOvershootInterpolator;
@@ -43,6 +47,9 @@ import android.view.animation.Interpolator;
 import android.view.animation.LinearInterpolator;
 import android.view.animation.OvershootInterpolator;
 import android.view.animation.PathInterpolator;
+import android.view.animation.Transformation;
+import android.view.animation.TranslateAnimation;
+import android.widget.FrameLayout;
 
 import droiduin.graphics.Debug;
 import droiduin.graphics.DisplayList;
@@ -57,7 +64,8 @@ import java.util.Locale;
  * interpolated values at known fractions, AnimatorSet ordering, inflated animators (keyframes,
  * path motion), animated vectors (a rotation, a trim, a path morph) rendered mid-animation, a
  * ripple mid-enter and after its exit, an animated selector (the framework checkbox) from
- * unchecked to checked, frame animations and transitions, View.animate(), and the frame
+ * unchecked to checked, frame animations and transitions, View.animate(), view animations
+ * (android.view.animation) drawn through a parent, and the frame
  * requests of an idle app. Then times 20 concurrent animators and an animated vector frame.
  * Expects density 2 (xhdpi).
  */
@@ -181,6 +189,7 @@ public class MainActivity extends Activity {
         t = selectors(t + 1000);
         t = frameAnimations(t + 1000);
         t = viewAnimate(t + 1000);
+        t = viewAnimations(t + 1000);
         time(t + 1000);
     }
 
@@ -865,6 +874,194 @@ public class MainActivity extends Activity {
         frame(t + 450);
         log("view animate by end=" + f3(mView.getTranslationX()));
         return t + 500;
+    }
+
+    // ---- view animations (android.view.animation) ----
+
+    /** A red square that logs the view animation callbacks. */
+    static class Square extends View {
+        final StringBuilder events = new StringBuilder();
+
+        Square(android.content.Context c) {
+            super(c);
+            setBackgroundColor(Color.RED);
+        }
+
+        @Override
+        protected void onAnimationStart() {
+            super.onAnimationStart();
+            events.append("start ");
+        }
+
+        @Override
+        protected void onAnimationEnd() {
+            super.onAnimationEnd();
+            events.append("end");
+        }
+    }
+
+    /** A listener that records its calls. */
+    static class Events implements Animation.AnimationListener {
+        final ArrayList<String> list = new ArrayList<>();
+
+        @Override
+        public void onAnimationStart(Animation a) {
+            list.add("start");
+        }
+
+        @Override
+        public void onAnimationEnd(Animation a) {
+            list.add("end");
+        }
+
+        @Override
+        public void onAnimationRepeat(Animation a) {
+            list.add("repeat");
+        }
+    }
+
+    /** Draws {@code box} inside the frame at {@code ms} (the animation clock) and renders it. */
+    private Bitmap drawAt(long ms, final FrameLayout box, final String name) {
+        final DisplayList dl = new DisplayList();
+        inFrame(ms, new Runnable() {
+            @Override
+            public void run() {
+                Canvas c = dl.beginRecording(W, H);
+                box.draw(c);
+                dl.endRecording();
+            }
+        });
+        return name == null ? null : render(dl, name);
+    }
+
+    private static void setDurationScale(float scale) throws Exception {
+        // Hidden API: compiled against android.jar, called by reflection.
+        ValueAnimator.class.getMethod("setDurationScale", float.class).invoke(null, scale);
+    }
+
+    private long viewAnimations(long t) throws Exception {
+        // A 100x40 white box with a 20x20 red square at its origin, laid out by hand.
+        FrameLayout box = new FrameLayout(this);
+        box.setBackgroundColor(Color.WHITE);
+        Square sq = new Square(this);
+        box.addView(sq, new FrameLayout.LayoutParams(20, 20));
+        box.measure(View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(40, View.MeasureSpec.EXACTLY));
+        box.layout(0, 0, 100, 40);
+
+        // Translate by 40 px over 200 ms, filled after: the drawn pixels move and stay.
+        TranslateAnimation move = new TranslateAnimation(0, 40, 0, 0);
+        move.setDuration(200);
+        move.setInterpolator(new LinearInterpolator());
+        move.setFillAfter(true);
+        Events moveEvents = new Events();
+        move.setAnimationListener(moveEvents);
+        sq.startAnimation(move);
+        log("view anim set=" + (sq.getAnimation() == move) + " started=" + move.hasStarted());
+        drawAt(t, box, null);
+        Bitmap mid = drawAt(t + 100, box, "view-translate-mid");
+        Bitmap end = drawAt(t + 250, box, "view-translate-end");
+        log("view anim translate mid: at 25 " + hex(mid.getPixel(25, 10)) + " at 5 "
+                + hex(mid.getPixel(5, 10)) + "; end: at 45 " + hex(end.getPixel(45, 10))
+                + " at 25 " + hex(end.getPixel(25, 10)));
+        Bitmap after = drawAt(t + 300, box, null);
+        log("view anim fillAfter kept=" + (sq.getAnimation() == move) + " ended="
+                + move.hasEnded() + " events=" + moveEvents.list + " view=" + sq.events);
+        sq.clearAnimation();
+        sq.events.setLength(0);
+
+        // Alpha 1 -> 0 over 200 ms on a square hidden right after it starts: still drawn while
+        // the animation runs, then gone; no fill after, so the animation is cleared.
+        AlphaAnimation fade = new AlphaAnimation(1f, 0f);
+        fade.setDuration(200);
+        fade.setInterpolator(new LinearInterpolator());
+        Events fadeEvents = new Events();
+        fade.setAnimationListener(fadeEvents);
+        sq.startAnimation(fade);
+        sq.setVisibility(View.GONE);
+        drawAt(t + 400, box, null);
+        Bitmap half = drawAt(t + 500, box, "view-alpha-mid");
+        drawAt(t + 650, box, null);
+        Bitmap gone = drawAt(t + 700, box, "view-alpha-end");
+        int p = half.getPixel(5, 10);
+        log("view anim alpha mid near half red=" + near(p, 0xffff8080) + " end="
+                + hex(gone.getPixel(5, 10)) + " cleared=" + (sq.getAnimation() == null)
+                + " events=" + fadeEvents.list + " view=" + sq.events);
+        sq.setVisibility(View.VISIBLE);
+        sq.events.setLength(0);
+
+        // Duration scale 0: the animation ends on its first frame.
+        setDurationScale(0f);
+        TranslateAnimation jump = new TranslateAnimation(0, 40, 0, 0);
+        jump.setDuration(10_000);
+        jump.setFillAfter(true);
+        Events jumpEvents = new Events();
+        jump.setAnimationListener(jumpEvents);
+        sq.startAnimation(jump);
+        Bitmap jumped = drawAt(t + 800, box, "view-scale0");
+        setDurationScale(1f);
+        log("view anim scale 0 ended=" + jump.hasEnded() + " events=" + jumpEvents.list
+                + " at 45 " + hex(jumped.getPixel(45, 10)));
+        sq.clearAnimation();
+
+        // XML: <set> with %p, %, interpolator, fillAfter and a start offset.
+        Animation x = AnimationUtils.loadAnimation(this, R.anim.slide_fade);
+        AnimationSet set = (AnimationSet) x;
+        x.initialize(20, 20, 100, 40);
+        Transformation tr = new Transformation();
+        x.getTransformation(1000, tr);
+        x.getTransformation(1100, tr);
+        float[] v = new float[9];
+        tr.getMatrix().getValues(v);
+        String midStr = f3(v[Matrix.MSCALE_X]) + "," + f3(v[Matrix.MTRANS_X]) + ","
+                + f3(v[Matrix.MTRANS_Y]) + " alpha=" + f3(tr.getAlpha());
+        x.getTransformation(1300, tr);
+        tr.getMatrix().getValues(v);
+        log("view anim xml " + set.getAnimations().size() + " children duration="
+                + x.computeDurationHint() + " fillAfter=" + x.getFillAfter() + " mid="
+                + midStr + " end=" + f3(v[Matrix.MSCALE_X]) + "," + f3(v[Matrix.MSKEW_X]) + ","
+                + f3(v[Matrix.MTRANS_X]) + " ended=" + x.hasEnded());
+
+        // Per-frame cost of a running translate + alpha set drawn through the parent.
+        AnimationSet run = new AnimationSet(true);
+        run.addAnimation(new TranslateAnimation(0, 40, 0, 0));
+        run.addAnimation(new AlphaAnimation(1f, 0.5f));
+        run.setDuration(1_000_000);
+        sq.startAnimation(run);
+        final DisplayList dl = new DisplayList();
+        final FrameLayout fbox = box;
+        com.sun.management.ThreadMXBean mx = (com.sun.management.ThreadMXBean)
+                java.lang.management.ManagementFactory.getThreadMXBean();
+        long tid = Thread.currentThread().getId();
+        long ms = t + 1000;
+        long bytes = 0;
+        long nanos = 0;
+        for (int i = 0; i < 3000; i++) {
+            final long[] cost = new long[2];
+            inFrame(ms += 16, new Runnable() {
+                @Override
+                public void run() {
+                    long b0 = mx.getThreadAllocatedBytes(tid);
+                    long n0 = System.nanoTime();
+                    Canvas c = dl.beginRecording(W, H);
+                    fbox.draw(c);
+                    dl.endRecording();
+                    cost[0] = System.nanoTime() - n0;
+                    cost[1] = mx.getThreadAllocatedBytes(tid) - b0;
+                }
+            });
+            if (i >= 1000) {
+                nanos += cost[0];
+                bytes += cost[1];
+            }
+        }
+        Log.i(TAG, "view animation (translate + alpha, 2 views): draw record " + nanos / 2000
+                + " ns, " + bytes / 2000 + " bytes allocated per frame");
+        // The animation step itself allocates nothing; Canvas.concat's DisplayList write
+        // allocates a FloatBuffer view (~56 bytes) per call.
+        log("view anim steady draw allocation under 96 bytes=" + (bytes / 2000 < 96));
+        sq.clearAnimation();
+        return ms + 100;
     }
 
     // ---- idle ----

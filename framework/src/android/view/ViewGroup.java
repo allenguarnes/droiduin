@@ -23,6 +23,9 @@ import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.os.SystemClock;
 import android.util.AttributeSet;
+import android.view.animation.Animation;
+import android.view.animation.LayoutAnimationController;
+import android.view.animation.Transformation;
 
 import droiduin.view.AttachInfo;
 
@@ -46,6 +49,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     @Deprecated public static final int PERSISTENT_SCROLLING_CACHE = 2;
     private static final int FLAG_CLIP_CHILDREN = 0x1;
     private static final int FLAG_CLIP_TO_PADDING = 0x2;
+    private static final int FLAG_RUN_ANIMATION = 0x8;
+    private static final int FLAG_ANIMATION_DONE = 0x10;
+    private static final int FLAG_NOTIFY_ANIMATION_LISTENER = 0x200;
     private static final int FLAG_PADDING_NOT_NULL = 0x20;
     private static final int FLAG_ADD_STATES_FROM_CHILDREN = 0x2000;
     private static final int FLAG_MASK_FOCUSABILITY = 0x60000;
@@ -67,6 +73,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         android.R.attr.addStatesFromChildren,
         android.R.attr.descendantFocusability,
         android.R.attr.splitMotionEvents,
+        android.R.attr.layoutAnimation,
     };
     private static final int[] DESCENDANT_FOCUSABILITY_FLAGS = {
         FOCUS_BEFORE_DESCENDANTS, FOCUS_AFTER_DESCENDANTS, FOCUS_BLOCK_DESCENDANTS
@@ -85,6 +92,12 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     private boolean mHoveredSelf;
     private int mLayoutMode = LAYOUT_MODE_CLIP_BOUNDS;
     private boolean mLayoutCalledWhileSuppressed;
+    /** Reused for every child's view animation step (AOSP). */
+    private Transformation mChildTransformation;
+    /** Removed children still drawn while their view animation runs. */
+    private java.util.ArrayList<View> mDisappearingChildren;
+    private LayoutAnimationController mLayoutAnimationController;
+    private Animation.AnimationListener mAnimationListener;
 
     public ViewGroup(android.content.Context context) {
         this(context, null);
@@ -122,6 +135,15 @@ public abstract class ViewGroup extends android.view.View implements android.vie
                 case 4:
                     setMotionEventSplittingEnabled(a.getBoolean(attr, false));
                     break;
+                case 5: {
+                    final int id = a.getResourceId(attr, -1);
+                    if (id > 0) {
+                        setLayoutAnimation(
+                                android.view.animation.AnimationUtils.loadLayoutAnimation(
+                                        context, id));
+                    }
+                    break;
+                }
                 default:
                     break;
             }
@@ -134,6 +156,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         setWillNotDraw(true);
         mGroupFlags |= FLAG_CLIP_CHILDREN;
         mGroupFlags |= FLAG_CLIP_TO_PADDING;
+        mGroupFlags |= FLAG_ANIMATION_DONE;
         mGroupFlags |= FOCUS_BEFORE_DESCENDANTS;
         mGroupFlags |= FLAG_SPLIT_MOTION_EVENTS;
     }
@@ -383,7 +406,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         }
         cancelTouchTarget(view);
         cancelHoverTarget(view);
-        if (view.mAttachInfo != null) {
+        if (view.getAnimation() != null) {
+            addDisappearingView(view);
+        } else if (view.mAttachInfo != null) {
             view.dispatchDetachedFromWindow();
         }
         removeFromArray(index, 1);
@@ -410,7 +435,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
             }
             cancelTouchTarget(view);
             cancelHoverTarget(view);
-            if (detach) {
+            if (view.getAnimation() != null) {
+                addDisappearingView(view);
+            } else if (detach) {
                 view.dispatchDetachedFromWindow();
             }
             dispatchViewRemoved(view);
@@ -445,7 +472,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
             }
             cancelTouchTarget(view);
             cancelHoverTarget(view);
-            if (detach) {
+            if (view.getAnimation() != null) {
+                addDisappearingView(view);
+            } else if (detach) {
                 view.dispatchDetachedFromWindow();
             }
             dispatchViewRemoved(view);
@@ -462,7 +491,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
             child.clearFocus();
         }
         cancelTouchTarget(child);
-        if (child.mAttachInfo != null) {
+        if (animate && child.getAnimation() != null) {
+            addDisappearingView(child);
+        } else if (child.mAttachInfo != null) {
             child.dispatchDetachedFromWindow();
         }
         dispatchViewRemoved(child);
@@ -720,6 +751,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     protected void dispatchDraw(android.graphics.Canvas canvas) {
         final int childrenCount = mChildrenCount;
         final View[] children = mChildren;
+        if ((mGroupFlags & FLAG_RUN_ANIMATION) != 0 && canAnimate()) {
+            startLayoutAnimationNow(children, childrenCount);
+        }
         int clipSaveCount = 0;
         final boolean clipToPadding = (mGroupFlags & CLIP_TO_PADDING_MASK) == CLIP_TO_PADDING_MASK;
         if (clipToPadding) {
@@ -731,13 +765,96 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         final long drawingTime = getDrawingTime();
         for (int i = 0; i < childrenCount; i++) {
             final View child = children[i];
-            if ((child.mViewFlags & F_VISIBILITY_MASK) == VISIBLE) {
+            // A hidden child still draws while its view animation runs (AOSP).
+            if ((child.mViewFlags & F_VISIBILITY_MASK) == VISIBLE
+                    || child.getAnimation() != null) {
                 drawChild(canvas, child, drawingTime);
+            }
+        }
+        final java.util.ArrayList<View> disappearing = mDisappearingChildren;
+        if (disappearing != null) {
+            // Backwards: drawing a child that finishes removes it from the list.
+            for (int i = disappearing.size() - 1; i >= 0; i--) {
+                drawChild(canvas, disappearing.get(i), drawingTime);
             }
         }
         if (clipToPadding) {
             canvas.restoreToCount(clipSaveCount);
         }
+        if ((mGroupFlags & (FLAG_ANIMATION_DONE | FLAG_NOTIFY_ANIMATION_LISTENER)) == 0
+                && mLayoutAnimationController.isDone()) {
+            // AOSP notifies after the next frame: drawChild invalidates once more at the end.
+            mGroupFlags |= FLAG_NOTIFY_ANIMATION_LISTENER;
+            post(this::notifyAnimationListener);
+        }
+    }
+
+    /** Binds the layout animation to the visible children and starts it (AOSP dispatchDraw). */
+    private void startLayoutAnimationNow(View[] children, int count) {
+        for (int i = 0; i < count; i++) {
+            final View child = children[i];
+            if ((child.mViewFlags & F_VISIBILITY_MASK) == VISIBLE) {
+                attachLayoutAnimationParameters(child, child.getLayoutParams(), i, count);
+                child.setAnimation(mLayoutAnimationController.getAnimationForView(child));
+            }
+        }
+        final LayoutAnimationController controller = mLayoutAnimationController;
+        controller.start();
+        mGroupFlags &= ~(FLAG_RUN_ANIMATION | FLAG_ANIMATION_DONE);
+        if (mAnimationListener != null) {
+            mAnimationListener.onAnimationStart(controller.getAnimation());
+        }
+    }
+
+    private void notifyAnimationListener() {
+        mGroupFlags &= ~FLAG_NOTIFY_ANIMATION_LISTENER;
+        mGroupFlags |= FLAG_ANIMATION_DONE;
+        if (mAnimationListener != null) {
+            final Animation.AnimationListener listener = mAnimationListener;
+            final Animation animation = mLayoutAnimationController.getAnimation();
+            post(() -> listener.onAnimationEnd(animation));
+        }
+        invalidate();
+    }
+
+    /** The transformation every child's view animation step writes into (AOSP). */
+    final Transformation getChildTransformation() {
+        if (mChildTransformation == null) {
+            mChildTransformation = new Transformation();
+        }
+        return mChildTransformation;
+    }
+
+    /**
+     * Ends {@code view}'s animation after its last frame (AOSP): detaches it if it was a
+     * disappearing child, clears the animation unless it fills after, and calls
+     * {@link View#onAnimationEnd}.
+     */
+    void finishAnimatingView(View view, Animation animation) {
+        final java.util.ArrayList<View> disappearing = mDisappearingChildren;
+        if (disappearing != null && disappearing.remove(view)) {
+            if (view.mAttachInfo != null) {
+                view.dispatchDetachedFromWindow();
+            }
+            view.clearAnimation();
+            invalidate();
+        }
+        if (animation != null && !animation.getFillAfter()) {
+            view.clearAnimation();
+        }
+        if ((view.mPrivateFlags & PFLAG_ANIMATION_STARTED) != 0) {
+            view.onAnimationEnd();
+            view.mPrivateFlags &= ~PFLAG_ANIMATION_STARTED;
+            // Draw one more frame after the animation is done.
+            invalidate();
+        }
+    }
+
+    private void addDisappearingView(View view) {
+        if (mDisappearingChildren == null) {
+            mDisappearingChildren = new java.util.ArrayList<>();
+        }
+        mDisappearingChildren.add(view);
     }
 
     protected boolean drawChild(android.graphics.Canvas canvas, android.view.View child, long drawingTime) {
@@ -2108,17 +2225,35 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         public void onChildViewAdded(android.view.View parent, android.view.View child);
         public void onChildViewRemoved(android.view.View parent, android.view.View child);
     }
-    protected void attachLayoutAnimationParameters(android.view.View p0, android.view.ViewGroup.LayoutParams p1, int p2, int p3) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#attachLayoutAnimationParameters(android.view.View,android.view.ViewGroup.LayoutParams,int,int)");
+    protected void attachLayoutAnimationParameters(android.view.View child, android.view.ViewGroup.LayoutParams params, int index, int count) {
+        LayoutAnimationController.AnimationParameters animationParams =
+                params.layoutAnimationParameters;
+        if (animationParams == null) {
+            animationParams = new LayoutAnimationController.AnimationParameters();
+            params.layoutAnimationParameters = animationParams;
+        }
+        animationParams.count = count;
+        animationParams.index = index;
     }
     protected boolean canAnimate() {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#canAnimate()");
+        return mLayoutAnimationController != null;
     }
     protected void cleanupLayoutState(android.view.View p0) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#cleanupLayoutState(android.view.View)");
     }
     public void clearDisappearingChildren() {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#clearDisappearingChildren()");
+        final java.util.ArrayList<View> disappearing = mDisappearingChildren;
+        if (disappearing != null) {
+            for (int i = disappearing.size() - 1; i >= 0; i--) {
+                final View view = disappearing.get(i);
+                disappearing.remove(i);
+                if (view.mAttachInfo != null) {
+                    view.dispatchDetachedFromWindow();
+                }
+                view.clearAnimation();
+            }
+            invalidate();
+        }
     }
     protected void debug(int p0) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#debug(int)");
@@ -2164,17 +2299,18 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     public final int getChildDrawingOrder(int p0) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#getChildDrawingOrder(int)");
     }
-    protected boolean getChildStaticTransformation(android.view.View p0, android.view.animation.Transformation p1) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#getChildStaticTransformation(android.view.View,android.view.animation.Transformation)");
+    /** Static child transformations are not applied when drawing. */
+    protected boolean getChildStaticTransformation(android.view.View child, android.view.animation.Transformation t) {
+        return false;
     }
     public boolean getChildVisibleRect(android.view.View p0, android.graphics.Rect p1, android.graphics.Point p2) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#getChildVisibleRect(android.view.View,android.graphics.Rect,android.graphics.Point)");
     }
     public android.view.animation.LayoutAnimationController getLayoutAnimation() {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#getLayoutAnimation()");
+        return mLayoutAnimationController;
     }
     public android.view.animation.Animation.AnimationListener getLayoutAnimationListener() {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#getLayoutAnimationListener()");
+        return mAnimationListener;
     }
     /** Optical bounds are not supported: {@code LAYOUT_MODE_OPTICAL_BOUNDS} lays out as clip bounds. */
     public int getLayoutMode() {
@@ -2300,7 +2436,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         throw new droiduin.NotImplemented("android.view.ViewGroup#propagateRequestedFrameRate(float,boolean)");
     }
     public void scheduleLayoutAnimation() {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#scheduleLayoutAnimation()");
+        mGroupFlags |= FLAG_RUN_ANIMATION;
     }
     @Deprecated public void setAlwaysDrawnWithCacheEnabled(boolean p0) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#setAlwaysDrawnWithCacheEnabled(boolean)");
@@ -2317,11 +2453,14 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     @Deprecated protected void setChildrenDrawnWithCacheEnabled(boolean p0) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#setChildrenDrawnWithCacheEnabled(boolean)");
     }
-    public void setLayoutAnimation(android.view.animation.LayoutAnimationController p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#setLayoutAnimation(android.view.animation.LayoutAnimationController)");
+    public void setLayoutAnimation(android.view.animation.LayoutAnimationController controller) {
+        mLayoutAnimationController = controller;
+        if (controller != null) {
+            mGroupFlags |= FLAG_RUN_ANIMATION;
+        }
     }
-    public void setLayoutAnimationListener(android.view.animation.Animation.AnimationListener p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#setLayoutAnimationListener(android.view.animation.Animation.AnimationListener)");
+    public void setLayoutAnimationListener(android.view.animation.Animation.AnimationListener animationListener) {
+        mAnimationListener = animationListener;
     }
     public void setLayoutMode(int layoutMode) {
         if (mLayoutMode != layoutMode) {
@@ -2357,7 +2496,10 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         throw new droiduin.NotImplemented("android.view.ViewGroup#startActionModeForChild(android.view.View,android.view.ActionMode.Callback,int)");
     }
     public void startLayoutAnimation() {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#startLayoutAnimation()");
+        if (mLayoutAnimationController != null) {
+            mGroupFlags |= FLAG_RUN_ANIMATION;
+            requestLayout();
+        }
     }
     public void startViewTransition(android.view.View p0) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#startViewTransition(android.view.View)");

@@ -27,6 +27,7 @@ import android.util.AttributeSet;
 import android.view.InflateException;
 
 import droiduin.Internal;
+import droiduin.view.PrivateRes;
 
 import java.io.IOException;
 import java.util.HashMap;
@@ -37,8 +38,8 @@ import org.xmlpull.v1.XmlPullParserException;
 /**
  * The animation clock and interpolator inflation. While a frame runs, the frame clock locks the
  * animation clock to that frame's time ({@link #lockAnimationClock}), so everything in the frame
- * sees the same time; otherwise it is {@link SystemClock#uptimeMillis}. View animations
- * ({@link Animation} and its XML) are not implemented.
+ * sees the same time; otherwise it is {@link SystemClock#uptimeMillis}. Also inflates view
+ * animations ({@link Animation}, {@link LayoutAnimationController}) from XML.
  *
  * <p>Interpolators are immutable, so framework ({@code @android:interpolator}) ones are
  * inflated once per process and shared.
@@ -163,20 +164,110 @@ public class AnimationUtils {
         return interpolator;
     }
 
-    // View animations (Animation, LayoutAnimationController) are not implemented yet.
-    public static android.view.animation.Animation loadAnimation(android.content.Context p0, int p1) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.view.animation.AnimationUtils#loadAnimation(android.content.Context,int)");
+    /** Loads the {@link Animation} resource {@code id} ({@code res/anim}). */
+    public static Animation loadAnimation(Context context, int id) throws NotFoundException {
+        try (XmlResourceParser parser = context.getResources().getAnimation(id)) {
+            return createAnimationFromXml(context, parser, null, parser);
+        } catch (XmlPullParserException | IOException ex) {
+            throw new NotFoundException(
+                    "Can't load animation resource ID #0x" + Integer.toHexString(id), ex);
+        }
     }
-    public static android.view.animation.LayoutAnimationController loadLayoutAnimation(android.content.Context p0, int p1) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.view.animation.AnimationUtils#loadLayoutAnimation(android.content.Context,int)");
+
+    private static Animation createAnimationFromXml(Context c, XmlPullParser parser,
+            AnimationSet parent, AttributeSet attrs)
+            throws XmlPullParserException, IOException, InflateException {
+        Animation anim = null;
+        int type;
+        final int depth = parser.getDepth();
+        while (((type = parser.next()) != XmlPullParser.END_TAG || parser.getDepth() > depth)
+                && type != XmlPullParser.END_DOCUMENT) {
+            if (type != XmlPullParser.START_TAG) {
+                continue;
+            }
+            final String name = parser.getName();
+            switch (name) {
+                case "set":
+                    anim = new AnimationSet(c, attrs);
+                    createAnimationFromXml(c, parser, (AnimationSet) anim, attrs);
+                    break;
+                case "alpha":
+                    anim = new AlphaAnimation(c, attrs);
+                    break;
+                case "scale":
+                    anim = new ScaleAnimation(c, attrs);
+                    break;
+                case "rotate":
+                    anim = new RotateAnimation(c, attrs);
+                    break;
+                case "translate":
+                    anim = new TranslateAnimation(c, attrs);
+                    break;
+                default:
+                    // AOSP also has the hidden window-only <cliprect> and <extend>.
+                    throw new InflateException("Unknown animation name: " + name);
+            }
+            if (parent != null) {
+                parent.addAnimation(anim);
+            }
+        }
+        return anim;
     }
-    public static android.view.animation.Animation makeInAnimation(android.content.Context p0, boolean p1) {
-        throw new droiduin.NotImplemented("android.view.animation.AnimationUtils#makeInAnimation(android.content.Context,boolean)");
+
+    /** Loads the {@link LayoutAnimationController} resource {@code id}. */
+    public static LayoutAnimationController loadLayoutAnimation(Context context, int id)
+            throws NotFoundException {
+        try (XmlResourceParser parser = context.getResources().getAnimation(id)) {
+            return createLayoutAnimationFromXml(context, parser, parser);
+        } catch (XmlPullParserException | IOException | InflateException ex) {
+            throw new NotFoundException(
+                    "Can't load animation resource ID #0x" + Integer.toHexString(id), ex);
+        }
     }
-    public static android.view.animation.Animation makeInChildBottomAnimation(android.content.Context p0) {
-        throw new droiduin.NotImplemented("android.view.animation.AnimationUtils#makeInChildBottomAnimation(android.content.Context)");
+
+    private static LayoutAnimationController createLayoutAnimationFromXml(Context c,
+            XmlPullParser parser, AttributeSet attrs)
+            throws XmlPullParserException, IOException, InflateException {
+        LayoutAnimationController controller = null;
+        int type;
+        final int depth = parser.getDepth();
+        while (((type = parser.next()) != XmlPullParser.END_TAG || parser.getDepth() > depth)
+                && type != XmlPullParser.END_DOCUMENT) {
+            if (type != XmlPullParser.START_TAG) {
+                continue;
+            }
+            final String name = parser.getName();
+            if ("layoutAnimation".equals(name)) {
+                controller = new LayoutAnimationController(c, attrs);
+            } else if ("gridLayoutAnimation".equals(name)) {
+                controller = new GridLayoutAnimationController(c, attrs);
+            } else {
+                throw new InflateException("Unknown layout animation name: " + name);
+            }
+        }
+        return controller;
     }
-    public static android.view.animation.Animation makeOutAnimation(android.content.Context p0, boolean p1) {
-        throw new droiduin.NotImplemented("android.view.animation.AnimationUtils#makeOutAnimation(android.content.Context,boolean)");
+
+    /** Loads framework animation {@code name}, public or private, started now. */
+    private static Animation loadFrameworkAnimation(Context c, String name,
+            Interpolator interpolator) {
+        final Animation a = loadAnimation(c, PrivateRes.id(c.getResources(), "anim", name));
+        a.setInterpolator(interpolator);
+        a.setStartTime(currentAnimationTimeMillis());
+        return a;
+    }
+
+    public static Animation makeInAnimation(Context c, boolean fromLeft) {
+        return loadFrameworkAnimation(c, fromLeft ? "slide_in_left" : "slide_in_right",
+                new DecelerateInterpolator());
+    }
+
+    public static Animation makeOutAnimation(Context c, boolean toRight) {
+        return loadFrameworkAnimation(c, toRight ? "slide_out_right" : "slide_out_left",
+                new AccelerateInterpolator());
+    }
+
+    public static Animation makeInChildBottomAnimation(Context c) {
+        return loadFrameworkAnimation(c, "slide_in_child_bottom", new AccelerateInterpolator());
     }
 }
