@@ -20,6 +20,7 @@ mod android;
 mod bionic;
 mod bitmap;
 mod choreographer;
+mod configuration;
 mod dl;
 mod egl;
 mod input;
@@ -29,6 +30,7 @@ mod netdb;
 mod opensles;
 mod pattern;
 mod sem;
+mod sensor;
 mod signal;
 mod stdio;
 mod window;
@@ -167,12 +169,14 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| dl::lookup(name))
         .or_else(|| log::lookup(name))
         .or_else(|| android::lookup(name))
+        .or_else(|| configuration::lookup(name))
         .or_else(|| bitmap::lookup(name))
         .or_else(|| window::lookup(name))
         .or_else(|| activity::lookup(name))
         .or_else(|| looper::lookup(name))
         .or_else(|| input::lookup(name))
         .or_else(|| choreographer::lookup(name))
+        .or_else(|| sensor::lookup(name))
         .or_else(|| egl::lookup(name))
         .or_else(|| opensles::lookup(name))
     {
