@@ -60,6 +60,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 record_picture
             ),
             m!("nFreePicture", "(J)V", free_picture),
+            m!("nReplayInto", "(Ljava/nio/ByteBuffer;I[JIJ)V", replay_into),
         ],
     )?;
     env.register_native_methods(
@@ -110,6 +111,19 @@ fn replay_objects(
     n: jint,
     canvas: &skia_safe::Canvas,
 ) -> Result<(), Option<String>> {
+    with_objects(env, handles, n, |images| {
+        replay(ops, images, canvas).map_err(|e| Some(e.to_string()))
+    })?
+}
+
+/// Runs `f` on the images of the object table `handles[..n]`; `Err(None)` if reading the
+/// handles raised a Java exception.
+fn with_objects<R>(
+    env: &mut JNIEnv,
+    handles: &JLongArray,
+    n: jint,
+    f: impl FnOnce(&[Option<Image>]) -> R,
+) -> Result<R, Option<String>> {
     OBJECTS.with_borrow_mut(|(raw, images)| {
         raw.resize(usize::try_from(n).map_err(|_| None)?, 0);
         if n > 0 {
@@ -119,9 +133,9 @@ fn replay_objects(
         // SAFETY: Java holds the display list handle lock across this call, so no handle in
         // the table is freed (recycled) meanwhile.
         unsafe { bitmap::collect_images(raw, images) };
-        let r = replay(ops, images, canvas).map_err(|e| Some(e.to_string()));
+        let r = f(images);
         images.clear();
-        r
+        Ok(r)
     })
 }
 
@@ -194,6 +208,35 @@ extern "system" fn free_picture<'l>(_: JNIEnv<'l>, _: JClass<'l>, handle: jlong)
     if handle != 0 {
         // SAFETY: a non-zero handle comes from `record_picture` and is freed once.
         drop(unsafe { Box::from_raw(handle as *mut Picture) });
+    }
+}
+
+/// Replays `ops` over the pixels of bitmap `target` without clearing them: a bitmap-backed
+/// `Canvas`. The images are snapshotted first, so a bitmap may draw into itself.
+extern "system" fn replay_into<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    buf: JByteBuffer<'l>,
+    size: jint,
+    objects: JLongArray<'l>,
+    n_objects: jint,
+    target: jlong,
+) {
+    let Some(ops) = ops(&mut env, &buf, size) else {
+        return;
+    };
+    if target == 0 {
+        return throw(&mut env, IAE, "recycled bitmap");
+    }
+    // SAFETY: a non-zero handle is live: Java holds the handle lock across this call.
+    let target = unsafe { bitmap::from_handle(target) };
+    match with_objects(&mut env, &objects, n_objects, |images| {
+        target.draw(|canvas| replay(ops, images, canvas))
+    }) {
+        Ok(Some(Ok(()))) | Err(None) => {}
+        Ok(Some(Err(e))) => throw(&mut env, IAE, &e.to_string()),
+        Ok(None) => throw(&mut env, IAE, "bitmap cannot be drawn into"),
+        Err(Some(e)) => throw(&mut env, IAE, &e),
     }
 }
 

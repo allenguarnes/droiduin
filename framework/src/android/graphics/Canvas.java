@@ -11,6 +11,11 @@ import java.util.Arrays;
  * {@link #getClipBounds}, {@link #quickReject} and {@link #getSaveCount} answer without a
  * round trip. Clips that are not rectangle intersections (difference, paths) leave the mirrored
  * bounds as a superset of the real clip.
+ *
+ * <p>A canvas made with {@link #Canvas()} or {@link #Canvas(Bitmap)} draws into its bitmap (or
+ * nowhere): it records into a list of its own and replays it over the pixels after each draw or
+ * restore at save count 1, so the bitmap is current whenever the app's drawing is balanced.
+ * Draws inside a save are flushed by the restore that returns to save count 1.
  */
 public class Canvas {
     public static final int ALL_SAVE_FLAG = 31;
@@ -29,10 +34,77 @@ public class Canvas {
     private int mSaveCount;
     private final float[] mTmp = new float[9];
 
+    /** Draws go to {@link #mBitmap} (or nowhere), not into a frame's list. */
+    private final boolean mDirect;
+    private Bitmap mBitmap;
+
     /** A canvas recording into {@code list}; created once per list by {@link DisplayList}. */
     @Internal
     public Canvas(DisplayList list) {
         mList = list;
+        mDirect = false;
+    }
+
+    /** A canvas with no bitmap: draws go nowhere until {@link #setBitmap}. */
+    public Canvas() {
+        mList = new DisplayList(this);
+        mDirect = true;
+        beginList(0, 0);
+    }
+
+    public Canvas(Bitmap bitmap) {
+        this();
+        setBitmap(bitmap);
+    }
+
+    /** Draws into {@code bitmap} (null: nowhere) from an identity matrix and no clip. */
+    public void setBitmap(Bitmap bitmap) {
+        if (!mDirect) {
+            throw new UnsupportedOperationException("Can't set a bitmap device on a display list");
+        }
+        if (bitmap != null) {
+            if (!bitmap.isMutable()) {
+                throw new IllegalStateException("Immutable bitmap passed to Canvas constructor");
+            }
+            bitmap.checkDrawable();
+            mDensity = bitmap.getDensity();
+        }
+        mBitmap = bitmap;
+        mList.reset();
+        beginList(bitmap == null ? 0 : bitmap.getWidth(), bitmap == null ? 0 : bitmap.getHeight());
+    }
+
+    /** After a draw or restore: a bitmap canvas back at save count 1 flushes to its pixels. */
+    private void drawn() {
+        if (mDirect && mSaveCount == 1) {
+            flush();
+        }
+    }
+
+    // ponytail: one replay per top-level draw; batch until a Bitmap pixel read if bitmap
+    // canvases get hot (needs a flush hook in Bitmap's read paths).
+    private void flush() {
+        DisplayList dl = mList;
+        if (mBitmap != null) {
+            dl.replayInto(mBitmap);
+        }
+        dl.reset();
+        // Each replay starts unclipped at identity: carry the clip (its device bounds; path
+        // clips widen to their bounds) and matrix over to the next batch.
+        if (mClipL > 0 || mClipT > 0 || mClipR < mWidth || mClipB < mHeight) {
+            dl.op(Op.CLIP_RECT, 0, 20);
+            dl.f(mClipL);
+            dl.f(mClipT);
+            dl.f(mClipR);
+            dl.f(mClipB);
+            dl.i(1);
+        }
+        float[] m = mMatrix;
+        if (m[0] != 1 || m[1] != 0 || m[2] != 0 || m[3] != 0 || m[4] != 1 || m[5] != 0
+                || m[6] != 0 || m[7] != 0 || m[8] != 1) {
+            dl.op(Op.SET_MATRIX, 0, 36);
+            dl.floats(m, 0, 9);
+        }
     }
 
     /** Resets the state for a new recording of {@code width x height}. */
@@ -160,6 +232,7 @@ public class Canvas {
         }
         pop(mSaveCount - 1);
         mList.op(Op.RESTORE, 0, 0);
+        drawn();
     }
 
     public void restoreToCount(int saveCount) {
@@ -173,6 +246,7 @@ public class Canvas {
         pop(saveCount);
         mList.op(Op.RESTORE_TO_COUNT, 0, 4);
         mList.i(saveCount);
+        drawn();
     }
 
     public int getSaveCount() {
@@ -538,11 +612,13 @@ public class Canvas {
         dl.op(Op.DRAW_COLOR, 0, 8);
         dl.i(color);
         dl.i(mode.ordinal());
+        drawn();
     }
 
     public void drawPaint(Paint paint) {
         int s = slot(paint);
         mList.op(Op.DRAW_PAINT, s, 0);
+        drawn();
     }
 
     // ---- shapes ----
@@ -575,6 +651,7 @@ public class Canvas {
         dl.f(t);
         dl.f(r);
         dl.f(b);
+        drawn();
     }
 
     public void drawRoundRect(RectF rect, float rx, float ry, Paint paint) {
@@ -592,6 +669,7 @@ public class Canvas {
         dl.f(bottom);
         dl.f(rx);
         dl.f(ry);
+        drawn();
     }
 
     public void drawCircle(float cx, float cy, float radius, Paint paint) {
@@ -601,6 +679,7 @@ public class Canvas {
         dl.f(cx);
         dl.f(cy);
         dl.f(radius);
+        drawn();
     }
 
     public void drawArc(RectF oval, float startAngle, float sweepAngle, boolean useCenter,
@@ -621,6 +700,7 @@ public class Canvas {
         dl.f(startAngle);
         dl.f(sweepAngle);
         dl.i(useCenter ? 1 : 0);
+        drawn();
     }
 
     public void drawLine(float startX, float startY, float stopX, float stopY, Paint paint) {
@@ -631,6 +711,7 @@ public class Canvas {
         dl.f(startY);
         dl.f(stopX);
         dl.f(stopY);
+        drawn();
     }
 
     /** {@code count} floats from {@code offset}, each 4 a line. */
@@ -667,12 +748,14 @@ public class Canvas {
         dl.i(mode);
         dl.i(n);
         dl.floats(pts, offset, n);
+        drawn();
     }
 
     public void drawPath(Path path, Paint paint) {
         int s = slot(paint);
         mList.op(Op.DRAW_PATH, s, 0);
         path.write(mList);
+        drawn();
     }
 
     // ---- text ----
@@ -683,6 +766,7 @@ public class Canvas {
         }
         DisplayList dl = textOp(count, x, y, Paint.BIDI_DEFAULT_LTR, paint);
         dl.chars(text, index, count);
+        drawn();
     }
 
     public void drawText(String text, float x, float y, Paint paint) {
@@ -699,6 +783,7 @@ public class Canvas {
         }
         DisplayList dl = textOp(end - start, x, y, Paint.BIDI_DEFAULT_LTR, paint);
         dl.chars(text, start, end - start);
+        drawn();
     }
 
     /** Draws one directional run; the context range is not used for shaping. */
@@ -710,6 +795,7 @@ public class Canvas {
         DisplayList dl = textOp(count, x, y, isRtl ? Paint.BIDI_FORCE_RTL : Paint.BIDI_FORCE_LTR,
                 paint);
         dl.chars(text, index, count);
+        drawn();
     }
 
     /** Draws one directional run; the context range is not used for shaping. */
@@ -721,6 +807,7 @@ public class Canvas {
         DisplayList dl = textOp(end - start, x, y,
                 isRtl ? Paint.BIDI_FORCE_RTL : Paint.BIDI_FORCE_LTR, paint);
         dl.chars(text, start, end - start);
+        drawn();
     }
 
     private DisplayList textOp(int n, float x, float y, int bidi, Paint paint) {
@@ -797,6 +884,7 @@ public class Canvas {
         list.f(dt);
         list.f(dr);
         list.f(db);
+        drawn();
     }
 
     public void drawPatch(NinePatch patch, Rect dst, Paint paint) {
@@ -828,6 +916,7 @@ public class Canvas {
         dl.f(r);
         dl.f(b);
         dl.ints(divs, nx + ny);
+        drawn();
     }
 
     // ---- paints ----
@@ -845,12 +934,6 @@ public class Canvas {
     }
 
     // Not implemented yet.
-    public Canvas() {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#<init>()");
-    }
-    public Canvas(android.graphics.Bitmap p0) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#<init>(android.graphics.Bitmap)");
-    }
     public void clipOutShader(android.graphics.Shader p0) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#clipOutShader(android.graphics.Shader)");
     }
@@ -922,9 +1005,6 @@ public class Canvas {
     }
     public int getMaximumBitmapWidth() {
         throw new droiduin.NotImplemented("android.graphics.Canvas#getMaximumBitmapWidth()");
-    }
-    public void setBitmap(android.graphics.Bitmap p0) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#setBitmap(android.graphics.Bitmap)");
     }
     public void setDrawFilter(android.graphics.DrawFilter p0) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#setDrawFilter(android.graphics.DrawFilter)");

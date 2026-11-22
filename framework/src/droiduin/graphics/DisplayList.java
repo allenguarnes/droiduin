@@ -55,6 +55,15 @@ public final class DisplayList {
     }
 
     /**
+     * A list owned by a bitmap-backed {@code canvas}, which manages its own state and replays
+     * the list with {@link #replayInto}; {@link #beginRecording} is not used.
+     */
+    public DisplayList(Canvas canvas) {
+        mBuf = ByteBuffer.allocateDirect(1024).order(ByteOrder.LITTLE_ENDIAN);
+        mCanvas = canvas;
+    }
+
+    /**
      * Clears the list and returns its (reused) canvas, sized {@code width x height} with an
      * identity matrix and a clip of the whole area.
      */
@@ -65,14 +74,28 @@ public final class DisplayList {
         mRecording = true;
         mWidth = width;
         mHeight = height;
+        reset();
+        mCanvas.beginList(width, height);
+        return mCanvas;
+    }
+
+    /** Drops the recorded ops, object table and paint slots; the canvas state is untouched. */
+    public void reset() {
         mBuf.clear();
         java.util.Arrays.fill(mObjects, 0, mObjectCount, null);
         mObjectCount = 0;
         mGeneration++;
         java.util.Arrays.fill(mSlotKey, null);
         mEvict = 0;
-        mCanvas.beginList(width, height);
-        return mCanvas;
+    }
+
+    /** Replays the recording over the pixels of {@code target}, without clearing them. */
+    public void replayInto(Bitmap target) {
+        synchronized (HANDLE_LOCK) {
+            target.checkDrawable();
+            int n = fillHandles();
+            nReplayInto(mBuf, mBuf.position(), mHandles, n, target.nativeHandle());
+        }
     }
 
     /** Ends recording; the canvas must not be used until the next {@link #beginRecording}. */
@@ -247,4 +270,7 @@ public final class DisplayList {
             int objectCount, int width, int height);
 
     private static native void nFreePicture(long picture);
+
+    private static native void nReplayInto(ByteBuffer ops, int size, long[] objects, int n,
+            long bitmap);
 }
