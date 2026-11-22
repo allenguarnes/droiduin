@@ -67,7 +67,7 @@ headless() {
         --framework target/framework -J-Ddroiduin.headless=1 \
         "-J-Ddroiduin.snapshot=$PWD/$dir/snapshot.png" "$3" > "$dir/headless.log" 2>&1
     set -e
-    if [ "$1" = rankmyfavs ] && grep -q 'NotImplemented: android.content.Context#isUiContext' "$dir/headless.log"; then
+    if [ "$1" = rankmyfavs ] && grep -q 'not implemented: android.content.Context#isUiContext' "$dir/headless.log"; then
         echo "  known: rankmyfavs needs Context.isUiContext"
         return 1
     fi

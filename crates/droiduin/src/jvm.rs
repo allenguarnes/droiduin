@@ -22,7 +22,6 @@ use jni::{
     objects::{GlobalRef, JObject, JObjectArray, JString},
     sys::{self, JNI_OK, JNI_VERSION_1_6, JavaVMInitArgs, JavaVMOption, jint},
 };
-use zip::ZipArchive;
 
 use crate::Result;
 
@@ -382,34 +381,34 @@ fn cache_path(classpath: Option<&Path>) -> Option<PathBuf> {
     Some(dir.join(format!("droiduin/classinfo2-{:016x}", fnv1a(&id))))
 }
 
-/// Appends what identifies the content of class path entry `path` to `id`: for a jar,
-/// the name, size and CRC-32 of each entry (from the zip directory); for a directory, the
-/// names and content of all files below it, so a class rewritten in place counts (it
-/// leaves the directory's mtime alone).
+/// Appends what identifies the content of class path entry `path` to `id`: for a
+/// directory, the names and content of all files below it, so a class rewritten in place
+/// counts (it leaves the directory's mtime alone); for a jar, its size and mtime (a jar is
+/// rewritten whole, and reading its zip directory would cost every app start).
 fn content_id(path: &Path, id: &mut Vec<u8>) -> std::io::Result<()> {
-    if path.is_dir() {
+    let meta = fs::metadata(path)?;
+    if meta.is_dir() {
         let mut entries: Vec<_> = fs::read_dir(path)?.collect::<std::io::Result<_>>()?;
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
             id.extend_from_slice(e.file_name().as_encoded_bytes());
             id.push(0);
-            content_id(&e.path(), id)?;
+            if e.file_type()?.is_dir() {
+                content_id(&e.path(), id)?;
+            } else {
+                let bytes = fs::read(e.path())?;
+                id.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+                id.extend_from_slice(&fnv1a(&bytes).to_le_bytes());
+            }
         }
         return Ok(());
     }
-    if let Ok(mut zip) = ZipArchive::new(fs::File::open(path)?) {
-        for i in 0..zip.len() {
-            let e = zip.by_index_raw(i)?;
-            id.extend_from_slice(e.name_raw());
-            id.push(0);
-            id.extend_from_slice(&e.size().to_le_bytes());
-            id.extend_from_slice(&e.crc32().to_le_bytes());
-        }
-        return Ok(());
-    }
-    let bytes = fs::read(path)?;
-    id.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-    id.extend_from_slice(&fnv1a(&bytes).to_le_bytes());
+    let mtime = meta
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    id.extend_from_slice(&meta.len().to_le_bytes());
+    id.extend_from_slice(&mtime.as_nanos().to_le_bytes());
     Ok(())
 }
 
