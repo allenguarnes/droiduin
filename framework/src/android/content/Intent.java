@@ -497,7 +497,7 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         return mExtras == null ? p1 : mExtras.getFloat(p0, p1);
     }
     public String getIdentifier() {
-        throw new droiduin.NotImplemented("android.content.Intent#getIdentifier()");
+        return mIdentifier;
     }
     public int[] getIntArrayExtra(String p0) {
         return mExtras == null ? null : mExtras.getIntArray(p0);
@@ -603,8 +603,104 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
     public static String normalizeMimeType(String p0) {
         throw new droiduin.NotImplemented("android.content.Intent#normalizeMimeType(java.lang.String)");
     }
-    public static android.content.Intent parseIntent(android.content.res.Resources p0, org.xmlpull.v1.XmlPullParser p1, android.util.AttributeSet p2) throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
-        throw new droiduin.NotImplemented("android.content.Intent#parseIntent(android.content.res.Resources,org.xmlpull.v1.XmlPullParser,android.util.AttributeSet)");
+    // Derived from AOSP frameworks/base/core/java/android/content/Intent.java @ android-15.0.0_r36
+    // (parseIntent), with Resources.parseBundleExtra and XmlUtils.skipCurrentTag inlined.
+    private static final int[] INTENT_ATTRS = {
+        android.R.attr.action,
+        android.R.attr.data,
+        android.R.attr.mimeType,
+        android.R.attr.identifier,
+        android.R.attr.targetPackage,
+        android.R.attr.targetClass,
+    };
+
+    /** An {@code <intent>} element: attributes, {@code <categories>} and {@code <extra>}. */
+    public static android.content.Intent parseIntent(android.content.res.Resources resources, org.xmlpull.v1.XmlPullParser parser, android.util.AttributeSet attrs) throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
+        Intent intent = new Intent();
+        android.content.res.TypedArray sa = resources.obtainAttributes(attrs, INTENT_ATTRS);
+        intent.setAction(sa.getString(0));
+        String data = sa.getString(1);
+        String mimeType = sa.getString(2);
+        intent.setDataAndType(data != null ? android.net.Uri.parse(data) : null, mimeType);
+        intent.setIdentifier(sa.getString(3));
+        String packageName = sa.getString(4);
+        String className = sa.getString(5);
+        if (packageName != null && className != null) {
+            intent.setComponent(new ComponentName(packageName, className));
+        }
+        sa.recycle();
+
+        int outerDepth = parser.getDepth();
+        int type;
+        while ((type = parser.next()) != org.xmlpull.v1.XmlPullParser.END_DOCUMENT
+                && (type != org.xmlpull.v1.XmlPullParser.END_TAG
+                        || parser.getDepth() > outerDepth)) {
+            if (type == org.xmlpull.v1.XmlPullParser.END_TAG
+                    || type == org.xmlpull.v1.XmlPullParser.TEXT) {
+                continue;
+            }
+            String nodeName = parser.getName();
+            if (nodeName.equals("categories")) {
+                sa = resources.obtainAttributes(attrs, new int[] {android.R.attr.name});
+                String cat = sa.getString(0);
+                sa.recycle();
+                if (cat != null) {
+                    intent.addCategory(cat);
+                }
+            } else if (nodeName.equals("extra")) {
+                parseExtra(resources, attrs, intent.extras());
+            }
+            skipCurrentTag(parser);
+        }
+        return intent;
+    }
+
+    /** AOSP Resources.parseBundleExtra: a string, boolean, integer or float value. */
+    private static void parseExtra(android.content.res.Resources resources,
+            android.util.AttributeSet attrs, android.os.Bundle outBundle)
+            throws org.xmlpull.v1.XmlPullParserException {
+        android.content.res.TypedArray sa = resources.obtainAttributes(attrs,
+                new int[] {android.R.attr.name, android.R.attr.value});
+        try {
+            String name = sa.getString(0);
+            if (name == null) {
+                throw new org.xmlpull.v1.XmlPullParserException("<extra> requires an android:name"
+                        + " attribute at " + attrs.getPositionDescription());
+            }
+            android.util.TypedValue v = sa.peekValue(1);
+            if (v == null) {
+                throw new org.xmlpull.v1.XmlPullParserException("<extra> requires an"
+                        + " android:value or android:resource attribute at "
+                        + attrs.getPositionDescription());
+            }
+            if (v.type == android.util.TypedValue.TYPE_STRING) {
+                outBundle.putCharSequence(name, v.coerceToString());
+            } else if (v.type == android.util.TypedValue.TYPE_INT_BOOLEAN) {
+                outBundle.putBoolean(name, v.data != 0);
+            } else if (v.type >= android.util.TypedValue.TYPE_FIRST_INT
+                    && v.type <= android.util.TypedValue.TYPE_LAST_INT) {
+                outBundle.putInt(name, v.data);
+            } else if (v.type == android.util.TypedValue.TYPE_FLOAT) {
+                outBundle.putFloat(name, v.getFloat());
+            } else {
+                throw new org.xmlpull.v1.XmlPullParserException("<extra> only supports string,"
+                        + " integer, float, color, and boolean at "
+                        + attrs.getPositionDescription());
+            }
+        } finally {
+            sa.recycle();
+        }
+    }
+
+    /** AOSP XmlUtils.skipCurrentTag: past the end of the element the parser is on. */
+    private static void skipCurrentTag(org.xmlpull.v1.XmlPullParser parser)
+            throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
+        int outerDepth = parser.getDepth();
+        int type;
+        while ((type = parser.next()) != org.xmlpull.v1.XmlPullParser.END_DOCUMENT
+                && (type != org.xmlpull.v1.XmlPullParser.END_TAG
+                        || parser.getDepth() > outerDepth)) {
+        }
     }
     public static android.content.Intent parseUri(String p0, int p1) throws java.net.URISyntaxException {
         throw new droiduin.NotImplemented("android.content.Intent#parseUri(java.lang.String,int)");
@@ -848,8 +944,9 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         mFlags = flags;
         return this;
     }
-    public android.content.Intent setIdentifier(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#setIdentifier(java.lang.String)");
+    public android.content.Intent setIdentifier(String identifier) {
+        mIdentifier = identifier;
+        return this;
     }
     public android.content.Intent setPackage(String packageName) {
         mPackage = packageName;
@@ -912,6 +1009,7 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
     private int mFlags;
     private java.util.Set<String> mCategories;
     private android.os.Bundle mExtras;
+    private String mIdentifier;
 
     private android.os.Bundle extras() {
         if (mExtras == null) {

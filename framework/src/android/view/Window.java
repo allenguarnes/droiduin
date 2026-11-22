@@ -353,8 +353,14 @@ public abstract class Window {
     public abstract void setContentView(android.view.View p0);
     public abstract void setContentView(android.view.View p0, android.view.ViewGroup.LayoutParams p1);
     public abstract void setDecorCaptionShade(int p0);
-    @Deprecated public void setDecorFitsSystemWindows(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setDecorFitsSystemWindows(boolean)");
+    /**
+     * Stored only: system-bar insets are always zero here (no bars inside our window), so
+     * fitting them or not lays out the same.
+     */
+    private boolean mDecorFitsSystemWindows = true;
+
+    @Deprecated public void setDecorFitsSystemWindows(boolean decorFitsSystemWindows) {
+        mDecorFitsSystemWindows = decorFitsSystemWindows;
     }
     protected void setDefaultWindowFormat(int p0) {
         throw new droiduin.NotImplemented("android.view.Window#setDefaultWindowFormat(int)");

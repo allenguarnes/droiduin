@@ -3560,10 +3560,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mAccessibilityTraversalBeforeId;
     }
     public String getAllowedHandwritingDelegatePackageName() {
-        throw new droiduin.NotImplemented("android.view.View#getAllowedHandwritingDelegatePackageName()");
+        return handwriting().delegatePackage;
     }
     public String getAllowedHandwritingDelegatorPackageName() {
-        throw new droiduin.NotImplemented("android.view.View#getAllowedHandwritingDelegatorPackageName()");
+        return handwriting().delegatorPackage;
     }
     public android.view.animation.Animation getAnimation() {
         throw new droiduin.NotImplemented("android.view.View#getAnimation()");
@@ -3678,22 +3678,22 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getGlobalVisibleRect(android.graphics.Rect)");
     }
     public float getHandwritingBoundsOffsetBottom() {
-        throw new droiduin.NotImplemented("android.view.View#getHandwritingBoundsOffsetBottom()");
+        return handwriting().bottom;
     }
     public float getHandwritingBoundsOffsetLeft() {
-        throw new droiduin.NotImplemented("android.view.View#getHandwritingBoundsOffsetLeft()");
+        return handwriting().left;
     }
     public float getHandwritingBoundsOffsetRight() {
-        throw new droiduin.NotImplemented("android.view.View#getHandwritingBoundsOffsetRight()");
+        return handwriting().right;
     }
     public float getHandwritingBoundsOffsetTop() {
-        throw new droiduin.NotImplemented("android.view.View#getHandwritingBoundsOffsetTop()");
+        return handwriting().top;
     }
     public int getHandwritingDelegateFlags() {
-        throw new droiduin.NotImplemented("android.view.View#getHandwritingDelegateFlags()");
+        return handwriting().delegateFlags;
     }
     public Runnable getHandwritingDelegatorCallback() {
-        throw new droiduin.NotImplemented("android.view.View#getHandwritingDelegatorCallback()");
+        return handwriting().delegatorCallback;
     }
     public final boolean getHasOverlappingRendering() {
         throw new droiduin.NotImplemented("android.view.View#getHasOverlappingRendering()");
@@ -3998,7 +3998,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mForceDarkAllowed;
     }
     public boolean isHandwritingDelegate() {
-        throw new droiduin.NotImplemented("android.view.View#isHandwritingDelegate()");
+        return handwriting().isDelegate;
     }
     public boolean isHapticFeedbackEnabled() {
         return mHapticFeedbackEnabled;
@@ -4438,10 +4438,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#setAllowClickWhenDisabled(boolean)");
     }
     public void setAllowedHandwritingDelegatePackage(String p0) {
-        throw new droiduin.NotImplemented("android.view.View#setAllowedHandwritingDelegatePackage(java.lang.String)");
+        handwriting().delegatePackage = p0;
     }
     public void setAllowedHandwritingDelegatorPackage(String p0) {
-        throw new droiduin.NotImplemented("android.view.View#setAllowedHandwritingDelegatorPackage(java.lang.String)");
+        handwriting().delegatorPackage = p0;
     }
     public void setAnimation(android.view.animation.Animation p0) {
         throw new droiduin.NotImplemented("android.view.View#setAnimation(android.view.animation.Animation)");
@@ -4525,14 +4525,47 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setFrameContentVelocity(float p0) {
         throw new droiduin.NotImplemented("android.view.View#setFrameContentVelocity(float)");
     }
+    /**
+     * Stylus handwriting settings, stored only: there is no handwriting input method. Bounds
+     * offsets default to 0 here (AOSP: 10 dp vertical, 40 dp horizontal for editors).
+     */
+    private static final class HandwritingState {
+        float left;
+        float top;
+        float right;
+        float bottom;
+        boolean isDelegate;
+        int delegateFlags;
+        Runnable delegatorCallback;
+        String delegatePackage;
+        String delegatorPackage;
+
+        void setBoundsOffsets(float left, float top, float right, float bottom) {
+            this.left = left;
+            this.top = top;
+            this.right = right;
+            this.bottom = bottom;
+        }
+    }
+
+    /** Made on first use: few views ever touch handwriting settings. */
+    private HandwritingState mHandwriting;
+
+    private HandwritingState handwriting() {
+        if (mHandwriting == null) {
+            mHandwriting = new HandwritingState();
+        }
+        return mHandwriting;
+    }
+
     public void setHandwritingBoundsOffsets(float p0, float p1, float p2, float p3) {
-        throw new droiduin.NotImplemented("android.view.View#setHandwritingBoundsOffsets(float,float,float,float)");
+        handwriting().setBoundsOffsets(p0, p1, p2, p3);
     }
     public void setHandwritingDelegateFlags(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setHandwritingDelegateFlags(int)");
+        handwriting().delegateFlags = p0;
     }
     public void setHandwritingDelegatorCallback(Runnable p0) {
-        throw new droiduin.NotImplemented("android.view.View#setHandwritingDelegatorCallback(java.lang.Runnable)");
+        handwriting().delegatorCallback = p0;
     }
     public void setHapticFeedbackEnabled(boolean p0) {
         mHapticFeedbackEnabled = p0;
@@ -4565,7 +4598,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#setIsCredential(boolean)");
     }
     public void setIsHandwritingDelegate(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setIsHandwritingDelegate(boolean)");
+        handwriting().isDelegate = p0;
     }
     public void setKeepScreenOn(boolean p0) {
         mKeepScreenOn = p0;
