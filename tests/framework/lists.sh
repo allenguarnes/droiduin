@@ -5,7 +5,9 @@
 #    positions; setSelection and smoothScrollToPosition move it and reuse recycled views;
 #    scrolling to both ends creates no new views; a GridView lays out 3 columns; a dropdown
 #    Spinner shows its selected item; a SimpleCursorAdapter binds an in-memory SQLite cursor;
-#    a held press long-clicks an item and a tap clicks one. Prints the scroll step timing.
+#    an AutoCompleteTextView filters its adapter and completes from the dropdown by arrow keys
+#    and Enter; a held press long-clicks an item and a tap clicks one. Prints the scroll step
+#    timing.
 # 2. Live, inside a headless cage through tools/wl-inject (420x900 output), with real
 #    pointer input: a click on the third row fires OnItemClick for position 2, the
 #    Spinner dropdown opens and picking Cherry selects it, and the mouse wheel scrolls the
@@ -38,6 +40,8 @@ D/Lists: grid columns=3 width=140 children=9 cell4=[140,40][280,80] Cell 4 cell8
 D/Lists: spinner position=1 item=Banana view=Banana children=1
 D/Lists: cursor children=3 first=row 0 third=row 2 id2=3
 D/Lists: spinner selected 1 Banana
+D/Lists: auto popup=true suggestions=2 first=Apple
+D/Lists: auto completed text=Apricot popup=false
 D/Lists: setSelection(50) first=50 child0=Item 50 getView=10 recycled=10
 D/Lists: smoothScrollToPosition(70) last=70 bottom=400
 D/Lists: scrolled top and bottom: first=89 last=99 new views=0
@@ -85,4 +89,4 @@ target/debug/wl-inject --size 420x900 --log "$live" --script "$root/steps" -- \
     exit 1
 }
 grep -e 'main thread avg' -e '^D/Lists: first' "$live" | sed 's/^/  /'
-echo "ok: lists (headless 11 steps, live click, dropdown and wheel)"
+echo "ok: lists (headless 13 steps, live click, dropdown and wheel)"

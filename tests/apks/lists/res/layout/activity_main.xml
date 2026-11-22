@@ -29,4 +29,10 @@
         android:layout_width="match_parent"
         android:layout_height="120dp"
         android:divider="@null" />
+
+    <AutoCompleteTextView
+        android:id="@+id/auto"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:completionThreshold="1" />
 </LinearLayout>

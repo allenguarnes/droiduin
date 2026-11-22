@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -13,6 +14,7 @@ import android.view.ViewTreeObserver;
 import android.widget.AbsListView;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
+import android.widget.AutoCompleteTextView;
 import android.widget.GridView;
 import android.widget.ListView;
 import android.widget.SimpleCursorAdapter;
@@ -22,10 +24,11 @@ import android.widget.TextView;
 /**
  * A ListView of 100 items (ArrayAdapter counting getView calls and recycled convert views), a
  * 3-column GridView, a dropdown Spinner and a ListView bound to an in-memory SQLite cursor
- * through SimpleCursorAdapter. Logs one line per check under {@link #TAG}.
+ * through SimpleCursorAdapter, and an AutoCompleteTextView. Logs one line per check under
+ * {@link #TAG}.
  *
  * <p>By default, after the first layout it checks the layout, scrolls the list
- * programmatically, times scrolling, long-presses and taps an item with synthetic touch
+ * programmatically, completes a word in the AutoCompleteTextView, times scrolling, long-presses and taps an item with synthetic touch
  * events, then finishes. With {@code -Dlists.live=1} it only logs item clicks and the first
  * visible position while real input (tests/framework/lists.sh, wl-inject) drives it.
  */
@@ -120,6 +123,11 @@ public class MainActivity extends Activity {
         ((ListView) findViewById(R.id.cursor_list)).setAdapter(new SimpleCursorAdapter(this,
                 R.layout.row, cursor, new String[] {"name"}, new int[] {android.R.id.text1}, 0));
 
+        final AutoCompleteTextView auto = (AutoCompleteTextView) findViewById(R.id.auto);
+        auto.setAdapter(new ArrayAdapter<String>(this,
+                android.R.layout.simple_dropdown_item_1line,
+                new String[] {"Apple", "Apricot", "Banana", "Blueberry", "Cherry"}));
+
         if (!LIVE) {
             // Runs once the window is attached, after its first traversal.
             getWindow().getDecorView().post(new Runnable() {
@@ -162,6 +170,39 @@ public class MainActivity extends Activity {
                 + text(cursorList.getChildAt(0)) + " third=" + text(cursorList.getChildAt(2))
                 + " id2=" + cursorList.getItemIdAtPosition(2));
 
+        checkAutoComplete(0);
+    }
+
+    /** Types "Ap": the filter (on its own thread) leaves 2 suggestions; picks the second. */
+    private void checkAutoComplete(final int waited) {
+        final AutoCompleteTextView auto = (AutoCompleteTextView) findViewById(R.id.auto);
+        if (waited == 0) {
+            auto.requestFocus();
+            auto.setText("Ap");
+            auto.setSelection(2);
+        }
+        if (!auto.isPopupShowing() && waited < 3000) {
+            auto.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    checkAutoComplete(waited + 20);
+                }
+            }, 20);
+            return;
+        }
+        Log.d(TAG, "auto popup=" + auto.isPopupShowing() + " suggestions="
+                + auto.getAdapter().getCount() + " first=" + auto.getAdapter().getItem(0));
+        // Arrow keys move through the dropdown (out of touch mode), Enter completes.
+        sendKey(KeyEvent.KEYCODE_DPAD_DOWN);
+        sendKey(KeyEvent.KEYCODE_DPAD_DOWN);
+        sendKey(KeyEvent.KEYCODE_ENTER);
+        Log.d(TAG, "auto completed text=" + auto.getText() + " popup=" + auto.isPopupShowing());
+        mList.requestFocus();
+        scrollList();
+    }
+
+    private void scrollList() {
+        ListView list = mList;
         mGetViews = 0;
         mRecycled = 0;
         list.setSelection(50);
@@ -209,6 +250,20 @@ public class MainActivity extends Activity {
                 pressItem(2, 700);
             }
         });
+    }
+
+    /** A key press through the window root's key entry point that the display bridge uses. */
+    private void sendKey(int keyCode) {
+        Object root = getWindow().getDecorView().getParent();
+        try {
+            java.lang.reflect.Method dispatchKey =
+                    root.getClass().getMethod("dispatchKey", KeyEvent.class);
+            long now = SystemClock.uptimeMillis();
+            dispatchKey.invoke(root, new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0));
+            dispatchKey.invoke(root, new KeyEvent(now, now + 50, KeyEvent.ACTION_UP, keyCode, 0));
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException(e);
+        }
     }
 
     /** Runs {@code r} after the next layout pass. */
