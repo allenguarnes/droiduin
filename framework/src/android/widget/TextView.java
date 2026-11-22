@@ -84,6 +84,14 @@ public class TextView extends android.view.View implements android.view.ViewTree
     /** Compound drawables: left, top, right, bottom (start/end map to left/right: LTR only). */
     private final Drawable[] mDrawables = new Drawable[4];
     private int mDrawablePadding;
+    private android.text.method.TransformationMethod mTransformation;
+    private CharSequence mTransformed;
+    private boolean mAllCaps;
+    private android.text.method.KeyListener mKeyListener;
+    private int mInputType = -1;
+    private java.util.Locale mTextLocale;
+    private boolean mShowSoftInputOnFocus = true;
+    private int mImeOptions;
     private CharSequence mHint;
     private ColorStateList mTextColor;
     private ColorStateList mHintTextColor;
@@ -367,6 +375,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
     }
 
     private void textChanged() {
+        mTransformed = null;
         mLayoutWidth = -1;
         requestLayout();
         invalidate();
@@ -565,9 +574,20 @@ public class TextView extends android.view.View implements android.view.ViewTree
     // Text measurement and layout
 
     private CharSequence displayText() {
-        CharSequence t = mText.length() == 0 && mHint != null ? mHint : mText;
+        CharSequence t = mText.length() == 0 && mHint != null ? mHint : transformedText();
         // SingleLineTransformationMethod: line feeds show as spaces.
         return mSingleLine ? t.toString().replace('\n', ' ') : t;
+    }
+
+    /** The text through the transformation method (cached until the text changes). */
+    private CharSequence transformedText() {
+        if (mTransformation == null) {
+            return mText;
+        }
+        if (mTransformed == null) {
+            mTransformed = mTransformation.getTransformation(mText, this);
+        }
+        return mTransformed;
     }
 
     private TextPaint paint() {
@@ -682,7 +702,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         if (widthMode == MeasureSpec.EXACTLY) {
             width = widthSize;
         } else {
-            float desired = desiredWidth(mText);
+            float desired = desiredWidth(transformedText());
             if (mHint != null) {
                 desired = Math.max(desired, desiredWidth(mHint));
             }
@@ -1027,19 +1047,24 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getImeHintLocales()");
     }
     public int getImeOptions() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getImeOptions()");
+        return mImeOptions;
     }
     public android.os.Bundle getInputExtras(boolean p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#getInputExtras(boolean)");
     }
     public int getInputType() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getInputType()");
+        if (mInputType < 0) {
+            mInputType = getDefaultEditable() ? android.text.InputType.TYPE_CLASS_TEXT
+                    | (mSingleLine ? 0 : android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+                    : android.text.InputType.TYPE_NULL;
+        }
+        return mInputType;
     }
     public int getJustificationMode() {
         throw new droiduin.NotImplemented("android.widget.TextView#getJustificationMode()");
     }
     public final android.text.method.KeyListener getKeyListener() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getKeyListener()");
+        return mKeyListener;
     }
     public int getLastBaselineToBottomHeight() {
         throw new droiduin.NotImplemented("android.widget.TextView#getLastBaselineToBottomHeight()");
@@ -1126,7 +1151,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getShiftDrawingOffsetForStartOverhang()");
     }
     public final boolean getShowSoftInputOnFocus() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getShowSoftInputOnFocus()");
+        return mShowSoftInputOnFocus;
     }
     public android.view.textclassifier.TextClassifier getTextClassifier() {
         throw new droiduin.NotImplemented("android.widget.TextView#getTextClassifier()");
@@ -1138,7 +1163,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getTextDirectionHeuristic()");
     }
     public java.util.Locale getTextLocale() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTextLocale()");
+        return mTextLocale != null ? mTextLocale : java.util.Locale.getDefault();
     }
     public android.os.LocaleList getTextLocales() {
         throw new droiduin.NotImplemented("android.widget.TextView#getTextLocales()");
@@ -1180,7 +1205,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return getCompoundPaddingTop() + verticalOffsetIfLaidOut();
     }
     public final android.text.method.TransformationMethod getTransformationMethod() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTransformationMethod()");
+        return mTransformation;
     }
     public android.graphics.Typeface getTypeface() {
         return paint().getTypeface();
@@ -1197,7 +1222,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return start >= 0 && end > 0 && start != end;
     }
     public boolean isAllCaps() {
-        throw new droiduin.NotImplemented("android.widget.TextView#isAllCaps()");
+        return mAllCaps;
     }
     public boolean isCursorVisible() {
         return mCursorVisible;
@@ -1268,7 +1293,28 @@ public class TextView extends android.view.View implements android.view.ViewTree
         }
     }
     public void setAllCaps(boolean p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setAllCaps(boolean)");
+        // AOSP AllCapsTransformationMethod: upper case in the view's locale.
+        if (p0) {
+            setTransformationMethod(new android.text.method.TransformationMethod() {
+                @Override
+                public CharSequence getTransformation(CharSequence source, android.view.View view) {
+                    if (source == null) {
+                        return null;
+                    }
+                    java.util.Locale locale = getTextLocale();
+                    return source.toString().toUpperCase(
+                            locale != null ? locale : java.util.Locale.getDefault());
+                }
+
+                @Override
+                public void onFocusChanged(android.view.View view, CharSequence sourceText,
+                        boolean focused, int direction, android.graphics.Rect previouslyFocusedRect) {
+                }
+            });
+            mAllCaps = true;
+        } else {
+            setTransformationMethod(null);
+        }
     }
     public final void setAutoLinkMask(int p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setAutoLinkMask(int)");
@@ -1418,19 +1464,23 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setImeHintLocales(android.os.LocaleList)");
     }
     public void setImeOptions(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setImeOptions(int)");
+        mImeOptions = p0;
     }
     public void setInputExtras(int p0) throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
         throw new droiduin.NotImplemented("android.widget.TextView#setInputExtras(int)");
     }
     public void setInputType(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setInputType(int)");
+        mInputType = p0;
     }
     public void setJustificationMode(int p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setJustificationMode(int)");
     }
     public void setKeyListener(android.text.method.KeyListener p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setKeyListener(android.text.method.KeyListener)");
+        // Stored; hardware keys do not edit through key listeners yet.
+        mKeyListener = p0;
+        if (p0 != null) {
+            mInputType = p0.getInputType();
+        }
     }
     public void setLastBaselineToBottomHeight(int p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setLastBaselineToBottomHeight(int)");
@@ -1499,7 +1549,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setPrivateImeOptions(java.lang.String)");
     }
     public void setRawInputType(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setRawInputType(int)");
+        mInputType = p0;
     }
     public void setScroller(android.widget.Scroller p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setScroller(android.widget.Scroller)");
@@ -1520,7 +1570,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setShiftDrawingOffsetForStartOverhang(boolean)");
     }
     public final void setShowSoftInputOnFocus(boolean p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setShowSoftInputOnFocus(boolean)");
+        // There is no soft input method; stored for the getter.
+        mShowSoftInputOnFocus = p0;
     }
     public final void setSpannableFactory(android.text.Spannable.Factory p0) {
         mSpannableFactory = p0;
@@ -1551,7 +1602,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setTextKeepState(java.lang.CharSequence,android.widget.TextView.BufferType)");
     }
     public void setTextLocale(java.util.Locale p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextLocale(java.util.Locale)");
+        mTextLocale = p0;
+        textChanged();
     }
     public void setTextLocales(android.os.LocaleList p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setTextLocales(android.os.LocaleList)");
@@ -1581,7 +1633,12 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setTextSelectHandleRight(int)");
     }
     public final void setTransformationMethod(android.text.method.TransformationMethod p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTransformationMethod(android.text.method.TransformationMethod)");
+        if (p0 == mTransformation) {
+            return;
+        }
+        mTransformation = p0;
+        mAllCaps = false;
+        textChanged();
     }
     public void setTypeface(android.graphics.Typeface p0, int p1) {
         // AOSP: pick the styled family, then fake what it lacks.
