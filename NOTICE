@@ -111,6 +111,8 @@ Apache License, Version 2.0:
   framework/src/android/app/TaskStackBuilder.java  frameworks/base core/java/android/app/TaskStackBuilder.java
   framework/src/android/text/format/DateFormat.java  frameworks/base core/java/android/text/format/DateFormat.java
   framework/src/android/app/Activity.java (up navigation: getParentActivityIntent, onNavigateUp, shouldUpRecreateTask, navigateUpTo)  frameworks/base core/java/android/app/Activity.java
+  framework/src/android/provider/DocumentsContract.java  frameworks/base core/java/android/provider/DocumentsContract.java
+  framework/src/android/content/ContentUris.java  frameworks/base core/java/android/content/ContentUris.java
   framework/src/android/view/MenuInflater.java  frameworks/base core/java/android/view/MenuInflater.java
   framework/src/android/widget/{AdapterView,ArrayAdapter,BaseAdapter,HeaderViewListAdapter,CheckedTextView,RelativeLayout,PopupWindow,ListPopupWindow,PopupMenu,DropDownListView,MenuPopupWindow,ForwardingListener,MenuItemHoverListener}.java  frameworks/base core/java/android/widget/
   framework/src/com/android/internal/app/AlertController.java  frameworks/base core/java/com/android/internal/app/AlertController.java
