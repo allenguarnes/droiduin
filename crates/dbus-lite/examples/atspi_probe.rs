@@ -187,7 +187,10 @@ fn property(conn: &mut Connection, node: &Ref, interface: &str, name: &str) -> i
         "Get",
         &[Arg::Str(interface), Arg::Str(name)],
     )?;
-    Ok(reply.into_iter().next().map_or(Value::Int(0), |v| v.inner().clone()))
+    Ok(reply
+        .into_iter()
+        .next()
+        .map_or(Value::Int(0), |v| v.inner().clone()))
 }
 
 fn children(conn: &mut Connection, node: &Ref) -> io::Result<Vec<Ref>> {

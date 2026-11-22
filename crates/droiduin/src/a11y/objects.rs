@@ -15,7 +15,7 @@ use dbus_lite::{Arg, Connection, MethodCall, PROPERTIES, Value};
 use super::{
     Perform,
     node::{self, APP, Kind, Node, flag},
-    roles::{self, action},
+    roles::{self, action, role},
     text::{self, Side},
     tree::{self, Tree},
 };
@@ -254,14 +254,16 @@ fn properties(
     match call.member.as_str() {
         "Get" => {
             let name = string(call, 1).unwrap_or("");
+            let label = accessible_name(tree, id);
             let n = tree.cached(id).unwrap();
             let parent = parent_of(n, app);
-            match property(n, app, &parent, interface, name) {
+            match property(n, app, &parent, &label, interface, name) {
                 Some(value) => conn.reply(call, &[Arg::Variant(Box::new(value))]),
                 None => conn.reply_error(call, UNKNOWN_PROPERTY, name),
             }
         }
         "GetAll" => {
+            let label = accessible_name(tree, id);
             let n = tree.cached(id).unwrap();
             let parent = parent_of(n, app);
             let names: &[&str] = match interface {
@@ -288,7 +290,9 @@ fn properties(
             };
             let entries = names
                 .iter()
-                .filter_map(|&name| Some((name, property(n, app, &parent, interface, name)?)))
+                .filter_map(|&name| {
+                    Some((name, property(n, app, &parent, &label, interface, name)?))
+                })
                 .collect();
             conn.reply(call, &[Arg::Dict(entries)])
         }
@@ -311,17 +315,70 @@ fn properties(
     }
 }
 
-/// Property `name` of `interface` on node `n`.
+/// Roles named by their content when they have no name of their own (a Compose button
+/// holding a text, a list row of labels), as AT-SPI toolkits name them.
+const NAMED_FROM_CONTENT: [u32; 9] = [
+    role::BUTTON,
+    role::LIST_ITEM,
+    role::CHECK_BOX,
+    role::RADIO_BUTTON,
+    role::TOGGLE_BUTTON,
+    role::SWITCH,
+    role::PAGE_TAB,
+    role::TABLE_CELL,
+    role::COMBO_BOX,
+];
+
+/// The node's accessible name: its own, else (for [`NAMED_FROM_CONTENT`] roles) the names
+/// of the non-interactive descendants holding its content, two levels deep.
+fn accessible_name(tree: &mut Tree, id: u64) -> String {
+    let Some(n) = tree.cached(id) else {
+        return String::new();
+    };
+    if !n.name().is_empty() || !NAMED_FROM_CONTENT.contains(&roles::role(n)) {
+        return n.name().to_owned();
+    }
+    let mut parts = Vec::new();
+    content_names(tree, id, 0, &mut parts);
+    parts.join(" ")
+}
+
+fn content_names(tree: &mut Tree, id: u64, depth: u32, out: &mut Vec<String>) {
+    if depth == 2 {
+        return;
+    }
+    let children = tree
+        .cached(id)
+        .map(|n| n.children.clone())
+        .unwrap_or_default();
+    tree.ensure(&children);
+    for child in children {
+        let Some(n) = tree.cached(child) else {
+            continue;
+        };
+        if n.has(flag::CLICKABLE) || n.has(flag::FOCUSABLE) || n.has(flag::EDITABLE) {
+            continue;
+        }
+        if n.name().is_empty() {
+            content_names(tree, child, depth + 1, out);
+        } else {
+            out.push(n.name().to_owned());
+        }
+    }
+}
+
+/// Property `name` of `interface` on node `n`; `label` is its accessible name.
 fn property<'a>(
     n: &'a Node,
     app: &'a App,
     parent: &'a (String, String),
+    label: &'a str,
     interface: &str,
     name: &str,
 ) -> Option<Arg<'a>> {
     Some(match (interface, name) {
         (ACCESSIBLE, "Name") if n.kind == Kind::Application => Arg::Str(&app.name),
-        (ACCESSIBLE, "Name") => Arg::Str(n.name()),
+        (ACCESSIBLE, "Name") => Arg::Str(label),
         (ACCESSIBLE, "Description") => Arg::Str(n.description()),
         (ACCESSIBLE, "Parent") => reference(&parent.0, &parent.1),
         (ACCESSIBLE, "ChildCount") => Arg::I32(n.children.len() as i32),
@@ -633,7 +690,6 @@ fn editable(conn: &mut Connection, tree: &mut Tree, id: u64, call: &MethodCall) 
 #[cfg(test)]
 mod tests {
     use super::super::node::{Range, tests::node};
-    use super::super::roles::role;
     use super::*;
 
     #[test]

@@ -171,36 +171,27 @@ fn run(inbox: &Inbox<Request>, host: Host) {
     };
     loop {
         bridged.requests(inbox);
-        match bridged.conn.drain_signals() {
-            Ok(signals) => {
-                for signal in signals {
-                    bridged.registry_signal(&signal);
-                }
-            }
+        let (signals, calls) = match bridged.conn.drain() {
+            Ok(drained) => drained,
             Err(e) => {
                 eprintln!("W/droiduin: accessibility bus went away: {e}");
                 return;
             }
+        };
+        for signal in signals {
+            bridged.registry_signal(&signal);
         }
-        match bridged.conn.drain_calls() {
-            Ok(calls) => {
-                for call in calls {
-                    if !bridged.queried {
-                        bridged.queried = true;
-                        bridged.tell();
-                    }
-                    let b = &mut bridged;
-                    if let Err(e) = objects::answer(&mut b.conn, &mut b.tree, &mut b.app, &call) {
-                        eprintln!("W/droiduin: AT-SPI call {} not answered: {e}", call.member);
-                    }
-                    // Events an action caused go out before later calls see the new state.
-                    bridged.requests(inbox);
-                }
+        for call in calls {
+            if !bridged.queried {
+                bridged.queried = true;
+                bridged.tell();
             }
-            Err(e) => {
-                eprintln!("W/droiduin: accessibility bus went away: {e}");
-                return;
+            let b = &mut bridged;
+            if let Err(e) = objects::answer(&mut b.conn, &mut b.tree, &mut b.app, &call) {
+                eprintln!("W/droiduin: AT-SPI call {} not answered: {e}", call.member);
             }
+            // Events an action caused go out before later calls see the new state.
+            bridged.requests(inbox);
         }
         inbox.wait(Some(&bridged.conn));
     }

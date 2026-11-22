@@ -344,6 +344,18 @@ impl Connection {
         Ok(self.calls.drain(..).collect())
     }
 
+    /// Signals and method calls already received, then whatever the socket has without
+    /// blocking, for a service that wants both: none is lost between them.
+    pub fn drain(&mut self) -> io::Result<(Vec<Signal>, Vec<MethodCall>)> {
+        while let Some(msg) = self.next_message(false)? {
+            self.queue(msg);
+        }
+        Ok((
+            self.signals.drain(..).collect(),
+            self.calls.drain(..).collect(),
+        ))
+    }
+
     /// Keeps a signal or an incoming call for later; drops anything else (stray replies).
     fn queue(&mut self, msg: Message) {
         match (msg.kind, msg.member) {
