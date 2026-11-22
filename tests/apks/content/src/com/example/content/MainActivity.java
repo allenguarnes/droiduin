@@ -102,6 +102,7 @@ public class MainActivity extends Activity {
         arrays();
         plurals();
         storage();
+        statFsAndFeatures();
         files();
         WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         Log.d(TAG, "display modes=" + wm.getDefaultDisplay().getSupportedModes().length
@@ -247,6 +248,39 @@ public class MainActivity extends Activity {
                 getResources().getConfiguration());
         config.setLocale(new java.util.Locale(language));
         return createConfigurationContext(config).getResources();
+    }
+
+    /**
+     * StatFs on the data dir (consistent sizes, a bad path refused), the system feature list
+     * (agrees with hasSystemFeature) and persisted URI permissions (accepted, none listed).
+     */
+    private void statFsAndFeatures() {
+        StringBuilder sb = new StringBuilder("statfs");
+        android.os.StatFs fs = new android.os.StatFs(getFilesDir().getPath());
+        sb.append(" sizes=").append(fs.getTotalBytes() > 0
+                && fs.getAvailableBytes() <= fs.getFreeBytes()
+                && fs.getFreeBytes() <= fs.getTotalBytes())
+                .append(" blocks=").append(fs.getBlockCountLong() * fs.getBlockSizeLong()
+                        <= fs.getTotalBytes() && fs.getAvailableBlocksLong() > 0);
+        try {
+            new android.os.StatFs("/nonexistent/droiduin");
+            sb.append(" bad=ok");
+        } catch (IllegalArgumentException e) {
+            sb.append(" bad=IllegalArgument");
+        }
+        android.content.pm.PackageManager pm = getPackageManager();
+        sb.append(" features=");
+        boolean agree = true;
+        for (android.content.pm.FeatureInfo f : pm.getSystemAvailableFeatures()) {
+            sb.append(f.name.replace("android.hardware.", "")).append(',');
+            agree &= pm.hasSystemFeature(f.name);
+        }
+        android.net.Uri doc = android.net.Uri.parse("content://com.example.docs/document/1");
+        getContentResolver().takePersistableUriPermission(doc,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        sb.append(" agree=").append(agree).append(" persisted=")
+                .append(getContentResolver().getPersistedUriPermissions().size());
+        Log.d(TAG, sb.toString());
     }
 
     private void storage() {

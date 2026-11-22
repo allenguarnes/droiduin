@@ -1,7 +1,8 @@
 #!/bin/sh
 # End-to-end content plumbing test: builds the content test APK, runs it with `droiduin run` in
 # a fresh prefix, and checks its log: default SharedPreferences and preference XML defaults,
-# array resources, plurals (CLDR categories per locale, fallback to other), external storage inside the prefix, app private files
+# array resources, plurals (CLDR categories per locale, fallback to other), external storage,
+# StatFs, the system feature list, persisted URI permissions (accepted, not listed) inside the prefix, app private files
 # (openFileOutput/Input, modes, getDir, databases), the window service and
 # Resources.getSystem(), device-protected storage and PackageManager flags,
 # Intent.parseIntent, assets (merged listing, streams, a pool thread, openFd on a stored entry
@@ -41,6 +42,7 @@ want='D/Content: prefs com.example.content_preferences flag=true name=7 choice=b
 D/Content: arrays [one, two, three] [1, -2, 48] two typed=3 ffff0000 4 text string=NotFound
 D/Content: plurals en=1 file|0 files|%d files ru=1 файл|2 файла|5 файлов|11 файлов|21 файл|22 файла|112 файлов| ar=%d files|%d file|%d files one=just one missing=Plural resource ID #N quantity=3 item=other
 D/Content: storage ext=data/media/0 mounted download=data/media/0/Download files=data/media/0/Android/data/com.example.content/files/Pictures true cache=data/media/0/Android/data/com.example.content/cache obb=data/media/0/Android/obb/com.example.content data=data/data/com.example.content system=system
+D/Content: statfs sizes=true blocks=true bad=IllegalArgument features=faketouch,screen.landscape,screen.portrait,touchscreen, agree=true persisted=0
 D/Content: files read=one+two list=[a.txt] path=true world=MODE_WORLD_READABLE no longer supported sep=IllegalArgument missing=FileNotFound deleted=truefalse dir=<data>/app_blobs,true noBackup=<data>/no_backup dirs=true,true,true,true db=true,<data>/databases/f.db,true
 D/Content: display modes=1 system=OK systemHasApp=false
 D/Content: protected true base=false sameDir=true flags=5,3

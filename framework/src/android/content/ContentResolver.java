@@ -143,14 +143,16 @@ public abstract class ContentResolver {
     public static boolean getMasterSyncAutomatically() {
         throw new droiduin.NotImplemented("android.content.ContentResolver#getMasterSyncAutomatically()");
     }
+    /** Empty: URI grants are not tracked (see {@link #takePersistableUriPermission}). */
     public java.util.List<android.content.UriPermission> getOutgoingPersistedUriPermissions() {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#getOutgoingPersistedUriPermissions()");
+        return java.util.Collections.emptyList();
     }
     public static java.util.List<android.content.PeriodicSync> getPeriodicSyncs(android.accounts.Account p0, String p1) {
         throw new droiduin.NotImplemented("android.content.ContentResolver#getPeriodicSyncs(android.accounts.Account,java.lang.String)");
     }
+    /** Empty: URI grants are not tracked (see {@link #takePersistableUriPermission}). */
     public java.util.List<android.content.UriPermission> getPersistedUriPermissions() {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#getPersistedUriPermissions()");
+        return java.util.Collections.emptyList();
     }
     public String[] getStreamTypes(android.net.Uri p0, String p1) {
         ContentProvider provider = droiduin.app.Providers.get(p0.getAuthority());
@@ -313,8 +315,7 @@ public abstract class ContentResolver {
             sObservers.add(new Registration(p0.toString(), p1, p2));
         }
     }
-    public void releasePersistableUriPermission(android.net.Uri p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#releasePersistableUriPermission(android.net.Uri,int)");
+    public void releasePersistableUriPermission(android.net.Uri uri, int modeFlags) {
     }
     public static void removePeriodicSync(android.accounts.Account p0, String p1, android.os.Bundle p2) {
         throw new droiduin.NotImplemented("android.content.ContentResolver#removePeriodicSync(android.accounts.Account,java.lang.String,android.os.Bundle)");
@@ -340,8 +341,11 @@ public abstract class ContentResolver {
     @Deprecated public void startSync(android.net.Uri p0, android.os.Bundle p1) {
         throw new droiduin.NotImplemented("android.content.ContentResolver#startSync(android.net.Uri,android.os.Bundle)");
     }
-    public void takePersistableUriPermission(android.net.Uri p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#takePersistableUriPermission(android.net.Uri,int)");
+    /**
+     * Accepted and not recorded: one process per app and no URI permission checks, so a URI
+     * the app could open once stays openable.
+     */
+    public void takePersistableUriPermission(android.net.Uri uri, int modeFlags) {
     }
     public final android.net.Uri uncanonicalize(android.net.Uri p0) {
         ContentProvider provider = droiduin.app.Providers.get(p0.getAuthority());
