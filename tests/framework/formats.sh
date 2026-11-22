@@ -8,7 +8,8 @@
 # plain pull parser (number forms, references, lists) and over a resource parser, and the
 # android.icu number classes over the JDK (CompactDecimalFormat short/long in en-US, de-DE and
 # ja-JP, NumberFormat factories, DecimalFormat patterns, DecimalFormatSymbols, ULocale ids,
-# keywords and likely subtags), each line as ICU4J prints it.
+# keywords and likely subtags; date skeletons with a capitalization context and time zone,
+# style and pattern formats, TimeZone offsets), each line as ICU4J prints it.
 # Add checks here for: parsers, serializers and text formatters that need no resources
 # (json, xml, html, number/date/size formatting).
 set -eu
@@ -42,7 +43,8 @@ D/Formats: base64 default=+/8+QQ==| url=-_8-QQ crlf=84 skip=1 decode=true unpadd
 D/Formats: attrs count=15 first=http://schemas.android.com/apk/res/android|text=@android:string/ok text=104000a id=7 style=1030005 n=16 neg=-12 oct=15 color=ff0000 big=-1 b=true f=1.5 mode=1 ref=0 theme=9 num=7f010001 missing=42 class=x.Y idAttr=@+id/none_such nameRes=0 byIndex=16 resSame=true enc=UTF_8
 D/Formats: compact en-US:SHORT=0|1.5|999|1K|1.2K|12K|123K|1.5M|-2.5K|2B|4.3K en-US:LONG=0|1.5|999|1 thousand|1.2 thousand|12 thousand|123 thousand|1.5 million|-2.5 thousand|2 billion|4.3 thousand de-DE:SHORT=0|1,5|999|1050|1234|12.345|123.456|1,5 Mio.|-2500|2 Mrd.|4321 de-DE:LONG=0|1,5|999|1 Tausend|1,2 Tausend|12 Tausend|123 Tausend|1,5 Millionen|-2,5 Tausend|2 Milliarden|4,3 Tausend ja-JP:SHORT=0|1.5|999|1050|1234|1.2万|12万|150万|-2500|20億|4321 ja-JP:LONG=0|1.5|999|1050|1234|1.2万|12万|150万|-2500|20億|4321 ulocale=99K
 D/Formats: numbers de=1.234.567,891 pct=26% pattern=1,234.50,#,##0.00 int=2,4 frac=1234,50 parsed=1234.5 ar=[٠, ١, ٢, ٣, ٤, ٥, ٦, ٧, ٨, ٩],1632 fr=,8239 us=-%
-D/Formats: ulocale id=de_DE@collation=phonebook,de_DE,phonebook,zh-Hant-TW likely=en_Latn_US,zh_Hant_TW,Cyrl,Arab rtl=truefalse parts=CNHant tag=pt_BR china=zh_Hans_CN,en_US built=en_GB@calendar=japanese display=Germany'
+D/Formats: ulocale id=de_DE@collation=phonebook,de_DE,phonebook,zh-Hant-TW likely=en_Latn_US,zh_Hant_TW,Cyrl,Arab rtl=truefalse parts=CNHant tag=pt_BR china=zh_Hans_CN,en_US built=en_GB@calendar=japanese display=Germany
+D/Formats: icuDates en-US:yMMMMEEEEd=Tuesday, March 5, 2024 es-ES:yMMMM=Marzo de 2024 de-DE:yMMMd=5. März 2024 ja-JP:yMMMEd=2024年3月5日(火) en-US:jm=7:08 PM de-DE:jm=19:08 fr-FR:MMMMd=5 mars long=March 6, 2024 pattern=2024-03-05 14:08,yyyy-MM-dd HH:mm ny=America/New_York,-18000000,-18000000,true,false unknown=Etc/Unknown context=CAPITALIZATION_NONE,4 parsed=1709665680000'
 if [ "$got" != "$want" ]; then
     echo "FAIL: formats log differs" >&2
     printf '%s\n' "$want" > "$root/want.txt"
