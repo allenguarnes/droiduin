@@ -1,0 +1,432 @@
+package com.example.audio;
+
+import android.app.Activity;
+import android.content.res.AssetFileDescriptor;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioTimestamp;
+import android.media.AudioTrack;
+import android.media.MediaMetadataRetriever;
+import android.media.MediaPlayer;
+import android.media.SoundPool;
+import android.os.Bundle;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Exercises android.media on a background thread (callbacks arrive on the main Looper) and
+ * logs one {@code D/Audio} line per check, with timings as {@code D/AudioPerf}. Finishes when
+ * done. Run with the null sink, which consumes audio at real-time rate.
+ */
+public class MainActivity extends Activity {
+    private static final String TAG = "Audio";
+    private static final int RATE = 22050;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        new Thread(() -> {
+            try {
+                run();
+            } catch (Throwable t) {
+                Log.e(TAG, "failed", t);
+            }
+            Log.d(TAG, "done");
+            runOnUiThread(this::finish);
+        }, "AudioTest").start();
+    }
+
+    private void run() throws Exception {
+        streamTrack();
+        floatTrack();
+        staticTrack();
+        pacing();
+        soundPool();
+        File wav = writeWav();
+        mediaPlayer("wav", null, wav.getPath(), 0);
+        mediaPlayer("ogg", "sine.ogg", null, 0);
+        mediaPlayer("mp3", "sine.mp3", null, 0);
+        mediaPlayer("flac", "sine.flac", null, 0);
+        mediaPlayer("ogg seek", "sine.ogg", null, 250);
+        aac();
+        retriever(wav);
+        volume();
+    }
+
+    private static short[] sine(int frames, int rate) {
+        short[] pcm = new short[frames];
+        for (int i = 0; i < frames; i++) {
+            pcm[i] = (short) (Math.sin(i * 2 * Math.PI * 440 / rate) * 12000);
+        }
+        return pcm;
+    }
+
+    private static boolean near(double value, double expect, double tolerance) {
+        return Math.abs(value - expect) <= expect * tolerance;
+    }
+
+    // ---- AudioTrack ----
+
+    private void streamTrack() throws Exception {
+        int min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT);
+        Log.d(TAG, "minBuffer ok=" + (min > 0) + " bad="
+                + AudioTrack.getMinBufferSize(1, AudioFormat.CHANNEL_OUT_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT)
+                + " nativeRate=" + AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC));
+        AudioTrack track = new AudioTrack(AudioManager.STREAM_MUSIC, RATE,
+                AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT, min * 2,
+                AudioTrack.MODE_STREAM);
+        AtomicInteger periods = new AtomicInteger();
+        CountDownLatch marker = new CountDownLatch(1);
+        track.setPlaybackPositionUpdateListener(new AudioTrack.OnPlaybackPositionUpdateListener() {
+            @Override
+            public void onMarkerReached(AudioTrack t) {
+                marker.countDown();
+            }
+
+            @Override
+            public void onPeriodicNotification(AudioTrack t) {
+                periods.incrementAndGet();
+            }
+        });
+        track.setNotificationMarkerPosition(RATE / 4);
+        track.setPositionNotificationPeriod(RATE / 10);
+        Log.d(TAG, "track state=" + track.getState() + " play=" + track.getPlayState()
+                + " rate=" + track.getSampleRate() + " channels=" + track.getChannelCount()
+                + " format=" + track.getAudioFormat() + " stream=" + track.getStreamType()
+                + " head=" + track.getPlaybackHeadPosition()
+                + " short=" + track.write(new float[4], 0, 4, AudioTrack.WRITE_BLOCKING));
+        short[] pcm = sine(RATE, RATE);
+        track.play();
+        long start = SystemClock.elapsedRealtime();
+        int written = 0;
+        while (written < pcm.length) {
+            int n = track.write(pcm, written, Math.min(1000, pcm.length - written));
+            if (n <= 0) {
+                break;
+            }
+            written += n;
+        }
+        long elapsed = SystemClock.elapsedRealtime() - start;
+        int head = track.getPlaybackHeadPosition();
+        double rate = head * 1000.0 / Math.max(1, elapsed);
+        AudioTimestamp ts = new AudioTimestamp();
+        boolean gotTs = track.getTimestamp(ts);
+        long age = (System.nanoTime() - ts.nanoTime) / 1_000_000;
+        int underruns = track.getUnderrunCount();
+        boolean markerHit = marker.await(2, TimeUnit.SECONDS);
+        Log.d(TAG, "stream written=" + written + " blockedPaced=" + (elapsed > 700)
+                + " headRate=" + near(rate, RATE, 0.15) + " timestamp=" + gotTs
+                + " tsFresh=" + (age >= 0 && age < 200) + " tsFrames=" + (ts.framePosition > 0)
+                + " underruns=" + underruns + " marker=" + markerHit
+                + " periods>=8=" + (periods.get() >= 8));
+        Log.d("AudioPerf", "stream write " + elapsed + " ms, head " + head + " (" + (int) rate
+                + " frames/s), ts age " + age + " ms, periods " + periods.get());
+        track.pause();
+        track.flush();
+        int nb = track.write(pcm, 0, pcm.length, AudioTrack.WRITE_NON_BLOCKING);
+        Log.d(TAG, "nonblocking partial=" + (nb > 0 && nb < pcm.length) + " playState="
+                + track.getPlayState() + " headAfterFlush=" + track.getPlaybackHeadPosition());
+        track.play();
+        track.stop();
+        long drainStart = SystemClock.elapsedRealtime();
+        Log.d(TAG, "stop playState=" + track.getPlayState());
+        while (track.getPlaybackHeadPosition() != 0
+                && SystemClock.elapsedRealtime() - drainStart < 3000) {
+            Thread.sleep(10);
+        }
+        Log.d(TAG, "stopped head=" + track.getPlaybackHeadPosition());
+        track.release();
+        Log.d(TAG, "released state=" + track.getState() + " write="
+                + track.write(pcm, 0, 10));
+    }
+
+    private void floatTrack() throws Exception {
+        AudioTrack track = new AudioTrack.Builder()
+                .setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                .setAudioFormat(new AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                        .setSampleRate(48000)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build();
+        float[] pcm = new float[4800 * 2];
+        ByteBuffer direct = ByteBuffer.allocateDirect(4800 * 8).order(ByteOrder.LITTLE_ENDIAN);
+        track.play();
+        int floats = track.write(pcm, 0, pcm.length, AudioTrack.WRITE_BLOCKING);
+        int bytes = track.write(direct, direct.remaining(), AudioTrack.WRITE_BLOCKING);
+        Log.d(TAG, "float frameSize=" + track.getFormat().getFrameSizeInBytes()
+                + " capacity>0=" + (track.getBufferCapacityInFrames() > 0)
+                + " floats=" + floats + " direct=" + bytes + " pos=" + direct.position()
+                + " shorts=" + track.write(new short[4], 0, 4)
+                + " volume=" + track.setVolume(0.5f)
+                + " stream=" + track.getStreamType());
+        track.release();
+        try {
+            new AudioTrack.Builder().setAudioFormat(new AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_AC3).build()).build();
+            Log.d(TAG, "ac3 built");
+        } catch (UnsupportedOperationException e) {
+            Log.d(TAG, "ac3 rejected");
+        }
+    }
+
+    private void staticTrack() throws Exception {
+        int frames = RATE / 10;
+        short[] pcm = sine(frames, RATE);
+        AudioTrack track = new AudioTrack(AudioManager.STREAM_MUSIC, RATE,
+                AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT, frames * 2,
+                AudioTrack.MODE_STATIC);
+        int before = track.getState();
+        int w = track.write(pcm, 0, frames);
+        int loop = track.setLoopPoints(0, frames, 2);
+        int bad = track.setLoopPoints(10, frames * 4, 1);
+        track.play();
+        long start = SystemClock.elapsedRealtime();
+        int head = 0;
+        while (SystemClock.elapsedRealtime() - start < 2000) {
+            head = track.getPlaybackHeadPosition();
+            if (head >= frames * 3) {
+                break;
+            }
+            Thread.sleep(10);
+        }
+        long elapsed = SystemClock.elapsedRealtime() - start;
+        Thread.sleep(100);
+        int after = track.getPlaybackHeadPosition();
+        Log.d(TAG, "static state=" + before + "->" + track.getState() + " write=" + w
+                + " loop=" + loop + " badLoop=" + bad + " head=" + after
+                + " paced=" + (elapsed >= 250) + " playing=" + track.getPlayState()
+                + " setHeadWhilePlaying=" + track.setPlaybackHeadPosition(0));
+        Log.d("AudioPerf", "static 3 x " + frames + " frames in " + elapsed + " ms");
+        track.stop();
+        Log.d(TAG, "static stopped head=" + track.getPlaybackHeadPosition()
+                + " reload=" + track.reloadStaticData()
+                + " setHead=" + track.setPlaybackHeadPosition(frames / 2));
+        track.release();
+    }
+
+    /** The null sink consumes in real time: the head after 500 ms is about rate / 2. */
+    private void pacing() throws Exception {
+        AudioTrack track = new AudioTrack(AudioManager.STREAM_MUSIC, RATE,
+                AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT, RATE * 4,
+                AudioTrack.MODE_STREAM);
+        track.write(sine(RATE * 2, RATE), 0, RATE * 2);
+        track.play();
+        long start = System.nanoTime();
+        Thread.sleep(500);
+        int head = track.getPlaybackHeadPosition();
+        double expect = (System.nanoTime() - start) / 1e9 * RATE;
+        Log.d(TAG, "pacing headNearHalfRate=" + near(head, expect, 0.1));
+        Log.d("AudioPerf", "pacing head " + head + " expected " + (int) expect);
+        track.release();
+    }
+
+    // ---- SoundPool ----
+
+    private void soundPool() throws Exception {
+        SoundPool pool = new SoundPool.Builder().setMaxStreams(2)
+                .setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_GAME).build())
+                .build();
+        CountDownLatch loaded = new CountDownLatch(4);
+        StringBuffer events = new StringBuffer();
+        pool.setOnLoadCompleteListener((p, id, status) -> {
+            events.append(" ").append(id).append(":").append(status)
+                    .append(Looper.myLooper() == Looper.getMainLooper() ? "m" : "?");
+            loaded.countDown();
+        });
+        int beep = pool.load(this, R.raw.beep, 1);
+        int mp3;
+        try (AssetFileDescriptor afd = getAssets().openFd("sine.mp3")) {
+            mp3 = pool.load(afd, 1);
+        }
+        int flac;
+        try (AssetFileDescriptor afd = getAssets().openFd("sine.flac")) {
+            flac = pool.load(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength(), 1);
+        }
+        int aac;
+        try (AssetFileDescriptor afd = getAssets().openFd("sine.aac")) {
+            aac = pool.load(afd, 1);
+        }
+        boolean all = loaded.await(5, TimeUnit.SECONDS);
+        Log.d(TAG, "soundpool ids=" + beep + "," + mp3 + "," + flac + "," + aac + " loaded="
+                + all + events);
+        int s1 = pool.play(beep, 1f, 0.5f, 1, 0, 1f);
+        int s2 = pool.play(mp3, 0.5f, 1f, 1, -1, 2f);
+        int s3 = pool.play(flac, 1f, 1f, 0, 0, 0.5f);
+        int s4 = pool.play(flac, 1f, 1f, 2, 0, 1f);
+        int none = pool.play(aac, 1f, 1f, 1, 0, 1f);
+        Log.d(TAG, "soundpool play=" + (s1 > 0) + "," + (s2 > 0) + "," + s3 + "," + (s4 > 0)
+                + " unloadedSound=" + none);
+        pool.pause(s2);
+        pool.resume(s2);
+        pool.setVolume(s2, 0.2f, 0.2f);
+        pool.setRate(s2, 1.5f);
+        pool.setLoop(s2, 0);
+        pool.setPriority(s2, 3);
+        pool.autoPause();
+        pool.autoResume();
+        Thread.sleep(200);
+        pool.stop(s2);
+        pool.stop(12345);
+        Log.d(TAG, "soundpool unload=" + pool.unload(beep) + "," + pool.unload(beep)
+                + " playUnloaded=" + pool.play(beep, 1f, 1f, 1, 0, 1f));
+        pool.release();
+        pool.release();
+        Log.d(TAG, "soundpool released play=" + pool.play(mp3, 1f, 1f, 1, 0, 1f));
+    }
+
+    // ---- MediaPlayer ----
+
+    private File writeWav() throws IOException {
+        short[] pcm = sine(RATE / 2, RATE);
+        ByteBuffer b = ByteBuffer.allocate(44 + pcm.length * 2).order(ByteOrder.LITTLE_ENDIAN);
+        b.put("RIFF".getBytes()).putInt(36 + pcm.length * 2).put("WAVE".getBytes());
+        b.put("fmt ".getBytes()).putInt(16).putShort((short) 1).putShort((short) 1)
+                .putInt(RATE).putInt(RATE * 2).putShort((short) 2).putShort((short) 16);
+        b.put("data".getBytes()).putInt(pcm.length * 2);
+        for (short s : pcm) {
+            b.putShort(s);
+        }
+        File f = new File(getFilesDir(), "sine.wav");
+        try (FileOutputStream out = new FileOutputStream(f)) {
+            out.write(b.array());
+        }
+        return f;
+    }
+
+    private void mediaPlayer(String name, String asset, String path, int seek) throws Exception {
+        MediaPlayer mp = new MediaPlayer();
+        mp.setAudioAttributes(new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA).build());
+        if (asset != null) {
+            try (AssetFileDescriptor afd = getAssets().openFd(asset)) {
+                mp.setDataSource(afd);
+            }
+        } else {
+            mp.setDataSource(path);
+        }
+        CountDownLatch done = new CountDownLatch(1);
+        long[] started = new long[1];
+        StringBuffer events = new StringBuffer();
+        mp.setOnPreparedListener(p -> {
+            events.append(" prepared(").append(p.getDuration() / 100).append(")");
+            if (seek > 0) {
+                p.seekTo(seek);
+            } else {
+                started[0] = SystemClock.elapsedRealtime();
+                p.start();
+                events.append(" playing=").append(p.isPlaying());
+            }
+        });
+        mp.setOnSeekCompleteListener(p -> {
+            events.append(" seeked(").append(p.getCurrentPosition()).append(")");
+            started[0] = SystemClock.elapsedRealtime();
+            p.start();
+        });
+        mp.setOnCompletionListener(p -> {
+            long elapsed = SystemClock.elapsedRealtime() - started[0];
+            int expect = p.getDuration() - seek;
+            events.append(" completed paced=").append(near(elapsed, expect, 0.3))
+                    .append(" pos=").append(Math.abs(p.getCurrentPosition() - p.getDuration()) < 50)
+                    .append(" playing=").append(p.isPlaying());
+            Log.d("AudioPerf", "mediaplayer " + name + " " + elapsed + " ms for " + expect + " ms");
+            done.countDown();
+        });
+        mp.setOnErrorListener((p, what, extra) -> {
+            events.append(" error ").append(what).append(",").append(extra);
+            done.countDown();
+            return true;
+        });
+        mp.prepareAsync();
+        boolean ok = done.await(5, TimeUnit.SECONDS);
+        Log.d(TAG, "mediaplayer " + name + events + " ok=" + ok);
+        if (seek == 0 && ok) {
+            // Replay after completion, then stop and re-prepare synchronously.
+            mp.start();
+            Thread.sleep(100);
+            mp.pause();
+            int pos = mp.getCurrentPosition();
+            mp.stop();
+            mp.prepare();
+            Log.d(TAG, "mediaplayer " + name + " replay pausedPos>0=" + (pos > 0)
+                    + " stoppedPrepared=" + (mp.getCurrentPosition() < 50));
+        }
+        mp.release();
+    }
+
+    private void aac() throws Exception {
+        MediaPlayer mp = new MediaPlayer();
+        try (AssetFileDescriptor afd = getAssets().openFd("sine.aac")) {
+            mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+        }
+        try {
+            mp.prepare();
+            Log.d(TAG, "aac prepared");
+        } catch (IOException e) {
+            Log.d(TAG, "aac prepare " + e.getMessage());
+        }
+        mp.reset();
+        CountDownLatch done = new CountDownLatch(1);
+        int[] error = new int[2];
+        try (AssetFileDescriptor afd = getAssets().openFd("sine.aac")) {
+            mp.setDataSource(afd);
+        }
+        mp.setOnErrorListener((p, what, extra) -> {
+            error[0] = what;
+            error[1] = extra;
+            done.countDown();
+            return true;
+        });
+        mp.prepareAsync();
+        Log.d(TAG, "aac async error=" + (done.await(5, TimeUnit.SECONDS) ? error[0] + "," + error[1]
+                : "none"));
+        try {
+            mp.start();
+            Log.d(TAG, "aac start allowed");
+        } catch (IllegalStateException e) {
+            Log.d(TAG, "aac start IllegalStateException");
+        }
+        mp.release();
+        Log.d(TAG, "create missing=" + MediaPlayer.create(this, 0x7f7f0000));
+    }
+
+    private void retriever(File wav) throws Exception {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try (AssetFileDescriptor afd = getAssets().openFd("sine.ogg")) {
+            r.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+        }
+        String ogg = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION) + "/"
+                + r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
+        r.setDataSource(wav.getPath());
+        String w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION) + "/"
+                + r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
+        r.release();
+        Log.d(TAG, "retriever ogg=" + ogg + " wav=" + w);
+    }
+
+    private void volume() {
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, 2, 0);
+        int low = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, 5, 0);
+        Log.d(TAG, "volume low=" + low + " back=" + am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                + " focus=" + am.requestAudioFocus(null, AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN));
+    }
+}
