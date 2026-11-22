@@ -497,7 +497,7 @@ mod tests {
         let bypass = ("(ILdroiduin/Internal;)V".to_owned(), 1);
         assert_eq!(added(&app, 0, 2), [forward.clone(), bypass], "Q");
         for (i, name) in [(3, "R"), (4, "S")] {
-            assert_eq!(added(&app, 0, i), [forward.clone()], "{name}");
+            assert_eq!(added(&app, 0, i), std::slice::from_ref(&forward), "{name}");
         }
         translate_all(&app);
     }
