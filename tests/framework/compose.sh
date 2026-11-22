@@ -67,8 +67,8 @@ headless() {
         --framework target/framework -J-Ddroiduin.headless=1 \
         "-J-Ddroiduin.snapshot=$PWD/$dir/snapshot.png" "$3" > "$dir/headless.log" 2>&1
     set -e
-    if [ "$1" = rankmyfavs ] && grep -q 'ClassCastException: class [a-z0-9]* cannot be cast to class java.lang.String' "$dir/headless.log"; then
-        echo "  known: rankmyfavs fails in composition (translator: R8-inlined constructor)"
+    if [ "$1" = rankmyfavs ] && grep -q 'NotImplemented: android.content.Context#isUiContext' "$dir/headless.log"; then
+        echo "  known: rankmyfavs needs Context.isUiContext"
         return 1
     fi
     [ -f "$dir/snapshot.png" ] || fail "$1 drew no frame" "$dir/headless.log"
