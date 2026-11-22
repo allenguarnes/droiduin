@@ -45,6 +45,6 @@ fn v3_rotated_signer_and_lineage() {
     let apks = common::signed_apks();
     let s = block_signers(&apks.v3).unwrap();
     assert_eq!(s.scheme, 3);
-    assert_eq!(s.certs, [apks.cert_b.clone()]);
+    assert_eq!(s.certs, std::slice::from_ref(&apks.cert_b));
     assert_eq!(s.history, [apks.cert_a.clone(), apks.cert_b.clone()]);
 }
