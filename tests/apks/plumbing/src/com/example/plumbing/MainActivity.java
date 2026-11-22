@@ -1251,6 +1251,8 @@ public class MainActivity extends Activity {
                 + android.telephony.SubscriptionManager.getDefaultDataSubscriptionId()
                 + " from=" + (android.telephony.SubscriptionManager.from(this) == sm)
                 + " dialer=" + tc.getDefaultDialerPackage() + " inCall=" + tc.isInCall());
+    }
+
     // ---- more system services ----
 
     private void services2() {

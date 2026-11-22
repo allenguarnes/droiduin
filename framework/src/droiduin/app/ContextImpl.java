@@ -639,6 +639,7 @@ public final class ContextImpl extends Context {
         }
         if (TELECOM_SERVICE.equals(name)) {
             return android.telecom.TelecomManager.get();
+        }
         if (DEVICE_POLICY_SERVICE.equals(name)) {
             return android.app.admin.DevicePolicyManager.get();
         }
@@ -694,6 +695,7 @@ public final class ContextImpl extends Context {
         }
         if (serviceClass == android.telecom.TelecomManager.class) {
             return TELECOM_SERVICE;
+        }
         if (serviceClass == android.app.admin.DevicePolicyManager.class) {
             return DEVICE_POLICY_SERVICE;
         }
