@@ -299,6 +299,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         android.R.attr.duplicateParentState,
         android.R.attr.foreground,
         android.R.attr.backgroundTint,
+        android.R.attr.textAlignment,
     };
     private static final int A_ID = 0;
     private static final int A_TAG = 1;
@@ -330,6 +331,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int A_DUPLICATE_PARENT_STATE = 27;
     private static final int A_FOREGROUND = 28;
     private static final int A_BACKGROUND_TINT = 29;
+    private static final int A_TEXT_ALIGNMENT = 30;
 
     private static final java.util.concurrent.atomic.AtomicInteger sNextGeneratedId =
             new java.util.concurrent.atomic.AtomicInteger(1);
@@ -360,6 +362,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private int mOverScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS;
     private int mTransientStateCount;
     private boolean mScrollContainer;
+    private int mTextAlignment = TEXT_ALIGNMENT_INHERIT;
     private int mImportantForAutofill = IMPORTANT_FOR_AUTOFILL_AUTO;
     private boolean mNestedScrollingEnabled = false;
     private boolean mKeyboardNavigationCluster = false;
@@ -591,6 +594,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                 case A_BACKGROUND_TINT:
                     // backgroundTintMode is not read yet: the tint applies SRC_IN.
                     setBackgroundTintList(a.getColorStateList(attr));
+                    break;
+                case A_TEXT_ALIGNMENT:
+                    mTextAlignment = a.getInt(attr, TEXT_ALIGNMENT_INHERIT);
                     break;
                 default:
                     break;
@@ -833,11 +839,22 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mLayoutParams;
     }
 
+    /**
+     * Lets the layout params map start/end to left/right (AOSP resolveLayoutParams, run from
+     * setLayoutParams and measure); ConstraintLayout and RelativeLayout rely on it.
+     */
+    final void resolveLayoutParams() {
+        if (mLayoutParams != null) {
+            mLayoutParams.resolveLayoutDirection(getLayoutDirection());
+        }
+    }
+
     public void setLayoutParams(ViewGroup.LayoutParams params) {
         if (params == null) {
             throw new NullPointerException("Layout parameters cannot be null");
         }
         mLayoutParams = params;
+        resolveLayoutParams();
         if (mParent instanceof ViewGroup) {
             ((ViewGroup) mParent).onSetLayoutParams(this, params);
         }
@@ -941,8 +958,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return TEXT_DIRECTION_FIRST_STRONG;
     }
 
+    /** The resolved text alignment: inherited from the parent, else gravity. */
     public int getTextAlignment() {
-        return TEXT_ALIGNMENT_GRAVITY;
+        if (mTextAlignment != TEXT_ALIGNMENT_INHERIT) {
+            return mTextAlignment;
+        }
+        return mParent instanceof View p ? p.getTextAlignment() : TEXT_ALIGNMENT_GRAVITY;
     }
 
     public int getBaseline() {
@@ -1003,6 +1024,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
         if (forceLayout || needsLayout) {
             mPrivateFlags &= ~PFLAG_MEASURED_DIMENSION_SET;
+            resolveLayoutParams();
             onMeasure(widthMeasureSpec, heightMeasureSpec);
             if ((mPrivateFlags & PFLAG_MEASURED_DIMENSION_SET) != PFLAG_MEASURED_DIMENSION_SET) {
                 throw new IllegalStateException("View with id " + getId() + ": "
@@ -4360,7 +4382,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mSystemUiVisibility = p0;
     }
     public void setTextAlignment(int p0) {
-        // Text alignment is not resolved yet; TextView aligns by gravity.
+        if (mTextAlignment != p0) {
+            mTextAlignment = p0;
+            requestLayout();
+            invalidate();
+        }
     }
     public void setTextDirection(int p0) {
         // Text direction is not resolved yet; first-strong is used.

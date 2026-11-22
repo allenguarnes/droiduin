@@ -238,6 +238,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         }
         if (preventRequestLayout) {
             child.mLayoutParams = params;
+            child.resolveLayoutParams();
         } else {
             child.setLayoutParams(params);
         }
@@ -468,6 +469,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
 
     protected void attachViewToParent(android.view.View child, int index, android.view.ViewGroup.LayoutParams params) {
         child.mLayoutParams = params;
+        child.resolveLayoutParams();
         if (index < 0) {
             index = mChildrenCount;
         }
