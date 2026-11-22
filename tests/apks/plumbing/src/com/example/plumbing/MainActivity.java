@@ -69,6 +69,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.TextClock;
 import android.widget.TextView;
 
 import java.io.ByteArrayOutputStream;
@@ -1039,6 +1040,21 @@ public class MainActivity extends Activity {
         sb.append(" pixels ").append(Integer.toHexString(bm.getPixel(1, 1))).append(' ')
                 .append(Integer.toHexString(bm.getPixel(3, 3))).append(' ')
                 .append(Integer.toHexString(bm.getPixel(3, 1)));
+
+        TextClock clock = new TextClock(this);
+        sb.append(" clock defaults=").append(clock.getFormat12Hour()).append(',')
+                .append(clock.getFormat24Hour()).append(" default=")
+                .append(clock.getText().length() == 0);
+        clock.setTimeZone("UTC");
+        clock.setFormat12Hour("'k:'k A");
+        clock.setFormat24Hour("'k:'k A");
+        String expect = "k:" + new java.text.SimpleDateFormat("H a", java.util.Locale.US) {
+            {
+                setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            }
+        }.format(new java.util.Date());
+        sb.append(" zone=").append(clock.getTimeZone()).append(" text=")
+                .append(clock.getText().toString().equals(expect));
 
         sb.append(" crashHandler=").append(Thread.getDefaultUncaughtExceptionHandler() != null);
         Log.d(TAG, sb.toString());
