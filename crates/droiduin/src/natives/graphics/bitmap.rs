@@ -82,6 +82,12 @@ impl NativeBitmap {
         p.image.clone()
     }
 
+    /// Runs `f` on a raster canvas over the pixels, as a mutation; `None` if the pixels cannot
+    /// be drawn into.
+    pub fn draw<R>(&self, f: impl FnOnce(&skia_safe::Canvas) -> R) -> Option<R> {
+        self.mutate(|bitmap| skia_safe::Canvas::from_bitmap(bitmap, None).map(|c| f(&c)))
+    }
+
     fn mutate<R>(&self, f: impl FnOnce(&Bitmap) -> R) -> R {
         let mut p = self.lock();
         p.image = None;

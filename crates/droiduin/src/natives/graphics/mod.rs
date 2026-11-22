@@ -1,6 +1,7 @@
 //! Natives of `android.graphics` and `droiduin.graphics`: display list replay into a Skia
-//! `Picture` (the render thread's input) or a raster PNG, text ([`text`]: typefaces, shaped
-//! `Paint` measurement, `android.text` line breaking), and bitmaps ([`bitmap`]).
+//! `Picture` (the render thread's input), a raster PNG or a bitmap (vector drawable
+//! renditions), text ([`text`]: typefaces, shaped `Paint` measurement, `android.text` line
+//! breaking), and bitmaps ([`bitmap`]).
 //!
 //! Drawing makes no JNI call per op: `Canvas` records into a direct `ByteBuffer`, and one call
 //! per frame ([`record_picture`]) replays it ([`replay`]). The list's object table arrives as a
@@ -89,6 +90,10 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nErase", "(JI)V", bitmap::erase),
             m!("nNinePatchChunk", "(J)[B", bitmap::ninepatch_chunk),
         ],
+    )?;
+    env.register_native_methods(
+        "android/graphics/drawable/VectorDrawable",
+        &[m!("nRasterize", "(Ljava/nio/ByteBuffer;IJ)V", rasterize)],
     )?;
     env.register_native_methods(
         "android/graphics/BitmapFactory",
@@ -189,6 +194,34 @@ extern "system" fn free_picture<'l>(_: JNIEnv<'l>, _: JClass<'l>, handle: jlong)
     if handle != 0 {
         // SAFETY: a non-zero handle comes from `record_picture` and is freed once.
         drop(unsafe { Box::from_raw(handle as *mut Picture) });
+    }
+}
+
+/// Replays `ops` over the pixels of bitmap `handle`, cleared to transparent first: a
+/// `VectorDrawable` rendition. The list draws no bitmaps, so it has no object table.
+extern "system" fn rasterize<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    buf: JByteBuffer<'l>,
+    size: jint,
+    handle: jlong,
+) {
+    let Some(ops) = ops(&mut env, &buf, size) else {
+        return;
+    };
+    if handle == 0 {
+        return throw(&mut env, IAE, "recycled bitmap");
+    }
+    // SAFETY: a non-zero handle is live: Java holds the bitmap across this call.
+    let target = unsafe { bitmap::from_handle(handle) };
+    let r = target.draw(|canvas| {
+        canvas.clear(Color::TRANSPARENT);
+        replay(ops, &[], canvas)
+    });
+    match r {
+        Some(Ok(())) => {}
+        Some(Err(e)) => throw(&mut env, IAE, &e.to_string()),
+        None => throw(&mut env, IAE, "bitmap cannot be drawn into"),
     }
 }
 

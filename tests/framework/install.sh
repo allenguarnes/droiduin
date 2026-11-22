@@ -7,9 +7,9 @@
 #     archive; reinstalling keeps the data dir and the cached translation.
 #  2. two icon APKs built here from calc's resources and dex: an adaptive icon (color
 #     background, inset shape foreground) drawn through AdaptiveIconDrawable and masked, and
-#     one whose adaptive icons use a vector foreground (unsupported), which falls back to its
-#     highest-density legacy PNG. The adaptive one is then upgraded to version 2 with another
-#     dex: data kept, retranslated, the stale CDS archive dropped.
+#     one whose adaptive icons use a <vector> foreground, drawn the same way (not its legacy
+#     PNG). The adaptive one is then upgraded to version 2 with another dex: data kept,
+#     retranslated, the stale CDS archive dropped.
 #  3. uninstall removes the app dir, desktop entry and icons, and the data dir unless
 #     --keep-data.
 set -eu
@@ -241,11 +241,14 @@ done
 
 out=$("$droiduin" install --framework "$fw" "$work/vector/app.apk" 2>&1) ||
     fail "install vector: $out"
-echo "$out" | grep -q '^Installed com.example.vectoricon 1.0 (Icon Test), icon: legacy (icon: .*; roundIcon: .*)$' ||
+echo "$out" | grep -q '^Installed com.example.vectoricon 1.0 (Icon Test), icon: icon$' ||
     fail "install vector output: $out"
 for size in 48 96 192 512; do
-    probe check "$(icon com.example.vectoricon $size)" "$size" \
-        center $((size / 2)) $((size / 2)) '#ff4caf50' corner 0 0 '#ff4caf50'
+    # As the adaptive icon, with the vector's white square (36..72 of 108) in the middle.
+    m=$((size / 12))
+    probe check "$(icon com.example.vectoricon $size)" "$size" corner "$m" "$m" '#00000000' \
+        background $((size / 2)) $((m + size / 16 + 1)) '#ff1565c0' \
+        foreground $((size / 2)) $((size / 2)) '#ffffffff'
 done
 
 # Upgrade to version 2 with another dex: data kept, retranslated, the CDS archive dropped.
@@ -273,4 +276,4 @@ expect_file "$DROIDUIN_ROOT/data/data/com.example.icons/marker"
 [ "$("$droiduin" list)" = "com.example.vectoricon	1.0 (1)	Icon Test" ] ||
     fail "list after uninstall: $("$droiduin" list)"
 
-echo "ok: install (calc, adaptive and vector-fallback icons, upgrade, uninstall)"
+echo "ok: install (calc, adaptive and vector icons, upgrade, uninstall)"

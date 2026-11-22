@@ -29,8 +29,8 @@ import java.util.Set;
  * many pixels, so the matching density variant is chosen. The icon is the manifest's
  * {@code android:icon}, else its {@code android:roundIcon}, else the highest-density legacy
  * bitmap variant the installer extracted, else a monogram: the label's first letter on a
- * rounded square colored by the package name. A drawable that cannot be loaded (vector
- * drawables are not supported yet) moves on to the next.
+ * rounded square colored by the package name. A drawable that cannot be loaded (an
+ * unsupported drawable tag) moves on to the next.
  */
 public final class AppIcon {
     private static final String TAG = "AppIcon";
