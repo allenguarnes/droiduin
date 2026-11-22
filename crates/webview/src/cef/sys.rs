@@ -685,6 +685,11 @@ pub const CEF_TEXT_INPUT_MODE_DECIMAL: cef_text_input_mode_t = 7;
 pub const CEF_TEXT_INPUT_MODE_SEARCH: cef_text_input_mode_t = 8;
 pub const CEF_TEXT_INPUT_MODE_NUM_VALUES: cef_text_input_mode_t = 9;
 pub type cef_text_input_mode_t = ::std::os::raw::c_uint;
+pub const V8_PROPERTY_ATTRIBUTE_NONE: cef_v8_propertyattribute_t = 0;
+pub const V8_PROPERTY_ATTRIBUTE_READONLY: cef_v8_propertyattribute_t = 1;
+pub const V8_PROPERTY_ATTRIBUTE_DONTENUM: cef_v8_propertyattribute_t = 2;
+pub const V8_PROPERTY_ATTRIBUTE_DONTDELETE: cef_v8_propertyattribute_t = 4;
+pub type cef_v8_propertyattribute_t = ::std::os::raw::c_uint;
 pub const RT_MAIN_FRAME: cef_resource_type_t = 0;
 pub const RT_SUB_FRAME: cef_resource_type_t = 1;
 pub const RT_STYLESHEET: cef_resource_type_t = 2;
@@ -751,6 +756,17 @@ pub const TID_IO: cef_thread_id_t = 5;
 pub const TID_RENDERER: cef_thread_id_t = 6;
 pub const TID_NUM_VALUES: cef_thread_id_t = 7;
 pub type cef_thread_id_t = ::std::os::raw::c_uint;
+pub const VTYPE_INVALID: cef_value_type_t = 0;
+pub const VTYPE_NULL: cef_value_type_t = 1;
+pub const VTYPE_BOOL: cef_value_type_t = 2;
+pub const VTYPE_INT: cef_value_type_t = 3;
+pub const VTYPE_DOUBLE: cef_value_type_t = 4;
+pub const VTYPE_STRING: cef_value_type_t = 5;
+pub const VTYPE_BINARY: cef_value_type_t = 6;
+pub const VTYPE_DICTIONARY: cef_value_type_t = 7;
+pub const VTYPE_LIST: cef_value_type_t = 8;
+pub const VTYPE_NUM_VALUES: cef_value_type_t = 9;
+pub type cef_value_type_t = ::std::os::raw::c_uint;
 #[repr(C)]
 #[derive(Default)]
 pub struct _cef_screen_info_t {
@@ -966,8 +982,189 @@ pub type cef_dev_tools_message_observer_t = _cef_dev_tools_message_observer_t;
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
+pub struct _cef_value_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 216usize]>,
+}
+#[repr(C)]
+#[repr(align(8))]
+#[derive(Default)]
+pub struct _cef_binary_value_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 104usize]>,
+}
+#[repr(C)]
+#[derive(Default)]
 pub struct _cef_dictionary_value_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 272usize]>,
+    pub base: cef_base_ref_counted_t,
+    pub is_valid: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_dictionary_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_owned: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_dictionary_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_read_only: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_dictionary_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_same: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            that: *mut _cef_dictionary_value_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub is_equal: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            that: *mut _cef_dictionary_value_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub copy: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            exclude_empty_children: ::std::os::raw::c_int,
+        ) -> *mut _cef_dictionary_value_t,
+    >,
+    pub get_size:
+        ::std::option::Option<unsafe extern "C" fn(self_: *mut _cef_dictionary_value_t) -> usize>,
+    pub clear: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_dictionary_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub has_key: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub get_keys: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            keys: cef_string_list_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub remove: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub get_type: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+        ) -> cef_value_type_t,
+    >,
+    pub get_value: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+        ) -> *mut _cef_value_t,
+    >,
+    pub get_bool: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub get_int: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub get_double: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_dictionary_value_t, key: *const cef_string_t) -> f64,
+    >,
+    pub get_string: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+        ) -> cef_string_userfree_t,
+    >,
+    pub get_binary: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+        ) -> *mut _cef_binary_value_t,
+    >,
+    pub get_dictionary: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+        ) -> *mut _cef_dictionary_value_t,
+    >,
+    pub get_list: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+        ) -> *mut _cef_list_value_t,
+    >,
+    pub set_value: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+            value: *mut _cef_value_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_null: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_bool: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+            value: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_int: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+            value: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_double: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+            value: f64,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_string: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+            value: *const cef_string_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_binary: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+            value: *mut _cef_binary_value_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_dictionary: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+            value: *mut _cef_dictionary_value_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_list: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_dictionary_value_t,
+            key: *const cef_string_t,
+            value: *mut _cef_list_value_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+}
+pub type cef_dictionary_value_t = _cef_dictionary_value_t;
+#[repr(C)]
+#[repr(align(8))]
+#[derive(Default)]
+pub struct _cef_list_value_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 264usize]>,
 }
 #[repr(C)]
 #[repr(align(8))]
@@ -980,6 +1177,12 @@ pub struct _cef_drag_data_t {
 #[derive(Default)]
 pub struct _cef_domvisitor_t {
     pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 48usize]>,
+}
+#[repr(C)]
+#[repr(align(8))]
+#[derive(Default)]
+pub struct _cef_domnode_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 248usize]>,
 }
 #[repr(C)]
 #[repr(align(8))]
@@ -2673,15 +2876,378 @@ pub type cef_task_t = _cef_task_t;
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
+pub struct _cef_task_runner_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 80usize]>,
+}
+#[repr(C)]
+#[derive(Default)]
 pub struct _cef_v8_context_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 112usize]>,
+    pub base: cef_base_ref_counted_t,
+    pub get_task_runner: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_context_t) -> *mut _cef_task_runner_t,
+    >,
+    pub is_valid: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_context_t) -> ::std::os::raw::c_int,
+    >,
+    pub get_browser: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_context_t) -> *mut _cef_browser_t,
+    >,
+    pub get_frame: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_context_t) -> *mut _cef_frame_t,
+    >,
+    pub get_global: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_context_t) -> *mut _cef_v8_value_t,
+    >,
+    pub enter: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_context_t) -> ::std::os::raw::c_int,
+    >,
+    pub exit: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_context_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_same: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_context_t,
+            that: *mut _cef_v8_context_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub eval: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_context_t,
+            code: *const cef_string_t,
+            script_url: *const cef_string_t,
+            start_line: ::std::os::raw::c_int,
+            retval: *mut *mut _cef_v8_value_t,
+            exception: *mut *mut _cef_v8_exception_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+}
+pub type cef_v8_context_t = _cef_v8_context_t;
+#[repr(C)]
+#[derive(Default)]
+pub struct _cef_v8_handler_t {
+    pub base: cef_base_ref_counted_t,
+    pub execute: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_handler_t,
+            name: *const cef_string_t,
+            object: *mut _cef_v8_value_t,
+            argumentsCount: usize,
+            arguments: *const *mut _cef_v8_value_t,
+            retval: *mut *mut _cef_v8_value_t,
+            exception: *mut cef_string_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+}
+pub type cef_v8_handler_t = _cef_v8_handler_t;
+pub type cef_v8_accessor_t = __BindgenOpaqueArray8<[u8; 56usize]>;
+pub type cef_v8_interceptor_t = __BindgenOpaqueArray8<[u8; 72usize]>;
+#[repr(C)]
+#[repr(align(8))]
+#[derive(Default)]
+pub struct _cef_v8_exception_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 104usize]>,
 }
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
-pub struct _cef_render_process_handler_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 112usize]>,
+pub struct _cef_v8_array_buffer_release_callback_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 48usize]>,
 }
+#[repr(C)]
+#[derive(Default)]
+pub struct _cef_v8_value_t {
+    pub base: cef_base_ref_counted_t,
+    pub is_valid: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_undefined: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_null: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_bool: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_int: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_uint: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_double: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_date: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_string: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_object: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_array: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_array_buffer: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_function: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_promise: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_same: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            that: *mut _cef_v8_value_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub get_bool_value: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub get_int_value:
+        ::std::option::Option<unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> i32>,
+    pub get_uint_value:
+        ::std::option::Option<unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> u32>,
+    pub get_double_value:
+        ::std::option::Option<unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> f64>,
+    pub get_date_value:
+        ::std::option::Option<unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> cef_basetime_t>,
+    pub get_string_value: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> cef_string_userfree_t,
+    >,
+    pub is_user_created: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub has_exception: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub get_exception: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> *mut _cef_v8_exception_t,
+    >,
+    pub clear_exception: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub will_rethrow_exceptions: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub set_rethrow_exceptions: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            rethrow: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub has_value_bykey: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            key: *const cef_string_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub has_value_byindex: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            index: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub delete_value_bykey: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            key: *const cef_string_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub delete_value_byindex: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            index: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub get_value_bykey: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            key: *const cef_string_t,
+        ) -> *mut _cef_v8_value_t,
+    >,
+    pub get_value_byindex: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            index: ::std::os::raw::c_int,
+        ) -> *mut _cef_v8_value_t,
+    >,
+    pub set_value_bykey: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            key: *const cef_string_t,
+            value: *mut _cef_v8_value_t,
+            attribute: cef_v8_propertyattribute_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_value_byindex: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            index: ::std::os::raw::c_int,
+            value: *mut _cef_v8_value_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_value_byaccessor: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            key: *const cef_string_t,
+            attribute: cef_v8_propertyattribute_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub get_keys: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            keys: cef_string_list_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_user_data: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            user_data: *mut _cef_base_ref_counted_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub get_user_data: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> *mut _cef_base_ref_counted_t,
+    >,
+    pub get_externally_allocated_memory: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub adjust_externally_allocated_memory: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            change_in_bytes: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub get_array_length: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub get_array_buffer_release_callback: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+        ) -> *mut _cef_v8_array_buffer_release_callback_t,
+    >,
+    pub neuter_array_buffer: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub get_array_buffer_byte_length:
+        ::std::option::Option<unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> usize>,
+    pub get_array_buffer_data: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> *mut ::std::os::raw::c_void,
+    >,
+    pub get_function_name: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> cef_string_userfree_t,
+    >,
+    pub get_function_handler: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_v8_value_t) -> *mut _cef_v8_handler_t,
+    >,
+    pub execute_function: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            object: *mut _cef_v8_value_t,
+            argumentsCount: usize,
+            arguments: *const *mut _cef_v8_value_t,
+        ) -> *mut _cef_v8_value_t,
+    >,
+    pub execute_function_with_context: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            context: *mut _cef_v8_context_t,
+            object: *mut _cef_v8_value_t,
+            argumentsCount: usize,
+            arguments: *const *mut _cef_v8_value_t,
+        ) -> *mut _cef_v8_value_t,
+    >,
+    pub resolve_promise: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            arg: *mut _cef_v8_value_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub reject_promise: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_v8_value_t,
+            errorMsg: *const cef_string_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+}
+pub type cef_v8_value_t = _cef_v8_value_t;
+#[repr(C)]
+#[repr(align(8))]
+#[derive(Default)]
+pub struct _cef_v8_stack_trace_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 64usize]>,
+}
+#[repr(C)]
+#[derive(Default)]
+pub struct _cef_render_process_handler_t {
+    pub base: cef_base_ref_counted_t,
+    pub on_web_kit_initialized:
+        ::std::option::Option<unsafe extern "C" fn(self_: *mut _cef_render_process_handler_t)>,
+    pub on_browser_created: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_render_process_handler_t,
+            browser: *mut _cef_browser_t,
+            extra_info: *mut _cef_dictionary_value_t,
+        ),
+    >,
+    pub on_browser_destroyed: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_render_process_handler_t,
+            browser: *mut _cef_browser_t,
+        ),
+    >,
+    pub get_load_handler: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_render_process_handler_t) -> *mut _cef_load_handler_t,
+    >,
+    pub on_context_created: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_render_process_handler_t,
+            browser: *mut _cef_browser_t,
+            frame: *mut _cef_frame_t,
+            context: *mut _cef_v8_context_t,
+        ),
+    >,
+    pub on_context_released: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_render_process_handler_t,
+            browser: *mut _cef_browser_t,
+            frame: *mut _cef_frame_t,
+            context: *mut _cef_v8_context_t,
+        ),
+    >,
+    pub on_uncaught_exception: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_render_process_handler_t,
+            browser: *mut _cef_browser_t,
+            frame: *mut _cef_frame_t,
+            context: *mut _cef_v8_context_t,
+            exception: *mut _cef_v8_exception_t,
+            stackTrace: *mut _cef_v8_stack_trace_t,
+        ),
+    >,
+    pub on_focused_node_changed: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_render_process_handler_t,
+            browser: *mut _cef_browser_t,
+            frame: *mut _cef_frame_t,
+            node: *mut _cef_domnode_t,
+        ),
+    >,
+    pub on_process_message_received: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_render_process_handler_t,
+            browser: *mut _cef_browser_t,
+            frame: *mut _cef_frame_t,
+            source_process: cef_process_id_t,
+            message: *mut _cef_process_message_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+}
+pub type cef_render_process_handler_t = _cef_render_process_handler_t;
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
@@ -2734,6 +3300,7 @@ pub struct Cef {
     ) -> ::std::os::raw::c_int,
     pub cef_string_utf16_clear: unsafe extern "C" fn(str_: *mut cef_string_utf16_t),
     pub cef_string_userfree_utf16_free: unsafe extern "C" fn(str_: cef_string_userfree_utf16_t),
+    pub cef_dictionary_value_create: unsafe extern "C" fn() -> *mut cef_dictionary_value_t,
     pub cef_cookie_manager_get_global_manager: unsafe extern "C" fn(
         callback: *mut _cef_completion_callback_t,
     )
@@ -2751,6 +3318,21 @@ pub struct Cef {
         threadId: cef_thread_id_t,
         task: *mut cef_task_t,
     ) -> ::std::os::raw::c_int,
+    pub cef_v8_value_create_undefined: unsafe extern "C" fn() -> *mut cef_v8_value_t,
+    pub cef_v8_value_create_null: unsafe extern "C" fn() -> *mut cef_v8_value_t,
+    pub cef_v8_value_create_bool:
+        unsafe extern "C" fn(value: ::std::os::raw::c_int) -> *mut cef_v8_value_t,
+    pub cef_v8_value_create_double: unsafe extern "C" fn(value: f64) -> *mut cef_v8_value_t,
+    pub cef_v8_value_create_string:
+        unsafe extern "C" fn(value: *const cef_string_t) -> *mut cef_v8_value_t,
+    pub cef_v8_value_create_object: unsafe extern "C" fn(
+        accessor: *mut cef_v8_accessor_t,
+        interceptor: *mut cef_v8_interceptor_t,
+    ) -> *mut cef_v8_value_t,
+    pub cef_v8_value_create_function: unsafe extern "C" fn(
+        name: *const cef_string_t,
+        handler: *mut cef_v8_handler_t,
+    ) -> *mut cef_v8_value_t,
     pub cef_execute_process: unsafe extern "C" fn(
         args: *const cef_main_args_t,
         application: *mut cef_app_t,
@@ -2788,6 +3370,8 @@ impl Cef {
             unsafe { __library.get(b"cef_string_utf16_clear\0") }.map(|sym| *sym)?;
         let cef_string_userfree_utf16_free =
             unsafe { __library.get(b"cef_string_userfree_utf16_free\0") }.map(|sym| *sym)?;
+        let cef_dictionary_value_create =
+            unsafe { __library.get(b"cef_dictionary_value_create\0") }.map(|sym| *sym)?;
         let cef_cookie_manager_get_global_manager =
             unsafe { __library.get(b"cef_cookie_manager_get_global_manager\0") }.map(|sym| *sym)?;
         let cef_browser_host_create_browser =
@@ -2795,6 +3379,20 @@ impl Cef {
         let cef_response_create =
             unsafe { __library.get(b"cef_response_create\0") }.map(|sym| *sym)?;
         let cef_post_task = unsafe { __library.get(b"cef_post_task\0") }.map(|sym| *sym)?;
+        let cef_v8_value_create_undefined =
+            unsafe { __library.get(b"cef_v8_value_create_undefined\0") }.map(|sym| *sym)?;
+        let cef_v8_value_create_null =
+            unsafe { __library.get(b"cef_v8_value_create_null\0") }.map(|sym| *sym)?;
+        let cef_v8_value_create_bool =
+            unsafe { __library.get(b"cef_v8_value_create_bool\0") }.map(|sym| *sym)?;
+        let cef_v8_value_create_double =
+            unsafe { __library.get(b"cef_v8_value_create_double\0") }.map(|sym| *sym)?;
+        let cef_v8_value_create_string =
+            unsafe { __library.get(b"cef_v8_value_create_string\0") }.map(|sym| *sym)?;
+        let cef_v8_value_create_object =
+            unsafe { __library.get(b"cef_v8_value_create_object\0") }.map(|sym| *sym)?;
+        let cef_v8_value_create_function =
+            unsafe { __library.get(b"cef_v8_value_create_function\0") }.map(|sym| *sym)?;
         let cef_execute_process =
             unsafe { __library.get(b"cef_execute_process\0") }.map(|sym| *sym)?;
         let cef_initialize = unsafe { __library.get(b"cef_initialize\0") }.map(|sym| *sym)?;
@@ -2810,10 +3408,18 @@ impl Cef {
             cef_string_utf16_set,
             cef_string_utf16_clear,
             cef_string_userfree_utf16_free,
+            cef_dictionary_value_create,
             cef_cookie_manager_get_global_manager,
             cef_browser_host_create_browser,
             cef_response_create,
             cef_post_task,
+            cef_v8_value_create_undefined,
+            cef_v8_value_create_null,
+            cef_v8_value_create_bool,
+            cef_v8_value_create_double,
+            cef_v8_value_create_string,
+            cef_v8_value_create_object,
+            cef_v8_value_create_function,
             cef_execute_process,
             cef_initialize,
             cef_shutdown,
@@ -2845,6 +3451,9 @@ impl Cef {
     }
     pub unsafe fn cef_string_userfree_utf16_free(&self, str_: cef_string_userfree_utf16_t) {
         unsafe { (self.cef_string_userfree_utf16_free)(str_) }
+    }
+    pub unsafe fn cef_dictionary_value_create(&self) -> *mut cef_dictionary_value_t {
+        unsafe { (self.cef_dictionary_value_create)() }
     }
     pub unsafe fn cef_cookie_manager_get_global_manager(
         &self,
@@ -2881,6 +3490,41 @@ impl Cef {
         task: *mut cef_task_t,
     ) -> ::std::os::raw::c_int {
         unsafe { (self.cef_post_task)(threadId, task) }
+    }
+    pub unsafe fn cef_v8_value_create_undefined(&self) -> *mut cef_v8_value_t {
+        unsafe { (self.cef_v8_value_create_undefined)() }
+    }
+    pub unsafe fn cef_v8_value_create_null(&self) -> *mut cef_v8_value_t {
+        unsafe { (self.cef_v8_value_create_null)() }
+    }
+    pub unsafe fn cef_v8_value_create_bool(
+        &self,
+        value: ::std::os::raw::c_int,
+    ) -> *mut cef_v8_value_t {
+        unsafe { (self.cef_v8_value_create_bool)(value) }
+    }
+    pub unsafe fn cef_v8_value_create_double(&self, value: f64) -> *mut cef_v8_value_t {
+        unsafe { (self.cef_v8_value_create_double)(value) }
+    }
+    pub unsafe fn cef_v8_value_create_string(
+        &self,
+        value: *const cef_string_t,
+    ) -> *mut cef_v8_value_t {
+        unsafe { (self.cef_v8_value_create_string)(value) }
+    }
+    pub unsafe fn cef_v8_value_create_object(
+        &self,
+        accessor: *mut cef_v8_accessor_t,
+        interceptor: *mut cef_v8_interceptor_t,
+    ) -> *mut cef_v8_value_t {
+        unsafe { (self.cef_v8_value_create_object)(accessor, interceptor) }
+    }
+    pub unsafe fn cef_v8_value_create_function(
+        &self,
+        name: *const cef_string_t,
+        handler: *mut cef_v8_handler_t,
+    ) -> *mut cef_v8_value_t {
+        unsafe { (self.cef_v8_value_create_function)(name, handler) }
     }
     pub unsafe fn cef_execute_process(
         &self,

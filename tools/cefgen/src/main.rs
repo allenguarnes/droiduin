@@ -31,6 +31,7 @@ const HEADERS: &[&str] = &[
     "include/capi/cef_frame_capi.h",
     "include/capi/cef_life_span_handler_capi.h",
     "include/capi/cef_load_handler_capi.h",
+    "include/capi/cef_render_process_handler_capi.h",
     "include/capi/cef_render_handler_capi.h",
     "include/capi/cef_request_capi.h",
     "include/capi/cef_request_handler_capi.h",
@@ -38,6 +39,8 @@ const HEADERS: &[&str] = &[
     "include/capi/cef_resource_request_handler_capi.h",
     "include/capi/cef_response_capi.h",
     "include/capi/cef_task_capi.h",
+    "include/capi/cef_v8_capi.h",
+    "include/capi/cef_values_capi.h",
 ];
 
 /// Structs bound with their full layout: the ones we implement (handlers, tasks) or call.
@@ -67,6 +70,7 @@ const TYPES: &[&str] = &[
     "cef_rect_t",
     "cef_registration_t",
     "cef_render_handler_t",
+    "cef_render_process_handler_t",
     "cef_request_handler_t",
     "cef_request_t",
     "cef_resource_handler_t",
@@ -76,11 +80,15 @@ const TYPES: &[&str] = &[
     "cef_screen_info_t",
     "cef_set_cookie_callback_t",
     "cef_delete_cookies_callback_t",
+    "cef_dictionary_value_t",
     "cef_completion_callback_t",
     "cef_settings_t",
     "cef_string_list_t",
     "cef_string_utf16_t",
     "cef_task_t",
+    "cef_v8_context_t",
+    "cef_v8_handler_t",
+    "cef_v8_value_t",
     "cef_window_info_t",
 ];
 
@@ -90,6 +98,7 @@ const FUNCTIONS: &[&str] = &[
     "cef_api_version",
     "cef_browser_host_create_browser",
     "cef_cookie_manager_get_global_manager",
+    "cef_dictionary_value_create",
     "cef_execute_process",
     "cef_initialize",
     "cef_post_task",
@@ -100,6 +109,13 @@ const FUNCTIONS: &[&str] = &[
     "cef_string_userfree_utf16_free",
     "cef_string_utf16_clear",
     "cef_string_utf16_set",
+    "cef_v8_value_create_bool",
+    "cef_v8_value_create_double",
+    "cef_v8_value_create_function",
+    "cef_v8_value_create_null",
+    "cef_v8_value_create_object",
+    "cef_v8_value_create_string",
+    "cef_v8_value_create_undefined",
 ];
 
 fn main() -> ExitCode {
