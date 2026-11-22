@@ -129,7 +129,8 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
             if (child == null || mDataChanged || mAdapter == null || position >= mItemCount) {
                 return;
             }
-            if (performLongPress(child, position, mAdapter.getItemId(position))) {
+            if (performLongPress(child, position, mAdapter.getItemId(position), mMotionX,
+                    mMotionY)) {
                 mTouchMode = TOUCH_MODE_REST;
                 setPressed(false);
                 child.setPressed(false);
@@ -138,13 +139,88 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
         }
     };
 
-    boolean performLongPress(View child, int position, long id) {
+    /**
+     * AOSP: the item long-click listener, else the context menu with an
+     * {@link AdapterView.AdapterContextMenuInfo} for the item, at ({@code x}, {@code y}) in
+     * list coordinates unless they are NaN.
+     */
+    boolean performLongPress(View child, int position, long id, float x, float y) {
         boolean handled = false;
         if (mOnItemLongClickListener != null) {
             handled = mOnItemLongClickListener.onItemLongClick(this, child, position, id);
         }
+        if (!handled) {
+            mContextMenuInfo = new AdapterContextMenuInfo(child, position, id);
+            handled = Float.isNaN(x) || Float.isNaN(y) ? super.showContextMenuForChild(this)
+                    : super.showContextMenuForChild(this, x, y);
+        }
         if (handled) {
             performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        }
+        return handled;
+    }
+
+    // ---- context menus (AOSP) ----
+
+    /** The info of the item whose context menu is being built. */
+    private android.view.ContextMenu.ContextMenuInfo mContextMenuInfo;
+
+    @Override
+    protected android.view.ContextMenu.ContextMenuInfo getContextMenuInfo() {
+        return mContextMenuInfo;
+    }
+
+    @Override
+    public boolean showContextMenu() {
+        return showContextMenuInternal(0, 0, false);
+    }
+
+    @Override
+    public boolean showContextMenu(float x, float y) {
+        return showContextMenuInternal(x, y, true);
+    }
+
+    private boolean showContextMenuInternal(float x, float y, boolean useOffsets) {
+        final int position = pointToPosition((int) x, (int) y);
+        if (position != INVALID_POSITION && mAdapter != null) {
+            final long id = mAdapter.getItemId(position);
+            final View child = getChildAt(position - mFirstPosition);
+            if (child != null) {
+                mContextMenuInfo = new AdapterContextMenuInfo(child, position, id);
+                return useOffsets ? super.showContextMenuForChild(this, x, y)
+                        : super.showContextMenuForChild(this);
+            }
+        }
+        return useOffsets ? super.showContextMenu(x, y) : super.showContextMenu();
+    }
+
+    @Override
+    public boolean showContextMenuForChild(View originalView) {
+        return showContextMenuForChildInternal(originalView, 0, 0, false);
+    }
+
+    @Override
+    public boolean showContextMenuForChild(View originalView, float x, float y) {
+        return showContextMenuForChildInternal(originalView, x, y, true);
+    }
+
+    private boolean showContextMenuForChildInternal(View originalView, float x, float y,
+            boolean useOffsets) {
+        final int longPressPosition = getPositionForView(originalView);
+        if (longPressPosition < 0 || mAdapter == null) {
+            return false;
+        }
+        final long longPressId = mAdapter.getItemId(longPressPosition);
+        boolean handled = false;
+        if (mOnItemLongClickListener != null) {
+            handled = mOnItemLongClickListener.onItemLongClick(this, originalView,
+                    longPressPosition, longPressId);
+        }
+        if (!handled) {
+            final View child = getChildAt(longPressPosition - mFirstPosition);
+            mContextMenuInfo = new AdapterContextMenuInfo(child, longPressPosition, longPressId);
+            handled = useOffsets ? super.showContextMenuForChild(originalView, x, y)
+                    : super.showContextMenuForChild(originalView);
         }
         return handled;
     }

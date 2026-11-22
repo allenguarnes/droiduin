@@ -606,6 +606,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private CheckForTap mPendingCheckForTap;
     private CheckForLongPress mPendingCheckForLongPress;
     private boolean mHasPerformedLongPress;
+    /** The touch point of the long click in progress (AOSP {@code mLongClickX/Y}); NaN if none. */
+    private float mLongClickX = Float.NaN;
+    private float mLongClickY = Float.NaN;
     private boolean mIgnoreNextUpEvent;
     private int mWindowAttachCount;
     /** The observer handed out while detached; merged into the window's on attach. */
@@ -2426,6 +2429,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     static class ListenerInfo {
         OnClickListener mOnClickListener;
         OnLongClickListener mOnLongClickListener;
+        OnCreateContextMenuListener mOnCreateContextMenuListener;
         OnTouchListener mOnTouchListener;
         OnKeyListener mOnKeyListener;
         OnFocusChangeListener mOnFocusChangeListener;
@@ -2506,20 +2510,34 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return false;
     }
 
+    /** AOSP: the long-click listener, else the context menu (at the touch point if any). */
     public boolean performLongClick() {
+        return performLongClickInternal(mLongClickX, mLongClickY);
+    }
+
+    public boolean performLongClick(float x, float y) {
+        mLongClickX = x;
+        mLongClickY = y;
+        final boolean handled = performLongClick();
+        mLongClickX = Float.NaN;
+        mLongClickY = Float.NaN;
+        return handled;
+    }
+
+    private boolean performLongClickInternal(float x, float y) {
         boolean handled = false;
         final ListenerInfo li = mListenerInfo;
         if (li != null && li.mOnLongClickListener != null) {
             handled = li.mOnLongClickListener.onLongClick(View.this);
         }
+        if (!handled) {
+            final boolean isAnchored = !Float.isNaN(x) && !Float.isNaN(y);
+            handled = isAnchored ? showContextMenu(x, y) : showContextMenu();
+        }
         if (handled) {
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         }
         return handled;
-    }
-
-    public boolean performLongClick(float x, float y) {
-        return performLongClick();
     }
 
     public void playSoundEffect(int soundConstant) {
@@ -2659,11 +2677,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                         if (mPendingCheckForTap == null) {
                             mPendingCheckForTap = new CheckForTap();
                         }
+                        mPendingCheckForTap.mX = x;
+                        mPendingCheckForTap.mY = y;
                         postDelayed(mPendingCheckForTap, ViewConfiguration.getTapTimeout());
                     } else {
                         // Not inside a scrolling container, so show the feedback right away.
                         setPressed(true, x, y);
-                        checkForLongClick(ViewConfiguration.getLongPressTimeout());
+                        checkForLongClick(ViewConfiguration.getLongPressTimeout(), x, y);
                     }
                     break;
 
@@ -2703,13 +2723,16 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return false;
     }
 
-    private void checkForLongClick(long delay) {
+    /** {@code x}, {@code y}: the touch point the context menu opens at (NaN for keys). */
+    private void checkForLongClick(long delay, float x, float y) {
         if ((mViewFlags & F_LONG_CLICKABLE) == F_LONG_CLICKABLE) {
             mHasPerformedLongPress = false;
             if (mPendingCheckForLongPress == null) {
                 mPendingCheckForLongPress = new CheckForLongPress();
             }
             mPendingCheckForLongPress.mOriginalWindowAttachCount = mWindowAttachCount;
+            mPendingCheckForLongPress.mX = x;
+            mPendingCheckForLongPress.mY = y;
             postDelayed(mPendingCheckForLongPress, delay);
         }
     }
@@ -2755,23 +2778,28 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     private final class CheckForTap implements Runnable {
+        float mX;
+        float mY;
+
         @Override
         public void run() {
             mPrivateFlags &= ~PFLAG_PREPRESSED;
             setPressed(true);
             checkForLongClick(ViewConfiguration.getLongPressTimeout()
-                    - ViewConfiguration.getTapTimeout());
+                    - ViewConfiguration.getTapTimeout(), mX, mY);
         }
     }
 
     private final class CheckForLongPress implements Runnable {
         int mOriginalWindowAttachCount;
+        float mX;
+        float mY;
 
         @Override
         public void run() {
             if (isPressed() && mParent != null
                     && mOriginalWindowAttachCount == mWindowAttachCount) {
-                if (performLongClick()) {
+                if (performLongClick(mX, mY)) {
                     mHasPerformedLongPress = true;
                 }
             }
@@ -3196,7 +3224,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                         || (mViewFlags & F_LONG_CLICKABLE) == F_LONG_CLICKABLE;
                 if (clickable || (mViewFlags & F_CONTEXT_CLICKABLE) == F_CONTEXT_CLICKABLE) {
                     setPressed(true);
-                    checkForLongClick(ViewConfiguration.getLongPressTimeout());
+                    checkForLongClick(ViewConfiguration.getLongPressTimeout(), Float.NaN,
+                            Float.NaN);
                     return true;
                 }
             }
@@ -3444,8 +3473,22 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         onInitializeAccessibilityNodeInfo(info);
         return info;
     }
-    public void createContextMenu(android.view.ContextMenu p0) {
-        throw new droiduin.NotImplemented("android.view.View#createContextMenu(android.view.ContextMenu)");
+    /**
+     * AOSP: this view's items ({@link #onCreateContextMenu}, then its listener, with this
+     * view's {@link #getContextMenuInfo}), then its ancestors'.
+     */
+    public void createContextMenu(android.view.ContextMenu menu) {
+        final ContextMenu.ContextMenuInfo menuInfo = getContextMenuInfo();
+        ((com.android.internal.view.menu.MenuBuilder) menu).setCurrentMenuInfo(menuInfo);
+        onCreateContextMenu(menu);
+        final ListenerInfo li = mListenerInfo;
+        if (li != null && li.mOnCreateContextMenuListener != null) {
+            li.mOnCreateContextMenuListener.onCreateContextMenu(menu, this, menuInfo);
+        }
+        ((com.android.internal.view.menu.MenuBuilder) menu).setCurrentMenuInfo(null);
+        if (mParent != null) {
+            mParent.createContextMenu(menu);
+        }
     }
     @Deprecated public void destroyDrawingCache() {
         throw new droiduin.NotImplemented("android.view.View#destroyDrawingCache()");
@@ -3684,7 +3727,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getContentSensitivity()");
     }
     protected android.view.ContextMenu.ContextMenuInfo getContextMenuInfo() {
-        throw new droiduin.NotImplemented("android.view.View#getContextMenuInfo()");
+        return null;
     }
     public final boolean getDefaultFocusHighlightEnabled() {
         return mDefaultFocusHighlight;
@@ -4171,8 +4214,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     protected void onConfigurationChanged(android.content.res.Configuration p0) {
         throw new droiduin.NotImplemented("android.view.View#onConfigurationChanged(android.content.res.Configuration)");
     }
-    protected void onCreateContextMenu(android.view.ContextMenu p0) {
-        throw new droiduin.NotImplemented("android.view.View#onCreateContextMenu(android.view.ContextMenu)");
+    protected void onCreateContextMenu(android.view.ContextMenu menu) {
     }
     public android.view.inputmethod.InputConnection onCreateInputConnection(android.view.inputmethod.EditorInfo p0) {
         throw new droiduin.NotImplemented("android.view.View#onCreateInputConnection(android.view.inputmethod.EditorInfo)");
@@ -4750,8 +4792,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setOnContextClickListener(android.view.View.OnContextClickListener p0) {
         throw new droiduin.NotImplemented("android.view.View#setOnContextClickListener(android.view.View.OnContextClickListener)");
     }
-    public void setOnCreateContextMenuListener(android.view.View.OnCreateContextMenuListener p0) {
-        throw new droiduin.NotImplemented("android.view.View#setOnCreateContextMenuListener(android.view.View.OnCreateContextMenuListener)");
+    public void setOnCreateContextMenuListener(OnCreateContextMenuListener l) {
+        if (!isLongClickable()) {
+            setLongClickable(true);
+        }
+        getListenerInfo().mOnCreateContextMenuListener = l;
     }
     public void setOnDragListener(android.view.View.OnDragListener p0) {
         throw new droiduin.NotImplemented("android.view.View#setOnDragListener(android.view.View.OnDragListener)");
@@ -4952,10 +4997,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         setTranslationZ(p0 - mElevation);
     }
     public boolean showContextMenu() {
-        throw new droiduin.NotImplemented("android.view.View#showContextMenu()");
+        return getParent() != null && getParent().showContextMenuForChild(this);
     }
-    public boolean showContextMenu(float p0, float p1) {
-        throw new droiduin.NotImplemented("android.view.View#showContextMenu(float,float)");
+
+    /** At ({@code x}, {@code y}) in this view's coordinates. */
+    public boolean showContextMenu(float x, float y) {
+        return getParent() != null && getParent().showContextMenuForChild(this, x, y);
     }
     public android.view.ActionMode startActionMode(android.view.ActionMode.Callback p0) {
         throw new droiduin.NotImplemented("android.view.View#startActionMode(android.view.ActionMode.Callback)");

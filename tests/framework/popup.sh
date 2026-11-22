@@ -7,7 +7,9 @@
 #    real pointer and keyboard input: the AlertDialog (a toplevel transient for the Activity)
 #    opens, OK is clicked, it opens again and Escape cancels it; the PopupMenu (an xdg_popup
 #    with a grab) opens below its anchor and an item is clicked, then it opens again and
-#    Escape dismisses it; the PopupWindow opens and a click outside it dismisses it; the
+#    Escape dismisses it; the PopupWindow opens and a click outside it dismisses it; a
+#    long-press on a list row opens its context menu at the pointer, an item is picked
+#    (AdapterContextMenuInfo of the row), then another row's menu is dismissed by Escape; the
 #    Toast appears near the bottom and goes away after LENGTH_SHORT (2 s). Each step is
 #    checked in the app's log and in screenshots by pixel probes.
 # 3. Live again with the dialog opened from onCreate: it must wait for the Activity window
@@ -71,7 +73,9 @@ java "$root/Probe.java" "$root/dialog-headless.png" 60 380 "#ffffff" 4 51 393 "#
 # Buttons (200x56 dp at density 1, inset 4 dp): Dialog (124,52), Menu (124,132),
 # Popup (124,212), Toast (124,292). Dialog OK is at (347,500). The menu opens below the
 # Menu button with Alpha, Beta, Gamma at y 185, 232, 280. The PopupWindow (200x100 dp, green)
-# opens below the Popup button. The toast's text is centered near the bottom (y 830).
+# opens below the Popup button. The list's rows Two and Three are at y 416 and 466; a
+# long-press opens the context menu at the pointer (header, then Edit at y 488 and Delete at
+# 536). The toast's text is centered near the bottom (y 830).
 cat > "$root/steps" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000
 move 300 700
@@ -118,6 +122,26 @@ click 350 700
 wait-log "^D/Popup: popup dismissed"
 wait 300
 expect-pixel 100 330 #fafafa 4
+down 100 416
+wait 900
+up
+wait-log "^D/Popup: context menu for 1"
+wait 500
+screenshot $root/context.png
+expect-pixel 120 487 #212121 40
+click 140 536
+wait-log "^D/Popup: context Delete position=1 id=1 target=Two"
+wait-log "^D/Popup: context menu closed"
+wait 300
+expect-pixel 120 487 #fafafa 4
+down 100 466
+wait 900
+up
+wait-log "^D/Popup: context menu for 2"
+wait 500
+key Escape
+wait-log "^D/Popup: context menu closed"
+wait 300
 click 124 292
 wait-log "^D/Popup: toast shown"
 wait 500
@@ -153,13 +177,13 @@ target/debug/wl-inject --size 420x900 --log "$early" --script "$root/steps-early
     -J-Ddroiduin.density=1 -J-Dpopup.dialog=1 "$apk" || fail "early dialog" "$early"
 cat "$early" >> "$log"
 
-if grep -q 'NotImplemented\|^Exception in thread' "$log"; then
+if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
-    grep -B2 -A6 'NotImplemented\|^Exception in thread' "$log" >&2
+    grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log" >&2
     exit 1
 fi
 # LENGTH_SHORT is 2 s; allow for the frame and log latency.
 shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
 [ "$shown" -ge 1900 ] && [ "$shown" -le 2600 ] || fail "toast shown for $shown ms" "$log"
 echo "ok: popup (headless dialog snapshot; dialog OK/Escape, menu item/Escape, popup outside" \
-    "click, toast ${shown} ms; dialog from onCreate)"
+    "click, context menu item/Escape, toast ${shown} ms; dialog from onCreate)"

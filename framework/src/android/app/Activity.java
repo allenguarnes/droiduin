@@ -29,7 +29,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#clearOverrideActivityTransition(int)");
     }
     public void closeContextMenu() {
-        throw new droiduin.NotImplemented("android.app.Activity#closeContextMenu()");
+        getWindow().closePanel(android.view.Window.FEATURE_CONTEXT_MENU);
     }
     public void closeOptionsMenu() {
         mWindow.closePanel(android.view.Window.FEATURE_OPTIONS_PANEL);
@@ -335,7 +335,6 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return false;
     }
     public void onContextMenuClosed(android.view.Menu p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onContextMenuClosed(android.view.Menu)");
     }
     protected void onCreate(android.os.Bundle savedInstanceState) {
         dispatch(CREATED, savedInstanceState);
@@ -345,7 +344,6 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         onCreate(savedInstanceState);
     }
     public void onCreateContextMenu(android.view.ContextMenu p0, android.view.View p1, android.view.ContextMenu.ContextMenuInfo p2) {
-        throw new droiduin.NotImplemented("android.app.Activity#onCreateContextMenu(android.view.ContextMenu,android.view.View,android.view.ContextMenu.ContextMenuInfo)");
     }
     public CharSequence onCreateDescription() {
         throw new droiduin.NotImplemented("android.app.Activity#onCreateDescription()");
@@ -465,6 +463,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void onPanelClosed(int p0, android.view.Menu p1) {
         if (p0 == android.view.Window.FEATURE_OPTIONS_PANEL) {
             onOptionsMenuClosed(p1);
+        } else if (p0 == android.view.Window.FEATURE_CONTEXT_MENU) {
+            onContextMenuClosed(p1);
         }
     }
     protected void onPause() {
@@ -615,7 +615,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#onWindowStartingActionMode(android.view.ActionMode.Callback,int)");
     }
     public void openContextMenu(android.view.View p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#openContextMenu(android.view.View)");
+        p0.showContextMenu();
     }
     public void openOptionsMenu() {
         mWindow.openPanel(android.view.Window.FEATURE_OPTIONS_PANEL, null);
@@ -647,7 +647,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         }
     }
     public void registerForContextMenu(android.view.View p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#registerForContextMenu(android.view.View)");
+        p0.setOnCreateContextMenuListener(this);
     }
     public void registerScreenCaptureCallback(java.util.concurrent.Executor p0, android.app.Activity.ScreenCaptureCallback p1) {
         throw new droiduin.NotImplemented("android.app.Activity#registerScreenCaptureCallback(java.util.concurrent.Executor,android.app.Activity.ScreenCaptureCallback)");
@@ -970,7 +970,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         }
     }
     public void unregisterForContextMenu(android.view.View p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#unregisterForContextMenu(android.view.View)");
+        p0.setOnCreateContextMenuListener(null);
     }
     public void unregisterScreenCaptureCallback(android.app.Activity.ScreenCaptureCallback p0) {
         throw new droiduin.NotImplemented("android.app.Activity#unregisterScreenCaptureCallback(android.app.Activity.ScreenCaptureCallback)");

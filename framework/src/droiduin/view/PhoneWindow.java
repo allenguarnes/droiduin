@@ -42,6 +42,8 @@ public final class PhoneWindow extends Window {
     private android.widget.TextView mTitleView;
     private CharSequence mTitle;
     private com.android.internal.view.menu.MenuPopupHelper mOptionsPanel;
+    private com.android.internal.view.menu.ContextMenuBuilder mContextMenu;
+    private com.android.internal.view.menu.MenuPopupHelper mContextMenuHelper;
     private int mStatusBarColor;
     private int mNavigationBarColor;
     private int mNavigationBarDividerColor;
@@ -399,6 +401,7 @@ public final class PhoneWindow extends Window {
     @Override
     public void closeAllPanels() {
         closePanel(FEATURE_OPTIONS_PANEL);
+        closePanel(FEATURE_CONTEXT_MENU);
     }
 
     @Override
@@ -408,7 +411,61 @@ public final class PhoneWindow extends Window {
     public void closePanel(int featureId) {
         if (featureId == FEATURE_OPTIONS_PANEL && mOptionsPanel != null) {
             mOptionsPanel.dismiss();
+        } else if (featureId == FEATURE_CONTEXT_MENU && mContextMenuHelper != null) {
+            mContextMenuHelper.dismiss();
         }
+    }
+
+    /**
+     * AOSP {@code DecorView.showContextMenuForChildInternal}: {@code originalView} and its
+     * ancestors fill the window's context menu, shown as a popup at ({@code x}, {@code y}) in
+     * the view's coordinates, or at its top-left corner when they are NaN (AOSP shows a dialog
+     * then). Picks go to the callback as {@code FEATURE_CONTEXT_MENU}, which is told when the
+     * menu closes.
+     */
+    boolean showContextMenu(View originalView, float x, float y) {
+        if (mContextMenuHelper != null) {
+            mContextMenuHelper.dismiss();
+            mContextMenuHelper = null;
+        }
+        final Callback cb = getCallback();
+        if (mContextMenu == null) {
+            mContextMenu = new com.android.internal.view.menu.ContextMenuBuilder(getContext());
+            mContextMenu.setCallback(new com.android.internal.view.menu.MenuBuilder.Callback() {
+                @Override
+                public boolean onMenuItemSelected(com.android.internal.view.menu.MenuBuilder m,
+                        android.view.MenuItem item) {
+                    final Callback c = getCallback();
+                    return c != null && c.onMenuItemSelected(FEATURE_CONTEXT_MENU, item);
+                }
+
+                @Override
+                public void onMenuModeChange(com.android.internal.view.menu.MenuBuilder m) {
+                }
+            });
+        } else {
+            mContextMenu.clearAll();
+        }
+        final boolean anchored = !Float.isNaN(x) && !Float.isNaN(y);
+        final com.android.internal.view.menu.ContextMenuBuilder menu = mContextMenu;
+        final com.android.internal.view.menu.MenuPopupHelper helper = menu.showPopup(
+                getContext(), originalView, anchored ? x : 0, anchored ? y : 0);
+        if (helper == null) {
+            return false;
+        }
+        helper.setOnDismissListener(new android.widget.PopupWindow.OnDismissListener() {
+            @Override
+            public void onDismiss() {
+                if (mContextMenuHelper == helper) {
+                    mContextMenuHelper = null;
+                }
+                if (cb != null) {
+                    cb.onPanelClosed(FEATURE_CONTEXT_MENU, menu);
+                }
+            }
+        });
+        mContextMenuHelper = helper;
+        return true;
     }
 
     @Override

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Four 200x56 dp buttons, 24 dp apart, from the top left at (24, 24) dp. -->
+<!-- Four 200x56 dp buttons, 24 dp apart, from the top left at (24, 24) dp, then a list
+     registered for context menus (48 dp rows from y 344 dp). -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -32,4 +33,10 @@
         android:layout_height="56dp"
         android:layout_marginTop="24dp"
         android:text="Toast" />
+
+    <ListView
+        android:id="@+id/list"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="24dp" />
 </LinearLayout>

@@ -75,6 +75,17 @@ public final class DecorView extends FrameLayout {
         c.mHiddenTypes = (c.mHiddenTypes & ~WindowInsets.Type.systemBars()) | hidden;
     }
 
+    /** AOSP: the window opens a context menu for any view in it, as a popup. */
+    @Override
+    public boolean showContextMenuForChild(android.view.View originalView) {
+        return mWindow.showContextMenu(originalView, Float.NaN, Float.NaN);
+    }
+
+    @Override
+    public boolean showContextMenuForChild(android.view.View originalView, float x, float y) {
+        return mWindow.showContextMenu(originalView, x, y);
+    }
+
     @Override
     public WindowInsetsController getWindowInsetsController() {
         return mWindow.mInsetsController;

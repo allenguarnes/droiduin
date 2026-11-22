@@ -8,9 +8,14 @@ import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.ContextMenu;
 import android.view.Gravity;
+import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.ListView;
 import android.widget.PopupMenu;
 import android.widget.PopupWindow;
 import android.widget.TextView;
@@ -18,8 +23,8 @@ import android.widget.Toast;
 
 /**
  * Sub-window test app: the buttons open an AlertDialog, a PopupMenu, a PopupWindow and a
- * Toast, and every outcome is logged with tag "Popup" (dismissals numbered, the toast's time
- * on screen in ms). With -Dpopup.dialog=1 the dialog opens from onCreate (for headless
+ * Toast, and a list's rows have a context menu (long-press); every outcome is logged with tag
+ * "Popup" (dismissals numbered, the toast's time on screen in ms). With -Dpopup.dialog=1 the dialog opens from onCreate (for headless
  * snapshots).
  */
 public class MainActivity extends Activity {
@@ -56,9 +61,36 @@ public class MainActivity extends Activity {
                 showToast();
             }
         });
+        ListView list = findViewById(R.id.list);
+        list.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1,
+                new String[] {"One", "Two", "Three"}));
+        registerForContextMenu(list);
         if (System.getProperty("popup.dialog") != null) {
             showDialog();
         }
+    }
+
+    @Override
+    public void onCreateContextMenu(ContextMenu menu, View v, ContextMenu.ContextMenuInfo info) {
+        AdapterView.AdapterContextMenuInfo item = (AdapterView.AdapterContextMenuInfo) info;
+        menu.setHeaderTitle("Row " + item.position);
+        menu.add(Menu.NONE, 1, Menu.NONE, "Edit");
+        menu.add(Menu.NONE, 2, Menu.NONE, "Delete");
+        Log.d(TAG, "context menu for " + item.position);
+    }
+
+    @Override
+    public boolean onContextItemSelected(MenuItem item) {
+        AdapterView.AdapterContextMenuInfo info =
+                (AdapterView.AdapterContextMenuInfo) item.getMenuInfo();
+        Log.d(TAG, "context " + item.getTitle() + " position=" + info.position + " id="
+                + info.id + " target=" + ((TextView) info.targetView).getText());
+        return true;
+    }
+
+    @Override
+    public void onContextMenuClosed(Menu menu) {
+        Log.d(TAG, "context menu closed");
     }
 
     private void showDialog() {
