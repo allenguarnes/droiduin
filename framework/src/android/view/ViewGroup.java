@@ -2566,8 +2566,12 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     public android.animation.LayoutTransition getLayoutTransition() {
         return mTransition;
     }
+    @Override
     public android.view.ViewGroupOverlay getOverlay() {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#getOverlay()");
+        if (mOverlay == null) {
+            mOverlay = new ViewGroupOverlay(getContext(), this);
+        }
+        return (ViewGroupOverlay) mOverlay;
     }
     @Deprecated public int getPersistentDrawingCache() {
         throw new droiduin.NotImplemented("android.view.ViewGroup#getPersistentDrawingCache()");

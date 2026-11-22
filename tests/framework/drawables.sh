@@ -17,7 +17,8 @@
 # decode, cache, bitmap replay and canvas batch timings.
 # offsets, then re-recorded alone, then discarded; view trees drawn the same way: custom child
 # drawing order and Z order (pixels and tap hit-testing), clip to a round-rect outline,
-# foreground gravity (a color without intrinsic height under fill_horizontal|top), and
+# foreground gravity (a color without intrinsic height under fill_horizontal|top), view
+# overlays (a drawable and a view above a group's children, a plain view's drawable, clear), and
 # elevation shadows (darker below the card than above it; shadow colors), render node
 # shadows only inside Canvas.enableZ, and a view blurred by a RenderEffect. Prints the cost of
 # ten elevated cards. Prints the app's decode, cache and bitmap
@@ -107,6 +108,7 @@ D/Drawables: levels rotate from=0.0 to=180.0 pivot=0.5,0.5 rel=true,true 0=rb 50
 D/Drawables: levels clip ClipDrawable 0=00 5000=g0 10000=gg
 D/Drawables: levels scale ScaleDrawable 0=00 5000=g0 10000=gg
 D/Drawables: levels list LevelListDrawable 0=r 3=g 7=0 15=b 21=0 built=rb0 current=true
+D/Drawables: overlay same=true moved=true invalidations=2 callback=true
 D/Drawables: probe order reversed = ffff0000
 D/Drawables: probe order z = ff00ff00
 D/Drawables: order tap reversed=red z=green
@@ -114,6 +116,11 @@ D/Drawables: probe outline clip corner = ffffffff
 D/Drawables: probe outline clip center = ff0000ff
 D/Drawables: probe foreground top gravity = ff0000ff
 D/Drawables: probe foreground fill = ffffffff
+D/Drawables: probe overlay drawable = ffff0000
+D/Drawables: probe overlay view = ff00ff00
+D/Drawables: probe overlay on view = ffff0000
+D/Drawables: probe overlay view content = ffffff00
+D/Drawables: probe overlay cleared = ff0000ff
 D/Drawables: shadow below darker=true above shaded=true far clear=true card=ffffffff gray=true
 D/Drawables: shadow colored red=true
 D/Drawables: node shadow accelerated=true outside z=ffffffff in z darker=true
