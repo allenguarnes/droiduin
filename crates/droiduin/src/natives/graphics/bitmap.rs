@@ -16,7 +16,7 @@ use jni::objects::{JByteArray, JClass, JIntArray};
 use jni::sys::{jboolean, jbyteArray, jint, jlong};
 use skia_safe::codec::codecs::Decoder;
 use skia_safe::codec::{
-    bmp_decoder, gif_decoder, ico_decoder, jpeg_decoder, png_decoder, wbmp_decoder,
+    bmp_decoder, gif_decoder, ico_decoder, jpeg_decoder, png_decoder, wbmp_decoder, webp_decoder,
 };
 use skia_safe::{
     AlphaType, Bitmap, Codec, Color, ColorType, Data, FilterMode, IRect, ISize, Image, ImageInfo,
@@ -120,7 +120,7 @@ impl Decoded {
     }
 }
 
-fn decoders() -> [Decoder; 6] {
+fn decoders() -> [Decoder; 7] {
     [
         png_decoder::decoder(),
         jpeg_decoder::decoder(),
@@ -128,6 +128,7 @@ fn decoders() -> [Decoder; 6] {
         gif_decoder::decoder(),
         ico_decoder::decoder(),
         wbmp_decoder::decoder(),
+        webp_decoder::decoder(),
     ]
 }
 
@@ -575,6 +576,9 @@ mod tests {
         let jpeg = encoded(8, 8, Color::BLUE, EncodedImageFormat::JPEG);
         let d = decode(&jpeg, 0, 0, false, false).expect("JPEG decoder present");
         assert_eq!((d.width, d.height, d.opaque), (8, 8, true));
+        let webp = encoded(8, 8, Color::BLUE, EncodedImageFormat::WEBP);
+        let d = decode(&webp, 0, 0, false, false).expect("WebP decoder present");
+        assert_eq!((d.width, d.height), (8, 8));
     }
 
     #[test]
