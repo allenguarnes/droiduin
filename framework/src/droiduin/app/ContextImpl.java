@@ -11,7 +11,7 @@ import java.io.File;
  * services other than the {@code LayoutInflater}, {@code WindowManager}, the clipboard, the
  * (disabled) accessibility manager, the in-process job scheduler, an inert (disabled) Wi-Fi
  * manager, the activity manager, in-process alarms, an inert (always connected)
- * connectivity manager and desktop notifications are not available yet ({@link #getSystemService} returns null).
+ * connectivity manager, an inert (unmanaged) device policy manager and desktop notifications are not available yet ({@link #getSystemService} returns null).
  * Broadcasts and services stay in the process ({@link Broadcasts}, {@link Services}).
  * Resources load lazily on first use and are shared by every context of the app. Members
  * without a body here throw {@link droiduin.NotImplemented}.
@@ -639,6 +639,8 @@ public final class ContextImpl extends Context {
         }
         if (TELECOM_SERVICE.equals(name)) {
             return android.telecom.TelecomManager.get();
+        if (DEVICE_POLICY_SERVICE.equals(name)) {
+            return android.app.admin.DevicePolicyManager.get();
         }
         return USER_SERVICE.equals(name) ? android.os.UserManager.get() : null;
     }
@@ -692,6 +694,8 @@ public final class ContextImpl extends Context {
         }
         if (serviceClass == android.telecom.TelecomManager.class) {
             return TELECOM_SERVICE;
+        if (serviceClass == android.app.admin.DevicePolicyManager.class) {
+            return DEVICE_POLICY_SERVICE;
         }
         return serviceClass == android.content.ClipboardManager.class ? CLIPBOARD_SERVICE : null;
     }

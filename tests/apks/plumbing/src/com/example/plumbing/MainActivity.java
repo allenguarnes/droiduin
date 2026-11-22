@@ -214,6 +214,7 @@ public class MainActivity extends Activity {
         longColors();
         telephony();
         files();
+        services2();
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
 
@@ -1249,6 +1250,25 @@ public class MainActivity extends Activity {
                 + android.telephony.SubscriptionManager.getDefaultDataSubscriptionId()
                 + " from=" + (android.telephony.SubscriptionManager.from(this) == sm)
                 + " dialer=" + tc.getDefaultDialerPackage() + " inCall=" + tc.isInCall());
+    // ---- more system services ----
+
+    private void services2() {
+        StringBuilder sb = new StringBuilder("services2");
+        android.app.admin.DevicePolicyManager dpm = (android.app.admin.DevicePolicyManager)
+                getSystemService(DEVICE_POLICY_SERVICE);
+        ComponentName admin = new ComponentName(this, MainActivity.class);
+        sb.append(" admin same=")
+                .append(dpm == getSystemService(android.app.admin.DevicePolicyManager.class))
+                .append(" active=").append(dpm.isAdminActive(admin))
+                .append(" admins=").append(dpm.getActiveAdmins())
+                .append(" camera=").append(dpm.getCameraDisabled(null))
+                .append(" encryption=").append(dpm.getStorageEncryptionStatus())
+                .append(" owner=").append(dpm.isDeviceOwnerApp(getPackageName())).append(',')
+                .append(dpm.isProfileOwnerApp(getPackageName()))
+                .append(" quality=").append(dpm.getPasswordQuality(admin));
+        Log.d(TAG, sb.toString());
+    }
+
     // ---- app private files ----
 
     private void files() {
