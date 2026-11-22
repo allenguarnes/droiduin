@@ -197,7 +197,7 @@ unsafe extern "C" fn b_dl_iterate_phdr(cb: PhdrCallback, data: *mut c_void) -> c
             phnum: lib.phdrs.len() as u16,
             adds: 0,
             subs: 0,
-            tls_modid: 0,
+            tls_modid: lib.tls_module,
             tls_data: ptr::null_mut(),
         };
         // SAFETY: per the contract.

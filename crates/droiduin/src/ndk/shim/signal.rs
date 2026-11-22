@@ -1,0 +1,499 @@
+//! Signals with bionic's `sigset_t`: one `unsigned long` (64 signals) on LP64, where glibc's
+//! is 128 bytes. The set operations work on the bionic word directly; everything that
+//! passes a set to the kernel or glibc widens it (the kernel only reads 8 bytes anyway) and
+//! narrows what comes back. Bionic's LP64 `struct sigaction` is
+//! `{int sa_flags; handler; sigset_t sa_mask; sa_restorer}` (32 bytes), glibc's
+//! `{handler; sigset_t sa_mask; int sa_flags; sa_restorer}` (152). The `*64` variants (API
+//! 28) are the same functions on LP64.
+//!
+//! `sigjmp_buf` is 96 bytes on bionic x86_64, the 88-byte `jmp_buf` plus one word. glibc's
+//! `_setjmp` uses its first 68 bytes (registers, then a zero "mask saved" flag that glibc's
+//! `longjmp` reads), so our `sigsetjmp` keeps its own flag at byte 68 and the mask at 72,
+//! and `siglongjmp` restores the mask before jumping through glibc's `longjmp`. Bionic's
+//! `setjmp` (no mask saving here, as before) clears the flag so `longjmp` works on every
+//! buffer.
+//!
+//! Spec references: bionic `libc/include/bits/signal_types.h`, `signal.h`, `setjmp.h`,
+//! kernel `asm/signal.h` (x86_64 `sigset_t`) @ android-15.0.0_r36.
+
+use std::ffi::{c_int, c_void};
+
+use ::libc::{sigset_t, timespec};
+
+type Set = u64;
+
+const SA_RESTORER: c_int = 0x0400_0000;
+
+/// Bionic's LP64 `struct sigaction`.
+#[repr(C)]
+struct Sigaction {
+    flags: c_int,
+    handler: usize,
+    mask: Set,
+    restorer: usize,
+}
+
+pub(super) fn lookup(name: &[u8]) -> Option<usize> {
+    Some(match name {
+        b"sigemptyset" | b"sigemptyset64" => emptyset as *const () as usize,
+        b"sigfillset" | b"sigfillset64" => fillset as *const () as usize,
+        b"sigaddset" | b"sigaddset64" => addset as *const () as usize,
+        b"sigdelset" | b"sigdelset64" => delset as *const () as usize,
+        b"sigismember" | b"sigismember64" => ismember as *const () as usize,
+        b"sigaction" | b"sigaction64" => sigaction as *const () as usize,
+        b"sigprocmask" | b"sigprocmask64" => sigprocmask as *const () as usize,
+        b"pthread_sigmask" | b"pthread_sigmask64" => pthread_sigmask as *const () as usize,
+        b"sigsuspend" | b"sigsuspend64" => sigsuspend as *const () as usize,
+        b"sigpending" | b"sigpending64" => sigpending as *const () as usize,
+        b"sigwait" | b"sigwait64" => sigwait as *const () as usize,
+        b"sigwaitinfo" | b"sigwaitinfo64" => sigwaitinfo as *const () as usize,
+        b"sigtimedwait" | b"sigtimedwait64" => sigtimedwait as *const () as usize,
+        b"signalfd" => signalfd as *const () as usize,
+        b"ppoll" | b"ppoll64" => ppoll as *const () as usize,
+        b"pselect" | b"pselect64" => pselect as *const () as usize,
+        b"epoll_pwait" | b"epoll_pwait64" => epoll_pwait as *const () as usize,
+        b"setjmp" | b"_setjmp" => droiduin_ndk_setjmp as *const () as usize,
+        b"sigsetjmp" => droiduin_ndk_sigsetjmp as *const () as usize,
+        b"longjmp" | b"siglongjmp" | b"_longjmp" => droiduin_ndk_siglongjmp as *const () as usize,
+        _ => return None,
+    })
+}
+
+fn set_errno(e: c_int) -> c_int {
+    // SAFETY: the calling thread's errno.
+    unsafe { *::libc::__errno_location() = e };
+    -1
+}
+
+/// The bit of signal `sig` (1..=64), or EINVAL.
+fn bit(sig: c_int) -> Result<Set, c_int> {
+    if (1..=64).contains(&sig) {
+        Ok(1 << (sig - 1))
+    } else {
+        Err(set_errno(::libc::EINVAL))
+    }
+}
+
+/// # Safety
+/// `set` is null or a bionic `sigset_t`.
+unsafe fn with_set(set: *mut Set, f: impl FnOnce(&mut Set) -> c_int) -> c_int {
+    // SAFETY: per the contract.
+    match unsafe { set.as_mut() } {
+        Some(s) => f(s),
+        None => set_errno(::libc::EINVAL),
+    }
+}
+
+unsafe extern "C" fn emptyset(set: *mut Set) -> c_int {
+    // SAFETY: the caller's set.
+    unsafe {
+        with_set(set, |s| {
+            *s = 0;
+            0
+        })
+    }
+}
+
+unsafe extern "C" fn fillset(set: *mut Set) -> c_int {
+    // SAFETY: the caller's set.
+    unsafe {
+        with_set(set, |s| {
+            *s = !0;
+            0
+        })
+    }
+}
+
+unsafe extern "C" fn addset(set: *mut Set, sig: c_int) -> c_int {
+    // SAFETY: the caller's set.
+    unsafe {
+        with_set(set, |s| match bit(sig) {
+            Ok(b) => {
+                *s |= b;
+                0
+            }
+            Err(e) => e,
+        })
+    }
+}
+
+unsafe extern "C" fn delset(set: *mut Set, sig: c_int) -> c_int {
+    // SAFETY: the caller's set.
+    unsafe {
+        with_set(set, |s| match bit(sig) {
+            Ok(b) => {
+                *s &= !b;
+                0
+            }
+            Err(e) => e,
+        })
+    }
+}
+
+unsafe extern "C" fn ismember(set: *const Set, sig: c_int) -> c_int {
+    // SAFETY: the caller's set.
+    unsafe {
+        with_set(set.cast_mut(), |s| match bit(sig) {
+            Ok(b) => (*s & b != 0) as c_int,
+            Err(e) => e,
+        })
+    }
+}
+
+/// A bionic set widened to glibc's.
+fn wide(set: Set) -> sigset_t {
+    // SAFETY: sigset_t is plain bytes; zero is the empty set.
+    let mut w: sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: glibc's sigset_t starts with the kernel's 64-bit word.
+    unsafe { *(&raw mut w).cast::<Set>() = set };
+    w
+}
+
+/// glibc's set narrowed to bionic's.
+fn narrow(set: &sigset_t) -> Set {
+    // SAFETY: as in `wide`.
+    unsafe { *std::ptr::from_ref(set).cast::<Set>() }
+}
+
+/// `set` widened, or null for null.
+///
+/// # Safety
+/// `set` is null or a bionic set.
+unsafe fn wide_ptr(set: *const Set, out: &mut sigset_t) -> *const sigset_t {
+    if set.is_null() {
+        return std::ptr::null();
+    }
+    // SAFETY: per the contract.
+    *out = wide(unsafe { *set });
+    out
+}
+
+/// # Safety
+/// `act`/`old` are null or bionic `struct sigaction`s.
+unsafe extern "C" fn sigaction(sig: c_int, act: *const Sigaction, old: *mut Sigaction) -> c_int {
+    // SAFETY: zeroed is a valid glibc sigaction.
+    let mut g_act: ::libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    let mut g_old: ::libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: per the contract.
+    let act = unsafe { act.as_ref() };
+    if let Some(a) = act {
+        g_act.sa_sigaction = a.handler;
+        g_act.sa_mask = wide(a.mask);
+        // glibc installs its own restorer and sets SA_RESTORER itself.
+        g_act.sa_flags = a.flags & !SA_RESTORER;
+    }
+    // SAFETY: valid glibc structs or null.
+    let r = unsafe {
+        ::libc::sigaction(
+            sig,
+            act.map_or(std::ptr::null(), |_| &g_act),
+            if old.is_null() {
+                std::ptr::null_mut()
+            } else {
+                &mut g_old
+            },
+        )
+    };
+    // SAFETY: per the contract.
+    if let (0, Some(o)) = (r, unsafe { old.as_mut() }) {
+        *o = Sigaction {
+            flags: g_old.sa_flags,
+            handler: g_old.sa_sigaction,
+            mask: narrow(&g_old.sa_mask),
+            restorer: g_old.sa_restorer.map_or(0, |f| f as usize),
+        };
+    }
+    r
+}
+
+/// # Safety
+/// `set`/`old` are null or bionic sets.
+unsafe extern "C" fn sigprocmask(how: c_int, set: *const Set, old: *mut Set) -> c_int {
+    // SAFETY: per the contract.
+    let r = unsafe { pthread_sigmask(how, set, old) };
+    if r == 0 { 0 } else { set_errno(r) }
+}
+
+/// # Safety
+/// As [`sigprocmask`]; returns an error number.
+unsafe extern "C" fn pthread_sigmask(how: c_int, set: *const Set, old: *mut Set) -> c_int {
+    // SAFETY: zeroed is the empty set.
+    let (mut s, mut o): (sigset_t, sigset_t) = unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+    // SAFETY: per the contract.
+    let sp = unsafe { wide_ptr(set, &mut s) };
+    let op = if old.is_null() {
+        std::ptr::null_mut()
+    } else {
+        &raw mut o
+    };
+    // SAFETY: glibc sets or null.
+    let r = unsafe { ::libc::pthread_sigmask(how, sp, op) };
+    if r == 0 && !old.is_null() {
+        // SAFETY: per the contract.
+        unsafe { *old = narrow(&o) };
+    }
+    r
+}
+
+/// # Safety
+/// `mask` is a bionic set.
+unsafe extern "C" fn sigsuspend(mask: *const Set) -> c_int {
+    // SAFETY: zeroed is the empty set; per the contract.
+    unsafe {
+        let mut s = std::mem::zeroed();
+        ::libc::sigsuspend(wide_ptr(mask, &mut s))
+    }
+}
+
+/// # Safety
+/// `out` is a bionic set.
+unsafe extern "C" fn sigpending(out: *mut Set) -> c_int {
+    // SAFETY: zeroed is the empty set.
+    let mut s: sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: a glibc set.
+    let r = unsafe { ::libc::sigpending(&mut s) };
+    if r == 0 {
+        // SAFETY: per the contract.
+        unsafe {
+            with_set(out, |o| {
+                *o = narrow(&s);
+                0
+            })
+        }
+    } else {
+        r
+    }
+}
+
+/// # Safety
+/// `set` is a bionic set, `sig` writable.
+unsafe extern "C" fn sigwait(set: *const Set, sig: *mut c_int) -> c_int {
+    // SAFETY: zeroed is the empty set; per the contract.
+    unsafe {
+        let mut s = std::mem::zeroed();
+        ::libc::sigwait(wide_ptr(set, &mut s), sig)
+    }
+}
+
+/// # Safety
+/// `set` is a bionic set; `info` null or a `siginfo_t` (the kernel's layout on both).
+unsafe extern "C" fn sigwaitinfo(set: *const Set, info: *mut ::libc::siginfo_t) -> c_int {
+    // SAFETY: zeroed is the empty set; per the contract.
+    unsafe {
+        let mut s = std::mem::zeroed();
+        ::libc::sigwaitinfo(wide_ptr(set, &mut s), info)
+    }
+}
+
+/// # Safety
+/// As [`sigwaitinfo`]; `ts` null or a timespec.
+unsafe extern "C" fn sigtimedwait(
+    set: *const Set,
+    info: *mut ::libc::siginfo_t,
+    ts: *const timespec,
+) -> c_int {
+    // SAFETY: zeroed is the empty set; per the contract.
+    unsafe {
+        let mut s = std::mem::zeroed();
+        ::libc::sigtimedwait(wide_ptr(set, &mut s), info, ts)
+    }
+}
+
+/// # Safety
+/// `mask` is a bionic set.
+unsafe extern "C" fn signalfd(fd: c_int, mask: *const Set, flags: c_int) -> c_int {
+    // SAFETY: zeroed is the empty set; per the contract.
+    unsafe {
+        let mut s = std::mem::zeroed();
+        ::libc::signalfd(fd, wide_ptr(mask, &mut s), flags)
+    }
+}
+
+/// # Safety
+/// As `ppoll`, with a bionic set (or null).
+unsafe extern "C" fn ppoll(
+    fds: *mut ::libc::pollfd,
+    n: ::libc::nfds_t,
+    ts: *const timespec,
+    mask: *const Set,
+) -> c_int {
+    // SAFETY: zeroed is the empty set; per the contract.
+    unsafe {
+        let mut s = std::mem::zeroed();
+        ::libc::ppoll(fds, n, ts, wide_ptr(mask, &mut s))
+    }
+}
+
+/// # Safety
+/// As `pselect`, with a bionic set (or null).
+unsafe extern "C" fn pselect(
+    n: c_int,
+    r: *mut ::libc::fd_set,
+    w: *mut ::libc::fd_set,
+    e: *mut ::libc::fd_set,
+    ts: *const timespec,
+    mask: *const Set,
+) -> c_int {
+    // SAFETY: zeroed is the empty set; per the contract.
+    unsafe {
+        let mut s = std::mem::zeroed();
+        ::libc::pselect(n, r, w, e, ts, wide_ptr(mask, &mut s))
+    }
+}
+
+/// # Safety
+/// As `epoll_pwait`, with a bionic set (or null).
+unsafe extern "C" fn epoll_pwait(
+    fd: c_int,
+    events: *mut ::libc::epoll_event,
+    max: c_int,
+    timeout: c_int,
+    mask: *const Set,
+) -> c_int {
+    // SAFETY: zeroed is the empty set; per the contract.
+    unsafe {
+        let mut s = std::mem::zeroed();
+        ::libc::epoll_pwait(fd, events, max, timeout, wide_ptr(mask, &mut s))
+    }
+}
+
+unsafe extern "C" {
+    fn _setjmp(env: *mut c_void) -> c_int;
+    fn longjmp(env: *mut c_void, val: c_int) -> !;
+}
+
+// rt_sigprocmask is syscall 14; the kernel's set is 8 bytes. Byte 68 of the buffer is our
+// "mask saved" flag, byte 72 the mask (glibc's `_setjmp` writes bytes 0..68).
+std::arch::global_asm!(
+    ".globl droiduin_ndk_setjmp",
+    ".hidden droiduin_ndk_setjmp",
+    "droiduin_ndk_setjmp:",
+    "mov dword ptr [rdi + 68], 0",
+    "jmp {setjmp}",
+    ".globl droiduin_ndk_sigsetjmp",
+    ".hidden droiduin_ndk_sigsetjmp",
+    "droiduin_ndk_sigsetjmp:",
+    "mov dword ptr [rdi + 68], esi",
+    "test esi, esi",
+    "jz 1f",
+    "push rdi",
+    "push rsi",
+    "lea rdx, [rdi + 72]",
+    "xor esi, esi",
+    "xor edi, edi",
+    "mov r10d, 8",
+    "mov eax, 14",
+    "syscall",
+    "pop rsi",
+    "pop rdi",
+    "1:",
+    "jmp {setjmp}",
+    ".globl droiduin_ndk_siglongjmp",
+    ".hidden droiduin_ndk_siglongjmp",
+    "droiduin_ndk_siglongjmp:",
+    "cmp dword ptr [rdi + 68], 0",
+    "je 2f",
+    "push rdi",
+    "push rsi",
+    "lea rsi, [rdi + 72]",
+    "mov edi, 2",
+    "xor edx, edx",
+    "mov r10d, 8",
+    "mov eax, 14",
+    "syscall",
+    "pop rsi",
+    "pop rdi",
+    "2:",
+    "jmp {longjmp}",
+    setjmp = sym _setjmp,
+    longjmp = sym longjmp,
+);
+
+unsafe extern "C" {
+    fn droiduin_ndk_setjmp();
+    fn droiduin_ndk_sigsetjmp();
+    fn droiduin_ndk_siglongjmp();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sets_are_one_word() {
+        let mut s: Set = 7;
+        // SAFETY: a local set.
+        unsafe {
+            assert_eq!(emptyset(&mut s), 0);
+            assert_eq!(addset(&mut s, ::libc::SIGUSR1), 0);
+            assert_eq!(addset(&mut s, 64), 0);
+            assert_eq!(addset(&mut s, 65), -1);
+            assert_eq!(ismember(&s, ::libc::SIGUSR1), 1);
+            assert_eq!(ismember(&s, ::libc::SIGUSR2), 0);
+        }
+        assert_eq!(s, (1 << (::libc::SIGUSR1 - 1)) | (1 << 63));
+        assert_eq!(narrow(&wide(s)), s);
+    }
+
+    #[test]
+    fn sigaction_and_masks_translate() {
+        extern "C" fn handler(_: c_int) {}
+        let act = Sigaction {
+            flags: ::libc::SA_RESTART,
+            handler: handler as *const () as usize,
+            mask: 1 << (::libc::SIGUSR2 - 1),
+            restorer: 0,
+        };
+        let mut old = Sigaction {
+            flags: 0,
+            handler: 0,
+            mask: 0,
+            restorer: 0,
+        };
+        // SAFETY: valid structs; SIGURG is ignored by default and unused by the test runner.
+        unsafe {
+            assert_eq!(sigaction(::libc::SIGURG, &act, std::ptr::null_mut()), 0);
+            assert_eq!(sigaction(::libc::SIGURG, std::ptr::null(), &mut old), 0);
+            ::libc::signal(::libc::SIGURG, ::libc::SIG_DFL);
+        }
+        assert_eq!(old.handler, act.handler);
+        assert_eq!(old.mask, act.mask);
+        assert_ne!(old.flags & ::libc::SA_RESTART, 0);
+        let block: Set = 1 << (::libc::SIGURG - 1);
+        let mut prev: Set = 0;
+        let mut now: Set = 0;
+        // SAFETY: valid sets; the mask is restored.
+        unsafe {
+            assert_eq!(pthread_sigmask(::libc::SIG_BLOCK, &block, &mut prev), 0);
+            assert_eq!(pthread_sigmask(::libc::SIG_SETMASK, &prev, &mut now), 0);
+        }
+        assert_ne!(now & block, 0);
+    }
+
+    #[test]
+    fn siglongjmp_restores_the_saved_mask() {
+        type SetJmp = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+        type LongJmp = unsafe extern "C" fn(*mut c_void, c_int) -> !;
+        // SAFETY: the assembly entries have these C signatures.
+        let (sj, lj): (SetJmp, LongJmp) = unsafe {
+            (
+                std::mem::transmute::<*const (), SetJmp>(droiduin_ndk_sigsetjmp as *const ()),
+                std::mem::transmute::<*const (), LongJmp>(droiduin_ndk_siglongjmp as *const ()),
+            )
+        };
+        let mut buf = [0u64; 12];
+        let usr = 1u64 << (::libc::SIGUSR2 - 1);
+        let mut mask: Set = 0;
+        // SAFETY: a 96-byte buffer; the jump returns into this frame, which is still live,
+        // and only plain integers are live across it. The mask is restored by siglongjmp.
+        unsafe {
+            if std::hint::black_box(sj(buf.as_mut_ptr().cast(), 1)) == 0 {
+                pthread_sigmask(::libc::SIG_BLOCK, &usr, std::ptr::null_mut());
+                lj(buf.as_mut_ptr().cast(), 5);
+            }
+            pthread_sigmask(::libc::SIG_BLOCK, std::ptr::null(), &mut mask);
+        }
+        assert_eq!(mask & usr, 0);
+    }
+}

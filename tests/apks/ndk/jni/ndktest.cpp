@@ -26,6 +26,7 @@ extern "C" {
 void *malloc(size_t);
 void free(void *);
 size_t strlen(const char *);
+const char *strstr(const char *, const char *);
 int snprintf(char *, size_t, const char *, ...);
 int pthread_create(pthread_t *, const void *, void *(*)(void *), void *);
 int pthread_join(pthread_t, void **);
@@ -37,6 +38,119 @@ AAsset *AAssetManager_open(AAssetManager *mgr, const char *name, int mode);
 int AAsset_read(AAsset *a, void *buf, size_t n);
 long AAsset_getLength(AAsset *a);
 void AAsset_close(AAsset *a);
+struct timespec { long tv_sec, tv_nsec; };
+int clock_gettime(int clock, timespec *ts);
+struct AndroidBitmapInfo { unsigned width, height, stride; int format; unsigned flags; };
+int AndroidBitmap_getInfo(JNIEnv *env, jobject bitmap, AndroidBitmapInfo *info);
+int AndroidBitmap_lockPixels(JNIEnv *env, jobject bitmap, void **pixels);
+int AndroidBitmap_unlockPixels(JNIEnv *env, jobject bitmap);
+
+int *__errno(void);
+int tlsdesc_get(void);
+void tlsdesc_set(int v);
+
+// <netdb.h>, bionic layout: ai_canonname comes before ai_addr.
+struct sockaddr { unsigned short sa_family; unsigned char sa_data[14]; };
+struct addrinfo {
+    int ai_flags, ai_family, ai_socktype, ai_protocol;
+    unsigned ai_addrlen;
+    char *ai_canonname;
+    sockaddr *ai_addr;
+    addrinfo *ai_next;
+};
+int getaddrinfo(const char *node, const char *service, const addrinfo *hints, addrinfo **res);
+void freeaddrinfo(addrinfo *res);
+
+// <regex.h>, bionic (NetBSD) layout: 8-byte match offsets.
+struct regex_t { int re_magic; size_t re_nsub; const char *re_endp; void *re_g; };
+struct regmatch_t { long rm_so, rm_eo; };
+int regcomp(regex_t *re, const char *pattern, int flags);
+int regexec(const regex_t *re, const char *s, size_t n, regmatch_t *m, int flags);
+void regfree(regex_t *re);
+
+// <semaphore.h>: bionic's sem_t is 16 bytes.
+struct sem_t { unsigned count; int reserved[3]; };
+int sem_init(sem_t *s, int shared, unsigned value);
+int sem_post(sem_t *s);
+int sem_wait(sem_t *s);
+int sem_timedwait(sem_t *s, const timespec *abs);
+int sem_destroy(sem_t *s);
+
+// <android/native_window_jni.h>
+struct ANativeWindow;
+struct ANativeWindow_Buffer { int width, height, stride, format; void *bits; unsigned reserved[6]; };
+ANativeWindow *ANativeWindow_fromSurface(JNIEnv *env, jobject surface);
+void ANativeWindow_release(ANativeWindow *w);
+int ANativeWindow_getWidth(ANativeWindow *w);
+int ANativeWindow_getHeight(ANativeWindow *w);
+int ANativeWindow_setBuffersGeometry(ANativeWindow *w, int width, int height, int format);
+int ANativeWindow_lock(ANativeWindow *w, ANativeWindow_Buffer *out, int *dirty);
+int ANativeWindow_unlockAndPost(ANativeWindow *w);
+
+// <EGL/egl.h>, <GLES2/gl2.h>
+void *eglGetDisplay(void *native);
+unsigned eglInitialize(void *dpy, int *major, int *minor);
+unsigned eglChooseConfig(void *dpy, const int *attrs, void **configs, int size, int *n);
+void *eglCreateWindowSurface(void *dpy, void *config, ANativeWindow *win, const int *attrs);
+void *eglCreateContext(void *dpy, void *config, void *share, const int *attrs);
+unsigned eglMakeCurrent(void *dpy, void *draw, void *read, void *ctx);
+unsigned eglSwapBuffers(void *dpy, void *surface);
+int eglGetError(void);
+void glClearColor(float r, float g, float b, float a);
+void glClear(unsigned mask);
+void glReadPixels(int x, int y, int w, int h, unsigned format, unsigned type, void *out);
+unsigned glGetError(void);
+
+// <SLES/OpenSLES.h>, <SLES/OpenSLES_Android.h>: interfaces are pointers to function tables.
+typedef unsigned SLresult;
+typedef const void *SLInterfaceID;
+extern const SLInterfaceID SL_IID_ENGINE, SL_IID_PLAY, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, SL_IID_VOLUME;
+struct SLObject;
+typedef const SLObject *const *SLObjectItf;
+struct SLObject {
+    SLresult (*Realize)(SLObjectItf, unsigned);
+    void *Resume, *GetState;
+    SLresult (*GetInterface)(SLObjectItf, SLInterfaceID, void *);
+    void *RegisterCallback, *AbortAsyncOperation;
+    void (*Destroy)(SLObjectItf);
+    void *rest[3];
+};
+struct SLEngine;
+typedef const SLEngine *const *SLEngineItf;
+struct SLDataSource { void *locator, *format; };
+struct SLEngine {
+    void *CreateLEDDevice, *CreateVibraDevice;
+    SLresult (*CreateAudioPlayer)(SLEngineItf, SLObjectItf *, SLDataSource *, SLDataSource *, unsigned,
+                                  const SLInterfaceID *, const unsigned *);
+    void *CreateAudioRecorder, *CreateMidiPlayer, *CreateListener, *Create3DGroup;
+    SLresult (*CreateOutputMix)(SLEngineItf, SLObjectItf *, unsigned, const SLInterfaceID *, const unsigned *);
+    void *rest[7];
+};
+struct SLPlay;
+typedef const SLPlay *const *SLPlayItf;
+struct SLPlay {
+    SLresult (*SetPlayState)(SLPlayItf, unsigned);
+    void *GetPlayState, *GetDuration;
+    SLresult (*GetPosition)(SLPlayItf, unsigned *);
+    void *rest[8];
+};
+struct SLQueue;
+typedef const SLQueue *const *SLQueueItf;
+struct SLQueue {
+    SLresult (*Enqueue)(SLQueueItf, const void *, unsigned);
+    void *Clear, *GetState;
+    SLresult (*RegisterCallback)(SLQueueItf, void (*)(SLQueueItf, void *), void *);
+};
+SLresult slCreateEngine(SLObjectItf *engine, unsigned n_options, const void *options, unsigned n,
+                        const SLInterfaceID *ids, const unsigned *required);
+}
+
+static __thread int tls_value = 5;
+
+static long now_us() {
+    timespec ts;
+    clock_gettime(1, &ts);
+    return ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
 }
 
 // std::string's ABI in libc++ (namespace __ndk1): 24 bytes; a short string keeps its size
@@ -115,6 +229,237 @@ extern "C" jstring Java_com_example_ndk_MainActivity_asset(JNIEnv *env, jclass, 
     while (got > 0 && buf[got - 1] == '\n') buf[--got] = 0;
     char out[96];
     snprintf(out, sizeof out, "%s (%ld bytes)", buf, len);
+    return NewStringUTF(env, out);
+}
+
+// Reads the first pixel (premultiplied RGBA bytes), writes (0,0) and the last pixel, and
+// times lock + unlock (I/NdkNative, not compared).
+extern "C" jstring Java_com_example_ndk_MainActivity_bitmap(JNIEnv *env, jclass, jobject bmp) {
+    AndroidBitmapInfo info;
+    if (AndroidBitmap_getInfo(env, bmp, &info) != 0) return NewStringUTF(env, "getInfo failed");
+    unsigned char *px;
+    if (AndroidBitmap_lockPixels(env, bmp, (void **)&px) != 0) return NewStringUTF(env, "lock failed");
+    char out[128];
+    snprintf(out, sizeof out, "%ux%u stride %u format %d first %02x%02x%02x%02x", info.width,
+             info.height, info.stride, info.format, px[0], px[1], px[2], px[3]);
+    px[0] = 0x11, px[1] = 0x22, px[2] = 0x33, px[3] = 0xff;
+    unsigned char *last = px + (info.height - 1) * info.stride + (info.width - 1) * 4;
+    last[0] = 0x80, last[1] = 0, last[2] = 0, last[3] = 0x80;  // premultiplied half-red
+    AndroidBitmap_unlockPixels(env, bmp);
+    const int rounds = 10;
+    long t0 = now_us();
+    for (int i = 0; i < rounds; i++) {
+        AndroidBitmap_lockPixels(env, bmp, (void **)&px);
+        px[4] ^= 1;
+        AndroidBitmap_unlockPixels(env, bmp);
+    }
+    __android_log_print(4, "NdkNative", "bitmap %ux%u lock+unlock %ld us", info.width, info.height,
+                        (now_us() - t0) / rounds);
+    return NewStringUTF(env, out);
+}
+
+static void *tls_thread(void *arg) {
+    int *out = (int *)arg;
+    out[0] = tls_value;
+    out[1] = tlsdesc_get();
+    tls_value = 7;
+    tlsdesc_set(70);
+    out[2] = tls_value + tlsdesc_get();
+    return 0;
+}
+
+// ELF TLS: a general-dynamic __thread variable and a TLSDESC one; each thread starts from the
+// initial values and keeps its own copy.
+extern "C" jstring Java_com_example_ndk_MainActivity_tls(JNIEnv *env, jclass) {
+    tls_value = 6;
+    tlsdesc_set(60);
+    int seen[3] = {0};
+    pthread_t t;
+    pthread_create(&t, 0, tls_thread, seen);
+    pthread_join(t, 0);
+    char out[96];
+    snprintf(out, sizeof out, "main %d %d thread %d %d then %d", tls_value, tlsdesc_get(), seen[0],
+             seen[1], seen[2]);
+    return NewStringUTF(env, out);
+}
+
+extern "C" jstring Java_com_example_ndk_MainActivity_net(JNIEnv *env, jclass) {
+    addrinfo hints = {};
+    hints.ai_flags = 0x2 | 0x8;  // AI_CANONNAME | AI_NUMERICSERV
+    hints.ai_family = 2;         // AF_INET
+    hints.ai_socktype = 1;       // SOCK_STREAM
+    addrinfo *res = 0;
+    int r = getaddrinfo("localhost", "80", &hints, &res);
+    if (r != 0) {
+        char out[32];
+        snprintf(out, sizeof out, "error %d", r);
+        return NewStringUTF(env, out);
+    }
+    const unsigned char *a = res->ai_addr->sa_data;  // port (2 bytes), then the IPv4 address
+    char out[96];
+    // The canonical name is the host's (localhost, localhost.localdomain, ...).
+    bool canon = res->ai_canonname && strstr(res->ai_canonname, "localhost");
+    snprintf(out, sizeof out, "%u.%u.%u.%u:%u family %d canon %s", a[2], a[3], a[4], a[5],
+             a[0] << 8 | a[1], res->ai_addr->sa_family, canon ? "ok" : "wrong");
+    freeaddrinfo(res);
+    return NewStringUTF(env, out);
+}
+
+extern "C" jstring Java_com_example_ndk_MainActivity_regex(JNIEnv *env, jclass) {
+    regex_t re;
+    regmatch_t m[3];
+    int c = regcomp(&re, "([a-z]+)-([0-9]+)", 1);  // REG_EXTENDED
+    int e = regexec(&re, "id: abc-42!", 3, m, 0);
+    int miss = regexec(&re, "nothing", 0, 0, 0);
+    char out[96];
+    snprintf(out, sizeof out, "comp %d nsub %d exec %d [%ld,%ld) [%ld,%ld) [%ld,%ld) miss %d", c,
+             (int)re.re_nsub, e, m[0].rm_so, m[0].rm_eo, m[1].rm_so, m[1].rm_eo, m[2].rm_so, m[2].rm_eo,
+             miss);
+    regfree(&re);
+    return NewStringUTF(env, out);
+}
+
+static void *sem_poster(void *arg) {
+    sem_post((sem_t *)arg);
+    return 0;
+}
+
+extern "C" jstring Java_com_example_ndk_MainActivity_sem(JNIEnv *env, jclass) {
+    sem_t s;
+    sem_init(&s, 0, 0);
+    pthread_t t;
+    pthread_create(&t, 0, sem_poster, &s);
+    int waited = sem_wait(&s);
+    pthread_join(t, 0);
+    timespec deadline;
+    clock_gettime(0, &deadline);  // CLOCK_REALTIME
+    deadline.tv_nsec += 20000000;
+    if (deadline.tv_nsec >= 1000000000) deadline.tv_sec++, deadline.tv_nsec -= 1000000000;
+    int timed = sem_timedwait(&s, &deadline);
+    int err = *__errno();
+    sem_destroy(&s);
+    char out[64];
+    snprintf(out, sizeof out, "wait %d timedwait %d errno %d", waited, timed, err);
+    return NewStringUTF(env, out);
+}
+
+// ANativeWindow CPU path: fills a half-size RGBA buffer with `argb` (scaled to the surface).
+extern "C" jstring Java_com_example_ndk_MainActivity_window(JNIEnv *env, jclass, jobject surface, jint argb) {
+    ANativeWindow *w = ANativeWindow_fromSurface(env, surface);
+    if (!w) return NewStringUTF(env, "no window");
+    int sw = ANativeWindow_getWidth(w), sh = ANativeWindow_getHeight(w);
+    ANativeWindow_setBuffersGeometry(w, sw / 2, sh / 2, 1);  // WINDOW_FORMAT_RGBA_8888
+    int posted = 0;
+    for (int frame = 0; frame < 3; frame++) {
+        ANativeWindow_Buffer b;
+        if (ANativeWindow_lock(w, &b, 0) != 0) break;
+        for (int y = 0; y < b.height; y++) {
+            unsigned char *row = (unsigned char *)b.bits + y * b.stride * 4;
+            for (int x = 0; x < b.width; x++) {
+                row[4 * x] = argb >> 16, row[4 * x + 1] = argb >> 8, row[4 * x + 2] = argb;
+                row[4 * x + 3] = 0xff;
+            }
+        }
+        if (ANativeWindow_unlockAndPost(w) == 0) posted++;
+    }
+    ANativeWindow_release(w);
+    char out[64];
+    snprintf(out, sizeof out, "%dx%d posted %d", sw, sh, posted);
+    return NewStringUTF(env, out);
+}
+
+// EGL window surface on an ANativeWindow through the shim's libEGL, cleared with GLES 2 and
+// read back. The context and surface stay (the frame stays on screen).
+extern "C" jstring Java_com_example_ndk_MainActivity_gl(JNIEnv *env, jclass, jobject surface, jint argb) {
+    ANativeWindow *w = ANativeWindow_fromSurface(env, surface);
+    void *dpy = eglGetDisplay(0);
+    int major = 0, minor = 0;
+    if (!w || !eglInitialize(dpy, &major, &minor)) return NewStringUTF(env, "no display");
+    const int cfg[] = {0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3040, 4, 0x3033, 4, 0x3038};
+    void *config;
+    int n = 0;
+    if (!eglChooseConfig(dpy, cfg, &config, 1, &n) || n < 1) return NewStringUTF(env, "no config");
+    void *surf = eglCreateWindowSurface(dpy, config, w, 0);
+    const int ctx_attrs[] = {0x3098, 2, 0x3038};
+    void *ctx = eglCreateContext(dpy, config, 0, ctx_attrs);
+    if (!surf || !ctx || !eglMakeCurrent(dpy, surf, surf, ctx)) {
+        char out[48];
+        snprintf(out, sizeof out, "egl error 0x%x", eglGetError());
+        return NewStringUTF(env, out);
+    }
+    glClearColor((argb >> 16 & 0xff) / 255.0f, (argb >> 8 & 0xff) / 255.0f, (argb & 0xff) / 255.0f, 1);
+    glClear(0x4000);  // GL_COLOR_BUFFER_BIT
+    unsigned char px[4] = {0};
+    glReadPixels(ANativeWindow_getWidth(w) / 2, ANativeWindow_getHeight(w) / 2, 1, 1, 0x1908, 0x1401, px);
+    unsigned swapped = eglSwapBuffers(dpy, surf);
+    char out[64];
+    snprintf(out, sizeof out, "read #%02x%02x%02x swapped %u error 0x%x", px[0], px[1], px[2], swapped,
+             glGetError());
+    ANativeWindow_release(w);
+    return NewStringUTF(env, out);
+}
+
+// OpenSL ES: a stereo 16-bit 48 kHz buffer queue player; the callback re-enqueues 10 ms
+// buffers until 30 have played (300 ms), then the position must be past the 100 ms ring.
+static sem_t sles_done;
+static int sles_count;
+static short sles_buf[2][960];
+
+static void sles_callback(SLQueueItf q, void *) {
+    if (++sles_count == 30) {
+        sem_post(&sles_done);
+    } else if (sles_count < 30) {
+        (*q)->Enqueue(q, sles_buf[sles_count & 1], sizeof sles_buf[0]);
+    }
+}
+
+extern "C" jstring Java_com_example_ndk_MainActivity_sles(JNIEnv *env, jclass) {
+    SLObjectItf engine, mix, player;
+    SLEngineItf eng;
+    SLPlayItf play;
+    SLQueueItf queue;
+    char out[96];
+#define CHECK(call)                                                       \
+    do {                                                                  \
+        SLresult r = (call);                                              \
+        if (r != 0) {                                                     \
+            snprintf(out, sizeof out, "%s failed: %u", #call, r);         \
+            return NewStringUTF(env, out);                                \
+        }                                                                 \
+    } while (0)
+    CHECK(slCreateEngine(&engine, 0, 0, 0, 0, 0));
+    CHECK((*engine)->Realize(engine, 0));
+    CHECK((*engine)->GetInterface(engine, SL_IID_ENGINE, &eng));
+    CHECK((*eng)->CreateOutputMix(eng, &mix, 0, 0, 0));
+    CHECK((*mix)->Realize(mix, 0));
+    unsigned locator[2] = {0x800007BD, 2};  // SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, 2 buffers
+    // SLDataFormat_PCM: PCM, 2 channels, 48 kHz (in mHz), 16 bits, 16, FL|FR, little endian.
+    unsigned format[7] = {2, 2, 48000000, 16, 16, 3, 2};
+    struct { unsigned type; SLObjectItf mix; } sink_locator = {4, mix};  // SL_DATALOCATOR_OUTPUTMIX
+    SLDataSource src = {locator, format}, sink = {&sink_locator, 0};
+    const SLInterfaceID ids[] = {SL_IID_ANDROIDSIMPLEBUFFERQUEUE, SL_IID_VOLUME};
+    const unsigned req[] = {1, 1};
+    CHECK((*eng)->CreateAudioPlayer(eng, &player, &src, &sink, 2, ids, req));
+    CHECK((*player)->Realize(player, 0));
+    CHECK((*player)->GetInterface(player, SL_IID_PLAY, &play));
+    CHECK((*player)->GetInterface(player, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, &queue));
+    sem_init(&sles_done, 0, 0);
+    CHECK((*queue)->RegisterCallback(queue, sles_callback, 0));
+    CHECK((*queue)->Enqueue(queue, sles_buf[0], sizeof sles_buf[0]));
+    CHECK((*queue)->Enqueue(queue, sles_buf[1], sizeof sles_buf[1]));
+    SLresult full = (*queue)->Enqueue(queue, sles_buf[0], sizeof sles_buf[0]);
+    CHECK((*play)->SetPlayState(play, 3));  // SL_PLAYSTATE_PLAYING
+    long t0 = now_us();
+    sem_wait(&sles_done);
+    long took = (now_us() - t0) / 1000;
+    unsigned pos = 0;
+    (*play)->GetPosition(play, &pos);
+    (*player)->Destroy(player);
+    (*mix)->Destroy(mix);
+    (*engine)->Destroy(engine);
+    snprintf(out, sizeof out, "played %d buffers, full queue %u, position %s, %s", sles_count, full,
+             pos >= 150 ? ">= 150 ms" : "short", took >= 150 ? "real time" : "too fast");
+    __android_log_print(4, "NdkNative", "sles 30 buffers in %ld ms, position %u ms", took, pos);
     return NewStringUTF(env, out);
 }
 

@@ -2,15 +2,25 @@ package com.example.ndk;
 
 import android.app.Activity;
 import android.content.res.AssetManager;
+import android.graphics.Bitmap;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.widget.LinearLayout;
 
 /**
  * Loads libndktest.so (and libc++_shared.so) and logs what its natives return; the test
- * compares the lines.
+ * compares the lines. Then two 300x200 px SurfaceViews at (20,20) and (20,240): the first
+ * filled pink (#c2185b) through ANativeWindow_lock, the second cleared green (#2e7d32)
+ * through the shim's libEGL and GLES 2. Finishes once both are logged, unless
+ * -Dndk.live=1 (Escape closes it then).
  */
 public class MainActivity extends Activity {
     static final String TAG = "Ndk";
+    static final int PINK = 0xc2185b;
+    static final int GREEN = 0x2e7d32;
 
     static {
         System.loadLibrary("c++_shared");
@@ -33,6 +43,32 @@ public class MainActivity extends Activity {
 
     static native String asset(AssetManager assets, String name);
 
+    /** AndroidBitmap_getInfo/lockPixels/unlockPixels: reads and writes pixels. */
+    static native String bitmap(Bitmap bitmap);
+
+    /** __thread variables (general dynamic and TLS descriptors) on two threads. */
+    static native String tls();
+
+    /** getaddrinfo("localhost", "80") in bionic's struct addrinfo. */
+    static native String net();
+
+    /** regcomp/regexec with bionic's regex_t and regmatch_t. */
+    static native String regex();
+
+    /** sem_init/sem_post/sem_wait/sem_timedwait. */
+    static native String sem();
+
+    /** An OpenSL ES buffer queue player (null audio sink in tests). */
+    static native String sles();
+
+    /** ANativeWindow_lock/unlockAndPost filling the surface with {@code rgb}. */
+    static native String window(Surface surface, int rgb);
+
+    /** eglCreateWindowSurface on the surface's ANativeWindow, cleared to {@code rgb}. */
+    static native String gl(Surface surface, int rgb);
+
+    int pending = 2;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -42,11 +78,101 @@ public class MainActivity extends Activity {
         Log.d(TAG, "libc " + libc());
         Log.d(TAG, "asset " + asset(getAssets(), "greeting.txt") + " missing="
                 + asset(getAssets(), "nope.txt"));
+        Bitmap b = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888);
+        b.eraseColor(0xff336699);
+        String got = bitmap(b);
+        Log.d(TAG, "bitmap " + got + " java " + Integer.toHexString(b.getPixel(0, 0)) + " "
+                + Integer.toHexString(b.getPixel(1079, 1919)));
+        Log.d(TAG, "tls " + tls());
+        Log.d(TAG, "net " + net());
+        Log.d(TAG, "regex " + regex());
+        Log.d(TAG, "sem " + sem());
+        Log.d(TAG, "sles " + sles());
         try {
             System.loadLibrary("doesnotexist");
         } catch (UnsatisfiedLinkError e) {
             Log.d(TAG, "missing " + e.getMessage().endsWith("couldn't find \"libdoesnotexist.so\""));
         }
-        finish();
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(0xfffafafa);
+        final SurfaceView cpu = new SurfaceView(this);
+        cpu.getHolder().addCallback(new Callback() {
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                if (!once()) {
+                    return;
+                }
+                Log.d(TAG, "window " + window(holder.getSurface(), PINK) + " center "
+                        + probe(cpu));
+                done();
+            }
+        });
+        root.addView(cpu, params());
+        SurfaceView glView = new SurfaceView(this);
+        glView.getHolder().addCallback(new Callback() {
+            @Override
+            public void surfaceChanged(final SurfaceHolder holder, int f, int w, int h) {
+                if (!once()) {
+                    return;
+                }
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        Log.d(TAG, "gl " + gl(holder.getSurface(), GREEN));
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                done();
+                            }
+                        });
+                    }
+                }, "ndk-gl").start();
+            }
+        });
+        root.addView(glView, params());
+        setContentView(root);
+    }
+
+    static LinearLayout.LayoutParams params() {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(300, 200);
+        p.setMargins(20, 20, 0, 0);
+        return p;
+    }
+
+    void done() {
+        if (--pending == 0 && System.getProperty("ndk.live") == null) {
+            finish();
+        }
+    }
+
+    /** The center pixel of the SurfaceView's last software frame, as #rrggbb. */
+    static String probe(SurfaceView view) {
+        try {
+            int argb = (Integer) SurfaceView.class.getMethod("probeCenterPixel").invoke(view);
+            return String.format("#%06x", argb & 0xffffff);
+        } catch (ReflectiveOperationException e) {
+            return "unavailable";
+        }
+    }
+
+    /** Runs the check on the first surfaceChanged only. */
+    abstract static class Callback implements SurfaceHolder.Callback {
+        boolean ran;
+
+        boolean once() {
+            boolean first = !ran;
+            ran = true;
+            return first;
+        }
+
+        @Override
+        public void surfaceCreated(SurfaceHolder holder) {
+        }
+
+        @Override
+        public void surfaceDestroyed(SurfaceHolder holder) {
+        }
     }
 }

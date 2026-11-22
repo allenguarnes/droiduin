@@ -24,6 +24,9 @@
 //! goes through the CPU: the UI renderer has its own GPU context (often Vulkan), and sharing
 //! the texture (dmabuf export/import) is not done.
 //!
+//! Native code's `libEGL` (the NDK shim, `crate::ndk`) reaches the same display, window
+//! surfaces, swap pacing and errors through the plain functions marked "for the NDK shim".
+//!
 //! Errors: failures detected here (a released Surface, no libEGL) are reported through a
 //! per-thread pending error that `eglGetError` returns first, as the driver's would be.
 //!
@@ -419,6 +422,11 @@ fn put_ints(env: &mut JNIEnv, out: &JIntArray, values: &[i32]) {
 }
 
 extern "system" fn get_error(_: JNIEnv, _: JClass) -> jint {
+    take_error()
+}
+
+/// `eglGetError`: an error found here first, else the driver's. For the NDK shim too.
+pub(super) fn take_error() -> i32 {
     let pending = PENDING.replace(SUCCESS);
     if pending != SUCCESS {
         return pending;
@@ -432,13 +440,18 @@ extern "system" fn get_error(_: JNIEnv, _: JClass) -> jint {
 
 extern "system" fn get_display(_: JNIEnv, _: JClass, native: jlong) -> jlong {
     if native == 0 {
-        return app_display().map_or(0, |d| d.dpy as jlong);
+        return default_display() as jlong;
     }
     match fns() {
         // SAFETY: the app passes a native display of the default platform.
         Some(f) => j(unsafe { (f.eglGetDisplay)(p(native)) }),
         None => 0,
     }
+}
+
+/// The app's `EGL_DEFAULT_DISPLAY` (0 if none). For the NDK shim too.
+pub(super) fn default_display() -> usize {
+    app_display().map_or(0, |d| d.dpy)
 }
 
 extern "system" fn initialize(mut env: JNIEnv, _: JClass, dpy: jlong, out: JIntArray) -> jboolean {
@@ -455,15 +468,20 @@ extern "system" fn initialize(mut env: JNIEnv, _: JClass, dpy: jlong, out: JIntA
 }
 
 extern "system" fn terminate(_: JNIEnv, _: JClass, dpy: jlong) -> jboolean {
+    z(terminate_display(dpy as usize))
+}
+
+/// `eglTerminate`, keeping a shared display initialized. For the NDK shim too.
+pub(super) fn terminate_display(dpy: usize) -> B {
     let Some(f) = fns() else {
         return fail(NOT_INITIALIZED);
     };
-    if kind_of(p(dpy)) == Some(Kind::Wayland { tracked: false }) {
+    if kind_of(dpy as Dpy) == Some(Kind::Wayland { tracked: false }) {
         // Possibly the UI renderer's display too: keep it initialized.
         return 1;
     }
     // SAFETY: plain EGL call; the driver validates the display.
-    z(unsafe { (f.eglTerminate)(p(dpy)) })
+    unsafe { (f.eglTerminate)(dpy as Dpy) }
 }
 
 extern "system" fn query_string(env: JNIEnv, _: JClass, dpy: jlong, name: jint) -> jstring {
@@ -548,9 +566,7 @@ extern "system" fn choose_config(
     let Some(mut attrs) = attribs(&mut env, &list, offset) else {
         return 0;
     };
-    if kind_of(p(dpy)) == Some(Kind::Headless) {
-        pbuffer_configs(&mut attrs);
-    }
+    config_attribs(dpy as usize, &mut attrs);
     let size = size.clamp(0, long_len(&env, &out));
     let mut configs = vec![std::ptr::null_mut(); size as usize];
     let buf = if out.is_null() {
@@ -570,6 +586,14 @@ extern "system" fn choose_config(
         put_ints(&mut env, &num, &[n]);
     }
     z(ok)
+}
+
+/// Adjusts `eglChooseConfig` attributes (`EGL_NONE`-terminated) for `dpy`. For the NDK
+/// shim too.
+pub(super) fn config_attribs(dpy: usize, attrs: &mut Vec<i32>) {
+    if kind_of(dpy as Dpy) == Some(Kind::Headless) {
+        pbuffer_configs(attrs);
+    }
 }
 
 /// Headless: asks for pbuffer configs where the app asked for window ones (the default),
@@ -619,16 +643,28 @@ extern "system" fn create_window_surface(
     list: JIntArray,
     offset: jint,
 ) -> jlong {
-    let Some(f) = fns() else {
-        return fail(NOT_INITIALIZED);
-    };
     let Some(attrs) = attribs(&mut env, &list, offset) else {
         return 0;
     };
     let Some(sub) = subsurface(surface) else {
         return fail(BAD_NATIVE_WINDOW);
     };
-    let wayland = matches!(kind_of(p(dpy)), Some(Kind::Wayland { .. }));
+    window_surface(dpy as usize, config as usize, sub, &attrs) as jlong
+}
+
+/// `eglCreateWindowSurface` on `sub` (attributes `EGL_NONE`-terminated). For the NDK shim
+/// too.
+pub(super) fn window_surface(
+    dpy: usize,
+    config: usize,
+    sub: Arc<Subsurface>,
+    attrs: &[i32],
+) -> usize {
+    let Some(f) = fns() else {
+        return fail(NOT_INITIALIZED);
+    };
+    let (dpy, config) = (dpy as Dpy, config as Handle);
+    let wayland = matches!(kind_of(dpy), Some(Kind::Wayland { .. }));
     let native = if wayland {
         match sub.egl_window() {
             Ok(w) => w,
@@ -642,12 +678,12 @@ extern "system" fn create_window_surface(
     };
     let made = match native {
         // SAFETY: a live `wl_egl_window` of this display's connection, NONE-terminated list.
-        Some(win) => unsafe { (f.eglCreateWindowSurface)(p(dpy), p(config), win, attrs.as_ptr()) },
+        Some(win) => unsafe { (f.eglCreateWindowSurface)(dpy, config, win, attrs.as_ptr()) },
         None => {
             let (w, h) = sub.size();
             let pb = [WIDTH, w as i32, HEIGHT, h as i32, NONE];
             // SAFETY: a NONE-terminated list.
-            unsafe { (f.eglCreatePbufferSurface)(p(dpy), p(config), pb.as_ptr()) }
+            unsafe { (f.eglCreatePbufferSurface)(dpy, config, pb.as_ptr()) }
         }
     };
     if !made.is_null() {
@@ -664,7 +700,7 @@ extern "system" fn create_window_surface(
             },
         );
     }
-    j(made)
+    made as usize
 }
 
 extern "system" fn create_pbuffer_surface(
@@ -686,17 +722,22 @@ extern "system" fn create_pbuffer_surface(
 }
 
 extern "system" fn destroy_surface(_: JNIEnv, _: JClass, dpy: jlong, surface: jlong) -> jboolean {
+    z(destroy_window(dpy as usize, surface as usize))
+}
+
+/// `eglDestroySurface`, dropping a window surface's subsurface. For the NDK shim too.
+pub(super) fn destroy_window(dpy: usize, surface: usize) -> B {
     let Some(f) = fns() else {
         return fail(NOT_INITIALIZED);
     };
     // SAFETY: the driver validates the handles.
-    let ok = unsafe { (f.eglDestroySurface)(p(dpy), p(surface)) };
+    let ok = unsafe { (f.eglDestroySurface)(dpy as Dpy, surface as Handle) };
     if ok != 0 {
         // The subsurface reference goes after the EGL surface, so its wl_egl_window outlives it.
-        let gone = windows().remove(&(surface as usize));
+        let gone = windows().remove(&surface);
         drop(gone);
     }
-    z(ok)
+    ok
 }
 
 extern "system" fn query_surface(
@@ -767,6 +808,11 @@ extern "system" fn surface_attrib(
 }
 
 extern "system" fn swap_interval(_: JNIEnv, _: JClass, dpy: jlong, interval: jint) -> jboolean {
+    z(set_swap_interval(dpy as usize, interval))
+}
+
+/// `eglSwapInterval`: ours for window surfaces, the driver's otherwise. For the NDK shim too.
+pub(super) fn set_swap_interval(dpy: usize, interval: i32) -> B {
     let Some(f) = fns() else {
         return fail(NOT_INITIALIZED);
     };
@@ -777,7 +823,7 @@ extern "system" fn swap_interval(_: JNIEnv, _: JClass, dpy: jlong, interval: jin
         return 1;
     }
     // SAFETY: plain EGL call.
-    z(unsafe { (f.eglSwapInterval)(p(dpy), interval) })
+    unsafe { (f.eglSwapInterval)(dpy as Dpy, interval) }
 }
 
 extern "system" fn create_context(
@@ -890,6 +936,12 @@ extern "system" fn swap_buffers(
     dpy: jlong,
     surface: jlong,
 ) -> jboolean {
+    z(swap(&mut env, dpy as usize, surface as usize))
+}
+
+/// `eglSwapBuffers` with our pacing and SurfaceTexture read back. For the NDK shim too.
+pub(super) fn swap(env: &mut JNIEnv, dpy: usize, surface: usize) -> B {
+    let (dpy, surface) = (dpy as jlong, surface as jlong);
     let Some(f) = fns() else {
         return fail(NOT_INITIALIZED);
     };
@@ -911,7 +963,7 @@ extern "system" fn swap_buffers(
             return fail(BAD_SURFACE);
         }
         // SAFETY: the driver validates the handles.
-        return z(unsafe { (f.eglSwapBuffers)(p(dpy), p(surface)) });
+        return unsafe { (f.eglSwapBuffers)(p(dpy), p(surface)) };
     };
     if plan.zero_driver {
         // SAFETY: plain EGL call; applies to the current draw surface, which a swap needs.
@@ -926,7 +978,7 @@ extern "system" fn swap_buffers(
         }
         plan.sub
             .store_frame(w, h, |buf| read_back(buf, w as usize, h as usize));
-        notify_frame(&mut env, &plan.sub);
+        notify_frame(env, &plan.sub);
     }
     if plan.pbuffer {
         if plan.interval > 0
@@ -940,7 +992,7 @@ extern "system" fn swap_buffers(
     // SAFETY: the driver validates the handles.
     let ok = unsafe { (f.eglSwapBuffers)(p(dpy), p(surface)) };
     plan.sub.after_swap();
-    z(ok)
+    ok
 }
 
 // GL enums for the read back.

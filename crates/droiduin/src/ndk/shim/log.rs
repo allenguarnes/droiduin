@@ -1,12 +1,17 @@
 //! Bionic's `liblog`: `__android_log_*` write to stderr in the framework's `android.util.Log`
 //! format (`D/tag: message`, one line per message line), so native and Java logs read alike.
+//! The API 30 hooks work as on Android: a logger installed with `__android_log_set_logger`
+//! receives every message, `__android_log_set_minimum_priority` filters (and answers
+//! `__android_log_is_loggable`), a default tag replaces a null one, and fatal assertions go
+//! through the aborter (`__android_log_set_aborter`).
 //!
 //! Spec reference: NDK `android/log.h` @ android-15.0.0_r36 (priorities 2 = VERBOSE ..
-//! 7 = FATAL).
+//! 7 = FATAL; 0 = UNKNOWN, 1 = DEFAULT).
 
 use std::{
-    ffi::{CStr, VaList, c_char, c_int},
+    ffi::{CStr, CString, VaList, c_char, c_int},
     io::Write,
+    sync::atomic::{AtomicI32, AtomicPtr, AtomicUsize, Ordering},
 };
 
 unsafe extern "C" {
@@ -25,8 +30,134 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"__android_log_is_loggable" | b"__android_log_is_loggable_len" => {
             is_loggable as *const () as usize
         }
+        b"__android_log_write_log_message" => write_log_message as *const () as usize,
+        b"__android_log_set_logger" => set_logger as *const () as usize,
+        b"__android_log_logd_logger" | b"__android_log_stderr_logger" => {
+            stderr_logger as *const () as usize
+        }
+        b"__android_log_set_aborter" => set_aborter as *const () as usize,
+        b"__android_log_call_aborter" => call_aborter as *const () as usize,
+        b"__android_log_default_aborter" => default_aborter as *const () as usize,
+        b"__android_log_set_minimum_priority" => set_minimum_priority as *const () as usize,
+        b"__android_log_get_minimum_priority" => get_minimum_priority as *const () as usize,
+        b"__android_log_set_default_tag" => set_default_tag as *const () as usize,
         _ => return None,
     })
+}
+
+/// `struct __android_log_message`.
+#[repr(C)]
+struct Message {
+    struct_size: usize,
+    buffer_id: i32,
+    priority: i32,
+    tag: *const c_char,
+    file: *const c_char,
+    line: u32,
+    message: *const c_char,
+}
+
+/// The installed logger and aborter (0: ours), the minimum priority (1: DEFAULT, all) and
+/// the default tag (a leaked C string, or null).
+static LOGGER: AtomicUsize = AtomicUsize::new(0);
+static ABORTER: AtomicUsize = AtomicUsize::new(0);
+static MIN_PRIORITY: AtomicI32 = AtomicI32::new(1);
+static DEFAULT_TAG: AtomicPtr<c_char> = AtomicPtr::new(std::ptr::null_mut());
+
+/// Sends a message to the installed logger, else to stderr, unless filtered out.
+fn dispatch(prio: c_int, tag: *const c_char, msg: &[u8]) -> c_int {
+    if prio < MIN_PRIORITY.load(Ordering::Relaxed) {
+        return 0;
+    }
+    let tag = if tag.is_null() {
+        DEFAULT_TAG.load(Ordering::Relaxed).cast_const()
+    } else {
+        tag
+    };
+    let logger = LOGGER.load(Ordering::Acquire);
+    if logger == 0 {
+        // SAFETY: the tag is null or NUL-terminated.
+        return write(prio, unsafe { bytes(tag) }, msg);
+    }
+    let text = CString::new(msg.split(|&b| b == 0).next().unwrap_or(b"")).unwrap_or_default();
+    let m = Message {
+        struct_size: size_of::<Message>(),
+        buffer_id: 0, // LOG_ID_MAIN
+        priority: prio,
+        tag,
+        file: std::ptr::null(),
+        line: 0,
+        message: text.as_ptr(),
+    };
+    // SAFETY: the app's __android_logger_function, called with a valid message.
+    unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(*const Message)>(logger)(&m) };
+    1
+}
+
+/// # Safety
+/// `m` is a valid message.
+unsafe extern "C" fn write_log_message(m: *const Message) {
+    // SAFETY: per the contract.
+    let m = unsafe { &*m };
+    // SAFETY: as above: the message is null or NUL-terminated.
+    dispatch(m.priority, m.tag, unsafe { bytes(m.message) });
+}
+
+/// # Safety
+/// `m` is a valid message.
+unsafe extern "C" fn stderr_logger(m: *const Message) {
+    // SAFETY: per the contract.
+    let m = unsafe { &*m };
+    // SAFETY: as above.
+    unsafe { write(m.priority, bytes(m.tag), bytes(m.message)) };
+}
+
+extern "C" fn set_logger(logger: usize) {
+    LOGGER.store(logger, Ordering::Release);
+}
+
+extern "C" fn set_aborter(aborter: usize) {
+    ABORTER.store(aborter, Ordering::Release);
+}
+
+/// # Safety
+/// `msg` is null or NUL-terminated.
+unsafe extern "C" fn call_aborter(msg: *const c_char) {
+    let aborter = ABORTER.load(Ordering::Acquire);
+    if aborter != 0 {
+        // SAFETY: the app's __android_aborter_function.
+        unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(*const c_char)>(aborter)(msg) };
+        return;
+    }
+    // SAFETY: per the contract.
+    unsafe { default_aborter(msg) }
+}
+
+/// # Safety
+/// `msg` is null or NUL-terminated.
+unsafe extern "C" fn default_aborter(msg: *const c_char) -> ! {
+    // SAFETY: per the contract.
+    let msg = String::from_utf8_lossy(unsafe { bytes(msg) }).into_owned();
+    eprintln!("F/libc: abort message: {msg}");
+    // SAFETY: abort never returns.
+    unsafe { abort() }
+}
+
+extern "C" fn set_minimum_priority(prio: i32) -> i32 {
+    MIN_PRIORITY.swap(prio, Ordering::Relaxed)
+}
+
+extern "C" fn get_minimum_priority() -> i32 {
+    MIN_PRIORITY.load(Ordering::Relaxed)
+}
+
+/// # Safety
+/// `tag` is NUL-terminated.
+unsafe extern "C" fn set_default_tag(tag: *const c_char) {
+    // SAFETY: per the contract.
+    let owned = CString::from(unsafe { CStr::from_ptr(tag) });
+    // ponytail: the previous tag leaks; apps set it once.
+    DEFAULT_TAG.store(owned.into_raw(), Ordering::Relaxed);
 }
 
 /// Writes `msg` with `prio` and `tag` as `Log.println` does.
@@ -72,7 +203,7 @@ unsafe fn format(fmt: *const c_char, ap: VaList) -> Vec<u8> {
 // printf format with matching arguments.
 
 unsafe extern "C" fn log_write(prio: c_int, tag: *const c_char, msg: *const c_char) -> c_int {
-    unsafe { write(prio, bytes(tag), bytes(msg)) }
+    unsafe { dispatch(prio, tag, bytes(msg)) }
 }
 
 unsafe extern "C" fn log_buf_write(
@@ -81,7 +212,7 @@ unsafe extern "C" fn log_buf_write(
     tag: *const c_char,
     msg: *const c_char,
 ) -> c_int {
-    unsafe { write(prio, bytes(tag), bytes(msg)) }
+    unsafe { dispatch(prio, tag, bytes(msg)) }
 }
 
 unsafe extern "C" fn log_print(
@@ -90,7 +221,7 @@ unsafe extern "C" fn log_print(
     fmt: *const c_char,
     args: ...
 ) -> c_int {
-    unsafe { write(prio, bytes(tag), &format(fmt, args)) }
+    unsafe { dispatch(prio, tag, &format(fmt, args)) }
 }
 
 unsafe extern "C" fn log_buf_print(
@@ -100,7 +231,7 @@ unsafe extern "C" fn log_buf_print(
     fmt: *const c_char,
     args: ...
 ) -> c_int {
-    unsafe { write(prio, bytes(tag), &format(fmt, args)) }
+    unsafe { dispatch(prio, tag, &format(fmt, args)) }
 }
 
 unsafe extern "C" fn log_vprint(
@@ -109,7 +240,7 @@ unsafe extern "C" fn log_vprint(
     fmt: *const c_char,
     ap: VaList,
 ) -> c_int {
-    unsafe { write(prio, bytes(tag), &format(fmt, ap)) }
+    unsafe { dispatch(prio, tag, &format(fmt, ap)) }
 }
 
 unsafe extern "C" fn log_assert(
@@ -124,11 +255,16 @@ unsafe extern "C" fn log_assert(
         } else {
             format(fmt, args)
         };
-        write(7, bytes(tag), &msg);
+        dispatch(7, tag, &msg);
+        let msg = CString::new(msg).unwrap_or_default();
+        call_aborter(msg.as_ptr());
         abort()
     }
 }
 
-extern "C" fn is_loggable(_prio: c_int, _tag: *const c_char, _default: c_int) -> c_int {
-    1
+extern "C" fn is_loggable(prio: c_int, _tag: *const c_char, default: c_int) -> c_int {
+    let min = MIN_PRIORITY.load(Ordering::Relaxed);
+    // DEFAULT (1) or unset: the caller's default priority decides.
+    let min = if min <= 1 { default } else { min };
+    (prio >= min) as c_int
 }

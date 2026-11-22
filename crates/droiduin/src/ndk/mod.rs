@@ -32,7 +32,8 @@
 //!   `__sF` and its stdio functions map pointers into it to glibc's streams.
 //! - `sysconf` / `pathconf`: bionic's `_SC_*` / `_PC_*` numbers differ; translated.
 //! - `setjmp`/`longjmp`: bionic's `jmp_buf` is 88 bytes, glibc's `setjmp` saves the
-//!   signal mask past that; bionic `setjmp` binds to glibc `_setjmp` (68 bytes used).
+//!   signal mask past that; bionic `setjmp` binds to glibc `_setjmp` (68 bytes used), and
+//!   `sigsetjmp`/`siglongjmp` keep the mask in the rest of bionic's buffer.
 //! - `long double` is IEEE binary128 on bionic x86_64 (x87 80-bit on glibc): `strtold`,
 //!   `wcstold`, `strtold_l` are reimplemented over `strtod`.
 //! - `strerror_r` is POSIX on bionic (`__xpg_strerror_r`), `__gnu_strerror_r` the GNU one.
@@ -40,15 +41,18 @@
 //!   `__system_property_get`, `android_set_abort_message`, `android_get_device_api_level`.
 //! - `dl*` and `dl_iterate_phdr` answer for our libraries (`dl_iterate_phdr` then chains to
 //!   glibc's, so libc++'s unwinder finds every `PT_GNU_EH_FRAME`).
+//! - `sigset_t` is 8 bytes on bionic (128 on glibc): `sigaction` and every function taking
+//!   a set are translated; `struct addrinfo` swaps two fields and `AI_*`/`NI_*`/`EAI_*`
+//!   differ (`getaddrinfo`); `sem_t` is 16 bytes (32 on glibc), so semaphores are our own
+//!   futex words; `regex_t`/`regmatch_t` and `glob_t` are NetBSD's.
 //! - Known mismatches with no translation yet fail to bind instead of corrupting memory:
-//!   `sigset_t` is 8 bytes on bionic (128 on glibc) so `sigaction`/`sig*set`/`sigprocmask`;
-//!   `struct addrinfo` field order (`getaddrinfo`); `sem_t` (16 vs 32 bytes); `regex_t`,
-//!   `glob_t`.
+//!   `posix_spawn*` (pointer-sized attribute objects on bionic), `mallinfo`.
 //!
 //! **TLS:** bionic's TLS slots sit behind `%fs` as glibc's TCB does, and both keep the
 //! stack guard at `%fs:0x28`, so `-fstack-protector` code works unchanged. NDK code
 //! before API 29 uses emulated TLS (pthread keys, in the library itself); ELF TLS
-//! (`PT_TLS`) is refused for now.
+//! (`PT_TLS`, API 29+) is dynamic TLS of our own ([`tls`]): `__tls_get_addr` and TLSDESC,
+//! with initial exec refused as bionic refuses it for `dlopen`ed libraries.
 //!
 //! **JNI** (`natives/ndk.rs`, `droiduin.runtime.NativeLoader`): dex2class rewrites the
 //! app's `System.loadLibrary`/`System.load`/`Runtime.load*` calls to `NativeLoader`, which
@@ -63,7 +67,10 @@
 mod elf;
 pub(crate) mod jni_names;
 mod library;
+#[cfg(test)]
+mod scan;
 pub(crate) mod shim;
+mod tls;
 
 use std::{
     path::{Path, PathBuf},
@@ -147,8 +154,10 @@ fn map_tree(path: &Path, new: &mut Vec<&'static Library>) -> Result<(), String> 
     }
     let group = local_group(new[0]);
     for lib in new.iter() {
-        lib.relocate(&mut |name| lookup_in(&group, name))
-            .map_err(|e| format!("{}: {e}", lib.file_name))?;
+        lib.relocate(&mut |name| lookup_in(&group, name), &mut |name| {
+            lookup_tls_in(&group, name)
+        })
+        .map_err(|e| format!("{}: {e}", lib.file_name))?;
     }
     Ok(())
 }
@@ -262,6 +271,17 @@ fn lookup_in(scope: &[Scope], name: &[u8]) -> Option<usize> {
     scope.iter().find_map(|s| match s {
         Scope::Lib(l) => l.find(name, gnu, sysv).map(|sym| l.sym_addr(sym)),
         Scope::System(sys) => shim::lookup(sys, name),
+    })
+}
+
+/// The TLS variable `name` in `scope`: its library's module id and its offset.
+fn lookup_tls_in(scope: &[Scope], name: &[u8]) -> Option<(usize, u64)> {
+    let (gnu, sysv) = (elf::gnu_hash(name), elf::sysv_hash(name));
+    scope.iter().find_map(|s| match s {
+        Scope::Lib(l) => l
+            .find_tls(name, gnu, sysv)
+            .map(|sym| (l.tls_module, sym.value)),
+        Scope::System(_) => None,
     })
 }
 

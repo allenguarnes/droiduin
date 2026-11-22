@@ -36,11 +36,14 @@ fi
 cp "$libcxx" "$out/apk/lib/x86_64/libc++_shared.so"
 
 cc="clang --target=x86_64-linux-android24 -fuse-ld=lld -shared -fPIC -nostdlib"
-for lib in c log android; do
+for lib in c log android jnigraphics EGL GLESv2 OpenSLES; do
     $cc -x c /dev/null -Wl,-soname,lib$lib.so -o "$out/stubs/lib$lib.so"
 done
-$cc -nostdlib++ -O1 -fexceptions -o "$out/apk/lib/x86_64/libndktest.so" \
-    jni/ndktest.cpp -L"$out/stubs" -lc -llog -landroid "$out/apk/lib/x86_64/libc++_shared.so"
+# ELF TLS (no emulated TLS): general dynamic in ndktest.cpp, TLS descriptors in tlsdesc.c.
+clang --target=x86_64-linux-android24 -fPIC -c -fno-emulated-tls -mtls-dialect=gnu2 -O1 -o "$out/tlsdesc.o" jni/tlsdesc.c
+$cc -nostdlib++ -O1 -fexceptions -fno-emulated-tls -o "$out/apk/lib/x86_64/libndktest.so" \
+    jni/ndktest.cpp "$out/tlsdesc.o" -L"$out/stubs" -lc -llog -landroid -ljnigraphics -lEGL \
+    -lGLESv2 -lOpenSLES "$out/apk/lib/x86_64/libc++_shared.so"
 
 javac --release 8 -Xlint:-options -cp "$jar" -d "$out/classes" $(find src -name '*.java')
 "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml \
