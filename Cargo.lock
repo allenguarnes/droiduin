@@ -1358,6 +1358,7 @@ version = "0.1.0"
 dependencies = [
  "apk",
  "ash",
+ "dbus-lite",
  "dex2class",
  "jni",
  "khronos-egl",

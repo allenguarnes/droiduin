@@ -5,6 +5,7 @@ mod clipboard;
 mod display;
 mod graphics;
 mod message_queue;
+mod notifications;
 mod resources;
 mod settings;
 mod sqlite;
@@ -19,6 +20,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     display::register(env)?;
     graphics::register(env)?;
     message_queue::register(env)?;
+    notifications::register(env)?;
     resources::register(env)?;
     settings::register(env)?;
     sqlite::register(env)?;

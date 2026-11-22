@@ -30,7 +30,7 @@ pub fn data_home() -> Result<PathBuf> {
 }
 
 /// Desktop file id and icon name of `package`.
-fn app_id(package: &str) -> String {
+pub(crate) fn app_id(package: &str) -> String {
     format!("droiduin-{package}")
 }
 

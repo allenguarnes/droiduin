@@ -1,0 +1,680 @@
+package android.app;
+
+/**
+ * The {@code notification} service, shown through the desktop's notification server
+ * ({@code org.freedesktop.Notifications} on the session bus, natives in
+ * {@code natives/notifications.rs}) straight from the app process.
+ *
+ * <p>Posted notifications are kept here per (tag, id) and reported by
+ * {@link #getActiveNotifications}; each one maps to a desktop notification that updates in
+ * place. The title, text and style data become the summary and body, the large icon or big
+ * picture the image, the content intent the default action and each action a button. The
+ * channel's importance (else the priority) sets urgency: low and min are silent, min is also
+ * transient. Clicks and buttons send their PendingIntent on the main thread (then
+ * auto-cancel); a dismissal sends the delete intent. Without a session bus or a notification
+ * server, notifications are only recorded.
+ *
+ * <p>Channels and groups live in memory for the process lifetime; apps create them at each
+ * start, as Android allows. Every app may notify; there is no do-not-disturb state.
+ */
+public class NotificationManager {
+    public static final String ACTION_APP_BLOCK_STATE_CHANGED = "android.app.action.APP_BLOCK_STATE_CHANGED";
+    public static final String ACTION_AUTOMATIC_ZEN_RULE = "android.app.action.AUTOMATIC_ZEN_RULE";
+    public static final String ACTION_AUTOMATIC_ZEN_RULE_STATUS_CHANGED = "android.app.action.AUTOMATIC_ZEN_RULE_STATUS_CHANGED";
+    public static final String ACTION_CONSOLIDATED_NOTIFICATION_POLICY_CHANGED = "android.app.action.CONSOLIDATED_NOTIFICATION_POLICY_CHANGED";
+    public static final String ACTION_INTERRUPTION_FILTER_CHANGED = "android.app.action.INTERRUPTION_FILTER_CHANGED";
+    public static final String ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED = "android.app.action.NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED";
+    public static final String ACTION_NOTIFICATION_CHANNEL_GROUP_BLOCK_STATE_CHANGED = "android.app.action.NOTIFICATION_CHANNEL_GROUP_BLOCK_STATE_CHANGED";
+    public static final String ACTION_NOTIFICATION_POLICY_ACCESS_GRANTED_CHANGED = "android.app.action.NOTIFICATION_POLICY_ACCESS_GRANTED_CHANGED";
+    public static final String ACTION_NOTIFICATION_POLICY_CHANGED = "android.app.action.NOTIFICATION_POLICY_CHANGED";
+    public static final int AUTOMATIC_RULE_STATUS_ACTIVATED = 4;
+    public static final int AUTOMATIC_RULE_STATUS_DEACTIVATED = 5;
+    public static final int AUTOMATIC_RULE_STATUS_DISABLED = 2;
+    public static final int AUTOMATIC_RULE_STATUS_ENABLED = 1;
+    public static final int AUTOMATIC_RULE_STATUS_REMOVED = 3;
+    public static final int AUTOMATIC_RULE_STATUS_UNKNOWN = -1;
+    public static final int BUBBLE_PREFERENCE_ALL = 1;
+    public static final int BUBBLE_PREFERENCE_NONE = 0;
+    public static final int BUBBLE_PREFERENCE_SELECTED = 2;
+    public static final String EXTRA_AUTOMATIC_RULE_ID = "android.app.extra.AUTOMATIC_RULE_ID";
+    public static final String EXTRA_AUTOMATIC_ZEN_RULE_ID = "android.app.extra.AUTOMATIC_ZEN_RULE_ID";
+    public static final String EXTRA_AUTOMATIC_ZEN_RULE_STATUS = "android.app.extra.AUTOMATIC_ZEN_RULE_STATUS";
+    public static final String EXTRA_BLOCKED_STATE = "android.app.extra.BLOCKED_STATE";
+    public static final String EXTRA_NOTIFICATION_CHANNEL_GROUP_ID = "android.app.extra.NOTIFICATION_CHANNEL_GROUP_ID";
+    public static final String EXTRA_NOTIFICATION_CHANNEL_ID = "android.app.extra.NOTIFICATION_CHANNEL_ID";
+    public static final String EXTRA_NOTIFICATION_POLICY = "android.app.extra.NOTIFICATION_POLICY";
+    public static final int IMPORTANCE_DEFAULT = 3;
+    public static final int IMPORTANCE_HIGH = 4;
+    public static final int IMPORTANCE_LOW = 2;
+    public static final int IMPORTANCE_MAX = 5;
+    public static final int IMPORTANCE_MIN = 1;
+    public static final int IMPORTANCE_NONE = 0;
+    public static final int IMPORTANCE_UNSPECIFIED = -1000;
+    public static final int INTERRUPTION_FILTER_ALARMS = 4;
+    public static final int INTERRUPTION_FILTER_ALL = 1;
+    public static final int INTERRUPTION_FILTER_NONE = 3;
+    public static final int INTERRUPTION_FILTER_PRIORITY = 2;
+    public static final int INTERRUPTION_FILTER_UNKNOWN = 0;
+    public static final String META_DATA_AUTOMATIC_RULE_TYPE = "android.service.zen.automatic.ruleType";
+    public static final String META_DATA_RULE_INSTANCE_LIMIT = "android.service.zen.automatic.ruleInstanceLimit";
+    private static final String TAG = "NotificationManager";
+    private static final String DEFAULT_ACTION = "default";
+    private static final String ACTION_PREFIX = "action-";
+    /** The image sent is scaled down to fit this many pixels on its longer side. */
+    private static final int MAX_IMAGE = 256;
+    /** Messaging-style messages shown, newest last. */
+    private static final int MAX_MESSAGES = 5;
+    /** {@code NotificationClosed} reasons (Desktop Notifications spec). */
+    private static final int CLOSED_EXPIRED = 1;
+    private static final int CLOSED_DISMISSED = 2;
+    /** nNotify flags. */
+    private static final int FLAG_RESIDENT = 1;
+    private static final int FLAG_TRANSIENT = 2;
+    private static final int FLAG_SILENT = 4;
+
+    private static NotificationManager sInstance;
+
+    private final android.content.Context mContext;
+    private final android.os.Handler mHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private final java.util.LinkedHashMap<String, NotificationChannel> mChannels =
+            new java.util.LinkedHashMap<>();
+    private final java.util.LinkedHashMap<String, NotificationChannelGroup> mGroups =
+            new java.util.LinkedHashMap<>();
+    /** Posted notifications by {@link #recordKey}, oldest first. */
+    private final java.util.LinkedHashMap<String, Record> mRecords = new java.util.LinkedHashMap<>();
+    /** The next desktop key: one per posted (tag, id), reused by updates. */
+    private int mNextKey = 1;
+    private String mLabel;
+
+    private static final class Record {
+        final String tag;
+        final int id;
+        final int key;
+        Notification n;
+        long postTime;
+        Runnable timeout;
+        /** An action was invoked: a close that follows is the server's, not a dismissal. */
+        boolean invoked;
+
+        Record(String tag, int id, int key) {
+            this.tag = tag;
+            this.id = id;
+            this.key = key;
+        }
+    }
+
+    private NotificationManager(android.content.Context context) {
+        mContext = context;
+    }
+
+    /** The process's manager (one app per process). */
+    @droiduin.Internal
+    public static synchronized NotificationManager get(android.content.Context context) {
+        if (sInstance == null) {
+            android.content.Context app = context.getApplicationContext();
+            sInstance = new NotificationManager(app != null ? app : context);
+        }
+        return sInstance;
+    }
+
+    private static String recordKey(String tag, int id) {
+        return tag == null ? Integer.toString(id) : id + ":" + tag;
+    }
+
+    private synchronized Record byKey(int key) {
+        for (Record r : mRecords.values()) {
+            if (r.key == key) {
+                return r;
+            }
+        }
+        return null;
+    }
+
+    private synchronized Record remove(String tag, int id) {
+        Record r = mRecords.remove(recordKey(tag, id));
+        if (r != null && r.timeout != null) {
+            mHandler.removeCallbacks(r.timeout);
+        }
+        return r;
+    }
+
+    /** The channel's importance, else the priority's equivalent (also for unknown channels). */
+    private synchronized int importance(Notification n) {
+        NotificationChannel channel = n.getChannelId() == null ? null
+                : mChannels.get(n.getChannelId());
+        if (channel != null) {
+            return channel.getImportance();
+        }
+        if (n.priority <= Notification.PRIORITY_MIN) {
+            return IMPORTANCE_MIN;
+        }
+        if (n.priority == Notification.PRIORITY_LOW) {
+            return IMPORTANCE_LOW;
+        }
+        if (n.priority == Notification.PRIORITY_HIGH) {
+            return IMPORTANCE_HIGH;
+        }
+        return n.priority >= Notification.PRIORITY_MAX ? IMPORTANCE_MAX : IMPORTANCE_DEFAULT;
+    }
+
+    private String label() {
+        if (mLabel == null) {
+            android.content.pm.ApplicationInfo ai = mContext.getApplicationInfo();
+            CharSequence label = ai.nonLocalizedLabel;
+            if (label == null && ai.labelRes != 0) {
+                try {
+                    label = mContext.getResources().getText(ai.labelRes);
+                } catch (RuntimeException e) {
+                    label = null;
+                }
+            }
+            mLabel = label != null ? label.toString() : mContext.getPackageName();
+        }
+        return mLabel;
+    }
+
+    /** Hands {@code n} to the desktop as notification {@code key}. */
+    private void show(int key, Notification n, int importance, boolean update) {
+        android.os.Bundle e = n.extras;
+        String template = e.getString(Notification.EXTRA_TEMPLATE, "");
+        CharSequence title = e.getCharSequence(Notification.EXTRA_TITLE);
+        CharSequence text = e.getCharSequence(Notification.EXTRA_TEXT);
+        CharSequence bigTitle = e.getCharSequence(Notification.EXTRA_TITLE_BIG);
+        CharSequence body = text;
+        android.graphics.Bitmap image = null;
+        if (template.equals(Notification.BigTextStyle.class.getName())) {
+            body = or(e.getCharSequence(Notification.EXTRA_BIG_TEXT), text);
+            title = or(bigTitle, title);
+        } else if (template.equals(Notification.InboxStyle.class.getName())) {
+            CharSequence[] lines = e.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
+            if (lines != null && lines.length > 0) {
+                body = join(java.util.Arrays.asList(lines));
+            }
+            title = or(bigTitle, title);
+        } else if (template.equals(Notification.BigPictureStyle.class.getName())) {
+            body = or(e.getCharSequence(Notification.EXTRA_SUMMARY_TEXT), text);
+            title = or(bigTitle, title);
+            image = e.getParcelable(Notification.EXTRA_PICTURE);
+        } else if (template.equals(Notification.MessagingStyle.class.getName())) {
+            title = or(e.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE), title);
+            CharSequence self = e.getCharSequence(Notification.EXTRA_SELF_DISPLAY_NAME);
+            java.util.List<Notification.MessagingStyle.Message> messages =
+                    Notification.MessagingStyle.Message.getMessagesFromBundleArray(
+                            e.getParcelableArray(Notification.EXTRA_MESSAGES));
+            java.util.List<CharSequence> lines = new java.util.ArrayList<>();
+            for (Notification.MessagingStyle.Message m : messages.subList(
+                    Math.max(0, messages.size() - MAX_MESSAGES), messages.size())) {
+                CharSequence sender = or(m.getSender(), self);
+                lines.add(sender == null ? m.getText() : sender + ": " + m.getText());
+            }
+            if (!lines.isEmpty()) {
+                body = join(lines);
+            }
+        }
+        CharSequence subText = e.getCharSequence(Notification.EXTRA_SUB_TEXT);
+        if (subText != null && subText.length() > 0) {
+            body = body == null || body.length() == 0 ? subText : body + "\n" + subText;
+        }
+        if (image == null) {
+            image = bitmapOf(n.getLargeIcon());
+        }
+
+        java.util.List<String> actions = new java.util.ArrayList<>();
+        if (n.contentIntent != null) {
+            actions.add(DEFAULT_ACTION);
+            actions.add("Open");
+        }
+        if (n.actions != null) {
+            for (int i = 0; i < n.actions.length; i++) {
+                Notification.Action a = n.actions[i];
+                if (a != null && a.actionIntent != null && a.title != null) {
+                    actions.add(ACTION_PREFIX + i);
+                    actions.add(a.title.toString());
+                }
+            }
+        }
+        int flags = 0;
+        if ((n.flags & Notification.FLAG_ONGOING_EVENT) != 0) {
+            flags |= FLAG_RESIDENT;
+        }
+        if (importance <= IMPORTANCE_MIN) {
+            flags |= FLAG_TRANSIENT;
+        }
+        if (importance <= IMPORTANCE_LOW
+                || update && (n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0) {
+            flags |= FLAG_SILENT;
+        }
+        int urgency = importance <= IMPORTANCE_LOW ? 0 : importance >= IMPORTANCE_MAX ? 2 : 1;
+        int max = e.getInt(Notification.EXTRA_PROGRESS_MAX, 0);
+        int progress = max > 0 && !e.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE)
+                ? Math.max(0, Math.min(100, (int) (100L * e.getInt(Notification.EXTRA_PROGRESS) / max)))
+                : -1;
+        int timeout = (int) Math.min(Integer.MAX_VALUE, Math.max(0, n.getTimeoutAfter()));
+
+        int width = 0;
+        int[] pixels = null;
+        if (image != null && !image.isRecycled()) {
+            int w = image.getWidth();
+            int h = image.getHeight();
+            if (Math.max(w, h) > MAX_IMAGE) {
+                float s = MAX_IMAGE / (float) Math.max(w, h);
+                image = android.graphics.Bitmap.createScaledBitmap(image,
+                        Math.max(1, Math.round(w * s)), Math.max(1, Math.round(h * s)), true);
+                w = image.getWidth();
+                h = image.getHeight();
+            }
+            pixels = new int[w * h];
+            image.getPixels(pixels, 0, w, 0, 0, w, h);
+            width = w;
+        }
+        nNotify(key, label(), mContext.getPackageName(), str(title), str(body),
+                actions.toArray(new String[0]), urgency, n.category, flags, progress, timeout,
+                width, pixels);
+    }
+
+    private android.graphics.Bitmap bitmapOf(android.graphics.drawable.Icon icon) {
+        if (icon == null) {
+            return null;
+        }
+        android.graphics.Bitmap b = icon.getBitmap();
+        if (b != null) {
+            return b;
+        }
+        android.graphics.drawable.Drawable d = icon.loadDrawable(mContext);
+        return d instanceof android.graphics.drawable.BitmapDrawable
+                ? ((android.graphics.drawable.BitmapDrawable) d).getBitmap() : null;
+    }
+
+    private static CharSequence or(CharSequence a, CharSequence b) {
+        return a != null && a.length() > 0 ? a : b;
+    }
+
+    private static String str(CharSequence s) {
+        return s == null ? "" : s.toString();
+    }
+
+    private static CharSequence join(java.util.List<CharSequence> lines) {
+        StringBuilder sb = new StringBuilder();
+        for (CharSequence line : lines) {
+            if (line != null) {
+                sb.append(sb.length() == 0 ? "" : "\n").append(line);
+            }
+        }
+        return sb;
+    }
+
+    private static void send(android.app.PendingIntent pi) {
+        if (pi == null) {
+            return;
+        }
+        try {
+            pi.send();
+        } catch (android.app.PendingIntent.CanceledException e) {
+            android.util.Log.w(TAG, "PendingIntent was canceled: " + pi);
+        }
+    }
+
+    /** The desktop invoked {@code action} of notification {@code key} (any thread). */
+    private static void onAction(int key, String action) {
+        NotificationManager nm = sInstance;
+        if (nm != null) {
+            nm.mHandler.post(() -> nm.invoke(key, action));
+        }
+    }
+
+    /** The desktop closed notification {@code key} for {@code reason} (any thread). */
+    private static void onClosed(int key, int reason) {
+        NotificationManager nm = sInstance;
+        if (nm != null) {
+            nm.mHandler.post(() -> nm.closed(key, reason));
+        }
+    }
+
+    private void invoke(int key, String action) {
+        Record r = byKey(key);
+        if (r == null) {
+            return;
+        }
+        r.invoked = true;
+        Notification n = r.n;
+        if (DEFAULT_ACTION.equals(action)) {
+            send(n.contentIntent);
+            if ((n.flags & Notification.FLAG_AUTO_CANCEL) != 0) {
+                cancel(r.tag, r.id);
+            }
+        } else if (action.startsWith(ACTION_PREFIX) && n.actions != null) {
+            try {
+                int i = Integer.parseInt(action.substring(ACTION_PREFIX.length()));
+                if (i >= 0 && i < n.actions.length && n.actions[i] != null) {
+                    send(n.actions[i].actionIntent);
+                }
+            } catch (NumberFormatException e) {
+                android.util.Log.w(TAG, "Unknown notification action " + action);
+            }
+        }
+    }
+
+    private void closed(int key, int reason) {
+        Record r = byKey(key);
+        if (r == null) {
+            return;
+        }
+        if (reason == CLOSED_DISMISSED || reason == CLOSED_EXPIRED && r.n.getTimeoutAfter() > 0) {
+            remove(r.tag, r.id);
+            if (reason == CLOSED_DISMISSED && !r.invoked) {
+                send(r.n.deleteIntent);
+            }
+        }
+    }
+
+    private static native void nNotify(int key, String appName, String packageName,
+            String summary, String body, String[] actions, int urgency, String category,
+            int flags, int progress, int timeoutMs, int imageWidth, int[] imagePixels);
+
+    private static native void nCancel(int key);
+    public String addAutomaticZenRule(android.app.AutomaticZenRule p0) {
+        throw new droiduin.NotImplemented("android.app.NotificationManager#addAutomaticZenRule(android.app.AutomaticZenRule)");
+    }
+    public boolean areAutomaticZenRulesUserManaged() {
+        throw new droiduin.NotImplemented("android.app.NotificationManager#areAutomaticZenRulesUserManaged()");
+    }
+    @Deprecated public boolean areBubblesAllowed() {
+        return false;
+    }
+    public boolean areBubblesEnabled() {
+        return false;
+    }
+    public boolean areNotificationsEnabled() {
+        return true;
+    }
+    public boolean areNotificationsPaused() {
+        return false;
+    }
+    public boolean canNotifyAsPackage(String p0) {
+        return false;
+    }
+    public boolean canPostPromotedNotifications() {
+        return false;
+    }
+    public boolean canUseFullScreenIntent() {
+        return true;
+    }
+    public void cancel(int p0) {
+        cancel(null, p0);
+    }
+    public void cancel(String p0, int p1) {
+        Record r = remove(p0, p1);
+        if (r != null) {
+            nCancel(r.key);
+        }
+    }
+    public void cancelAll() {
+        java.util.List<Record> records;
+        synchronized (this) {
+            records = new java.util.ArrayList<>(mRecords.values());
+        }
+        for (Record r : records) {
+            cancel(r.tag, r.id);
+        }
+    }
+    public void cancelAsPackage(String p0, String p1, int p2) {
+        throw new droiduin.NotImplemented("android.app.NotificationManager#cancelAsPackage(java.lang.String,java.lang.String,int)");
+    }
+    public synchronized void createNotificationChannel(android.app.NotificationChannel p0) {
+        NotificationChannel existing = mChannels.get(p0.getId());
+        if (existing == null) {
+            mChannels.put(p0.getId(), p0);
+            return;
+        }
+        // As on Android: an existing channel takes the new name, description and a lower
+        // importance; a group only if it had none.
+        existing.setName(p0.getName());
+        existing.setDescription(p0.getDescription());
+        if (p0.getImportance() < existing.getImportance()) {
+            existing.setImportance(p0.getImportance());
+        }
+        if (existing.getGroup() == null) {
+            existing.setGroup(p0.getGroup());
+        }
+    }
+    public synchronized void createNotificationChannelGroup(android.app.NotificationChannelGroup p0) {
+        mGroups.put(p0.getId(), p0);
+    }
+    public void createNotificationChannelGroups(java.util.List<android.app.NotificationChannelGroup> p0) {
+        for (NotificationChannelGroup g : p0) {
+            createNotificationChannelGroup(g);
+        }
+    }
+    public void createNotificationChannels(java.util.List<android.app.NotificationChannel> p0) {
+        for (NotificationChannel c : p0) {
+            createNotificationChannel(c);
+        }
+    }
+    public void deleteNotificationChannel(String p0) {
+        java.util.List<Record> posted = new java.util.ArrayList<>();
+        synchronized (this) {
+            if (mChannels.remove(p0) == null) {
+                return;
+            }
+            for (Record r : mRecords.values()) {
+                if (p0.equals(r.n.getChannelId())) {
+                    posted.add(r);
+                }
+            }
+        }
+        for (Record r : posted) {
+            cancel(r.tag, r.id);
+        }
+    }
+    public void deleteNotificationChannelGroup(String p0) {
+        java.util.List<String> channels = new java.util.ArrayList<>();
+        synchronized (this) {
+            mGroups.remove(p0);
+            for (NotificationChannel c : mChannels.values()) {
+                if (p0.equals(c.getGroup())) {
+                    channels.add(c.getId());
+                }
+            }
+        }
+        for (String id : channels) {
+            deleteNotificationChannel(id);
+        }
+    }
+    public synchronized android.service.notification.StatusBarNotification[] getActiveNotifications() {
+        String pkg = mContext.getPackageName();
+        int uid = mContext.getApplicationInfo().uid;
+        java.util.List<android.service.notification.StatusBarNotification> active =
+                new java.util.ArrayList<>();
+        for (Record r : mRecords.values()) {
+            active.add(new android.service.notification.StatusBarNotification(pkg, pkg, r.id, r.tag,
+                    uid, 0, 0, r.n.clone(), null, r.postTime));
+        }
+        return active.toArray(new android.service.notification.StatusBarNotification[0]);
+    }
+    public android.app.AutomaticZenRule getAutomaticZenRule(String p0) {
+        throw new droiduin.NotImplemented("android.app.NotificationManager#getAutomaticZenRule(java.lang.String)");
+    }
+    public int getAutomaticZenRuleState(String p0) {
+        throw new droiduin.NotImplemented("android.app.NotificationManager#getAutomaticZenRuleState(java.lang.String)");
+    }
+    public java.util.Map<java.lang.String, android.app.AutomaticZenRule> getAutomaticZenRules() {
+        return new java.util.HashMap<>();
+    }
+    public int getBubblePreference() {
+        return BUBBLE_PREFERENCE_NONE;
+    }
+    public android.app.NotificationManager.Policy getConsolidatedNotificationPolicy() {
+        throw new droiduin.NotImplemented("android.app.NotificationManager#getConsolidatedNotificationPolicy()");
+    }
+    public final int getCurrentInterruptionFilter() {
+        return INTERRUPTION_FILTER_ALL;
+    }
+    public int getImportance() {
+        return IMPORTANCE_UNSPECIFIED;
+    }
+    public synchronized android.app.NotificationChannel getNotificationChannel(String p0) {
+        return mChannels.get(p0);
+    }
+    public synchronized android.app.NotificationChannel getNotificationChannel(String p0, String p1) {
+        for (NotificationChannel c : mChannels.values()) {
+            if (p0.equals(c.getParentChannelId()) && p1 != null && p1.equals(c.getConversationId())) {
+                return c;
+            }
+        }
+        return mChannels.get(p0);
+    }
+    public synchronized android.app.NotificationChannelGroup getNotificationChannelGroup(String p0) {
+        NotificationChannelGroup g = mGroups.get(p0);
+        if (g == null) {
+            return null;
+        }
+        java.util.List<NotificationChannel> channels = new java.util.ArrayList<>();
+        for (NotificationChannel c : mChannels.values()) {
+            if (p0.equals(c.getGroup())) {
+                channels.add(c);
+            }
+        }
+        return g.withChannels(channels);
+    }
+    public synchronized java.util.List<android.app.NotificationChannelGroup> getNotificationChannelGroups() {
+        java.util.List<NotificationChannelGroup> groups = new java.util.ArrayList<>();
+        for (String id : mGroups.keySet()) {
+            groups.add(getNotificationChannelGroup(id));
+        }
+        return groups;
+    }
+    public synchronized java.util.List<android.app.NotificationChannel> getNotificationChannels() {
+        return new java.util.ArrayList<>(mChannels.values());
+    }
+    public String getNotificationDelegate() {
+        return null;
+    }
+    public android.app.NotificationManager.Policy getNotificationPolicy() {
+        throw new droiduin.NotImplemented("android.app.NotificationManager#getNotificationPolicy()");
+    }
+    public boolean isNotificationListenerAccessGranted(android.content.ComponentName p0) {
+        return false;
+    }
+    public boolean isNotificationPolicyAccessGranted() {
+        return false;
+    }
+    public boolean matchesCallFilter(android.net.Uri p0) {
+        throw new droiduin.NotImplemented("android.app.NotificationManager#matchesCallFilter(android.net.Uri)");
+    }
+    public void notify(int p0, android.app.Notification p1) {
+        notify(null, p0, p1);
+    }
+    public void notify(String p0, int p1, android.app.Notification p2) {
+        if (p2.getSmallIcon() == null && p2.icon == 0) {
+            throw new IllegalArgumentException("Invalid notification (no valid small icon): " + p2);
+        }
+        Notification n = p2.clone();
+        Record r;
+        boolean update;
+        synchronized (this) {
+            String k = recordKey(p0, p1);
+            r = mRecords.get(k);
+            update = r != null;
+            if (r == null) {
+                r = new Record(p0, p1, mNextKey++);
+                mRecords.put(k, r);
+            }
+            r.n = n;
+            r.postTime = System.currentTimeMillis();
+            r.invoked = false;
+            if (r.timeout != null) {
+                mHandler.removeCallbacks(r.timeout);
+                r.timeout = null;
+            }
+            if (n.getTimeoutAfter() > 0) {
+                r.timeout = () -> cancel(p0, p1);
+                mHandler.postDelayed(r.timeout, n.getTimeoutAfter());
+            }
+        }
+        int importance = importance(n);
+        if (importance != IMPORTANCE_NONE) {
+            show(r.key, n, importance, update);
+        }
+    }
+    public void notifyAsPackage(String p0, String p1, int p2, android.app.Notification p3) {
+        throw new droiduin.NotImplemented("android.app.NotificationManager#notifyAsPackage(java.lang.String,java.lang.String,int,android.app.Notification)");
+    }
+    public boolean removeAutomaticZenRule(String p0) {
+        throw new droiduin.NotImplemented("android.app.NotificationManager#removeAutomaticZenRule(java.lang.String)");
+    }
+    public void setAutomaticZenRuleState(String p0, android.service.notification.Condition p1) {
+        throw new droiduin.NotImplemented("android.app.NotificationManager#setAutomaticZenRuleState(java.lang.String,android.service.notification.Condition)");
+    }
+    public final void setInterruptionFilter(int p0) {
+        throw new droiduin.NotImplemented("android.app.NotificationManager#setInterruptionFilter(int)");
+    }
+    public void setNotificationDelegate(String p0) {
+        throw new droiduin.NotImplemented("android.app.NotificationManager#setNotificationDelegate(java.lang.String)");
+    }
+    public void setNotificationPolicy(android.app.NotificationManager.Policy p0) {
+        throw new droiduin.NotImplemented("android.app.NotificationManager#setNotificationPolicy(android.app.NotificationManager.Policy)");
+    }
+    public boolean shouldHideSilentStatusBarIcons() {
+        return false;
+    }
+    public boolean updateAutomaticZenRule(String p0, android.app.AutomaticZenRule p1) {
+        throw new droiduin.NotImplemented("android.app.NotificationManager#updateAutomaticZenRule(java.lang.String,android.app.AutomaticZenRule)");
+    }
+    public static class Policy implements android.os.Parcelable {
+        public static final int CONVERSATION_SENDERS_ANYONE = 1;
+        public static final int CONVERSATION_SENDERS_IMPORTANT = 2;
+        public static final int CONVERSATION_SENDERS_NONE = 3;
+        public static final android.os.Parcelable.Creator<android.app.NotificationManager.Policy> CREATOR = null;
+        public static final int PRIORITY_CATEGORY_ALARMS = 32;
+        public static final int PRIORITY_CATEGORY_CALLS = 8;
+        public static final int PRIORITY_CATEGORY_CONVERSATIONS = 256;
+        public static final int PRIORITY_CATEGORY_EVENTS = 2;
+        public static final int PRIORITY_CATEGORY_MEDIA = 64;
+        public static final int PRIORITY_CATEGORY_MESSAGES = 4;
+        public static final int PRIORITY_CATEGORY_REMINDERS = 1;
+        public static final int PRIORITY_CATEGORY_REPEAT_CALLERS = 16;
+        public static final int PRIORITY_CATEGORY_SYSTEM = 128;
+        public static final int PRIORITY_SENDERS_ANY = 0;
+        public static final int PRIORITY_SENDERS_CONTACTS = 1;
+        public static final int PRIORITY_SENDERS_STARRED = 2;
+        public static final int SUPPRESSED_EFFECT_AMBIENT = 128;
+        public static final int SUPPRESSED_EFFECT_BADGE = 64;
+        public static final int SUPPRESSED_EFFECT_FULL_SCREEN_INTENT = 4;
+        public static final int SUPPRESSED_EFFECT_LIGHTS = 8;
+        public static final int SUPPRESSED_EFFECT_NOTIFICATION_LIST = 256;
+        public static final int SUPPRESSED_EFFECT_PEEK = 16;
+        @Deprecated public static final int SUPPRESSED_EFFECT_SCREEN_OFF = 1;
+        @Deprecated public static final int SUPPRESSED_EFFECT_SCREEN_ON = 2;
+        public static final int SUPPRESSED_EFFECT_STATUS_BAR = 32;
+        public final int priorityCallSenders;
+        public final int priorityCategories;
+        public final int priorityConversationSenders;
+        public final int priorityMessageSenders;
+        public final int suppressedVisualEffects;
+        public Policy(int p0, int p1, int p2) {
+            throw new droiduin.NotImplemented("android.app.NotificationManager.Policy#<init>(int,int,int)");
+        }
+        public Policy(int p0, int p1, int p2, int p3) {
+            throw new droiduin.NotImplemented("android.app.NotificationManager.Policy#<init>(int,int,int,int)");
+        }
+        public Policy(int p0, int p1, int p2, int p3, int p4) {
+            throw new droiduin.NotImplemented("android.app.NotificationManager.Policy#<init>(int,int,int,int,int)");
+        }
+        public int describeContents() {
+            throw new droiduin.NotImplemented("android.app.NotificationManager.Policy#describeContents()");
+        }
+        public static String priorityCategoriesToString(int p0) {
+            throw new droiduin.NotImplemented("android.app.NotificationManager.Policy#priorityCategoriesToString(int)");
+        }
+        public static String prioritySendersToString(int p0) {
+            throw new droiduin.NotImplemented("android.app.NotificationManager.Policy#prioritySendersToString(int)");
+        }
+        public static String suppressedEffectsToString(int p0) {
+            throw new droiduin.NotImplemented("android.app.NotificationManager.Policy#suppressedEffectsToString(int)");
+        }
+        public void writeToParcel(android.os.Parcel p0, int p1) {
+            throw new droiduin.NotImplemented("android.app.NotificationManager.Policy#writeToParcel(android.os.Parcel,int)");
+        }
+    }
+}

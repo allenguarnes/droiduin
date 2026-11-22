@@ -77,6 +77,12 @@ public final class Icon implements android.os.Parcelable {
         mType = type;
     }
 
+    /** The bitmap of a bitmap icon, else null (AOSP's hidden getter throws instead). */
+    @droiduin.Internal
+    public Bitmap getBitmap() {
+        return mType == TYPE_BITMAP || mType == TYPE_ADAPTIVE_BITMAP ? (Bitmap) mObj1 : null;
+    }
+
     public int getType() {
         return mType;
     }
