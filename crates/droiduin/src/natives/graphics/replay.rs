@@ -674,6 +674,14 @@ fn clip_op(rd: &mut Reader) -> R<ClipOp> {
     pick(&[ClipOp::Difference, ClipOp::Intersect], rd.i()?)
 }
 
+/// Decodes two path records (`Path.write`) written back to back, as `Path.op` sends them.
+pub(super) fn read_two_paths(buf: &[u8]) -> Option<(Path, Path)> {
+    let mut rd = Reader { buf, pos: 0 };
+    let a = read_path(&mut rd).ok()?;
+    let b = read_path(&mut rd).ok()?;
+    (rd.pos == buf.len()).then_some((a, b))
+}
+
 /// Decodes a path record (`Path.write`).
 fn read_path(rd: &mut Reader) -> R<Path> {
     let fill = pick(

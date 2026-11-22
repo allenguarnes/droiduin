@@ -31,6 +31,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
@@ -1003,6 +1004,41 @@ public class MainActivity extends Activity {
                 .append(",").append(new Intent(Intent.ACTION_VIEW, content)
                         .setClass(this, MainActivity.class)
                         .resolveTypeIfNeeded(getContentResolver()));
+
+        Path a = new Path();
+        a.addRect(0, 0, 4, 4, Path.Direction.CW);
+        Path b = new Path();
+        b.addRect(2, 2, 6, 6, Path.Direction.CW);
+        RectF bounds = new RectF();
+        Path r = new Path();
+        sb.append(" pathOp intersect=").append(r.op(a, b, Path.Op.INTERSECT));
+        r.computeBounds(bounds, true);
+        sb.append(bounds.toShortString());
+        Path diff = new Path(a);
+        diff.op(b, Path.Op.DIFFERENCE);
+        diff.computeBounds(bounds, true);
+        sb.append(" difference=").append(bounds.toShortString());
+        Path union = new Path(a);
+        union.op(b, Path.Op.UNION);
+        union.computeBounds(bounds, true);
+        sb.append(" union=").append(bounds.toShortString());
+        Path far = new Path(b);
+        far.offset(10, 0);
+        Path none = new Path(a);
+        none.op(far, Path.Op.INTERSECT);
+        Path circle = new Path();
+        circle.addCircle(3, 3, 3, Path.Direction.CW);
+        Path xor = new Path();
+        xor.op(circle, a, Path.Op.XOR);
+        xor.computeBounds(bounds, true);
+        sb.append(" empty=").append(none.isEmpty()).append(" xor=").append(bounds.toShortString());
+        Bitmap bm = Bitmap.createBitmap(6, 6, Bitmap.Config.ARGB_8888);
+        Paint fill = new Paint();
+        fill.setColor(0xff00ff00);
+        new Canvas(bm).drawPath(diff, fill);
+        sb.append(" pixels ").append(Integer.toHexString(bm.getPixel(1, 1))).append(' ')
+                .append(Integer.toHexString(bm.getPixel(3, 3))).append(' ')
+                .append(Integer.toHexString(bm.getPixel(3, 1)));
 
         sb.append(" crashHandler=").append(Thread.getDefaultUncaughtExceptionHandler() != null);
         Log.d(TAG, sb.toString());

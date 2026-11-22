@@ -400,6 +400,52 @@ public class Path {
         return out;
     }
 
+    // ---- boolean ops (Skia PathOps) ----
+
+    /** Operand scratch: both paths in the display list layout, one native call per op. */
+    private static final ThreadLocal<DisplayList> sOpBuffer =
+            ThreadLocal.withInitial(() -> new DisplayList((android.graphics.Canvas) null));
+
+    public boolean op(Path path, Op op) {
+        return op(this, path, op);
+    }
+
+    /** {@code path1 op path2} into this path; false (this path unchanged) if Skia fails. */
+    public boolean op(Path path1, Path path2, Op op) {
+        DisplayList dl = sOpBuffer.get();
+        dl.reset();
+        path1.write(dl);
+        path2.write(dl);
+        byte[] result = nOp(dl.buffer(), dl.size(), op.ordinal());
+        if (result == null) {
+            return false;
+        }
+        java.nio.ByteBuffer in = java.nio.ByteBuffer.wrap(result)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        FillType fill = FillType.values()[in.getInt()];
+        int verbs = in.getInt();
+        in.position(12 + ((verbs + 3) & ~3));
+        rewind();
+        mFillType = fill;
+        // Coordinates in verb order; Java evaluates arguments left to right.
+        for (int v = 0; v < verbs; v++) {
+            switch (result[12 + v]) {
+                case VERB_MOVE -> moveTo(in.getFloat(), in.getFloat());
+                case VERB_LINE -> lineTo(in.getFloat(), in.getFloat());
+                case VERB_QUAD -> quadTo(in.getFloat(), in.getFloat(), in.getFloat(),
+                        in.getFloat());
+                case VERB_CONIC -> conicTo(in.getFloat(), in.getFloat(), in.getFloat(),
+                        in.getFloat(), in.getFloat());
+                case VERB_CUBIC -> cubicTo(in.getFloat(), in.getFloat(), in.getFloat(),
+                        in.getFloat(), in.getFloat(), in.getFloat());
+                default -> close();
+            }
+        }
+        return true;
+    }
+
+    private static native byte[] nOp(java.nio.ByteBuffer buf, int size, int op);
+
     // ---- measuring (PathMeasure) ----
 
     byte[] verbs() {
@@ -564,12 +610,6 @@ public class Path {
     }
     public boolean isRect(android.graphics.RectF p0) {
         throw new droiduin.NotImplemented("android.graphics.Path#isRect(android.graphics.RectF)");
-    }
-    public boolean op(android.graphics.Path p0, android.graphics.Path.Op p1) {
-        throw new droiduin.NotImplemented("android.graphics.Path#op(android.graphics.Path,android.graphics.Path.Op)");
-    }
-    public boolean op(android.graphics.Path p0, android.graphics.Path p1, android.graphics.Path.Op p2) {
-        throw new droiduin.NotImplemented("android.graphics.Path#op(android.graphics.Path,android.graphics.Path,android.graphics.Path.Op)");
     }
 
     // Not implemented yet.
