@@ -48,7 +48,9 @@ D/System: handlerThread before=true prepared=true own=true ran=Worker tid=true q
 D/System: override wrapper=true base=false created=true again=IllegalState
 D/System: transitions feature=true return=Fade reenter=Slide auto=3 sequential
 D/System: jobs schedule=true pending=(job:7/com.example.system/.Jobs) all=1 reason=9 period=900000 same=true cancelled=null sync=1 all=0
-D/System: wifi enabled=false state=1 scans=0 scan=false ssid=<unknown ssid> 5ghz=false
+D/System: wifi enabled=false state=1 scans=0 scan=false ssid=<unknown ssid> 5ghz=false locks=true,false,under,false
+D/System: accounts all=0 byType=0 authenticators=0 same=true updates=0
+D/System: trust chain=1,true same=true user=false rejected
 D/System: shortcuts [a:3d, b:1d, c:2d] pkg=true label=Label a action=android.intent.action.VIEW noAction=IllegalArgument afterRemove=2 cleared=0 max=15 pin=false same=true
 D/System: users me=UserHandle{0} hidden=0,0 parcel=true forUid=true binder=true creator=true service=true unlocked=true profiles=[UserHandle{0}] managed=false name=Owner
 D/System: audio music=5/15 set=9 clamped=15 focus=1,1,true,1 music=false ringer=2 devices=0 same=true stream=-2147483648,3 widgets ids=0 pin=false providers=0 same=true

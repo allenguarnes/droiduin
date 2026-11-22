@@ -37,7 +37,47 @@ public class MainActivity extends Activity {
         formatter();
         dateFormat();
         dateUtils();
+        urlQuery();
+        base64();
         finish();
+    }
+
+    // ---- Base64 ----
+
+    private void base64() {
+        byte[] data = {(byte) 0xfb, (byte) 0xff, 0x3e, 0x41};
+        StringBuilder sb = new StringBuilder("base64");
+        sb.append(" default=").append(android.util.Base64.encodeToString(data, android.util.Base64.DEFAULT).replace("\n", "|"));
+        sb.append(" url=").append(android.util.Base64.encodeToString(data,
+                android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP | android.util.Base64.NO_PADDING));
+        sb.append(" crlf=").append(android.util.Base64.encodeToString(new byte[60], android.util.Base64.CRLF).length());
+        byte[] back = android.util.Base64.decode(" +/8+\nQQ== ", android.util.Base64.DEFAULT);
+        sb.append(" skip=").append(android.util.Base64.decode("QQ*=*=", android.util.Base64.DEFAULT).length);
+        sb.append(" decode=").append(java.util.Arrays.equals(back, data));
+        sb.append(" unpadded=").append(android.util.Base64.decode("-_8-QQ", android.util.Base64.URL_SAFE).length);
+        try {
+            android.util.Base64.decode("a=bc", android.util.Base64.DEFAULT);
+        } catch (IllegalArgumentException e) {
+            sb.append(" bad=").append(e.getMessage());
+        }
+        Log.d(TAG, sb.toString());
+    }
+
+    // ---- UrlQuerySanitizer ----
+
+    private void urlQuery() {
+        android.net.UrlQuerySanitizer q =
+                new android.net.UrlQuerySanitizer("http://h/p?a=1+2&b=%3Cb%3E&c=x%20y&a=3#f");
+        StringBuilder sb = new StringBuilder("urlQuery");
+        sb.append(" a=").append(q.getValue("a")).append(" b=").append(q.getValue("b"))
+                .append(" c=").append(q.getValue("c")).append(" d=").append(q.getValue("d"))
+                .append(" n=").append(q.getParameterList().size());
+        android.net.UrlQuerySanitizer strict = new android.net.UrlQuerySanitizer();
+        strict.registerParameter("k", android.net.UrlQuerySanitizer.getUrlLegal());
+        strict.parseQuery("k=a%22b&skip=1");
+        sb.append(" k=").append(strict.getValue("k")).append(" skip=").append(strict.hasParameter("skip"))
+                .append(" unescape=").append(strict.unescape("a%20b+c%zz%41"));
+        Log.d(TAG, sb.toString());
     }
 
     // ---- SAX through XmlPull ----
