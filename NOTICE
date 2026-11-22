@@ -136,3 +136,16 @@ Apache License, Version 2.0:
   framework/src/android/os/FileObserver.java                frameworks/base core/java/android/os/FileObserver.java
   framework/src/android/hardware/SensorManager.java         frameworks/base core/java/android/hardware/SensorManager.java (rotation-matrix helpers)
   framework/src/android/text/style/TextAppearanceSpan.java  frameworks/base core/java/android/text/style/TextAppearanceSpan.java
+  framework/src/android/widget/AbsoluteLayout.java          frameworks/base core/java/android/widget/AbsoluteLayout.java
+  framework/src/android/webkit/{WebViewClient,WebChromeClient}.java  frameworks/base core/java/android/webkit/
+  framework/src/android/webkit/MimeTypeMap.java             frameworks/base core/java/android/webkit/MimeTypeMap.java (getFileExtensionFromUrl)
+
+This product includes Rust bindings generated from the Chromium Embedded Framework
+(CEF) C API headers (https://bitbucket.org/chromiumembedded/cef), Copyright (c)
+Marshall A. Greenblatt, licensed under the BSD 3-Clause License; the generated file
+carries the original license header:
+
+  crates/webview/src/cef/sys.rs         CEF include/capi (Stable API 15800)
+
+CEF itself is not distributed with this product; droiduin-hub downloads the official
+CEF binary distribution at the user's request.
