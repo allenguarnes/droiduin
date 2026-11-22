@@ -75,6 +75,7 @@ public class MainActivity extends Activity {
                 scaleGestures();
                 pointerIcons();
                 autoSize();
+                viewStubs();
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
             }
@@ -196,6 +197,57 @@ public class MainActivity extends Activity {
                 .append(" strike=").append((tv.getPaintFlags()
                         & android.graphics.Paint.STRIKE_THRU_TEXT_FLAG) != 0)
                 .append(" paint=").append(tv.getPaint().isStrikeThruText());
+        Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * ViewStub: hidden until made visible, then replaced in its parent by its layout (inflated
+     * id, the stub's layout params, the listener); afterwards visibility goes to the inflated
+     * view. A second stub is configured from code; one without a layout or parent throws.
+     */
+    private void viewStubs() {
+        StringBuilder sb = new StringBuilder("stub");
+        android.view.ViewGroup frame = (android.view.ViewGroup) getLayoutInflater()
+                .inflate(R.layout.stub, null);
+        android.view.ViewStub stub = (android.view.ViewStub) frame.findViewById(R.id.stub);
+        sb.append(" visibility=").append(stub.getVisibility())
+                .append(" ids=").append(stub.getInflatedId() == R.id.stub_root)
+                .append(',').append(stub.getLayoutResource() == R.layout.stub_content)
+                .append(" inflater=").append(stub.getLayoutInflater() != null);
+        final View[] seen = new View[1];
+        stub.setOnInflateListener(new android.view.ViewStub.OnInflateListener() {
+            @Override
+            public void onInflate(android.view.ViewStub s, View inflated) {
+                seen[0] = inflated;
+            }
+        });
+        stub.setVisibility(View.VISIBLE);
+        View first = frame.getChildAt(0);
+        sb.append(" shown=").append(first == seen[0]).append(',')
+                .append(first.getId() == R.id.stub_root).append(',')
+                .append(((TextView) first).getText()).append(',')
+                .append(first.getLayoutParams().width).append('x')
+                .append(first.getLayoutParams().height).append(" parent=")
+                .append(stub.getParent()).append(" children=").append(frame.getChildCount());
+        stub.setVisibility(View.GONE);
+        sb.append(" hidden=").append(first.getVisibility());
+
+        android.view.ViewStub stub2 = (android.view.ViewStub) frame.findViewById(R.id.stub2);
+        try {
+            stub2.inflate();
+        } catch (IllegalArgumentException e) {
+            sb.append(" nolayout=IllegalArgument");
+        }
+        stub2.setLayoutResource(R.layout.stub_content);
+        stub2.setInflatedId(R.id.stub_two);
+        View second = stub2.inflate();
+        sb.append(" code=").append(frame.indexOfChild(second)).append(',')
+                .append(second.getId() == R.id.stub_two);
+        try {
+            new android.view.ViewStub(this, R.layout.stub_content).inflate();
+        } catch (IllegalStateException e) {
+            sb.append(" detached=IllegalState");
+        }
         Log.d(TAG, sb.toString());
     }
 

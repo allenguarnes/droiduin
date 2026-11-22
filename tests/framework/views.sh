@@ -12,7 +12,7 @@
 # pixel probes, the themed spinner's animated drawable starting on draw), ScaleGestureDetector
 # (a synthetic pinch, a double-tap-drag quick scale), PointerIcon (system, bitmap, XML, resolved
 # under a hover point), TextView auto-size (XML attributes, the largest size fitting a fixed
-# box, presets) and paint flags, SeekBar (arrow keys,
+# box, presets) and paint flags, ViewStub (inflating on visibility, listener, inflated id), SeekBar (arrow keys,
 # a synthetic drag, listener order), RatingBar (star tints), a synthetic
 # tap on a plain view (not handled) and on the Button (click), window focus, Tab and Enter
 # through the window root (focus, click), and Back finishing the Activity. Prints the app's
@@ -117,6 +117,7 @@ D/Views: ratingbar stars=5 rating=3.5 progress=7/10 indicator=false
 D/Views: scale pinch begin@400,500 end scale=1.82 quick=true begin@200,300 end up=true
 D/Views: pointer shared=true equal=true/false hash=true outside=IllegalArgument loaded=PointerIcon{type=-1, hotspotX=2.0, hotspotY=3.0} button=true w1=PointerIcon{type=1007, hotspotX=0.0, hotspotY=0.0} get=true
 D/Views: autosize xml=1,20,80,4,16 box size=32 fits=true next=false ignored=true short=true presets=[10, 20, 30] step=-1 picked=30 none=0,-1,7 bad=IllegalArgument flags aa=true strike=true paint=true
+D/Views: stub visibility=8 ids=true,true inflater=true shown=true,true,Stubbed,40x60 parent=null children=2 hidden=8 nolayout=IllegalArgument code=1,true detached=IllegalState
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true
 D/Views: onWindowFocusChanged true
