@@ -12,8 +12,10 @@
 # a clip path morph, fill alpha and stroke width in pixels; a ripple mid-enter, after
 # its exit and focused; the framework checkbox <animated-selector> from unchecked to checked;
 # framework CheckBox, RadioButton and Switch widgets clicked: mid-animation pixels differ from
-# the start and the end, and the end equals a twin checked without animation;
-# LayoutTransition on an attached LinearLayout (appearing, disappearing with the removed child
+# the start and the end, and the end equals a twin checked before attaching and a CheckBox
+# checked in XML, both already at their end on the first frame (attaching jumps drawables);
+# LayoutTransition on an attached LinearLayout, each change made in a frame callback and laid
+# out in that frame (appearing, disappearing with the removed child
 # drawn until it is detached, hiding, changing; values and pixels at 50%) and
 # animateLayoutChanges from XML;
 # a frame-animation transition; AnimationDrawable, TransitionDrawable, View.animate(); view
@@ -142,18 +144,19 @@ D/Animation: checkbox unchecking shows AnimatedVectorDrawable running=true
 D/Animation: selector transition AnimationDrawable mid frame=ff00ff00 settled=VectorDrawable
 D/Animation: probe checkbox unchecked inside transparent=true edge drawn=true
 D/Animation: probe checkbox end filled=true matches settled=true
-D/Animation: widget checkbox checked=true mid differs start=true end=true; end exact=true
-D/Animation: widget radio checked=true mid differs start=true end=true; end exact=true
-D/Animation: widget switch checked=true mid differs start=true end=true; end exact=true
-D/Animation: layout add 50% b alpha=0.500 a top=16 running=true
+D/Animation: widget checkbox checked=true mid differs start=true end=true; end exact=true twin first frame at end=true
+D/Animation: widget radio checked=true mid differs start=true end=true; end exact=true twin first frame at end=true
+D/Animation: widget switch checked=true mid differs start=true end=true; end exact=true twin first frame at end=true
+D/Animation: widget xml checkbox checked=true first frame at end=true
+D/Animation: layout add 50% b alpha=0.500 a top=20 running=true
 D/Animation: probe layout add b half blue=true a moved=ffff0000 below=ffffffff
 D/Animation: layout add end b alpha=1.000 a top=40 running=false events=[b+2, a+0, b-2, a-0]
-D/Animation: layout remove 50% children=1 b parent kept=true attached=true alpha=0.500 a top=24
+D/Animation: layout remove 50% children=1 b parent kept=true attached=true alpha=0.500 a top=20
 D/Animation: probe layout remove b half blue=true a at 50=ffff0000
 D/Animation: layout remove end b parent=null attached=false a top=0 top pixel=ffff0000 events=[b+3, a+1, b-3, a-1]
-D/Animation: layout hide 50% a alpha=0.500 b top=24
+D/Animation: layout hide 50% a alpha=0.500 b top=20
 D/Animation: layout hide end a child=true attached=true visibility=8 b top=0 events=[a+3, b+1, a-3, b-1]
-D/Animation: layout change 50% b bottom=56
+D/Animation: layout change 50% b bottom=60
 D/Animation: layout change end b bottom=80 events=[b+4, b-4]
 D/Animation: layout xml animateLayoutChanges transition=true
 D/Animation: frames 3 oneshot=true running=true: ffff0000 ff00ff00 ff0000ff running=true

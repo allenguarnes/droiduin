@@ -16,19 +16,16 @@
 use std::{
     env, fs,
     io::{self, Write},
-    os::fd::OwnedFd,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        mpsc::{self, Receiver, Sender},
-    },
-    thread,
 };
 
 use dbus_lite::{Arg, Connection, MethodCall, PROPERTIES, Value};
-use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
 
-use crate::{audio::monotonic_nanos, desktop};
+use crate::{
+    audio::monotonic_nanos,
+    bus_thread::{BusThread, Inbox},
+    desktop,
+};
 
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const ROOT: &str = "org.mpris.MediaPlayer2";
@@ -118,28 +115,17 @@ impl Command {
 }
 
 /// The queue into the player thread.
-pub(crate) struct Player {
-    requests: Sender<Request>,
-    wake: Arc<OwnedFd>,
-}
+pub(crate) struct Player(BusThread<Request>);
 
 impl Player {
     /// Starts the thread; it connects on its own and gives up (dropping later requests) if
     /// there is no usable bus.
     pub(crate) fn start(on_command: impl Fn(Command) + Send + 'static) -> io::Result<Player> {
-        let wake = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?);
-        let (requests, rx) = mpsc::channel();
-        let thread_wake = wake.clone();
-        thread::Builder::new()
-            .name("mpris".into())
-            .spawn(move || run(rx, &thread_wake, on_command))?;
-        Ok(Player { requests, wake })
+        BusThread::spawn("mpris", move |inbox| run(&inbox, on_command)).map(Player)
     }
 
     pub(crate) fn send(&self, request: Request) {
-        if self.requests.send(request).is_ok() {
-            let _ = rustix::io::write(&*self.wake, &1u64.to_ne_bytes());
-        }
+        self.0.send(request);
     }
 }
 
@@ -164,7 +150,7 @@ struct Exported {
     art: Option<(i32, PathBuf)>,
 }
 
-fn run(requests: Receiver<Request>, wake: &OwnedFd, on_command: impl Fn(Command)) {
+fn run(inbox: &Inbox<Request>, on_command: impl Fn(Command)) {
     let mut conn = match connect() {
         Ok(conn) => conn,
         Err(e) => {
@@ -179,7 +165,7 @@ fn run(requests: Receiver<Request>, wake: &OwnedFd, on_command: impl Fn(Command)
     };
     let mut active = false;
     loop {
-        while let Ok(request) = requests.try_recv() {
+        while let Some(request) = inbox.next() {
             let result = match request {
                 Request::Update(snapshot, art, generation) => {
                     let result = update(&mut conn, &mut exported, *snapshot, art, generation);
@@ -209,15 +195,7 @@ fn run(requests: Receiver<Request>, wake: &OwnedFd, on_command: impl Fn(Command)
                 return;
             }
         }
-        let bus = conn.fd();
-        let mut fds = [
-            PollFd::new(&bus, PollFlags::IN),
-            PollFd::new(wake, PollFlags::IN),
-        ];
-        if poll(&mut fds, None).is_ok() && fds[1].revents().contains(PollFlags::IN) {
-            let mut count = [0u8; 8];
-            let _ = rustix::io::read(wake, &mut count);
-        }
+        inbox.wait(Some(&conn));
     }
 }
 

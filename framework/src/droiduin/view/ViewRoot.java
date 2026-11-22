@@ -325,6 +325,38 @@ public final class ViewRoot implements ViewParent {
         scheduleTraversals();
     }
 
+    /**
+     * Runs {@code action} in the animation phase of the first frame at least
+     * {@code delayMillis} from now ({@code View.postOnAnimation}), so the layout and drawing
+     * it requests happen in that frame. Callable from any thread.
+     */
+    public void postOnAnimation(final Runnable action, final long delayMillis) {
+        if (Looper.myLooper() == mAttachInfo.handler.getLooper()) {
+            mFrames.post(Frames.CALLBACK_ANIMATION, action, null, delayMillis);
+        } else {
+            mAttachInfo.handler.post(new Runnable() {
+                @Override
+                public void run() {
+                    mFrames.post(Frames.CALLBACK_ANIMATION, action, null, delayMillis);
+                }
+            });
+        }
+    }
+
+    /** Drops {@code action} posted with {@link #postOnAnimation}. Callable from any thread. */
+    public void removeOnAnimation(final Runnable action) {
+        if (Looper.myLooper() == mAttachInfo.handler.getLooper()) {
+            mFrames.remove(Frames.CALLBACK_ANIMATION, action, null);
+        } else {
+            mAttachInfo.handler.post(new Runnable() {
+                @Override
+                public void run() {
+                    mFrames.remove(Frames.CALLBACK_ANIMATION, action, null);
+                }
+            });
+        }
+    }
+
     private void scheduleTraversals() {
         if (!mTraversalScheduled && mAdded) {
             mTraversalScheduled = true;

@@ -7,14 +7,18 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.Choreographer;
 import android.view.View;
+import android.view.animation.AnimationUtils;
+import android.widget.FrameLayout;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 
 /**
  * Logs every lifecycle step and the window's system bar state (theme attrs, setters, insets
- * controller); finishes itself 50 ms after onCreate.
+ * controller); checks that a layout requested in a frame's animation phase is done in that
+ * frame; then finishes itself 50 ms later.
  */
 public class MainActivity extends Activity {
     private static final String TAG = LifecycleApp.TAG;
@@ -32,14 +36,73 @@ public class MainActivity extends Activity {
         Log.d(TAG, "resources " + getString(android.R.string.ok) + " theme="
                 + getTheme().resolveAttribute(android.R.attr.windowBackground, background, true));
         systemBars();
-        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+        sameFrameLayout(new Runnable() {
             @Override
             public void run() {
-                Log.d(TAG, "postDelayed fired, finishing");
-                finish();
-                Log.d(TAG, "finish() returned, isFinishing=" + isFinishing());
+                new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        Log.d(TAG, "postDelayed fired, finishing");
+                        finish();
+                        Log.d(TAG, "finish() returned, isFinishing=" + isFinishing());
+                    }
+                }, 50);
             }
-        }, 50);
+        });
+    }
+
+    /**
+     * A layout requested from {@code View.postOnAnimation} and from a frame callback is laid out
+     * by the same frame's traversal (AOSP: animation callbacks run before traversals). The
+     * animation clock reads the frame's time throughout a frame, so equal readings in the
+     * callback and in {@code onLayout} mean the same frame. Runs {@code then} when done.
+     */
+    private void sameFrameLayout(final Runnable then) {
+        final long[] laidOut = {-1};
+        final View probe = new View(this) {
+            @Override
+            protected void onLayout(boolean changed, int l, int t, int r, int b) {
+                laidOut[0] = AnimationUtils.currentAnimationTimeMillis();
+            }
+        };
+        FrameLayout content = new FrameLayout(this);
+        content.addView(probe, new FrameLayout.LayoutParams(10, 10));
+        setContentView(content);
+        final StringBuilder result = new StringBuilder("same-frame layout");
+        // Runs once attached, after the first traversal.
+        probe.post(new Runnable() {
+            @Override
+            public void run() {
+                probe.postOnAnimation(new Runnable() {
+                    @Override
+                    public void run() {
+                        final long frame = AnimationUtils.currentAnimationTimeMillis();
+                        probe.setLayoutParams(new FrameLayout.LayoutParams(20, 20));
+                        Choreographer.getInstance().postFrameCallback(
+                                new Choreographer.FrameCallback() {
+                            @Override
+                            public void doFrame(long frameTimeNanos) {
+                                result.append(" postOnAnimation=").append(laidOut[0] == frame)
+                                        .append(",").append(probe.getWidth());
+                                final long frame2 = AnimationUtils.currentAnimationTimeMillis();
+                                probe.setLayoutParams(new FrameLayout.LayoutParams(30, 30));
+                                Choreographer.getInstance().postFrameCallback(
+                                        new Choreographer.FrameCallback() {
+                                    @Override
+                                    public void doFrame(long frameTimeNanos) {
+                                        result.append(" frameCallback=")
+                                                .append(laidOut[0] == frame2).append(",")
+                                                .append(probe.getWidth());
+                                        Log.d(TAG, result.toString());
+                                        then.run();
+                                    }
+                                });
+                            }
+                        });
+                    }
+                });
+            }
+        });
     }
 
     private void systemBars() {
@@ -128,5 +191,19 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         Log.d(TAG, "onDestroy isDestroyed=" + isDestroyed());
+        // The main Looper quits after the last Activity is destroyed: a message already due
+        // still runs, and its own posts are refused (one warning, not one per post).
+        final Handler main = new Handler(Looper.getMainLooper());
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                Runnable nop = new Runnable() {
+                    @Override
+                    public void run() {
+                    }
+                };
+                Log.d(TAG, "late posts accepted=" + main.post(nop) + "," + main.post(nop));
+            }
+        });
     }
 }

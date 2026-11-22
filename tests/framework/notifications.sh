@@ -5,7 +5,8 @@
 # notifications test APK against them, and checks both sides: channels, Notify arguments
 # (summary, escaped body, actions, hints, image), an update replacing its notification,
 # cancel closing it, a button and a click sending their PendingIntents (with auto-cancel),
-# and a dismissal sending the delete intent. A second run on the bus without a server checks
+# a dismissal sending the delete intent, and a custom layout without a title (drawn as the
+# image at the desktop notification width, its texts as summary and body). A second run on the bus without a server checks
 # that notifications are then only recorded.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -121,6 +122,8 @@ Notify id=1 app=Notify Test replaces=1 icon=$entry summary=Big title body=Big &l
 Notify id=2 app=Notify Test replaces=0 icon=$entry summary=Progress body= actions= hints=desktop-entry:$entry,resident:true,suppress-sound:true,urgency:0,value:30 timeout=-1
 CloseNotification id=2
 Notify id=3 app=Notify Test replaces=0 icon=$entry summary=Dismiss me body=one\\ntwo actions= hints=desktop-entry:$entry,suppress-sound:true,transient:true,urgency:0 timeout=60000
+Notify id=4 app=Notify Test replaces=0 icon=$entry summary=Custom title body=Custom text actions= hints=desktop-entry:$entry,image-data:360x40,suppress-sound:true,urgency:0 timeout=-1
+CloseNotification id=4
 CloseNotification id=1"
 got_app=$(grep '^D/Notifications: ' "$root/app.log")
 want_app='D/Notifications: service same=true enabled=true
