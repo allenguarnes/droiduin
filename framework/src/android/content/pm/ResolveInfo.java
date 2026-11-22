@@ -51,21 +51,71 @@ public class ResolveInfo implements android.os.Parcelable {
     public boolean isCrossProfileIntentForwarderActivity() {
         throw new droiduin.NotImplemented("android.content.pm.ResolveInfo#isCrossProfileIntentForwarderActivity()");
     }
+    /** The match's own icon (from the resolving package, else the component's), else the component's. */
     public android.graphics.drawable.Drawable loadIcon(android.content.pm.PackageManager p0) {
-        throw new droiduin.NotImplemented("android.content.pm.ResolveInfo#loadIcon(android.content.pm.PackageManager)");
+        final ComponentInfo ci = componentInfo();
+        if (icon != 0) {
+            android.graphics.drawable.Drawable d = resolvePackageName != null
+                    ? p0.getDrawable(resolvePackageName, icon, null) : null;
+            if (d == null) {
+                d = p0.getDrawable(ci.packageName, icon, ci.applicationInfo);
+            }
+            if (d != null) {
+                return d;
+            }
+        }
+        return ci.loadIcon(p0);
     }
+    /** The match's own label (from the resolving package, else the component's), else the component's; trimmed. */
     public CharSequence loadLabel(android.content.pm.PackageManager p0) {
-        throw new droiduin.NotImplemented("android.content.pm.ResolveInfo#loadLabel(android.content.pm.PackageManager)");
+        if (nonLocalizedLabel != null) {
+            return nonLocalizedLabel;
+        }
+        final ComponentInfo ci = componentInfo();
+        if (labelRes != 0) {
+            CharSequence label = resolvePackageName != null
+                    ? p0.getText(resolvePackageName, labelRes, null) : null;
+            if (label == null) {
+                label = p0.getText(ci.packageName, labelRes, ci.applicationInfo);
+            }
+            if (label != null) {
+                return label.toString().trim();
+            }
+        }
+        final CharSequence label = ci.loadLabel(p0);
+        return label != null ? label.toString().trim() : null;
+    }
+    /** The matched activity, service or provider. */
+    private ComponentInfo componentInfo() {
+        if (activityInfo != null) {
+            return activityInfo;
+        }
+        if (serviceInfo != null) {
+            return serviceInfo;
+        }
+        if (providerInfo != null) {
+            return providerInfo;
+        }
+        throw new IllegalStateException("Missing ComponentInfo!");
     }
     public void writeToParcel(android.os.Parcel p0, int p1) {
         throw new droiduin.NotImplemented("android.content.pm.ResolveInfo#writeToParcel(android.os.Parcel,int)");
     }
     public static class DisplayNameComparator implements java.util.Comparator<android.content.pm.ResolveInfo> {
+        private final android.content.pm.PackageManager mPm;
+        private final java.text.Collator mCollator = java.text.Collator.getInstance();
+
+        /** Orders by label, ignoring case and accents (the component's name without one). */
         public DisplayNameComparator(android.content.pm.PackageManager p0) {
-            throw new droiduin.NotImplemented("android.content.pm.ResolveInfo.DisplayNameComparator#<init>(android.content.pm.PackageManager)");
+            mPm = p0;
+            mCollator.setStrength(java.text.Collator.PRIMARY);
         }
         public final int compare(android.content.pm.ResolveInfo p0, android.content.pm.ResolveInfo p1) {
-            throw new droiduin.NotImplemented("android.content.pm.ResolveInfo.DisplayNameComparator#compare(android.content.pm.ResolveInfo,android.content.pm.ResolveInfo)");
+            return mCollator.compare(label(p0).toString(), label(p1).toString());
+        }
+        private CharSequence label(android.content.pm.ResolveInfo info) {
+            CharSequence label = info.loadLabel(mPm);
+            return label != null ? label : info.componentInfo().name;
         }
     }
 }

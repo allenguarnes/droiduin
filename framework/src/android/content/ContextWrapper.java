@@ -176,6 +176,10 @@ public class ContextWrapper extends android.content.Context {
     public String getPackageName() {
         return mBase.getPackageName();
     }
+    @Override
+    public String getOpPackageName() {
+        return mBase.getOpPackageName();
+    }
     public String getPackageResourcePath() {
         return mBase.getPackageResourcePath();
     }
@@ -193,6 +197,11 @@ public class ContextWrapper extends android.content.Context {
     }
     public android.content.res.Resources.Theme getTheme() {
         return mBase.getTheme();
+    }
+    @droiduin.Internal
+    @Override
+    public int getThemeResId() {
+        return mBase.getThemeResId();
     }
     @Deprecated public android.graphics.drawable.Drawable getWallpaper() {
         return mBase.getWallpaper();

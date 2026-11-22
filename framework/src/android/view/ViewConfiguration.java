@@ -228,11 +228,20 @@ public class ViewConfiguration {
     public int getScaledMaximumDrawingCacheSize() {
         throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledMaximumDrawingCacheSize()");
     }
+    /**
+     * The usual limit for an axis the device reports for that source; otherwise no fling
+     * (Integer.MIN_VALUE), as Android. There are no rotary encoders here.
+     */
     public int getScaledMaximumFlingVelocity(int p0, int p1, int p2) {
-        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledMaximumFlingVelocity(int,int,int)");
+        return hasMotionRange(p0, p1, p2) ? mMaximumFlingVelocity : Integer.MIN_VALUE;
     }
+    /** As {@link #getScaledMaximumFlingVelocity(int, int, int)}; no fling is Integer.MAX_VALUE. */
     public int getScaledMinimumFlingVelocity(int p0, int p1, int p2) {
-        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledMinimumFlingVelocity(int,int,int)");
+        return hasMotionRange(p0, p1, p2) ? mMinimumFlingVelocity : Integer.MAX_VALUE;
+    }
+    private static boolean hasMotionRange(int deviceId, int axis, int source) {
+        InputDevice device = InputDevice.getDevice(deviceId);
+        return device != null && device.getMotionRange(axis, source) != null;
     }
     public int getScaledMinimumScalingSpan() {
         return mMinScalingSpan;

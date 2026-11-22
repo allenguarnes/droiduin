@@ -7,8 +7,8 @@ import android.os.Bundle;
 /**
  * The misc phase's checks, one per resume: managed dialogs (showDialog creates once and
  * prepares on every show; a showing dialog comes back after recreate; removeDialog forgets
- * it), the Window.Callback panel defaults, transition overrides (stored), the requested orientation (manifest,
- * then stored), window modes, start records and bubble metadata, then Back.
+ * it), the Window.Callback panel defaults, default key modes, transition overrides (stored), the
+ * requested orientation (manifest, then stored), window modes, start records and bubble metadata, then Back.
  */
 public class MiscActivity extends LoggingActivity {
     /** The phase's progress, across the recreated instances. */
@@ -53,6 +53,7 @@ public class MiscActivity extends LoggingActivity {
                 log("removed showing=" + mDialogs.get(1).isShowing() + " dismiss="
                         + missingDialog(1));
                 panels();
+                keys();
                 overridePendingTransition(0, 0);
                 overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0);
                 clearOverrideActivityTransition(OVERRIDE_TRANSITION_CLOSE);
@@ -166,9 +167,48 @@ public class MiscActivity extends LoggingActivity {
         onPanelClosed(options, menu);
     }
 
+    /**
+     * setDefaultKeyMode: unhandled keys are dropped by default; in shortcut mode Ctrl+letter runs
+     * the options menu item with that shortcut; a bad mode is refused. Key shortcut dispatch
+     * from the decor reaches the options menu in any mode.
+     */
+    private void keys() {
+        // Ctrl+F: an alphabetic shortcut's default modifier is Ctrl.
+        android.view.KeyEvent f = new android.view.KeyEvent(0, 0,
+                android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_F, 0,
+                android.view.KeyEvent.META_CTRL_ON);
+        android.view.KeyEvent g = new android.view.KeyEvent(0, 0,
+                android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_G, 0,
+                android.view.KeyEvent.META_CTRL_ON);
+        boolean disabled = onKeyDown(f.getKeyCode(), f);
+        setDefaultKeyMode(DEFAULT_KEYS_SHORTCUT);
+        boolean other = onKeyDown(g.getKeyCode(), g);
+        boolean shortcut = onKeyDown(f.getKeyCode(), f);
+        String bad;
+        try {
+            setDefaultKeyMode(9);
+            bad = "ok";
+        } catch (IllegalArgumentException e) {
+            bad = "IllegalArgument";
+        }
+        setDefaultKeyMode(DEFAULT_KEYS_DISABLE);
+        // A Ctrl chord the views leave goes through the decor to the Activity, then the
+        // options menu's shortcuts.
+        boolean decor = getWindow().getDecorView().dispatchKeyShortcutEvent(f);
+        boolean decorOther = getWindow().getDecorView().dispatchKeyShortcutEvent(g);
+        log("keys disabled=" + disabled + " other=" + other + " shortcut=" + shortcut
+                + " bad=" + bad + " decor=" + decor + "," + decorOther);
+    }
+
+    @Override
+    public boolean onKeyShortcut(int keyCode, android.view.KeyEvent event) {
+        log("onKeyShortcut " + keyCode);
+        return super.onKeyShortcut(keyCode, event);
+    }
+
     @Override
     public boolean onCreateOptionsMenu(android.view.Menu menu) {
-        menu.add(0, 5, 0, "Five");
+        menu.add(0, 5, 0, "Five").setAlphabeticShortcut('f');
         return true;
     }
 

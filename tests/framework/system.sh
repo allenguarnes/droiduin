@@ -5,7 +5,7 @@
 # pending, cancel), the inert Wi-Fi service, dynamic shortcuts (ShortcutManager), the user
 # (UserHandle, UserManager, calling/creator handles), the inert audio and widget services, the
 # inert telephony, subscription and telecom services, the inert device policy service,
-# TaskDescription, a TextView editor action, the input method service (no input method), input devices, the Activity title from its label, LruCache,
+# TaskDescription, a TextView editor action, the input method service (no input method), input devices (per-device fling limits), the Activity title from its label, LruCache,
 # StrictMode policies (stored only), TextClock formats, a Toolbar and the decor action bar,
 # the display (Context.getDisplay, DisplayManager, window metrics), settings intents (hub
 # pages and desktop modules, logged with stand-in programs, nothing started headless),
@@ -15,7 +15,7 @@
 # watcher thread), the sensor service without sensors (and its rotation math), the battery
 # service (host sysfs, values only range-checked), app ops (install-time grant), RemoteCallbackList,
 # usage stats (none), ART's hidden VMRuntime by reflection (exemptions a no-op, raw
-# addresses refused), the uimode service (normal type, night mode from the store), UI
+# addresses refused), the hidden ServiceManager and Context.getThemeResId by reflection, the op package, memory callbacks and reportFullyDrawn (one line), ResolveInfo labels, icons and order, system UI visibility listeners, the uimode service (normal type, night mode from the store), UI
 # contexts, the vibrator and camera services (none), storage stats (prefix volume, app dirs),
 # the VM system properties as ART reports them, android.system.Os and StatFs on Android
 # paths, text to speech without an engine, the sync framework without accounts, the
@@ -26,7 +26,7 @@
 # AsyncTaskLoader through the Activity's LoaderManager (loads off the main thread, delivers on
 # it; restart, destroy) and AsyncTask (pre-execute, progress and
 # result on the main thread in order; cancel while running). A second run crashes a thread
-# through the app's handler into the framework's default one.
+# through the app's handler into the framework's default one; a third kills its own process.
 # Add checks here for: system services, jobs, alarms, users, telephony, threads, loaders,
 # configuration, window, small android.util/android.os classes. Synchronous lines log from
 # onCreate before the loader chain; keep new checks there so the async order stays stable.
@@ -75,12 +75,17 @@ D/System: storage same=true volumes=1 primary=true dir=true desc=Internal shared
 D/System: keyboardShortcuts Edit Copy:31:-:4096 Find:0:f:4096 bad=IllegalArgument dialogDefaults=0
 D/System: ime same=true show=false hide=false active=false,false methods=0 anchor=1-3,12.0,RectF(1.0, 2.0, 3.0, 4.0),null editor=[lo |world|]
 D/System: input devices=[-1, 0] seat keyboard=true mouse=true virtual=false x=0.0 synthesized=true none=null
+D/System: fling x=true,true rotary=2147483647,-2147483648
 D/System: fileObserver dir=C:a.txt,W:a.txt,D:a.txt deleteOnly=D:a.txt after=C:b.txt,W:b.txt,D:b.txt self=M:null stopped= threads=1
 D/System: sensors same=true all=0 accel=null,null register=false flush=false dynamic=false,0 trigger=IllegalArgument rotation=true [1.0, -0.0, 0.0, 0.0, 1.0, -0.0, 0.0, 0.0, 1.0] azimuth=-0.0 remapped=[1.0, -0.0, -0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0]
 D/System: battery same=true capacity=true status=true charging=true unsupported=-2147483648,null remaining=-1
 D/System: appOps same=true usage=0 camera=0 contacts=1 alert=3 pip=0 other=1 started=0 active=true,false watch=+- op=android:camera,null unknown=IllegalArgument
 D/System: usageStats same=true events=false,false type=0 stats=0 bucket=10 inactive=false
 D/System: vmRuntime is64Bit=true vmInstructionSet=x86_64 vmVersion=2.1.0 getTargetSdkVersion=35 isJavaDebuggable=false exempt=ok same=true nonMovable=UnsupportedOperationException addressOf=UnsupportedOperationException
+D/System: serviceManager get=null check=null list=0 themeResId=true,0
+D/System: reports op=com.example.system,true
+D/System: sysUi heard=4
+D/System: resolve label=System icon=true sorted=Alpha,System
 D/System: uiMode same=true type=1 night=1 config=16 contrast=0.0
 D/System: callbacks replaced=true broadcast=2 cookies=[-, again] after=1 again=IllegalState killed=false,0
 D/System: uiContext activity=true wrapper=true config=true app=false window=true display=false device=0,0 listener=ok
@@ -118,6 +123,13 @@ if [ "$got" != "$want" ]; then
     exit 1
 fi
 lines=$(echo "$got" | wc -l)
+
+# reportFullyDrawn, called twice, logs once.
+fully=$(echo "$log" | grep -c '^I/Activity: Fully drawn com.example.system/.MainActivity$' || true)
+[ "$fully" = 1 ] || {
+    echo "FAIL: reportFullyDrawn logged $fully times (want 1)" >&2
+    exit 1
+}
 
 # Settings intents: hub pages for what Droiduin owns, desktop modules (KDE here) for what the
 # desktop owns, nothing for the rest; headless, nothing is started.
@@ -159,4 +171,17 @@ if [ $code -ne 10 ] || [ "$got" != "$want" ]; then
     echo "$crash" >&2
     exit 1
 fi
-echo "ok: system ($lines lines, crash)"
+
+# Process.killProcess(myPid()) ends the process at once, as SIGKILL does (status 137).
+set +e
+kill=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Dsystem.kill=1 "$apk" 2>&1)
+code=$?
+set -e
+got=$(echo "$kill" | grep '^D/System: ')
+if [ $code -ne 137 ] || [ "$got" != 'D/System: killing myself' ]; then
+    echo "FAIL: killProcess: exit $code (want 137), log:" >&2
+    echo "$kill" >&2
+    exit 1
+fi
+echo "ok: system ($lines lines, crash, kill)"

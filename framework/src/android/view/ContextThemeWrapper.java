@@ -70,6 +70,12 @@ public class ContextThemeWrapper extends android.content.ContextWrapper {
         mTheme = theme;
     }
 
+    @droiduin.Internal
+    @Override
+    public int getThemeResId() {
+        return mThemeResource;
+    }
+
     @Override
     public android.content.res.Resources.Theme getTheme() {
         if (mTheme != null) {

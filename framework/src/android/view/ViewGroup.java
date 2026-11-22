@@ -2135,6 +2135,13 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchConfigurationChanged(newConfig);
     }
 
+    @Deprecated
+    @Override
+    public void dispatchSystemUiVisibilityChanged(int visible) {
+        super.dispatchSystemUiVisibilityChanged(visible);
+        for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchSystemUiVisibilityChanged(visible);
+    }
+
     /** AOSP: insets-animation events reach the subtree unless this view's callback stops them. */
     @Override
     public void dispatchWindowInsetsAnimationPrepare(WindowInsetsAnimation animation) {

@@ -65,7 +65,11 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return p0.dispatch(this, decor != null ? decor.getKeyDispatcherState() : null, this);
     }
     public boolean dispatchKeyShortcutEvent(android.view.KeyEvent p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#dispatchKeyShortcutEvent(android.view.KeyEvent)");
+        onUserInteraction();
+        if (getWindow().superDispatchKeyShortcutEvent(p0)) {
+            return true;
+        }
+        return onKeyShortcut(p0.getKeyCode(), p0);
     }
     public boolean dispatchPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent p0) {
         throw new droiduin.NotImplemented("android.app.Activity#dispatchPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent)");
@@ -438,12 +442,43 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void onGetDirectActions(android.os.CancellationSignal p0, java.util.function.Consumer<java.util.List<android.app.DirectAction>> p1) {
         throw new droiduin.NotImplemented("android.app.Activity#onGetDirectActions(android.os.CancellationSignal,java.util.function.Consumer)");
     }
+    /**
+     * Back is tracked for {@link #onKeyUp}; other keys get the {@link #setDefaultKeyMode}
+     * handling: menu shortcuts, or typed text that opens the dialer. The search modes find no
+     * search UI here (as {@link #onSearchRequested}), so their keys are left unhandled.
+     */
     public boolean onKeyDown(int p0, android.view.KeyEvent p1) {
         if (p0 == android.view.KeyEvent.KEYCODE_BACK) {
             p1.startTracking();
             return true;
         }
-        return false;
+        switch (mDefaultKeyMode) {
+            case DEFAULT_KEYS_SHORTCUT:
+                return mWindow.hasFeature(android.view.Window.FEATURE_OPTIONS_PANEL)
+                        && mWindow.performPanelShortcut(android.view.Window.FEATURE_OPTIONS_PANEL,
+                                p0, p1, android.view.Menu.FLAG_ALWAYS_PERFORM_CLOSE);
+            case DEFAULT_KEYS_DIALER:
+                return dialKey(p1);
+            default:
+                return false;
+        }
+    }
+
+    /** {@link #DEFAULT_KEYS_DIALER}: a typed character opens the dialer with it. */
+    private boolean dialKey(android.view.KeyEvent event) {
+        if (event.getRepeatCount() != 0 || event.isSystem()) {
+            return false;
+        }
+        int c = event.getUnicodeChar();
+        if (c == 0 || Character.isISOControl(c) || Character.isWhitespace(c)) {
+            return false;
+        }
+        android.content.Intent intent = new android.content.Intent(
+                android.content.Intent.ACTION_DIAL,
+                android.net.Uri.parse("tel:" + new String(Character.toChars(c))));
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(intent);
+        return true;
     }
     public boolean onKeyLongPress(int p0, android.view.KeyEvent p1) {
         return false;
@@ -467,8 +502,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void onLocalVoiceInteractionStopped() {
         throw new droiduin.NotImplemented("android.app.Activity#onLocalVoiceInteractionStopped()");
     }
+    /** Never delivered here; an override's super call is a no-op. */
     public void onLowMemory() {
-        throw new droiduin.NotImplemented("android.app.Activity#onLowMemory()");
+        mCalled = true;
     }
     public boolean onMenuItemSelected(int p0, android.view.MenuItem p1) {
         switch (p0) {
@@ -697,8 +733,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public boolean onTrackballEvent(android.view.MotionEvent p0) {
         throw new droiduin.NotImplemented("android.app.Activity#onTrackballEvent(android.view.MotionEvent)");
     }
+    /** Never delivered here (no memory pressure signal); an override's super call is a no-op. */
     public void onTrimMemory(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onTrimMemory(int)");
+        mCalled = true;
     }
     public void onUserInteraction() {
     }
@@ -779,8 +816,12 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
             mManagedDialogs.remove(id);
         }
     }
+    /** Logged once per Activity, as Android's "Fully drawn" line; there is no activity manager. */
     public void reportFullyDrawn() {
-        throw new droiduin.NotImplemented("android.app.Activity#reportFullyDrawn()");
+        if (!mReportedFullyDrawn) {
+            mReportedFullyDrawn = true;
+            android.util.Log.i("Activity", "Fully drawn " + getComponentName().flattenToShortString());
+        }
     }
     public android.view.DragAndDropPermissions requestDragAndDropPermissions(android.view.DragEvent p0) {
         throw new droiduin.NotImplemented("android.app.Activity#requestDragAndDropPermissions(android.view.DragEvent)");
@@ -862,7 +903,17 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         getWindow().setContentView(p0, p1);
     }
     public final void setDefaultKeyMode(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setDefaultKeyMode(int)");
+        switch (p0) {
+            case DEFAULT_KEYS_DISABLE:
+            case DEFAULT_KEYS_DIALER:
+            case DEFAULT_KEYS_SHORTCUT:
+            case DEFAULT_KEYS_SEARCH_LOCAL:
+            case DEFAULT_KEYS_SEARCH_GLOBAL:
+                mDefaultKeyMode = p0;
+                break;
+            default:
+                throw new IllegalArgumentException();
+        }
     }
     public void setEnterSharedElementCallback(android.app.SharedElementCallback p0) {
         throw new droiduin.NotImplemented("android.app.Activity#setEnterSharedElementCallback(android.app.SharedElementCallback)");
@@ -1159,6 +1210,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private Application mApplication;
     private android.content.Intent mIntent;
     private android.content.ComponentName mComponent;
+    private boolean mReportedFullyDrawn;
     /** The last {@link #setTaskDescription}; null until then. */
     private android.app.ActivityManager.TaskDescription mTaskDescription;
     /** This Activity's manifest entry; null if the manifest lacks it. */
@@ -1183,6 +1235,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
      */
     private final int[][] mTransitionOverrides = new int[2][];
     private int[] mPendingTransition;
+    /** {@link #setDefaultKeyMode}: what {@link #onKeyDown} does with unhandled keys. */
+    private int mDefaultKeyMode = DEFAULT_KEYS_DISABLE;
     /** The event of the running {@link #onSearchRequested(android.view.SearchEvent)}. */
     private android.view.SearchEvent mSearchEvent;
     private int mTitleColor;

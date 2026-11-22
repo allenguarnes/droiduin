@@ -5,7 +5,8 @@
 # colors and light bars, setters, insets controller appearance/behavior, legacy system UI
 # flags), a layout requested in a frame's animation phase (View.postOnAnimation, a frame
 # callback) done in that frame, a Handler.postDelayed that calls finish(), then teardown, posts
-# to the quit main Looper refused with a single warning, and a clean exit.
+# made before the main Looper goes idle still run, posts after it quit are refused with a single
+# warning, and a clean exit.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -42,7 +43,10 @@ D/Lifecycle: finish() returned, isFinishing=true
 D/Lifecycle: onPause isFinishing=true
 D/Lifecycle: onStop
 D/Lifecycle: onDestroy isDestroyed=true
-D/Lifecycle: late posts accepted=false,false'
+D/Lifecycle: late posts accepted=true,true
+D/Lifecycle: late post ran
+D/Lifecycle: late post ran
+D/Lifecycle: post after quit refused'
 if [ "$got" != "$want" ]; then
     echo "FAIL: lifecycle log differs" >&2
     printf '%s\n' "$want" > "$root/want.txt"

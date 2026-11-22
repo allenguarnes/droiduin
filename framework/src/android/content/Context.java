@@ -295,6 +295,11 @@ public abstract class Context {
         return getResources().getText(resId);
     }
     public abstract android.content.res.Resources.Theme getTheme();
+    /** Hidden on Android ({@code @hide}), used by apps through reflection: the theme's style id. */
+    @droiduin.Internal
+    public int getThemeResId() {
+        return 0;
+    }
     @Deprecated public abstract android.graphics.drawable.Drawable getWallpaper();
     @Deprecated public abstract int getWallpaperDesiredMinimumHeight();
     @Deprecated public abstract int getWallpaperDesiredMinimumWidth();

@@ -127,6 +127,25 @@ public final class DecorView extends FrameLayout {
         return super.dispatchKeyEvent(event);
     }
 
+    /**
+     * AOSP DecorView: the callback (the Activity, or AppCompat's wrapper with its toolbar menu)
+     * first, then the options menu's shortcuts.
+     */
+    @Override
+    public boolean dispatchKeyShortcutEvent(KeyEvent event) {
+        final Window.Callback cb = mWindow.getCallback();
+        if (cb != null ? cb.dispatchKeyShortcutEvent(event)
+                : super.dispatchKeyShortcutEvent(event)) {
+            return true;
+        }
+        return mWindow.performPanelShortcut(Window.FEATURE_OPTIONS_PANEL, event.getKeyCode(),
+                event, android.view.Menu.FLAG_PERFORM_NO_CLOSE);
+    }
+
+    boolean superDispatchKeyShortcutEvent(KeyEvent event) {
+        return super.dispatchKeyShortcutEvent(event);
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasWindowFocus) {
         super.onWindowFocusChanged(hasWindowFocus);

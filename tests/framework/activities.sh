@@ -8,7 +8,7 @@
 # (Back from its top creates the parent), navigates Up (a standard parent is created again),
 # and navigateUpTo an Activity not in the task (only the caller finishes).
 # A misc phase checks managed dialogs (created once, prepared per show, restored across
-# recreate, removed), the Window.Callback panel defaults, transition overrides and the requested
+# recreate, removed), the Window.Callback panel defaults, default key modes and key shortcut dispatch (menu shortcuts), transition overrides and the requested
 # orientation (from the manifest, then stored), window modes (never multi-window), app start
 # records (none), a notification's bubble metadata (stored) and fragment lifecycle callbacks.
 # Then a live phase in a headless cage (wl-inject): a click on Main starts Second in the same
@@ -189,8 +189,13 @@ restored showing=true
 removed showing=false dismiss=IllegalArgument
 panels view=null create=true/false items=1 prepare=true/true opened=true mode=null search=false
 onOptionsItemSelected 5
-panels selected=true shortcuts=0
+panels selected=true shortcuts=1
 onOptionsMenuClosed 1
+onOptionsItemSelected 5
+onKeyShortcut 34
+onOptionsItemSelected 5
+onKeyShortcut 35
+keys disabled=false other=false shortcut=true bad=IllegalArgument decor=true,false
 transitions bad=IllegalArgument
 orientation manifest=0 requested=7
 fragments attached created resumed:headless

@@ -63,7 +63,8 @@ import java.util.concurrent.CountDownLatch;
  * action, title, shortcuts, users, small util classes, the display (Context, DisplayManager,
  * window metrics) and settings intents (handed to the host, never thrown). Then
  * framework loaders (load, restart, destroy), then AsyncTasks, then finishes. With
- * {@code -Dsystem.crash=1} it crashes a thread through the default handler instead.
+ * {@code -Dsystem.crash=1} it crashes a thread through the default handler instead; with
+ * {@code -Dsystem.kill=1} it kills its own process.
  */
 public class MainActivity extends Activity {
     static final String TAG = "System";
@@ -76,6 +77,12 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         if (System.getProperty("system.crash") != null) {
             crash();
+            return;
+        }
+        if (System.getProperty("system.kill") != null) {
+            Log.d(TAG, "killing myself");
+            Process.killProcess(Process.myPid());
+            Log.d(TAG, "still alive");
             return;
         }
         Log.d(TAG, "process " + Application.getProcessName() + " "
@@ -109,6 +116,8 @@ public class MainActivity extends Activity {
         appOps();
         usageStats();
         vmRuntime();
+        serviceManager();
+        activityReports();
         uiMode();
         callbackList();
         uiContexts();
@@ -247,6 +256,67 @@ public class MainActivity extends Activity {
             sb.append(' ').append(e);
         }
         Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * The hidden ServiceManager by reflection, as Shizuku's SystemServiceHelper looks it up:
+     * no binder services, so lookups find nothing. Also the hidden Context.getThemeResId.
+     */
+    private void serviceManager() {
+        StringBuilder sb = new StringBuilder("serviceManager");
+        try {
+            Class<?> c = Class.forName("android.os.ServiceManager");
+            sb.append(" get=").append(c.getMethod("getService", String.class)
+                    .invoke(null, "activity"));
+            sb.append(" check=").append(c.getMethod("checkService", String.class)
+                    .invoke(null, "package"));
+            sb.append(" list=").append(((String[]) c.getMethod("listServices").invoke(null))
+                    .length);
+            // Context.getThemeResId, hidden too: the Activity's theme, none on the app.
+            java.lang.reflect.Method themeResId =
+                    Context.class.getDeclaredMethod("getThemeResId");
+            sb.append(" themeResId=").append((int) themeResId.invoke(this) != 0).append(',')
+                    .append(themeResId.invoke(getApplicationContext()));
+        } catch (ReflectiveOperationException e) {
+            sb.append(' ').append(e);
+        }
+        Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * The op package (the app's own, through the Activity's wrapper too), memory callbacks
+     * (no-ops) and reportFullyDrawn (one log line however often it is called).
+     */
+    private void activityReports() {
+        onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+        onLowMemory();
+        reportFullyDrawn();
+        reportFullyDrawn();
+        Log.d(TAG, "reports op=" + getOpPackageName() + ","
+                + getApplicationContext().getOpPackageName().equals(getPackageName()));
+        // System UI visibility listeners hear dispatches down the tree (public flags only).
+        final StringBuilder sysUi = new StringBuilder();
+        android.widget.FrameLayout parent = new android.widget.FrameLayout(this);
+        android.view.View child = new android.view.View(this);
+        parent.addView(child);
+        child.setOnSystemUiVisibilityChangeListener(v -> sysUi.append(v));
+        parent.dispatchSystemUiVisibilityChanged(
+                android.view.View.SYSTEM_UI_FLAG_FULLSCREEN | 0x8);
+        Log.d(TAG, "sysUi heard=" + sysUi);
+        // A launcher's view of itself: labels fall back to the application's, then sort.
+        android.content.pm.PackageManager pm = getPackageManager();
+        java.util.List<android.content.pm.ResolveInfo> found = pm.queryIntentActivities(
+                new android.content.Intent(android.content.Intent.ACTION_MAIN)
+                        .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+                        .setPackage(getPackageName()), 0);
+        android.content.pm.ResolveInfo own = found.get(0);
+        android.content.pm.ResolveInfo named = new android.content.pm.ResolveInfo(own);
+        named.nonLocalizedLabel = "Alpha";
+        java.util.List<android.content.pm.ResolveInfo> sorted =
+                new java.util.ArrayList<>(java.util.Arrays.asList(own, named));
+        sorted.sort(new android.content.pm.ResolveInfo.DisplayNameComparator(pm));
+        Log.d(TAG, "resolve label=" + own.loadLabel(pm) + " icon=" + (own.loadIcon(pm) != null)
+                + " sorted=" + sorted.get(0).loadLabel(pm) + "," + sorted.get(1).loadLabel(pm));
     }
 
     /** The simple name of what {@code call} throws, unwrapping reflection. */
@@ -557,6 +627,17 @@ public class MainActivity extends Activity {
                 + seat.isVirtual() + " x=" + seat.getMotionRange(android.view.MotionEvent.AXIS_X,
                         android.view.InputDevice.SOURCE_MOUSE).getMin() + " synthesized="
                 + key.getDevice().isVirtual() + " none=" + android.view.InputDevice.getDevice(7));
+        // Per-device fling limits: the usual ones for a reported axis, else no fling.
+        android.view.ViewConfiguration vc = android.view.ViewConfiguration.get(this);
+        int mouse = android.view.InputDevice.SOURCE_MOUSE;
+        Log.d(TAG, "fling x=" + (vc.getScaledMinimumFlingVelocity(0,
+                android.view.MotionEvent.AXIS_X, mouse) == vc.getScaledMinimumFlingVelocity())
+                + "," + (vc.getScaledMaximumFlingVelocity(0, android.view.MotionEvent.AXIS_X,
+                        mouse) == vc.getScaledMaximumFlingVelocity())
+                + " rotary=" + vc.getScaledMinimumFlingVelocity(0,
+                        android.view.MotionEvent.AXIS_SCROLL,
+                        android.view.InputDevice.SOURCE_ROTARY_ENCODER) + ","
+                + vc.getScaledMaximumFlingVelocity(7, android.view.MotionEvent.AXIS_X, mouse));
     }
 
     /** A HandlerThread runs posted work on its own looper and ends on quitSafely(). */

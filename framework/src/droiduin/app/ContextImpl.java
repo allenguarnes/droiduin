@@ -613,6 +613,12 @@ public final class ContextImpl extends Context {
         return mPackageName;
     }
 
+    /** App ops are attributed to the app's own package. */
+    @Override
+    public String getOpPackageName() {
+        return mPackageName;
+    }
+
     @Override
     public String getPackageResourcePath() {
         return mApkPath;
@@ -753,6 +759,11 @@ public final class ContextImpl extends Context {
     @Override
     public String getSystemServiceName(Class<?> serviceClass) {
         return SERVICE_NAMES.get(serviceClass);
+    }
+
+    @Override
+    public int getThemeResId() {
+        return mThemeResource;
     }
 
     @Override
