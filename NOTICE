@@ -131,6 +131,7 @@ Apache License, Version 2.0:
   framework/src/android/content/ContentValues.java          frameworks/base core/java/android/content/ContentValues.java
   framework/src/android/os/{CancellationSignal,OperationCanceledException}.java  frameworks/base core/java/android/os/
   framework/src/android/util/Pair.java                      frameworks/base core/java/android/util/Pair.java
+  framework/src/android/util/Range.java                     frameworks/base core/java/android/util/Range.java
   framework/src/android/view/ViewStub.java                  frameworks/base core/java/android/view/ViewStub.java
   framework/src/android/os/FileObserver.java                frameworks/base core/java/android/os/FileObserver.java
   framework/src/android/hardware/SensorManager.java         frameworks/base core/java/android/hardware/SensorManager.java (rotation-matrix helpers)
