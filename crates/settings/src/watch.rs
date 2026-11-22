@@ -1,0 +1,258 @@
+//! Live changes: one background thread waits on the store's directory (inotify) and the
+//! portal's `SettingChanged` signal, re-reads everything after a change, and hands the new
+//! [`Snapshot`] to a callback when anything differs.
+//!
+//! inotify rather than mtime polling: `rustix` is already a dependency, it costs no wakeups
+//! while idle, and it sees the rename that [`Store::save`] does. The directory is watched,
+//! not the file, because each save replaces the file's inode.
+
+use std::{
+    ffi::OsStr,
+    io,
+    mem::MaybeUninit,
+    os::{fd::OwnedFd, unix::ffi::OsStrExt},
+    path::{Path, PathBuf},
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+use rustix::{
+    event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll},
+    fs::inotify::{self, CreateFlags, WatchFlags},
+};
+
+use crate::{dbus::Connection, effective::Effective, host, host::Host, store::Store};
+
+/// Changes arriving within this window are applied together (a desktop theme switch sends
+/// several portal signals).
+const COALESCE: Duration = Duration::from_millis(50);
+
+/// Everything the settings say at one moment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snapshot {
+    pub store: Store,
+    pub host: Host,
+    pub effective: Effective,
+}
+
+impl Snapshot {
+    /// Reads the store at `store_path` and the host, once.
+    pub fn load(store_path: &Path) -> io::Result<Snapshot> {
+        Ok(Snapshot::build(Store::load(store_path)?, Host::detect()))
+    }
+
+    fn build(store: Store, host: Host) -> Snapshot {
+        let effective = Effective::resolve(&store, &host);
+        Snapshot {
+            store,
+            host,
+            effective,
+        }
+    }
+}
+
+/// A running watch; dropping it stops the thread.
+pub struct Watcher {
+    stop: OwnedFd,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        let _ = rustix::io::write(&self.stop, &1u64.to_ne_bytes());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Starts watching the store at `store_path` and the host. Returns the current snapshot,
+/// taken after the watches are in place so no change between the two is lost. `on_change`
+/// runs on the watcher thread with each later snapshot that differs from the previous one.
+///
+/// Without a session bus the watch covers the store only; if the bus goes away later, host
+/// values freeze at their last state.
+pub fn watch(
+    store_path: &Path,
+    on_change: impl FnMut(&Snapshot) + Send + 'static,
+) -> io::Result<(Watcher, Snapshot)> {
+    let dir = store_path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let file_name = store_path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "store path has no file name"))?
+        .to_owned();
+
+    let inotify = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
+    inotify::add_watch(
+        &inotify,
+        dir,
+        WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO | WatchFlags::DELETE,
+    )?;
+    let mut bus = Connection::session().ok();
+    if let Some(conn) = &mut bus
+        && host::subscribe(conn).is_err()
+    {
+        bus = None;
+    }
+    let stop = eventfd(0, EventfdFlags::CLOEXEC)?;
+
+    let snapshot = Snapshot::build(Store::load(store_path)?, Host::detect_with(bus.as_mut()));
+    let state = Loop {
+        store_path: store_path.to_owned(),
+        file_name: file_name.as_os_str().to_owned().into(),
+        inotify,
+        bus,
+        stop: stop.try_clone()?,
+        last: snapshot.clone(),
+    };
+    let thread = thread::Builder::new()
+        .name("settings-watch".into())
+        .spawn(move || state.run(on_change))?;
+    Ok((
+        Watcher {
+            stop,
+            thread: Some(thread),
+        },
+        snapshot,
+    ))
+}
+
+struct Loop {
+    store_path: PathBuf,
+    file_name: Box<OsStr>,
+    inotify: OwnedFd,
+    bus: Option<Connection>,
+    stop: OwnedFd,
+    last: Snapshot,
+}
+
+impl Loop {
+    fn run(mut self, mut on_change: impl FnMut(&Snapshot)) {
+        loop {
+            // Block until something relevant happens, then keep collecting until a quiet
+            // window passes. `Err` means stopped.
+            match self.wait(None) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(_) => return,
+            }
+            loop {
+                match self.wait(Some(COALESCE)) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(_) => return,
+                }
+            }
+            let store = Store::load(&self.store_path).unwrap_or_else(|_| self.last.store.clone());
+            let host = Host::detect_with(self.bus.as_mut());
+            let next = Snapshot::build(store, host);
+            if next != self.last {
+                on_change(&next);
+                self.last = next;
+            }
+        }
+    }
+
+    /// Waits for events. `Ok(true)` if a relevant change arrived, `Ok(false)` on timeout
+    /// with nothing relevant, `Err` when stopped (or on a poll failure).
+    fn wait(&mut self, timeout: Option<Duration>) -> io::Result<bool> {
+        let timeout = timeout.map(|d| Timespec {
+            tv_sec: d.as_secs() as _,
+            tv_nsec: d.subsec_nanos() as _,
+        });
+        let (stop_ready, inotify_ready, bus_ready) = {
+            let mut fds = vec![
+                PollFd::new(&self.stop, PollFlags::IN),
+                PollFd::new(&self.inotify, PollFlags::IN),
+            ];
+            if let Some(bus) = &self.bus {
+                fds.push(PollFd::from_borrowed_fd(bus.fd(), PollFlags::IN));
+            }
+            match poll(&mut fds, timeout.as_ref()) {
+                Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+            let ready = |i: usize| fds.get(i).is_some_and(|f| !f.revents().is_empty());
+            (ready(0), ready(1), ready(2))
+        };
+        if stop_ready {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let mut changed = false;
+        if inotify_ready {
+            changed |= self.drain_inotify();
+        }
+        if bus_ready {
+            changed |= self.drain_bus();
+        }
+        Ok(changed)
+    }
+
+    /// Whether any queued inotify event names the store file.
+    fn drain_inotify(&mut self) -> bool {
+        let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
+        let mut reader = inotify::Reader::new(&self.inotify, &mut buf);
+        let mut changed = false;
+        while let Ok(event) = reader.next() {
+            if event
+                .file_name()
+                .is_some_and(|n| OsStr::from_bytes(n.to_bytes()) == &*self.file_name)
+            {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Whether a mapped portal setting changed. Losing the bus counts as a change (host
+    /// values then come from the fallbacks).
+    fn drain_bus(&mut self) -> bool {
+        let Some(bus) = &mut self.bus else {
+            return false;
+        };
+        match bus.drain_signals() {
+            Ok(signals) => signals
+                .iter()
+                .any(|s| host::is_setting_changed(&s.interface, &s.member, &s.body)),
+            Err(_) => {
+                self.bus = None;
+                true
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{Namespace, NightMode, Pref, store_path};
+    use std::sync::mpsc;
+
+    #[test]
+    fn store_saves_reach_the_callback() {
+        let dir = std::env::temp_dir().join(format!("settings-watch-{}", std::process::id()));
+        let path = store_path(&dir);
+        let (tx, rx) = mpsc::channel();
+        let (watcher, first) = watch(&path, move |s| tx.send(s.clone()).unwrap()).unwrap();
+        assert_eq!(first.store, Store::default());
+
+        let mut store = Store::default();
+        store.set_night_mode(Pref::Set(NightMode::Dark));
+        store.set(Namespace::Global, "adb_enabled", "1");
+        store.save(&path).unwrap();
+        let next = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(next.store, store);
+        assert_eq!(next.effective.night_mode, NightMode::Dark);
+
+        // An unrelated file in the directory does not trigger the callback.
+        std::fs::write(path.with_file_name("other"), "x").unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+
+        drop(watcher);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

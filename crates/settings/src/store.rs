@@ -1,0 +1,607 @@
+//! The settings store, `data/system/settings.toml` under the prefix.
+//!
+//! One table per namespace, every value a string, as in Android's settings provider:
+//!
+//! ```toml
+//! [global]
+//! animator_duration_scale = "0.5"
+//!
+//! [system]
+//! font_scale = "follow_host"
+//!
+//! [droiduin]
+//! night_mode = "dark"
+//! accent = "#4285F4"
+//! ```
+//!
+//! The file is the subset of TOML this needs: `[table]` headers, `key = value` lines and `#`
+//! comments. Keys are bare (`A-Za-z0-9_-`) or basic strings; values are basic (`"..."`) or
+//! literal (`'...'`) strings, or bare tokens such as `1.5` read as their text. Lines that do
+//! not parse, and unknown tables, are skipped on read and dropped on the next write, as are
+//! comments. Writes go to a temporary file that is then renamed over the store, so readers
+//! never see a partial file.
+//!
+//! Typed preferences use Android's key where Android has one with the same meaning
+//! (`system.font_scale`, `global.*_animation_scale`, `system.time_12_24`), and the
+//! `droiduin` table otherwise. Each accepts `follow_host`, which is also what a missing or
+//! invalid value means.
+
+use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+/// A settings namespace: Android's `Settings.Global`, `Settings.Secure`, `Settings.System`,
+/// and Droiduin's own keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Namespace {
+    Global,
+    Secure,
+    System,
+    Droiduin,
+}
+
+impl Namespace {
+    pub const ALL: [Namespace; 4] = [
+        Namespace::Global,
+        Namespace::Secure,
+        Namespace::System,
+        Namespace::Droiduin,
+    ];
+
+    /// The table name in the store, also the authority path of Android's settings URIs
+    /// (`content://settings/global`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Namespace::Global => "global",
+            Namespace::Secure => "secure",
+            Namespace::System => "system",
+            Namespace::Droiduin => "droiduin",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Namespace> {
+        Namespace::ALL.into_iter().find(|ns| ns.name() == name)
+    }
+}
+
+/// A preference that either follows the host desktop or is set explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Pref<T> {
+    #[default]
+    FollowHost,
+    Set(T),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NightMode {
+    Light,
+    Dark,
+}
+
+/// Clock format, `Settings.System.TIME_12_24`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeFormat {
+    H12,
+    H24,
+}
+
+/// Rendering backend, `droiduin.renderer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Renderer {
+    #[default]
+    Auto,
+    Vulkan,
+    Gl,
+    Raster,
+}
+
+/// The value meaning "use the host's setting".
+const FOLLOW_HOST: &str = "follow_host";
+
+/// Typed keys: (namespace, key).
+pub(crate) const NIGHT_MODE: (Namespace, &str) = (Namespace::Droiduin, "night_mode");
+pub(crate) const ACCENT: (Namespace, &str) = (Namespace::Droiduin, "accent");
+pub(crate) const LOCALE: (Namespace, &str) = (Namespace::Droiduin, "locale");
+pub(crate) const RENDERER: (Namespace, &str) = (Namespace::Droiduin, "renderer");
+pub(crate) const DENSITY_FACTOR: (Namespace, &str) = (Namespace::Droiduin, "density_factor");
+pub(crate) const FONT_SCALE: (Namespace, &str) = (Namespace::System, "font_scale");
+pub(crate) const TIME_12_24: (Namespace, &str) = (Namespace::System, "time_12_24");
+pub(crate) const ANIMATOR_DURATION_SCALE: (Namespace, &str) =
+    (Namespace::Global, "animator_duration_scale");
+pub(crate) const TRANSITION_ANIMATION_SCALE: (Namespace, &str) =
+    (Namespace::Global, "transition_animation_scale");
+pub(crate) const WINDOW_ANIMATION_SCALE: (Namespace, &str) =
+    (Namespace::Global, "window_animation_scale");
+
+/// The settings of one prefix: a string map per [`Namespace`], plus typed accessors.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Store {
+    tables: [BTreeMap<String, String>; 4],
+}
+
+/// `<prefix>/data/system/settings.toml`.
+pub fn store_path(prefix: &Path) -> PathBuf {
+    prefix.join("data/system/settings.toml")
+}
+
+impl Store {
+    /// Reads the store at `path`; empty if the file does not exist.
+    pub fn load(path: &Path) -> io::Result<Store> {
+        match fs::read_to_string(path) {
+            Ok(text) => Ok(Store::parse(&text)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Store::default()),
+            Err(e) => Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
+        }
+    }
+
+    /// Writes the store to `path` atomically (temporary file, fsync, rename), creating the
+    /// directory if needed.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(format!(".tmp{}", std::process::id()));
+        let tmp = PathBuf::from(tmp);
+        let result = (|| {
+            let file = fs::File::create(&tmp)?;
+            io::Write::write_all(&mut &file, self.format().as_bytes())?;
+            file.sync_all()?;
+            fs::rename(&tmp, path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
+    }
+
+    pub fn get(&self, ns: Namespace, key: &str) -> Option<&str> {
+        self.tables[ns as usize].get(key).map(String::as_str)
+    }
+
+    pub fn set(&mut self, ns: Namespace, key: &str, value: impl Into<String>) {
+        self.tables[ns as usize].insert(key.to_owned(), value.into());
+    }
+
+    pub fn remove(&mut self, ns: Namespace, key: &str) -> Option<String> {
+        self.tables[ns as usize].remove(key)
+    }
+
+    /// All keys of a namespace with their raw values, sorted by key.
+    pub fn entries(&self, ns: Namespace) -> impl Iterator<Item = (&str, &str)> {
+        self.tables[ns as usize]
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
+    pub fn night_mode(&self) -> Pref<NightMode> {
+        self.pref(NIGHT_MODE, |v| match v {
+            "light" => Some(NightMode::Light),
+            "dark" => Some(NightMode::Dark),
+            _ => None,
+        })
+    }
+
+    pub fn set_night_mode(&mut self, v: Pref<NightMode>) {
+        self.set_pref(NIGHT_MODE, v, |m| match m {
+            NightMode::Light => "light".into(),
+            NightMode::Dark => "dark".into(),
+        });
+    }
+
+    /// The accent seed as `0xRRGGBB`, stored as `#RRGGBB`.
+    pub fn accent(&self) -> Pref<u32> {
+        self.pref(ACCENT, parse_hex_color)
+    }
+
+    pub fn set_accent(&mut self, v: Pref<u32>) {
+        self.set_pref(ACCENT, v, |rgb| format!("#{:06X}", rgb & 0xff_ffff));
+    }
+
+    /// `Settings.System.FONT_SCALE`: a positive float.
+    pub fn font_scale(&self) -> Pref<f32> {
+        self.pref(FONT_SCALE, |v| parse_float(v).filter(|f| *f > 0.0))
+    }
+
+    pub fn set_font_scale(&mut self, v: Pref<f32>) {
+        self.set_pref(FONT_SCALE, v, f32::to_string);
+    }
+
+    /// Locales as BCP-47 tags in priority order, stored comma-separated like
+    /// `LocaleList.toLanguageTags()`.
+    pub fn locales(&self) -> Pref<Vec<String>> {
+        self.pref(LOCALE, |v| {
+            let tags: Vec<String> = v
+                .split(',')
+                .map(str::trim)
+                .filter(|t| is_language_tag(t))
+                .map(str::to_owned)
+                .collect();
+            (!tags.is_empty()).then_some(tags)
+        })
+    }
+
+    pub fn set_locales(&mut self, v: Pref<Vec<String>>) {
+        self.set_pref(LOCALE, v, |tags| tags.join(","));
+    }
+
+    /// `Settings.Global.ANIMATOR_DURATION_SCALE`: 0 (off) or more.
+    pub fn animator_duration_scale(&self) -> Pref<f32> {
+        self.pref(ANIMATOR_DURATION_SCALE, parse_animation_scale)
+    }
+
+    pub fn set_animator_duration_scale(&mut self, v: Pref<f32>) {
+        self.set_pref(ANIMATOR_DURATION_SCALE, v, f32::to_string);
+    }
+
+    /// `Settings.Global.TRANSITION_ANIMATION_SCALE`.
+    pub fn transition_animation_scale(&self) -> Pref<f32> {
+        self.pref(TRANSITION_ANIMATION_SCALE, parse_animation_scale)
+    }
+
+    pub fn set_transition_animation_scale(&mut self, v: Pref<f32>) {
+        self.set_pref(TRANSITION_ANIMATION_SCALE, v, f32::to_string);
+    }
+
+    /// `Settings.Global.WINDOW_ANIMATION_SCALE`.
+    pub fn window_animation_scale(&self) -> Pref<f32> {
+        self.pref(WINDOW_ANIMATION_SCALE, parse_animation_scale)
+    }
+
+    pub fn set_window_animation_scale(&mut self, v: Pref<f32>) {
+        self.set_pref(WINDOW_ANIMATION_SCALE, v, f32::to_string);
+    }
+
+    /// `Settings.System.TIME_12_24`: `12` or `24`.
+    pub fn time_12_24(&self) -> Pref<TimeFormat> {
+        self.pref(TIME_12_24, |v| match v {
+            "12" => Some(TimeFormat::H12),
+            "24" => Some(TimeFormat::H24),
+            _ => None,
+        })
+    }
+
+    pub fn set_time_12_24(&mut self, v: Pref<TimeFormat>) {
+        self.set_pref(TIME_12_24, v, |t| match t {
+            TimeFormat::H12 => "12".into(),
+            TimeFormat::H24 => "24".into(),
+        });
+    }
+
+    /// `droiduin.renderer`: `auto` (also when missing or invalid), `vulkan`, `gl` or `raster`.
+    pub fn renderer(&self) -> Renderer {
+        match self.get(RENDERER.0, RENDERER.1) {
+            Some("vulkan") => Renderer::Vulkan,
+            Some("gl") => Renderer::Gl,
+            Some("raster") => Renderer::Raster,
+            _ => Renderer::Auto,
+        }
+    }
+
+    pub fn set_renderer(&mut self, r: Renderer) {
+        let value = match r {
+            Renderer::Auto => {
+                self.remove(RENDERER.0, RENDERER.1);
+                return;
+            }
+            Renderer::Vulkan => "vulkan",
+            Renderer::Gl => "gl",
+            Renderer::Raster => "raster",
+        };
+        self.set(RENDERER.0, RENDERER.1, value);
+    }
+
+    /// `droiduin.density_factor`: the user's multiplier on the output's density, `None` for
+    /// the default (missing, `auto`, or not a positive float).
+    pub fn density_factor(&self) -> Option<f32> {
+        self.get(DENSITY_FACTOR.0, DENSITY_FACTOR.1)
+            .and_then(parse_float)
+            .filter(|f| *f > 0.0)
+    }
+
+    pub fn set_density_factor(&mut self, factor: Option<f32>) {
+        match factor {
+            Some(f) => self.set(DENSITY_FACTOR.0, DENSITY_FACTOR.1, f.to_string()),
+            None => {
+                self.remove(DENSITY_FACTOR.0, DENSITY_FACTOR.1);
+            }
+        }
+    }
+
+    fn pref<T>(&self, (ns, key): (Namespace, &str), parse: impl Fn(&str) -> Option<T>) -> Pref<T> {
+        match self.get(ns, key).map(str::trim) {
+            None | Some(FOLLOW_HOST) => Pref::FollowHost,
+            Some(v) => parse(v).map_or(Pref::FollowHost, Pref::Set),
+        }
+    }
+
+    /// `FollowHost` removes the key, the same meaning with less to read.
+    fn set_pref<T>(
+        &mut self,
+        (ns, key): (Namespace, &str),
+        v: Pref<T>,
+        fmt: impl Fn(&T) -> String,
+    ) {
+        match v {
+            Pref::FollowHost => {
+                self.remove(ns, key);
+            }
+            Pref::Set(v) => self.set(ns, key, fmt(&v)),
+        }
+    }
+
+    fn parse(text: &str) -> Store {
+        let mut store = Store::default();
+        let mut table = None;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix('[') {
+                table = rest
+                    .split_once(']')
+                    .filter(|(_, tail)| is_blank_or_comment(tail))
+                    .and_then(|(name, _)| Namespace::from_name(name.trim()));
+                continue;
+            }
+            if let (Some(ns), Some((key, value))) = (table, parse_entry(line)) {
+                store.tables[ns as usize].insert(key, value);
+            }
+        }
+        store
+    }
+
+    fn format(&self) -> String {
+        let mut out = String::from(
+            "# Droiduin settings. Values are strings; follow_host means the desktop's.\n",
+        );
+        for ns in Namespace::ALL {
+            let table = &self.tables[ns as usize];
+            if table.is_empty() {
+                continue;
+            }
+            let _ = write!(out, "\n[{}]\n", ns.name());
+            for (key, value) in table {
+                if is_bare_key(key) {
+                    out.push_str(key);
+                } else {
+                    push_quoted(&mut out, key);
+                }
+                out.push_str(" = ");
+                push_quoted(&mut out, value);
+                out.push('\n');
+            }
+        }
+        out
+    }
+}
+
+/// `#RRGGBB` (or `RRGGBB`) to `0xRRGGBB`.
+pub(crate) fn parse_hex_color(v: &str) -> Option<u32> {
+    let hex = v.strip_prefix('#').unwrap_or(v);
+    (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| u32::from_str_radix(hex, 16).ok())
+        .flatten()
+}
+
+fn parse_float(v: &str) -> Option<f32> {
+    v.parse::<f32>().ok().filter(|f| f.is_finite())
+}
+
+fn parse_animation_scale(v: &str) -> Option<f32> {
+    parse_float(v).filter(|f| *f >= 0.0)
+}
+
+/// A plausible BCP-47 tag: alphanumeric subtags joined by `-`, the first 2 to 8 letters.
+pub(crate) fn is_language_tag(tag: &str) -> bool {
+    let mut subtags = tag.split('-');
+    let lang = subtags.next().unwrap_or("");
+    (2..=8).contains(&lang.len())
+        && lang.bytes().all(|b| b.is_ascii_alphabetic())
+        && subtags
+            .all(|s| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+fn is_bare_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn is_blank_or_comment(s: &str) -> bool {
+    let s = s.trim_start();
+    s.is_empty() || s.starts_with('#')
+}
+
+/// `key = value` with an optional trailing comment.
+fn parse_entry(line: &str) -> Option<(String, String)> {
+    let (key, rest) = if line.starts_with('"') {
+        parse_string(line)?
+    } else {
+        let end = line.find(|c: char| c == '=' || c.is_whitespace())?;
+        let key = &line[..end];
+        is_bare_key(key).then(|| (key.to_owned(), &line[end..]))?
+    };
+    let rest = rest.trim_start().strip_prefix('=')?.trim_start();
+    let (value, tail) = if rest.starts_with(['"', '\'']) {
+        parse_string(rest)?
+    } else {
+        let end = rest.find('#').unwrap_or(rest.len());
+        let token = rest[..end].trim_end();
+        (!token.is_empty()).then(|| (token.to_owned(), &rest[end..]))?
+    };
+    is_blank_or_comment(tail).then_some((key, value))
+}
+
+/// A basic (`"..."`, with escapes) or literal (`'...'`) string at the start of `s`, and the
+/// text after it.
+fn parse_string(s: &str) -> Option<(String, &str)> {
+    let quote = s.chars().next()?;
+    let body = &s[1..];
+    if quote == '\'' {
+        let end = body.find('\'')?;
+        return Some((body[..end].to_owned(), &body[end + 1..]));
+    }
+    let mut out = String::new();
+    let mut chars = body.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Some((out, &body[i + 1..])),
+            '\\' => {
+                let (_, e) = chars.next()?;
+                out.push(match e {
+                    'n' => '\n',
+                    't' => '\t',
+                    'r' => '\r',
+                    'b' => '\u{8}',
+                    'f' => '\u{c}',
+                    '"' => '"',
+                    '\\' => '\\',
+                    'u' | 'U' => {
+                        let len = if e == 'u' { 4 } else { 8 };
+                        let hex: String = (0..len)
+                            .map(|_| chars.next().map(|(_, h)| h))
+                            .collect::<Option<_>>()?;
+                        char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?
+                    }
+                    _ => return None,
+                });
+            }
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+fn push_quoted(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_toml_subset() {
+        let store = Store::parse(
+            r##"
+# comment
+[global]
+animator_duration_scale = 0.5   # bare token
+"weird key" = "a\"b\\cé"
+
+[ system ]
+font_scale = 'follow_host'
+broken line
+time_12_24 = "24" trailing
+
+[unknown]
+x = "1"
+
+[droiduin]
+night_mode = "dark"
+accent = "#4285f4"
+"##,
+        );
+        assert_eq!(
+            store.get(Namespace::Global, "animator_duration_scale"),
+            Some("0.5")
+        );
+        assert_eq!(store.get(Namespace::Global, "weird key"), Some("a\"b\\cé"));
+        assert_eq!(
+            store.get(Namespace::System, "font_scale"),
+            Some("follow_host")
+        );
+        assert_eq!(store.get(Namespace::System, "time_12_24"), None);
+        assert_eq!(store.entries(Namespace::System).count(), 1);
+        assert_eq!(store.animator_duration_scale(), Pref::Set(0.5));
+        assert_eq!(store.font_scale(), Pref::FollowHost);
+        assert_eq!(store.night_mode(), Pref::Set(NightMode::Dark));
+        assert_eq!(store.accent(), Pref::Set(0x4285f4));
+    }
+
+    #[test]
+    fn invalid_values_follow_host() {
+        let mut store = Store::default();
+        store.set(Namespace::System, "font_scale", "-1");
+        store.set(Namespace::Droiduin, "accent", "blue");
+        store.set(Namespace::Droiduin, "locale", "en_US.UTF-8");
+        store.set(Namespace::Droiduin, "density_factor", "auto");
+        assert_eq!(store.font_scale(), Pref::FollowHost);
+        assert_eq!(store.accent(), Pref::FollowHost);
+        assert_eq!(store.locales(), Pref::FollowHost);
+        assert_eq!(store.density_factor(), None);
+        assert_eq!(store.renderer(), Renderer::Auto);
+    }
+
+    #[test]
+    fn typed_setters_round_trip_through_text() {
+        let mut store = Store::default();
+        store.set_night_mode(Pref::Set(NightMode::Light));
+        store.set_accent(Pref::Set(0x0a0b0c));
+        store.set_font_scale(Pref::Set(1.15));
+        store.set_locales(Pref::Set(vec!["fr-CA".into(), "en-US".into()]));
+        store.set_animator_duration_scale(Pref::Set(0.0));
+        store.set_transition_animation_scale(Pref::Set(2.0));
+        store.set_window_animation_scale(Pref::Set(0.5));
+        store.set_time_12_24(Pref::Set(TimeFormat::H24));
+        store.set_renderer(Renderer::Vulkan);
+        store.set_density_factor(Some(1.25));
+        store.set(Namespace::Secure, "odd\nkey", "tab\there \"q\" \u{1}");
+
+        let text = store.format();
+        assert!(text.contains("accent = \"#0A0B0C\""));
+        let back = Store::parse(&text);
+        assert_eq!(back, store);
+        assert_eq!(
+            back.locales(),
+            Pref::Set(vec!["fr-CA".into(), "en-US".into()])
+        );
+        assert_eq!(back.time_12_24(), Pref::Set(TimeFormat::H24));
+        assert_eq!(back.animator_duration_scale(), Pref::Set(0.0));
+        assert_eq!(back.renderer(), Renderer::Vulkan);
+        assert_eq!(back.density_factor(), Some(1.25));
+
+        store.set_night_mode(Pref::FollowHost);
+        store.set_renderer(Renderer::Auto);
+        assert_eq!(store.get(Namespace::Droiduin, "night_mode"), None);
+        assert_eq!(store.get(Namespace::Droiduin, "renderer"), None);
+    }
+
+    #[test]
+    fn save_is_atomic_and_loads_back() {
+        let dir = std::env::temp_dir().join(format!("settings-store-{}", std::process::id()));
+        let path = store_path(&dir);
+        assert_eq!(Store::load(&path).unwrap(), Store::default());
+
+        let mut store = Store::default();
+        store.set(Namespace::Global, "adb_enabled", "0");
+        store.save(&path).unwrap();
+        assert_eq!(Store::load(&path).unwrap(), store);
+        let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(leftovers, ["settings.toml"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

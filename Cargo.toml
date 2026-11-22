@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/apigen", "crates/apk", "crates/dex2class", "crates/droiduin", "tools/wl-inject"]
+members = ["crates/apigen", "crates/apk", "crates/dex2class", "crates/droiduin", "crates/settings", "tools/wl-inject"]
 resolver = "3"
 
 [workspace.package]

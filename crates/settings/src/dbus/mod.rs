@@ -1,0 +1,260 @@
+//! A minimal blocking D-Bus client for the session bus: SASL `EXTERNAL` authentication over a
+//! Unix socket, method calls with string arguments, and signal delivery.
+//!
+//! It exists so that reading a handful of portal settings does not pull an async runtime
+//! into the binaries that use this crate. It supports exactly what the portal client needs:
+//! no fd passing, no server side, little-endian output.
+//!
+//! Spec: <https://dbus.freedesktop.org/doc/dbus-specification.html>.
+
+mod wire;
+
+use std::{
+    collections::VecDeque,
+    env,
+    io::{self, Read, Write},
+    os::{
+        fd::{AsFd, BorrowedFd},
+        linux::net::SocketAddrExt,
+        unix::net::{SocketAddr, UnixStream},
+    },
+    path::PathBuf,
+    time::Duration,
+};
+
+pub(crate) use wire::{Arg, Value};
+use wire::{ERROR, METHOD_RETURN, Message, SIGNAL};
+
+const BUS: &str = "org.freedesktop.DBus";
+const BUS_PATH: &str = "/org/freedesktop/DBus";
+
+/// How long a method call may block. Portal activation on first use can take a moment.
+const CALL_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// A received signal.
+#[derive(Debug)]
+pub(crate) struct Signal {
+    pub interface: String,
+    pub member: String,
+    pub body: Vec<Value>,
+}
+
+pub(crate) struct Connection {
+    stream: UnixStream,
+    /// Bytes read but not yet decoded.
+    buf: Vec<u8>,
+    signals: VecDeque<Signal>,
+    serial: u32,
+}
+
+impl Connection {
+    /// Connects to the session bus from `$DBUS_SESSION_BUS_ADDRESS`, else
+    /// `$XDG_RUNTIME_DIR/bus`, and says `Hello`.
+    pub(crate) fn session() -> io::Result<Connection> {
+        let stream = connect_session()?;
+        stream.set_read_timeout(Some(CALL_TIMEOUT))?;
+        stream.set_write_timeout(Some(CALL_TIMEOUT))?;
+        let mut conn = Connection {
+            stream,
+            buf: Vec::new(),
+            signals: VecDeque::new(),
+            serial: 0,
+        };
+        conn.authenticate()?;
+        conn.call(BUS, BUS_PATH, BUS, "Hello", &[])?;
+        Ok(conn)
+    }
+
+    fn authenticate(&mut self) -> io::Result<()> {
+        let uid = rustix::process::getuid().as_raw().to_string();
+        let hex: String = uid.bytes().map(|b| format!("{b:02x}")).collect();
+        self.stream
+            .write_all(format!("\0AUTH EXTERNAL {hex}\r\n").as_bytes())?;
+        let line = self.read_line()?;
+        if !line.starts_with("OK ") {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("D-Bus authentication refused: {line}"),
+            ));
+        }
+        self.stream.write_all(b"BEGIN\r\n")
+    }
+
+    /// One `\r\n`-terminated SASL line. Byte at a time: the server sends nothing after it
+    /// until `BEGIN`, so nothing is over-read.
+    fn read_line(&mut self) -> io::Result<String> {
+        let mut line = Vec::new();
+        let mut byte = [0u8];
+        while !line.ends_with(b"\r\n") {
+            if self.stream.read(&mut byte)? == 0 || line.len() > 512 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            line.push(byte[0]);
+        }
+        line.truncate(line.len() - 2);
+        Ok(String::from_utf8_lossy(&line).into_owned())
+    }
+
+    /// Calls a method and returns the reply body. Signals that arrive meanwhile are queued.
+    pub(crate) fn call(
+        &mut self,
+        destination: &str,
+        path: &str,
+        interface: &str,
+        member: &str,
+        args: &[Arg],
+    ) -> io::Result<Vec<Value>> {
+        self.serial += 1;
+        let serial = self.serial;
+        let msg = wire::method_call(serial, destination, path, interface, member, args);
+        self.stream.write_all(&msg)?;
+        loop {
+            let reply = self
+                .next_message(true)?
+                .ok_or(io::ErrorKind::UnexpectedEof)?;
+            match reply.kind {
+                METHOD_RETURN | ERROR if reply.reply_serial == Some(serial) => {
+                    if reply.kind == ERROR {
+                        let detail = match reply.body.first() {
+                            Some(Value::Str(s)) => s.as_str(),
+                            _ => "",
+                        };
+                        return Err(io::Error::other(format!(
+                            "{}: {detail}",
+                            reply.error_name.as_deref().unwrap_or("D-Bus error")
+                        )));
+                    }
+                    return Ok(reply.body);
+                }
+                SIGNAL => self.queue_signal(reply),
+                _ => {}
+            }
+        }
+    }
+
+    /// Subscribes to signals matching a match rule (`AddMatch`).
+    pub(crate) fn add_match(&mut self, rule: &str) -> io::Result<()> {
+        self.call(BUS, BUS_PATH, BUS, "AddMatch", &[Arg::Str(rule)])
+            .map(drop)
+    }
+
+    /// The socket, to wait for readability with `poll`.
+    pub(crate) fn fd(&self) -> BorrowedFd<'_> {
+        self.stream.as_fd()
+    }
+
+    /// Signals already received, then whatever the socket has without blocking (call after
+    /// `poll` reports it readable). `Err` with `UnexpectedEof` when the bus went away.
+    pub(crate) fn drain_signals(&mut self) -> io::Result<Vec<Signal>> {
+        while let Some(msg) = self.next_message(false)? {
+            if msg.kind == SIGNAL {
+                self.queue_signal(msg);
+            }
+        }
+        Ok(self.signals.drain(..).collect())
+    }
+
+    fn queue_signal(&mut self, msg: Message) {
+        if let (Some(interface), Some(member)) = (msg.interface, msg.member) {
+            self.signals.push_back(Signal {
+                interface,
+                member,
+                body: msg.body,
+            });
+        }
+    }
+
+    /// The next complete message. Blocking reads wait (up to the call timeout); non-blocking
+    /// reads return `None` once the socket is empty.
+    fn next_message(&mut self, block: bool) -> io::Result<Option<Message>> {
+        loop {
+            if let Some(len) = wire::message_len(&self.buf)?
+                && self.buf.len() >= len
+            {
+                let msg = wire::decode(&self.buf[..len]);
+                self.buf.drain(..len);
+                return msg.map(Some);
+            }
+            self.stream.set_nonblocking(!block)?;
+            let mut chunk = [0u8; 4096];
+            let read = self.stream.read(&mut chunk);
+            self.stream.set_nonblocking(false)?;
+            match read {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+                Err(e) if !block && e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+fn connect_session() -> io::Result<UnixStream> {
+    let address = env::var("DBUS_SESSION_BUS_ADDRESS").ok().or_else(|| {
+        let dir = env::var_os("XDG_RUNTIME_DIR")?;
+        Some(format!(
+            "unix:path={}",
+            PathBuf::from(dir).join("bus").display()
+        ))
+    });
+    let address = address
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no D-Bus session bus address"))?;
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "no usable unix: bus address");
+    // Several addresses may be listed, separated by ';'; use the first that connects.
+    for entry in address.split(';') {
+        let Some(params) = entry.strip_prefix("unix:") else {
+            continue;
+        };
+        let param = |name: &str| {
+            params
+                .split(',')
+                .find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='))
+                .map(unescape_address)
+        };
+        let result = if let Some(path) = param("path") {
+            UnixStream::connect(path)
+        } else if let Some(name) = param("abstract") {
+            SocketAddr::from_abstract_name(name.as_bytes())
+                .and_then(|addr| UnixStream::connect_addr(&addr))
+        } else {
+            continue;
+        };
+        match result {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// D-Bus address values escape bytes as `%XX`.
+fn unescape_address(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(b) = value
+                .get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unescapes_address_values() {
+        assert_eq!(unescape_address("/run/user/1000/bus"), "/run/user/1000/bus");
+        assert_eq!(unescape_address("/tmp/a%20b%2c"), "/tmp/a b,");
+    }
+}

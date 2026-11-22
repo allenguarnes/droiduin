@@ -1,0 +1,72 @@
+//! settings: Droiduin's Android global settings: the per-prefix store, read-only sync with the
+//! host desktop, and the Material You system palette.
+//!
+//! - [`Store`]: `$DROIDUIN_ROOT/data/system/settings.toml` ([`store_path`]), string keys per
+//!   [`Namespace`] (`Settings.Global`/`Secure`/`System` plus `droiduin`), typed accessors, and
+//!   atomic saves.
+//! - [`Host`]: what the desktop says, from the freedesktop Settings portal over the session
+//!   bus with KDE config files and the locale environment as fallbacks.
+//! - [`Effective`]: the store with `follow_host` resolved against the host.
+//! - [`watch`]: a background thread that reports each new [`Snapshot`] after the store or
+//!   the host changes.
+//! - [`Palette`]: the 65 `system_accent{1,2,3}_*` / `system_neutral{1,2}_*` colors from a
+//!   seed, as Android 12+ generates them.
+//!
+//! The crate has no async runtime and no dependency besides `rustix`: D-Bus is a small
+//! blocking client of its own, and the watcher is one thread blocked in `poll`.
+//!
+//! # Integration contract for the runtime
+//!
+//! **Startup.** Resolve the prefix, then call [`watch`]`(&store_path(prefix), callback)`. It
+//! returns the current [`Snapshot`]; keep the [`Watcher`] alive for the process lifetime.
+//! A process that needs no live updates can call [`Snapshot::load`] instead.
+//!
+//! **`Configuration`** from [`Effective`]:
+//! - `uiMode = UI_MODE_TYPE_NORMAL | effective.ui_mode_night()`;
+//! - `fontScale = effective.font_scale`;
+//! - `setLocales(LocaleList.forLanguageTags(effective.locales.join(",")))`;
+//! - `densityDpi = 160 × output scale × effective.density_factor` (replaces the
+//!   `DROIDUIN_DENSITY_FACTOR` environment variable).
+//!
+//! **`android.provider.Settings`.** Serve `Settings.{Global,Secure,System}.getString(key)`
+//! from [`Effective::lookup`]`(&snapshot.store, ns, key)`. It reports typed settings in
+//! Android's format (`animator_duration_scale`, `transition_animation_scale`,
+//! `window_animation_scale`, `font_scale`, `time_12_24`, `secure.ui_night_mode` 1/2,
+//! `secure.contrast_level`, `system.system_locales`) and passes every other key through
+//! from the store, so `follow_host` never reaches an app. `put*` from apps writes with
+//! [`Store::set`] and [`Store::save`] (load, modify, save; there is no cross-process lock, the
+//! last writer wins). `ValueAnimator`'s duration scale comes from
+//! `effective.animator_duration_scale`.
+//!
+//! **Material You.** When [`Effective::palette`] is `Some`, override each framework-res color
+//! [`Palette::named`] yields (`android:color/system_accent1_0` ... `system_neutral2_1000`,
+//! opaque ARGB `int`s) before resources are first read. `None` keeps framework-res's own
+//! values. The role colors framework-res derives from these (`system_primary_light`, ...) are
+//! not generated here.
+//!
+//! **Live changes.** The callback runs on the watcher thread (attach it to the JVM, or post
+//! to the main looper) with the new snapshot whenever store, host or effective values differ
+//! from the previous one. Compare with the previous snapshot:
+//! - `night_mode`, `font_scale`, `locales` or `density_factor` changed: dispatch a
+//!   configuration change (`CONFIG_UI_MODE`, `CONFIG_FONT_SCALE`, `CONFIG_LOCALE`,
+//!   `CONFIG_DENSITY`) through the framework's normal configuration-change path;
+//! - `accent` changed: recompute the palette and apply it like an overlay change
+//!   (`CONFIG_ASSETS_PATHS`: activities relaunch unless they handle it);
+//! - any `Settings` value changed (compare [`Effective::lookup`] results, or the store's
+//!   entries): notify `ContentObserver`s registered on `content://settings/<ns>/<key>`.
+//!
+//! The GUI hub uses the same API: [`Store`] typed setters plus [`Store::save`] to edit,
+//! [`Snapshot::host`] to show what `follow_host` resolves to, and [`watch`] to stay current.
+
+mod dbus;
+mod effective;
+mod host;
+mod palette;
+mod store;
+mod watch;
+
+pub use effective::{Effective, UI_MODE_NIGHT_NO, UI_MODE_NIGHT_YES};
+pub use host::Host;
+pub use palette::{NAMES as PALETTE_NAMES, Palette, SHADES as PALETTE_SHADES};
+pub use store::{Namespace, NightMode, Pref, Renderer, Store, TimeFormat, store_path};
+pub use watch::{Snapshot, Watcher, watch};
