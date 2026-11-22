@@ -1,7 +1,9 @@
 //! `droiduin setup`: installs Droiduin itself into the prefix. This binary goes to
 //! `bin/droiduin`; framework.jar, framework-res.apk and fonts/ go to `system/framework/`,
 //! where `run` and `install` look when no `--framework` is given. When a `droiduin-hub`
-//! binary sits next to this one, it goes to `bin/droiduin-hub` with a desktop entry.
+//! binary sits next to this one, it goes to `bin/droiduin-hub` with a desktop entry; a
+//! `droiduin-webview` (the WebView helper, which the runtime finds next to `droiduin`) goes
+//! to `bin/droiduin-webview`.
 //!
 //! The framework comes from `--framework <dir>`, else `../framework` beside this binary
 //! (`target/framework` for a cargo build). Every file is written under a temporary name and
@@ -53,6 +55,11 @@ pub fn run(args: &[String]) -> Result<()> {
             "droiduin: {} not found (framework/fonts/build.sh): apps use the system fonts",
             fonts.display()
         );
+    }
+
+    let helper = exe_dir.join("droiduin-webview");
+    if helper.is_file() {
+        installed.push(copy_file(&helper, &bin.join("droiduin-webview"))?);
     }
 
     let hub = exe_dir.join("droiduin-hub");

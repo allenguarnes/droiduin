@@ -1,8 +1,10 @@
 //! Where the hub finds things outside the prefix (which is `prefix::Prefix`): the installed
-//! apps' hicolor icons under `$XDG_DATA_HOME`, and the `droiduin` CLI. These follow the CLI's
-//! own rules (`crates/droiduin/src/desktop.rs`).
+//! apps' hicolor icons under `$XDG_DATA_HOME`, the `droiduin` CLI and the `droiduin-webview`
+//! helper. These follow the CLI's own rules (`crates/droiduin/src/desktop.rs`).
 
 use std::{env, path::PathBuf};
+
+use prefix::Prefix;
 
 fn home() -> PathBuf {
     env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
@@ -23,4 +25,15 @@ pub fn droiduin() -> PathBuf {
         .and_then(|exe| Some(exe.parent()?.join("droiduin")))
         .filter(|p| p.is_file())
         .unwrap_or_else(|| PathBuf::from("droiduin"))
+}
+
+/// The `droiduin-webview` next to this binary (a cargo build), else the prefix's, else the one
+/// on `PATH`.
+pub fn webview_helper(prefix: &Prefix) -> PathBuf {
+    env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("droiduin-webview")))
+        .filter(|p| p.is_file())
+        .or_else(|| Some(prefix.bin_dir().join("droiduin-webview")).filter(|p| p.is_file()))
+        .unwrap_or_else(|| PathBuf::from("droiduin-webview"))
 }

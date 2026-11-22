@@ -1,0 +1,555 @@
+package android.webkit;
+
+/**
+ * The {@link WebSettings} of one WebView: every setting is kept, with Android's defaults.
+ * JavaScript, DOM storage and the user agent reach Chromium (at creation and when changed;
+ * DOM storage only at creation); the others are accepted and only reported back.
+ */
+final class WebViewSettings extends WebSettings {
+    private final Runnable mChanged;
+    private boolean mEnableSmoothTransition = false;
+    private boolean mAllowContentAccess = true;
+    private boolean mAllowFileAccess = false;
+    private boolean mAllowFileAccessFromFileURLs = false;
+    private boolean mAllowUniversalAccessFromFileURLs = false;
+    private boolean mBlockNetworkImage = false;
+    private boolean mBlockNetworkLoads = false;
+    private boolean mBuiltInZoomControls = false;
+    private int mCacheMode = LOAD_DEFAULT;
+    private String mCursiveFontFamily = "cursive";
+    private boolean mDatabaseEnabled = false;
+    private String mDatabasePath = "";
+    private int mDefaultFixedFontSize = 13;
+    private int mDefaultFontSize = 16;
+    private String mDefaultTextEncodingName = "UTF-8";
+    private ZoomDensity mDefaultZoom = ZoomDensity.MEDIUM;
+    private int mDisabledActionModeMenuItems = MENU_ITEM_NONE;
+    private boolean mDisplayZoomControls = true;
+    private boolean mDomStorageEnabled = false;
+    private String mFantasyFontFamily = "fantasy";
+    private String mFixedFontFamily = "monospace";
+    private boolean mJavaScriptCanOpenWindowsAutomatically = false;
+    private boolean mJavaScriptEnabled = false;
+    private LayoutAlgorithm mLayoutAlgorithm = LayoutAlgorithm.NARROW_COLUMNS;
+    private boolean mLightTouchEnabled = false;
+    private boolean mLoadWithOverviewMode = false;
+    private boolean mLoadsImagesAutomatically = true;
+    private boolean mMediaPlaybackRequiresUserGesture = true;
+    private int mMinimumFontSize = 8;
+    private int mMinimumLogicalFontSize = 8;
+    private int mMixedContentMode = MIXED_CONTENT_NEVER_ALLOW;
+    private boolean mOffscreenPreRaster = false;
+    private PluginState mPluginState = PluginState.OFF;
+    private boolean mSafeBrowsingEnabled = true;
+    private String mSansSerifFontFamily = "sans-serif";
+    private boolean mSaveFormData = true;
+    private boolean mSavePassword = false;
+    private String mSerifFontFamily = "serif";
+    private String mStandardFontFamily = "sans-serif";
+    private int mTextZoom = 100;
+    private boolean mUseWideViewPort = false;
+    private String mUserAgentString = null;
+    private String mGeolocationDatabasePath = null;
+    private boolean mGeolocationEnabled = true;
+    private boolean mNeedInitialFocus = true;
+    private RenderPriority mRenderPriority = RenderPriority.NORMAL;
+    private boolean mSupportMultipleWindows = false;
+    private boolean mSupportZoom = true;
+
+    /** {@code changed} runs after JavaScript, DOM storage or the user agent change. */
+    WebViewSettings(Runnable changed) {
+        mChanged = changed;
+    }
+    @Override
+    @Deprecated
+    public synchronized boolean enableSmoothTransition() {
+        return mEnableSmoothTransition;
+    }
+
+    @Override
+    public synchronized boolean getAllowContentAccess() {
+        return mAllowContentAccess;
+    }
+
+    @Override
+    public synchronized boolean getAllowFileAccess() {
+        return mAllowFileAccess;
+    }
+
+    @Override
+    public synchronized boolean getAllowFileAccessFromFileURLs() {
+        return mAllowFileAccessFromFileURLs;
+    }
+
+    @Override
+    public synchronized boolean getAllowUniversalAccessFromFileURLs() {
+        return mAllowUniversalAccessFromFileURLs;
+    }
+
+    @Override
+    public synchronized boolean getBlockNetworkImage() {
+        return mBlockNetworkImage;
+    }
+
+    @Override
+    public synchronized boolean getBlockNetworkLoads() {
+        return mBlockNetworkLoads;
+    }
+
+    @Override
+    public synchronized boolean getBuiltInZoomControls() {
+        return mBuiltInZoomControls;
+    }
+
+    @Override
+    public synchronized int getCacheMode() {
+        return mCacheMode;
+    }
+
+    @Override
+    public synchronized String getCursiveFontFamily() {
+        return mCursiveFontFamily;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized boolean getDatabaseEnabled() {
+        return mDatabaseEnabled;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized String getDatabasePath() {
+        return mDatabasePath;
+    }
+
+    @Override
+    public synchronized int getDefaultFixedFontSize() {
+        return mDefaultFixedFontSize;
+    }
+
+    @Override
+    public synchronized int getDefaultFontSize() {
+        return mDefaultFontSize;
+    }
+
+    @Override
+    public synchronized String getDefaultTextEncodingName() {
+        return mDefaultTextEncodingName;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized android.webkit.WebSettings.ZoomDensity getDefaultZoom() {
+        return mDefaultZoom;
+    }
+
+    @Override
+    public synchronized int getDisabledActionModeMenuItems() {
+        return mDisabledActionModeMenuItems;
+    }
+
+    @Override
+    public synchronized boolean getDisplayZoomControls() {
+        return mDisplayZoomControls;
+    }
+
+    @Override
+    public synchronized boolean getDomStorageEnabled() {
+        return mDomStorageEnabled;
+    }
+
+    @Override
+    public synchronized String getFantasyFontFamily() {
+        return mFantasyFontFamily;
+    }
+
+    @Override
+    public synchronized String getFixedFontFamily() {
+        return mFixedFontFamily;
+    }
+
+    @Override
+    public synchronized boolean getJavaScriptCanOpenWindowsAutomatically() {
+        return mJavaScriptCanOpenWindowsAutomatically;
+    }
+
+    @Override
+    public synchronized boolean getJavaScriptEnabled() {
+        return mJavaScriptEnabled;
+    }
+
+    @Override
+    public synchronized android.webkit.WebSettings.LayoutAlgorithm getLayoutAlgorithm() {
+        return mLayoutAlgorithm;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized boolean getLightTouchEnabled() {
+        return mLightTouchEnabled;
+    }
+
+    @Override
+    public synchronized boolean getLoadWithOverviewMode() {
+        return mLoadWithOverviewMode;
+    }
+
+    @Override
+    public synchronized boolean getLoadsImagesAutomatically() {
+        return mLoadsImagesAutomatically;
+    }
+
+    @Override
+    public synchronized boolean getMediaPlaybackRequiresUserGesture() {
+        return mMediaPlaybackRequiresUserGesture;
+    }
+
+    @Override
+    public synchronized int getMinimumFontSize() {
+        return mMinimumFontSize;
+    }
+
+    @Override
+    public synchronized int getMinimumLogicalFontSize() {
+        return mMinimumLogicalFontSize;
+    }
+
+    @Override
+    public synchronized int getMixedContentMode() {
+        return mMixedContentMode;
+    }
+
+    @Override
+    public synchronized boolean getOffscreenPreRaster() {
+        return mOffscreenPreRaster;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized android.webkit.WebSettings.PluginState getPluginState() {
+        return mPluginState;
+    }
+
+    @Override
+    public synchronized boolean getSafeBrowsingEnabled() {
+        return mSafeBrowsingEnabled;
+    }
+
+    @Override
+    public synchronized String getSansSerifFontFamily() {
+        return mSansSerifFontFamily;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized boolean getSaveFormData() {
+        return mSaveFormData;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized boolean getSavePassword() {
+        return mSavePassword;
+    }
+
+    @Override
+    public synchronized String getSerifFontFamily() {
+        return mSerifFontFamily;
+    }
+
+    @Override
+    public synchronized String getStandardFontFamily() {
+        return mStandardFontFamily;
+    }
+
+    @Override
+    public synchronized int getTextZoom() {
+        return mTextZoom;
+    }
+
+    @Override
+    public synchronized boolean getUseWideViewPort() {
+        return mUseWideViewPort;
+    }
+
+    @Override
+    public synchronized String getUserAgentString() {
+        return mUserAgentString != null && !mUserAgentString.isEmpty()
+                ? mUserAgentString : getDefaultUserAgent(null);
+    }
+
+    @Override
+    public synchronized void setAllowContentAccess(boolean p0) {
+        mAllowContentAccess = p0;
+    }
+
+    @Override
+    public synchronized void setAllowFileAccess(boolean p0) {
+        mAllowFileAccess = p0;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized void setAllowFileAccessFromFileURLs(boolean p0) {
+        mAllowFileAccessFromFileURLs = p0;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized void setAllowUniversalAccessFromFileURLs(boolean p0) {
+        mAllowUniversalAccessFromFileURLs = p0;
+    }
+
+    @Override
+    public synchronized void setBlockNetworkImage(boolean p0) {
+        mBlockNetworkImage = p0;
+    }
+
+    @Override
+    public synchronized void setBlockNetworkLoads(boolean p0) {
+        mBlockNetworkLoads = p0;
+    }
+
+    @Override
+    public synchronized void setBuiltInZoomControls(boolean p0) {
+        mBuiltInZoomControls = p0;
+    }
+
+    @Override
+    public synchronized void setCacheMode(int p0) {
+        mCacheMode = p0;
+    }
+
+    @Override
+    public synchronized void setCursiveFontFamily(String p0) {
+        mCursiveFontFamily = p0;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized void setDatabaseEnabled(boolean p0) {
+        mDatabaseEnabled = p0;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized void setDatabasePath(String p0) {
+        mDatabasePath = p0;
+    }
+
+    @Override
+    public synchronized void setDefaultFixedFontSize(int p0) {
+        mDefaultFixedFontSize = p0;
+    }
+
+    @Override
+    public synchronized void setDefaultFontSize(int p0) {
+        mDefaultFontSize = p0;
+    }
+
+    @Override
+    public synchronized void setDefaultTextEncodingName(String p0) {
+        mDefaultTextEncodingName = p0;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized void setDefaultZoom(android.webkit.WebSettings.ZoomDensity p0) {
+        mDefaultZoom = p0;
+    }
+
+    @Override
+    public synchronized void setDisabledActionModeMenuItems(int p0) {
+        mDisabledActionModeMenuItems = p0;
+    }
+
+    @Override
+    public synchronized void setDisplayZoomControls(boolean p0) {
+        mDisplayZoomControls = p0;
+    }
+
+    @Override
+    public synchronized void setDomStorageEnabled(boolean p0) {
+        if (java.util.Objects.equals(mDomStorageEnabled, p0)) {
+            return;
+        }
+        mDomStorageEnabled = p0;
+        mChanged.run();
+    }
+
+    @Override
+    @Deprecated
+    public synchronized void setEnableSmoothTransition(boolean p0) {
+        mEnableSmoothTransition = p0;
+    }
+
+    @Override
+    public synchronized void setFantasyFontFamily(String p0) {
+        mFantasyFontFamily = p0;
+    }
+
+    @Override
+    public synchronized void setFixedFontFamily(String p0) {
+        mFixedFontFamily = p0;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized void setGeolocationDatabasePath(String p0) {
+        mGeolocationDatabasePath = p0;
+    }
+
+    @Override
+    public synchronized void setGeolocationEnabled(boolean p0) {
+        mGeolocationEnabled = p0;
+    }
+
+    @Override
+    public synchronized void setJavaScriptCanOpenWindowsAutomatically(boolean p0) {
+        mJavaScriptCanOpenWindowsAutomatically = p0;
+    }
+
+    @Override
+    public synchronized void setJavaScriptEnabled(boolean p0) {
+        if (java.util.Objects.equals(mJavaScriptEnabled, p0)) {
+            return;
+        }
+        mJavaScriptEnabled = p0;
+        mChanged.run();
+    }
+
+    @Override
+    public synchronized void setLayoutAlgorithm(android.webkit.WebSettings.LayoutAlgorithm p0) {
+        mLayoutAlgorithm = p0;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized void setLightTouchEnabled(boolean p0) {
+        mLightTouchEnabled = p0;
+    }
+
+    @Override
+    public synchronized void setLoadWithOverviewMode(boolean p0) {
+        mLoadWithOverviewMode = p0;
+    }
+
+    @Override
+    public synchronized void setLoadsImagesAutomatically(boolean p0) {
+        mLoadsImagesAutomatically = p0;
+    }
+
+    @Override
+    public synchronized void setMediaPlaybackRequiresUserGesture(boolean p0) {
+        mMediaPlaybackRequiresUserGesture = p0;
+    }
+
+    @Override
+    public synchronized void setMinimumFontSize(int p0) {
+        mMinimumFontSize = p0;
+    }
+
+    @Override
+    public synchronized void setMinimumLogicalFontSize(int p0) {
+        mMinimumLogicalFontSize = p0;
+    }
+
+    @Override
+    public synchronized void setMixedContentMode(int p0) {
+        mMixedContentMode = p0;
+    }
+
+    @Override
+    public synchronized void setNeedInitialFocus(boolean p0) {
+        mNeedInitialFocus = p0;
+    }
+
+    @Override
+    public synchronized void setOffscreenPreRaster(boolean p0) {
+        mOffscreenPreRaster = p0;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized void setPluginState(android.webkit.WebSettings.PluginState p0) {
+        mPluginState = p0;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized void setRenderPriority(android.webkit.WebSettings.RenderPriority p0) {
+        mRenderPriority = p0;
+    }
+
+    @Override
+    public synchronized void setSafeBrowsingEnabled(boolean p0) {
+        mSafeBrowsingEnabled = p0;
+    }
+
+    @Override
+    public synchronized void setSansSerifFontFamily(String p0) {
+        mSansSerifFontFamily = p0;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized void setSaveFormData(boolean p0) {
+        mSaveFormData = p0;
+    }
+
+    @Override
+    @Deprecated
+    public synchronized void setSavePassword(boolean p0) {
+        mSavePassword = p0;
+    }
+
+    @Override
+    public synchronized void setSerifFontFamily(String p0) {
+        mSerifFontFamily = p0;
+    }
+
+    @Override
+    public synchronized void setStandardFontFamily(String p0) {
+        mStandardFontFamily = p0;
+    }
+
+    @Override
+    public synchronized void setSupportMultipleWindows(boolean p0) {
+        mSupportMultipleWindows = p0;
+    }
+
+    @Override
+    public synchronized void setSupportZoom(boolean p0) {
+        mSupportZoom = p0;
+    }
+
+    @Override
+    public synchronized void setTextZoom(int p0) {
+        mTextZoom = p0;
+    }
+
+    @Override
+    public synchronized void setUseWideViewPort(boolean p0) {
+        mUseWideViewPort = p0;
+    }
+
+    @Override
+    public synchronized void setUserAgentString(String p0) {
+        if (java.util.Objects.equals(mUserAgentString, p0)) {
+            return;
+        }
+        mUserAgentString = p0;
+        mChanged.run();
+    }
+
+    @Override
+    public synchronized boolean supportMultipleWindows() {
+        return mSupportMultipleWindows;
+    }
+
+    @Override
+    public synchronized boolean supportZoom() {
+        return mSupportZoom;
+    }
+}

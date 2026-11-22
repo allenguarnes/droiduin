@@ -17,6 +17,7 @@ mod resources;
 mod settings;
 mod sqlite;
 mod surface;
+mod webview;
 
 use std::{ffi::c_void, ptr};
 
@@ -40,6 +41,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     settings::register(env)?;
     sqlite::register(env)?;
     surface::register(env)?;
+    webview::register(env)?;
     env.register_native_methods(
         "droiduin/Native",
         &[NativeMethod {

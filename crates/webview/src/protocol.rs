@@ -1,0 +1,396 @@
+//! The messages between an app process (`crates/droiduin/src/webview`) and its
+//! `droiduin-webview` helper, and their wire format. Std only.
+//!
+//! The two talk over an inherited `AF_UNIX` stream socketpair ([`crate::channel`]). Each
+//! message is `u32 length (LE)` + `u16 kind (LE)` + fields, where `length` counts the kind and
+//! the fields. Fields are little-endian; `bool` is one byte; `String` and `Vec<u8>` are a `u32`
+//! byte length plus the bytes (UTF-8 for strings). [`Event::Buffer`] carries one file
+//! descriptor as `SCM_RIGHTS` ancillary data on its own bytes.
+//!
+//! Views are numbered by the app (`view`, one CEF browser each). Coordinates are physical
+//! pixels; `scale` is the density (device pixels per DIP).
+//!
+//! Frames: the helper paints a view into a shared memfd of `width * height` BGRA premultiplied
+//! pixels (sent once per size as [`Event::Buffer`]), then sends [`Event::Frame`] with the
+//! changed rectangle. It writes the buffer again only after the app's [`Request::FrameAck`]
+//! (the app copies the rectangle out first), so the app never reads a half-written frame.
+
+use std::io;
+
+/// The largest message either side accepts (a `loadData` page or an asset).
+pub const MAX_MESSAGE: usize = 64 << 20;
+
+/// Values with a wire encoding.
+trait Wire: Sized {
+    fn put(&self, out: &mut Vec<u8>);
+    fn get(r: &mut Reader<'_>) -> io::Result<Self>;
+}
+
+/// Reads fields from one message body.
+struct Reader<'a> {
+    data: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
+        if self.data.len() < n {
+            return Err(invalid("message too short"));
+        }
+        let (head, rest) = self.data.split_at(n);
+        self.data = rest;
+        Ok(head)
+    }
+}
+
+fn invalid(what: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what)
+}
+
+macro_rules! wire_int {
+    ($($t:ty),*) => {$(
+        impl Wire for $t {
+            fn put(&self, out: &mut Vec<u8>) {
+                out.extend_from_slice(&self.to_le_bytes());
+            }
+            fn get(r: &mut Reader<'_>) -> io::Result<Self> {
+                let b = r.take(size_of::<$t>())?;
+                Ok(<$t>::from_le_bytes(b.try_into().expect("sized")))
+            }
+        }
+    )*};
+}
+wire_int!(u8, u16, u32, i32, u64, f32, f64);
+
+impl Wire for bool {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.push(u8::from(*self));
+    }
+    fn get(r: &mut Reader<'_>) -> io::Result<Self> {
+        Ok(r.take(1)?[0] != 0)
+    }
+}
+
+impl Wire for Vec<u8> {
+    fn put(&self, out: &mut Vec<u8>) {
+        (self.len() as u32).put(out);
+        out.extend_from_slice(self);
+    }
+    fn get(r: &mut Reader<'_>) -> io::Result<Self> {
+        let n = u32::get(r)? as usize;
+        Ok(r.take(n)?.to_vec())
+    }
+}
+
+impl Wire for String {
+    fn put(&self, out: &mut Vec<u8>) {
+        (self.len() as u32).put(out);
+        out.extend_from_slice(self.as_bytes());
+    }
+    fn get(r: &mut Reader<'_>) -> io::Result<Self> {
+        String::from_utf8(Vec::get(r)?).map_err(|_| invalid("string is not UTF-8"))
+    }
+}
+
+impl<T: Wire> Wire for Option<T> {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.is_some().put(out);
+        if let Some(v) = self {
+            v.put(out);
+        }
+    }
+    fn get(r: &mut Reader<'_>) -> io::Result<Self> {
+        Ok(if bool::get(r)? {
+            Some(T::get(r)?)
+        } else {
+            None
+        })
+    }
+}
+
+/// Declares a message enum with numbered variants of named fields, plus its encoding.
+macro_rules! messages {
+    ($(#[$doc:meta])* $name:ident { $($(#[$vdoc:meta])* $kind:literal $variant:ident { $($field:ident : $ty:ty),* $(,)? }),* $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, PartialEq)]
+        pub enum $name {
+            $($(#[$vdoc])* $variant { $($field: $ty),* }),*
+        }
+
+        impl $name {
+            /// Appends this message, length prefix included, to `out`.
+            pub fn encode(&self, out: &mut Vec<u8>) {
+                let start = out.len();
+                out.extend_from_slice(&[0; 4]);
+                match self {
+                    $($name::$variant { $($field),* } => {
+                        ($kind as u16).put(out);
+                        $($field.put(out);)*
+                    })*
+                }
+                let len = (out.len() - start - 4) as u32;
+                out[start..start + 4].copy_from_slice(&len.to_le_bytes());
+            }
+
+            /// Decodes one message body (what follows the length prefix).
+            pub fn decode(body: &[u8]) -> io::Result<$name> {
+                let mut r = Reader { data: body };
+                let message = match u16::get(&mut r)? {
+                    $($kind => $name::$variant { $($field: <$ty>::get(&mut r)?),* },)*
+                    _ => return Err(invalid("unknown message kind")),
+                };
+                if !r.data.is_empty() {
+                    return Err(invalid("trailing bytes in message"));
+                }
+                Ok(message)
+            }
+        }
+    };
+}
+
+/// Per-view settings (`WebSettings`), sent at creation and on change.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub javascript: bool,
+    pub dom_storage: bool,
+    /// Empty for Chromium's default.
+    pub user_agent: String,
+}
+
+impl Wire for Settings {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.javascript.put(out);
+        self.dom_storage.put(out);
+        self.user_agent.put(out);
+    }
+    fn get(r: &mut Reader<'_>) -> io::Result<Self> {
+        Ok(Settings {
+            javascript: bool::get(r)?,
+            dom_storage: bool::get(r)?,
+            user_agent: String::get(r)?,
+        })
+    }
+}
+
+/// [`Request::Navigate`] operations.
+pub mod nav {
+    pub const RELOAD: u8 = 0;
+    pub const STOP: u8 = 1;
+    pub const BACK: u8 = 2;
+    pub const FORWARD: u8 = 3;
+}
+
+/// [`Request::Mouse`] kinds.
+pub mod mouse {
+    pub const MOVE: u8 = 0;
+    pub const DOWN: u8 = 1;
+    pub const UP: u8 = 2;
+    pub const LEAVE: u8 = 3;
+    pub const WHEEL: u8 = 4;
+    /// Buttons, as CEF numbers them.
+    pub const LEFT: u8 = 0;
+    pub const MIDDLE: u8 = 1;
+    pub const RIGHT: u8 = 2;
+}
+
+/// [`Request::Key`] kinds.
+pub mod key {
+    pub const DOWN: u8 = 0;
+    pub const UP: u8 = 1;
+}
+
+/// `meta` bits of input events: Android's `KeyEvent.META_*` values.
+pub mod meta {
+    pub const SHIFT: u32 = 0x1;
+    pub const ALT: u32 = 0x2;
+    pub const CTRL: u32 = 0x1000;
+    pub const META: u32 = 0x10000;
+}
+
+messages! {
+    /// App to helper.
+    Request {
+        /// A new browser, `width` x `height` px, showing nothing until a load.
+        1 Create { view: u32, width: u32, height: u32, scale: f32, settings: Settings },
+        2 Resize { view: u32, width: u32, height: u32, scale: f32 },
+        3 Close { view: u32 },
+        4 LoadUrl { view: u32, url: String },
+        /// Shows `data` as a document of type `mime` (charset `encoding`, empty for the
+        /// default) at `base_url`. (Without a base URL the app loads a `data:` URL instead.)
+        5 LoadData { view: u32, data: Vec<u8>, mime: String, encoding: String, base_url: String },
+        /// One of [`nav`].
+        6 Navigate { view: u32, op: u8 },
+        /// Runs `script` in the main frame; answered by [`Event::JsResult`] with the same `id`.
+        7 Evaluate { view: u32, id: u32, script: String },
+        8 Configure { view: u32, settings: Settings },
+        /// One of [`mouse`]; `button` for down/up, `dx`/`dy` (px) for wheel.
+        9 Mouse { view: u32, kind: u8, x: i32, y: i32, button: u8, clicks: u32, meta: u32, dx: i32, dy: i32 },
+        /// One of [`key`]: an Android key code and the character it types (0 for none).
+        10 Key { view: u32, kind: u8, key_code: u32, character: u32, meta: u32, repeat: bool },
+        11 Focus { view: u32, focused: bool },
+        /// The app copied the last [`Event::Frame`] out; the helper may paint again.
+        12 FrameAck { view: u32 },
+        /// The answer to [`Event::ShouldOverride`]: true cancels the navigation.
+        13 OverrideReply { id: u32, cancel: bool },
+        /// The answer to [`Event::AssetRequest`]: the bytes, or none if missing.
+        14 AssetReply { id: u32, data: Option<Vec<u8>>, mime: String },
+        15 SetCookie { url: String, value: String },
+        /// Answered by [`Event::Cookies`] with the same `id`.
+        16 GetCookies { id: u32, url: String },
+        17 RemoveAllCookies {},
+        18 FlushCookies {},
+    }
+}
+
+messages! {
+    /// Helper to app.
+    Event {
+        /// The helper initialized CEF (or failed to, with the reason) and takes requests.
+        1 Ready { error: String },
+        /// The view's new frame buffer, `width` x `height` px; its memfd rides along.
+        2 Buffer { view: u32, width: u32, height: u32 },
+        /// Frame `seq` is in the buffer; the rectangle `x, y, w, h` changed.
+        3 Frame { view: u32, seq: u64, x: u32, y: u32, w: u32, h: u32 },
+        4 PageStarted { view: u32, url: String },
+        5 PageFinished { view: u32, url: String },
+        /// 0 to 100.
+        6 Progress { view: u32, percent: u32 },
+        7 Title { view: u32, title: String },
+        /// The main frame's URL and history state changed.
+        8 State { view: u32, url: String, loading: bool, can_back: bool, can_forward: bool },
+        /// `code` is a CEF/Chromium net error.
+        9 LoadError { view: u32, url: String, code: i32, description: String, main_frame: bool },
+        /// A navigation the page started; the app answers [`Request::OverrideReply`].
+        10 ShouldOverride { view: u32, id: u32, url: String, method: String, main_frame: bool, gesture: bool, redirect: bool },
+        /// The JSON value of an evaluated script (`null` for undefined or an error).
+        11 JsResult { view: u32, id: u32, json: String },
+        /// A `console.*` message: Android's `ConsoleMessage.MessageLevel` ordinal.
+        12 Console { view: u32, level: u8, message: String, source: String, line: u32 },
+        /// The page loads `file:///android_asset/<path>` (or `android_res`); the app answers
+        /// [`Request::AssetReply`].
+        13 AssetRequest { id: u32, url: String },
+        14 Cookies { id: u32, value: String },
+    }
+}
+
+/// Splits complete messages off the front of `buf`: the body of the first one and its
+/// total length, or `None` if it is not all there yet.
+pub fn split(buf: &[u8]) -> io::Result<Option<(&[u8], usize)>> {
+    let Some(len) = buf.get(..4) else {
+        return Ok(None);
+    };
+    let len = u32::from_le_bytes(len.try_into().expect("4 bytes")) as usize;
+    if len > MAX_MESSAGE {
+        return Err(invalid("message too large"));
+    }
+    Ok(buf.get(4..4 + len).map(|body| (body, 4 + len)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> Settings {
+        Settings {
+            javascript: true,
+            dom_storage: false,
+            user_agent: "UA ü".into(),
+        }
+    }
+
+    #[test]
+    fn requests_round_trip() {
+        let all = [
+            Request::Create {
+                view: 1,
+                width: 640,
+                height: 480,
+                scale: 2.0,
+                settings: settings(),
+            },
+            Request::LoadData {
+                view: 2,
+                data: b"<p>\0".to_vec(),
+                mime: "text/html".into(),
+                encoding: String::new(),
+                base_url: "https://x/".into(),
+            },
+            Request::Mouse {
+                view: 3,
+                kind: mouse::WHEEL,
+                x: -1,
+                y: 7,
+                button: mouse::LEFT,
+                clicks: 1,
+                meta: meta::SHIFT,
+                dx: 0,
+                dy: -120,
+            },
+            Request::AssetReply {
+                id: 9,
+                data: Some(vec![1, 2]),
+                mime: "image/png".into(),
+            },
+            Request::AssetReply {
+                id: 10,
+                data: None,
+                mime: String::new(),
+            },
+            Request::RemoveAllCookies {},
+        ];
+        let mut buf = Vec::new();
+        for r in &all {
+            r.encode(&mut buf);
+        }
+        let mut rest = &buf[..];
+        for r in &all {
+            let (body, n) = split(rest).unwrap().unwrap();
+            assert_eq!(&Request::decode(body).unwrap(), r);
+            rest = &rest[n..];
+        }
+        assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn events_round_trip() {
+        let e = Event::ShouldOverride {
+            view: 1,
+            id: 2,
+            url: "https://example.org/".into(),
+            method: "GET".into(),
+            main_frame: true,
+            gesture: true,
+            redirect: false,
+        };
+        let mut buf = Vec::new();
+        e.encode(&mut buf);
+        let (body, n) = split(&buf).unwrap().unwrap();
+        assert_eq!(n, buf.len());
+        assert_eq!(Event::decode(body).unwrap(), e);
+    }
+
+    #[test]
+    fn wire_layout_is_little_endian_with_a_length_prefix() {
+        let mut buf = Vec::new();
+        Request::FrameAck { view: 0x0102_0304 }.encode(&mut buf);
+        assert_eq!(buf, [6, 0, 0, 0, 12, 0, 4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn partial_and_bad_messages() {
+        let mut buf = Vec::new();
+        Event::Title {
+            view: 1,
+            title: "t".into(),
+        }
+        .encode(&mut buf);
+        assert!(split(&buf[..3]).unwrap().is_none());
+        assert!(split(&buf[..buf.len() - 1]).unwrap().is_none());
+        // Truncated field, trailing byte, unknown kind, invalid UTF-8.
+        let body = &buf[4..];
+        assert!(Event::decode(&body[..body.len() - 1]).is_err());
+        assert!(Event::decode(&[body, &[0]].concat()).is_err());
+        assert!(Event::decode(&[0xff, 0xff]).is_err());
+        assert!(Event::decode(&[7, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0xff]).is_err());
+        assert!(split(&(u32::MAX).to_le_bytes()).is_err());
+    }
+}

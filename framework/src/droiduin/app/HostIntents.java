@@ -17,8 +17,9 @@ import android.util.Log;
  * <li>{@code ACTION_SEND} and {@code ACTION_SEND_MULTIPLE} are logged and dropped;
  * <li>{@code ACTION_CHOOSER} stands for its {@code EXTRA_INTENT};
  * <li>{@code android.settings.*} ({@code Settings.ACTION_*}) intents open the matching page of
- * the hub ({@code droiduin-hub --page apps|app:<package>|preferences|developer|about}) for
- * what Droiduin owns (apps, their notifications and permissions, Android settings), the
+ * the hub ({@code droiduin-hub --page apps|app:<package>|preferences|developer|components|about})
+ * for what Droiduin owns (apps, their notifications and permissions, Android settings, the
+ * WebView component), the
  * desktop's settings app at the matching module for what the desktop owns (Wi-Fi,
  * Bluetooth, display, language, sound, keyboard, power, location: {@code systemsettings} on
  * KDE, {@code gnome-control-center} on GNOME, when installed), and do nothing otherwise.
@@ -122,6 +123,7 @@ final class HostIntents {
             case "SETTINGS" -> "preferences";
             case "APPLICATION_DEVELOPMENT_SETTINGS" -> "developer";
             case "DEVICE_INFO_SETTINGS" -> "about";
+            case "WEBVIEW_SETTINGS" -> "components";
             default -> null;
         };
     }
