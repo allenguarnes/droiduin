@@ -1,6 +1,7 @@
 //! Rust implementations of the framework's `native` methods, bound with `RegisterNatives`.
 //! One submodule per Java area, each with its own `register`; [`register`] calls them all.
 
+mod a11y;
 mod audio;
 mod clipboard;
 mod codec;
@@ -27,6 +28,7 @@ use jni::{JNIEnv, NativeMethod, objects::JClass, sys};
 
 /// Binds the `native` methods of each area and of `droiduin.Native` (framework/src).
 pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    a11y::register(env)?;
     audio::register(env)?;
     clipboard::register(env)?;
     codec::register(env)?;
