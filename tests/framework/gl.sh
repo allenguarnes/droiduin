@@ -7,6 +7,9 @@
 # 1. Headless: the SurfaceView's surface is in memory (its last frame's center is probed
 #    through the SurfaceView self-test hook) and EGL runs on a surfaceless/device display,
 #    window surfaces being pbuffers; the logged pixels are checked.
+# 1b. Headless GLES 1.x (-Dgl.es1=1): a GLSurfaceView with the default context version draws
+#    through the renderer's GL10 object (clear, a fixed-function triangle from a client vertex
+#    array, glReadPixels) and checks the static GLES10 binding on the same context.
 # 2. Live, inside a headless cage through tools/wl-inject (420x900, density 1): both surfaces
 #    are subsurfaces below the window, which punches holes for them. cage renders with
 #    pixman (no dmabuf), so Mesa presents the GL surface through its wl_shm software path;
@@ -61,6 +64,26 @@ grep -q '^D/Gl: gl texture 1 uploaded, error 0x0$' "$headless" || fail "GLUtils 
 grep -q '^D/Gl: gl center #ff9800 corner #2e7d32 error 0x0$' "$headless" ||
     fail "headless GL pixels" "$headless"
 
+# ---- 1b. GLES 1.x, headless: the default context version, drawn through the GL10 object ----
+es1=$root/es1.log
+DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dgl.es1=1 "$apk" > "$es1" 2>&1 &
+pid=$!
+i=0
+while ! grep -q '^D/Gl: es1 center' "$es1"; do
+    i=$((i + 1))
+    if [ $i -gt 300 ] || ! kill -0 $pid 2> /dev/null; then
+        kill $pid 2> /dev/null || true
+        fail "headless GLES 1 run did not draw" "$es1"
+    fi
+    sleep 0.1
+done
+kill $pid 2> /dev/null || true
+wait $pid 2> /dev/null || true
+grep -q '^D/Gl: es1 version true static true lights true ' "$es1" || fail "GLES 1 context" "$es1"
+grep -q '^D/Gl: es1 center #ff9800 corner #2e7d32 error 0x0$' "$es1" ||
+    fail "GLES 1 pixels" "$es1"
+
 # ---- 2. live in cage ----
 # SurfaceView at (20,20) 300x200, GLSurfaceView at (20,240) 300x200; the triangle covers the
 # GL view's center, its bottom-left corner is the clear color.
@@ -90,7 +113,7 @@ STEPS
 target/debug/wl-inject --size 420x900 --log "$log" --script "$root/steps" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.density=1 "$apk" || fail "wl-inject failed" "$log"
-cat "$headless" >> "$log"
+cat "$headless" "$es1" >> "$log"
 
 # ---- 3. TextureView ----
 texture=$root/texture.log
@@ -148,5 +171,5 @@ fi
 renderer=$(sed -n 's/^D\/Gl: gl onSurfaceCreated: //p' "$root/app.log" | head -1)
 canvas=$(sed -n 's/^D\/Gl: canvas posted \(.*\)$/\1/p' "$root/app.log" | head -1)
 sed -n 's/^I\/Gl: \(texture 1080x1920.*\)$/  debug natives: \1/p' "$texture"
-echo "ok: gl (headless canvas + GL readback; live subsurfaces in cage: $renderer; canvas" \
+echo "ok: gl (headless canvas + GL readback; GLES 1 fixed function; live subsurfaces in cage: $renderer; canvas" \
     "$canvas; hide + move; TextureView GL + lockCanvas + transform, headless and live)"

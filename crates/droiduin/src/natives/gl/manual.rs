@@ -46,6 +46,11 @@ pub(super) fn natives(class: &str) -> Vec<NativeMethod> {
         fn_ptr,
     };
     match class {
+        "android/opengl/GLES10" => vec![m(
+            "glGetString",
+            "(I)Ljava/lang/String;",
+            get_string as *mut c_void,
+        )],
         "android/opengl/GLES20" => vec![
             m(
                 "glGetString",

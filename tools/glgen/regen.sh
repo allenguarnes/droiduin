@@ -15,7 +15,7 @@ fetch() { # <project> <path>
     fi
 }
 java=opengl/java/android/opengl
-for class in GLES20 GLES30 GLES31 GLES32 GLES31Ext; do
+for class in GLES10 GLES10Ext GLES11 GLES11Ext GLES20 GLES30 GLES31 GLES32 GLES31Ext; do
     fetch platform/frameworks/base "$java/$class.java"
     # Derived-file marker before `package`; drop the hidden-API annotation and the static
     # `_nativeClassInit()` call (FindClass at native registration runs <clinit>, before the

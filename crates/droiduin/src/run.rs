@@ -10,6 +10,13 @@
 //!
 //! The settings (`live_settings`) resolve on their own thread while the VM starts; the
 //! launcher waits for them only before handing over to the framework.
+//!
+//! Android paths (`android_paths`): before any thread starts, the process enters its own
+//! user and mount namespaces whose root is the host's with `/data`, `/sdcard`,
+//! `/storage/emulated/0`, `/storage/self/primary` and `/system` bound to the prefix, so apps
+//! and their native code that open those paths directly reach the prefix, as
+//! `android.os.Environment.hostPath` maps them on the Java side. Without unprivileged user
+//! namespaces the app runs on the host root as before.
 
 use std::{
     env, fs,
@@ -72,6 +79,14 @@ pub fn run(args: &[String]) -> Result<()> {
         return Err(USAGE.into());
     };
     let prefix = Prefix::from_env()?;
+    let t0 = Instant::now();
+    match android_paths(&prefix.root) {
+        Ok(()) => eprintln!(
+            "I/droiduin: Android paths mapped in {} us",
+            t0.elapsed().as_micros()
+        ),
+        Err(e) => eprintln!("W/droiduin: Android paths not mapped (host root): {e}"),
+    }
     let settings = live_settings::start(&prefix.root);
     let framework = prefix.framework_dir(vm_args.framework.as_deref())?;
     let apk = resolve_target(&prefix, target)?;
@@ -208,4 +223,138 @@ pub(crate) fn app_vm(framework: &Path, lib: Option<&Path>, opts: Vec<String>) ->
 fn exit_vm(env: &mut JNIEnv) -> Result<()> {
     env.call_static_method("java/lang/System", "exit", "(I)V", &[JValue::Int(0)])?;
     Ok(())
+}
+
+/// Enters a user + mount namespace whose root has the Android paths bound to the prefix (see
+/// the module docs). Must run while the process has one thread (`unshare(CLONE_NEWUSER)`
+/// requires it). The new root is a tmpfs holding recursive binds of the host's top-level
+/// directories and copies of its top-level symlinks; host entries named like an Android
+/// root are shadowed. The process keeps its uid and gid (identity maps), so files it
+/// creates are the user's, and the Wayland, D-Bus and PipeWire sockets work unchanged.
+fn android_paths(prefix: &Path) -> std::io::Result<()> {
+    use std::{ffi::CString, io::Error, os::unix::ffi::OsStrExt};
+
+    fn c(path: &Path) -> CString {
+        CString::new(path.as_os_str().as_bytes()).unwrap_or_default()
+    }
+    fn check(r: libc::c_int, what: &str) -> std::io::Result<()> {
+        if r == 0 {
+            Ok(())
+        } else {
+            let e = Error::last_os_error();
+            Err(Error::new(e.kind(), format!("{what}: {e}")))
+        }
+    }
+    fn bind(src: &Path, dst: &Path, flags: libc::c_ulong) -> std::io::Result<()> {
+        // SAFETY: plain mount(2) with NUL-terminated paths that outlive the call.
+        let r = unsafe {
+            libc::mount(
+                c(src).as_ptr(),
+                c(dst).as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND | flags,
+                std::ptr::null(),
+            )
+        };
+        check(r, &format!("bind {}", dst.display()))
+    }
+
+    fs::create_dir_all(prefix.join("data/media/0"))?;
+    let prefix = prefix.canonicalize()?;
+    let data = prefix.join("data");
+    let media = data.join("media/0");
+    let new_root = prefix.join(".root");
+    fs::create_dir_all(&new_root)?;
+    let cwd = env::current_dir()?;
+    // SAFETY: getuid/getgid cannot fail.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+
+    // SAFETY: unshare(2) with namespace flags only; the caller has a single thread.
+    check(
+        unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) },
+        "unshare",
+    )?;
+    fs::write("/proc/self/setgroups", "deny")?;
+    fs::write("/proc/self/uid_map", format!("{uid} {uid} 1"))?;
+    fs::write("/proc/self/gid_map", format!("{gid} {gid} 1"))?;
+    // Nothing done here propagates back to the host's mounts.
+    // SAFETY: mount(2) changing propagation only; all pointers are NUL-terminated or null.
+    check(
+        unsafe {
+            libc::mount(
+                std::ptr::null(),
+                c"/".as_ptr(),
+                std::ptr::null(),
+                libc::MS_REC | libc::MS_PRIVATE,
+                std::ptr::null(),
+            )
+        },
+        "make / private",
+    )?;
+    // SAFETY: as above, a fresh tmpfs on a directory of ours.
+    check(
+        unsafe {
+            libc::mount(
+                c"tmpfs".as_ptr(),
+                c(&new_root).as_ptr(),
+                c"tmpfs".as_ptr(),
+                libc::MS_NOSUID | libc::MS_NODEV,
+                c"mode=0755".as_ptr().cast(),
+            )
+        },
+        "tmpfs root",
+    )?;
+    const ANDROID: [&str; 4] = ["data", "sdcard", "storage", "system"];
+    for entry in fs::read_dir("/")? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if ANDROID.iter().any(|a| name.as_bytes() == a.as_bytes()) {
+            continue;
+        }
+        let (src, dst) = (entry.path(), new_root.join(&name));
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            std::os::unix::fs::symlink(fs::read_link(&src)?, &dst)?;
+        } else if kind.is_dir() {
+            fs::create_dir(&dst)?;
+            bind(&src, &dst, libc::MS_REC)?;
+        }
+        // Top-level files (a swap file) are left out.
+    }
+    let mut binds = vec![(data.clone(), "data")];
+    for at in ["sdcard", "storage/emulated/0", "storage/self/primary"] {
+        binds.push((media.clone(), at));
+    }
+    let system = prefix.join("system");
+    if system.is_dir() {
+        binds.push((system, "system"));
+    }
+    for (src, at) in binds {
+        let dst = new_root.join(at);
+        fs::create_dir_all(&dst)?;
+        bind(&src, &dst, 0)?;
+    }
+
+    env::set_current_dir(&new_root)?;
+    // SAFETY: pivot_root(".", ".") stacks the old root under the new one; it is detached next.
+    let pivoted = check(
+        unsafe { libc::syscall(libc::SYS_pivot_root, c".".as_ptr(), c".".as_ptr()) } as i32,
+        "pivot_root",
+    );
+    if pivoted.is_err() {
+        env::set_current_dir(&cwd)?;
+        return pivoted;
+    }
+    // SAFETY: umount2(2) on the old root stacked at ".".
+    check(
+        unsafe { libc::umount2(c".".as_ptr(), libc::MNT_DETACH) },
+        "detach the old root",
+    )?;
+    // The binds of the prefix's ancestors carry a copy of the new root at `.root`.
+    // SAFETY: as above; the path exists in the new root.
+    check(
+        unsafe { libc::umount2(c(&new_root).as_ptr(), libc::MNT_DETACH) },
+        "detach the root copy",
+    )?;
+    env::set_current_dir(&cwd).or_else(|_| env::set_current_dir("/"))
 }

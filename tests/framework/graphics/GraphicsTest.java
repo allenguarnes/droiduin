@@ -24,7 +24,8 @@ import javax.imageio.ImageIO;
 /**
  * Records shapes, a path, a gradient, clipped content and text through android.graphics.Canvas,
  * renders the list to a PNG through the debug entry, and probes pixels at known coordinates.
- * Also checks Java-side canvas state and text measurement, and prints timings.
+ * Also checks Picture recording and replay, Java-side canvas state and text measurement, and
+ * prints timings.
  * Args: output directory.
  */
 public class GraphicsTest {
@@ -142,6 +143,7 @@ public class GraphicsTest {
         checkMeasurement(text);
         checkHelpers();
         pathEffects(new File(args[0], "patheffects.png"));
+        picture(new File(args[0], "picture.png"));
         bench();
 
         if (failures > 0) {
@@ -187,6 +189,41 @@ public class GraphicsTest {
         probe(img, 20, 120, Color.BLACK, "stamp");
         probe(img, 10, 120, Color.WHITE, "between stamps");
         probe(img, 15, 130, Color.BLACK, "no effect after clearing");
+    }
+
+    /** Picture: recorded once, replayed at two offsets of a list and into a bitmap canvas. */
+    static void picture(File out) throws Exception {
+        android.graphics.Picture pic = new android.graphics.Picture();
+        Canvas rec = pic.beginRecording(10, 10);
+        check("picture canvas is software", !rec.isHardwareAccelerated());
+        Paint red = new Paint();
+        red.setColor(Color.RED);
+        rec.drawRect(0, 0, 10, 10, red);
+        pic.endRecording();
+        check("picture size", pic.getWidth() == 10 && pic.getHeight() == 10
+                && !pic.requiresHardwareAcceleration());
+        DisplayList dl = new DisplayList();
+        Canvas c = dl.beginRecording(60, 30);
+        c.drawColor(Color.WHITE);
+        c.translate(10, 10);
+        pic.draw(c);
+        c.translate(30, 0);
+        pic.draw(c);
+        dl.endRecording();
+        Debug.renderPng(dl, 60, 30, out.getPath());
+        BufferedImage img = ImageIO.read(out);
+        probe(img, 15, 15, Color.RED, "picture first");
+        probe(img, 45, 15, Color.RED, "picture second");
+        probe(img, 25, 15, Color.WHITE, "between pictures");
+        probe(img, 5, 5, Color.WHITE, "picture offset");
+        android.graphics.Bitmap bm = android.graphics.Bitmap.createBitmap(20, 20,
+                android.graphics.Bitmap.Config.ARGB_8888);
+        Canvas bc = new Canvas(bm);
+        bc.translate(5, 5);
+        pic.draw(bc);
+        check("picture into bitmap " + Integer.toHexString(bm.getPixel(7, 7)) + " "
+                + Integer.toHexString(bm.getPixel(2, 2)),
+                bm.getPixel(7, 7) == Color.RED && bm.getPixel(2, 2) == 0);
     }
 
     static void checkMeasurement(Paint p) {

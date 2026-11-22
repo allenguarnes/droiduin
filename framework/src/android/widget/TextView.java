@@ -59,6 +59,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         android.R.attr.textColor,
         android.R.attr.textColorHint,
         android.R.attr.textColorLink,
+        android.R.attr.letterSpacing,
     };
     private static final int[] TEXT_VIEW_ATTRS = {
         android.R.attr.textAppearance,
@@ -98,6 +99,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
         android.R.attr.autoSizeMinTextSize,
         android.R.attr.autoSizeMaxTextSize,
         android.R.attr.autoSizePresetSizes,
+        android.R.attr.letterSpacing,
+        android.R.attr.lineHeight,
     };
     private static final int A_TEXT_APPEARANCE = 0;
     private static final int A_TEXT_SIZE = 1;
@@ -136,6 +139,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private static final int A_AUTO_SIZE_MIN_TEXT_SIZE = 34;
     private static final int A_AUTO_SIZE_MAX_TEXT_SIZE = 35;
     private static final int A_AUTO_SIZE_PRESET_SIZES = 36;
+    private static final int A_LETTER_SPACING = 37;
+    private static final int A_LINE_HEIGHT = 38;
     /** Content width of a horizontally scrolling line when auto-sizing (AOSP). */
     private static final int VERY_WIDE = 1024 * 1024;
     private static final android.text.InputFilter[] NO_FILTERS = new android.text.InputFilter[0];
@@ -200,6 +205,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private TextUtils.TruncateAt mEllipsize;
     private float mSpacingMult = 1.0f;
     private float mSpacingAdd;
+    /** Paint letter spacing in ems. */
+    private float mLetterSpacing;
+    private int mBreakStrategy = Layout.BREAK_STRATEGY_HIGH_QUALITY;
+    private int mHyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE;
     private boolean mIncludePad = true;
     /** AOSP: on for apps targeting API 28 and later; line heights cover fallback fonts. */
     private boolean mUseFallbackLineSpacing;
@@ -239,15 +248,17 @@ public class TextView extends android.view.View implements android.view.ViewTree
         final int ap = a.getResourceId(A_TEXT_APPEARANCE, 0);
         if (ap != 0) {
             TypedArray appearance = theme.obtainStyledAttributes(ap, APPEARANCE_ATTRS);
-            readTextAppearance(appearance, 0, 1, 2, 3);
+            readTextAppearance(appearance, 0, 1, 2, 3, 4);
             appearance.recycle();
         }
-        readTextAppearance(a, A_TEXT_SIZE, A_TEXT_COLOR, A_TEXT_COLOR_HINT, A_TEXT_COLOR_LINK);
+        readTextAppearance(a, A_TEXT_SIZE, A_TEXT_COLOR, A_TEXT_COLOR_HINT, A_TEXT_COLOR_LINK,
+                A_LETTER_SPACING);
 
         CharSequence text = "";
         Drawable left = null, top = null, right = null, bottom = null, start = null, end = null;
         int inputType = -1;
         int lines = -1;
+        int lineHeight = -1;
         boolean singleLine = false;
         boolean selectable = false;
         int autoSizeType = AUTO_SIZE_TEXT_TYPE_NONE;
@@ -290,6 +301,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
                     break;
                 case A_LINE_SPACING_MULTIPLIER:
                     mSpacingMult = a.getFloat(attr, 1.0f);
+                    break;
+                case A_LINE_HEIGHT:
+                    lineHeight = a.getDimensionPixelSize(attr, -1);
                     break;
                 case A_INCLUDE_FONT_PADDING:
                     mIncludePad = a.getBoolean(attr, true);
@@ -388,6 +402,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
         if (lines >= 0) {
             mMinLines = mMaxLines = lines;
         }
+        if (lineHeight >= 0) {
+            setLineHeight(lineHeight);
+        }
         if (singleLine) {
             mSingleLine = true;
             mHorizontallyScrolling = true;
@@ -425,7 +442,12 @@ public class TextView extends android.view.View implements android.view.ViewTree
         }
     }
 
-    private void readTextAppearance(TypedArray a, int size, int color, int hint, int link) {
+    private void readTextAppearance(TypedArray a, int size, int color, int hint, int link,
+            int letterSpacing) {
+        if (a.hasValue(letterSpacing)) {
+            mLetterSpacing = a.getFloat(letterSpacing, 0);
+            mPaintDirty = true;
+        }
         if (a.hasValue(link)) {
             mLinkTextColor = a.getColorStateList(link);
         }
@@ -938,6 +960,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         }
         if (mPaintDirty) {
             mPaint.setTextSize(mTextSize);
+            mPaint.setLetterSpacing(mLetterSpacing);
             mPaintDirty = false;
         }
         return mPaint;
@@ -1036,7 +1059,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 .setLineSpacing(mSpacingAdd, mSpacingMult)
                 .setIncludePad(mIncludePad)
                 .setUseLineSpacingFromFallbacks(mUseFallbackLineSpacing)
-                .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
+                .setBreakStrategy(mBreakStrategy)
+                .setHyphenationFrequency(mHyphenationFrequency)
                 .setMaxLines(mMaxLines);
         if (ellipsize) {
             b.setEllipsize(mEllipsize).setEllipsizedWidth(width);
@@ -1613,7 +1637,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return mAutoSizer.type();
     }
     public int getBreakStrategy() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getBreakStrategy()");
+        return mBreakStrategy;
     }
     public int getCompoundDrawablePadding() {
         return mDrawablePadding;
@@ -1742,7 +1766,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getHintTextColors()");
     }
     public int getHyphenationFrequency() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getHyphenationFrequency()");
+        return mHyphenationFrequency;
     }
     public int getImeActionId() {
         throw new droiduin.NotImplemented("android.widget.TextView#getImeActionId()");
@@ -1777,7 +1801,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getLastBaselineToBottomHeight()");
     }
     public float getLetterSpacing() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getLetterSpacing()");
+        return mLetterSpacing;
     }
     public int getLineBounds(int p0, android.graphics.Rect p1) {
         throw new droiduin.NotImplemented("android.widget.TextView#getLineBounds(int,android.graphics.Rect)");
@@ -2160,12 +2184,16 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 .setLineSpacing(mSpacingAdd, mSpacingMult)
                 .setIncludePad(mIncludePad)
                 .setUseLineSpacingFromFallbacks(mUseFallbackLineSpacing)
-                .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
+                .setBreakStrategy(mBreakStrategy)
+                .setHyphenationFrequency(mHyphenationFrequency)
                 .build();
         return layout.getLineCount() <= mMaxLines && layout.getHeight() <= height;
     }
     public void setBreakStrategy(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setBreakStrategy(int)");
+        if (mBreakStrategy != p0) {
+            mBreakStrategy = p0;
+            textChanged();
+        }
     }
     public void setCompoundDrawablePadding(int p0) {
         if (mDrawablePadding != p0) {
@@ -2340,7 +2368,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         }
     }
     public void setHyphenationFrequency(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setHyphenationFrequency(int)");
+        if (mHyphenationFrequency != p0) {
+            mHyphenationFrequency = p0;
+            textChanged();
+        }
     }
     public void setImeActionLabel(CharSequence p0, int p1) {
         throw new droiduin.NotImplemented("android.widget.TextView#setImeActionLabel(java.lang.CharSequence,int)");
@@ -2408,7 +2439,11 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setLastBaselineToBottomHeight(int)");
     }
     public void setLetterSpacing(float p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setLetterSpacing(float)");
+        if (p0 != mLetterSpacing) {
+            mLetterSpacing = p0;
+            mPaintDirty = true;
+            textChanged();
+        }
     }
     public void setLineBreakStyle(int p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setLineBreakStyle(int)");
@@ -2417,10 +2452,22 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setLineBreakWordStyle(int)");
     }
     public void setLineHeight(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setLineHeight(int)");
+        setLineHeightPx(p0);
     }
+    /** Non-linear font scaling is not modeled: the height converts with the display metrics. */
     public void setLineHeight(int p0, float p1) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setLineHeight(int,float)");
+        setLineHeightPx(TypedValue.applyDimension(p0, p1, getResources().getDisplayMetrics()));
+    }
+    /** AOSP: the line height becomes line spacing extra over the font height. */
+    private void setLineHeightPx(float lineHeight) {
+        if (lineHeight < 0) {
+            throw new IllegalArgumentException(
+                    "Expecting non-negative lineHeight while the input is " + lineHeight);
+        }
+        final int fontHeight = paint().getFontMetricsInt(null);
+        if (lineHeight != fontHeight) {
+            setLineSpacing(lineHeight - fontHeight, 1f);
+        }
     }
     public final void setLinkTextColor(int color) {
         setLinkTextColor(ColorStateList.valueOf(color));
@@ -2529,13 +2576,15 @@ public class TextView extends android.view.View implements android.view.ViewTree
         setTextAppearance(getContext(), p0);
     }
     @Deprecated public void setTextAppearance(android.content.Context p0, int p1) {
-        // Size and colors, as the constructor reads them from android:textAppearance.
+        // Size, colors and letter spacing, as the constructor reads them from
+        // android:textAppearance.
         final float oldSize = mTextSize;
+        final float oldSpacing = mLetterSpacing;
         TypedArray appearance = p0.obtainStyledAttributes(p1, APPEARANCE_ATTRS);
-        readTextAppearance(appearance, 0, 1, 2, 3);
+        readTextAppearance(appearance, 0, 1, 2, 3, 4);
         appearance.recycle();
         updateTextColors();
-        if (mTextSize != oldSize) {
+        if (mTextSize != oldSize || mLetterSpacing != oldSpacing) {
             mPaintDirty = true;
             textChanged();
         }
