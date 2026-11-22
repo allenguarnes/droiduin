@@ -1,19 +1,28 @@
-//! Responses the app serves instead of the network: the page `loadDataWithBaseURL` put at its
-//! base URL, and `file:///android_asset/` and `file:///android_res/` URLs, which name files in
-//! the APK (asked from the app with [`Event::AssetRequest`]). CEF calls these on its IO thread.
+//! What happens to each request a page makes, decided once when CEF asks (on its IO thread):
+//!
+//! - responses the app serves instead of the network: the page `loadDataWithBaseURL` put at
+//!   its base URL, and `file:///android_asset/` and `file:///android_res/` URLs, which name
+//!   files in the APK (asked from the app with [`Event::AssetRequest`]);
+//! - refused network requests: all of them without the renderer sandbox (`sandbox`), and
+//!   those `blockNetworkLoads`/`blockNetworkImage` block. They get a 403 page saying why; a
+//!   refused main-frame navigation is reported to the app as a load error;
+//! - the extra headers `loadUrl` gave, added to the main-frame navigation that follows;
+//! - everything else goes to the network untouched.
 
 use std::sync::{Arc, Mutex};
 
-use webview::protocol::{Event, Request};
+use webview::protocol::{Event, Request, settings};
 
 use crate::{
     browser::View,
     cef::{CefStr, Object, Ref, call, userfree, *},
+    sandbox,
     server::helper,
 };
 
 /// A response body with its type.
 pub struct Page {
+    status: i32,
     data: Vec<u8>,
     mime: String,
     charset: String,
@@ -22,6 +31,7 @@ pub struct Page {
 impl Page {
     pub fn new(data: Vec<u8>, mime: String, charset: String) -> Page {
         Page {
+            status: 200,
             data,
             mime: if mime.is_empty() {
                 "text/html".into()
@@ -31,6 +41,38 @@ impl Page {
             charset,
         }
     }
+
+    /// The page shown instead of refused content.
+    fn refused(url: &str, why: &str) -> Page {
+        let mut html = String::from(
+            "<!DOCTYPE html><html><head><meta charset=utf-8><title>Webpage not available</title>\
+             <meta name=viewport content=\"width=device-width\"></head><body \
+             style=\"font-family:sans-serif;margin:24px\"><h2>Webpage not available</h2><p>",
+        );
+        escape(url, &mut html);
+        html.push_str(" was not loaded: ");
+        escape(why, &mut html);
+        html.push_str(".</p></body></html>");
+        Page {
+            status: 403,
+            data: html.into_bytes(),
+            mime: "text/html".into(),
+            charset: "utf-8".into(),
+        }
+    }
+}
+
+/// Appends `s` as HTML text.
+fn escape(s: &str, out: &mut String) {
+    for c in s.chars() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            c => out.push(c),
+        }
+    }
 }
 
 /// True for URLs the app's APK serves.
@@ -38,13 +80,30 @@ fn is_asset(url: &str) -> bool {
     url.starts_with("file:///android_asset/") || url.starts_with("file:///android_res/")
 }
 
-/// What a request gets: the view's data page, an asset, or the default handling.
-fn source(view: &View, request: *mut cef_request_t) -> Option<Source> {
-    let url = userfree(call!(request, get_url));
-    if let Some(page) = view.page(&url) {
-        return Some(Source::Ready(Some(page)));
+/// True for URLs that reach the network.
+fn is_network(url: &str) -> bool {
+    let scheme = url.split_once(':').map_or("", |(s, _)| s);
+    ["http", "https", "ws", "wss", "ftp"]
+        .iter()
+        .any(|n| scheme.eq_ignore_ascii_case(n))
+}
+
+/// Why a network request must not go out, if it must not: no sandbox, or the view's
+/// settings (`flags`) block it.
+fn refusal(url: &str, flags: u32, image: bool) -> Option<&'static str> {
+    if !is_network(url) {
+        None
+    } else if !sandbox::remote_allowed() {
+        Some(
+            "remote web content needs Chromium's sandbox, which this system does not support (unprivileged user namespaces are disabled)",
+        )
+    } else if flags & settings::BLOCK_NETWORK_LOADS != 0 {
+        Some("the app blocks network loads")
+    } else if image && flags & settings::BLOCK_NETWORK_IMAGE != 0 {
+        Some("the app blocks network images")
+    } else {
+        None
     }
-    is_asset(&url).then_some(Source::Asset(url))
 }
 
 enum Source {
@@ -53,35 +112,104 @@ enum Source {
     Asset(String),
 }
 
+/// What one request gets (see the module comment).
+struct Route {
+    source: Mutex<Option<Source>>,
+    headers: Option<String>,
+}
+
 pub unsafe extern "C" fn get_resource_request_handler(
     this: *mut cef_request_handler_t,
     browser: *mut cef_browser_t,
     frame: *mut cef_frame_t,
     request: *mut cef_request_t,
-    _: i32,
+    is_navigation: i32,
     _: i32,
     _: *const cef_string_t,
     _: *mut i32,
 ) -> *mut cef_resource_request_handler_t {
     // SAFETY: the request handler is an `Object<_, Arc<View>>`.
-    let view = unsafe { Object::<cef_request_handler_t, Arc<View>>::state(this) }.clone();
-    let ours = source(&view, request).is_some();
+    let view = unsafe { Object::<cef_request_handler_t, Arc<View>>::state(this) };
+    let main_navigation = is_navigation != 0 && !frame.is_null() && call!(frame, is_main) != 0;
+    let url = userfree(call!(request, get_url));
+    let image = call!(request, get_resource_type) == RT_IMAGE;
     // SAFETY: callback arguments carry one reference each, ours to release.
     unsafe {
         drop(Ref::own(browser));
         drop(Ref::own(frame));
         drop(Ref::own(request));
     }
-    if !ours {
-        return std::ptr::null_mut();
-    }
+    let mut headers = None;
+    let source = if let Some(page) = view.page(&url) {
+        Some(Source::Ready(Some(page)))
+    } else if is_asset(&url) {
+        Some(Source::Asset(url))
+    } else if let Some(why) = refusal(&url, view.flags(), image) {
+        if main_navigation {
+            if !sandbox::remote_allowed() {
+                eprintln!("webview: refusing remote content without a renderer sandbox: {url}");
+            }
+            helper().send(&Event::LoadError {
+                view: view.id,
+                url: url.clone(),
+                code: ERR_BLOCKED_BY_CLIENT,
+                description: why.into(),
+                main_frame: true,
+            });
+        }
+        Some(Source::Ready(Some(Arc::new(Page::refused(&url, why)))))
+    } else {
+        headers = main_navigation.then(|| view.take_headers()).flatten();
+        if headers.is_none() {
+            return std::ptr::null_mut();
+        }
+        None
+    };
     Object::create(
         cef_resource_request_handler_t {
+            on_before_resource_load: Some(on_before_resource_load),
             get_resource_handler: Some(get_resource_handler),
             ..Default::default()
         },
-        view,
+        Route {
+            source: Mutex::new(source),
+            headers,
+        },
     )
+}
+
+fn route<'a>(this: *mut cef_resource_request_handler_t) -> &'a Route {
+    // SAFETY: our resource request handlers are `Object<_, Route>`s, alive while CEF calls.
+    unsafe { Object::<cef_resource_request_handler_t, Route>::state(this) }
+}
+
+unsafe extern "C" fn on_before_resource_load(
+    this: *mut cef_resource_request_handler_t,
+    browser: *mut cef_browser_t,
+    frame: *mut cef_frame_t,
+    request: *mut cef_request_t,
+    callback: *mut cef_callback_t,
+) -> cef_return_value_t {
+    if let Some(headers) = &route(this).headers {
+        for (name, value) in headers.lines().filter_map(|l| l.split_once(':')) {
+            let (name, value) = (CefStr::new(name.trim()), CefStr::new(value.trim()));
+            call!(
+                request,
+                set_header_by_name,
+                name.as_ptr(),
+                value.as_ptr(),
+                1
+            );
+        }
+    }
+    // SAFETY: callback arguments carry one reference each, ours to release.
+    unsafe {
+        drop(Ref::own(browser));
+        drop(Ref::own(frame));
+        drop(Ref::own(request));
+        drop(Ref::own(callback));
+    }
+    RV_CONTINUE
 }
 
 unsafe extern "C" fn get_resource_handler(
@@ -90,16 +218,13 @@ unsafe extern "C" fn get_resource_handler(
     frame: *mut cef_frame_t,
     request: *mut cef_request_t,
 ) -> *mut cef_resource_handler_t {
-    // SAFETY: as above.
-    let view = unsafe { Object::<cef_resource_request_handler_t, Arc<View>>::state(this) };
-    let source = source(view, request);
     // SAFETY: callback arguments carry one reference each, ours to release.
     unsafe {
         drop(Ref::own(browser));
         drop(Ref::own(frame));
         drop(Ref::own(request));
     }
-    let Some(source) = source else {
+    let Some(source) = route(this).source.lock().unwrap().take() else {
         return std::ptr::null_mut();
     };
     Object::create(
@@ -179,7 +304,7 @@ unsafe extern "C" fn get_response_headers(
     };
     drop(body);
     let (status, mime, charset, len) = match &page {
-        Some(p) => (200, &p.mime[..], &p.charset[..], p.data.len() as i64),
+        Some(p) => (p.status, &p.mime[..], &p.charset[..], p.data.len() as i64),
         None => (404, "text/plain", "", 0),
     };
     let mime = CefStr::new(mime);
@@ -219,3 +344,31 @@ unsafe extern "C" fn read(
 }
 
 unsafe extern "C" fn cancel(_: *mut cef_resource_handler_t) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_urls_and_refusals() {
+        assert!(is_network("HTTPS://x/") && is_network("ws://x") && !is_network("file:///a"));
+        assert!(!is_network("data:text/html,x") && !is_network("about:blank"));
+        // Sandbox state is false in unit tests: every network URL is refused.
+        assert!(
+            refusal("http://127.0.0.1/", 0, false)
+                .unwrap()
+                .contains("sandbox")
+        );
+        assert_eq!(
+            refusal(
+                "file:///android_asset/a",
+                settings::BLOCK_NETWORK_LOADS,
+                true
+            ),
+            None
+        );
+        let mut html = String::new();
+        escape("<a href=\"x\">&", &mut html);
+        assert_eq!(html, "&lt;a href=&quot;x&quot;&gt;&amp;");
+    }
+}

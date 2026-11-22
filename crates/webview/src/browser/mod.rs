@@ -1,0 +1,511 @@
+//! One windowless CEF browser per app WebView ([`View`]) and the requests the app sends it;
+//! its client and handlers are [`client`]. Everything here runs on CEF's UI thread except
+//! painting acknowledgements ([`View::ack`]) and resource requests (`resource`), which take
+//! the view's locks.
+//!
+//! Settings: JavaScript, the user agent and the default font sizes change live (DevTools
+//! overrides); DOM storage is applied by the renderer at each new page (`renderer`), and the
+//! network blocks by `resource` at each request; images and the minimum font sizes apply from
+//! creation only (Chromium fixes them per browser). Browsers are created with DOM storage on
+//! so that turning it on later works. `onPause` hides the view; `pauseTimers` freezes every
+//! page (timers and tasks stop) until `resumeTimers`.
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicI32, Ordering},
+    },
+};
+
+use webview::protocol::{Event, Request, Settings, key, mouse, nav, settings};
+
+mod client;
+
+use crate::{
+    cef::{self, CefStr, Ref, call, *},
+    devtools, keys,
+    paint::{Frames, Output, Rect},
+    renderer,
+    resource::Page,
+    server::helper,
+};
+
+/// Size and density of a view.
+#[derive(Clone, Copy)]
+struct Geometry {
+    width: u32,
+    height: u32,
+    scale: f32,
+}
+
+impl Geometry {
+    /// The view rectangle in DIPs.
+    fn dips(self) -> (i32, i32) {
+        let d = |px: u32| ((px as f32 / self.scale).ceil() as i32).max(1);
+        (d(self.width), d(self.height))
+    }
+}
+
+/// The main frame's state as last reported to the app.
+#[derive(Default)]
+struct NavState {
+    url: String,
+    loading: bool,
+    can_back: bool,
+    can_forward: bool,
+}
+
+pub struct View {
+    pub id: u32,
+    browser: Mutex<Option<Ref<cef_browser_t>>>,
+    /// Requests that arrived before the browser existed, replayed once it does.
+    queued: Mutex<Vec<Request>>,
+    geometry: Mutex<Geometry>,
+    settings: Mutex<Settings>,
+    frames: Mutex<Frames>,
+    nav: Mutex<NavState>,
+    /// The page `loadDataWithBaseURL` put at a URL.
+    page: Mutex<Option<(String, Arc<Page>)>>,
+    /// Mouse buttons held, as CEF event flags.
+    buttons: Mutex<u32>,
+    devtools_ids: AtomicI32,
+    /// DevTools message id to `evaluateJavascript` id.
+    evaluations: Mutex<HashMap<i32, u32>>,
+    devtools: Mutex<Option<Ref<cef_registration_t>>>,
+    /// Extra headers for the next main-frame navigation (`loadUrl` with headers).
+    headers: Mutex<Option<String>>,
+    /// Hidden by `onPause`, frozen by `pauseTimers`.
+    pause: Mutex<Pause>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Pause {
+    paused: bool,
+    frozen: bool,
+}
+
+impl View {
+    /// Creates the view's browser (asynchronously; see `on_after_created`).
+    pub fn create(id: u32, width: u32, height: u32, scale: f32, settings: Settings) -> Arc<View> {
+        let view = Arc::new(View {
+            id,
+            browser: Mutex::new(None),
+            queued: Mutex::new(Vec::new()),
+            geometry: Mutex::new(Geometry {
+                width: width.max(1),
+                height: height.max(1),
+                scale: if scale > 0.0 { scale } else { 1.0 },
+            }),
+            settings: Mutex::new(settings.clone()),
+            frames: Mutex::new(Frames::default()),
+            nav: Mutex::new(NavState::default()),
+            page: Mutex::new(None),
+            buttons: Mutex::new(0),
+            devtools_ids: AtomicI32::new(1),
+            evaluations: Mutex::new(HashMap::new()),
+            devtools: Mutex::new(None),
+            headers: Mutex::new(None),
+            pause: Mutex::new(Pause::default()),
+        });
+        let client = client::new(&view);
+        let mut window = cef_window_info_t {
+            size: size_of::<cef_window_info_t>(),
+            windowless_rendering_enabled: 1,
+            runtime_style: CEF_RUNTIME_STYLE_ALLOY,
+            ..Default::default()
+        };
+        let (w, h) = view.geometry.lock().unwrap().dips();
+        window.bounds = cef_rect_t {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        };
+        let state = |on: bool| if on { STATE_ENABLED } else { STATE_DISABLED };
+        let size = |px: u32| px.min(i32::MAX as u32) as i32;
+        let browser_settings = cef_browser_settings_t {
+            size: size_of::<cef_browser_settings_t>(),
+            windowless_frame_rate: 60,
+            javascript: state(settings.has(settings::JAVASCRIPT)),
+            local_storage: STATE_ENABLED,
+            image_loading: state(settings.has(settings::LOAD_IMAGES)),
+            default_font_size: size(settings.default_font_size),
+            default_fixed_font_size: size(settings.default_fixed_font_size),
+            minimum_font_size: size(settings.minimum_font_size),
+            minimum_logical_font_size: size(settings.minimum_logical_font_size),
+            background_color: 0xffff_ffff,
+            ..Default::default()
+        };
+        // Tells the renderer which view the browser is (`renderer`).
+        // SAFETY: returns a new dictionary; create_browser takes its reference.
+        let extra = unsafe { cef::lib().cef_dictionary_value_create() };
+        if !extra.is_null() {
+            let key = CefStr::new(renderer::VIEW_KEY);
+            call!(extra, set_int, key.as_ptr(), id as i32);
+        }
+        // No initial navigation: Android reports no page for the empty WebView.
+        let url = CefStr::new("");
+        // SAFETY: the client and extra_info references are CEF's from here on; the other
+        // arguments are read during the call.
+        let ok = unsafe {
+            cef::lib().cef_browser_host_create_browser(
+                &window,
+                client,
+                url.as_ptr(),
+                &browser_settings,
+                extra,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            eprintln!("webview: creating the browser for view {id} failed");
+        }
+        view
+    }
+
+    fn browser(&self) -> Option<Ref<cef_browser_t>> {
+        self.browser.lock().unwrap().clone()
+    }
+
+    fn host(&self) -> Option<Ref<cef_browser_host_t>> {
+        let browser = self.browser()?;
+        // SAFETY: get_host returns a new reference.
+        unsafe { Ref::own(call!(browser.get(), get_host)) }
+    }
+
+    /// Handles a request for this view (UI thread).
+    pub fn handle(&self, request: Request) {
+        let Some(browser) = self.browser() else {
+            self.queued.lock().unwrap().push(request);
+            return;
+        };
+        let b = browser.get();
+        match request {
+            Request::Resize {
+                width,
+                height,
+                scale,
+                ..
+            } => {
+                let mut g = self.geometry.lock().unwrap();
+                let rescaled = scale > 0.0 && scale != g.scale;
+                *g = Geometry {
+                    width: width.max(1),
+                    height: height.max(1),
+                    scale: if scale > 0.0 { scale } else { g.scale },
+                };
+                drop(g);
+                if let Some(host) = self.host() {
+                    if rescaled {
+                        call!(host.get(), notify_screen_info_changed);
+                    }
+                    call!(host.get(), was_resized);
+                }
+            }
+            Request::Close { .. } => {
+                if let Some(host) = self.host() {
+                    call!(host.get(), close_browser, 1);
+                }
+            }
+            Request::LoadUrl { url, headers, .. } => {
+                *self.page.lock().unwrap() = None;
+                *self.headers.lock().unwrap() = (!headers.is_empty()).then_some(headers);
+                load(b, &url);
+            }
+            Request::LoadData {
+                data,
+                mime,
+                encoding,
+                base_url,
+                ..
+            } => {
+                let page = Page::new(data, mime, encoding);
+                *self.page.lock().unwrap() = Some((base_url.clone(), Arc::new(page)));
+                load(b, &base_url);
+            }
+            Request::Navigate { op, .. } => match op {
+                nav::RELOAD => call!(b, reload),
+                nav::STOP => call!(b, stop_load),
+                nav::BACK => call!(b, go_back),
+                nav::FORWARD => call!(b, go_forward),
+                _ => {}
+            },
+            Request::Evaluate { id, script, .. } => {
+                let msg = self.devtools_ids.fetch_add(1, Ordering::Relaxed);
+                self.evaluations.lock().unwrap().insert(msg, id);
+                if !self.send_devtools(&devtools::evaluate(msg, &script)) {
+                    self.evaluations.lock().unwrap().remove(&msg);
+                    helper().send(&Event::JsResult {
+                        view: self.id,
+                        id,
+                        json: "null".into(),
+                    });
+                }
+            }
+            Request::Configure { settings, .. } => {
+                let old = std::mem::replace(&mut *self.settings.lock().unwrap(), settings.clone());
+                let javascript = settings.has(settings::JAVASCRIPT);
+                if old.has(settings::JAVASCRIPT) != javascript {
+                    self.devtools_call(|id| {
+                        devtools::set_script_execution_disabled(id, !javascript)
+                    });
+                }
+                if old.user_agent != settings.user_agent {
+                    self.apply_user_agent(&settings.user_agent);
+                }
+                if (old.default_font_size, old.default_fixed_font_size)
+                    != (settings.default_font_size, settings.default_fixed_font_size)
+                {
+                    self.devtools_call(|id| {
+                        devtools::set_font_sizes(
+                            id,
+                            settings.default_font_size,
+                            settings.default_fixed_font_size,
+                        )
+                    });
+                }
+            }
+            Request::ClearCache { .. } => self.devtools_call(devtools::clear_browser_cache),
+            Request::ClearHistory { .. } => {
+                self.devtools_call(devtools::reset_navigation_history);
+                let mut nav = self.nav.lock().unwrap();
+                nav.can_back = false;
+                nav.can_forward = false;
+                drop(nav);
+                self.report_state();
+            }
+            Request::Pause { paused, .. } => {
+                let mut pause = self.pause.lock().unwrap();
+                pause.paused = paused;
+                let p = *pause;
+                drop(pause);
+                self.apply_pause(p);
+            }
+            Request::Mouse {
+                kind,
+                x,
+                y,
+                button,
+                clicks,
+                meta,
+                dx,
+                dy,
+                ..
+            } => self.mouse(kind, x, y, button, clicks, meta, dx, dy),
+            Request::Key {
+                kind,
+                key_code,
+                character,
+                meta,
+                ..
+            } => self.key(kind, key_code, character, meta),
+            Request::Focus { focused, .. } => {
+                if let Some(host) = self.host() {
+                    call!(host.get(), set_focus, i32::from(focused));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mouse(
+        &self,
+        kind: u8,
+        x: i32,
+        y: i32,
+        button: u8,
+        clicks: u32,
+        meta: u32,
+        dx: i32,
+        dy: i32,
+    ) {
+        let Some(host) = self.host() else { return };
+        let scale = self.geometry.lock().unwrap().scale;
+        let flag = match button {
+            mouse::MIDDLE => EVENTFLAG_MIDDLE_MOUSE_BUTTON,
+            mouse::RIGHT => EVENTFLAG_RIGHT_MOUSE_BUTTON,
+            _ => EVENTFLAG_LEFT_MOUSE_BUTTON,
+        };
+        let mut buttons = self.buttons.lock().unwrap();
+        match kind {
+            mouse::DOWN => *buttons |= flag,
+            mouse::UP => *buttons &= !flag,
+            _ => {}
+        }
+        let event = cef_mouse_event_t {
+            x: (x as f32 / scale).round() as i32,
+            y: (y as f32 / scale).round() as i32,
+            modifiers: keys::modifiers(meta) | *buttons,
+        };
+        drop(buttons);
+        let h = host.get();
+        match kind {
+            mouse::MOVE | mouse::LEAVE => {
+                call!(
+                    h,
+                    send_mouse_move_event,
+                    &event,
+                    i32::from(kind == mouse::LEAVE)
+                )
+            }
+            mouse::DOWN | mouse::UP => call!(
+                h,
+                send_mouse_click_event,
+                &event,
+                button as cef_mouse_button_type_t,
+                i32::from(kind == mouse::UP),
+                clicks.max(1) as i32
+            ),
+            mouse::WHEEL => call!(h, send_mouse_wheel_event, &event, dx, dy),
+            _ => {}
+        }
+    }
+
+    fn key(&self, kind: u8, key_code: u32, character: u32, meta: u32) {
+        let Some(host) = self.host() else { return };
+        let modifiers = keys::modifiers(meta);
+        let ch = keys::character(key_code, character);
+        let mut event = cef_key_event_t {
+            size: size_of::<cef_key_event_t>(),
+            type_: if kind == key::UP {
+                KEYEVENT_KEYUP
+            } else {
+                KEYEVENT_RAWKEYDOWN
+            },
+            modifiers,
+            windows_key_code: keys::windows_key_code(key_code),
+            character: ch,
+            unmodified_character: ch,
+            ..Default::default()
+        };
+        call!(host.get(), send_key_event, &event);
+        let shortcut = modifiers & (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALT_DOWN) != 0;
+        if kind == key::DOWN && ch != 0 && !shortcut {
+            event.type_ = KEYEVENT_CHAR;
+            call!(host.get(), send_key_event, &event);
+        }
+    }
+
+    /// Freezes or thaws the page (`pauseTimers`, UI thread).
+    pub fn freeze(&self, frozen: bool) {
+        let mut pause = self.pause.lock().unwrap();
+        if pause.frozen == frozen {
+            return;
+        }
+        pause.frozen = frozen;
+        let p = *pause;
+        drop(pause);
+        self.devtools_call(|id| devtools::set_lifecycle_state(id, frozen));
+        self.apply_pause(p);
+    }
+
+    /// Hides the view while it is paused or frozen. (Freezing hides it too; thawing does not
+    /// show it again by itself.)
+    fn apply_pause(&self, p: Pause) {
+        if let Some(host) = self.host() {
+            call!(host.get(), was_hidden, i32::from(p.paused || p.frozen));
+        }
+    }
+
+    /// Sends the DevTools message `message(id)` with a fresh id, not waiting for a result.
+    fn devtools_call(&self, message: impl FnOnce(i32) -> String) {
+        let id = self.devtools_ids.fetch_add(1, Ordering::Relaxed);
+        self.send_devtools(&message(id));
+    }
+
+    /// Sends a DevTools protocol message; false if the browser is gone.
+    fn send_devtools(&self, json: &str) -> bool {
+        let Some(host) = self.host() else {
+            return false;
+        };
+        call!(
+            host.get(),
+            send_dev_tools_message,
+            json.as_ptr().cast(),
+            json.len()
+        ) != 0
+    }
+
+    fn apply_user_agent(&self, user_agent: &str) {
+        if !user_agent.is_empty() {
+            self.devtools_call(|id| devtools::set_user_agent(id, user_agent));
+        }
+    }
+
+    /// The view's settings flags ([`settings`]).
+    pub fn flags(&self) -> u32 {
+        self.settings.lock().unwrap().flags
+    }
+
+    /// The extra headers for this main-frame navigation, if `loadUrl` gave some.
+    pub fn take_headers(&self) -> Option<String> {
+        self.headers.lock().unwrap().take()
+    }
+
+    /// The app copied the last frame out (reader thread).
+    pub fn ack(&self) {
+        let mut frames = self.frames.lock().unwrap();
+        frames.ack();
+        self.flush(&mut frames);
+    }
+
+    fn flush(&self, frames: &mut Frames) {
+        let view = self.id;
+        match frames.flush() {
+            Ok(Some(Output::Buffer(shm, width, height, r, seq))) => {
+                helper().send_fd(
+                    &Event::Buffer {
+                        view,
+                        width,
+                        height,
+                    },
+                    shm.fd(),
+                );
+                helper().send(&frame_event(view, r, seq));
+            }
+            Ok(Some(Output::Frame(r, seq))) => helper().send(&frame_event(view, r, seq)),
+            Ok(None) => {}
+            Err(e) => eprintln!("webview: frame buffer for view {view}: {e}"),
+        }
+    }
+
+    /// The page `loadDataWithBaseURL` put at `url`, if any.
+    pub fn page(&self, url: &str) -> Option<Arc<Page>> {
+        match &*self.page.lock().unwrap() {
+            Some((at, page)) if at == url => Some(page.clone()),
+            _ => None,
+        }
+    }
+
+    fn report_state(&self) {
+        let nav = self.nav.lock().unwrap();
+        helper().send(&Event::State {
+            view: self.id,
+            url: nav.url.clone(),
+            loading: nav.loading,
+            can_back: nav.can_back,
+            can_forward: nav.can_forward,
+        });
+    }
+}
+
+fn frame_event(view: u32, r: Rect, seq: u64) -> Event {
+    Event::Frame {
+        view,
+        seq,
+        x: r.x,
+        y: r.y,
+        w: r.w,
+        h: r.h,
+    }
+}
+
+fn load(browser: *mut cef_browser_t, url: &str) {
+    // SAFETY: get_main_frame returns a new reference.
+    if let Some(frame) = unsafe { Ref::own(call!(browser, get_main_frame)) } {
+        let url = CefStr::new(url);
+        call!(frame.get(), load_url, url.as_ptr());
+    }
+}

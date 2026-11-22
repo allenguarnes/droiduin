@@ -14,6 +14,12 @@
 //! pixels (sent once per size as [`Event::Buffer`]), then sends [`Event::Frame`] with the
 //! changed rectangle. It writes the buffer again only after the app's [`Request::FrameAck`]
 //! (the app copies the rectangle out first), so the app never reads a half-written frame.
+//!
+//! The JavaScript bridge (`addJavascriptInterface`) does not use this connection: renderers
+//! talk to the app directly with [`BridgeRequest`] and [`BridgeReply`] (see [`crate::bridge`]).
+//!
+//! The Java side (`android.webkit.WebViewHost`) mirrors the event kinds and the request
+//! constants below; a test in the app's `natives/webview.rs` checks that the two agree.
 
 use std::io;
 
@@ -107,6 +113,29 @@ impl<T: Wire> Wire for Option<T> {
     }
 }
 
+/// Lists of values other than bytes.
+macro_rules! wire_vec {
+    ($($t:ty),*) => {$(
+        impl Wire for Vec<$t> {
+            fn put(&self, out: &mut Vec<u8>) {
+                (self.len() as u32).put(out);
+                for v in self {
+                    v.put(out);
+                }
+            }
+            fn get(r: &mut Reader<'_>) -> io::Result<Self> {
+                let n = u32::get(r)? as usize;
+                // Every element takes at least one byte: a bad count fails without allocating.
+                if n > r.data.len() {
+                    return Err(invalid("list longer than the message"));
+                }
+                (0..n).map(|_| <$t>::get(r)).collect()
+            }
+        }
+    )*};
+}
+wire_vec!(String, JsValue, JsObject);
+
 /// Declares a message enum with numbered variants of named fields, plus its encoding.
 macro_rules! messages {
     ($(#[$doc:meta])* $name:ident { $($(#[$vdoc:meta])* $kind:literal $variant:ident { $($field:ident : $ty:ty),* $(,)? }),* $(,)? }) => {
@@ -117,13 +146,23 @@ macro_rules! messages {
         }
 
         impl $name {
+            /// Every kind with its variant's name.
+            pub const KINDS: &[(u16, &str)] = &[$(($kind, stringify!($variant))),*];
+
+            /// This message's kind (its number on the wire).
+            pub fn kind(&self) -> u16 {
+                match self {
+                    $($name::$variant { .. } => $kind,)*
+                }
+            }
+
             /// Appends this message, length prefix included, to `out`.
             pub fn encode(&self, out: &mut Vec<u8>) {
                 let start = out.len();
                 out.extend_from_slice(&[0; 4]);
+                self.kind().put(out);
                 match self {
                     $($name::$variant { $($field),* } => {
-                        ($kind as u16).put(out);
                         $($field.put(out);)*
                     })*
                 }
@@ -147,26 +186,117 @@ macro_rules! messages {
     };
 }
 
-/// Per-view settings (`WebSettings`), sent at creation and on change.
+/// Per-view settings (`WebSettings`), sent at creation and on change. What Chromium cannot
+/// change on a live browser applies from creation only (see the helper's `browser`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
-    pub javascript: bool,
-    pub dom_storage: bool,
+    /// [`settings`] bits.
+    pub flags: u32,
+    /// CSS px.
+    pub default_font_size: u32,
+    pub default_fixed_font_size: u32,
+    pub minimum_font_size: u32,
+    pub minimum_logical_font_size: u32,
     /// Empty for Chromium's default.
     pub user_agent: String,
 }
 
+impl Settings {
+    pub fn has(&self, flag: u32) -> bool {
+        self.flags & flag != 0
+    }
+}
+
+/// [`Settings::flags`] bits.
+pub mod settings {
+    pub const JAVASCRIPT: u32 = 1;
+    pub const DOM_STORAGE: u32 = 2;
+    /// `loadsImagesAutomatically` (from creation).
+    pub const LOAD_IMAGES: u32 = 4;
+    pub const BLOCK_NETWORK_IMAGE: u32 = 8;
+    pub const BLOCK_NETWORK_LOADS: u32 = 16;
+}
+
 impl Wire for Settings {
     fn put(&self, out: &mut Vec<u8>) {
-        self.javascript.put(out);
-        self.dom_storage.put(out);
+        self.flags.put(out);
+        self.default_font_size.put(out);
+        self.default_fixed_font_size.put(out);
+        self.minimum_font_size.put(out);
+        self.minimum_logical_font_size.put(out);
         self.user_agent.put(out);
     }
     fn get(r: &mut Reader<'_>) -> io::Result<Self> {
         Ok(Settings {
-            javascript: bool::get(r)?,
-            dom_storage: bool::get(r)?,
+            flags: u32::get(r)?,
+            default_font_size: u32::get(r)?,
+            default_fixed_font_size: u32::get(r)?,
+            minimum_font_size: u32::get(r)?,
+            minimum_logical_font_size: u32::get(r)?,
             user_agent: String::get(r)?,
+        })
+    }
+}
+
+/// A JavaScript value crossing the bridge: what `@JavascriptInterface` methods take and
+/// return (primitives and strings; anything else arrives as [`JsValue::Undefined`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum JsValue {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(String),
+}
+
+impl Wire for JsValue {
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            JsValue::Undefined => 0u8.put(out),
+            JsValue::Null => 1u8.put(out),
+            JsValue::Bool(b) => {
+                2u8.put(out);
+                b.put(out);
+            }
+            JsValue::Number(n) => {
+                3u8.put(out);
+                n.put(out);
+            }
+            JsValue::String(s) => {
+                4u8.put(out);
+                s.put(out);
+            }
+        }
+    }
+    fn get(r: &mut Reader<'_>) -> io::Result<Self> {
+        Ok(match u8::get(r)? {
+            0 => JsValue::Undefined,
+            1 => JsValue::Null,
+            2 => JsValue::Bool(bool::get(r)?),
+            3 => JsValue::Number(f64::get(r)?),
+            4 => JsValue::String(String::get(r)?),
+            _ => return Err(invalid("unknown value type")),
+        })
+    }
+}
+
+/// An object the app injected (`addJavascriptInterface`): its global name and the names of
+/// its exposed methods.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JsObject {
+    pub name: String,
+    pub methods: Vec<String>,
+}
+
+impl Wire for JsObject {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.name.put(out);
+        self.methods.put(out);
+    }
+    fn get(r: &mut Reader<'_>) -> io::Result<Self> {
+        Ok(JsObject {
+            name: String::get(r)?,
+            methods: Vec::get(r)?,
         })
     }
 }
@@ -213,7 +343,8 @@ messages! {
         1 Create { view: u32, width: u32, height: u32, scale: f32, settings: Settings },
         2 Resize { view: u32, width: u32, height: u32, scale: f32 },
         3 Close { view: u32 },
-        4 LoadUrl { view: u32, url: String },
+        /// `headers`: extra request headers for this navigation, `Name: value` lines.
+        4 LoadUrl { view: u32, url: String, headers: String },
         /// Shows `data` as a document of type `mime` (charset `encoding`, empty for the
         /// default) at `base_url`. (Without a base URL the app loads a `data:` URL instead.)
         5 LoadData { view: u32, data: Vec<u8>, mime: String, encoding: String, base_url: String },
@@ -233,11 +364,20 @@ messages! {
         13 OverrideReply { id: u32, cancel: bool },
         /// The answer to [`Event::AssetRequest`]: the bytes, or none if missing.
         14 AssetReply { id: u32, data: Option<Vec<u8>>, mime: String },
-        15 SetCookie { url: String, value: String },
+        /// Answered by [`Event::CookieSet`] with the same `id`.
+        15 SetCookie { id: u32, url: String, value: String },
         /// Answered by [`Event::Cookies`] with the same `id`.
         16 GetCookies { id: u32, url: String },
         17 RemoveAllCookies {},
         18 FlushCookies {},
+        /// Drops the HTTP cache (Chromium's is per profile, so every view's).
+        19 ClearCache { view: u32 },
+        /// Forgets the session history except the current entry.
+        20 ClearHistory { view: u32 },
+        /// `onPause`/`onResume`: a paused view is hidden (no painting, throttled timers).
+        21 Pause { view: u32, paused: bool },
+        /// `pauseTimers`/`resumeTimers`: freezes or thaws every view's pages.
+        22 PauseTimers { paused: bool },
     }
 }
 
@@ -269,6 +409,32 @@ messages! {
         /// [`Request::AssetReply`].
         13 AssetRequest { id: u32, url: String },
         14 Cookies { id: u32, value: String },
+        /// The cookie of [`Request::SetCookie`] `id` was stored (or refused).
+        15 CookieSet { id: u32, ok: bool },
+    }
+}
+
+messages! {
+    /// Renderer to app, over the bridge (see [`crate::bridge`]).
+    BridgeRequest {
+        /// A renderer's own bridge socket rides along (on the broker connection).
+        1 Connect {},
+        /// A script context of view `view` was created: answered by [`BridgeReply::Context`].
+        2 Context { view: u32 },
+        /// `object.method(args)` from a page of view `view`: answered by
+        /// [`BridgeReply::Value`] or [`BridgeReply::Error`].
+        3 Call { view: u32, object: String, method: String, args: Vec<JsValue> },
+    }
+}
+
+messages! {
+    /// App to renderer, over the bridge.
+    BridgeReply {
+        /// What a new script context gets: whether DOM storage is on, and the objects.
+        1 Context { dom_storage: bool, objects: Vec<JsObject> },
+        2 Value { value: JsValue },
+        /// The call failed; the page sees an exception with this message.
+        3 Error { message: String },
     }
 }
 
@@ -291,8 +457,11 @@ mod tests {
 
     fn settings() -> Settings {
         Settings {
-            javascript: true,
-            dom_storage: false,
+            flags: settings::JAVASCRIPT | settings::BLOCK_NETWORK_LOADS,
+            default_font_size: 16,
+            default_fixed_font_size: 13,
+            minimum_font_size: 8,
+            minimum_logical_font_size: 6,
             user_agent: "UA ü".into(),
         }
     }
@@ -336,6 +505,18 @@ mod tests {
                 mime: String::new(),
             },
             Request::RemoveAllCookies {},
+            Request::LoadUrl {
+                view: 4,
+                url: "http://127.0.0.1/".into(),
+                headers: "X-A: 1\nX-B: two".into(),
+            },
+            Request::ClearCache { view: 5 },
+            Request::ClearHistory { view: 6 },
+            Request::Pause {
+                view: 7,
+                paused: true,
+            },
+            Request::PauseTimers { paused: false },
         ];
         let mut buf = Vec::new();
         for r in &all {
@@ -366,6 +547,80 @@ mod tests {
         let (body, n) = split(&buf).unwrap().unwrap();
         assert_eq!(n, buf.len());
         assert_eq!(Event::decode(body).unwrap(), e);
+    }
+
+    #[test]
+    fn bridge_messages_round_trip() {
+        let requests = [
+            BridgeRequest::Connect {},
+            BridgeRequest::Context { view: 3 },
+            BridgeRequest::Call {
+                view: 3,
+                object: "app".into(),
+                method: "add".into(),
+                args: vec![
+                    JsValue::Undefined,
+                    JsValue::Null,
+                    JsValue::Bool(true),
+                    JsValue::Number(-1.5),
+                    JsValue::String("ü".into()),
+                ],
+            },
+        ];
+        let replies = [
+            BridgeReply::Context {
+                dom_storage: true,
+                objects: vec![
+                    JsObject {
+                        name: "app".into(),
+                        methods: vec!["add".into(), "log".into()],
+                    },
+                    JsObject {
+                        name: "empty".into(),
+                        methods: vec![],
+                    },
+                ],
+            },
+            BridgeReply::Value {
+                value: JsValue::Number(42.0),
+            },
+            BridgeReply::Error {
+                message: "Method not found".into(),
+            },
+        ];
+        for r in &requests {
+            let mut buf = Vec::new();
+            r.encode(&mut buf);
+            assert_eq!(&BridgeRequest::decode(&buf[4..]).unwrap(), r);
+        }
+        for r in &replies {
+            let mut buf = Vec::new();
+            r.encode(&mut buf);
+            assert_eq!(&BridgeReply::decode(&buf[4..]).unwrap(), r);
+        }
+        // A list count beyond the message fails cleanly.
+        let mut buf = Vec::new();
+        BridgeReply::Context {
+            dom_storage: false,
+            objects: vec![],
+        }
+        .encode(&mut buf);
+        let body = &mut buf[4..];
+        body[3..7].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(BridgeReply::decode(body).is_err());
+    }
+
+    #[test]
+    fn kinds_match_the_wire() {
+        let e = Event::Progress {
+            view: 1,
+            percent: 5,
+        };
+        let mut buf = Vec::new();
+        e.encode(&mut buf);
+        assert_eq!(u16::from_le_bytes([buf[4], buf[5]]), e.kind());
+        assert!(Event::KINDS.contains(&(e.kind(), "Progress")));
+        assert_eq!(Request::KINDS.len(), 22);
     }
 
     #[test]

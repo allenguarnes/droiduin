@@ -1,5 +1,5 @@
-//! The transport under [`crate::protocol`]: whole messages over an `AF_UNIX` stream socket,
-//! with file descriptors passed as `SCM_RIGHTS`.
+//! The transport under [`crate::protocol`]: whole messages over an `AF_UNIX` socket (stream,
+//! or seqpacket for the bridge's broker), with file descriptors passed as `SCM_RIGHTS`.
 
 use std::{
     collections::VecDeque,
@@ -20,7 +20,8 @@ use crate::protocol;
 
 /// Writes `bytes` (one or more encoded messages) to `socket`, with `fd` attached to the first
 /// byte. Blocks until all of it is written.
-pub fn send(socket: &UnixStream, bytes: &[u8], fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
+pub fn send(socket: impl AsFd, bytes: &[u8], fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
+    let socket = socket.as_fd();
     let mut sent = 0;
     if let Some(fd) = fd {
         let fds = [fd];

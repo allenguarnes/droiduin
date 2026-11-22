@@ -3,7 +3,9 @@ package android.webkit;
 /**
  * {@link CookieManager} over Chromium's cookie store in the {@code droiduin-webview} helper
  * (basic): set, get, remove all and flush go to the helper (started on first use when the
- * component is installed; without it there are no cookies). Session cookies and expiry are
+ * component is installed, even before any WebView exists; without it there are no cookies).
+ * {@code setCookie} returns once Chromium stored the cookie, as on Android, so a following
+ * {@code getCookie} sees it. Session cookies and expiry ({@code Max-Age}, {@code Expires}) are
  * Chromium's own; removing only session cookies is not supported and removes nothing.
  */
 final class WebViewCookieManager extends CookieManager {
@@ -94,10 +96,7 @@ final class WebViewCookieManager extends CookieManager {
     @Override
     public void setCookie(String url, String value, ValueCallback<Boolean> callback) {
         boolean set = acceptCookie() && url != null && value != null
-                && WebViewHost.start();
-        if (set) {
-            WebViewHost.nSetCookie(url, value);
-        }
+                && WebViewHost.start() && WebViewHost.nSetCookie(url, value);
         if (callback != null) {
             WebViewHost.post(() -> callback.onReceiveValue(set));
         }

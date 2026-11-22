@@ -11,8 +11,15 @@
 #    headless cage through tools/wl-inject (1280x720, density 1) with a private D-Bus bus
 #    (tests/hub/bus.conf) and DROIDUIN_AUDIO=null: the page's red box (expect-pixel), a click
 #    on its link reaching shouldOverrideUrlLoading with a gesture, evaluateJavascript("6*7")
-#    returning 42, and typing into its <input> (the page sets its title to what was typed).
-#    The page is local (a data: URL); the link's navigation is cancelled.
+#    returning 42, typing into its <input> (the page sets its title to what was typed), its
+#    <select> popup opened and an option picked by clicks, and the JavaScript bridge
+#    (addJavascriptInterface: values both ways on the JavaBridge thread, unannotated methods
+#    hidden, exceptions, DOM storage off, the round-trip time of 1000 calls). Renderers must
+#    run sandboxed (/proc: no_new_privs, seccomp filter, nested PID and user namespaces).
+#    Cookies with Expires are set before any WebView exists; then a page from a local server
+#    (127.0.0.1, server.log) loads with an extra header, the cookie and DOM storage turned
+#    on. A second run pretends user namespaces are missing: the server's page is refused.
+#    The first page is local (a data: URL); the link's navigation is cancelled.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -121,8 +128,74 @@ until grep -q unix: "$root/bus" 2> /dev/null; do
 done
 bus=$(head -1 "$root/bus")
 
+# A local HTTP server (127.0.0.1 only): /page answers with a small page, and every request's
+# line and headers go to server.log.
+cat > "$root/server.py" <<'EOF'
+import http.server, sys
+log = open(sys.argv[1], "a", buffering=1)
+PAGE = (b"<html><head><title>server</title></head><body>served<script>"
+        b"droid.log('server storage on ' + (window.localStorage !== null))</script></body></html>")
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        log.write(self.requestline + "\n" + str(self.headers))
+        ok = self.path == "/page"
+        self.send_response(200 if ok else 404)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(PAGE) if ok else 0))
+        self.end_headers()
+        if ok:
+            self.wfile.write(PAGE)
+
+    def log_message(self, *args):
+        pass
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+open(sys.argv[2], "w").write(str(server.server_address[1]))
+server.serve_forever()
+EOF
+python3 -I "$root/server.py" "$PWD/$root/server.log" "$PWD/$root/port" &
+pids="$pids $!"
+i=0
+until [ -s "$root/port" ]; do
+    i=$((i + 1))
+    [ $i -lt 100 ] || { echo "FAIL: no local HTTP server" >&2; exit 1; }
+    sleep 0.05
+done
+server=http://127.0.0.1:$(cat "$root/port")/
+
+# descendants <pid>: every process below <pid>, as "pid ppid".
+descendants() {
+    ps -e -o pid= -o ppid= | awk -v root="$1" '
+        { parent[$1] = $2 }
+        END { for (p in parent) { q = p; while (q in parent && q != root && q > 1) q = parent[q]
+              if (q == root && p != root) print p, parent[p] } }'
+}
+# sandboxed_zygote <pid>: true if <pid> runs Chromium's sandboxed zygote command line.
+sandboxed_zygote() {
+    tr '\0' ' ' < "/proc/$1/cmdline" 2> /dev/null | grep -- '--type=zygote' | grep -qv -- '--no-zygote-sandbox'
+}
+# watch_renderers <pid> <out>: until <pid> exits, records the sandbox state of the Chromium
+# renderers below it: pid, NoNewPrivs, Seccomp, PID namespace depth, first uid_map line.
+# Renderers are forked by the zygote (which forks itself once) and keep its command line, so
+# they are the sandboxed zygote's grandchildren.
+watch_renderers() {
+    while kill -0 "$1" 2> /dev/null; do
+        descendants "$1" | while read -r p parent; do
+            sandboxed_zygote "$p" && sandboxed_zygote "$parent" || continue
+            grandparent=$(ps -o ppid= -p "$parent" | tr -d ' ')
+            sandboxed_zygote "$grandparent" || continue
+            awk -v pid="$p" -v map="$(head -1 "/proc/$p/uid_map" 2> /dev/null | tr -s ' ')" '
+                /^NoNewPrivs:/ { n = $2 } /^Seccomp:/ { s = $2 } /^NSpid:/ { d = NF - 1 }
+                END { if (n != "") print pid, "nnp=" n, "seccomp=" s, "pidns=" d, "uidmap=" map }' \
+                "/proc/$p/status" 2> /dev/null
+        done
+        sleep 0.2
+    done | sort -u > "$2"
+}
+
 # The page (CSS px = px at density 1, the WebView fills the window): red box at (0,0)-(100,100),
-# link text at y 120..160, input at y 200..240.
+# link text at y 120..160, input at y 200..240, select at y 260..290 (its popup opens below).
 log=$root/cef.log
 cat > "$root/steps" <<'EOF'
 wait-log "^D/WebTest: js 42$" 60000
@@ -136,15 +209,47 @@ click 100 220
 wait 200
 type "hi"
 wait-log "^D/WebTest: title typed:hi$" 10000
+click 100 275
+wait 500
+screenshot target/framework-tests/webview/popup.png
+expect-pixel 150 300 #1967d2 24
+expect-pixel 150 345 #efefef 8
+click 50 337
+wait-log "^D/WebTest: title picked:b$" 10000
+wait-log "^D/WebTest: bridge server storage on true$" 15000
+wait-log "^D/WebTest: finished http://127.0.0.1:[0-9]*/page progress=100$" 10000
 key Escape
 wait-exit 15000
 EOF
 DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
     env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
-    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 "$apk" ||
-    fail "wl-inject failed" "$log"
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+    "-J-Dwebtest.server=$server" "$apk" &
+inject=$!
+watch_renderers $inject "$root/renderers"
+wait $inject || fail "wl-inject failed" "$log"
 check "$log" "page finished" '^D/WebTest: finished data progress=100$'
 check "$log" "console" '^D/WebTest: console script ran$'
+check "$log" "sandbox" "^webview: renderers run in Chromium's namespace sandbox$"
+# JavaScript bridge: values both ways, on the JavaBridge thread; only annotated methods.
+check "$log" "bridge call" '^D/WebTest: bridge hello hi js7 on JavaBridge background$'
+check "$log" "unannotated method" '^D/WebTest: bridge secret undefined$'
+check "$log" "Java exception" '^D/WebTest: bridge threw Java exception was raised during method invocation$'
+check "$log" "DOM storage off" '^D/WebTest: bridge storage off true$'
+check "$log" "bridge latency" '^D/WebTest: bridge rtt [0-9.]* us$'
+# Cookies set before any WebView: the expired one is gone.
+check "$log" "cookies" '^D/WebTest: cookie exp=1$'
+# The server saw the extra header and the cookie.
+check "$root/server.log" "server request" '^GET /page HTTP/1.1$'
+check "$root/server.log" "extra header" '^X-Droiduin-Test: yes$'
+check "$root/server.log" "cookie header" '^Cookie: exp=1$'
+# Renderers were sandboxed: no_new_privs, a seccomp filter, nested PID and user namespaces.
+[ -s "$root/renderers" ] || fail "no renderer process seen" "$log"
+sed 's/^/  renderer /' "$root/renderers"
+if grep -v 'nnp=1 seccomp=2 pidns=[2-9]' "$root/renderers" | grep -q . ||
+    grep -q 'uidmap= *0 0 4294967295' "$root/renderers"; then
+    fail "a renderer runs unsandboxed" "$log"
+fi
 # The helper (and its Chromium children) exit with the app: none runs on this test's profile.
 i=0
 while pgrep -f "$prefix/data/data/com.example.webview/app_webview" > /dev/null; do
@@ -152,5 +257,27 @@ while pgrep -f "$prefix/data/data/com.example.webview/app_webview" > /dev/null; 
     [ $i -lt 100 ] || fail "droiduin-webview outlived the app" "$log"
     sleep 0.1
 done
-grep -e '^I/WebView: ' "$log" | sed 's/^/  /'
+grep -e '^I/WebView: ' -e '^D/WebTest: bridge rtt' "$log" | sed 's/^/  /'
+
+# Without user namespaces (pretended): no sandbox, so the server's page is refused with an
+# error page and a load error; the app's own page and the bridge still work.
+log=$root/nosandbox.log
+: > "$root/server.log"
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: error -1 http://127.0.0.1:[0-9]*/page$" 60000
+wait-log "^D/WebTest: title Webpage not available$" 10000
+key Escape
+wait-exit 15000
+EOF
+DROIDUIN_AUDIO=null DROIDUIN_WEBVIEW_ASSUME_NO_USERNS=1 target/debug/wl-inject --log "$log" \
+    --script "$root/steps" -- env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+    "-J-Dwebtest.server=$server" -J-Dwebtest.mode=blocked "$apk" ||
+    fail "wl-inject failed (no sandbox)" "$log"
+check "$log" "no sandbox" "^webview: Chromium's sandbox is unavailable (user namespaces assumed unavailable"
+check "$log" "refused" '^webview: refusing remote content without a renderer sandbox: http://127.0.0.1:[0-9]*/page$'
+check "$log" "bridge without sandbox" '^D/WebTest: bridge hello hi js7 on JavaBridge background$'
+if grep -q '^GET /page' "$root/server.log"; then
+    fail "the server's page loaded without a sandbox" "$log"
+fi
 echo "ok: webview with CEF $version"
