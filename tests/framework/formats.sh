@@ -4,7 +4,8 @@
 # entities, CDATA), org.json round trips and errors, XmlSerializer output (namespaces,
 # escaping, indent) and Xml.parse, Formatter file sizes and IP addresses, DateFormat (Android
 # patterns, skeletons, locale formats), DateUtils.formatDateTime flags, UrlQuerySanitizer
-# (parameters, sanitizers, unescape), Base64 (flags, lenient decode).
+# (parameters, sanitizers, unescape), Base64 (flags, lenient decode), Xml.asAttributeSet over a
+# plain pull parser (number forms, references, lists) and over a resource parser.
 # Add checks here for: parsers, serializers and text formatters that need no resources
 # (json, xml, html, number/date/size formatting).
 set -eu
@@ -34,7 +35,8 @@ D/Formats: formatter 0 B/0 B 899 B/899 B 0.90 kB/0.90 kB 1.50 kB/1.5 kB 10.50 MB
 D/Formats: dateFormat [2024-03-05 19:08:09] [Tuesday, March 5, 24 7:08 PM at +0000 UTC] [Tue Tue Mar M 3 7 PM] spanned=true long=2024 date=2024 en-US:MMMd=MMM d en-US:hm=h:mm a en-US:Hm=HH:mm en-US:jms=h:mm:ss a en-US:dMMMMyyyy=MMMM d, yyyy de-DE:dMMMMyyyy=d. MMMM yyyy en-GB:yMd=dd/MM/y en-US:EEEEMMMMd=EEEE, MMMM d fr-FR:MMMEd=E d MMM order=Mdy time=h:mm a short=M/d/yy medium=MMM d, y long=MMMM d, y
 D/Formats: dateUtils [March 5, 2024] [7:08 PM] [Tue, Mar 5, 2024] [3/5/2024] [19:08] [March 5] [March 2024]
 D/Formats: urlQuery a=3#f b=_b_ c=x_y d=null n=4 k=a_b skip=false unescape=a b c%zzA
-D/Formats: base64 default=+/8+QQ==| url=-_8-QQ crlf=84 skip=1 decode=true unpadded=4 bad=bad base-64'
+D/Formats: base64 default=+/8+QQ==| url=-_8-QQ crlf=84 skip=1 decode=true unpadded=4 bad=bad base-64
+D/Formats: attrs count=15 first=http://schemas.android.com/apk/res/android|text=@android:string/ok text=104000a id=7 style=1030005 n=16 neg=-12 oct=15 color=ff0000 big=-1 b=true f=1.5 mode=1 ref=0 theme=9 num=7f010001 missing=42 class=x.Y idAttr=@+id/none_such nameRes=0 byIndex=16 resSame=true enc=UTF_8'
 if [ "$got" != "$want" ]; then
     echo "FAIL: formats log differs" >&2
     printf '%s\n' "$want" > "$root/want.txt"
