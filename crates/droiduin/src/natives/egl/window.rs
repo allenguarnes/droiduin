@@ -1,0 +1,214 @@
+//! Window surfaces on SurfaceView/TextureView surfaces: the table of live ones, our swap
+//! pacing and interval, and the per-thread pending error `eglGetError` returns first. The
+//! NDK shim's libEGL uses these too. See the parent module.
+
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
+};
+
+use jni::{JNIEnv, sys::jlong};
+
+use super::{
+    B, BAD_NATIVE_WINDOW, BAD_SURFACE, DRAW, Dpy, HEIGHT, Handle, NONE, NOT_INITIALIZED, SUCCESS,
+    WIDTH,
+    display::{Kind, fns, kind_of},
+    p,
+    readback::{notify_frame, read_back},
+};
+use crate::display::Subsurface;
+
+/// Pacing of headless window surfaces (pbuffers) at a swap interval above 0.
+const HEADLESS_FRAME: Duration = Duration::from_micros(16_667);
+
+/// A window surface the app made on a SurfaceView's Surface.
+struct Window {
+    sub: Arc<Subsurface>,
+    /// The app's swap interval (the driver's is 0).
+    interval: i32,
+    driver_interval_zeroed: bool,
+    /// Backed by a pbuffer (headless).
+    pbuffer: bool,
+    /// A SurfaceTexture's surface: swaps read the frame back.
+    texture: bool,
+    last_swap: Option<Instant>,
+}
+
+static WINDOWS: LazyLock<Mutex<HashMap<usize, Window>>> = LazyLock::new(Mutex::default);
+
+fn windows() -> std::sync::MutexGuard<'static, HashMap<usize, Window>> {
+    WINDOWS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+thread_local! {
+    /// An error found here, returned by the next `eglGetError` on this thread.
+    pub(super) static PENDING: Cell<i32> = const { Cell::new(SUCCESS) };
+}
+
+pub(super) fn fail<T: Default>(error: i32) -> T {
+    PENDING.set(error);
+    T::default()
+}
+
+/// `eglGetError`: an error found here first, else the driver's. For the NDK shim too.
+pub(in crate::natives) fn take_error() -> i32 {
+    let pending = PENDING.replace(SUCCESS);
+    if pending != SUCCESS {
+        return pending;
+    }
+    match fns() {
+        // SAFETY: no preconditions.
+        Some(f) => unsafe { (f.eglGetError)() },
+        None => NOT_INITIALIZED,
+    }
+}
+
+/// `eglCreateWindowSurface` on `sub` (attributes `EGL_NONE`-terminated). For the NDK shim
+/// too.
+pub(in crate::natives) fn window_surface(
+    dpy: usize,
+    config: usize,
+    sub: Arc<Subsurface>,
+    attrs: &[i32],
+) -> usize {
+    let Some(f) = fns() else {
+        return fail(NOT_INITIALIZED);
+    };
+    let (dpy, config) = (dpy as Dpy, config as Handle);
+    let wayland = matches!(kind_of(dpy), Some(Kind::Wayland { .. }));
+    let native = if wayland {
+        match sub.egl_window() {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("E/droiduin: wl_egl_window: {e}");
+                return fail(BAD_NATIVE_WINDOW);
+            }
+        }
+    } else {
+        None
+    };
+    let made = match native {
+        // SAFETY: a live `wl_egl_window` of this display's connection, NONE-terminated list.
+        Some(win) => unsafe { (f.eglCreateWindowSurface)(dpy, config, win, attrs.as_ptr()) },
+        None => {
+            let (w, h) = sub.size();
+            let pb = [WIDTH, w as i32, HEIGHT, h as i32, NONE];
+            // SAFETY: a NONE-terminated list.
+            unsafe { (f.eglCreatePbufferSurface)(dpy, config, pb.as_ptr()) }
+        }
+    };
+    if !made.is_null() {
+        let texture = sub.is_texture();
+        windows().insert(
+            made as usize,
+            Window {
+                sub,
+                interval: 1,
+                driver_interval_zeroed: false,
+                pbuffer: native.is_none(),
+                texture,
+                last_swap: None,
+            },
+        );
+    }
+    made as usize
+}
+
+/// `eglDestroySurface`, dropping a window surface's subsurface. For the NDK shim too.
+pub(in crate::natives) fn destroy_window(dpy: usize, surface: usize) -> B {
+    let Some(f) = fns() else {
+        return fail(NOT_INITIALIZED);
+    };
+    // SAFETY: the driver validates the handles.
+    let ok = unsafe { (f.eglDestroySurface)(dpy as Dpy, surface as Handle) };
+    if ok != 0 {
+        // The subsurface reference goes after the EGL surface, so its wl_egl_window outlives it.
+        let gone = windows().remove(&surface);
+        drop(gone);
+    }
+    ok
+}
+
+/// `eglSwapInterval`: ours for window surfaces, the driver's otherwise. For the NDK shim too.
+pub(in crate::natives) fn set_swap_interval(dpy: usize, interval: i32) -> B {
+    let Some(f) = fns() else {
+        return fail(NOT_INITIALIZED);
+    };
+    // SAFETY: plain EGL call.
+    let current = unsafe { (f.eglGetCurrentSurface)(DRAW) };
+    if let Some(w) = windows().get_mut(&(current as usize)) {
+        w.interval = interval.max(0);
+        return 1;
+    }
+    // SAFETY: plain EGL call.
+    unsafe { (f.eglSwapInterval)(dpy as Dpy, interval) }
+}
+
+/// What a swap of a window surface needs, copied out of the table so the lock isn't held
+/// across the frame wait.
+struct SwapPlan {
+    sub: Arc<Subsurface>,
+    interval: i32,
+    zero_driver: bool,
+    pbuffer: bool,
+    texture: bool,
+    last_swap: Option<Instant>,
+}
+
+/// `eglSwapBuffers` with our pacing and SurfaceTexture read back. For the NDK shim too.
+pub(in crate::natives) fn swap(env: &mut JNIEnv, dpy: usize, surface: usize) -> B {
+    let (dpy, surface) = (dpy as jlong, surface as jlong);
+    let Some(f) = fns() else {
+        return fail(NOT_INITIALIZED);
+    };
+    let plan = windows().get_mut(&(surface as usize)).map(|w| {
+        let plan = SwapPlan {
+            sub: w.sub.clone(),
+            interval: w.interval,
+            zero_driver: !w.driver_interval_zeroed && !w.pbuffer,
+            pbuffer: w.pbuffer,
+            texture: w.texture,
+            last_swap: w.last_swap,
+        };
+        w.driver_interval_zeroed |= plan.zero_driver;
+        w.last_swap = Some(Instant::now());
+        plan
+    });
+    let Some(plan) = plan else {
+        if surface == 0 {
+            return fail(BAD_SURFACE);
+        }
+        // SAFETY: the driver validates the handles.
+        return unsafe { (f.eglSwapBuffers)(p(dpy), p(surface)) };
+    };
+    if plan.zero_driver {
+        // SAFETY: plain EGL call; applies to the current draw surface, which a swap needs.
+        unsafe { (f.eglSwapInterval)(p(dpy), 0) };
+    }
+    if plan.texture {
+        let (mut w, mut h) = (0, 0);
+        // SAFETY: plain EGL queries of the app's live surface.
+        unsafe {
+            (f.eglQuerySurface)(p(dpy), p(surface), WIDTH, &mut w);
+            (f.eglQuerySurface)(p(dpy), p(surface), HEIGHT, &mut h);
+        }
+        plan.sub
+            .store_frame(w, h, |buf| read_back(buf, w as usize, h as usize));
+        notify_frame(env, &plan.sub);
+    }
+    if plan.pbuffer {
+        if plan.interval > 0
+            && let Some(last) = plan.last_swap
+        {
+            std::thread::sleep(HEADLESS_FRAME.saturating_sub(last.elapsed()));
+        }
+    } else {
+        plan.sub.before_swap(plan.interval > 0);
+    }
+    // SAFETY: the driver validates the handles.
+    let ok = unsafe { (f.eglSwapBuffers)(p(dpy), p(surface)) };
+    plan.sub.after_swap();
+    ok
+}
