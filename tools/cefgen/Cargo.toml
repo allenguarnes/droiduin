@@ -1,0 +1,10 @@
+[package]
+name = "cefgen"
+description = "Development tool: generates the committed Rust FFI bindings to CEF's C API at one Stable API version"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+bindgen = { version = "0.73.2", default-features = false, features = ["runtime"] }
