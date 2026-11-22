@@ -789,6 +789,7 @@ fn deliver(event: Event) {
             source,
         ),
         Event::AssetRequest { id, url } => (0, *id as i32, 0, Some(url), ""),
+        Event::Cursor { view, icon } => (*view, *icon, 0, None, ""),
         Event::Buffer { .. } | Event::Cookies { .. } | Event::CookieSet { .. } => return,
     };
     let kind = i32::from(event.kind());

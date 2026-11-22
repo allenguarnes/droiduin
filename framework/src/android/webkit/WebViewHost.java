@@ -48,6 +48,7 @@ final class WebViewHost {
     static final int EV_JS_RESULT = 11;
     static final int EV_CONSOLE = 12;
     static final int EV_ASSET_REQUEST = 13;
+    static final int EV_CURSOR = 16;
 
     // Request constants (webview::protocol::{nav, mouse, key}).
     static final int NAV_RELOAD = 0;

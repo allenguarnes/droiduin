@@ -444,6 +444,8 @@ messages! {
         14 Cookies { id: u32, value: String },
         /// The cookie of [`Request::SetCookie`] `id` was stored (or refused).
         15 CookieSet { id: u32, ok: bool },
+        /// The page wants this cursor over the view: an Android `PointerIcon.TYPE_*` value.
+        16 Cursor { view: u32, icon: i32 },
     }
 }
 

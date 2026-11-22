@@ -1,6 +1,7 @@
 //! The CEF client of a [`View`] and its handlers: render (geometry, painting, popups),
-//! display, load, life span, request (navigation decisions; resources are `resource`), and the
-//! DevTools observer that answers `evaluateJavascript`. Each handler object holds its view.
+//! display (title, console, progress, cursor), load, life span, request (navigation decisions;
+//! resources are `resource`), and the DevTools observer that answers `evaluateJavascript`.
+//! Each handler object holds its view.
 
 use std::sync::Arc;
 
@@ -90,6 +91,7 @@ pub(super) fn new(view: &Arc<View>) -> *mut cef_client_t {
                 on_title_change: Some(on_title_change),
                 on_console_message: Some(on_console_message),
                 on_loading_progress_change: Some(on_loading_progress_change),
+                on_cursor_change: Some(on_cursor_change),
                 ..Default::default()
             },
             view.clone(),
@@ -324,6 +326,63 @@ unsafe extern "C" fn on_loading_progress_change(
     });
 }
 
+unsafe extern "C" fn on_cursor_change(
+    this: *mut cef_display_handler_t,
+    browser: *mut cef_browser_t,
+    _: cef_cursor_handle_t,
+    kind: cef_cursor_type_t,
+    _: *const cef_cursor_info_t,
+) -> i32 {
+    release!(browser);
+    helper().send(&Event::Cursor {
+        view: view(this).id,
+        icon: pointer_icon(kind),
+    });
+    1
+}
+
+/// Android's `PointerIcon` type for a Chromium cursor, as Android's WebView maps them
+/// (Chromium `ui/android` `CursorType` to `PointerIcon`). Custom cursors (images) show the
+/// arrow.
+fn pointer_icon(kind: cef_cursor_type_t) -> i32 {
+    match kind {
+        CT_CROSS => 1007,
+        CT_HAND => 1002,
+        CT_IBEAM => 1008,
+        CT_WAIT | CT_PROGRESS => 1004,
+        CT_HELP => 1003,
+        CT_EASTRESIZE | CT_WESTRESIZE | CT_EASTWESTRESIZE | CT_COLUMNRESIZE => 1014,
+        CT_NORTHRESIZE | CT_SOUTHRESIZE | CT_NORTHSOUTHRESIZE | CT_ROWRESIZE => 1015,
+        CT_NORTHEASTRESIZE | CT_SOUTHWESTRESIZE | CT_NORTHEASTSOUTHWESTRESIZE => 1016,
+        CT_NORTHWESTRESIZE | CT_SOUTHEASTRESIZE | CT_NORTHWESTSOUTHEASTRESIZE => 1017,
+        CT_MOVE
+        | CT_MIDDLEPANNING
+        | CT_MIDDLE_PANNING_VERTICAL
+        | CT_MIDDLE_PANNING_HORIZONTAL
+        | CT_EASTPANNING
+        | CT_NORTHPANNING
+        | CT_NORTHEASTPANNING
+        | CT_NORTHWESTPANNING
+        | CT_SOUTHPANNING
+        | CT_SOUTHEASTPANNING
+        | CT_SOUTHWESTPANNING
+        | CT_WESTPANNING => 1013,
+        CT_VERTICALTEXT => 1009,
+        CT_CELL => 1006,
+        CT_CONTEXTMENU => 1001,
+        CT_ALIAS | CT_DND_LINK => 1010,
+        CT_NODROP | CT_NOTALLOWED | CT_DND_NONE => 1012,
+        CT_COPY | CT_DND_COPY => 1011,
+        CT_NONE => 0,
+        CT_ZOOMIN => 1018,
+        CT_ZOOMOUT => 1019,
+        CT_GRAB => 1020,
+        CT_GRABBING => 1021,
+        // CT_POINTER, CT_DND_MOVE, CT_CUSTOM.
+        _ => 1000,
+    }
+}
+
 // Load handler.
 
 unsafe extern "C" fn on_loading_state_change(
@@ -550,4 +609,24 @@ unsafe extern "C" fn on_dev_tools_method_result(
         id,
         json,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursors_map_to_pointer_icons() {
+        // Text fields, links, the default arrow, a hidden cursor, unknown types.
+        assert_eq!(pointer_icon(CT_IBEAM), 1008);
+        assert_eq!(pointer_icon(CT_HAND), 1002);
+        assert_eq!(pointer_icon(CT_POINTER), 1000);
+        assert_eq!(pointer_icon(CT_NONE), 0);
+        assert_eq!(pointer_icon(CT_CUSTOM), 1000);
+        assert_eq!(pointer_icon(CT_NUM_VALUES), 1000);
+        assert_eq!(
+            pointer_icon(CT_COLUMNRESIZE),
+            pointer_icon(CT_EASTWESTRESIZE)
+        );
+    }
 }
