@@ -448,6 +448,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         android.R.attr.outlineAmbientShadowColor,
         android.R.attr.outlineSpotShadowColor,
         android.R.attr.foregroundGravity,
+        android.R.attr.foregroundTint,
+        android.R.attr.foregroundTintMode,
     };
     private static final int A_ID = 0;
     private static final int A_TAG = 1;
@@ -491,6 +493,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int A_OUTLINE_AMBIENT_SHADOW_COLOR = 39;
     private static final int A_OUTLINE_SPOT_SHADOW_COLOR = 40;
     private static final int A_FOREGROUND_GRAVITY = 41;
+    private static final int A_FOREGROUND_TINT = 42;
+    private static final int A_FOREGROUND_TINT_MODE = 43;
 
     private static final java.util.concurrent.atomic.AtomicInteger sNextGeneratedId =
             new java.util.concurrent.atomic.AtomicInteger(1);
@@ -637,6 +641,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private android.graphics.PorterDuff.Mode mBackgroundTintMode;
     private android.graphics.drawable.Drawable mForeground;
     private int mForegroundGravity = Gravity.FILL;
+    /** AOSP's inverted name: true places the foreground over the padding too (the default). */
+    private boolean mForegroundInsidePadding = true;
+    private android.content.res.ColorStateList mForegroundTint;
+    private android.graphics.BlendMode mForegroundTintBlendMode;
+    /** A tint list, or mode, was set (even null): the foreground is mutated and given it. */
+    private boolean mHasForegroundTintList, mHasForegroundTintMode;
     /** {@link #setScrollBarSize}, or -1 for the system's. */
     private int mScrollBarSize = -1;
     private CharSequence mContentDescription;
@@ -688,6 +698,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         int endPadding = UNDEFINED_PADDING;
         int scrollX = 0;
         int scrollY = 0;
+        boolean foregroundAttrs = false;
         final int n = a.getIndexCount();
         for (int i = 0; i < n; i++) {
             final int attr = a.getIndex(i);
@@ -808,9 +819,19 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                     break;
                 case A_FOREGROUND:
                     setForeground(a.getDrawable(attr));
+                    foregroundAttrs = true;
                     break;
                 case A_FOREGROUND_GRAVITY:
                     setForegroundGravity(a.getInt(attr, Gravity.NO_GRAVITY));
+                    foregroundAttrs = true;
+                    break;
+                case A_FOREGROUND_TINT:
+                    setForegroundTintList(a.getColorStateList(attr));
+                    break;
+                case A_FOREGROUND_TINT_MODE:
+                    setForegroundTintMode(
+                            android.graphics.drawable.Drawable.parseTintMode(a.getInt(attr, -1),
+                                    null));
                     break;
                 case A_BACKGROUND_TINT:
                     // backgroundTintMode is not read yet: the tint applies SRC_IN.
@@ -839,6 +860,18 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             }
         }
         a.recycle();
+        if (foregroundAttrs) {
+            // A private attribute (framework decor layouts), read only beside the public
+            // foreground ones: a second lookup for every view would cost on the inflate path.
+            final int insidePadding = droiduin.view.PrivateRes.id(mResources, "attr",
+                    "foregroundInsidePadding");
+            if (insidePadding != 0) {
+                final TypedArray p = context.obtainStyledAttributes(attrs,
+                        new int[] {insidePadding}, defStyleAttr, defStyleRes);
+                mForegroundInsidePadding = p.getBoolean(0, true);
+                p.recycle();
+            }
+        }
 
         // AOSP precedence: padding, then paddingHorizontal/Vertical, then the single sides;
         // paddingStart/End win over left/right (LTR).
@@ -1760,16 +1793,22 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     /**
-     * Draws the foreground Drawable placed by {@link #getForegroundGravity} in the view (scroll
-     * bars are not drawn). A drawable without intrinsic size under a non-fill gravity gets an
-     * empty frame on that axis and draws nothing there, as in AOSP (appcompat's
+     * Draws the foreground Drawable placed by {@link #getForegroundGravity} in the view, or
+     * within its padding when not {@link #isForegroundInsidePadding} (scroll bars are not
+     * drawn). A drawable without intrinsic size under a non-fill gravity gets an empty frame on
+     * that axis and draws nothing there, as in AOSP (appcompat's
      * {@code windowContentOverlay} foreground, {@code fill_horizontal|top}).
      */
     public void onDrawForeground(android.graphics.Canvas canvas) {
         final android.graphics.drawable.Drawable foreground = mForeground;
         if (foreground != null) {
             final Rect self = sForegroundSelf, bounds = sForegroundBounds;
-            self.set(0, 0, mRight - mLeft, mBottom - mTop);
+            if (mForegroundInsidePadding) {
+                self.set(0, 0, mRight - mLeft, mBottom - mTop);
+            } else {
+                self.set(mPaddingLeft, mPaddingTop, mRight - mLeft - mPaddingRight,
+                        mBottom - mTop - mPaddingBottom);
+            }
             Gravity.apply(mForegroundGravity, foreground.getIntrinsicWidth(),
                     foreground.getIntrinsicHeight(), self, bounds, getLayoutDirection());
             bounds.offset(mScrollX, mScrollY);
@@ -2123,9 +2162,36 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             if (foreground.isStateful()) {
                 foreground.setState(getDrawableState());
             }
-            foreground.setCallback(this);
+            applyForegroundTint();
+            mForeground.setCallback(this);
         }
         invalidate();
+    }
+
+    /**
+     * AOSP's hidden isForegroundInsidePadding (inverted name): whether the foreground covers
+     * the padding too, else it is inset by it. From {@code android:foregroundInsidePadding}.
+     */
+    @droiduin.Internal
+    public boolean isForegroundInsidePadding() {
+        return mForegroundInsidePadding;
+    }
+
+    private void applyForegroundTint() {
+        if (mForeground != null && (mHasForegroundTintList || mHasForegroundTintMode)) {
+            mForeground = mForeground.mutate();
+            if (mHasForegroundTintList) {
+                mForeground.setTintList(mForegroundTint);
+            }
+            if (mHasForegroundTintMode) {
+                mForeground.setTintBlendMode(mForegroundTintBlendMode);
+            }
+            // The tint may have made it stateful.
+            if (mForeground.isStateful()) {
+                mForeground.setState(getDrawableState());
+            }
+            invalidate();
+        }
     }
 
     public android.graphics.drawable.Drawable getForeground() {
@@ -4038,13 +4104,14 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mForegroundGravity;
     }
     public android.graphics.BlendMode getForegroundTintBlendMode() {
-        throw new droiduin.NotImplemented("android.view.View#getForegroundTintBlendMode()");
+        return mForegroundTintBlendMode;
     }
     public android.content.res.ColorStateList getForegroundTintList() {
-        throw new droiduin.NotImplemented("android.view.View#getForegroundTintList()");
+        return mForegroundTint;
     }
     public android.graphics.PorterDuff.Mode getForegroundTintMode() {
-        throw new droiduin.NotImplemented("android.view.View#getForegroundTintMode()");
+        return mForegroundTintBlendMode != null
+                ? android.graphics.drawable.Drawable.porterDuff(mForegroundTintBlendMode) : null;
     }
     public float getFrameContentVelocity() {
         throw new droiduin.NotImplemented("android.view.View#getFrameContentVelocity()");
@@ -5023,14 +5090,19 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             requestLayout();
         }
     }
-    public void setForegroundTintBlendMode(android.graphics.BlendMode p0) {
-        throw new droiduin.NotImplemented("android.view.View#setForegroundTintBlendMode(android.graphics.BlendMode)");
+    public void setForegroundTintBlendMode(android.graphics.BlendMode blendMode) {
+        mForegroundTintBlendMode = blendMode;
+        mHasForegroundTintMode = true;
+        applyForegroundTint();
     }
-    public void setForegroundTintList(android.content.res.ColorStateList p0) {
-        throw new droiduin.NotImplemented("android.view.View#setForegroundTintList(android.content.res.ColorStateList)");
+    public void setForegroundTintList(android.content.res.ColorStateList tint) {
+        mForegroundTint = tint;
+        mHasForegroundTintList = true;
+        applyForegroundTint();
     }
-    public void setForegroundTintMode(android.graphics.PorterDuff.Mode p0) {
-        throw new droiduin.NotImplemented("android.view.View#setForegroundTintMode(android.graphics.PorterDuff.Mode)");
+    public void setForegroundTintMode(android.graphics.PorterDuff.Mode tintMode) {
+        setForegroundTintBlendMode(tintMode != null
+                ? android.graphics.drawable.Drawable.blendOf(tintMode) : null);
     }
     public void setFrameContentVelocity(float p0) {
         mFrameContentVelocity = p0;

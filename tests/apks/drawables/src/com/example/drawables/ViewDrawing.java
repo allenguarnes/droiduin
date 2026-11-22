@@ -29,7 +29,8 @@ import droiduin.graphics.ShadowLight;
  * View trees laid out off-window, drawn into a recording canvas and replayed to a PNG: the
  * child drawing order (a group drawing its children reversed, and hit-testing a tap in the
  * same reversed order), Z order (the elevated first child drawn over its sibling), clipping
- * to a round-rect outline, foreground gravity (appcompat's content overlay), and elevation shadows (a white card: darker below than above, as
+ * to a round-rect outline, foreground gravity (appcompat's content overlay), tint and
+ * foregroundInsidePadding, and elevation shadows (a white card: darker below than above, as
  * the light is above the window; another with red shadow colors), render node shadows in
  * and out of a reorder section, and a view blurred by a render effect. Also times recording
  * and replaying ten elevated cards.
@@ -91,6 +92,21 @@ final class ViewDrawing {
         root.addView(foregrounded(context, Gravity.FILL_HORIZONTAL | Gravity.TOP),
                 frame(40, 40, 0, 60));
         root.addView(foregrounded(context, -1), frame(40, 40, 60, 60));
+        // Foreground tint: the white foreground tinted green (SRC_IN).
+        FrameLayout tintedForeground = foregrounded(context, -1);
+        tintedForeground.setForegroundTintList(
+                android.content.res.ColorStateList.valueOf(Color.GREEN));
+        root.addView(tintedForeground, frame(40, 40, 120, 60));
+        // foregroundInsidePadding: false in the framework's screen_simple content frame (a
+        // private attribute), so its foreground stays inside the padding; a plain FrameLayout
+        // (true) covers the padding too.
+        ViewGroup screen = (ViewGroup) android.view.LayoutInflater.from(context).inflate(
+                context.getResources().getIdentifier("screen_simple", "layout", "android"),
+                null);
+        FrameLayout content = screen.findViewById(android.R.id.content);
+        screen.removeView(content);
+        root.addView(padded(content), frame(40, 40, 180, 60));
+        root.addView(padded(new FrameLayout(context)), frame(40, 40, 240, 60));
 
         // Elevated cards (outline from a ColorDrawable background), low in the canvas so the
         // spot shadow falls visibly below them.
@@ -113,6 +129,9 @@ final class ViewDrawing {
         probe(png, "outline clip center", 140, 20);
         probe(png, "foreground top gravity", 20, 80);
         probe(png, "foreground fill", 80, 80);
+        probe(png, "foreground tint", 140, 80);
+        probe(png, "foreground in padding false", 185, 65);
+        probe(png, "foreground in padding true", 245, 65);
         // The card spans y 300..340; the light is at the top of the canvas.
         int above = png.getPixel(200, 297);
         int below = png.getPixel(200, 342); // both 2.5 px from the card
@@ -221,6 +240,15 @@ final class ViewDrawing {
         if (gravity != -1) {
             f.setForegroundGravity(gravity);
         }
+        return f;
+    }
+
+    /** {@code f} red, with 10 px padding and a white foreground over the whole frame. */
+    private static FrameLayout padded(FrameLayout f) {
+        f.setBackgroundColor(Color.RED);
+        f.setPadding(10, 10, 10, 10);
+        f.setForeground(new ColorDrawable(Color.WHITE));
+        f.setForegroundGravity(Gravity.FILL);
         return f;
     }
 
