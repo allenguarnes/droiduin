@@ -12,6 +12,9 @@
 //! window here: it has its own id, size, scale, frame callbacks and render-thread state, and
 //! input is reported surface-local.
 //!
+//! SurfaceViews get `wl_subsurface`s of their window (`subsurface`), which app threads fill
+//! directly; reads of the socket off the main thread signal [`Display::wake_fd`].
+//!
 //! The seat's clipboard (`wl_data_device` selection) is in `clipboard`: set on the main
 //! thread, read from any thread through a [`Selection`] handle.
 //!
@@ -32,12 +35,14 @@ mod event;
 mod input;
 mod metrics;
 mod render;
+mod subsurface;
 mod window;
 
 use std::{
     collections::VecDeque,
     io,
-    os::fd::{AsRawFd, BorrowedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+    sync::Arc,
 };
 
 use skia_safe::{Canvas, Picture, PictureRecorder, Rect};
@@ -70,7 +75,10 @@ use wayland_client::{
     Connection, EventQueue, Proxy, QueueHandle,
     backend::WaylandError,
     globals::registry_queue_init,
-    protocol::{wl_keyboard, wl_output, wl_pointer, wl_surface::WlSurface, wl_touch},
+    protocol::{
+        wl_keyboard, wl_output, wl_pointer, wl_subcompositor::WlSubcompositor,
+        wl_surface::WlSurface, wl_touch,
+    },
 };
 
 pub use clipboard::{Selection, SelectionState};
@@ -78,6 +86,7 @@ pub use event::{Event, PointerKind, TouchKind, WindowId};
 pub use metrics::WindowSize;
 use metrics::{SCALE_DENOM, dp_to_logical, initial_scale_120, user_factor};
 use render::{Renderer, Target};
+pub use subsurface::{SubPlacement, Subsurface};
 pub use window::Placement;
 
 /// A Wayland connection and the windows created on it.
@@ -90,6 +99,8 @@ pub struct Display {
     conn: Connection,
     queue: EventQueue<State>,
     state: State,
+    /// Eventfd other threads signal after reading the socket (see `subsurface`).
+    wake: Arc<OwnedFd>,
 }
 
 struct State {
@@ -101,6 +112,8 @@ struct State {
     shm: Shm,
     /// Both present, or neither: fractional scaling needs the viewport to map the buffer.
     fractional: Option<(WpFractionalScaleManagerV1, WpViewporter)>,
+    viewporter: Option<WpViewporter>,
+    subcompositor: Option<WlSubcompositor>,
     factor: f32,
     /// Indexed by [`WindowId`]; `None` once destroyed (ids are not reused).
     windows: Vec<Option<Win>>,
@@ -146,10 +159,11 @@ impl Display {
         let conn = Connection::connect_to_env().map_err(io_err)?;
         let (globals, queue) = registry_queue_init::<State>(&conn).map_err(io_err)?;
         let qh = queue.handle();
-        let fractional = globals
-            .bind(&qh, 1..=1, NoEvents)
-            .and_then(|m| Ok((m, globals.bind(&qh, 1..=1, NoEvents)?)))
-            .ok();
+        let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, NoEvents).ok();
+        let fractional = viewporter.clone().and_then(|v| {
+            let m: WpFractionalScaleManagerV1 = globals.bind(&qh, 1..=1, NoEvents).ok()?;
+            Some((m, v))
+        });
         // GPU buffers reach the compositor as dmabufs (or through legacy `wl_drm`). Without
         // either, a GPU backend can only present through a software rasterizer, if at all.
         let gpu_buffers = globals.contents().with_list(|list| {
@@ -165,6 +179,8 @@ impl Display {
             xdg: XdgShell::bind(&globals, &qh).map_err(io_err)?,
             shm: Shm::bind(&globals, &qh).map_err(io_err)?,
             fractional,
+            viewporter,
+            subcompositor: globals.bind(&qh, 1..=1, NoEvents).ok(),
             factor: user_factor(),
             windows: Vec::new(),
             events: VecDeque::with_capacity(64),
@@ -177,6 +193,13 @@ impl Display {
             input_serial: 0,
             clipboard: clipboard::Clipboard::new(data_devices, &conn),
         };
+        // SAFETY: plain syscall; the result is checked before it is owned.
+        let wake = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        if wake < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `wake` is a fresh fd nothing else owns.
+        let wake = Arc::new(unsafe { OwnedFd::from_raw_fd(wake) });
         let renderer = Renderer::spawn(&conn, state.shm.wl_shm(), &qh, gpu_buffers);
         Ok(Display {
             renderer,
@@ -185,6 +208,7 @@ impl Display {
             conn,
             queue,
             state,
+            wake,
         })
     }
 
@@ -257,6 +281,25 @@ impl Display {
         let fd = self.conn.backend().poll_fd().as_raw_fd();
         // SAFETY: the socket is owned by the connection, which lives as long as `self`.
         unsafe { BorrowedFd::borrow_raw(fd) }
+    }
+
+    /// An eventfd that turns readable when another thread read the socket, possibly queueing
+    /// events for this one: watch it with the connection fd, drain it with
+    /// [`Self::drain_wake`], then [`Self::dispatch_pending`].
+    pub fn wake_fd(&self) -> BorrowedFd<'_> {
+        self.wake.as_fd()
+    }
+
+    /// Clears a [`Self::wake_fd`] signal.
+    pub fn drain_wake(&self) {
+        let mut buf = [0u8; 8];
+        // SAFETY: an 8-byte read from our non-blocking eventfd into a local buffer.
+        unsafe { libc::read(self.wake.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+    }
+
+    /// The connection, for clients of the same `wl_display` (the app's EGL).
+    pub fn connection(&self) -> &Connection {
+        &self.conn
     }
 
     /// Reads whatever the socket has without blocking and runs the handlers, queueing events.

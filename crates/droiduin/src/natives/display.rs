@@ -35,9 +35,10 @@ thread_local! {
 struct Conn {
     display: Display,
     up: Upcalls,
-    /// The Looper's `EventLoop` handle and the display fd's watch id in it.
+    /// The Looper's `EventLoop` handle and the display fd's and wake fd's watch ids in it.
     looper: jlong,
     watch: usize,
+    wake_watch: usize,
 }
 
 impl Conn {
@@ -47,6 +48,7 @@ impl Conn {
         // before the Looper quits and disposes of it.
         let lp = unsafe { event_loop(self.looper) };
         let _ = lp.remove_fd(self.watch);
+        let _ = lp.remove_fd(self.wake_watch);
         lp.set_before_wait(None);
     }
 }
@@ -435,16 +437,33 @@ extern "system" fn connect(mut env: JNIEnv, class: JClass, queue: JObject) -> jb
             return 0;
         }
     };
-    // ponytail: a WSI thread that reads the socket after this hook but before epoll_wait
-    // leaves our events queued until the next wake. Wake the Looper from the render thread
-    // if frames ever stall.
+    // App threads that read the socket for their surfaces signal the wake fd. ponytail: the
+    // render thread's GL WSI doesn't; if its reads ever stall frames, signal from there too.
+    let wake = display.wake_fd().as_raw_fd();
+    let wake_watch = match lp.add_fd(
+        wake,
+        libc::EPOLLIN as u32,
+        Box::new(|env, _| {
+            CONN.with_borrow(|c| c.as_ref().map(|c| c.display.drain_wake()));
+            pump(env, false)
+        }),
+    ) {
+        Ok(w) => w,
+        Err(e) => {
+            let _ = lp.remove_fd(watch);
+            eprintln!("E/droiduin: display: epoll registration failed: {e}");
+            return 0;
+        }
+    };
     lp.set_before_wait(Some(Box::new(|env, _| pump(env, false))));
+    super::egl::set_connection(display.connection().clone());
     clipboard::attach(Some(display.selection()));
     CONN.set(Some(Conn {
         display,
         up,
         looper,
         watch,
+        wake_watch,
     }));
     1
 }

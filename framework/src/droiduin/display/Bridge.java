@@ -90,6 +90,11 @@ final class Bridge {
         return -1;
     }
 
+    /** The id of the surface {@code root} draws into, or -1 (headless, or not shown). */
+    static int windowIdOf(ViewRoot root) {
+        return idOf(surfaceOf(root));
+    }
+
     private static Surface surfaceOf(ViewRoot root) {
         for (Surface s : sWindows) {
             if (s != null && s.root() == root) {

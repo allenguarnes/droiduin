@@ -1,0 +1,221 @@
+package android.view;
+
+import android.graphics.Canvas;
+import android.graphics.Rect;
+
+import droiduin.Internal;
+import droiduin.display.Subsurface;
+import droiduin.graphics.DisplayList;
+
+/**
+ * A buffer producer for a SurfaceView ({@code droiduin.display.Subsurface} natively: a
+ * Wayland subsurface, or memory when headless). Software drawing records into a
+ * {@link DisplayList} between {@link #lockCanvas} and {@link #unlockCanvasAndPost}, which
+ * replays it into the surface's next buffer and commits it on the calling thread; EGL window
+ * surfaces use the same native surface. Any thread may draw; the SurfaceView swaps the native
+ * surface in and out on the main thread without waiting for a draw in progress (that draw
+ * holds its own reference and lands on an unmapped surface).
+ */
+public class Surface implements android.os.Parcelable {
+    public static final int CHANGE_FRAME_RATE_ALWAYS = 1;
+    public static final int CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS = 0;
+    public static final android.os.Parcelable.Creator<android.view.Surface> CREATOR = null;
+    public static final int FRAME_RATE_COMPATIBILITY_DEFAULT = 0;
+    public static final int FRAME_RATE_COMPATIBILITY_FIXED_SOURCE = 1;
+    public static final int FRAME_RATE_COMPATIBILITY_GTE = 2;
+    public static final int ROTATION_0 = 0;
+    public static final int ROTATION_180 = 2;
+    public static final int ROTATION_270 = 3;
+    public static final int ROTATION_90 = 1;
+
+    private final Object mLock = new Object();
+    /** Native subsurface handle; 0 while invalid. */
+    private long mNative;
+    private int mWidth = 1;
+    private int mHeight = 1;
+    private final DisplayList mList = new DisplayList();
+    private Canvas mLockedCanvas;
+    private final Rect mDirty = new Rect();
+
+    /** An invalid surface; its SurfaceView gives it a native surface when it is created. */
+    Surface() {
+    }
+
+    public Surface(android.view.SurfaceControl p0) {
+        throw new droiduin.NotImplemented("android.view.Surface#<init>(android.view.SurfaceControl)");
+    }
+    public Surface(android.graphics.SurfaceTexture p0) {
+        throw new droiduin.NotImplemented("android.view.Surface#<init>(android.graphics.SurfaceTexture)");
+    }
+
+    /**
+     * Replaces the native surface (0: none) and its buffer size; the old one's reference is
+     * dropped. Main thread.
+     */
+    void setNative(long handle, int width, int height) {
+        long old;
+        synchronized (mLock) {
+            old = mNative;
+            mNative = handle;
+            mWidth = Math.max(1, width);
+            mHeight = Math.max(1, height);
+        }
+        if (old != 0 && old != handle) {
+            Subsurface.release(old);
+        }
+    }
+
+    /** New buffer size of the same native surface. */
+    void setSize(int width, int height) {
+        synchronized (mLock) {
+            mWidth = Math.max(1, width);
+            mHeight = Math.max(1, height);
+        }
+    }
+
+    /** The native surface handle, 0 while invalid (for EGL window surfaces). */
+    @Internal
+    public long nativeHandle() {
+        synchronized (mLock) {
+            return mNative;
+        }
+    }
+
+    public void clearFrameRate() {
+    }
+    public int describeContents() {
+        return 0;
+    }
+    public boolean isValid() {
+        synchronized (mLock) {
+            return mNative != 0;
+        }
+    }
+
+    /**
+     * A canvas for the next frame, clipped to {@code inOutDirty} when given. Pixels outside
+     * the dirty rect keep the previous frame; with no dirty rect, the whole frame must be
+     * drawn.
+     */
+    public android.graphics.Canvas lockCanvas(android.graphics.Rect inOutDirty) throws java.lang.IllegalArgumentException, android.view.Surface.OutOfResourcesException {
+        synchronized (mLock) {
+            if (mNative == 0) {
+                throw new IllegalStateException("Surface has already been released.");
+            }
+            if (mLockedCanvas != null) {
+                throw new IllegalArgumentException("Surface was already locked");
+            }
+            Canvas c = mList.beginRecording(mWidth, mHeight);
+            if (inOutDirty != null && !inOutDirty.isEmpty()
+                    && mDirty.setIntersect(inOutDirty, new Rect(0, 0, mWidth, mHeight))) {
+                inOutDirty.set(mDirty);
+                c.clipRect(mDirty);
+            } else {
+                mDirty.setEmpty();
+                if (inOutDirty != null) {
+                    inOutDirty.set(0, 0, mWidth, mHeight);
+                }
+            }
+            mLockedCanvas = c;
+            return c;
+        }
+    }
+    public android.graphics.Canvas lockHardwareCanvas() {
+        return lockCanvas(null);
+    }
+    public void readFromParcel(android.os.Parcel p0) {
+        throw new droiduin.NotImplemented("android.view.Surface#readFromParcel(android.os.Parcel)");
+    }
+    public void release() {
+        setNative(0, mWidth, mHeight);
+    }
+    public void setFrameRate(android.view.Surface.FrameRateParams p0) {
+    }
+    public void setFrameRate(float p0, int p1, int p2) {
+    }
+    public void setFrameRate(float p0, int p1) {
+    }
+    @Deprecated public void unlockCanvas(android.graphics.Canvas canvas) {
+        unlockCanvasAndPost(canvas);
+    }
+
+    /** Replays the frame drawn into {@code canvas} into the surface and shows it. */
+    public void unlockCanvasAndPost(android.graphics.Canvas canvas) {
+        long picture;
+        long handle;
+        int l, t, r, b;
+        synchronized (mLock) {
+            if (canvas == null || canvas != mLockedCanvas) {
+                throw new IllegalArgumentException("canvas object must be the same instance that "
+                        + "was previously returned by lockCanvas");
+            }
+            mLockedCanvas = null;
+            mList.endRecording();
+            picture = mList.recordPicture();
+            handle = mNative != 0 ? Subsurface.retain(mNative) : 0;
+            l = mDirty.left;
+            t = mDirty.top;
+            r = mDirty.right;
+            b = mDirty.bottom;
+        }
+        if (handle == 0) {
+            DisplayList.freePicture(picture);
+            return;
+        }
+        try {
+            Subsurface.post(handle, picture, l, t, r, b);
+        } finally {
+            Subsurface.release(handle);
+        }
+    }
+    public void writeToParcel(android.os.Parcel p0, int p1) {
+        throw new droiduin.NotImplemented("android.view.Surface#writeToParcel(android.os.Parcel,int)");
+    }
+
+    @Override
+    public String toString() {
+        return "Surface(native=0x" + Long.toHexString(nativeHandle()) + ")";
+    }
+    public static class FrameRateParams {
+        public static final android.view.Surface.FrameRateParams IGNORE = null;
+        FrameRateParams() {
+        }
+        public int getChangeFrameRateStrategy() {
+            throw new droiduin.NotImplemented("android.view.Surface.FrameRateParams#getChangeFrameRateStrategy()");
+        }
+        public float getDesiredMaxRate() {
+            throw new droiduin.NotImplemented("android.view.Surface.FrameRateParams#getDesiredMaxRate()");
+        }
+        public float getDesiredMinRate() {
+            throw new droiduin.NotImplemented("android.view.Surface.FrameRateParams#getDesiredMinRate()");
+        }
+        public float getFixedSourceRate() {
+            throw new droiduin.NotImplemented("android.view.Surface.FrameRateParams#getFixedSourceRate()");
+        }
+        public static final class Builder {
+            public Builder() {
+                throw new droiduin.NotImplemented("android.view.Surface.FrameRateParams.Builder#<init>()");
+            }
+            public android.view.Surface.FrameRateParams build() {
+                throw new droiduin.NotImplemented("android.view.Surface.FrameRateParams.Builder#build()");
+            }
+            public android.view.Surface.FrameRateParams.Builder setChangeFrameRateStrategy(int p0) {
+                throw new droiduin.NotImplemented("android.view.Surface.FrameRateParams.Builder#setChangeFrameRateStrategy(int)");
+            }
+            public android.view.Surface.FrameRateParams.Builder setDesiredRateRange(float p0, float p1) {
+                throw new droiduin.NotImplemented("android.view.Surface.FrameRateParams.Builder#setDesiredRateRange(float,float)");
+            }
+            public android.view.Surface.FrameRateParams.Builder setFixedSourceRate(float p0) {
+                throw new droiduin.NotImplemented("android.view.Surface.FrameRateParams.Builder#setFixedSourceRate(float)");
+            }
+        }
+    }
+    public static class OutOfResourcesException extends java.lang.RuntimeException {
+        public OutOfResourcesException() {
+            super();
+        }
+        public OutOfResourcesException(String p0) {
+            super(p0);
+        }
+    }
+}

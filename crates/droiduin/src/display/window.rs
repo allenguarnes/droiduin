@@ -306,7 +306,7 @@ impl State {
 }
 
 /// A px coordinate (which may be negative) in logical units, rounded toward zero.
-fn px_to_logical_signed(px: i32, scale_120: u32) -> i32 {
+pub(super) fn px_to_logical_signed(px: i32, scale_120: u32) -> i32 {
     (px as i64 * SCALE_DENOM as i64 / scale_120.max(1) as i64) as i32
 }
 

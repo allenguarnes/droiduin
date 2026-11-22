@@ -4,12 +4,14 @@
 mod clipboard;
 mod dex_loader;
 mod display;
+mod egl;
 mod graphics;
 mod message_queue;
 mod notifications;
 mod resources;
 mod settings;
 mod sqlite;
+mod surface;
 
 use std::{ffi::c_void, ptr};
 
@@ -20,12 +22,14 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     clipboard::register(env)?;
     dex_loader::register(env)?;
     display::register(env)?;
+    egl::register(env)?;
     graphics::register(env)?;
     message_queue::register(env)?;
     notifications::register(env)?;
     resources::register(env)?;
     settings::register(env)?;
     sqlite::register(env)?;
+    surface::register(env)?;
     env.register_native_methods(
         "droiduin/Native",
         &[NativeMethod {
