@@ -33,6 +33,7 @@ import android.graphics.Typeface;
 import android.graphics.fonts.Font;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
+import android.os.AsyncTask;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
@@ -58,6 +59,7 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.concurrent.CountDownLatch;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -68,7 +70,7 @@ import org.xmlpull.v1.XmlPullParser;
 
 /**
  * Exercises startup plumbing, one log line per area, then framework loaders (load, restart,
- * destroy), then broadcasts, then finishes.
+ * destroy), then AsyncTasks, then broadcasts, then finishes.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Plumbing";
@@ -345,7 +347,7 @@ public class MainActivity extends Activity {
                                 getLoaderManager().destroyLoader(1);
                                 Log.d(TAG, "loader destroyed get=" + getLoaderManager()
                                         .getLoader(1) + " reset=" + loader.isReset());
-                                broadcasts();
+                                asyncTasks();
                             }
                         });
                     }
@@ -462,6 +464,85 @@ public class MainActivity extends Activity {
         } catch (IOException | InterruptedException e) {
             throw new RuntimeException(e);
         }
+    // ---- AsyncTask ----
+
+    private static boolean onMain() {
+        return Looper.myLooper() == Looper.getMainLooper();
+    }
+
+    /**
+     * A serial task: pre-execute, two progress updates and the result arrive on the main thread
+     * in order. Then a parallel task cancelled while it runs gets onCancelled, not the result.
+     * Then broadcasts.
+     */
+    private void asyncTasks() {
+        final AsyncTask<String, Integer, String> task = new AsyncTask<String, Integer, String>() {
+            @Override
+            protected void onPreExecute() {
+                Log.d(TAG, "async pre main=" + onMain());
+            }
+
+            @Override
+            protected String doInBackground(String... params) {
+                publishProgress(1);
+                publishProgress(2);
+                return params[0] + "@" + (onMain() ? "main" : "background");
+            }
+
+            @Override
+            protected void onProgressUpdate(Integer... values) {
+                Log.d(TAG, "async progress " + values[0] + " main=" + onMain());
+            }
+
+            @Override
+            protected void onPostExecute(String result) {
+                String got;
+                try {
+                    got = get();
+                } catch (Exception e) {
+                    got = e.toString();
+                }
+                Log.d(TAG, "async post " + result + " main=" + onMain() + " status="
+                        + getStatus() + " get=" + got);
+                mHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        cancelledTask();
+                    }
+                });
+            }
+        };
+        task.execute("work");
+    }
+
+    private void cancelledTask() {
+        final CountDownLatch release = new CountDownLatch(1);
+        final AsyncTask<Void, Void, String> task = new AsyncTask<Void, Void, String>() {
+            @Override
+            protected String doInBackground(Void... params) {
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return "late";
+            }
+
+            @Override
+            protected void onPostExecute(String result) {
+                Log.d(TAG, "async cancelled task delivered " + result);
+            }
+
+            @Override
+            protected void onCancelled(String result) {
+                Log.d(TAG, "async cancelled main=" + onMain() + " isCancelled=" + isCancelled());
+                broadcasts();
+            }
+        };
+        task.executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR);
+        boolean cancelled = task.cancel(false);
+        release.countDown();
+        Log.d(TAG, "async cancel=" + cancelled + " again=" + task.cancel(false));
     }
 
     // ---- shortcuts ----

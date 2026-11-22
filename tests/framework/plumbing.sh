@@ -8,7 +8,9 @@
 # inert Wi-Fi service, device-protected storage, PackageManager flags, Intent.parseIntent,
 # dynamic shortcuts (ShortcutManager), install-time permissions (manifest requests granted,
 # others denied; requestPermissions results posted on the main thread), a framework AsyncTaskLoader through the Activity's
-# LoaderManager (loads off the main thread, delivers on it; restart, destroy), IntentFilter
+# LoaderManager (loads off the main thread, delivers on it; restart, destroy), AsyncTask
+# (pre-execute, progress and result on the main thread in order; cancel while running),
+# IntentFilter
 # matching, assets (merged listing, streams, a pool thread, openFd on a stored entry and the
 # compressed-entry error), raw resources (openRawResource, android.resource URIs), a font
 # asset (createFromAsset measured in a TextView against Roboto, cached, styled, Font.Builder),
@@ -60,6 +62,12 @@ D/Plumbing: loader 1 finished first@background onMain=true started=true
 D/Plumbing: loader 1 finished second@background onMain=true started=true
 D/Plumbing: loader 1 reset
 D/Plumbing: loader destroyed get=null reset=true
+D/Plumbing: async pre main=true
+D/Plumbing: async progress 1 main=true
+D/Plumbing: async progress 2 main=true
+D/Plumbing: async post work@background main=true status=RUNNING get=work@background
+D/Plumbing: async cancel=true again=false
+D/Plumbing: async cancelled main=true isCancelled=true
 D/Plumbing: filter text=true image=-1 action=-3
 D/Plumbing: sent
 D/Plumbing: recv r2 A ordered=false

@@ -116,11 +116,15 @@ public class Process {
     public static final void sendSignal(int p0, int p1) {
         throw new droiduin.NotImplemented("android.os.Process#sendSignal(int,int)");
     }
-    public static final void setThreadPriority(int p0, int p1) throws java.lang.IllegalArgumentException, java.lang.SecurityException {
-        throw new droiduin.NotImplemented("android.os.Process#setThreadPriority(int,int)");
+    // ponytail: priorities are accepted and ignored (all app threads share the host default);
+    // map to setpriority(2) through a native if scheduling ever matters.
+    public static final void setThreadPriority(int tid, int priority) throws java.lang.IllegalArgumentException, java.lang.SecurityException {
+        if (priority < THREAD_PRIORITY_URGENT_AUDIO - 1 || priority > THREAD_PRIORITY_LOWEST) {
+            throw new IllegalArgumentException("priority " + priority);
+        }
     }
-    public static final void setThreadPriority(int p0) throws java.lang.IllegalArgumentException, java.lang.SecurityException {
-        throw new droiduin.NotImplemented("android.os.Process#setThreadPriority(int)");
+    public static final void setThreadPriority(int priority) throws java.lang.IllegalArgumentException, java.lang.SecurityException {
+        setThreadPriority(0, priority);
     }
     @Deprecated public static final boolean supportsProcesses() {
         throw new droiduin.NotImplemented("android.os.Process#supportsProcesses()");

@@ -148,13 +148,6 @@ public abstract class AsyncTaskLoader<D> extends Loader<D> {
         }
     }
 
-    /** Loads run here (AOSP: {@code AsyncTask.THREAD_POOL_EXECUTOR}). */
-    private static final Executor DEFAULT_EXECUTOR = java.util.concurrent.Executors
-            .newCachedThreadPool(r -> {
-                Thread thread = new Thread(r, "AsyncTaskLoader");
-                thread.setDaemon(true);
-                return thread;
-            });
     private static final Handler sMainHandler = new Handler(Looper.getMainLooper());
 
     private final Executor mExecutor;
@@ -167,7 +160,7 @@ public abstract class AsyncTaskLoader<D> extends Loader<D> {
     Handler mHandler;
 
     public AsyncTaskLoader(Context context) {
-        this(context, DEFAULT_EXECUTOR);
+        this(context, android.os.AsyncTask.THREAD_POOL_EXECUTOR);
     }
 
     /** {@hide} */
