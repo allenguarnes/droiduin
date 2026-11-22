@@ -233,15 +233,9 @@ impl Ctx<'_> {
                 array,
                 index,
             } => {
+                // On a null array, any category of the kind.
                 let v = self.elem(f, *kind, *array, *index)?;
-                // A null array always throws: accept either category of the kind.
-                let null = f[*array as usize].ref_type == Some(RefType::Null);
-                let m = match kind {
-                    MemberKind::Int if null => INT | FLOAT,
-                    MemberKind::Wide if null => WIDE,
-                    _ => v.cats,
-                };
-                need(f, *src, m)?;
+                need(f, *src, v.cats)?;
             }
             InstanceGet {
                 dst,
@@ -439,6 +433,11 @@ pub fn infer(
     };
     w.flow(0, &cur);
 
+    // Instructions whose latest visit failed, with the message. A visit before the fixpoint
+    // can see a state no path ends in (`null` not yet joined with an array type), so an
+    // error counts only if it still stands when the worklist is empty; a failed visit flows
+    // nothing on.
+    let mut failed: Vec<(usize, String)> = Vec::new();
     while let Some(i) = w.list.pop() {
         w.queued[i] = false;
         let (addr, insn) = &insns[i];
@@ -471,9 +470,21 @@ pub fn infer(
             _ => None,
         };
 
-        cur[n] = ctx
-            .step(i, *addr, insn, &mut cur[..regs], result)
-            .map_err(|m| fail(*addr, m))?;
+        match ctx.step(i, *addr, insn, &mut cur[..regs], result) {
+            Ok(v) => {
+                cur[n] = v;
+                if !failed.is_empty() {
+                    failed.retain(|f| f.0 != i);
+                }
+            }
+            Err(m) => {
+                match failed.iter_mut().find(|f| f.0 == i) {
+                    Some(f) => f.1 = m,
+                    None => failed.push((i, m)),
+                }
+                continue;
+            }
+        }
         match inits {
             Some(RefType::Uninit(_)) => to_handlers(&mut w, &cur),
             Some(RefType::UninitThis) if ctor => {
@@ -502,6 +513,9 @@ pub fn infer(
             }
             w.flow(i + 1, &cur);
         }
+    }
+    if let Some((i, m)) = failed.into_iter().min_by_key(|f| f.0) {
+        return Err(fail(insns[i].0, m));
     }
     Ok(MethodTypes {
         regs: n,

@@ -160,6 +160,14 @@ impl<'a> Translator<'a> {
         }
     }
 
+    /// Whether the class named `internal_name` is an interface, as [`Self::is_interface`].
+    fn is_interface_named(&self, internal_name: &str) -> bool {
+        match self.def_named(internal_name) {
+            Some(def) => def.access & access::INTERFACE != 0,
+            None => self.app.info.kind(internal_name) == ClassKind::Interface,
+        }
+    }
+
     /// What dex type `ty` is at run time ([`ClassKind::Class`] for arrays and primitives):
     /// [`ClassInfo`] tells whether it can be loaded, its class def (if this dex defines it)
     /// whether it is an interface.

@@ -18,7 +18,8 @@
 //!   exception, then jumps to the handler instruction, so a handler that is also
 //!   a branch target sees an empty stack. See [`exceptions`].
 //! - **Size:** a method over the JVM's 64 KB code limit is split into chained
-//!   parts where no control flow crosses ([`split`]).
+//!   parts where no control flow crosses ([`split`]); big `fill-array-data` tables are
+//!   string constants copied in at run time ([`fill`]).
 //! - **Frames** ([`frames`]) are registered after the whole method is emitted, at
 //!   every instruction the type checker needs one: branch and switch targets,
 //!   code after an unconditional transfer, handler instructions, trampolines.
@@ -30,6 +31,7 @@
 //!   never matches it). Field types and signatures load nothing.
 
 mod exceptions;
+mod fill;
 mod frames;
 mod init;
 mod invoke;
@@ -105,9 +107,9 @@ pub(crate) fn method_code(
     // then needs a frame. Rare, so only then rebuild with one after every branch.
     // Over 64 KB, the method is split into parts.
     let mut layout = None;
-    match body.emit(cf, buf, false, None, &mut layout) {
+    match body.emit(cf, buf, false, None, &mut layout, None) {
         Err((_, e)) if e.0.contains("widened to goto_w") => {
-            body.emit(cf, buf, true, None, &mut layout)
+            body.emit(cf, buf, true, None, &mut layout, None)
         }
         Err((at, e)) if e.0.contains(split::TOO_LONG) => match layout {
             Some(layout) => split::emit_parts(&body, cf, buf, &layout),
@@ -166,8 +168,9 @@ enum Emitted {
 impl Body<'_> {
     /// Emits the method, or with `part`, one part of it (see [`split`]). `cond_frames`
     /// registers a frame after every conditional branch. Leaves the final slot map in
-    /// `layout`, also when the code turns out too long. Errors carry the address of the
-    /// failing instruction, if any.
+    /// `layout`, also when the code turns out too long. With `touched`, records there the
+    /// slots the instructions read and write. Errors carry the address of the failing
+    /// instruction, if any.
     fn emit(
         &self,
         cf: &mut ClassFile,
@@ -175,6 +178,7 @@ impl Body<'_> {
         cond_frames: bool,
         part: Option<&split::Part>,
         layout: &mut Option<Locals>,
+        touched: Option<&mut split::Touched>,
     ) -> std::result::Result<Code, (Option<Addr>, Error)> {
         let (dex, code, insns) = (self.t.dex, self.code, self.insns);
         let mut c = cf.code();
@@ -198,6 +202,8 @@ impl Body<'_> {
             ret: cat_of_desc(&dex.type_desc(proto.return_type)),
             ret_ty: proto.return_type,
             split: None,
+            touched,
+            carrier: None,
             store_at: vec![None; insns.len()],
             news: Vec::new(),
             ends: false,
@@ -208,7 +214,7 @@ impl Body<'_> {
         let range = match part {
             Some(p) => {
                 g.locals = p.layout.clone();
-                p.enter(&mut g.c);
+                g.carrier = p.enter(&mut g.c, &mut g.locals);
                 p.range.clone()
             }
             None => {
@@ -277,6 +283,11 @@ struct Gen<'a, 'c> {
     ret_ty: u32,
     /// The instruction being emitted, while it can throw and has stored nothing yet.
     split: Option<usize>,
+    /// Where to record the slots instructions read and write.
+    touched: Option<&'c mut split::Touched>,
+    /// In a part entered through a carrier (see [`split`]): the slots it touches, the only
+    /// ones its frames declare, and the carrier's slot.
+    carrier: Option<(&'c [bool], u16)>,
     /// Per instruction: a label bound before its first store, which ends its try ranges.
     store_at: Vec<Option<Label>>,
     /// `(new-instance address, label at its `new`)`, by address.
@@ -291,6 +302,9 @@ struct Gen<'a, 'c> {
 impl Gen<'_, '_> {
     fn load(&mut self, cat: u8, r: Reg) {
         let s = self.locals.slot(r, cat);
+        if let Some(t) = &mut self.touched {
+            t.mark(s, false);
+        }
         self.c.load(jt(cat), s);
     }
 
@@ -301,6 +315,9 @@ impl Gen<'_, '_> {
             self.store_at[i] = Some(l);
         }
         let s = self.locals.slot(r, cat);
+        if let Some(t) = &mut self.touched {
+            t.mark(s, true);
+        }
         self.c.store(jt(cat), s);
     }
 
@@ -734,6 +751,10 @@ impl Gen<'_, '_> {
                 if *op == LitOp::Add && dst == src && i16::try_from(*lit).is_ok() {
                     if self.post(i, *dst) & INT != 0 {
                         let s = self.locals.slot(*dst, INT);
+                        if let Some(t) = &mut self.touched {
+                            t.mark(s, false);
+                            t.mark(s, true);
+                        }
                         self.c.iinc(s, *lit as i16);
                     }
                     return Ok(Emitted::Falls);
@@ -813,54 +834,6 @@ impl Gen<'_, '_> {
             _ => self.c.putfield(owner, &name, &desc),
         }
         cat_of_desc(&desc)
-    }
-
-    fn fill_array_data(&mut self, pre: &[RegType], array: Reg, w: u16, data: &[u8]) -> Result<()> {
-        // ponytail: unrolled, hits the 64 KB method limit on huge tables; move to a static data decode helper if the corpus shows it
-        let t = Self::ref_type(pre, array);
-        let desc = match t {
-            RefType::Null => {
-                self.throw_null();
-                return Ok(());
-            }
-            RefType::Known(id) => self.types.desc(self.dex, id),
-            _ => "".into(),
-        };
-        let Some(elem) = desc.strip_prefix('[').map(jtype_of_desc) else {
-            return Err(Error(format!(
-                "fill-array-data on v{array} of type {t:?} {desc}"
-            )));
-        };
-        let ok = match elem {
-            JType::Boolean | JType::Byte => w == 1,
-            JType::Char | JType::Short => w == 2,
-            JType::Int | JType::Float => w == 4,
-            JType::Long | JType::Double => w == 8,
-            JType::Ref => false,
-        };
-        if !ok {
-            return Err(Error(format!(
-                "fill-array-data width {w} for {elem:?} elements"
-            )));
-        }
-        for (k, e) in data.chunks_exact(w as usize).enumerate() {
-            let mut b = [0u8; 8];
-            b[..e.len()].copy_from_slice(e);
-            let v = u64::from_le_bytes(b);
-            self.load(REF, array);
-            self.c.iconst(k as i32);
-            match elem {
-                JType::Boolean | JType::Byte => self.c.iconst(v as u8 as i8 as i32),
-                JType::Char => self.c.iconst(v as u16 as i32),
-                JType::Short => self.c.iconst(v as u16 as i16 as i32),
-                JType::Int => self.c.iconst(v as u32 as i32),
-                JType::Float => self.c.fconst(f32::from_bits(v as u32)),
-                JType::Long => self.c.lconst(v as i64),
-                _ => self.c.dconst(f64::from_bits(v)),
-            }
-            self.c.array_store(elem);
-        }
-        Ok(())
     }
 }
 
