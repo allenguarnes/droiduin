@@ -5,8 +5,11 @@
 //! It only ever talks to the cage it spawned; see `cage.rs`.
 //!
 //! ```text
-//! wl-inject [--size WxH] [--scale S] [--script FILE | --step CMD...] [--log FILE] -- APP...
+//! wl-inject [--size WxH] [--scale S] [--renderer R] [--script FILE | --step CMD...] [--log FILE] -- APP...
 //! ```
+//!
+//! cage renders with pixman (CPU) unless `--renderer` names another wlroots renderer:
+//! `gles2` or `vulkan` run cage's headless output on the GPU, so it accepts dmabufs.
 
 mod cage;
 mod keymap;
@@ -23,11 +26,12 @@ use cage::Cage;
 use script::{Button, Step};
 use session::Session;
 
-const USAGE: &str = "usage: wl-inject [--size WxH] [--scale S] [--script FILE | --step CMD...] [--log FILE] -- APP...";
+const USAGE: &str = "usage: wl-inject [--size WxH] [--scale S] [--renderer pixman|gles2|vulkan] [--script FILE | --step CMD...] [--log FILE] -- APP...";
 
 struct Args {
     size: Option<(i32, i32)>,
     scale: Option<f64>,
+    renderer: &'static str,
     script: String,
     log: Option<PathBuf>,
     app: Vec<String>,
@@ -37,6 +41,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut a = Args {
         size: None,
         scale: None,
+        renderer: "pixman",
         script: String::new(),
         log: None,
         app: Vec::new(),
@@ -55,6 +60,13 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 ));
             }
             "--scale" => a.scale = Some(value()?.parse().map_err(|_| "bad --scale")?),
+            "--renderer" => {
+                let v = value()?;
+                a.renderer = ["pixman", "gles2", "vulkan"]
+                    .into_iter()
+                    .find(|r| *r == v)
+                    .ok_or_else(|| format!("bad --renderer {v} (pixman, gles2 or vulkan)"))?;
+            }
             "--script" => script_file = Some(value()?),
             "--step" => {
                 a.script.push_str(&value()?);
@@ -99,7 +111,7 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let args = parse_args(std::env::args().skip(1))?;
     let steps = script::parse(&args.script)?;
-    let cage = Cage::spawn(&args.app, args.log.as_deref())?;
+    let cage = Cage::spawn(&args.app, args.renderer, args.log.as_deref())?;
     let mut s = Session::start(cage, args.size, args.scale)?;
     for line in &steps {
         eprintln!("wl-inject: {}", line.text);

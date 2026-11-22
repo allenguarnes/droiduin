@@ -480,26 +480,46 @@ impl Session {
         }
         let mut raw = vec![0; len];
         file.read_exact_at(&mut raw, 0).map_err(|e| e.to_string())?;
-        // Little-endian 32-bit formats: byte order is B,G,R,A or R,G,B,A.
-        let (r, b) = match format {
-            wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 => (2, 0),
-            wl_shm::Format::Abgr8888 | wl_shm::Format::Xbgr8888 => (0, 2),
-            f => return Err(format!("unsupported screencopy format {f:?}")),
-        };
-        let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
-        for y in 0..height as usize {
-            let src_y = if self.state.frame.y_invert {
-                height as usize - 1 - y
-            } else {
-                y
-            };
-            let row = &raw[src_y * stride as usize..][..width as usize * 4];
-            for px in row.as_chunks::<4>().0 {
-                rgb.extend_from_slice(&[px[r], px[1], px[b]]);
-            }
-        }
+        let rgb = to_rgb(
+            &raw,
+            format,
+            width,
+            height,
+            stride,
+            self.state.frame.y_invert,
+        )?;
         Ok(Image { width, height, rgb })
     }
+}
+
+/// A screencopy buffer as top-down RGB rows.
+fn to_rgb(
+    raw: &[u8],
+    format: wl_shm::Format,
+    width: u32,
+    height: u32,
+    stride: u32,
+    y_invert: bool,
+) -> Result<Vec<u8>, String> {
+    // Bytes per pixel and the offsets of R, G, B: DRM formats name the channels of a
+    // little-endian word, so XRGB8888 is B,G,R,X in memory and BGR888 is R,G,B.
+    let (bpp, [r, g, b]) = match format {
+        wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 => (4, [2, 1, 0]),
+        wl_shm::Format::Abgr8888 | wl_shm::Format::Xbgr8888 => (4, [0, 1, 2]),
+        wl_shm::Format::Bgr888 => (3, [0, 1, 2]),
+        wl_shm::Format::Rgb888 => (3, [2, 1, 0]),
+        f => return Err(format!("unsupported screencopy format {f:?}")),
+    };
+    let (width, height) = (width as usize, height as usize);
+    let mut rgb = Vec::with_capacity(width * height * 3);
+    for y in 0..height {
+        let src_y = if y_invert { height - 1 - y } else { y };
+        let row = &raw[src_y * stride as usize..][..width * bpp];
+        for px in row.chunks_exact(bpp) {
+            rgb.extend_from_slice(&[px[r], px[g], px[b]]);
+        }
+    }
+    Ok(rgb)
 }
 
 fn memfd(name: &str) -> Result<File, String> {
@@ -692,3 +712,30 @@ delegate_noop!(State: ZwpVirtualKeyboardManagerV1);
 delegate_noop!(State: ZwpVirtualKeyboardV1);
 delegate_noop!(State: ignore ZwlrOutputModeV1);
 delegate_noop!(State: ZwlrOutputConfigurationHeadV1);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screencopy_formats_become_rgb() {
+        // One red pixel then one blue one, rows padded to 8 bytes; the 24-bit formats pad too.
+        let xrgb = [0, 0, 255, 0, 255, 0, 0, 0];
+        let bgr = [255, 0, 0, 0, 0, 255, 0, 0];
+        let want = [255, 0, 0, 0, 0, 255];
+        assert_eq!(
+            to_rgb(&xrgb, wl_shm::Format::Xrgb8888, 2, 1, 8, false).unwrap(),
+            want
+        );
+        assert_eq!(
+            to_rgb(&bgr, wl_shm::Format::Bgr888, 2, 1, 8, false).unwrap(),
+            want
+        );
+        // Two rows, bottom-up.
+        let two = [255, 0, 0, 0, 0, 255];
+        assert_eq!(
+            to_rgb(&two, wl_shm::Format::Rgb888, 1, 2, 3, true).unwrap(),
+            [255, 0, 0, 0, 0, 255]
+        );
+    }
+}

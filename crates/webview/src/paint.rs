@@ -1,6 +1,8 @@
 //! A view's frames on their way to the app: CEF's `OnPaint` pixels go into a private mirror,
-//! and changed rectangles are copied from it into the shared memfd the app reads, one frame
-//! at a time (the next only after the app acknowledged the last; see `protocol`).
+//! and from it into a free slot of the shared memfd the app draws from (see `protocol`: the
+//! app owns a slot from its frame until it releases it). Each slot remembers the rectangle it
+//! lacks, everything changed since it was last written, so writing a reused slot copies only
+//! that. With every slot lent out, changes wait in the mirror until a release.
 //!
 //! A popup widget (a `<select>` list) is painted by Chromium separately from the view. Its
 //! pixels are kept beside the mirror and drawn over it on the way into the shared buffer, so
@@ -16,6 +18,9 @@ use rustix::{
     fs::{MemfdFlags, ftruncate, memfd_create},
     mm::{MapFlags, ProtFlags, mmap, munmap},
 };
+use webview::protocol::FRAME_SLOTS;
+
+const SLOTS: usize = FRAME_SLOTS as usize;
 
 /// A rectangle in pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,6 +43,10 @@ impl Rect {
             w: right - x,
             h: bottom - y,
         }
+    }
+
+    fn area(r: Option<Rect>) -> u64 {
+        r.map_or(0, |r| u64::from(r.w) * u64::from(r.h))
     }
 
     fn intersect(self, o: Rect) -> Rect {
@@ -66,7 +75,7 @@ impl Rect {
     }
 }
 
-/// A shared, mapped memfd of BGRA pixels.
+/// A shared, mapped memfd of [`SLOTS`] BGRA frames.
 pub struct Shm {
     fd: OwnedFd,
     ptr: NonNull<u8>,
@@ -98,9 +107,11 @@ impl Shm {
         })
     }
 
-    fn bytes(&mut self) -> &mut [u8] {
-        // SAFETY: `len` mapped bytes, borrowed mutably through `self`.
-        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
+    /// Frame `slot`'s bytes.
+    fn slot(&mut self, slot: usize) -> &mut [u8] {
+        let len = self.len / SLOTS;
+        // SAFETY: `len` bytes within the mapping, borrowed mutably through `self`.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr().add(slot * len), len) }
     }
 
     pub fn fd(&self) -> BorrowedFd<'_> {
@@ -115,11 +126,20 @@ impl Drop for Shm {
     }
 }
 
+/// A frame [`Frames::flush`] wrote: its slot, the rectangle changed since the previous
+/// frame, and its number.
+#[derive(Debug, PartialEq)]
+pub struct Sent {
+    pub slot: u32,
+    pub rect: Rect,
+    pub seq: u64,
+}
+
 /// What [`Frames::flush`] produced for the app.
 pub enum Output<'a> {
-    /// A new buffer (send its fd first), then the frame.
-    Buffer(&'a Shm, u32, u32, Rect, u64),
-    Frame(Rect, u64),
+    /// A new buffer (send its fd first): its generation and size, then the frame.
+    Buffer(&'a Shm, u32, u32, u32, Sent),
+    Frame(Sent),
 }
 
 /// A shown popup: where it sits in the view, and its pixels once painted.
@@ -148,11 +168,16 @@ pub struct Frames {
     height: u32,
     mirror: Vec<u8>,
     shm: Option<Shm>,
+    /// The buffer's generation: releases for older ones are ignored.
+    generation: u32,
     /// The shared buffer is new and the app has not been told yet.
     new_buffer: bool,
+    /// Changed since the last frame sent.
     dirty: Option<Rect>,
-    /// A frame was sent and not yet acknowledged.
-    in_flight: bool,
+    /// Per slot: where it differs from the mirror (with the popup on top).
+    stale: [Option<Rect>; SLOTS],
+    /// Per slot: the app owns it.
+    lent: [bool; SLOTS],
     seq: u64,
     popup: Option<Popup>,
 }
@@ -170,6 +195,7 @@ impl Frames {
             self.mirror = vec![0; stride * height as usize];
             self.shm = None;
             self.dirty = None;
+            self.stale = [None; SLOTS];
             let all = Rect {
                 x: 0,
                 y: 0,
@@ -231,45 +257,72 @@ impl Frames {
         if r.w == 0 || r.h == 0 {
             return;
         }
-        self.dirty = Some(self.dirty.map_or(r, |d| d.union(r)));
-    }
-
-    /// The app finished copying the last frame.
-    pub fn ack(&mut self) {
-        self.in_flight = false;
-    }
-
-    /// Copies the changed pixels into the shared buffer if the app is not reading it, and
-    /// says what to send. `None` when there is nothing to send now.
-    pub fn flush(&mut self) -> rustix::io::Result<Option<Output<'_>>> {
-        if self.in_flight {
-            return Ok(None);
+        for d in std::iter::once(&mut self.dirty).chain(&mut self.stale) {
+            *d = Some(d.map_or(r, |d| d.union(r)));
         }
-        let Some(dirty) = self.dirty.take() else {
+    }
+
+    /// The app released slot `slot` of buffer `generation`; true if it was this buffer's.
+    pub fn release(&mut self, generation: u32, slot: u32) -> bool {
+        let ours = generation == self.generation && (slot as usize) < SLOTS;
+        if ours {
+            self.lent[slot as usize] = false;
+        }
+        ours
+    }
+
+    /// Brings a free slot up to date and lends it to the app, saying what to send. `None`
+    /// when nothing changed or every slot is lent out.
+    pub fn flush(&mut self) -> rustix::io::Result<Option<Output<'_>>> {
+        let Some(dirty) = self.dirty else {
             return Ok(None);
         };
         if self.shm.is_none() {
-            self.shm = Some(Shm::new(self.mirror.len().max(1))?);
+            self.shm = Some(Shm::new(self.mirror.len().max(1) * SLOTS)?);
+            self.generation = self.generation.wrapping_add(1);
             self.new_buffer = true;
+            self.lent = [false; SLOTS];
+            let all = Rect {
+                x: 0,
+                y: 0,
+                w: self.width,
+                h: self.height,
+            };
+            self.stale = [Some(all); SLOTS];
         }
+        // The free slot cheapest to bring up to date.
+        let Some(slot) = (0..SLOTS)
+            .filter(|&s| !self.lent[s])
+            .min_by_key(|&s| Rect::area(self.stale[s]))
+        else {
+            return Ok(None);
+        };
+        self.dirty = None;
         let stride = self.width as usize * 4;
-        let shm = self.shm.as_mut().expect("allocated above");
-        copy(&self.mirror, shm.bytes(), stride, dirty);
-        if let Some(popup) = &self.popup {
-            overlay(popup, shm.bytes(), stride, dirty);
+        let frame = self.shm.as_mut().expect("allocated above").slot(slot);
+        if let Some(r) = self.stale[slot].take() {
+            copy(&self.mirror, frame, stride, r);
+            if let Some(popup) = &self.popup {
+                overlay(popup, frame, stride, r);
+            }
         }
-        self.in_flight = true;
+        self.lent[slot] = true;
         self.seq += 1;
+        let sent = Sent {
+            slot: slot as u32,
+            rect: dirty,
+            seq: self.seq,
+        };
         Ok(Some(if std::mem::take(&mut self.new_buffer) {
             Output::Buffer(
                 self.shm.as_ref().expect("allocated above"),
+                self.generation,
                 self.width,
                 self.height,
-                dirty,
-                self.seq,
+                sent,
             )
         } else {
-            Output::Frame(dirty, self.seq)
+            Output::Frame(sent)
         }))
     }
 }
@@ -307,40 +360,91 @@ mod tests {
         Rect { x, y, w, h }
     }
 
+    /// The frame sent, checking that its slot shows the mirror (with the popup).
+    fn sent(f: &mut Frames) -> Option<Sent> {
+        let sent = match f.flush().unwrap()? {
+            Output::Buffer(.., sent) | Output::Frame(sent) => sent,
+        };
+        let mut want = f.mirror.clone();
+        let stride = f.width as usize * 4;
+        if let Some(p) = &f.popup {
+            let all = rect(0, 0, f.width, f.height);
+            overlay(p, &mut want, stride, all);
+        }
+        let slot = sent.slot as usize;
+        assert_eq!(f.shm.as_mut().unwrap().slot(slot), &want[..], "slot {slot}");
+        Some(sent)
+    }
+
+    /// A 4x4 frame of `px`, the rectangle `r` changed.
+    fn paint(f: &mut Frames, px: u8, r: Rect) {
+        let mut buf = f.mirror.clone();
+        buf.resize(64, 0);
+        for y in r.y..r.y + r.h {
+            for x in r.x..r.x + r.w {
+                buf[(y * 4 + x) as usize * 4] = px;
+            }
+        }
+        f.paint(&buf, 4, 4, &[r]);
+    }
+
     #[test]
-    fn waits_for_ack_and_coalesces_dirty_rects() {
+    fn frames_go_to_free_slots_until_released() {
         let mut f = Frames::default();
-        let mut px = vec![1u8; 4 * 4 * 4];
-        f.paint(&px, 4, 4, &[rect(0, 0, 1, 1)]);
-        match f.flush().unwrap() {
-            Some(Output::Buffer(shm, 4, 4, r, 1)) => {
-                assert_eq!(r, rect(0, 0, 4, 4));
-                assert_eq!(rustix::fs::fstat(shm.fd()).unwrap().st_size, 64);
+        f.paint(&[1; 64], 4, 4, &[]);
+        let first = match f.flush().unwrap() {
+            Some(Output::Buffer(shm, 1, 4, 4, sent)) => {
+                assert_eq!(rustix::fs::fstat(shm.fd()).unwrap().st_size, 64 * 3);
+                sent
             }
             _ => panic!("expected the first buffer"),
-        }
-        px[0] = 9;
-        f.paint(&px, 4, 4, &[rect(0, 0, 1, 1)]);
-        px[4 * 4 * 3 + 12] = 7;
-        f.paint(&px, 4, 4, &[rect(3, 3, 5, 5)]);
-        assert!(f.flush().unwrap().is_none(), "not acked yet");
-        f.ack();
-        match f.flush().unwrap() {
-            Some(Output::Frame(r, 2)) => assert_eq!(r, rect(0, 0, 4, 4)),
-            _ => panic!("expected one coalesced frame"),
-        }
-        let shm = f.shm.as_mut().unwrap().bytes();
-        assert_eq!((shm[0], shm[60], shm[1]), (9, 7, 1));
-        f.ack();
+        };
+        assert_eq!((first.rect, first.seq), (rect(0, 0, 4, 4), 1));
         assert!(f.flush().unwrap().is_none(), "nothing changed");
+        // Two more frames, each in a slot of its own, changing different pixels.
+        paint(&mut f, 2, rect(0, 0, 1, 1));
+        let second = sent(&mut f).unwrap();
+        paint(&mut f, 3, rect(3, 3, 1, 1));
+        paint(&mut f, 4, rect(2, 0, 1, 1));
+        let third = sent(&mut f).unwrap();
+        assert_eq!(third.rect, rect(2, 0, 2, 4));
+        let mut slots = [first.slot, second.slot, third.slot];
+        slots.sort();
+        assert_eq!(slots, [0, 1, 2]);
+        // Every slot is lent: the change waits for a release.
+        paint(&mut f, 5, rect(1, 1, 1, 1));
+        assert!(f.flush().unwrap().is_none());
+        assert!(!f.release(0, first.slot), "another generation");
+        assert!(f.flush().unwrap().is_none());
+        assert!(f.release(1, first.slot));
+        // The first slot catches up with everything since it was written (`sent` checks).
+        let fourth = sent(&mut f).unwrap();
+        assert_eq!(
+            (fourth.slot, fourth.rect, fourth.seq),
+            (first.slot, rect(1, 1, 1, 1), 4)
+        );
+    }
+
+    #[test]
+    fn the_cheapest_free_slot_is_reused() {
+        let mut f = Frames::default();
+        f.paint(&[1; 64], 4, 4, &[]);
+        let a = sent(&mut f).unwrap();
+        paint(&mut f, 2, rect(0, 0, 1, 1));
+        let b = sent(&mut f).unwrap();
+        f.release(1, a.slot);
+        f.release(1, b.slot);
+        // Then `b` lacks one pixel, `a` two and the third slot everything.
+        paint(&mut f, 3, rect(1, 0, 1, 1));
+        assert_eq!(sent(&mut f).unwrap().slot, b.slot);
     }
 
     #[test]
     fn the_popup_is_drawn_over_the_view_until_hidden() {
         let mut f = Frames::default();
         f.paint(&[1; 4 * 4 * 4], 4, 4, &[]);
-        f.flush().unwrap();
-        f.ack();
+        let first = sent(&mut f).unwrap();
+        f.release(1, first.slot);
         // At (2, 1), 3x2 px: the right column falls outside the view.
         f.place_popup(Some((2, 1)));
         assert!(
@@ -348,40 +452,54 @@ mod tests {
             "nothing to show before its first paint"
         );
         f.paint_popup(&[9; 3 * 2 * 4], 3, 2);
-        match f.flush().unwrap() {
-            Some(Output::Frame(r, _)) => assert_eq!(r, rect(2, 1, 2, 2)),
-            _ => panic!("expected the popup's frame"),
-        }
-        let px =
-            |f: &mut Frames, x: usize, y: usize| f.shm.as_mut().unwrap().bytes()[(y * 4 + x) * 4];
+        let shown = sent(&mut f).unwrap();
+        assert_eq!(shown.rect, rect(2, 1, 2, 2));
+        let px = |f: &mut Frames, slot: u32, x: usize, y: usize| {
+            f.shm.as_mut().unwrap().slot(slot as usize)[(y * 4 + x) * 4]
+        };
         assert_eq!(
-            (px(&mut f, 2, 1), px(&mut f, 3, 2), px(&mut f, 1, 1)),
-            (9, 9, 1)
+            (px(&mut f, shown.slot, 2, 1), px(&mut f, shown.slot, 3, 2)),
+            (9, 9)
         );
-        f.ack();
+        f.release(1, shown.slot);
         // The view repaints under the popup: the popup stays on top.
         f.paint(&[2; 4 * 4 * 4], 4, 4, &[rect(0, 0, 4, 4)]);
-        f.flush().unwrap();
-        assert_eq!((px(&mut f, 0, 0), px(&mut f, 2, 1)), (2, 9));
-        f.ack();
+        let under = sent(&mut f).unwrap();
+        assert_eq!(
+            (px(&mut f, under.slot, 0, 0), px(&mut f, under.slot, 2, 1)),
+            (2, 9)
+        );
+        f.release(1, under.slot);
         f.place_popup(None);
-        match f.flush().unwrap() {
-            Some(Output::Frame(r, _)) => assert_eq!(r, rect(2, 1, 2, 2)),
-            _ => panic!("expected the uncovered rectangle"),
-        }
-        assert_eq!(px(&mut f, 2, 1), 2);
+        let hidden = sent(&mut f).unwrap();
+        assert_eq!(hidden.rect, rect(2, 1, 2, 2));
+        assert_eq!(px(&mut f, hidden.slot, 2, 1), 2);
     }
 
     #[test]
     fn a_new_size_reallocates_the_buffer() {
         let mut f = Frames::default();
         f.paint(&[0; 16], 2, 2, &[]);
-        assert!(matches!(f.flush().unwrap(), Some(Output::Buffer(..))));
-        f.ack();
+        let old = match f.flush().unwrap() {
+            Some(Output::Buffer(_, 1, 2, 2, sent)) => sent,
+            _ => panic!("expected a buffer"),
+        };
         f.paint(&[0; 24], 3, 2, &[]);
         assert!(matches!(
             f.flush().unwrap(),
-            Some(Output::Buffer(_, 3, 2, Rect { w: 3, h: 2, .. }, 2))
+            Some(Output::Buffer(
+                _,
+                2,
+                3,
+                2,
+                Sent {
+                    rect: Rect { w: 3, h: 2, .. },
+                    seq: 2,
+                    ..
+                }
+            ))
         ));
+        // The old buffer's slots are not ours any more.
+        assert!(!f.release(1, old.slot));
     }
 }

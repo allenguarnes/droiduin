@@ -12,6 +12,11 @@
 
 use std::{ffi::c_void, sync::OnceLock};
 
+use super::graphics::bitmap::{self, from_handle};
+use crate::webview::{
+    self,
+    frames::{self, Taken},
+};
 use ::webview::protocol::{
     BridgeReply, BridgeRequest, Event, JsObject, JsValue, Request, Settings,
 };
@@ -24,10 +29,6 @@ use jni::{
     signature::{Primitive, ReturnType},
     sys::{jboolean, jfloat, jint, jlong, jstring, jvalue},
 };
-use skia_safe::{AlphaType, ColorType, ImageInfo};
-
-use super::graphics::bitmap::from_handle;
-use crate::webview;
 
 const CLASS: &str = "android/webkit/WebViewHost";
 
@@ -87,8 +88,8 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nMouse", "(IIIIIIIII)V", mouse as *mut c_void),
             native("nKey", "(IIIIIZ)V", key as *mut c_void),
             native("nFocus", "(IZ)V", focus as *mut c_void),
-            native("nFrameSize", "(I)J", frame_size as *mut c_void),
-            native("nCopyFrame", "(IJ)Z", copy_frame as *mut c_void),
+            native("nShowFrame", "(IJII)J", show_frame as *mut c_void),
+            native("nFrameBitmap", "(II)J", frame_bitmap as *mut c_void),
             native("nReply", "(IZ)V", reply as *mut c_void),
             native(
                 "nAssetReply",
@@ -340,31 +341,38 @@ extern "system" fn focus(_: JNIEnv, _: JClass, view: jint, focused: jboolean) {
     });
 }
 
-/// The view's frame size, `width << 32 | height`, or 0 before the first frame.
-extern "system" fn frame_size(_: JNIEnv, _: JClass, view: jint) -> jlong {
-    webview::frames::size(view as u32).map_or(0, |(w, h)| (w as jlong) << 32 | h as jlong)
+/// Shows the view's newest frame in `bitmap`, a `width` x `height` bitmap from
+/// [`frame_bitmap`] (0 for none yet), drawing it straight from the helper's buffer. Returns 0
+/// once shown, -1 if there is no new frame, or the frame's size `width << 32 | height` when
+/// `bitmap` does not fit it (the frame stays for a call with one that does).
+extern "system" fn show_frame(
+    _: JNIEnv,
+    _: JClass,
+    view: jint,
+    bitmap: jlong,
+    width: jint,
+    height: jint,
+) -> jlong {
+    let (width, height) = if bitmap == 0 {
+        (0, 0)
+    } else {
+        (width.max(0) as u32, height.max(0) as u32)
+    };
+    match frames::take(view as u32, width, height) {
+        Taken::Image(_) if bitmap == 0 => -1,
+        Taken::Image(image) => {
+            // SAFETY: the Java Bitmap holds its handle across this call.
+            let shown = unsafe { from_handle(bitmap) }.show(image);
+            if shown { 0 } else { -1 }
+        }
+        Taken::Size(w, h) => (w as jlong) << 32 | h as jlong,
+        Taken::Nothing => -1,
+    }
 }
 
-/// Copies the view's changed pixels into the bitmap `bitmap` (the frame's size) and lets the
-/// helper paint the next frame. True if pixels changed.
-extern "system" fn copy_frame(_: JNIEnv, _: JClass, view: jint, bitmap: jlong) -> jboolean {
-    if bitmap == 0 {
-        return 0;
-    }
-    // SAFETY: the Java Bitmap holds its handle across this call.
-    let target = unsafe { from_handle(bitmap) };
-    let copied = webview::frames::copy_into(view as u32, |pixels, stride, (x, y, w, h)| {
-        let info = ImageInfo::new(
-            (w as i32, h as i32),
-            ColorType::BGRA8888,
-            AlphaType::Premul,
-            None,
-        );
-        target
-            .draw(|canvas| canvas.write_pixels(&info, pixels, stride, (x as i32, y as i32)))
-            .unwrap_or(false)
-    });
-    jboolean::from(copied)
+/// A new `width` x `height` bitmap handle for [`show_frame`] (0 if the size is invalid).
+extern "system" fn frame_bitmap(_: JNIEnv, _: JClass, width: jint, height: jint) -> jlong {
+    bitmap::external_handle(width, height)
 }
 
 extern "system" fn reply(_: JNIEnv, _: JClass, id: jint, cancel: jboolean) {

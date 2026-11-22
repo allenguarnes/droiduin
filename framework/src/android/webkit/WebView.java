@@ -12,8 +12,8 @@ import android.view.MotionEvent;
 
 /**
  * A view of web content, rendered by Chromium (CEF) in the {@code droiduin-webview} helper
- * process ({@link WebViewHost}) and shown here as a bitmap the helper's frames are copied
- * into. The browser is created on the first load. Without the CEF component the view shows
+ * process ({@link WebViewHost}) and shown here as a bitmap whose image is the helper's latest
+ * frame, drawn straight from its shared memory (no copy). The browser is created on the first load. Without the CEF component the view shows
  * a placeholder; clicking it opens the hub's Components page.
  *
  * <p>Implemented: loading (URLs with extra headers, data, data with a base URL), reload,
@@ -472,7 +472,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     private int mNextScript = 1;
     private final java.util.HashMap<Integer, ValueCallback<String>> mPendingScripts =
             new java.util.HashMap<>();
-    /** The page as last painted, at the view's size in pixels. */
+    /** The page as last painted (the helper's frame, see {@link #showFrame}). */
     private Bitmap mFrame;
     /** When the last load was asked for (nanoTime), until its first frame; 0 after. */
     private long mLoadStarted;
@@ -595,27 +595,42 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         }
     }
 
-    /** Copies the helper's new frame into {@link #mFrame}. */
-    private void copyFrame() {
-        long size = WebViewHost.nFrameSize(mId);
-        if (size == 0 || mDestroyed) {
+    /** Shows the helper's newest frame: {@link #mFrame} draws it from now on. */
+    private void showFrame() {
+        if (mDestroyed) {
             return;
         }
-        int w = (int) (size >>> 32);
-        int h = (int) size;
-        if (mFrame == null || mFrame.getWidth() != w || mFrame.getHeight() != h) {
-            mFrame = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        }
         long started = System.nanoTime();
-        if (WebViewHost.nCopyFrame(mId, mFrame.nativeHandle())) {
-            invalidate();
-            if (mLoadStarted != 0 && mProgress == 100) {
-                long now = System.nanoTime();
-                Log.i(TAG, "Frame " + w + "x" + h + " " + (now - mLoadStarted) / 1_000_000
-                        + " ms after the load (copy " + (now - started) / 1000 + " us)");
-                mLoadStarted = 0;
+        long result = showFrame(mFrame);
+        if (result > 0) {
+            // A new size: a bitmap that fits it.
+            int w = (int) (result >>> 32);
+            int h = (int) result;
+            long handle = WebViewHost.nFrameBitmap(w, h);
+            if (handle == 0) {
+                return;
             }
+            mFrame = Bitmap.fromDecode(handle, new int[] {w, h, 0, 0}, false,
+                    Bitmap.defaultDensity());
+            result = showFrame(mFrame);
         }
+        if (result != 0) {
+            return;
+        }
+        invalidate();
+        if (mLoadStarted != 0 && mProgress == 100) {
+            long now = System.nanoTime();
+            Log.i(TAG, "Frame " + mFrame.getWidth() + "x" + mFrame.getHeight() + " "
+                    + (now - mLoadStarted) / 1_000_000 + " ms after the load (shown in "
+                    + (now - started) / 1000 + " us)");
+            mLoadStarted = 0;
+        }
+    }
+
+    private long showFrame(Bitmap target) {
+        return target == null ? WebViewHost.nShowFrame(mId, 0, 0, 0)
+                : WebViewHost.nShowFrame(mId, target.nativeHandle(), target.getWidth(),
+                        target.getHeight());
     }
 
     /** An event from the helper, on the main thread (see {@link WebViewHost#onEvent}). */
@@ -625,7 +640,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         }
         switch (kind) {
             case WebViewHost.EV_FRAME:
-                copyFrame();
+                showFrame();
                 break;
             case WebViewHost.EV_PAGE_STARTED:
                 mUrl = s1;

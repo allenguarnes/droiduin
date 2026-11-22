@@ -1,11 +1,15 @@
 //! The helper's end of the connection to its app: sending events, the reader thread that
 //! turns requests into work on CEF's UI thread, replies the app owes us (override decisions,
-//! assets), and the views by id. When the app closes the socket, every browser closes and the
+//! assets), the release thread that hands released frame slots back to their views
+//! (`protocol::release`), and the views by id. When the app closes the socket, every browser closes and the
 //! message loop quits.
 
 use std::{
     collections::HashMap,
-    os::{fd::BorrowedFd, unix::net::UnixStream},
+    os::{
+        fd::{BorrowedFd, OwnedFd},
+        unix::net::{UnixDatagram, UnixStream},
+    },
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -16,7 +20,7 @@ use std::{
 
 use webview::{
     channel::{self, Receiver},
-    protocol::{Event, Request},
+    protocol::{Event, Request, release},
 };
 
 use crate::{
@@ -167,11 +171,17 @@ fn read_loop(mut rx: Receiver) {
                     reply(request);
                 }
             }
-            Request::FrameAck { view } => {
-                if let Some(view) = helper.view(view) {
-                    view.ack();
+            Request::Releases {} => match rx.take_fd() {
+                Some(fd) => {
+                    if let Err(e) = std::thread::Builder::new()
+                        .name("webview-release".into())
+                        .spawn(move || release_loop(fd))
+                    {
+                        eprintln!("webview: no release thread: {e}");
+                    }
                 }
-            }
+                None => eprintln!("webview: release socket without a descriptor"),
+            },
             request => {
                 cef::post(TID_UI, move || on_ui(request));
             }
@@ -184,6 +194,30 @@ fn read_loop(mut rx: Receiver) {
     });
     if !cef::post(TID_UI, || helper().shut_down()) {
         std::process::exit(0);
+    }
+}
+
+/// Hands each released frame slot back to its view (for the process's life: a datagram
+/// socket sees no end).
+fn release_loop(fd: OwnedFd) {
+    let socket = UnixDatagram::from(fd);
+    let mut buf = [0; release::LEN + 1];
+    loop {
+        match socket.recv(&mut buf) {
+            Ok(n) => match release::decode(&buf[..n]) {
+                Some((view, generation, slot)) => {
+                    if let Some(view) = helper().view(view) {
+                        view.release(generation, slot);
+                    }
+                }
+                None => eprintln!("webview: bad frame release ({n} bytes)"),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                eprintln!("webview: frame releases stopped: {e}");
+                break;
+            }
+        }
     }
 }
 

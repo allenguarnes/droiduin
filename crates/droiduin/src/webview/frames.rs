@@ -1,42 +1,114 @@
-//! The helpers' frame buffers, mapped read-only here: per view, a `width` x `height` BGRA
-//! premultiplied memfd and the rectangle changed since the app last copied. The main thread
-//! copies that rectangle into the WebView's bitmap ([`copy_into`]) and then acknowledges the
-//! frame, which lets the helper write the buffer again.
+//! The helpers' frame buffers, mapped read-only here, and their frames as Skia images drawn
+//! straight from the mapping (no copy). Per view: the buffer (`slots` frames of `width` x
+//! `height` BGRA premultiplied pixels, `webview::protocol`) and the latest frame not yet
+//! taken. The main thread takes it as an image ([`take`]). A frame's slot goes back to the
+//! helper ([`Releases`]) when the image's last reference drops, on whichever thread that is
+//! (the WebView's bitmap on the main thread, a recorded picture on the render thread), or at
+//! once if a newer frame arrived before it was taken.
 
-use std::{collections::HashMap, os::fd::OwnedFd, ptr::NonNull, sync::Mutex};
+use std::{
+    collections::HashMap,
+    os::{fd::OwnedFd, unix::net::UnixDatagram},
+    ptr::NonNull,
+    sync::{Arc, Mutex},
+};
 
-use ::webview::protocol::Request;
+use ::webview::protocol::release;
 use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
+use skia_safe::{AlphaType, ColorType, Data, Image, ImageInfo, images};
 
-struct Buffer {
-    ptr: NonNull<u8>,
-    len: usize,
-    width: u32,
-    height: u32,
-    /// Changed since the last copy: `x, y, w, h`.
-    dirty: Option<(u32, u32, u32, u32)>,
+/// The app's end of the helper's frame release socket (datagrams: no partial messages, and
+/// no `SIGPIPE` once the helper is gone).
+pub struct Releases(UnixDatagram);
+
+impl Releases {
+    pub fn new(socket: UnixDatagram) -> std::io::Result<Releases> {
+        socket.set_nonblocking(true)?;
+        Ok(Releases(socket))
+    }
+
+    /// Hands a slot back: one non-blocking send, safe from any thread. Lost only if the
+    /// helper is gone (then nothing waits for it).
+    fn send(&self, view: u32, generation: u32, slot: u32) {
+        _ = self.0.send(&release::encode(view, generation, slot));
+    }
 }
 
-// SAFETY: a read-only mapping owned by this value, used under the map's lock.
-unsafe impl Send for Buffer {}
+/// One mapped buffer; images of its frames keep it mapped.
+struct Mapping {
+    ptr: NonNull<u8>,
+    len: usize,
+    slots: u32,
+    width: u32,
+    height: u32,
+    view: u32,
+    generation: u32,
+    releases: Arc<Releases>,
+}
 
-impl Drop for Buffer {
+// SAFETY: a read-only mapping owned by this value; the helper writes only slots the app has
+// released, so reading a lent slot from any thread is sound.
+unsafe impl Send for Mapping {}
+// SAFETY: as above; the value is never mutated after creation.
+unsafe impl Sync for Mapping {}
+
+impl Drop for Mapping {
     fn drop(&mut self) {
-        // SAFETY: unmaps the mapping made in `set_buffer`.
+        // SAFETY: unmaps the mapping made in `set_buffer`; no slot of it is borrowed any more
+        // (each `Slot` holds the `Arc`).
         unsafe { _ = munmap(self.ptr.as_ptr().cast(), self.len) };
     }
 }
 
-static BUFFERS: Mutex<Option<HashMap<u32, Buffer>>> = Mutex::new(None);
+/// A frame slot the helper lent the app, released when dropped.
+struct Slot {
+    mapping: Arc<Mapping>,
+    index: u32,
+}
 
-fn with<R>(f: impl FnOnce(&mut HashMap<u32, Buffer>) -> R) -> R {
-    let mut guard = BUFFERS.lock().unwrap_or_else(|e| e.into_inner());
+impl AsRef<[u8]> for Slot {
+    fn as_ref(&self) -> &[u8] {
+        let m = &self.mapping;
+        let len = m.len / m.slots as usize;
+        // SAFETY: slot `index` (< `slots`) of the live mapping, which the helper leaves alone
+        // until this slot is released.
+        unsafe { std::slice::from_raw_parts(m.ptr.as_ptr().add(self.index as usize * len), len) }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let m = &self.mapping;
+        m.releases.send(m.view, m.generation, self.index);
+    }
+}
+
+struct ViewFrames {
+    mapping: Arc<Mapping>,
+    /// The latest frame, until taken.
+    latest: Option<Slot>,
+}
+
+static VIEWS: Mutex<Option<HashMap<u32, ViewFrames>>> = Mutex::new(None);
+
+fn with<R>(f: impl FnOnce(&mut HashMap<u32, ViewFrames>) -> R) -> R {
+    let mut guard = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
     f(guard.get_or_insert_with(HashMap::new))
 }
 
-/// Maps view `view`'s new buffer (reader thread).
-pub fn set_buffer(view: u32, fd: OwnedFd, width: u32, height: u32) {
-    let len = width as usize * height as usize * 4;
+/// Maps view `view`'s new buffer (reader thread). The previous one stays mapped while
+/// images of its frames live.
+pub fn set_buffer(
+    view: u32,
+    fd: OwnedFd,
+    generation: u32,
+    (width, height, slots): (u32, u32, u32),
+    releases: &Arc<Releases>,
+) {
+    let len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4 * slots as usize))
+        .unwrap_or(0);
     if len == 0 {
         return;
     }
@@ -52,75 +124,163 @@ pub fn set_buffer(view: u32, fd: OwnedFd, width: u32, height: u32) {
         )
     };
     match mapped {
-        Ok(ptr) => with(|m| {
-            m.insert(
+        Ok(ptr) => {
+            let mapping = Arc::new(Mapping {
+                ptr: NonNull::new(ptr.cast()).expect("mmap returns non-null"),
+                len,
+                slots,
+                width,
+                height,
                 view,
-                Buffer {
-                    ptr: NonNull::new(ptr.cast()).expect("mmap returns non-null"),
-                    len,
-                    width,
-                    height,
-                    dirty: None,
-                },
-            );
-        }),
+                generation,
+                releases: releases.clone(),
+            });
+            let old = with(|m| {
+                m.insert(
+                    view,
+                    ViewFrames {
+                        mapping,
+                        latest: None,
+                    },
+                )
+            });
+            drop(old);
+        }
         Err(e) => eprintln!("webview: mapping the frame buffer failed: {e}"),
     }
 }
 
-/// Records a frame's changed rectangle (reader thread).
-pub fn damage(view: u32, x: u32, y: u32, w: u32, h: u32) {
-    with(|m| {
-        if let Some(b) = m.get_mut(&view) {
-            b.dirty = Some(match b.dirty {
-                None => (x, y, w, h),
-                Some((dx, dy, dw, dh)) => {
-                    let (l, t) = (dx.min(x), dy.min(y));
-                    let (r, bt) = ((dx + dw).max(x + w), (dy + dh).max(y + h));
-                    (l, t, r - l, bt - t)
-                }
-            });
+/// Slot `slot` of the latest buffer holds the newest frame (reader thread); an older frame
+/// not yet taken is released.
+pub fn frame(view: u32, slot: u32) {
+    let old = with(|m| {
+        let v = m.get_mut(&view)?;
+        if slot >= v.mapping.slots {
+            return None;
         }
+        v.latest.replace(Slot {
+            mapping: v.mapping.clone(),
+            index: slot,
+        })
     });
+    // Released outside the lock.
+    drop(old);
 }
 
-/// The view's buffer size, if it has one.
-pub fn size(view: u32) -> Option<(u32, u32)> {
-    with(|m| m.get(&view).map(|b| (b.width, b.height)))
+/// What [`take`] found.
+pub enum Taken {
+    /// The newest frame, drawn from the mapping.
+    Image(Image),
+    /// The newest frame is `width` x `height`, not the size asked for; it stays.
+    Size(u32, u32),
+    /// No frame since the last one taken.
+    Nothing,
 }
 
-/// Hands the changed pixels to `write` (rows starting at the rectangle's top-left corner, the
-/// row stride, and the rectangle), then acknowledges the frame. False if nothing changed or
-/// `write` failed.
-pub fn copy_into(
-    view: u32,
-    write: impl FnOnce(&[u8], usize, (u32, u32, u32, u32)) -> bool,
-) -> bool {
-    let copied = with(|m| {
-        let Some(b) = m.get_mut(&view) else {
-            return false;
-        };
-        let Some((x, y, w, h)) = b.dirty.take() else {
-            return false;
-        };
-        let (x, y) = (x.min(b.width), y.min(b.height));
-        let (w, h) = (w.min(b.width - x), h.min(b.height - y));
-        if w == 0 || h == 0 {
-            return false;
+/// Takes view `view`'s newest frame if it is `width` x `height` (main thread).
+pub fn take(view: u32, width: u32, height: u32) -> Taken {
+    let slot = with(|m| {
+        let v = m.get_mut(&view)?;
+        let size = (v.mapping.width, v.mapping.height);
+        if v.latest.is_some() && size != (width, height) {
+            return Some(Err(size));
         }
-        let stride = b.width as usize * 4;
-        let start = y as usize * stride + x as usize * 4;
-        let end = (y + h - 1) as usize * stride + (x + w) as usize * 4;
-        // SAFETY: within the `len` mapped bytes; the helper does not write the buffer until
-        // the acknowledgement below.
-        let pixels = unsafe { std::slice::from_raw_parts(b.ptr.as_ptr().add(start), end - start) };
-        write(pixels, stride, (x, y, w, h))
+        v.latest.take().map(Ok)
     });
-    super::send(&Request::FrameAck { view });
-    copied
+    match slot {
+        None => Taken::Nothing,
+        Some(Err((w, h))) => Taken::Size(w, h),
+        Some(Ok(slot)) => {
+            let info = ImageInfo::new(
+                (width as i32, height as i32),
+                ColorType::BGRA8888,
+                AlphaType::Premul,
+                None,
+            );
+            // The image owns the slot: its last reference releases it.
+            images::raster_from_data(&info, Data::new_with_owner(slot), width as usize * 4)
+                .map_or(Taken::Nothing, Taken::Image)
+        }
+    }
 }
 
-/// Forgets view `view`'s buffer.
+/// Forgets view `view`'s buffer (its frames' images keep their slots until dropped).
 pub fn remove(view: u32) {
-    with(|m| m.remove(&view));
+    let old = with(|m| m.remove(&view));
+    drop(old);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Write, os::fd::AsFd};
+
+    use super::*;
+
+    /// The releases sent so far, as `(view, generation, slot)`.
+    fn released(helper: &UnixDatagram) -> Vec<(u32, u32, u32)> {
+        let mut out = Vec::new();
+        let mut buf = [0; release::LEN];
+        while let Ok(n) = helper.recv(&mut buf) {
+            out.push(release::decode(&buf[..n]).unwrap());
+        }
+        out
+    }
+
+    /// A 2x1-pixel, 3-slot buffer for view `view`; slot `i`'s pixels are all `i + 1`.
+    fn buffer(view: u32, generation: u32, releases: &Arc<Releases>) {
+        let mut file = std::fs::File::from(
+            rustix::fs::memfd_create("t", rustix::fs::MemfdFlags::CLOEXEC).unwrap(),
+        );
+        file.write_all(&[[1; 8], [2; 8], [3; 8]].concat()).unwrap();
+        set_buffer(
+            view,
+            file.as_fd().try_clone_to_owned().unwrap(),
+            generation,
+            (2, 1, 3),
+            releases,
+        );
+    }
+
+    #[test]
+    fn a_slot_is_released_once_its_last_image_drops() {
+        let (app, helper) = UnixDatagram::pair().unwrap();
+        helper.set_nonblocking(true).unwrap();
+        let releases = Arc::new(Releases::new(app).unwrap());
+        let view = 0xff01;
+        buffer(view, 7, &releases);
+        assert!(matches!(take(view, 2, 1), Taken::Nothing));
+        frame(view, 1);
+        assert!(
+            matches!(take(view, 3, 1), Taken::Size(2, 1)),
+            "a size mismatch keeps it"
+        );
+        let Taken::Image(image) = take(view, 2, 1) else {
+            panic!("expected the frame")
+        };
+        assert!(matches!(take(view, 2, 1), Taken::Nothing), "taken once");
+        assert_eq!(image.peek_pixels().unwrap().bytes().unwrap(), [2; 8]);
+        // A second reference (a picture on another thread) outlives the first.
+        let held = image.clone();
+        drop(image);
+        assert!(released(&helper).is_empty());
+        std::thread::spawn(move || drop(held)).join().unwrap();
+        assert_eq!(released(&helper), [(view, 7, 1)]);
+
+        // A frame replaced before it was taken goes straight back; so does the last one
+        // when the view goes away, and the image of a replaced buffer keeps it mapped.
+        frame(view, 0);
+        frame(view, 2);
+        assert_eq!(released(&helper), [(view, 7, 0)]);
+        let Taken::Image(old) = take(view, 2, 1) else {
+            panic!("expected the frame")
+        };
+        buffer(view, 8, &releases);
+        frame(view, 0);
+        remove(view);
+        assert_eq!(released(&helper), [(view, 8, 0)]);
+        assert_eq!(old.peek_pixels().unwrap().bytes().unwrap(), [3; 8]);
+        drop(old);
+        assert_eq!(released(&helper), [(view, 7, 2)]);
+        assert!(matches!(take(view, 2, 1), Taken::Nothing));
+    }
 }

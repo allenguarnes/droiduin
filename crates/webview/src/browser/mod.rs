@@ -1,6 +1,6 @@
 //! One windowless CEF browser per app WebView ([`View`]) and the requests the app sends it;
 //! its client and handlers are [`client`]. Everything here runs on CEF's UI thread except
-//! painting acknowledgements ([`View::ack`]) and resource requests (`resource`), which take
+//! frame releases ([`View::release`]) and resource requests (`resource`), which take
 //! the view's locks.
 //!
 //! Settings: JavaScript, the user agent and the default font sizes change live (DevTools
@@ -18,14 +18,14 @@ use std::{
     },
 };
 
-use webview::protocol::{Event, Request, Settings, key, mouse, nav, settings};
+use webview::protocol::{Event, FRAME_SLOTS, Request, Settings, key, mouse, nav, settings};
 
 mod client;
 
 use crate::{
     cef::{self, CefStr, Ref, call, *},
     devtools, keys,
-    paint::{Frames, Output, Rect},
+    paint::{Frames, Output, Sent},
     renderer,
     resource::Page,
     server::helper,
@@ -444,28 +444,31 @@ impl View {
         self.headers.lock().unwrap().take()
     }
 
-    /// The app copied the last frame out (reader thread).
-    pub fn ack(&self) {
+    /// The app released slot `slot` of buffer `generation` (release thread).
+    pub fn release(&self, generation: u32, slot: u32) {
         let mut frames = self.frames.lock().unwrap();
-        frames.ack();
-        self.flush(&mut frames);
+        if frames.release(generation, slot) {
+            self.flush(&mut frames);
+        }
     }
 
     fn flush(&self, frames: &mut Frames) {
         let view = self.id;
         match frames.flush() {
-            Ok(Some(Output::Buffer(shm, width, height, r, seq))) => {
+            Ok(Some(Output::Buffer(shm, generation, width, height, sent))) => {
                 helper().send_fd(
                     &Event::Buffer {
                         view,
+                        generation,
                         width,
                         height,
+                        slots: FRAME_SLOTS,
                     },
                     shm.fd(),
                 );
-                helper().send(&frame_event(view, r, seq));
+                helper().send(&frame_event(view, sent));
             }
-            Ok(Some(Output::Frame(r, seq))) => helper().send(&frame_event(view, r, seq)),
+            Ok(Some(Output::Frame(sent))) => helper().send(&frame_event(view, sent)),
             Ok(None) => {}
             Err(e) => eprintln!("webview: frame buffer for view {view}: {e}"),
         }
@@ -491,10 +494,11 @@ impl View {
     }
 }
 
-fn frame_event(view: u32, r: Rect, seq: u64) -> Event {
+fn frame_event(view: u32, Sent { slot, rect: r, seq }: Sent) -> Event {
     Event::Frame {
         view,
         seq,
+        slot,
         x: r.x,
         y: r.y,
         w: r.w,

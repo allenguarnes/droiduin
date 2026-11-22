@@ -10,10 +10,14 @@
 //! Views are numbered by the app (`view`, one CEF browser each). Coordinates are physical
 //! pixels; `scale` is the density (device pixels per DIP).
 //!
-//! Frames: the helper paints a view into a shared memfd of `width * height` BGRA premultiplied
-//! pixels (sent once per size as [`Event::Buffer`]), then sends [`Event::Frame`] with the
-//! changed rectangle. It writes the buffer again only after the app's [`Request::FrameAck`]
-//! (the app copies the rectangle out first), so the app never reads a half-written frame.
+//! Frames: the helper paints a view into a shared memfd of [`FRAME_SLOTS`] frames, each
+//! `width * height` BGRA premultiplied pixels (sent once per size as [`Event::Buffer`], with
+//! a generation number), then sends [`Event::Frame`] naming the slot it wrote and the
+//! rectangle that changed since the previous frame. A slot belongs to the app from its
+//! `Frame` until the app releases it, which it does when nothing draws it any more (any
+//! thread). Releases do not use this connection: each is one [`release`] datagram on a
+//! socket the app hands over first ([`Request::Releases`]). The helper writes only slots it
+//! owns, so the app draws straight from the mapping and never sees a half-written frame.
 //!
 //! The JavaScript bridge (`addJavascriptInterface`) does not use this connection: renderers
 //! talk to the app directly with [`BridgeRequest`] and [`BridgeReply`] (see [`crate::bridge`]).
@@ -328,6 +332,31 @@ pub mod key {
     pub const UP: u8 = 1;
 }
 
+/// Frames per [`Event::Buffer`]: one the app shows, one a frame being drawn may still read,
+/// one the helper writes.
+pub const FRAME_SLOTS: u32 = 3;
+
+/// Frame releases, app to helper: one datagram per released slot, `view`, `generation` and
+/// `slot` as little-endian `u32`s. A release for an older generation is ignored.
+pub mod release {
+    pub const LEN: usize = 12;
+
+    pub fn encode(view: u32, generation: u32, slot: u32) -> [u8; LEN] {
+        let mut out = [0; LEN];
+        out[..4].copy_from_slice(&view.to_le_bytes());
+        out[4..8].copy_from_slice(&generation.to_le_bytes());
+        out[8..].copy_from_slice(&slot.to_le_bytes());
+        out
+    }
+
+    /// `(view, generation, slot)`, or `None` if `bytes` is not one release.
+    pub fn decode(bytes: &[u8]) -> Option<(u32, u32, u32)> {
+        let b: &[u8; LEN] = bytes.try_into().ok()?;
+        let word = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        Some((word(0), word(4), word(8)))
+    }
+}
+
 /// `meta` bits of input events: Android's `KeyEvent.META_*` values.
 pub mod meta {
     pub const SHIFT: u32 = 0x1;
@@ -358,8 +387,9 @@ messages! {
         /// One of [`key`]: an Android key code and the character it types (0 for none).
         10 Key { view: u32, kind: u8, key_code: u32, character: u32, meta: u32, repeat: bool },
         11 Focus { view: u32, focused: bool },
-        /// The app copied the last [`Event::Frame`] out; the helper may paint again.
-        12 FrameAck { view: u32 },
+        /// The helper's end of the frame release socket rides along (see [`release`]); sent
+        /// first, once.
+        12 Releases {},
         /// The answer to [`Event::ShouldOverride`]: true cancels the navigation.
         13 OverrideReply { id: u32, cancel: bool },
         /// The answer to [`Event::AssetRequest`]: the bytes, or none if missing.
@@ -386,10 +416,12 @@ messages! {
     Event {
         /// The helper initialized CEF (or failed to, with the reason) and takes requests.
         1 Ready { error: String },
-        /// The view's new frame buffer, `width` x `height` px; its memfd rides along.
-        2 Buffer { view: u32, width: u32, height: u32 },
-        /// Frame `seq` is in the buffer; the rectangle `x, y, w, h` changed.
-        3 Frame { view: u32, seq: u64, x: u32, y: u32, w: u32, h: u32 },
+        /// The view's new frame buffer, generation `generation`: `slots` frames of `width` x
+        /// `height` px, slot `i` at byte `i * width * height * 4`; its memfd rides along.
+        2 Buffer { view: u32, generation: u32, width: u32, height: u32, slots: u32 },
+        /// Frame `seq` is in slot `slot` of the latest buffer, which now belongs to the app;
+        /// the rectangle `x, y, w, h` changed since the previous frame.
+        3 Frame { view: u32, seq: u64, slot: u32, x: u32, y: u32, w: u32, h: u32 },
         4 PageStarted { view: u32, url: String },
         5 PageFinished { view: u32, url: String },
         /// 0 to 100.
@@ -626,8 +658,13 @@ mod tests {
     #[test]
     fn wire_layout_is_little_endian_with_a_length_prefix() {
         let mut buf = Vec::new();
-        Request::FrameAck { view: 0x0102_0304 }.encode(&mut buf);
-        assert_eq!(buf, [6, 0, 0, 0, 12, 0, 4, 3, 2, 1]);
+        Request::Close { view: 0x0102_0304 }.encode(&mut buf);
+        assert_eq!(buf, [6, 0, 0, 0, 3, 0, 4, 3, 2, 1]);
+        assert_eq!(
+            release::decode(&release::encode(1, 0x0203, 2)),
+            Some((1, 0x0203, 2))
+        );
+        assert_eq!(release::decode(&[0; 11]), None);
     }
 
     #[test]
