@@ -13,6 +13,7 @@ import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.WindowManager;
 import android.view.WindowManagerGlobal;
+import droiduin.graphics.FrameStats;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -399,6 +400,9 @@ public final class ViewRoot implements ViewParent {
                 mInLayout = false;
             }
             final long end = System.nanoTime();
+            if (FrameStats.ENABLED) {
+                FrameStats.layout(end - start);
+            }
             if (mLayoutRequesters != null && !mLayoutRequesters.isEmpty()) {
                 // Their requests stopped at ancestors that were mid-layout; request again
                 // now so they reach this root and get the next pass.
@@ -508,6 +512,20 @@ public final class ViewRoot implements ViewParent {
         mAttachInfo.drawingTime = SystemClock.uptimeMillis();
         droiduin.graphics.ShadowLight.beginFrame(mView.getContext(), mWidth,
                 mAttachInfo.windowTop);
+        if (FrameStats.ENABLED) {
+            long start = System.nanoTime();
+            final Canvas canvas = sink.begin(mWidth, mHeight);
+            long mid;
+            try {
+                drawContent(canvas);
+            } finally {
+                mid = System.nanoTime();
+                sink.end(canvas);
+            }
+            FrameStats.record(mid - start);
+            FrameStats.submit(System.nanoTime() - mid);
+            return;
+        }
         final Canvas canvas = sink.begin(mWidth, mHeight);
         try {
             drawContent(canvas);
@@ -578,6 +596,18 @@ public final class ViewRoot implements ViewParent {
         if (!mAdded || mFirst) {
             return false;
         }
+        if (FrameStats.ENABLED) {
+            long start = System.nanoTime();
+            try {
+                return dispatchTouchTimed(event);
+            } finally {
+                FrameStats.input(System.nanoTime() - start);
+            }
+        }
+        return dispatchTouchTimed(event);
+    }
+
+    private boolean dispatchTouchTimed(MotionEvent event) {
         if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
             ensureTouchMode(true);
         }
@@ -592,7 +622,11 @@ public final class ViewRoot implements ViewParent {
         if (!mAdded || mFirst) {
             return false;
         }
+        final long start = FrameStats.ENABLED ? System.nanoTime() : 0;
         final boolean handled = mView.dispatchGenericMotionEvent(event);
+        if (FrameStats.ENABLED) {
+            FrameStats.input(System.nanoTime() - start);
+        }
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE ->
                     setPointerIcon(mView.onResolvePointerIcon(event, 0));
@@ -630,6 +664,13 @@ public final class ViewRoot implements ViewParent {
     public boolean dispatchKey(KeyEvent event) {
         if (!mAdded || mFirst) {
             return false;
+        }
+        if (FrameStats.ENABLED && event.getKeyCode() == KeyEvent.KEYCODE_F12) {
+            // Benchmark window boundary; the app never sees the key.
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                FrameStats.mark();
+            }
+            return true;
         }
         if (checkForLeavingTouchModeAndConsume(event)) {
             return true;

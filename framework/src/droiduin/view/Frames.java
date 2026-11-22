@@ -6,6 +6,7 @@ import android.os.Message;
 import android.os.SystemClock;
 import android.view.Choreographer;
 import android.view.animation.AnimationUtils;
+import droiduin.graphics.FrameStats;
 
 /**
  * The frame clock of one Looper thread, behind {@link Choreographer}. Callbacks are queued
@@ -152,6 +153,9 @@ public final class Frames {
             return;
         }
         mFrameScheduled = true;
+        if (FrameStats.ENABLED) {
+            FrameStats.requested();
+        }
         if (mDriver != null) {
             mDriver.run();
         } else {
@@ -176,6 +180,9 @@ public final class Frames {
         mHandler.removeMessages(MSG_DO_FRAME);
         mLastFrameTimeNanos = frameTimeNanos;
         mInFrame = true;
+        if (FrameStats.ENABLED) {
+            FrameStats.frameStart();
+        }
         // Everything in the frame sees the frame's time as the animation clock (AOSP).
         AnimationUtils.lockAnimationClock(frameTimeNanos / 1_000_000L);
         try {
@@ -199,6 +206,9 @@ public final class Frames {
         } finally {
             AnimationUtils.unlockAnimationClock();
             mInFrame = false;
+            if (FrameStats.ENABLED) {
+                FrameStats.frameEnd();
+            }
         }
         scheduleFrame(SystemClock.uptimeMillis());
     }
