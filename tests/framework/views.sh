@@ -14,7 +14,8 @@
 # under a hover point), TextView auto-size (XML attributes, the largest size fitting a fixed
 # box, presets) and paint flags, ViewStub (inflating on visibility, listener, inflated id), TextAppearanceSpan (styles, paint, parcel), TextView bringPointIntoView
 # (sideways and down), SearchView (expand, query change and submit, close), dialog dim (theme
-# flag and amount, the scrim over the Activity window as pixel probes), mouse hover exit (moving
+# flag and amount, the scrim over the Activity window as pixel probes), RemoteViews applied
+# in-process (actions, nested views, reapply, a pixel probe, a click PendingIntent), mouse hover exit (moving
 # off a view, leaving the window), SeekBar (arrow keys,
 # a synthetic drag, listener order), RatingBar (star tints), a synthetic
 # tap on a plain view (not handled) and on the Button (click), window focus, Tab and Enter
@@ -87,7 +88,11 @@ D/ViewRoot:           android.view.View app:id/s0 [320,1680][520,1740]
 D/ViewRoot:       android.view.View app:id/bottom [20,1740][820,1780]'
 check "view dump" "$want" "$got"
 
-got=$(echo "$log" | grep '^D/Views: ' | grep -v '^D/Views: setContentView ' || true)
+# The RemoteViews click's broadcast arrives at no fixed point in the sequence.
+check "remote click" 'D/Views: remote click bounds=true' \
+    "$(echo "$log" | grep '^D/Views: remote click ' || true)"
+got=$(echo "$log" | grep '^D/Views: ' | grep -v -e '^D/Views: setContentView ' \
+    -e '^D/Views: remote click ' || true)
 want='D/Views: button clickable=true text=Tap
 D/Views: switcher displayed=0 visibility=0,8
 D/Views: switcher displayed=1 visibility=8,0
@@ -125,6 +130,7 @@ D/Views: appearance family=monospace style=1 size=20 color=ff112233 locales=[fr-
 D/Views: scroll single end=true,true start=true,0 again=false scrollable=true multi y=true scrollable=false,true padding=0,0
 D/Views: searchView iconified=true expanded=true hint=Find textHint=true query=typed events=open change:abc change:abcd submit:abcd change:typed submit:typed change: close after=true searchButton=true
 D/Views: dim before=ffeeedf4 flag=true amount=0.6 dimmed=ff5f5f62 quarter=ffb2b1b7 after=ffeeedf4 cleared=ffeeedf4
+D/Views: remote parent=null title=Hello,ff00ff00,2,false,0.5 hidden=Tap,8 image=true,60 res=true icon=true progress=10,4 padding=1234 box=1,nested probe=ffff0000 reapplied=Again clone=true bad=ActionException click=true
 D/Views: hover enter=true moved=false back=true leave=false
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true

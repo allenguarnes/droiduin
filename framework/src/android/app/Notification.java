@@ -700,13 +700,25 @@ public class Notification implements android.os.Parcelable {
             n.actions = mActions.isEmpty() ? null : mActions.toArray(new Action[0]);
             return n;
         }
+        /** The custom view when one is set; no standard templates. */
         @Deprecated public android.widget.RemoteViews createBigContentView() {
+            if (mN.bigContentView != null) {
+                return mN.bigContentView;
+            }
             throw new droiduin.NotImplemented("android.app.Notification.Builder#createBigContentView()");
         }
+        /** The custom view when one is set; no standard templates. */
         @Deprecated public android.widget.RemoteViews createContentView() {
+            if (mN.contentView != null) {
+                return mN.contentView;
+            }
             throw new droiduin.NotImplemented("android.app.Notification.Builder#createContentView()");
         }
+        /** The custom view when one is set; no standard templates. */
         @Deprecated public android.widget.RemoteViews createHeadsUpContentView() {
+            if (mN.headsUpContentView != null) {
+                return mN.headsUpContentView;
+            }
             throw new droiduin.NotImplemented("android.app.Notification.Builder#createHeadsUpContentView()");
         }
         public android.app.Notification.Builder extend(android.app.Notification.Extender p0) {
