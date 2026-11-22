@@ -2182,10 +2182,80 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         throw new droiduin.NotImplemented("android.view.ViewGroup#isTransitionGroup()");
     }
     public final void offsetDescendantRectToMyCoords(android.view.View p0, android.graphics.Rect p1) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#offsetDescendantRectToMyCoords(android.view.View,android.graphics.Rect)");
+        offsetRectBetweenParentAndChild(p0, p1, true, false);
     }
     public final void offsetRectIntoDescendantCoords(android.view.View p0, android.graphics.Rect p1) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#offsetRectIntoDescendantCoords(android.view.View,android.graphics.Rect)");
+        offsetRectBetweenParentAndChild(p0, p1, false, false);
+    }
+
+    /** AOSP: offsets {@code rect} between this view's and a descendant's coordinates. */
+    void offsetRectBetweenParentAndChild(View descendant, android.graphics.Rect rect,
+            boolean offsetFromChildToParent, boolean clipToBounds) {
+
+        // already in the same coord system :)
+        if (descendant == this) {
+            return;
+        }
+
+        android.view.ViewParent theParent = descendant.mParent;
+
+        // search and offset up to the parent
+        while ((theParent != null)
+                && (theParent instanceof View)
+                && (theParent != this)) {
+
+            if (offsetFromChildToParent) {
+                rect.offset(descendant.mLeft - descendant.mScrollX,
+                        descendant.mTop - descendant.mScrollY);
+                if (clipToBounds) {
+                    View p = (View) theParent;
+                    boolean intersected = rect.intersect(0, 0, p.mRight - p.mLeft,
+                            p.mBottom - p.mTop);
+                    if (!intersected) {
+                        rect.setEmpty();
+                    }
+                }
+            } else {
+                if (clipToBounds) {
+                    View p = (View) theParent;
+                    boolean intersected = rect.intersect(0, 0, p.mRight - p.mLeft,
+                            p.mBottom - p.mTop);
+                    if (!intersected) {
+                        rect.setEmpty();
+                    }
+                }
+                rect.offset(descendant.mScrollX - descendant.mLeft,
+                        descendant.mScrollY - descendant.mTop);
+            }
+
+            descendant = (View) theParent;
+            theParent = descendant.mParent;
+        }
+
+        // now that we are up to this view, need to offset one more time
+        // to get into our coordinate space
+        if (theParent == this) {
+            if (offsetFromChildToParent) {
+                rect.offset(descendant.mLeft - descendant.mScrollX,
+                        descendant.mTop - descendant.mScrollY);
+            } else {
+                rect.offset(descendant.mScrollX - descendant.mLeft,
+                        descendant.mScrollY - descendant.mTop);
+            }
+        } else {
+            throw new IllegalArgumentException("parameter must be a descendant of this view");
+        }
+    }
+
+    @Override
+    public void addTouchables(java.util.ArrayList<View> views) {
+        super.addTouchables(views);
+        for (int i = 0; i < mChildrenCount; i++) {
+            final View child = mChildren[i];
+            if ((child.mViewFlags & F_VISIBILITY_MASK) == VISIBLE) {
+                child.addTouchables(views);
+            }
+        }
     }
     /** Views have no scroll bars, so there is nothing to intercept by default. */
     public boolean onInterceptHoverEvent(android.view.MotionEvent event) {

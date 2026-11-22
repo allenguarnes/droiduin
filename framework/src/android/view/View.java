@@ -433,6 +433,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         android.R.attr.foreground,
         android.R.attr.backgroundTint,
         android.R.attr.textAlignment,
+        android.R.attr.nextFocusLeft,
+        android.R.attr.nextFocusRight,
+        android.R.attr.nextFocusUp,
+        android.R.attr.nextFocusDown,
+        android.R.attr.nextFocusForward,
     };
     private static final int A_ID = 0;
     private static final int A_TAG = 1;
@@ -465,6 +470,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int A_FOREGROUND = 28;
     private static final int A_BACKGROUND_TINT = 29;
     private static final int A_TEXT_ALIGNMENT = 30;
+    private static final int A_NEXT_FOCUS_LEFT = 31;
+    private static final int A_NEXT_FOCUS_RIGHT = 32;
+    private static final int A_NEXT_FOCUS_UP = 33;
+    private static final int A_NEXT_FOCUS_DOWN = 34;
+    private static final int A_NEXT_FOCUS_FORWARD = 35;
 
     private static final java.util.concurrent.atomic.AtomicInteger sNextGeneratedId =
             new java.util.concurrent.atomic.AtomicInteger(1);
@@ -517,6 +527,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private boolean mScreenReaderFocusable = false;
     private CharSequence mAccessibilityPaneTitle = null;
     private int mNextFocusDownId = NO_ID;
+    private int mNextFocusLeftId = NO_ID;
+    private int mNextFocusRightId = NO_ID;
+    private int mNextFocusUpId = NO_ID;
+    private int mNextFocusForwardId = NO_ID;
     private boolean mHapticFeedbackEnabled = true;
     private boolean mSoundEffectsEnabled = true;
     private boolean mDrawingCacheEnabled = false;
@@ -709,6 +723,21 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                     break;
                 case A_SCROLL_Y:
                     scrollY = a.getDimensionPixelOffset(attr, 0);
+                    break;
+                case A_NEXT_FOCUS_LEFT:
+                    mNextFocusLeftId = a.getResourceId(attr, NO_ID);
+                    break;
+                case A_NEXT_FOCUS_RIGHT:
+                    mNextFocusRightId = a.getResourceId(attr, NO_ID);
+                    break;
+                case A_NEXT_FOCUS_UP:
+                    mNextFocusUpId = a.getResourceId(attr, NO_ID);
+                    break;
+                case A_NEXT_FOCUS_DOWN:
+                    mNextFocusDownId = a.getResourceId(attr, NO_ID);
+                    break;
+                case A_NEXT_FOCUS_FORWARD:
+                    mNextFocusForwardId = a.getResourceId(attr, NO_ID);
                     break;
                 case A_ON_CLICK: {
                     final String handlerName = a.getString(attr);
@@ -3232,7 +3261,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
     }
     public void addTouchables(java.util.ArrayList<android.view.View> p0) {
-        throw new droiduin.NotImplemented("android.view.View#addTouchables(java.util.ArrayList)");
+        final int viewFlags = mViewFlags;
+        if (((viewFlags & F_CLICKABLE) == F_CLICKABLE
+                || (viewFlags & F_LONG_CLICKABLE) == F_LONG_CLICKABLE)
+                && (viewFlags & F_ENABLED_MASK) != F_DISABLED) {
+            p0.add(this);
+        }
     }
     public android.view.ViewPropertyAnimator animate() {
         if (mPropertyAnimator == null) {
@@ -3691,16 +3725,16 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mNextFocusDownId;
     }
     public int getNextFocusForwardId() {
-        throw new droiduin.NotImplemented("android.view.View#getNextFocusForwardId()");
+        return mNextFocusForwardId;
     }
     public int getNextFocusLeftId() {
-        throw new droiduin.NotImplemented("android.view.View#getNextFocusLeftId()");
+        return mNextFocusLeftId;
     }
     public int getNextFocusRightId() {
-        throw new droiduin.NotImplemented("android.view.View#getNextFocusRightId()");
+        return mNextFocusRightId;
     }
     public int getNextFocusUpId() {
-        throw new droiduin.NotImplemented("android.view.View#getNextFocusUpId()");
+        return mNextFocusUpId;
     }
     public int getOutlineAmbientShadowColor() {
         throw new droiduin.NotImplemented("android.view.View#getOutlineAmbientShadowColor()");
@@ -3817,7 +3851,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getTouchDelegate()");
     }
     public java.util.ArrayList<android.view.View> getTouchables() {
-        throw new droiduin.NotImplemented("android.view.View#getTouchables()");
+        java.util.ArrayList<View> result = new java.util.ArrayList<>();
+        addTouchables(result);
+        return result;
     }
     public float getTransitionAlpha() {
         throw new droiduin.NotImplemented("android.view.View#getTransitionAlpha()");
@@ -4391,16 +4427,52 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mNextFocusDownId = p0;
     }
     public void setNextFocusForwardId(int p0) {
-
+        mNextFocusForwardId = p0;
     }
     public void setNextFocusLeftId(int p0) {
-
+        mNextFocusLeftId = p0;
     }
     public void setNextFocusRightId(int p0) {
-
+        mNextFocusRightId = p0;
     }
     public void setNextFocusUpId(int p0) {
+        mNextFocusUpId = p0;
+    }
 
+    /**
+     * AOSP findUserSetNextFocus: the view {@code android:nextFocus*} names for
+     * {@code direction}, or for backward the view whose nextFocusForward names this one.
+     * ponytail: ids resolve from {@code root} (AOSP searches inside-out from this view first).
+     */
+    View findUserSetNextFocus(View root, int direction) {
+        int id;
+        switch (direction) {
+            case FOCUS_LEFT -> id = mNextFocusLeftId;
+            case FOCUS_RIGHT -> id = mNextFocusRightId;
+            case FOCUS_UP -> id = mNextFocusUpId;
+            case FOCUS_DOWN -> id = mNextFocusDownId;
+            case FOCUS_FORWARD -> id = mNextFocusForwardId;
+            case FOCUS_BACKWARD -> {
+                return mID == NO_ID ? null : findForwardingTo(root, mID);
+            }
+            default -> id = NO_ID;
+        }
+        return id == NO_ID ? null : root.findViewById(id);
+    }
+
+    private static View findForwardingTo(View v, int id) {
+        if (v.mNextFocusForwardId == id) {
+            return v;
+        }
+        if (v instanceof ViewGroup g) {
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View found = findForwardingTo(g.getChildAt(i), id);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
     public void setOnApplyWindowInsetsListener(android.view.View.OnApplyWindowInsetsListener p0) {
         // A desktop window has no system bars: insets are never dispatched.

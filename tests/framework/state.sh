@@ -3,7 +3,7 @@
 # (720x1280 portrait, density 1); the logged config changes are orientation + screen size +
 # screen layout (0x580), then density (0x1000). It clicks its Button twice, checks a CheckBox,
 # Switch, RadioButton and ToggleButton by pointer (probing their drawables), toggles the
-# CheckBox with Tab focus and Space, edits the EditText with keys and the clipboard, then
+# CheckBox with Tab focus and Space (Right finds no view to its right), edits the EditText with keys and the clipboard, then
 #   - resizes within portrait: relayout only, no relaunch;
 #   - resizes to landscape: the app has a layout-land, so the Activity is relaunched with
 #     its instance state (click count), the EditText's text, the retained object, and the
@@ -46,6 +46,9 @@ key Tab
 key Tab
 key space
 wait-log "^D/State: checked check=false$"
+# Nothing lies to the right of the CheckBox: geometric focus search keeps focus on it (tree
+# order would move to the Switch).
+key Right
 key space
 wait-log "^D/State: checked check=true$"
 # EditText keys: typing, Left, Shift+Home selects, Ctrl+C copies, End, Ctrl+V pastes,

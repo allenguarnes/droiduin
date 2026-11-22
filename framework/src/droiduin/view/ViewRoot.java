@@ -507,33 +507,14 @@ public final class ViewRoot implements ViewParent {
         return null;
     }
 
-    /**
-     * The next focusable view in tree order: forward, down and right go to the next one
-     * (tab wraps around), backward, up and left to the previous one. AOSP's FocusFinder
-     * searches geometrically for arrow keys; this is the Phase 1 approximation.
-     */
+    /** AOSP ViewRootImpl: the geometric search of {@link android.view.FocusFinder}. */
     @Override
     public View focusSearch(View focused, int direction) {
-        ArrayList<View> focusables = new ArrayList<>();
-        mView.addFocusables(focusables, direction, View.FOCUSABLES_ALL);
-        final int count = focusables.size();
-        if (count == 0) {
+        if (!(mView instanceof android.view.ViewGroup)) {
             return null;
         }
-        final boolean forward = direction == View.FOCUS_FORWARD || direction == View.FOCUS_DOWN
-                || direction == View.FOCUS_RIGHT;
-        final int index = focused == null ? -1 : focusables.indexOf(focused);
-        if (index < 0) {
-            return forward ? focusables.get(0) : focusables.get(count - 1);
-        }
-        final int next = index + (forward ? 1 : -1);
-        if (next >= 0 && next < count) {
-            return focusables.get(next);
-        }
-        if (direction == View.FOCUS_FORWARD || direction == View.FOCUS_BACKWARD) {
-            return focusables.get((next + count) % count);
-        }
-        return null;
+        return android.view.FocusFinder.getInstance().findNextFocus(
+                (android.view.ViewGroup) mView, focused, direction);
     }
 
     @Override
