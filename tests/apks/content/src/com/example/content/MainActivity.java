@@ -100,6 +100,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         preferences();
         arrays();
+        plurals();
         storage();
         files();
         WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
@@ -209,6 +210,43 @@ public class MainActivity extends Activity {
         Log.d(TAG, "arrays " + Arrays.toString(res.getStringArray(R.array.words)) + " "
                 + Arrays.toString(res.getIntArray(R.array.numbers)) + " "
                 + res.getTextArray(R.array.words)[1] + " typed=" + typed + " string=" + missing);
+    }
+
+    /**
+     * Plurals: English one/other; Russian (values-ru) one/few/many by CLDR rules; a language
+     * whose category the default bag lacks (Arabic zero/two/few) falls back to other; a
+     * missing category without other throws.
+     */
+    private void plurals() {
+        StringBuilder sb = new StringBuilder("plurals");
+        Resources res = getResources();
+        sb.append(" en=").append(res.getQuantityString(R.plurals.files, 1, 1)).append('|')
+                .append(res.getQuantityString(R.plurals.files, 0, 0)).append('|')
+                .append(res.getQuantityText(R.plurals.files, 5));
+        Resources ru = localized("ru");
+        sb.append(" ru=");
+        for (int n : new int[] {1, 2, 5, 11, 21, 22, 112}) {
+            sb.append(ru.getQuantityString(R.plurals.files, n, n)).append('|');
+        }
+        Resources ar = localized("ar");
+        sb.append(" ar=").append(ar.getQuantityString(R.plurals.files, 0)).append('|')
+                .append(ar.getQuantityString(R.plurals.files, 1)).append('|')
+                .append(ar.getQuantityString(R.plurals.files, 2));
+        sb.append(" one=").append(res.getQuantityString(R.plurals.only_one, 1));
+        try {
+            res.getQuantityString(R.plurals.only_one, 3);
+            sb.append(" missing=found");
+        } catch (Resources.NotFoundException e) {
+            sb.append(" missing=").append(e.getMessage().replaceAll("0x[0-9a-f]+", "N"));
+        }
+        Log.d(TAG, sb.toString());
+    }
+
+    private Resources localized(String language) {
+        android.content.res.Configuration config = new android.content.res.Configuration(
+                getResources().getConfiguration());
+        config.setLocale(new java.util.Locale(language));
+        return createConfigurationContext(config).getResources();
     }
 
     private void storage() {

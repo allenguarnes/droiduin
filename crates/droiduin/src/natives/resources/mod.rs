@@ -98,6 +98,11 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 get_identifier
             ),
             m!("nativeGetResourceArray", "(JI)[I", get_resource_array),
+            m!(
+                "nativeGetResourceBagValue",
+                "(JII[I)Z",
+                get_resource_bag_value
+            ),
             m!("nativeOpenXml", "(JILjava/lang/String;I)J", open_xml),
             m!("nativeOpen", "(JILjava/lang/String;)[B", open),
             m!(
@@ -319,6 +324,24 @@ extern "system" fn get_resource_array(env: JNIEnv, _: JClass, h: jlong, resid: j
         return ptr::null_mut();
     }
     arr.into_raw()
+}
+
+/// Writes item `key` of bag `resid` as a value row into `out`; false when there is none.
+extern "system" fn get_resource_bag_value(
+    mut env: JNIEnv,
+    _: JClass,
+    h: jlong,
+    resid: jint,
+    key: jint,
+    out: JIntArray,
+) -> jboolean {
+    // SAFETY: Java passes its live AssetManager handle.
+    let tables = unsafe { assets(h) }.tables();
+    let Some(v) = style::bag_value(&tables, resid as u32, key as u32) else {
+        return 0;
+    };
+    drop(tables);
+    write_value(&mut env, &out, &v)
 }
 
 extern "system" fn get_pooled_string(
