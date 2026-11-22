@@ -89,7 +89,7 @@ public class Process {
         throw new droiduin.NotImplemented("android.os.Process#isSdkSandboxUid(int)");
     }
     public static final void killProcess(int p0) {
-        throw new droiduin.NotImplemented("android.os.Process#killProcess(int)");
+        sendSignal(p0, SIGNAL_KILL);
     }
     public static final int myPid() {
         return (int) ProcessHandle.current().pid();
@@ -113,8 +113,28 @@ public class Process {
     public static android.os.UserHandle myUserHandle() {
         return UserHandle.of(UserHandle.getUserId(myUid()));
     }
+    /**
+     * SIGKILL to this process halts it at once (no shutdown hooks, status 137, as the kernel
+     * ends it); SIGUSR1 to it is ignored (ART's GC request; it would end HotSpot); anything
+     * else goes through kill(1).
+     */
     public static final void sendSignal(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.os.Process#sendSignal(int,int)");
+        if (p0 == myPid()) {
+            if (p1 == SIGNAL_KILL) {
+                Runtime.getRuntime().halt(128 + SIGNAL_KILL);
+            } else if (p1 == SIGNAL_USR1) {
+                return;
+            }
+        }
+        try {
+            new ProcessBuilder("kill", "-" + p1, Integer.toString(p0))
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start().waitFor();
+        } catch (java.io.IOException e) {
+            android.util.Log.w("Process", "Cannot send signal " + p1 + " to " + p0 + ": " + e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
     // ponytail: priorities are accepted and ignored (all app threads share the host default);
     // map to setpriority(2) through a native if scheduling ever matters.

@@ -63,7 +63,8 @@ import java.util.concurrent.CountDownLatch;
  * action, title, shortcuts, users, small util classes, the display (Context, DisplayManager,
  * window metrics) and settings intents (handed to the host, never thrown). Then
  * framework loaders (load, restart, destroy), then AsyncTasks, then finishes. With
- * {@code -Dsystem.crash=1} it crashes a thread through the default handler instead.
+ * {@code -Dsystem.crash=1} it crashes a thread through the default handler instead; with
+ * {@code -Dsystem.kill=1} it kills its own process.
  */
 public class MainActivity extends Activity {
     static final String TAG = "System";
@@ -76,6 +77,12 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         if (System.getProperty("system.crash") != null) {
             crash();
+            return;
+        }
+        if (System.getProperty("system.kill") != null) {
+            Log.d(TAG, "killing myself");
+            Process.killProcess(Process.myPid());
+            Log.d(TAG, "still alive");
             return;
         }
         Log.d(TAG, "process " + Application.getProcessName() + " "

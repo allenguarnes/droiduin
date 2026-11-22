@@ -23,7 +23,7 @@
 # AsyncTaskLoader through the Activity's LoaderManager (loads off the main thread, delivers on
 # it; restart, destroy) and AsyncTask (pre-execute, progress and
 # result on the main thread in order; cancel while running). A second run crashes a thread
-# through the app's handler into the framework's default one.
+# through the app's handler into the framework's default one; a third kills its own process.
 # Add checks here for: system services, jobs, alarms, users, telephony, threads, loaders,
 # configuration, window, small android.util/android.os classes. Synchronous lines log from
 # onCreate before the loader chain; keep new checks there so the async order stays stable.
@@ -163,4 +163,17 @@ if [ $code -ne 10 ] || [ "$got" != "$want" ]; then
     echo "$crash" >&2
     exit 1
 fi
-echo "ok: system ($lines lines, crash)"
+
+# Process.killProcess(myPid()) ends the process at once, as SIGKILL does (status 137).
+set +e
+kill=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Dsystem.kill=1 "$apk" 2>&1)
+code=$?
+set -e
+got=$(echo "$kill" | grep '^D/System: ')
+if [ $code -ne 137 ] || [ "$got" != 'D/System: killing myself' ]; then
+    echo "FAIL: killProcess: exit $code (want 137), log:" >&2
+    echo "$kill" >&2
+    exit 1
+fi
+echo "ok: system ($lines lines, crash, kill)"
