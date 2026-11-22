@@ -48,6 +48,10 @@ public class MainActivity extends Activity {
     }
 
     private void run() throws Exception {
+        if ("1".equals(System.getProperty("audio.bench"))) {
+            bench();
+            return;
+        }
         streamTrack();
         floatTrack();
         staticTrack();
@@ -62,6 +66,98 @@ public class MainActivity extends Activity {
         aac();
         retriever(wav);
         volume();
+    }
+
+    // ---- bench (-J-Daudio.bench=1): latency and audio-thread CPU, logged as D/AudioBench ----
+
+    /** Runtime in ns of this process's audio threads (Rust output and PipeWire data loops). */
+    private static java.util.Map<String, Long> audioThreadNanos() throws IOException {
+        java.util.Map<String, Long> out = new java.util.TreeMap<>();
+        File[] tasks = new File("/proc/self/task").listFiles();
+        if (tasks == null) {
+            return out;
+        }
+        for (File task : tasks) {
+            String comm;
+            String sched;
+            try {
+                comm = new String(java.nio.file.Files.readAllBytes(
+                        new File(task, "comm").toPath())).trim();
+                sched = new String(java.nio.file.Files.readAllBytes(
+                        new File(task, "schedstat").toPath())).trim();
+            } catch (IOException e) {
+                continue;
+            }
+            if (comm.startsWith("droiduin-audio") || comm.startsWith("data-loop")
+                    || comm.startsWith("pw-")) {
+                out.merge(comm, Long.parseLong(sched.split(" ")[0]), Long::sum);
+            }
+        }
+        return out;
+    }
+
+    private static void logCpu(String what, long ms, java.util.Map<String, Long> before)
+            throws IOException {
+        java.util.Map<String, Long> after = audioThreadNanos();
+        StringBuilder sb = new StringBuilder("cpu " + what + ":");
+        for (java.util.Map.Entry<String, Long> e : after.entrySet()) {
+            long used = e.getValue() - before.getOrDefault(e.getKey(), 0L);
+            sb.append(String.format(java.util.Locale.ROOT, " %s %.2f%%", e.getKey(),
+                    used / 1e4 / ms));
+        }
+        Log.d("AudioBench", sb.toString());
+    }
+
+    private void bench() throws Exception {
+        // Write-to-presentation queue: frames written but not yet played, while streaming.
+        int rate = 48000;
+        int min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT);
+        AudioTrack t = new AudioTrack(AudioManager.STREAM_MUSIC, rate,
+                AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT, min,
+                AudioTrack.MODE_STREAM);
+        short[] chunk = new short[480 * 2];
+        t.play();
+        long written = 0;
+        long queuedSum = 0;
+        int samples = 0;
+        long start = SystemClock.elapsedRealtime();
+        while (SystemClock.elapsedRealtime() - start < 2000) {
+            written += t.write(chunk, 0, chunk.length) / 2;
+            if (SystemClock.elapsedRealtime() - start > 500) {
+                queuedSum += written - (t.getPlaybackHeadPosition() & 0xffffffffL);
+                samples++;
+            }
+        }
+        Log.d("AudioBench", String.format(java.util.Locale.ROOT,
+                "track buffer %.1f ms, mean write-to-play %.1f ms, underruns %d",
+                min / 4 * 1000.0 / rate, queuedSum * 1000.0 / Math.max(1, samples) / rate,
+                t.getUnderrunCount()));
+        t.release();
+
+        SoundPool pool = new SoundPool.Builder().setMaxStreams(8).build();
+        CountDownLatch loaded = new CountDownLatch(1);
+        pool.setOnLoadCompleteListener((p, id, status) -> loaded.countDown());
+        int beep = pool.load(this, R.raw.beep, 1);
+        loaded.await(5, TimeUnit.SECONDS);
+        java.util.Map<String, Long> before = audioThreadNanos();
+        Thread.sleep(1000);
+        logCpu("idle, sounds loaded (1 s)", 1000, before);
+        before = audioThreadNanos();
+        int[] ids = new int[8];
+        for (int i = 0; i < 8; i++) {
+            ids[i] = pool.play(beep, 0.1f, 0.1f, 1, -1, 0.6f + i * 0.1f);
+        }
+        Thread.sleep(3000);
+        logCpu("8 SoundPool voices (3 s)", 3000, before);
+        for (int id : ids) {
+            pool.stop(id);
+        }
+        Thread.sleep(500);
+        before = audioThreadNanos();
+        Thread.sleep(3000);
+        logCpu("idle after stop (3 s)", 3000, before);
+        pool.release();
     }
 
     private static short[] sine(int frames, int rate) {
