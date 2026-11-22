@@ -53,6 +53,10 @@ public final class ActivityTask {
     private final Handler mMain;
     /** Bottom first. Records leave it as soon as they finish, before their teardown. */
     private final ArrayList<Launcher> mStack = new ArrayList<>();
+    /** The first Activity's record: creates records when the stack is empty. */
+    private Launcher mTemplate;
+    /** Launches posted by start and not yet run: the task does not end while one waits. */
+    private int mPendingLaunches;
     private final Runnable mCloseRequest;
 
     ActivityTask(String packageName, ApplicationPackageManager packageManager,
@@ -100,6 +104,7 @@ public final class ActivityTask {
 
     /** Launches the task's first Activity (the launcher Activity). */
     void start(Launcher first) {
+        mTemplate = first;
         mStack.add(first);
         first.launchOrThrow();
     }
@@ -261,9 +266,11 @@ public final class ActivityTask {
             }
             throw new ActivityNotFoundException("No Activity found to handle " + intent);
         }
+        mPendingLaunches++;
         mMain.post(new Runnable() {
             @Override
             public void run() {
+                mPendingLaunches--;
                 launch(caller, resolved, infos, requestCode);
                 // Started from input in another window, or a notification action: ask for
                 // focus (a no-op while the window has it).
@@ -346,7 +353,8 @@ public final class ActivityTask {
         if (prev != null) {
             prev.pause();
         }
-        Launcher template = prev != null ? prev : !removed.isEmpty() ? removed.get(0) : top();
+        Launcher template = prev != null ? prev : !removed.isEmpty() ? removed.get(0)
+                : top() != null ? top() : mTemplate;
         for (int i = 0; i < last; i++) {
             mStack.add(template.create(infos[i], intents[i], null, -1));
         }
@@ -387,7 +395,10 @@ public final class ActivityTask {
         }
         if (mStack.isEmpty()) {
             destroy(records);
-            end();
+            // An Activity that started another and finished (a trampoline): the task goes on.
+            if (mPendingLaunches == 0) {
+                end();
+            }
             return;
         }
         Launcher newTop = top();

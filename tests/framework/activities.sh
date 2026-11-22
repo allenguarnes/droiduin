@@ -10,7 +10,8 @@
 # A misc phase checks managed dialogs (created once, prepared per show, restored across
 # recreate, removed), the Window.Callback panel defaults, default key modes and key shortcut dispatch (menu shortcuts), transition overrides and the requested
 # orientation (from the manifest, then stored), window modes (never multi-window), app start
-# records (none), a notification's bubble metadata (stored) and fragment lifecycle callbacks.
+# records (none), a notification's bubble metadata (stored) and fragment lifecycle callbacks;
+# then Main finishes and starts Second at once, and Second still starts (a trampoline).
 # Then a live phase in a headless cage (wl-inject): a click on Main starts Second in the same
 # window (its color replaces Main's), Escape goes back to Main (its color again), and Escape
 # on Main ends the app.
@@ -212,6 +213,12 @@ if [ "$got_misc" != "$want" ]; then
     echo "$misc" >&2
     exit 1
 fi
+# Main finished right after starting Second: Second still starts, then ends the app.
+echo "$misc" | grep -q '^D/Acts: Second\.trampoline$' || {
+    echo "FAIL: misc phase: Second was not started after Main finished" >&2
+    echo "$misc" >&2
+    exit 1
+}
 
 live=$root/live
 mkdir -p "$live"
