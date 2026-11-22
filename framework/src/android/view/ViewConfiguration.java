@@ -239,6 +239,7 @@ public class ViewConfiguration {
         throw new droiduin.NotImplemented("android.view.ViewConfiguration#getZoomControlsTimeout()");
     }
     public boolean shouldShowMenuShortcutsWhenKeyboardPresent() {
-        throw new droiduin.NotImplemented("android.view.ViewConfiguration#shouldShowMenuShortcutsWhenKeyboardPresent()");
+        // AOSP config_showMenuShortcutsWhenKeyboardPresent (false).
+        return false;
     }
 }
