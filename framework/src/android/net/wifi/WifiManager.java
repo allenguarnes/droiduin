@@ -1,0 +1,590 @@
+package android.net.wifi;
+
+/**
+ * The {@code wifi} service, inert: there is no Wi-Fi control on the host yet, so Wi-Fi reports
+ * disabled, scans find nothing, the connection is disconnected and no band or feature is
+ * supported. Calls that would change state return false and do nothing.
+ */
+public class WifiManager {
+    public static final String ACTION_PICK_WIFI_NETWORK = "android.net.wifi.PICK_WIFI_NETWORK";
+    public static final int ACTION_REMOVE_SUGGESTION_DISCONNECT = 2;
+    public static final int ACTION_REMOVE_SUGGESTION_LINGER = 1;
+    public static final String ACTION_REQUEST_SCAN_ALWAYS_AVAILABLE = "android.net.wifi.action.REQUEST_SCAN_ALWAYS_AVAILABLE";
+    public static final String ACTION_WIFI_NETWORK_SUGGESTION_POST_CONNECTION = "android.net.wifi.action.WIFI_NETWORK_SUGGESTION_POST_CONNECTION";
+    public static final String ACTION_WIFI_SCAN_AVAILABILITY_CHANGED = "android.net.wifi.action.WIFI_SCAN_AVAILABILITY_CHANGED";
+    public static final String CHANNEL_DATA_KEY_FREQUENCY_MHZ = "CHANNEL_DATA_KEY_FREQUENCY_MHZ";
+    public static final String CHANNEL_DATA_KEY_NUM_AP = "CHANNEL_DATA_KEY_NUM_AP";
+    @Deprecated public static final int ERROR_AUTHENTICATING = 1;
+    @Deprecated public static final String EXTRA_BSSID = "bssid";
+    public static final String EXTRA_NETWORK_INFO = "networkInfo";
+    public static final String EXTRA_NETWORK_SUGGESTION = "android.net.wifi.extra.NETWORK_SUGGESTION";
+    public static final String EXTRA_NEW_RSSI = "newRssi";
+    @Deprecated public static final String EXTRA_NEW_STATE = "newState";
+    public static final String EXTRA_PREVIOUS_WIFI_STATE = "previous_wifi_state";
+    public static final String EXTRA_RESULTS_UPDATED = "resultsUpdated";
+    public static final String EXTRA_SCAN_AVAILABLE = "android.net.wifi.extra.SCAN_AVAILABLE";
+    @Deprecated public static final String EXTRA_SUPPLICANT_CONNECTED = "connected";
+    @Deprecated public static final String EXTRA_SUPPLICANT_ERROR = "supplicantError";
+    @Deprecated public static final String EXTRA_WIFI_INFO = "wifiInfo";
+    public static final String EXTRA_WIFI_STATE = "wifi_state";
+    public static final int FLAG_SEND_DHCP_HOSTNAME_RESTRICTION_OPEN = 1;
+    public static final int FLAG_SEND_DHCP_HOSTNAME_RESTRICTION_SECURE = 2;
+    public static final String NETWORK_IDS_CHANGED_ACTION = "android.net.wifi.NETWORK_IDS_CHANGED";
+    public static final String NETWORK_STATE_CHANGED_ACTION = "android.net.wifi.STATE_CHANGE";
+    public static final int ROAMING_MODE_AGGRESSIVE = 2;
+    public static final int ROAMING_MODE_NONE = 0;
+    public static final int ROAMING_MODE_NORMAL = 1;
+    public static final String RSSI_CHANGED_ACTION = "android.net.wifi.RSSI_CHANGED";
+    public static final String SCAN_RESULTS_AVAILABLE_ACTION = "android.net.wifi.SCAN_RESULTS";
+    public static final int STATUS_LOCAL_ONLY_CONNECTION_FAILURE_ASSOCIATION = 1;
+    public static final int STATUS_LOCAL_ONLY_CONNECTION_FAILURE_AUTHENTICATION = 2;
+    public static final int STATUS_LOCAL_ONLY_CONNECTION_FAILURE_IP_PROVISIONING = 3;
+    public static final int STATUS_LOCAL_ONLY_CONNECTION_FAILURE_NOT_FOUND = 4;
+    public static final int STATUS_LOCAL_ONLY_CONNECTION_FAILURE_NO_RESPONSE = 5;
+    public static final int STATUS_LOCAL_ONLY_CONNECTION_FAILURE_UNKNOWN = 0;
+    public static final int STATUS_LOCAL_ONLY_CONNECTION_FAILURE_USER_REJECT = 6;
+    public static final int STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_DUPLICATE = 3;
+    public static final int STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_EXCEEDS_MAX_PER_APP = 4;
+    public static final int STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_INVALID = 7;
+    public static final int STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_NOT_ALLOWED = 6;
+    public static final int STATUS_NETWORK_SUGGESTIONS_ERROR_APP_DISALLOWED = 2;
+    public static final int STATUS_NETWORK_SUGGESTIONS_ERROR_INTERNAL = 1;
+    public static final int STATUS_NETWORK_SUGGESTIONS_ERROR_REMOVE_INVALID = 5;
+    public static final int STATUS_NETWORK_SUGGESTIONS_ERROR_RESTRICTED_BY_ADMIN = 8;
+    public static final int STATUS_NETWORK_SUGGESTIONS_SUCCESS = 0;
+    public static final int STATUS_SUGGESTION_APPROVAL_APPROVED_BY_CARRIER_PRIVILEGE = 4;
+    public static final int STATUS_SUGGESTION_APPROVAL_APPROVED_BY_USER = 2;
+    public static final int STATUS_SUGGESTION_APPROVAL_PENDING = 1;
+    public static final int STATUS_SUGGESTION_APPROVAL_REJECTED_BY_USER = 3;
+    public static final int STATUS_SUGGESTION_APPROVAL_UNKNOWN = 0;
+    public static final int STATUS_SUGGESTION_CONNECTION_FAILURE_ASSOCIATION = 1;
+    public static final int STATUS_SUGGESTION_CONNECTION_FAILURE_AUTHENTICATION = 2;
+    public static final int STATUS_SUGGESTION_CONNECTION_FAILURE_IP_PROVISIONING = 3;
+    public static final int STATUS_SUGGESTION_CONNECTION_FAILURE_UNKNOWN = 0;
+    @Deprecated public static final String SUPPLICANT_CONNECTION_CHANGE_ACTION = "android.net.wifi.supplicant.CONNECTION_CHANGE";
+    @Deprecated public static final String SUPPLICANT_STATE_CHANGED_ACTION = "android.net.wifi.supplicant.STATE_CHANGE";
+    public static final String UNKNOWN_SSID = "<unknown ssid>";
+    public static final int WIFI_INTERFACE_TYPE_AP = 1;
+    public static final int WIFI_INTERFACE_TYPE_AWARE = 2;
+    public static final int WIFI_INTERFACE_TYPE_DIRECT = 3;
+    public static final int WIFI_INTERFACE_TYPE_STA = 0;
+    @Deprecated public static final int WIFI_MODE_FULL = 1;
+    @Deprecated public static final int WIFI_MODE_FULL_HIGH_PERF = 3;
+    public static final int WIFI_MODE_FULL_LOW_LATENCY = 4;
+    @Deprecated public static final int WIFI_MODE_SCAN_ONLY = 2;
+    public static final int WIFI_MULTI_INTERNET_MODE_DBS_AP = 1;
+    public static final int WIFI_MULTI_INTERNET_MODE_DISABLED = 0;
+    public static final int WIFI_MULTI_INTERNET_MODE_MULTI_AP = 2;
+    public static final String WIFI_STATE_CHANGED_ACTION = "android.net.wifi.WIFI_STATE_CHANGED";
+    public static final int WIFI_STATE_DISABLED = 1;
+    public static final int WIFI_STATE_DISABLING = 0;
+    public static final int WIFI_STATE_ENABLED = 3;
+    public static final int WIFI_STATE_ENABLING = 2;
+    public static final int WIFI_STATE_UNKNOWN = 4;
+    @Deprecated public static final int WPS_AUTH_FAILURE = 6;
+    @Deprecated public static final int WPS_OVERLAP_ERROR = 3;
+    @Deprecated public static final int WPS_TIMED_OUT = 7;
+    @Deprecated public static final int WPS_TKIP_ONLY_PROHIBITED = 5;
+    @Deprecated public static final int WPS_WEP_PROHIBITED = 4;
+    WifiManager() {
+    }
+
+    /** The app's (inert) Wi-Fi manager. */
+    @droiduin.Internal
+    public static WifiManager create() {
+        return new WifiManager();
+    }
+
+    /** AOSP's linear RSSI buckets between -100 and -55 dBm. */
+    private static int legacySignalLevel(int rssi, int numLevels) {
+        if (rssi <= -100) {
+            return 0;
+        } else if (rssi >= -55) {
+            return numLevels - 1;
+        }
+        return (int) ((float) (rssi + 100) * (numLevels - 1) / 45);
+    }
+    public void addLocalOnlyConnectionFailureListener(java.util.concurrent.Executor p0, android.net.wifi.WifiManager.LocalOnlyConnectionFailureListener p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#addLocalOnlyConnectionFailureListener(java.util.concurrent.Executor,android.net.wifi.WifiManager.LocalOnlyConnectionFailureListener)");
+    }
+    @Deprecated public int addNetwork(android.net.wifi.WifiConfiguration p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#addNetwork(android.net.wifi.WifiConfiguration)");
+    }
+    public android.net.wifi.WifiManager.AddNetworkResult addNetworkPrivileged(android.net.wifi.WifiConfiguration p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#addNetworkPrivileged(android.net.wifi.WifiConfiguration)");
+    }
+    public int addNetworkSuggestions(java.util.List<android.net.wifi.WifiNetworkSuggestion> p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#addNetworkSuggestions(java.util.List)");
+    }
+    public void addOrUpdatePasspointConfiguration(android.net.wifi.hotspot2.PasspointConfiguration p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#addOrUpdatePasspointConfiguration(android.net.wifi.hotspot2.PasspointConfiguration)");
+    }
+    public void addSuggestionConnectionStatusListener(java.util.concurrent.Executor p0, android.net.wifi.WifiManager.SuggestionConnectionStatusListener p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#addSuggestionConnectionStatusListener(java.util.concurrent.Executor,android.net.wifi.WifiManager.SuggestionConnectionStatusListener)");
+    }
+    public void addSuggestionUserApprovalStatusListener(java.util.concurrent.Executor p0, android.net.wifi.WifiManager.SuggestionUserApprovalStatusListener p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#addSuggestionUserApprovalStatusListener(java.util.concurrent.Executor,android.net.wifi.WifiManager.SuggestionUserApprovalStatusListener)");
+    }
+    public void addWifiStateChangedListener(java.util.concurrent.Executor p0, android.net.wifi.WifiManager.WifiStateChangedListener p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#addWifiStateChangedListener(java.util.concurrent.Executor,android.net.wifi.WifiManager.WifiStateChangedListener)");
+    }
+    public void allowAutojoinGlobal(boolean p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#allowAutojoinGlobal(boolean)");
+    }
+    @Deprecated public static int calculateSignalLevel(int p0, int p1) {
+        return legacySignalLevel(p0, p1);
+    }
+    public int calculateSignalLevel(int p0) {
+        return legacySignalLevel(p0, getMaxSignalLevel() + 1);
+    }
+    @Deprecated public void cancelWps(android.net.wifi.WifiManager.WpsCallback p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#cancelWps(android.net.wifi.WifiManager.WpsCallback)");
+    }
+    public static int compareSignalLevel(int p0, int p1) {
+        return p0 - p1;
+    }
+    public android.net.wifi.WifiManager.MulticastLock createMulticastLock(String p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#createMulticastLock(java.lang.String)");
+    }
+    public android.net.wifi.WifiManager.WifiLock createWifiLock(int p0, String p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#createWifiLock(int,java.lang.String)");
+    }
+    @Deprecated public android.net.wifi.WifiManager.WifiLock createWifiLock(String p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#createWifiLock(java.lang.String)");
+    }
+    @Deprecated public boolean disableNetwork(int p0) {
+        return false;
+    }
+    public void disallowCurrentSuggestedNetwork(android.net.wifi.BlockingOption p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#disallowCurrentSuggestedNetwork(android.net.wifi.BlockingOption)");
+    }
+    @Deprecated public boolean disconnect() {
+        return false;
+    }
+    @Deprecated public boolean enableNetwork(int p0, boolean p1) {
+        return false;
+    }
+    public void flushPasspointAnqpCache() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#flushPasspointAnqpCache()");
+    }
+    public java.util.List<android.net.wifi.WifiAvailableChannel> getAllowedChannels(int p0, int p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#getAllowedChannels(int,int)");
+    }
+    public java.util.List<android.net.wifi.WifiConfiguration> getCallerConfiguredNetworks() {
+        return java.util.Collections.emptyList();
+    }
+    public void getChannelData(java.util.concurrent.Executor p0, java.util.function.Consumer<java.util.List<android.os.Bundle>> p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#getChannelData(java.util.concurrent.Executor,java.util.function.Consumer)");
+    }
+    @Deprecated public java.util.List<android.net.wifi.WifiConfiguration> getConfiguredNetworks() {
+        return java.util.Collections.emptyList();
+    }
+    @Deprecated public android.net.wifi.WifiInfo getConnectionInfo() {
+        return new WifiInfo();
+    }
+    @Deprecated public android.net.DhcpInfo getDhcpInfo() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#getDhcpInfo()");
+    }
+    public int getMaxNumberOfChannelsPerNetworkSpecifierRequest() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#getMaxNumberOfChannelsPerNetworkSpecifierRequest()");
+    }
+    public int getMaxNumberOfNetworkSuggestionsPerApp() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#getMaxNumberOfNetworkSuggestionsPerApp()");
+    }
+    public int getMaxSignalLevel() {
+        return 4;
+    }
+    public void getMaxSupportedConcurrentTdlsSessions(java.util.concurrent.Executor p0, java.util.function.Consumer<java.lang.Integer> p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#getMaxSupportedConcurrentTdlsSessions(java.util.concurrent.Executor,java.util.function.Consumer)");
+    }
+    public java.util.List<android.net.wifi.WifiNetworkSuggestion> getNetworkSuggestions() {
+        return java.util.Collections.emptyList();
+    }
+    public void getNumberOfEnabledTdlsSessions(java.util.concurrent.Executor p0, java.util.function.Consumer<java.lang.Integer> p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#getNumberOfEnabledTdlsSessions(java.util.concurrent.Executor,java.util.function.Consumer)");
+    }
+    @Deprecated public java.util.List<android.net.wifi.hotspot2.PasspointConfiguration> getPasspointConfigurations() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#getPasspointConfigurations()");
+    }
+    public void getPerSsidRoamingModes(java.util.concurrent.Executor p0, java.util.function.Consumer<java.util.Map<java.lang.String, java.lang.Integer>> p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#getPerSsidRoamingModes(java.util.concurrent.Executor,java.util.function.Consumer)");
+    }
+    public java.util.List<android.net.wifi.ScanResult> getScanResults() {
+        return java.util.Collections.emptyList();
+    }
+    public int getStaConcurrencyForMultiInternetMode() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#getStaConcurrencyForMultiInternetMode()");
+    }
+    public java.util.List<android.net.wifi.WifiAvailableChannel> getUsableChannels(int p0, int p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#getUsableChannels(int,int)");
+    }
+    public int getWifiState() {
+        return WIFI_STATE_DISABLED;
+    }
+    public boolean is24GHzBandSupported() {
+        return false;
+    }
+    public boolean is5GHzBandSupported() {
+        return false;
+    }
+    public boolean is60GHzBandSupported() {
+        return false;
+    }
+    public boolean is6GHzBandSupported() {
+        return false;
+    }
+    public boolean isAggressiveRoamingModeSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isAggressiveRoamingModeSupported()");
+    }
+    public boolean isAutoWakeupEnabled() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isAutoWakeupEnabled()");
+    }
+    public boolean isBridgedApConcurrencySupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isBridgedApConcurrencySupported()");
+    }
+    public boolean isCarrierNetworkOffloadEnabled(int p0, boolean p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isCarrierNetworkOffloadEnabled(int,boolean)");
+    }
+    public boolean isD2dSupportedWhenInfraStaDisabled() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isD2dSupportedWhenInfraStaDisabled()");
+    }
+    public boolean isDecoratedIdentitySupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isDecoratedIdentitySupported()");
+    }
+    @Deprecated public boolean isDeviceToApRttSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isDeviceToApRttSupported()");
+    }
+    public boolean isDualBandSimultaneousSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isDualBandSimultaneousSupported()");
+    }
+    public boolean isEasyConnectDppAkmSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isEasyConnectDppAkmSupported()");
+    }
+    public boolean isEasyConnectEnrolleeResponderModeSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isEasyConnectEnrolleeResponderModeSupported()");
+    }
+    public boolean isEasyConnectSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isEasyConnectSupported()");
+    }
+    public boolean isEnhancedOpenSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isEnhancedOpenSupported()");
+    }
+    public boolean isEnhancedPowerReportingSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isEnhancedPowerReportingSupported()");
+    }
+    public boolean isMakeBeforeBreakWifiSwitchingSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isMakeBeforeBreakWifiSwitchingSupported()");
+    }
+    public boolean isP2pSupported() {
+        return false;
+    }
+    public boolean isPasspointTermsAndConditionsSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isPasspointTermsAndConditionsSupported()");
+    }
+    public boolean isPreferredNetworkOffloadSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isPreferredNetworkOffloadSupported()");
+    }
+    @Deprecated public boolean isScanAlwaysAvailable() {
+        return false;
+    }
+    public boolean isScanThrottleEnabled() {
+        return false;
+    }
+    public boolean isStaApConcurrencySupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isStaApConcurrencySupported()");
+    }
+    public boolean isStaBridgedApConcurrencySupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isStaBridgedApConcurrencySupported()");
+    }
+    public boolean isStaConcurrencyForLocalOnlyConnectionsSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isStaConcurrencyForLocalOnlyConnectionsSupported()");
+    }
+    public boolean isStaConcurrencyForMultiInternetSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isStaConcurrencyForMultiInternetSupported()");
+    }
+    public void isTdlsOperationCurrentlyAvailable(java.util.concurrent.Executor p0, java.util.function.Consumer<java.lang.Boolean> p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isTdlsOperationCurrentlyAvailable(java.util.concurrent.Executor,java.util.function.Consumer)");
+    }
+    public boolean isTdlsSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isTdlsSupported()");
+    }
+    public boolean isTidToLinkMappingNegotiationSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isTidToLinkMappingNegotiationSupported()");
+    }
+    public boolean isTlsMinimumVersionSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isTlsMinimumVersionSupported()");
+    }
+    public boolean isTlsV13Supported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isTlsV13Supported()");
+    }
+    public boolean isTrustOnFirstUseSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isTrustOnFirstUseSupported()");
+    }
+    public boolean isWapiSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isWapiSupported()");
+    }
+    public boolean isWepSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isWepSupported()");
+    }
+    public boolean isWifiDisplayR2Supported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isWifiDisplayR2Supported()");
+    }
+    public boolean isWifiEnabled() {
+        return false;
+    }
+    public boolean isWifiPasspointEnabled() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isWifiPasspointEnabled()");
+    }
+    public boolean isWifiStandardSupported(int p0) {
+        return false;
+    }
+    public boolean isWpa3SaeH2eSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isWpa3SaeH2eSupported()");
+    }
+    public boolean isWpa3SaePublicKeySupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isWpa3SaePublicKeySupported()");
+    }
+    public boolean isWpa3SaeSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isWpa3SaeSupported()");
+    }
+    public boolean isWpa3SuiteBSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isWpa3SuiteBSupported()");
+    }
+    public boolean isWpaPersonalSupported() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isWpaPersonalSupported()");
+    }
+    @Deprecated public boolean pingSupplicant() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#pingSupplicant()");
+    }
+    public void queryAutojoinGlobal(java.util.concurrent.Executor p0, java.util.function.Consumer<java.lang.Boolean> p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#queryAutojoinGlobal(java.util.concurrent.Executor,java.util.function.Consumer)");
+    }
+    public void querySendDhcpHostnameRestriction(java.util.concurrent.Executor p0, java.util.function.IntConsumer p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#querySendDhcpHostnameRestriction(java.util.concurrent.Executor,java.util.function.IntConsumer)");
+    }
+    @Deprecated public boolean reassociate() {
+        return false;
+    }
+    @Deprecated public boolean reconnect() {
+        return false;
+    }
+    public void registerScanResultsCallback(java.util.concurrent.Executor p0, android.net.wifi.WifiManager.ScanResultsCallback p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#registerScanResultsCallback(java.util.concurrent.Executor,android.net.wifi.WifiManager.ScanResultsCallback)");
+    }
+    public void registerSubsystemRestartTrackingCallback(java.util.concurrent.Executor p0, android.net.wifi.WifiManager.SubsystemRestartTrackingCallback p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#registerSubsystemRestartTrackingCallback(java.util.concurrent.Executor,android.net.wifi.WifiManager.SubsystemRestartTrackingCallback)");
+    }
+    public void removeLocalOnlyConnectionFailureListener(android.net.wifi.WifiManager.LocalOnlyConnectionFailureListener p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#removeLocalOnlyConnectionFailureListener(android.net.wifi.WifiManager.LocalOnlyConnectionFailureListener)");
+    }
+    @Deprecated public boolean removeNetwork(int p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#removeNetwork(int)");
+    }
+    public int removeNetworkSuggestions(java.util.List<android.net.wifi.WifiNetworkSuggestion> p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#removeNetworkSuggestions(java.util.List)");
+    }
+    public int removeNetworkSuggestions(java.util.List<android.net.wifi.WifiNetworkSuggestion> p0, int p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#removeNetworkSuggestions(java.util.List,int)");
+    }
+    public boolean removeNonCallerConfiguredNetworks() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#removeNonCallerConfiguredNetworks()");
+    }
+    @Deprecated public void removePasspointConfiguration(String p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#removePasspointConfiguration(java.lang.String)");
+    }
+    public void removePerSsidRoamingMode(android.net.wifi.WifiSsid p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#removePerSsidRoamingMode(android.net.wifi.WifiSsid)");
+    }
+    public void removeSuggestionConnectionStatusListener(android.net.wifi.WifiManager.SuggestionConnectionStatusListener p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#removeSuggestionConnectionStatusListener(android.net.wifi.WifiManager.SuggestionConnectionStatusListener)");
+    }
+    public void removeSuggestionUserApprovalStatusListener(android.net.wifi.WifiManager.SuggestionUserApprovalStatusListener p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#removeSuggestionUserApprovalStatusListener(android.net.wifi.WifiManager.SuggestionUserApprovalStatusListener)");
+    }
+    public void removeWifiStateChangedListener(android.net.wifi.WifiManager.WifiStateChangedListener p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#removeWifiStateChangedListener(android.net.wifi.WifiManager.WifiStateChangedListener)");
+    }
+    public void reportCreateInterfaceImpact(int p0, boolean p1, java.util.concurrent.Executor p2, java.util.function.BiConsumer<java.lang.Boolean, java.util.Set<android.net.wifi.WifiManager.InterfaceCreationImpact>> p3) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#reportCreateInterfaceImpact(int,boolean,java.util.concurrent.Executor,java.util.function.BiConsumer)");
+    }
+    @Deprecated public boolean saveConfiguration() {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#saveConfiguration()");
+    }
+    public void setPerSsidRoamingMode(android.net.wifi.WifiSsid p0, int p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#setPerSsidRoamingMode(android.net.wifi.WifiSsid,int)");
+    }
+    public void setSendDhcpHostnameRestriction(int p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#setSendDhcpHostnameRestriction(int)");
+    }
+    public void setTdlsEnabled(java.net.InetAddress p0, boolean p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#setTdlsEnabled(java.net.InetAddress,boolean)");
+    }
+    public void setTdlsEnabled(java.net.InetAddress p0, boolean p1, java.util.concurrent.Executor p2, java.util.function.Consumer<java.lang.Boolean> p3) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#setTdlsEnabled(java.net.InetAddress,boolean,java.util.concurrent.Executor,java.util.function.Consumer)");
+    }
+    public void setTdlsEnabledWithMacAddress(String p0, boolean p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#setTdlsEnabledWithMacAddress(java.lang.String,boolean)");
+    }
+    public void setTdlsEnabledWithMacAddress(String p0, boolean p1, java.util.concurrent.Executor p2, java.util.function.Consumer<java.lang.Boolean> p3) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#setTdlsEnabledWithMacAddress(java.lang.String,boolean,java.util.concurrent.Executor,java.util.function.Consumer)");
+    }
+    @Deprecated public boolean setWifiEnabled(boolean p0) {
+        return false; // as for apps targeting Q and later
+    }
+    public void startLocalOnlyHotspot(android.net.wifi.WifiManager.LocalOnlyHotspotCallback p0, android.os.Handler p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#startLocalOnlyHotspot(android.net.wifi.WifiManager.LocalOnlyHotspotCallback,android.os.Handler)");
+    }
+    public void startLocalOnlyHotspotWithConfiguration(android.net.wifi.SoftApConfiguration p0, java.util.concurrent.Executor p1, android.net.wifi.WifiManager.LocalOnlyHotspotCallback p2) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#startLocalOnlyHotspotWithConfiguration(android.net.wifi.SoftApConfiguration,java.util.concurrent.Executor,android.net.wifi.WifiManager.LocalOnlyHotspotCallback)");
+    }
+    @Deprecated public boolean startScan() {
+        return false;
+    }
+    @Deprecated public void startWps(android.net.wifi.WpsInfo p0, android.net.wifi.WifiManager.WpsCallback p1) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#startWps(android.net.wifi.WpsInfo,android.net.wifi.WifiManager.WpsCallback)");
+    }
+    public void unregisterScanResultsCallback(android.net.wifi.WifiManager.ScanResultsCallback p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#unregisterScanResultsCallback(android.net.wifi.WifiManager.ScanResultsCallback)");
+    }
+    public void unregisterSubsystemRestartTrackingCallback(android.net.wifi.WifiManager.SubsystemRestartTrackingCallback p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#unregisterSubsystemRestartTrackingCallback(android.net.wifi.WifiManager.SubsystemRestartTrackingCallback)");
+    }
+    @Deprecated public int updateNetwork(android.net.wifi.WifiConfiguration p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#updateNetwork(android.net.wifi.WifiConfiguration)");
+    }
+    public boolean validateSoftApConfiguration(android.net.wifi.SoftApConfiguration p0) {
+        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#validateSoftApConfiguration(android.net.wifi.SoftApConfiguration)");
+    }
+    public static final class AddNetworkResult implements android.os.Parcelable {
+        public static final android.os.Parcelable.Creator<android.net.wifi.WifiManager.AddNetworkResult> CREATOR = null;
+        public static final int STATUS_ADD_PASSPOINT_FAILURE = 3;
+        public static final int STATUS_ADD_WIFI_CONFIG_FAILURE = 4;
+        public static final int STATUS_FAILURE_UNKNOWN = 1;
+        public static final int STATUS_FAILURE_UPDATE_NETWORK_KEYS = 9;
+        public static final int STATUS_INVALID_CONFIGURATION = 5;
+        public static final int STATUS_INVALID_CONFIGURATION_ENTERPRISE = 10;
+        public static final int STATUS_NO_PERMISSION = 2;
+        public static final int STATUS_NO_PERMISSION_MODIFY_CONFIG = 6;
+        public static final int STATUS_NO_PERMISSION_MODIFY_MAC_RANDOMIZATION = 8;
+        public static final int STATUS_NO_PERMISSION_MODIFY_PROXY_SETTING = 7;
+        public static final int STATUS_SUCCESS = 0;
+        public final int networkId;
+        public final int statusCode;
+        public AddNetworkResult(int p0, int p1) {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.AddNetworkResult#<init>(int,int)");
+        }
+        public int describeContents() {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.AddNetworkResult#describeContents()");
+        }
+        public void writeToParcel(android.os.Parcel p0, int p1) {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.AddNetworkResult#writeToParcel(android.os.Parcel,int)");
+        }
+    }
+    public static class InterfaceCreationImpact {
+        public InterfaceCreationImpact(int p0, java.util.Set<java.lang.String> p1) {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.InterfaceCreationImpact#<init>(int,java.util.Set)");
+        }
+        public int getInterfaceType() {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.InterfaceCreationImpact#getInterfaceType()");
+        }
+        public java.util.Set<java.lang.String> getPackages() {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.InterfaceCreationImpact#getPackages()");
+        }
+    }
+    public static interface LocalOnlyConnectionFailureListener {
+        public void onConnectionFailed(android.net.wifi.WifiNetworkSpecifier p0, int p1);
+    }
+    public static class LocalOnlyHotspotCallback {
+        public static final int ERROR_GENERIC = 2;
+        public static final int ERROR_INCOMPATIBLE_MODE = 3;
+        public static final int ERROR_NO_CHANNEL = 1;
+        public static final int ERROR_TETHERING_DISALLOWED = 4;
+        public LocalOnlyHotspotCallback() {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.LocalOnlyHotspotCallback#<init>()");
+        }
+        public void onFailed(int p0) {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.LocalOnlyHotspotCallback#onFailed(int)");
+        }
+        public void onStarted(android.net.wifi.WifiManager.LocalOnlyHotspotReservation p0) {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.LocalOnlyHotspotCallback#onStarted(android.net.wifi.WifiManager.LocalOnlyHotspotReservation)");
+        }
+        public void onStopped() {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.LocalOnlyHotspotCallback#onStopped()");
+        }
+    }
+    public class LocalOnlyHotspotReservation implements java.lang.AutoCloseable {
+        LocalOnlyHotspotReservation() {
+        }
+        public void close() {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.LocalOnlyHotspotReservation#close()");
+        }
+        public android.net.wifi.SoftApConfiguration getSoftApConfiguration() {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.LocalOnlyHotspotReservation#getSoftApConfiguration()");
+        }
+        @Deprecated public android.net.wifi.WifiConfiguration getWifiConfiguration() {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.LocalOnlyHotspotReservation#getWifiConfiguration()");
+        }
+    }
+    public class MulticastLock {
+        MulticastLock() {
+        }
+        public void acquire() {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.MulticastLock#acquire()");
+        }
+        public boolean isHeld() {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.MulticastLock#isHeld()");
+        }
+        public void release() {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.MulticastLock#release()");
+        }
+        public void setReferenceCounted(boolean p0) {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.MulticastLock#setReferenceCounted(boolean)");
+        }
+    }
+    public abstract static class ScanResultsCallback {
+        public ScanResultsCallback() {
+        }
+        public abstract void onScanResultsAvailable();
+    }
+    public abstract static class SubsystemRestartTrackingCallback {
+        public SubsystemRestartTrackingCallback() {
+        }
+        public abstract void onSubsystemRestarted();
+        public abstract void onSubsystemRestarting();
+    }
+    public static interface SuggestionConnectionStatusListener {
+        public void onConnectionStatus(android.net.wifi.WifiNetworkSuggestion p0, int p1);
+    }
+    public static interface SuggestionUserApprovalStatusListener {
+        public void onUserApprovalStatusChange(int p0);
+    }
+    public class WifiLock {
+        WifiLock() {
+        }
+        public void acquire() {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.WifiLock#acquire()");
+        }
+        public boolean isHeld() {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.WifiLock#isHeld()");
+        }
+        public void release() {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.WifiLock#release()");
+        }
+        public void setReferenceCounted(boolean p0) {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.WifiLock#setReferenceCounted(boolean)");
+        }
+        public void setWorkSource(android.os.WorkSource p0) {
+            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.WifiLock#setWorkSource(android.os.WorkSource)");
+        }
+    }
+    public static interface WifiStateChangedListener {
+        public void onWifiStateChanged();
+    }
+    @Deprecated public abstract static class WpsCallback {
+        @Deprecated public WpsCallback() {
+        }
+        @Deprecated public abstract void onFailed(int p0);
+        @Deprecated public abstract void onStarted(String p0);
+        @Deprecated public abstract void onSucceeded();
+    }
+}
