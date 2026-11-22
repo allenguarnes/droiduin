@@ -1,9 +1,13 @@
 //! Natives of `droiduin.runtime.NativeLoader` and `JniOnLoad`: loading an app's NDK library
 //! with our ELF loader (`crate::ndk`), binding its `Java_*` functions, and calling its
-//! `JNI_OnLoad` with the real `JavaVM*`. Also hands the bionic shim the framework natives
-//! it builds on (bitmaps, SurfaceView surfaces, the app's EGL), [`ndk::shim::Platform`].
+//! `JNI_OnLoad` with the real `JavaVM*`. `NativeActivity.nLoad` loads and binds its library
+//! the same way, without `JNI_OnLoad` (as Android's `NativeActivity` does); the rest of
+//! `NativeActivity` and the `droiduin.ndk` glue get their natives from [`ndk::shim`]. Also
+//! hands the bionic shim the framework natives it builds on (bitmaps, SurfaceView
+//! surfaces, the app's EGL and Wayland display, the main message loop),
+//! [`ndk::shim::Platform`].
 
-use std::{ffi::c_void, path::Path, ptr, sync::Mutex, time::Instant};
+use std::{ffi::c_void, os::fd::RawFd, path::Path, ptr, sync::Mutex, time::Instant};
 
 use jni::{
     JNIEnv, NativeMethod,
@@ -11,11 +15,12 @@ use jni::{
     sys::{jclass, jint, jlong},
 };
 
-use super::{egl, graphics::bitmap::from_handle};
+use super::{egl, graphics::bitmap::from_handle, message_queue::event_loop};
 use crate::ndk;
 
 const NATIVE_LOADER: &str = "droiduin/runtime/NativeLoader";
 const JNI_ON_LOAD: &str = "droiduin/runtime/JniOnLoad";
+const NATIVE_ACTIVITY: &str = "android/app/NativeActivity";
 
 /// Libraries whose `JNI_OnLoad` has run (their addresses).
 static ON_LOADED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
@@ -43,6 +48,8 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         egl_swap_interval: egl::set_swap_interval,
         egl_terminate: egl::terminate_display,
         egl_error: egl::take_error,
+        wl_display: egl::wayland_display,
+        watch_main_fd,
     });
     env.register_native_methods(
         NATIVE_LOADER,
@@ -64,8 +71,42 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             },
         ],
     )?;
+    env.register_native_methods(
+        NATIVE_ACTIVITY,
+        &[NativeMethod {
+            name: "nLoad".into(),
+            sig: "(Ljava/lang/String;Ljava/lang/ClassLoader;)J".into(),
+            fn_ptr: activity_load as *mut c_void,
+        }],
+    )?;
+    ndk::shim::register(env)?;
     let trampoline = env.find_class(JNI_ON_LOAD)?;
     register_trampoline(env, &trampoline)
+}
+
+/// Runs `f` on the calling thread's `MessageQueue` loop whenever `fd` is readable.
+fn watch_main_fd(env: &mut JNIEnv, fd: RawFd, f: fn()) -> bool {
+    let queue = env
+        .call_static_method(
+            "android/os/Looper",
+            "myQueue",
+            "()Landroid/os/MessageQueue;",
+            &[],
+        )
+        .and_then(|q| q.l())
+        .and_then(|q| env.get_field(&q, "mPtr", "J"))
+        .and_then(|p| p.j());
+    let ptr = match queue {
+        Ok(p) if p != 0 => p,
+        _ => {
+            let _ = env.exception_clear();
+            return false;
+        }
+    };
+    // SAFETY: the calling thread's own live MessageQueue.
+    let lp = unsafe { event_loop(ptr) };
+    lp.add_fd(fd, libc::EPOLLIN as u32, Box::new(move |_, _| f()))
+        .is_ok()
 }
 
 /// The pixels of a live native bitmap handle, marked changed (for `AndroidBitmap_*`).
@@ -146,6 +187,35 @@ extern "system" fn load<'l>(
         .find(|(name, _)| *name == b"JNI_OnLoad")
         .map_or(0, |(_, a)| a);
     on_load as jlong
+}
+
+/// `NativeActivity.nLoad`: loads `path` and binds the `Java_` functions of every library it
+/// mapped (its `JNI_OnLoad` is left for a `System.loadLibrary` of it); returns the root
+/// library for `nCreate`, or 0 with `UnsatisfiedLinkError` thrown.
+extern "system" fn activity_load<'l>(
+    mut env: JNIEnv<'l>,
+    _: JObject<'l>,
+    path: JString<'l>,
+    loader: JObject<'l>,
+) -> jlong {
+    let path: String = match env.get_string(&path) {
+        Ok(p) => p.into(),
+        Err(_) => return 0,
+    };
+    let loaded = match ndk::load(Path::new(&path)) {
+        Ok(l) => l,
+        Err(e) => {
+            throw_link_error(&mut env, &format!("dlopen failed: {e}"));
+            return 0;
+        }
+    };
+    if let Err(e) = bind(&mut env, &loader, &loaded.new) {
+        if !env.exception_check().unwrap_or(false) {
+            throw_link_error(&mut env, &format!("binding natives of {path} failed: {e}"));
+        }
+        return 0;
+    }
+    ptr::from_ref(loaded.root) as jlong
 }
 
 /// Calls `NativeLoader.bind` with the decoded `Java_` exports of `libs`.

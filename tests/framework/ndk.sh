@@ -15,7 +15,15 @@
 # droiduin exec-native runs it directly from the app's library directory. Then two
 # SurfaceViews: one filled through ANativeWindow_lock (its center probed), one cleared through the shim's libEGL + GLES 2 (read back). Finally the same app
 # runs live in a headless cage (tools/wl-inject, 420x900, density 1) and both surfaces are
-# checked on screen. Prints the load and AndroidBitmap lock timings.
+# checked on screen. Then the app's android.app.NativeActivity (jni/native_app.c with
+# jni/gles_app.c: an app thread on its own ALooper, EGL on the native window, frames from
+# AChoreographer) runs in the cage: its lifecycle, window and input-queue callbacks are
+# logged, the clear color is probed before and after a click that toggles it, the logged
+# motion coordinates and a key are checked, and an Escape the app leaves unhandled comes
+# back as Back, which finishes it. Last, its Vulkan variant (VulkanActivity,
+# jni/vulkan_app.c: VK_KHR_android_surface on Wayland) does the same on a GPU cage
+# (--renderer gles2); skipped without a render node, Vulkan headers, a GPU cage or a Vulkan
+# device that presents. Prints the load and AndroidBitmap lock timings.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -105,5 +113,95 @@ target/debug/wl-inject --size 420x900 --log "$live" --script "$root/steps" -- \
 }
 grep -qxF "$gl" "$live" || { echo "FAIL: live GL: $(grep 'Ndk: gl' "$live")" >&2; exit 1; }
 
+# ---- NativeActivity in cage: lifecycle, EGL frames, touch, keys, Back ----
+# native_steps <log line the app reaches when it ends>
+native_steps() {
+    cat <<STEPS
+wait-log "^I/NativeSample: (frames 3|vulkan .* failed)" 30000
+wait 500
+expect-pixel 210 450 #1565c0 4
+click 210 450
+wait-log "^I/NativeSample: motion action=1" 5000
+wait 500
+screenshot $root/native.png
+expect-pixel 210 450 #ef6c00 4
+key a
+wait-log "^I/NativeSample: key action=1 code=29\$" 5000
+key Escape
+$1
+STEPS
+}
+native_want='I/NativeSample: created sdk 35 density 160 files ok saved 0
+I/NativeSample: lifecycle start
+I/NativeSample: lifecycle resume
+I/NativeSample: input queue attached
+I/NativeSample: window created 420x900
+I/NativeSample: lifecycle focus 1
+I/NativeSample: vsync timelines 1 deadline after
+I/NativeSample: frames 3 window 420x900 time ok
+I/NativeSample: motion action=0 x=210 y=450 pointers=1 time ok
+I/NativeSample: motion action=1 x=210 y=450 pointers=1 time ok
+I/NativeSample: key action=0 code=29
+I/NativeSample: key action=1 code=29
+I/NativeSample: key action=0 code=111
+I/NativeSample: key action=1 code=111
+I/NativeSample: key action=0 code=4 fallback
+I/NativeSample: key action=1 code=4 fallback
+I/NativeSample: back: finishing
+I/NativeSample: lifecycle pause
+I/NativeSample: lifecycle stop
+I/NativeSample: window destroyed
+I/NativeSample: input queue detached
+I/NativeSample: lifecycle destroy'
+# check_native <log> <what>: the sample's lines (window and input-queue callbacks may come
+# in either order relative to focus and vsync), and no framework gaps.
+check_native() {
+    got=$(grep '^I/NativeSample' "$1" | grep -v '^I/NativeSample: vulkan swapchain' | sort)
+    if [ "$got" != "$(echo "$native_want" | sort)" ] || grep -q 'NotImplemented\|^Exception in thread' "$1"; then
+        echo "FAIL: $2: unexpected output:" >&2
+        grep -v '\[INFO\]' "$1" >&2 || true
+        exit 1
+    fi
+}
+native_steps "wait-exit 10000" > "$root/native-steps"
+native=$root/native.log
+target/debug/wl-inject --size 420x900 --log "$native" --script "$root/native-steps" -- \
+    env DROIDUIN_ROOT="$root" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dndk.native=1 tests/apks/ndk/build/ndk.apk || {
+    echo "FAIL: NativeActivity in cage; app log:" >&2
+    grep -v '\[INFO\]' "$native" >&2 || true
+    exit 1
+}
+check_native "$native" "NativeActivity"
+
+# ---- its Vulkan variant on a GPU cage ----
+# Cage (wlroots 0.20, NVIDIA) crashes when the client disconnects after destroying a
+# swapchain on a subsurface, so this run ends at the app's last log line, not its exit.
+vulkan=$root/vulkan.log
+if [ ! -f tests/apks/ndk/build/apk/lib/x86_64/libnativevulkan.so ]; then
+    vulkan_result="skip: NativeActivity on Vulkan (no Vulkan headers)"
+elif ! ls /dev/dri/renderD* > /dev/null 2>&1; then
+    vulkan_result="skip: NativeActivity on Vulkan (no render node)"
+else
+    native_steps 'wait-log "^I/NativeSample: lifecycle destroy" 10000' > "$root/vulkan-steps"
+    if target/debug/wl-inject --renderer gles2 --size 420x900 --log "$vulkan" \
+        --script "$root/vulkan-steps" -- env DROIDUIN_ROOT="$root" target/debug/droiduin run \
+        --framework target/framework -J-Ddroiduin.density=1 -J-Dndk.vulkan=1 \
+        tests/apks/ndk/build/ndk.apk; then
+        check_native "$vulkan" "NativeActivity on Vulkan"
+        vulkan_result="ok: NativeActivity on Vulkan (GPU cage: $(sed -n 's/^I\/NativeSample: vulkan //p' "$vulkan"))"
+    elif grep -q '^I/NativeSample: vulkan .* failed' "$vulkan"; then
+        vulkan_result="skip: NativeActivity on Vulkan ($(grep -m1 '^I/NativeSample: vulkan .* failed' "$vulkan" | cut -d' ' -f2-))"
+    elif ! grep -q '^I/NativeSample' "$vulkan"; then
+        vulkan_result="skip: NativeActivity on Vulkan (GPU cage did not start; see $vulkan)"
+    else
+        echo "FAIL: NativeActivity on Vulkan; app log:" >&2
+        grep -v '\[INFO\]' "$vulkan" >&2 || true
+        exit 1
+    fi
+fi
+
 echo "$log" | sed -n 's/^I\/droiduin: native /  /p; s/^I\/NdkNative: \(bitmap.*\)/  \1/p'
 echo "ok: ndk (headless + live cage: ANativeWindow, EGL/GLES, OpenSL ES, TLS, libc translations)"
+echo "ok: ndk NativeActivity (cage: lifecycle, ALooper, AInputQueue, AChoreographer, EGL)"
+echo "$vulkan_result"

@@ -1,21 +1,25 @@
-//! The `libandroid` pieces NDK libraries use over the framework's Java objects through JNI
-//! (native windows are in [`super::window`]):
-//! - `AAssetManager_*` / `AAsset_*`: an asset is read whole through `AssetManager.open`.
-//! - `AConfiguration_*`: a snapshot of `Resources.getSystem().getConfiguration()` (density,
-//!   orientation, screen size, locale, UI mode).
+//! `AAssetManager_*` / `AAsset_*` / `AAssetDir_*` (libandroid) over the app's Java
+//! `AssetManager` through JNI, and the process's `JavaVM` the other libandroid pieces
+//! attach with (native windows are in [`super::window`], configurations in
+//! [`super::configuration`]):
+//! - An asset is read whole through `AssetManager.open`; `AAsset_getBuffer` is that copy,
+//!   and `AAsset_openFileDescriptor` a sealed memfd holding it (offset 0), since the bytes
+//!   may come from a compressed entry.
+//! - A directory is `AssetManager.list`; its next file name skips subdirectories (entries
+//!   that list children), as Android's does.
 //!
-//! Spec references: NDK `android/asset_manager.h`, `android/configuration.h` @
+//! Spec reference: NDK `android/asset_manager.h`, `android/asset_manager_jni.h` @
 //! android-15.0.0_r36.
 
 use std::{
-    ffi::{CStr, c_char, c_int, c_void},
+    ffi::{CStr, CString, c_char, c_int, c_void},
     ptr,
     sync::OnceLock,
 };
 
 use jni::{
     JNIEnv, JavaVM,
-    objects::{GlobalRef, JByteArray, JObject, JString, JValue},
+    objects::{GlobalRef, JByteArray, JObject, JObjectArray, JString, JValue},
     sys,
 };
 
@@ -45,22 +49,10 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
             asset_fd as *const () as usize
         }
         b"AAsset_close" => asset_close as *const () as usize,
-        b"AConfiguration_new" => config_new as *const () as usize,
-        b"AConfiguration_delete" => config_delete as *const () as usize,
-        b"AConfiguration_fromAssetManager" => config_from_assets as *const () as usize,
-        b"AConfiguration_copy" => config_copy as *const () as usize,
-        b"AConfiguration_getDensity" => config_density as *const () as usize,
-        b"AConfiguration_getOrientation" => config_orientation as *const () as usize,
-        b"AConfiguration_getSdkVersion" => config_sdk as *const () as usize,
-        b"AConfiguration_getScreenWidthDp" => config_width_dp as *const () as usize,
-        b"AConfiguration_getScreenHeightDp" => config_height_dp as *const () as usize,
-        b"AConfiguration_getSmallestScreenWidthDp" => config_smallest_dp as *const () as usize,
-        b"AConfiguration_getUiModeType" => config_ui_type as *const () as usize,
-        b"AConfiguration_getUiModeNight" => config_ui_night as *const () as usize,
-        b"AConfiguration_getTouchscreen" => config_touchscreen as *const () as usize,
-        b"AConfiguration_getLanguage" => config_language as *const () as usize,
-        b"AConfiguration_getCountry" => config_country as *const () as usize,
-        b"AConfiguration_getLayoutDirection" => config_layout_direction as *const () as usize,
+        b"AAssetManager_openDir" => open_dir as *const () as usize,
+        b"AAssetDir_getNextFileName" => dir_next as *const () as usize,
+        b"AAssetDir_rewind" => dir_rewind as *const () as usize,
+        b"AAssetDir_close" => dir_close as *const () as usize,
         _ => return None,
     })
 }
@@ -103,8 +95,17 @@ unsafe extern "C" fn asset_manager_from_java(
     };
     // SAFETY: `mgr` is a live local or global reference from the caller.
     let mgr = unsafe { JObject::from_raw(mgr) };
+    // SAFETY: as above.
+    unsafe { asset_manager(&env, &mgr) }
+}
+
+/// An `AAssetManager*` for the Java `AssetManager` `mgr`, or null.
+///
+/// # Safety
+/// `mgr` is a live reference.
+pub(super) unsafe fn asset_manager(env: &JNIEnv, mgr: &JObject) -> *mut c_void {
     // ponytail: one global ref per call, never freed; apps call this once per manager.
-    match env.new_global_ref(&mgr) {
+    match env.new_global_ref(mgr) {
         Ok(g) => Box::into_raw(Box::new(AssetManager(g))).cast(),
         Err(_) => ptr::null_mut(),
     }
@@ -214,8 +215,43 @@ extern "C" fn asset_is_allocated(_a: *mut c_void) -> c_int {
     1
 }
 
-extern "C" fn asset_fd(_a: *mut c_void, _start: *mut off_t, _len: *mut off_t) -> c_int {
-    -1
+/// A sealed memfd holding the asset, at offset 0 (the caller closes it).
+///
+/// # Safety
+/// `a` is a live asset; `start` and `len` writable.
+unsafe extern "C" fn asset_fd(a: *mut c_void, start: *mut off_t, len: *mut off_t) -> c_int {
+    // SAFETY: per the contract.
+    let a = unsafe { asset(a) };
+    // SAFETY: a new memfd, written whole, then sealed against changes.
+    unsafe {
+        let fd = ::libc::memfd_create(
+            c"asset".as_ptr(),
+            ::libc::MFD_CLOEXEC | ::libc::MFD_ALLOW_SEALING,
+        );
+        if fd < 0 {
+            return -1;
+        }
+        let mut done = 0;
+        while done < a.data.len() {
+            let n = ::libc::write(fd, a.data[done..].as_ptr().cast(), a.data.len() - done);
+            if n <= 0 {
+                ::libc::close(fd);
+                return -1;
+            }
+            done += n as usize;
+        }
+        ::libc::fcntl(
+            fd,
+            ::libc::F_ADD_SEALS,
+            ::libc::F_SEAL_SHRINK
+                | ::libc::F_SEAL_GROW
+                | ::libc::F_SEAL_WRITE
+                | ::libc::F_SEAL_SEAL,
+        );
+        *start = 0;
+        *len = a.data.len() as off_t;
+        fd
+    }
 }
 
 /// # Safety
@@ -227,177 +263,96 @@ unsafe extern "C" fn asset_close(a: *mut c_void) {
     }
 }
 
-// ---- configuration ----
-
-/// An `AConfiguration*`.
-#[derive(Clone, Copy)]
-struct Config {
-    density: i32,
-    orientation: i32,
-    width_dp: i32,
-    height_dp: i32,
-    smallest_dp: i32,
-    ui_mode: i32,
-    language: [u8; 2],
-    country: [u8; 2],
-    rtl: bool,
+/// An `AAssetDir*`: the files of an asset directory and the next to return.
+struct AssetDir {
+    files: Vec<CString>,
+    next: usize,
 }
 
-const DEFAULT_CONFIG: Config = Config {
-    density: 160,
-    orientation: 1,
-    width_dp: 0,
-    height_dp: 0,
-    smallest_dp: 0,
-    ui_mode: 0x11, // UI_MODE_TYPE_NORMAL | UI_MODE_NIGHT_NO
-    language: [0; 2],
-    country: [0; 2],
-    rtl: false,
-};
-
-extern "C" fn config_new() -> *mut Config {
-    Box::into_raw(Box::new(DEFAULT_CONFIG))
-}
-
-/// # Safety
-/// `c` is null or from [`config_new`], not used afterwards.
-unsafe extern "C" fn config_delete(c: *mut Config) {
-    if !c.is_null() {
-        // SAFETY: per the contract.
-        drop(unsafe { Box::from_raw(c) });
-    }
-}
-
-/// # Safety
-/// `dst` and `src` are live configurations.
-unsafe extern "C" fn config_copy(dst: *mut Config, src: *const Config) {
-    // SAFETY: per the contract.
-    unsafe { *dst = *src };
-}
-
-/// The process configuration, read through `Resources.getSystem().getConfiguration()`.
-fn read_config(env: &mut JNIEnv) -> jni::errors::Result<Config> {
-    let res = env
-        .call_static_method(
-            "android/content/res/Resources",
-            "getSystem",
-            "()Landroid/content/res/Resources;",
-            &[],
-        )?
-        .l()?;
-    let c = env
+/// `AssetManager.list(path)`.
+fn list(env: &mut JNIEnv, mgr: &AssetManager, path: &str) -> jni::errors::Result<Vec<String>> {
+    let path = env.new_string(path)?;
+    let names = env
         .call_method(
-            &res,
-            "getConfiguration",
-            "()Landroid/content/res/Configuration;",
-            &[],
+            mgr.0.as_obj(),
+            "list",
+            "(Ljava/lang/String;)[Ljava/lang/String;",
+            &[JValue::Object(&path)],
         )?
         .l()?;
-    let mut int = |name: &str| env.get_field(&c, name, "I").and_then(|v| v.i());
-    let mut out = Config {
-        density: int("densityDpi")?,
-        orientation: int("orientation")?,
-        width_dp: int("screenWidthDp")?,
-        height_dp: int("screenHeightDp")?,
-        smallest_dp: int("smallestScreenWidthDp")?,
-        ui_mode: int("uiMode")?,
-        ..DEFAULT_CONFIG
-    };
-    let locale = env
-        .call_static_method(
-            "java/util/Locale",
-            "getDefault",
-            "()Ljava/util/Locale;",
-            &[],
-        )?
-        .l()?;
-    let mut two = |method: &str| -> jni::errors::Result<[u8; 2]> {
-        let s = env
-            .call_method(&locale, method, "()Ljava/lang/String;", &[])?
-            .l()?;
-        let s: String = env.get_string(&JString::from(s))?.into();
-        Ok(match s.as_bytes() {
-            [a, b] => [*a, *b],
-            _ => [0; 2],
-        })
-    };
-    out.language = two("getLanguage")?;
-    out.country = two("getCountry")?;
-    out.rtl = env.call_method(&c, "getLayoutDirection", "()I", &[])?.i()? == 1;
+    if names.is_null() {
+        return Ok(Vec::new());
+    }
+    let names = JObjectArray::from(names);
+    let n = env.get_array_length(&names)?;
+    let mut out = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        let s = JString::from(env.get_object_array_element(&names, i)?);
+        out.push(env.get_string(&s)?.into());
+    }
     Ok(out)
 }
 
 /// # Safety
-/// `c` is a live configuration; `_mgr` an asset manager (the process has one configuration).
-unsafe extern "C" fn config_from_assets(c: *mut Config, _mgr: *mut c_void) {
-    let Some(vm) = VM.get() else { return };
-    let Ok(mut env) = vm.attach_current_thread_permanently() else {
-        return;
+/// `mgr` is from [`asset_manager_from_java`]; `dir` is NUL-terminated.
+unsafe extern "C" fn open_dir(mgr: *mut c_void, dir: *const c_char) -> *mut c_void {
+    let (Some(vm), false) = (VM.get(), mgr.is_null()) else {
+        return ptr::null_mut();
     };
-    match read_config(&mut env) {
-        // SAFETY: per the contract.
-        Ok(read) => unsafe { *c = read },
-        Err(_) => clear(&mut env),
+    // SAFETY: per the contract.
+    let (mgr, dir) = unsafe { (&*(mgr as *const AssetManager), CStr::from_ptr(dir)) };
+    let dir = dir.to_string_lossy();
+    let dir = dir.trim_end_matches('/');
+    let Ok(mut env) = vm.attach_current_thread_permanently() else {
+        return ptr::null_mut();
+    };
+    let files = (|| -> jni::errors::Result<Vec<CString>> {
+        let mut files = Vec::new();
+        for name in list(&mut env, mgr, dir)? {
+            let child = if dir.is_empty() {
+                name.clone()
+            } else {
+                format!("{dir}/{name}")
+            };
+            if list(&mut env, mgr, &child)?.is_empty() {
+                files.extend(CString::new(name).ok());
+            }
+        }
+        Ok(files)
+    })();
+    match files {
+        Ok(files) => Box::into_raw(Box::new(AssetDir { files, next: 0 })).cast(),
+        Err(_) => {
+            clear(&mut env);
+            ptr::null_mut()
+        }
     }
 }
 
-/// # Safety (all getters)
-/// `c` is a live configuration.
-unsafe fn cfg<'a>(c: *const Config) -> &'a Config {
+/// # Safety
+/// `d` is a live directory from [`open_dir`]; the name lives until it closes.
+unsafe extern "C" fn dir_next(d: *mut c_void) -> *const c_char {
     // SAFETY: per the contract.
-    unsafe { &*c }
-}
-
-unsafe extern "C" fn config_density(c: *const Config) -> i32 {
-    unsafe { cfg(c) }.density
-}
-
-unsafe extern "C" fn config_orientation(c: *const Config) -> i32 {
-    unsafe { cfg(c) }.orientation
-}
-
-extern "C" fn config_sdk(_c: *const Config) -> i32 {
-    35
-}
-
-unsafe extern "C" fn config_width_dp(c: *const Config) -> i32 {
-    unsafe { cfg(c) }.width_dp
-}
-
-unsafe extern "C" fn config_height_dp(c: *const Config) -> i32 {
-    unsafe { cfg(c) }.height_dp
-}
-
-unsafe extern "C" fn config_smallest_dp(c: *const Config) -> i32 {
-    unsafe { cfg(c) }.smallest_dp
-}
-
-unsafe extern "C" fn config_ui_type(c: *const Config) -> i32 {
-    unsafe { cfg(c) }.ui_mode & 0x0f
-}
-
-unsafe extern "C" fn config_ui_night(c: *const Config) -> i32 {
-    (unsafe { cfg(c) }.ui_mode & 0x30) >> 4
-}
-
-extern "C" fn config_touchscreen(_c: *const Config) -> i32 {
-    3 // ACONFIGURATION_TOUCHSCREEN_FINGER
-}
-
-unsafe extern "C" fn config_layout_direction(c: *const Config) -> i32 {
-    if unsafe { cfg(c) }.rtl { 2 } else { 1 } // ACONFIGURATION_LAYOUTDIR_RTL / LTR
+    let d = unsafe { &mut *(d as *mut AssetDir) };
+    let Some(name) = d.files.get(d.next) else {
+        return ptr::null();
+    };
+    d.next += 1;
+    name.as_ptr()
 }
 
 /// # Safety
-/// `c` is a live configuration; `out` holds 2 bytes.
-unsafe extern "C" fn config_language(c: *const Config, out: *mut u8) {
+/// `d` is a live directory from [`open_dir`].
+unsafe extern "C" fn dir_rewind(d: *mut c_void) {
     // SAFETY: per the contract.
-    unsafe { ptr::copy_nonoverlapping(cfg(c).language.as_ptr(), out, 2) };
+    unsafe { &mut *(d as *mut AssetDir) }.next = 0;
 }
 
 /// # Safety
-/// As [`config_language`].
-unsafe extern "C" fn config_country(c: *const Config, out: *mut u8) {
-    // SAFETY: per the contract.
-    unsafe { ptr::copy_nonoverlapping(cfg(c).country.as_ptr(), out, 2) };
+/// `d` is null or a live directory from [`open_dir`], not used afterwards.
+unsafe extern "C" fn dir_close(d: *mut c_void) {
+    if !d.is_null() {
+        // SAFETY: per the contract; it came from Box::into_raw.
+        drop(unsafe { Box::from_raw(d as *mut AssetDir) });
+    }
 }

@@ -108,6 +108,13 @@ pub(in crate::natives) fn set_connection(conn: Connection) {
     let _ = CONNECTION.set(conn);
 }
 
+/// Droiduin's `wl_display*`, or 0 when headless (the NDK shim's Vulkan surfaces).
+pub(in crate::natives) fn wayland_display() -> usize {
+    CONNECTION
+        .get()
+        .map_or(0, |c| c.backend().display_ptr() as usize)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {
     Wayland { tracked: bool },

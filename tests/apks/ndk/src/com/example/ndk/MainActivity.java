@@ -1,6 +1,7 @@
 package com.example.ndk;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.os.Bundle;
@@ -19,7 +20,9 @@ import java.io.IOException;
  * compares the lines. Then two 300x200 px SurfaceViews at (20,20) and (20,240): the first
  * filled pink (#c2185b) through ANativeWindow_lock, the second cleared green (#2e7d32)
  * through the shim's libEGL and GLES 2. Finishes once both are logged, unless
- * -Dndk.live=1 (Escape closes it then).
+ * -Dndk.live=1 (Escape closes it then). Under -Dndk.native=1 it only starts the
+ * android.app.NativeActivity of libnativeactivity.so (EGL), under -Dndk.vulkan=1 the
+ * VulkanActivity of libnativevulkan.so, and finishes.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Ndk";
@@ -100,6 +103,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (System.getProperty("ndk.native") != null || System.getProperty("ndk.vulkan") != null) {
+            startActivity(new Intent(this, System.getProperty("ndk.vulkan") != null
+                    ? VulkanActivity.class : android.app.NativeActivity.class));
+            finish();
+            return;
+        }
         Log.d(TAG, "hello " + hello("java"));
         Log.d(TAG, "twice " + twice(21) + " " + twice("abc"));
         Log.d(TAG, "add " + add(40, 2));

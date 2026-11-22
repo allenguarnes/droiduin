@@ -90,7 +90,10 @@ pub(super) unsafe fn window<'a>(w: *const c_void) -> &'a NativeWindow {
 
 /// # Safety
 /// JNI calling convention.
-unsafe extern "C" fn from_surface(env: *mut sys::JNIEnv, surface: sys::jobject) -> *mut c_void {
+pub(super) unsafe extern "C" fn from_surface(
+    env: *mut sys::JNIEnv,
+    surface: sys::jobject,
+) -> *mut c_void {
     // SAFETY: per the contract.
     let (Some(mut env), false) = (unsafe { self::env(env) }, surface.is_null()) else {
         return std::ptr::null_mut();
@@ -133,7 +136,7 @@ unsafe extern "C" fn acquire(w: *mut c_void) {
 
 /// # Safety
 /// `w` is a live window; the caller gives up one reference.
-unsafe extern "C" fn release(w: *mut c_void) {
+pub(super) unsafe extern "C" fn release(w: *mut c_void) {
     // SAFETY: per the contract.
     if unsafe { window(w) }.refs.fetch_sub(1, Ordering::AcqRel) == 1 {
         // SAFETY: the last reference; it came from Box::into_raw.
@@ -155,6 +158,16 @@ impl NativeWindow {
             (w as i32, h as i32)
         }
     }
+}
+
+/// The buffer size of live window `w`.
+///
+/// # Safety
+/// `w` is a live window.
+pub(super) unsafe fn size_of(w: *mut c_void) -> (i32, i32) {
+    // SAFETY: per the contract.
+    let w = unsafe { window(w) };
+    w.size(&w.state())
 }
 
 /// # Safety

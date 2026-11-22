@@ -9,5 +9,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Started by MainActivity under -Dndk.native=1 / -Dndk.vulkan=1: jni/native_app.c
+             with jni/gles_app.c / jni/vulkan_app.c. -->
+        <activity android:name="android.app.NativeActivity" android:exported="false">
+            <meta-data android:name="android.app.lib_name" android:value="nativeactivity" />
+        </activity>
+        <activity android:name=".VulkanActivity" android:exported="false">
+            <meta-data android:name="android.app.lib_name" android:value="nativevulkan" />
+        </activity>
     </application>
 </manifest>

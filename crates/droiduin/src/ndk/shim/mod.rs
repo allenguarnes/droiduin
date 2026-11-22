@@ -3,30 +3,42 @@
 //!
 //! A lookup asks the translated functions first (libc: [`bionic`], [`stdio`], [`signal`],
 //! [`netdb`], [`sem`], [`pattern`], [`dl`]; [`log`]; libandroid and friends: [`android`],
-//! [`bitmap`], [`window`]; [`egl`]; [`opensles`]), refuses the names whose bionic ABI differs from glibc's and that have no
-//! translation yet ([`UNSUPPORTED`]), then forwards to the host library with the same ABI
-//! (`dlsym` on its own handle, never `RTLD_DEFAULT`, so nothing else in the process, such
-//! as libjvm or Skia, answers). See the parent module for which ABIs match and why.
+//! [`configuration`], [`bitmap`], [`window`], [`activity`], [`looper`], [`input`],
+//! [`choreographer`], [`sensor`]; [`egl`]; [`vulkan`]; [`opensles`]), refuses the names
+//! whose bionic ABI differs from glibc's and that have no translation yet
+//! ([`UNSUPPORTED`]), then forwards to the host library with the same ABI (`dlsym` on its
+//! own handle, never `RTLD_DEFAULT`, so nothing else in the process, such as libjvm or
+//! Skia, answers). See the parent module for which ABIs match and why.
 //!
-//! The pieces over the framework (bitmaps, SurfaceView surfaces, the app's EGL display)
-//! reach the natives through [`Platform`], which `natives/ndk.rs` installs at startup.
+//! The pieces over the framework (bitmaps, SurfaceView surfaces, the app's EGL display,
+//! the main thread's message loop) reach the natives through [`Platform`], which
+//! `natives/ndk.rs` installs at startup; the framework classes the native glue calls into
+//! (`NativeActivity`, `droiduin.ndk.*`) get their natives from [`register`].
 
+mod activity;
 mod android;
 mod bionic;
 mod bitmap;
+mod choreographer;
+mod configuration;
 mod dl;
 mod egl;
+mod input;
 mod log;
+mod looper;
 mod netdb;
 mod opensles;
 mod pattern;
 mod sem;
+mod sensor;
 mod signal;
 mod stdio;
+mod vulkan;
 mod window;
 
 use std::{
     ffi::CString,
+    os::fd::RawFd,
     sync::{Arc, OnceLock},
 };
 
@@ -54,6 +66,11 @@ pub(crate) struct Platform {
     pub egl_swap_interval: fn(usize, i32) -> u32,
     pub egl_terminate: fn(usize) -> u32,
     pub egl_error: fn() -> i32,
+    /// Droiduin's `wl_display*`, 0 when headless (Vulkan surfaces).
+    pub wl_display: fn() -> usize,
+    /// Has the calling (main) thread's `MessageQueue` run `f` whenever `fd` is readable;
+    /// false if it cannot.
+    pub watch_main_fd: fn(&mut JNIEnv, RawFd, fn()) -> bool,
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
@@ -64,6 +81,13 @@ pub(crate) fn set_platform(p: Platform) {
 
 fn platform() -> Option<&'static Platform> {
     PLATFORM.get()
+}
+
+/// Binds the natives of the framework classes the native glue calls into.
+pub(crate) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    activity::register(env)?;
+    input::register(env)?;
+    choreographer::register(env)
 }
 
 /// A bionic system library, and the host library that implements its ABI, if any.
@@ -82,7 +106,7 @@ const fn sys(name: &'static str, host: Option<&'static str>) -> SystemLib {
 }
 
 /// The NDK's stable system libraries that apps link against and we provide.
-static SYSTEM_LIBS: [SystemLib; 14] = [
+static SYSTEM_LIBS: [SystemLib; 15] = [
     sys("libc.so", Some("libc.so.6")),
     sys("libm.so", Some("libm.so.6")),
     // glibc 2.34+ has dlopen and friends in libc; ours come from the translated table.
@@ -102,6 +126,8 @@ static SYSTEM_LIBS: [SystemLib; 14] = [
     sys("libGLESv2.so", Some("libGLESv2.so.2")),
     sys("libGLESv3.so", Some("libGLESv2.so.2")),
     sys("libOpenSLES.so", None),
+    // The host's Vulkan loader; the Android WSI is translated to Wayland's.
+    sys("libvulkan.so", Some("libvulkan.so.1")),
 ];
 
 /// The system library named `name` (a file name such as `libc.so`).
@@ -148,9 +174,16 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| dl::lookup(name))
         .or_else(|| log::lookup(name))
         .or_else(|| android::lookup(name))
+        .or_else(|| configuration::lookup(name))
         .or_else(|| bitmap::lookup(name))
         .or_else(|| window::lookup(name))
+        .or_else(|| activity::lookup(name))
+        .or_else(|| looper::lookup(name))
+        .or_else(|| input::lookup(name))
+        .or_else(|| choreographer::lookup(name))
+        .or_else(|| sensor::lookup(name))
         .or_else(|| egl::lookup(name))
+        .or_else(|| vulkan::lookup(name))
         .or_else(|| opensles::lookup(name))
     {
         return Some(a);
