@@ -62,6 +62,7 @@ public class MainActivity extends Activity {
         packages();
         activityManager();
         systemServices();
+        launcherApps();
         next();
     }
 
@@ -229,6 +230,7 @@ public class MainActivity extends Activity {
             TELECOM_SERVICE, android.telecom.TelecomManager.class,
             DEVICE_POLICY_SERVICE, android.app.admin.DevicePolicyManager.class,
             USER_SERVICE, android.os.UserManager.class,
+            LAUNCHER_APPS_SERVICE, android.content.pm.LauncherApps.class,
         };
         Context app = getApplicationContext();
         StringBuilder bad = new StringBuilder();
@@ -243,6 +245,45 @@ public class MainActivity extends Activity {
         }
         Log.d(TAG, "system services n=" + services.length / 2 + " bad=[" + bad + " ] unknown="
                 + app.getSystemService("nope") + "/" + app.getSystemServiceName(String.class));
+    }
+
+    /** The inert launcher service: only this app, one profile, no shortcuts. */
+    private void launcherApps() {
+        android.content.pm.LauncherApps la = (android.content.pm.LauncherApps)
+                getSystemService(LAUNCHER_APPS_SERVICE);
+        android.os.UserHandle me = android.os.Process.myUserHandle();
+        java.util.List<android.content.pm.LauncherActivityInfo> all = la.getActivityList(null, me);
+        android.content.pm.LauncherActivityInfo main = all.get(0);
+        la.registerCallback(new android.content.pm.LauncherApps.Callback() {
+            @Override
+            public void onPackageRemoved(String p, android.os.UserHandle u) {
+            }
+
+            @Override
+            public void onPackageAdded(String p, android.os.UserHandle u) {
+            }
+
+            @Override
+            public void onPackageChanged(String p, android.os.UserHandle u) {
+            }
+
+            @Override
+            public void onPackagesAvailable(String[] p, android.os.UserHandle u, boolean r) {
+            }
+
+            @Override
+            public void onPackagesUnavailable(String[] p, android.os.UserHandle u, boolean r) {
+            }
+        });
+        Log.d(TAG, "launcher apps=" + all.size() + " main=" + main.getComponentName().getShortClassName()
+                + " label=" + main.getLabel() + " user=" + main.getUser().equals(me)
+                + " other=" + la.getActivityList("com.example.other", me).size()
+                + " profiles=" + la.getProfiles().equals(java.util.Collections.singletonList(me))
+                + " enabled=" + la.isPackageEnabled(getPackageName(), me) + "/"
+                + la.isPackageEnabled("com.example.other", me)
+                + " activity=" + la.isActivityEnabled(getComponentName(), me)
+                + " shortcuts=" + la.getShortcuts(new android.content.pm.LauncherApps.ShortcutQuery()
+                        .setPackage(getPackageName()), me).size());
     }
 
     private void step(int step) {
