@@ -187,11 +187,6 @@ public final class DisplayList {
         }
     }
 
-    /** Recorded object table entries. */
-    public int objectCount() {
-        return mObjectCount;
-    }
-
     /**
      * Gathers this list and every node it draws, transitively, into its (reused) frame
      * scratch. Call with {@link #HANDLE_LOCK} held, keep it held until the native call using
