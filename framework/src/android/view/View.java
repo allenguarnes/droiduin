@@ -2478,6 +2478,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
     protected void onAttachedToWindow() {
         mPrivateFlags &= ~PFLAG_DRAWN;
+        // AOSP: state set before attaching shows as is, without its transition.
+        jumpDrawablesToCurrentState();
     }
 
     protected void onDetachedFromWindow() {

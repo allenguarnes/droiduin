@@ -146,8 +146,6 @@ public class MainActivity extends Activity {
         lp.topMargin = 200;
         root.addView(twin, lp);
         setContentView(root);
-        // As in widgets(): AOSP's attach would jump the twin to its checked state.
-        twin.jumpDrawablesToCurrentState();
         box.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             @Override
             public void onCheckedChanged(CompoundButton b, boolean checked) {
@@ -1026,12 +1024,10 @@ public class MainActivity extends Activity {
             host.addView(buttons[i], new FrameLayout.LayoutParams(120, 64));
             host.addView(twins[i], new FrameLayout.LayoutParams(120, 64));
         }
+        // Checked in XML: like the twins, attaching jumps it to its checked state.
+        View xml = getLayoutInflater().inflate(R.layout.checked, host, false);
+        host.addView(xml, new FrameLayout.LayoutParams(70, 64));
         addContentView(host, new FrameLayout.LayoutParams(W, H));
-        // AOSP's View.onAttachedToWindow jumps drawables to their state; ours does not yet,
-        // so the twins (checked before attaching) would play their transition.
-        for (CompoundButton b : twins) {
-            b.jumpDrawablesToCurrentState();
-        }
         host.measure(View.MeasureSpec.makeMeasureSpec(W, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(H, View.MeasureSpec.EXACTLY));
         host.layout(0, 0, W, H);
@@ -1039,6 +1035,7 @@ public class MainActivity extends Activity {
             buttons[i].layout(0, i * 64, 120, i * 64 + 64);
             twins[i].layout(200, i * 64, 320, i * 64 + 64);
         }
+        xml.layout(330, 0, 400, 64);
         frame(t);
         Bitmap start = drawAt(t + 16, host, "widgets-start");
         inFrame(t + 32, new Runnable() {
@@ -1060,8 +1057,12 @@ public class MainActivity extends Activity {
             log("widget " + names[i] + " checked=" + buttons[i].isChecked() + " mid differs"
                     + " start=" + !sameRegion(mid, start, 0, y, 120, 64) + " end="
                     + !sameRegion(mid, end, 0, y, 120, 64) + "; end exact="
-                    + sameRegionAt(end, 0, 200, y, 120, 64));
+                    + sameRegionAt(end, 0, 200, y, 120, 64) + " twin first frame at end="
+                    + sameRegionBetween(start, 200, end, 0, y, 120, 64));
         }
+        // The 64x64 box drawable of the XML-checked CheckBox on the first frame.
+        log("widget xml checkbox checked=" + ((CompoundButton) xml).isChecked()
+                + " first frame at end=" + sameRegionBetween(start, 330, end, 0, 0, 64, 64));
         ((android.view.ViewGroup) host.getParent()).removeView(host);
         return t + 1600;
     }
@@ -1200,6 +1201,19 @@ public class MainActivity extends Activity {
         for (int j = y; j < y + h; j++) {
             for (int i = 0; i < w; i++) {
                 if (a.getPixel(x0 + i, j) != a.getPixel(x1 + i, j)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Whether the region at {@code ax} in {@code a} equals the one at {@code bx} in {@code b}. */
+    private static boolean sameRegionBetween(Bitmap a, int ax, Bitmap b, int bx, int y, int w,
+            int h) {
+        for (int j = y; j < y + h; j++) {
+            for (int i = 0; i < w; i++) {
+                if (a.getPixel(ax + i, j) != b.getPixel(bx + i, j)) {
                     return false;
                 }
             }

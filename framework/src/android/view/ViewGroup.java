@@ -1026,6 +1026,16 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     @Override
+    public void jumpDrawablesToCurrentState() {
+        super.jumpDrawablesToCurrentState();
+        final View[] children = mChildren;
+        final int count = mChildrenCount;
+        for (int i = 0; i < count; i++) {
+            children[i].jumpDrawablesToCurrentState();
+        }
+    }
+
+    @Override
     void dispatchDetachedFromWindow() {
         cancelAndClearTouchTargets(null);
         exitHoverTargets();

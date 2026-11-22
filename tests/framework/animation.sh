@@ -12,7 +12,8 @@
 # a clip path morph, fill alpha and stroke width in pixels; a ripple mid-enter, after
 # its exit and focused; the framework checkbox <animated-selector> from unchecked to checked;
 # framework CheckBox, RadioButton and Switch widgets clicked: mid-animation pixels differ from
-# the start and the end, and the end equals a twin checked without animation;
+# the start and the end, and the end equals a twin checked before attaching and a CheckBox
+# checked in XML, both already at their end on the first frame (attaching jumps drawables);
 # LayoutTransition on an attached LinearLayout (appearing, disappearing with the removed child
 # drawn until it is detached, hiding, changing; values and pixels at 50%) and
 # animateLayoutChanges from XML;
@@ -142,9 +143,10 @@ D/Animation: checkbox unchecking shows AnimatedVectorDrawable running=true
 D/Animation: selector transition AnimationDrawable mid frame=ff00ff00 settled=VectorDrawable
 D/Animation: probe checkbox unchecked inside transparent=true edge drawn=true
 D/Animation: probe checkbox end filled=true matches settled=true
-D/Animation: widget checkbox checked=true mid differs start=true end=true; end exact=true
-D/Animation: widget radio checked=true mid differs start=true end=true; end exact=true
-D/Animation: widget switch checked=true mid differs start=true end=true; end exact=true
+D/Animation: widget checkbox checked=true mid differs start=true end=true; end exact=true twin first frame at end=true
+D/Animation: widget radio checked=true mid differs start=true end=true; end exact=true twin first frame at end=true
+D/Animation: widget switch checked=true mid differs start=true end=true; end exact=true twin first frame at end=true
+D/Animation: widget xml checkbox checked=true first frame at end=true
 D/Animation: layout add 50% b alpha=0.500 a top=16 running=true
 D/Animation: probe layout add b half blue=true a moved=ffff0000 below=ffffffff
 D/Animation: layout add end b alpha=1.000 a top=40 running=false events=[b+2, a+0, b-2, a-0]
