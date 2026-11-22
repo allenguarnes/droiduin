@@ -81,3 +81,8 @@ Apache License, Version 2.0:
   framework/src/android/net/Uri.java                        frameworks/base core/java/android/net/Uri.java
   framework/src/android/widget/{CompoundButton,CheckBox,RadioButton,RadioGroup,Switch,ToggleButton}.java  frameworks/base core/java/android/widget/
   framework/src/android/text/method/{MetaKeyKeyListener,BaseKeyListener,TextKeyListener,QwertyKeyListener,NumberKeyListener,DigitsKeyListener,BaseMovementMethod,ArrowKeyMovementMethod}.java  frameworks/base core/java/android/text/method/
+  framework/src/android/database/*.java                     frameworks/base core/java/android/database/ (cursor classes, DatabaseUtils, ...)
+  framework/src/android/database/sqlite/*.java              frameworks/base core/java/android/database/sqlite/
+  framework/src/android/content/ContentValues.java          frameworks/base core/java/android/content/ContentValues.java
+  framework/src/android/os/{CancellationSignal,OperationCanceledException}.java  frameworks/base core/java/android/os/
+  framework/src/android/util/Pair.java                      frameworks/base core/java/android/util/Pair.java
