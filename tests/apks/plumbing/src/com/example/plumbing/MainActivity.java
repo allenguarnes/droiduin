@@ -477,6 +477,8 @@ public class MainActivity extends Activity {
         } catch (IOException | InterruptedException e) {
             throw new RuntimeException(e);
         }
+    }
+
     // ---- AsyncTask ----
 
     private static boolean onMain() {
