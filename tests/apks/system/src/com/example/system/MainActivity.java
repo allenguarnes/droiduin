@@ -110,6 +110,8 @@ public class MainActivity extends Activity {
         usageStats();
         callbackList();
         uiContexts();
+        vibrator();
+        storageStats();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
@@ -213,6 +215,71 @@ public class MainActivity extends Activity {
         registerDeviceIdChangeListener(Runnable::run, listener);
         unregisterDeviceIdChangeListener(listener);
         return " listener=ok";
+    }
+
+    /** No vibrator: requests are accepted and dropped. */
+    private void vibrator() {
+        android.os.Vibrator v = getSystemService(android.os.Vibrator.class);
+        android.os.VibratorManager vm = getSystemService(android.os.VibratorManager.class);
+        v.vibrate(android.os.VibrationEffect.createOneShot(50,
+                android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+        v.vibrate(new long[] {0, 10, 20}, -1);
+        v.cancel();
+        String bad;
+        try {
+            android.os.VibrationEffect.createOneShot(0, 1);
+            bad = "accepted";
+        } catch (IllegalArgumentException e) {
+            bad = "IllegalArgument";
+        }
+        Log.d(TAG, "vibrator has=" + v.hasVibrator() + " amplitude=" + v.hasAmplitudeControl()
+                + " same=" + (v == getSystemService(Context.VIBRATOR_SERVICE))
+                + " default=" + (vm.getDefaultVibrator() == v) + " ids=" + vm.getVibratorIds().length
+                + " effects=" + java.util.Arrays.toString(v.areEffectsSupported(
+                        android.os.VibrationEffect.EFFECT_CLICK))
+                + " bad=" + bad);
+    }
+
+    /** Storage stats: the prefix's volume, this app's APK and data directories. */
+    private void storageStats() {
+        android.app.usage.StorageStatsManager stats =
+                getSystemService(android.app.usage.StorageStatsManager.class);
+        java.util.UUID uuid = android.os.storage.StorageManager.UUID_DEFAULT;
+        try {
+            java.io.File file = new java.io.File(getCacheDir(), "stats.bin");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
+                out.write(new byte[1000]);
+            }
+            android.app.usage.StorageStats own = stats.queryStatsForPackage(uuid,
+                    getPackageName(), Process.myUserHandle());
+            String other;
+            try {
+                stats.queryStatsForPackage(uuid, "com.example.missing", Process.myUserHandle());
+                other = "found";
+            } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+                other = "NameNotFound";
+            }
+            String badUuid;
+            try {
+                stats.getTotalBytes(java.util.UUID.randomUUID());
+                badUuid = "found";
+            } catch (java.io.IOException e) {
+                badUuid = "IOException";
+            }
+            long total = stats.getTotalBytes(uuid);
+            long free = stats.getFreeBytes(uuid);
+            Log.d(TAG, "storageStats total=" + (total > 0) + " free=" + (free > 0 && free <= total)
+                    + " app=" + (own.getAppBytes() == new java.io.File(
+                            getApplicationInfo().sourceDir).length())
+                    + " cache=" + (own.getCacheBytes() >= 1000)
+                    + " data=" + (own.getDataBytes() >= own.getCacheBytes())
+                    + " uid=" + (stats.queryStatsForUid(uuid, Process.myUid()).getAppBytes()
+                            == own.getAppBytes())
+                    + " other=" + other + " uuid=" + badUuid);
+            file.delete();
+        } catch (Exception e) {
+            Log.d(TAG, "storageStats " + e);
+        }
     }
 
     /** UI contexts: the Activity, its wrappers and window contexts; not the Application. */
