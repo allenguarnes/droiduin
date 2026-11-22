@@ -499,6 +499,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private int mImportantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO;
     private int mAccessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_NONE;
     private AccessibilityDelegate mAccessibilityDelegate;
+    private int mAccessibilityTraversalBeforeId = NO_ID;
+    private int mAccessibilityTraversalAfterId = NO_ID;
+    private int mAccessibilityDataSensitive = ACCESSIBILITY_DATA_SENSITIVE_AUTO;
     private OnApplyWindowInsetsListener mOnApplyWindowInsetsListener;
     private boolean mFitsSystemWindows;
     private int mSystemUiVisibility;
@@ -2492,12 +2495,17 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
     @Override
     public void sendAccessibilityEvent(int eventType) {
-        // No accessibility service.
+        if (mAccessibilityDelegate != null) {
+            mAccessibilityDelegate.sendAccessibilityEvent(this, eventType);
+        }
+        // Otherwise nothing: accessibility is off, so AOSP sends no event either.
     }
 
     @Override
     public void sendAccessibilityEventUnchecked(android.view.accessibility.AccessibilityEvent event) {
-        // No accessibility service.
+        if (mAccessibilityDelegate != null) {
+            mAccessibilityDelegate.sendAccessibilityEventUnchecked(this, event);
+        }
     }
 
     public void announceForAccessibility(CharSequence text) {
@@ -3249,10 +3257,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         public boolean onTouch(android.view.View v, android.view.MotionEvent event);
     }
     public void addChildrenForAccessibility(java.util.ArrayList<android.view.View> p0) {
-        throw new droiduin.NotImplemented("android.view.View#addChildrenForAccessibility(java.util.ArrayList)");
     }
     public void addExtraDataToAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo p0, String p1, android.os.Bundle p2) {
-        throw new droiduin.NotImplemented("android.view.View#addExtraDataToAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo,java.lang.String,android.os.Bundle)");
     }
     public void addKeyboardNavigationClusters(java.util.Collection<android.view.View> p0, int p1) {
         throw new droiduin.NotImplemented("android.view.View#addKeyboardNavigationClusters(java.util.Collection,int)");
@@ -3373,7 +3379,14 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return getHeight();
     }
     public android.view.accessibility.AccessibilityNodeInfo createAccessibilityNodeInfo() {
-        throw new droiduin.NotImplemented("android.view.View#createAccessibilityNodeInfo()");
+        android.view.accessibility.AccessibilityNodeProvider provider = getAccessibilityNodeProvider();
+        if (provider != null) {
+            return provider.createAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeProvider.HOST_VIEW_ID);
+        }
+        android.view.accessibility.AccessibilityNodeInfo info =
+                new android.view.accessibility.AccessibilityNodeInfo(this);
+        onInitializeAccessibilityNodeInfo(info);
+        return info;
     }
     public void createContextMenu(android.view.ContextMenu p0) {
         throw new droiduin.NotImplemented("android.view.View#createContextMenu(android.view.ContextMenu)");
@@ -3418,7 +3431,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return false;
     }
     public boolean dispatchNestedPrePerformAccessibilityAction(int p0, android.os.Bundle p1) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchNestedPrePerformAccessibilityAction(int,android.os.Bundle)");
+        return false;
     }
     public boolean dispatchNestedPreScroll(int p0, int p1, int[] p2, int[] p3) {
         return false;
@@ -3430,7 +3443,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#dispatchPointerCaptureChanged(boolean)");
     }
     public boolean dispatchPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent p0) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent)");
+        if (mAccessibilityDelegate != null) {
+            return mAccessibilityDelegate.dispatchPopulateAccessibilityEvent(this, p0);
+        }
+        onPopulateAccessibilityEvent(p0);
+        return false;
     }
     public void dispatchProvideAutofillStructure(android.view.ViewStructure p0, int p1) {
         throw new droiduin.NotImplemented("android.view.View#dispatchProvideAutofillStructure(android.view.ViewStructure,int)");
@@ -3525,16 +3542,17 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mAccessibilityLiveRegion;
     }
     public android.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider() {
-        throw new droiduin.NotImplemented("android.view.View#getAccessibilityNodeProvider()");
+        return mAccessibilityDelegate != null
+                ? mAccessibilityDelegate.getAccessibilityNodeProvider(this) : null;
     }
     public CharSequence getAccessibilityPaneTitle() {
         return mAccessibilityPaneTitle;
     }
     public int getAccessibilityTraversalAfter() {
-        throw new droiduin.NotImplemented("android.view.View#getAccessibilityTraversalAfter()");
+        return mAccessibilityTraversalAfterId;
     }
     public int getAccessibilityTraversalBefore() {
-        throw new droiduin.NotImplemented("android.view.View#getAccessibilityTraversalBefore()");
+        return mAccessibilityTraversalBeforeId;
     }
     public String getAllowedHandwritingDelegatePackageName() {
         throw new droiduin.NotImplemented("android.view.View#getAllowedHandwritingDelegatePackageName()");
@@ -3757,7 +3775,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getOverlay()");
     }
     public android.view.ViewParent getParentForAccessibility() {
-        throw new droiduin.NotImplemented("android.view.View#getParentForAccessibility()");
+        return mParent;
     }
     public final android.os.OutcomeReceiver<android.credentials.GetCredentialResponse, android.credentials.GetCredentialException> getPendingCredentialCallback() {
         throw new droiduin.NotImplemented("android.view.View#getPendingCredentialCallback()");
@@ -3929,10 +3947,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         // Outlines (shadows, outline clipping) are not drawn yet.
     }
     public boolean isAccessibilityDataSensitive() {
-        throw new droiduin.NotImplemented("android.view.View#isAccessibilityDataSensitive()");
+        return mAccessibilityDataSensitive == ACCESSIBILITY_DATA_SENSITIVE_YES;
     }
     public boolean isAccessibilityFocused() {
-        throw new droiduin.NotImplemented("android.view.View#isAccessibilityFocused()");
+        return false; // no accessibility service focuses views
     }
     public boolean isAccessibilityHeading() {
         return mAccessibilityHeading;
@@ -3974,7 +3992,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mHorizontalScrollBar;
     }
     public boolean isImportantForAccessibility() {
-        throw new droiduin.NotImplemented("android.view.View#isImportantForAccessibility()");
+        return mImportantForAccessibility != IMPORTANT_FOR_ACCESSIBILITY_NO
+                && mImportantForAccessibility != IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS;
     }
     public final boolean isImportantForAutofill() {
         return false; // no autofill service
@@ -4095,10 +4114,18 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#onFinishTemporaryDetach()");
     }
     public void onInitializeAccessibilityEvent(android.view.accessibility.AccessibilityEvent p0) {
-        throw new droiduin.NotImplemented("android.view.View#onInitializeAccessibilityEvent(android.view.accessibility.AccessibilityEvent)");
+        if (mAccessibilityDelegate != null) {
+            mAccessibilityDelegate.onInitializeAccessibilityEvent(this, p0);
+        } else {
+            onInitializeAccessibilityEventInternal(p0);
+        }
     }
     public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo p0) {
-        throw new droiduin.NotImplemented("android.view.View#onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo)");
+        if (mAccessibilityDelegate != null) {
+            mAccessibilityDelegate.onInitializeAccessibilityNodeInfo(this, p0);
+        } else {
+            onInitializeAccessibilityNodeInfoInternal(p0);
+        }
     }
     protected void onOverScrolled(int p0, int p1, boolean p2, boolean p3) {
         throw new droiduin.NotImplemented("android.view.View#onOverScrolled(int,int,boolean,boolean)");
@@ -4107,7 +4134,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#onPointerCaptureChange(boolean)");
     }
     public void onPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent p0) {
-        throw new droiduin.NotImplemented("android.view.View#onPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent)");
+        if (mAccessibilityDelegate != null) {
+            mAccessibilityDelegate.onPopulateAccessibilityEvent(this, p0);
+        }
     }
     public void onProvideAutofillStructure(android.view.ViewStructure p0, int p1) {
         throw new droiduin.NotImplemented("android.view.View#onProvideAutofillStructure(android.view.ViewStructure,int)");
@@ -4189,7 +4218,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#overScrollBy(int,int,int,int,int,int,int,int,boolean)");
     }
     public boolean performAccessibilityAction(int p0, android.os.Bundle p1) {
-        throw new droiduin.NotImplemented("android.view.View#performAccessibilityAction(int,android.os.Bundle)");
+        if (mAccessibilityDelegate != null) {
+            return mAccessibilityDelegate.performAccessibilityAction(this, p0, p1);
+        }
+        return performAccessibilityActionInternal(p0, p1);
     }
     public boolean performContextClick(float p0, float p1) {
         throw new droiduin.NotImplemented("android.view.View#performContextClick(float,float)");
@@ -4260,7 +4292,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         dispatchSaveInstanceState(p0);
     }
     public void setAccessibilityDataSensitive(int p0) {
-
+        mAccessibilityDataSensitive = p0;
     }
     public void setAccessibilityDelegate(android.view.View.AccessibilityDelegate p0) {
         mAccessibilityDelegate = p0;
@@ -4275,10 +4307,111 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mAccessibilityPaneTitle = p0;
     }
     public void setAccessibilityTraversalAfter(int p0) {
-
+        mAccessibilityTraversalAfterId = p0;
     }
     public void setAccessibilityTraversalBefore(int p0) {
+        mAccessibilityTraversalBeforeId = p0;
+    }
 
+    /** AOSP onInitializeAccessibilityEventInternal: the source and its basic state. */
+    private void onInitializeAccessibilityEventInternal(
+            android.view.accessibility.AccessibilityEvent event) {
+        event.setSource(this);
+        event.setClassName(getAccessibilityClassName());
+        event.setPackageName(getContext().getPackageName());
+        event.setEnabled(isEnabled());
+        event.setContentDescription(getContentDescription());
+        event.setScrollX(getScrollX());
+        event.setScrollY(getScrollY());
+    }
+
+    /** AOSP onInitializeAccessibilityNodeInfoInternal, without windows and screen readers. */
+    private void onInitializeAccessibilityNodeInfoInternal(
+            android.view.accessibility.AccessibilityNodeInfo info) {
+        android.graphics.Rect bounds = new android.graphics.Rect(mLeft, mTop, mRight, mBottom);
+        info.setBoundsInParent(bounds);
+        int[] location = new int[2];
+        getLocationInWindow(location);
+        bounds.set(location[0], location[1], location[0] + getWidth(), location[1] + getHeight());
+        info.setBoundsInWindow(bounds);
+        info.setBoundsInScreen(bounds);
+        if (mParent instanceof View) {
+            info.setParent((View) mParent);
+        }
+        if (mID != NO_ID) {
+            try {
+                info.setViewIdResourceName(getResources().getResourceName(mID));
+            } catch (RuntimeException e) {
+                // Generated ids have no name.
+            }
+        }
+        info.setPackageName(getContext().getPackageName());
+        info.setClassName(getAccessibilityClassName());
+        info.setStateDescription(getStateDescription());
+        info.setContentDescription(getContentDescription());
+        info.setEnabled(isEnabled());
+        info.setClickable(isClickable());
+        info.setFocusable(isFocusable());
+        info.setFocused(isFocused());
+        info.setSelected(isSelected());
+        info.setLongClickable(isLongClickable());
+        info.setVisibleToUser(isShown());
+        info.setImportantForAccessibility(isImportantForAccessibility());
+        info.setAccessibilityDataSensitive(isAccessibilityDataSensitive());
+        if (isFocusable()) {
+            info.addAction(isFocused()
+                    ? android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_FOCUS
+                    : android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_FOCUS);
+        }
+        if (isClickable() && isEnabled()) {
+            info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
+        }
+        if (isLongClickable() && isEnabled()) {
+            info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK);
+        }
+        if (mAccessibilityTraversalBeforeId != NO_ID) {
+            info.setTraversalBefore(getRootView().findViewById(mAccessibilityTraversalBeforeId));
+        }
+        if (mAccessibilityTraversalAfterId != NO_ID) {
+            info.setTraversalAfter(getRootView().findViewById(mAccessibilityTraversalAfterId));
+        }
+        java.util.ArrayList<View> children = new java.util.ArrayList<>();
+        addChildrenForAccessibility(children);
+        for (View child : children) {
+            info.addChild(child);
+        }
+    }
+
+    /** AOSP performAccessibilityActionInternal for the standard click, focus and select actions. */
+    private boolean performAccessibilityActionInternal(int action, android.os.Bundle arguments) {
+        switch (action) {
+            case android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK:
+                return isClickable() && isEnabled() && performClick();
+            case android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK:
+                return isLongClickable() && isEnabled() && performLongClick();
+            case android.view.accessibility.AccessibilityNodeInfo.ACTION_FOCUS:
+                return !isFocused() && requestFocus();
+            case android.view.accessibility.AccessibilityNodeInfo.ACTION_CLEAR_FOCUS:
+                if (isFocused()) {
+                    clearFocus();
+                    return true;
+                }
+                return false;
+            case android.view.accessibility.AccessibilityNodeInfo.ACTION_SELECT:
+                if (!isSelected()) {
+                    setSelected(true);
+                    return isSelected();
+                }
+                return false;
+            case android.view.accessibility.AccessibilityNodeInfo.ACTION_CLEAR_SELECTION:
+                if (isSelected()) {
+                    setSelected(false);
+                    return !isSelected();
+                }
+                return false;
+            default:
+                return false;
+        }
     }
     public void setAllowClickWhenDisabled(boolean p0) {
         throw new droiduin.NotImplemented("android.view.View#setAllowClickWhenDisabled(boolean)");
@@ -4739,38 +4872,38 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     @Deprecated public boolean willNotCacheDrawing() {
         return mWillNotCacheDrawing;
     }
+    /** AOSP: by default each method does what the host view would do without a delegate. */
     public static class AccessibilityDelegate {
         public AccessibilityDelegate() {
         }
         public void addExtraDataToAccessibilityNodeInfo(android.view.View p0, android.view.accessibility.AccessibilityNodeInfo p1, String p2, android.os.Bundle p3) {
-            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#addExtraDataToAccessibilityNodeInfo(android.view.View,android.view.accessibility.AccessibilityNodeInfo,java.lang.String,android.os.Bundle)");
+            p0.addExtraDataToAccessibilityNodeInfo(p1, p2, p3);
         }
         public boolean dispatchPopulateAccessibilityEvent(android.view.View p0, android.view.accessibility.AccessibilityEvent p1) {
-            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#dispatchPopulateAccessibilityEvent(android.view.View,android.view.accessibility.AccessibilityEvent)");
+            p0.onPopulateAccessibilityEvent(p1);
+            return false;
         }
         public android.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider(android.view.View p0) {
-            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#getAccessibilityNodeProvider(android.view.View)");
+            return null;
         }
         public void onInitializeAccessibilityEvent(android.view.View p0, android.view.accessibility.AccessibilityEvent p1) {
-            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#onInitializeAccessibilityEvent(android.view.View,android.view.accessibility.AccessibilityEvent)");
+            p0.onInitializeAccessibilityEventInternal(p1);
         }
         public void onInitializeAccessibilityNodeInfo(android.view.View p0, android.view.accessibility.AccessibilityNodeInfo p1) {
-            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#onInitializeAccessibilityNodeInfo(android.view.View,android.view.accessibility.AccessibilityNodeInfo)");
+            p0.onInitializeAccessibilityNodeInfoInternal(p1);
         }
         public void onPopulateAccessibilityEvent(android.view.View p0, android.view.accessibility.AccessibilityEvent p1) {
-            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#onPopulateAccessibilityEvent(android.view.View,android.view.accessibility.AccessibilityEvent)");
         }
         public boolean onRequestSendAccessibilityEvent(android.view.ViewGroup p0, android.view.View p1, android.view.accessibility.AccessibilityEvent p2) {
-            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#onRequestSendAccessibilityEvent(android.view.ViewGroup,android.view.View,android.view.accessibility.AccessibilityEvent)");
+            return true;
         }
         public boolean performAccessibilityAction(android.view.View p0, int p1, android.os.Bundle p2) {
-            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#performAccessibilityAction(android.view.View,int,android.os.Bundle)");
+            return p0.performAccessibilityActionInternal(p1, p2);
         }
         public void sendAccessibilityEvent(android.view.View p0, int p1) {
-            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#sendAccessibilityEvent(android.view.View,int)");
+            // Accessibility is off: AOSP's sendAccessibilityEventInternal sends nothing.
         }
         public void sendAccessibilityEventUnchecked(android.view.View p0, android.view.accessibility.AccessibilityEvent p1) {
-            throw new droiduin.NotImplemented("android.view.View.AccessibilityDelegate#sendAccessibilityEventUnchecked(android.view.View,android.view.accessibility.AccessibilityEvent)");
         }
     }
     /** Base class for View state; AOSP's extra fields (autofill, activity request) are not kept. */

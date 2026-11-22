@@ -1810,6 +1810,20 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         return false;
     }
 
+    @Override
+    public void addChildrenForAccessibility(java.util.ArrayList<View> outChildren) {
+        for (int i = 0; i < mChildrenCount; i++) {
+            final View child = mChildren[i];
+            if ((child.mViewFlags & F_VISIBILITY_MASK) == VISIBLE) {
+                if (child.isImportantForAccessibility()) {
+                    outChildren.add(child);
+                } else {
+                    child.addChildrenForAccessibility(outChildren);
+                }
+            }
+        }
+    }
+
     /** AOSP (targetSdk 30+): every child gets the insets unless this view consumed them. */
     @Override
     public android.view.WindowInsets dispatchApplyWindowInsets(android.view.WindowInsets insets) {
@@ -2278,7 +2292,8 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         throw new droiduin.NotImplemented("android.view.ViewGroup#onNestedPrePerformAccessibilityAction(android.view.View,int,android.os.Bundle)");
     }
     public boolean onRequestSendAccessibilityEvent(android.view.View p0, android.view.accessibility.AccessibilityEvent p1) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#onRequestSendAccessibilityEvent(android.view.View,android.view.accessibility.AccessibilityEvent)");
+        AccessibilityDelegate delegate = getAccessibilityDelegate();
+        return delegate == null || delegate.onRequestSendAccessibilityEvent(this, p0, p1);
     }
     public void propagateRequestedFrameRate(float p0, boolean p1) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#propagateRequestedFrameRate(float,boolean)");
