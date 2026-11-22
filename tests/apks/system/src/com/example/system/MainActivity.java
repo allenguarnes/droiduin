@@ -129,6 +129,16 @@ public class MainActivity extends Activity {
                 + info.getCharacterBounds(1) + " editor=[" + ei.getInitialTextBeforeCursor(3, 0)
                 + "|" + ei.getInitialSelectedText(0) + "|" + ei.getInitialTextAfterCursor(3, 0)
                 + "]");
+        android.view.InputDevice seat = android.view.InputDevice.getDevice(0);
+        android.view.KeyEvent key = new android.view.KeyEvent(0, 0,
+                android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_A, 0);
+        Log.d(TAG, "input devices=" + java.util.Arrays.toString(
+                android.view.InputDevice.getDeviceIds()) + " seat keyboard="
+                + seat.supportsSource(android.view.InputDevice.SOURCE_KEYBOARD) + " mouse="
+                + seat.supportsSource(android.view.InputDevice.SOURCE_MOUSE) + " virtual="
+                + seat.isVirtual() + " x=" + seat.getMotionRange(android.view.MotionEvent.AXIS_X,
+                        android.view.InputDevice.SOURCE_MOUSE).getMin() + " synthesized="
+                + key.getDevice().isVirtual() + " none=" + android.view.InputDevice.getDevice(7));
     }
 
     /** A HandlerThread runs posted work on its own looper and ends on quitSafely(). */

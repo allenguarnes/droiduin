@@ -14,7 +14,10 @@
 # its navigation bar, Play to the game's quick tour dialog, "Got it" to the game (its number
 # pad; the game may resume or stay paused, the board then blurred by a RenderEffect under a
 # resume button casting a render node shadow, depending on timing), Back home, the Statistics tab, whose
-# second chip row scrolls sideways under the mouse wheel, and Back twice to exit. Prints the
+# second chip row scrolls sideways under the mouse wheel, then More > Folders, the overflow
+# menu (a popup window) and "Create a folder" (a dialog window), where "Abc" typed on the
+# keyboard lands in the focused text field, Cancel, and Back through Folders, More,
+# Statistics and Home to exit. Prints the
 # apps' first-frame and main-thread frame times (traverse + Compose recomposition + draw
 # record + submit).
 #
@@ -119,6 +122,27 @@ scroll 200 136 3 0
 wait 1500
 screenshot $d/scrolled.png
 expect-pixel 418 136 #e0dfe5 10
+click 351 860
+wait 2000
+click 88 216
+wait 2000
+click 392 32
+wait 1500
+screenshot $d/menu.png
+expect-pixel 300 136 #eeedf4 8
+click 355 136
+wait 1500
+type Abc
+wait 1000
+screenshot $d/typed.png
+expect-pixel 88 462 #333339 40
+expect-pixel 130 462 #e8e7ef 8
+click 248 538
+wait 1500
+key Escape
+wait 1500
+key Escape
+wait 1500
 key Escape
 wait 1500
 key Escape
@@ -130,4 +154,4 @@ fi
 if [ -f "$rank" ]; then
     headless rankmyfavs "$rank" com.dessalines.rankmyfavs || true
 fi
-echo "ok: compose (LibreSudoku snapshot, welcome, Start click, game, tab, wheel scroll)"
+echo "ok: compose (LibreSudoku snapshot, welcome, Start click, game, tab, wheel scroll, popup, dialog typing)"
