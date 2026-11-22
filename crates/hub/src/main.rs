@@ -1,6 +1,7 @@
 //! droiduin-hub: a native window (GPUI + gpui-component) to manage installed Droiduin apps
 //! and the prefix's Android global settings. Pages: Apps (`apps`), Appearance and
-//! Developer (`preferences`), About (`about`). The theme follows the effective night mode.
+//! Developer (`preferences`), About (`about`). The theme follows the effective night mode
+//! and font scale.
 
 mod about;
 mod apps;
@@ -10,8 +11,8 @@ mod preferences;
 mod prefs;
 
 use gpui::{
-    App, AppContext as _, Application, Context, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, WindowOptions, div,
+    App, AppContext as _, Application, Context, Entity, IntoElement, ParentElement as _, Pixels,
+    Render, Styled as _, Window, WindowOptions, div,
 };
 use gpui_component::{
     ActiveTheme as _, IconName, Root, StyledExt as _, Theme, ThemeMode, h_flex,
@@ -111,13 +112,26 @@ fn draw_now(window: &Window, cx: &mut App) {
     window.defer(cx, |window, cx| window.draw(cx).clear(cx));
 }
 
-fn apply_theme(prefs: &Entity<Prefs>, cx: &mut App) {
-    let mode = match prefs.read(cx).effective().night_mode {
+/// The theme's unscaled text sizes (body, monospace), taken before the first scaling.
+#[derive(Clone, Copy)]
+struct BaseFontSizes(Pixels, Pixels);
+
+/// Follows the effective night mode and font scale. gpui-component sizes the window's rem
+/// from the theme's font size, so the scale applies to all text and the rem-based spacing
+/// around it.
+fn apply_theme(prefs: &Entity<Prefs>, base: BaseFontSizes, cx: &mut App) {
+    let effective = prefs.read(cx).effective();
+    let mode = match effective.night_mode {
         NightMode::Light => ThemeMode::Light,
         NightMode::Dark => ThemeMode::Dark,
     };
+    let scale = effective.font_scale;
     if cx.theme().mode != mode {
         Theme::change(mode, None, cx);
+    }
+    let sizes = (base.0 * scale, base.1 * scale);
+    if (cx.theme().font_size, cx.theme().mono_font_size) != sizes {
+        Theme::update(cx, |theme| (theme.font_size, theme.mono_font_size) = sizes);
     }
 }
 
@@ -133,8 +147,9 @@ fn main() {
         gpui_component::init(cx);
         let prefs = Prefs::new(cx, &prefix.root);
         Theme::change(ThemeMode::Light, None, cx);
-        apply_theme(&prefs, cx);
-        cx.observe(&prefs, |prefs, cx| apply_theme(&prefs, cx))
+        let base = BaseFontSizes(cx.theme().font_size, cx.theme().mono_font_size);
+        apply_theme(&prefs, base, cx);
+        cx.observe(&prefs, move |prefs, cx| apply_theme(&prefs, base, cx))
             .detach();
         let options = WindowOptions {
             app_id: Some("droiduin-hub".into()),
