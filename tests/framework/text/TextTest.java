@@ -44,6 +44,7 @@ public class TextTest {
         shaping();
         layouts();
         fallbackSpacing();
+        ellipsize();
         fontVariations(new File(args[0], "variations.png"));
         render(new File(args[0], "text.png"));
         spans(new File(args[0], "spans.png"));
@@ -752,6 +753,44 @@ public class TextTest {
             System.out.printf("Layout.draw record, %s: %.2f us/frame, %d B/frame, %d B list%n",
                     names[k], t / 1e3 / (frames / 2), bytes / (frames / 2), dl.size());
         }
+    }
+
+    /** TextUtils.ellipsize (each truncation side, preserved length, callback) and commaEllipsize. */
+    static void ellipsize() {
+        android.text.TextPaint p = new android.text.TextPaint();
+        p.setTextSize(20);
+        String s = "abcdefghijklmnopqrstuvwxyz";
+        float avail = p.measureText("abcdefghij");
+        check("ellipsize fits unchanged", android.text.TextUtils.ellipsize(s, p,
+                p.measureText(s), android.text.TextUtils.TruncateAt.END) == s);
+        String end = android.text.TextUtils.ellipsize(s, p, avail,
+                android.text.TextUtils.TruncateAt.END).toString();
+        check("ellipsize end " + end, end.startsWith("abcdefg") && end.endsWith("\u2026")
+                && p.measureText(end) <= avail);
+        String start = android.text.TextUtils.ellipsize(s, p, avail,
+                android.text.TextUtils.TruncateAt.START).toString();
+        check("ellipsize start " + start, start.startsWith("\u2026") && start.endsWith("xyz")
+                && p.measureText(start) <= avail);
+        String middle = android.text.TextUtils.ellipsize(s, p, avail,
+                android.text.TextUtils.TruncateAt.MIDDLE).toString();
+        check("ellipsize middle " + middle, middle.startsWith("abc") && middle.endsWith("xyz")
+                && middle.contains("\u2026") && p.measureText(middle) <= avail);
+        int[] range = new int[2];
+        CharSequence kept = android.text.TextUtils.ellipsize(
+                new android.text.SpannableString(s), p, avail,
+                android.text.TextUtils.TruncateAt.END, true, (a, b) -> {
+                    range[0] = a;
+                    range[1] = b;
+                });
+        check("ellipsize preserveLength " + range[0] + "-" + range[1], kept.length() == s.length()
+                && kept instanceof android.text.Spanned && range[1] == s.length()
+                && kept.charAt(range[0]) == '\u2026' && kept.charAt(s.length() - 1) == '\uFEFF');
+        check("ellipsize nothing fits", android.text.TextUtils.ellipsize(s, p, 1,
+                android.text.TextUtils.TruncateAt.END).length() == 0);
+        String list = "Andy, Bob, Charles, David";
+        CharSequence comma = android.text.TextUtils.commaEllipsize(list, p,
+                p.measureText("Andy, Bob, 2 more"), "1 more", "%d more");
+        check("commaEllipsize " + comma, "Andy, Bob, 2 more".contentEquals(comma));
     }
 
     static void check(String what, boolean ok) {

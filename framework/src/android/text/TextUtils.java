@@ -27,7 +27,7 @@ import java.util.Locale;
 import libcore.util.EmptyArray;
 
 /**
- * Text helpers: the pure string and span utilities from AOSP. Ellipsizing, caps modes,
+ * Text helpers: the pure string and span utilities and ellipsizing from AOSP. Caps modes,
  * parceling and presentation helpers stay {@link droiduin.NotImplemented}.
  */
 public class TextUtils {
@@ -77,8 +77,44 @@ public class TextUtils {
     public static final int SAFE_STRING_FLAG_TRIM = 1;
     TextUtils() {
     }
-    @Deprecated public static CharSequence commaEllipsize(CharSequence p0, android.text.TextPaint p1, float p2, String p3, String p4) {
-        throw new droiduin.NotImplemented("android.text.TextUtils#commaEllipsize(java.lang.CharSequence,android.text.TextPaint,float,java.lang.String,java.lang.String)");
+    @Deprecated public static CharSequence commaEllipsize(CharSequence text, TextPaint p,
+            float avail, String oneMore, String more) {
+        final int len = text.length();
+        final float[] widths = new float[len];
+        p.getTextWidths(text, 0, len, widths);
+        if (sum(widths, 0, len) <= avail) {
+            return text;
+        }
+        int commaCount = 0;
+        for (int i = 0; i < len; i++) {
+            if (text.charAt(i) == ',') {
+                commaCount++;
+            }
+        }
+        int remaining = commaCount + 1;
+        int ok = 0;
+        String okFormat = "";
+        int w = 0;
+        for (int i = 0; i < len; i++) {
+            w += widths[i];
+            if (text.charAt(i) == ',') {
+                String format;
+                // XXX should not insert spaces, should be part of string
+                // XXX should use plural rules and not assume English plurals
+                if (--remaining == 1) {
+                    format = " " + oneMore;
+                } else {
+                    format = " " + String.format(more, remaining);
+                }
+                if (w + p.measureText(format) <= avail) {
+                    ok = i + 1;
+                    okFormat = format;
+                }
+            }
+        }
+        SpannableStringBuilder out = new SpannableStringBuilder(okFormat);
+        out.insert(0, text, 0, ok);
+        return out;
     }
     public static CharSequence concat(java.lang.CharSequence... p0) {
         if (p0.length == 0) {
@@ -138,11 +174,118 @@ public class TextUtils {
     public static void dumpSpans(CharSequence p0, android.util.Printer p1, String p2) {
         throw new droiduin.NotImplemented("android.text.TextUtils#dumpSpans(java.lang.CharSequence,android.util.Printer,java.lang.String)");
     }
-    public static CharSequence ellipsize(CharSequence p0, android.text.TextPaint p1, float p2, android.text.TextUtils.TruncateAt p3) {
-        throw new droiduin.NotImplemented("android.text.TextUtils#ellipsize(java.lang.CharSequence,android.text.TextPaint,float,android.text.TextUtils.TruncateAt)");
+    public static CharSequence ellipsize(CharSequence text, TextPaint p, float avail,
+            TruncateAt where) {
+        return ellipsize(text, p, avail, where, false, null);
     }
-    public static CharSequence ellipsize(CharSequence p0, android.text.TextPaint p1, float p2, android.text.TextUtils.TruncateAt p3, boolean p4, android.text.TextUtils.EllipsizeCallback p5) {
-        throw new droiduin.NotImplemented("android.text.TextUtils#ellipsize(java.lang.CharSequence,android.text.TextPaint,float,android.text.TextUtils.TruncateAt,boolean,android.text.TextUtils.EllipsizeCallback)");
+
+    /**
+     * AOSP's algorithm over the paint's per-character advances. AOSP measures through
+     * MeasuredParagraph, which also applies metric-affecting spans; here the paint alone sets
+     * the widths (ponytail: spans ignored; measure styled runs if an app's spans change size).
+     */
+    public static CharSequence ellipsize(CharSequence text, TextPaint paint, float avail,
+            TruncateAt where, boolean preserveLength, EllipsizeCallback callback) {
+        final String ellipsis = "\u2026";
+        final int len = text.length();
+        final float[] widths = new float[len];
+        paint.getTextWidths(text, 0, len, widths);
+        if (sum(widths, 0, len) <= avail) {
+            if (callback != null) {
+                callback.ellipsized(0, 0);
+            }
+            return text;
+        }
+        final char[] buf = new char[len];
+        getChars(text, 0, len, buf, 0);
+
+        // XXX assumes ellipsis string does not require shaping and
+        // is unaffected by style
+        avail -= paint.measureText(ellipsis);
+        int left = 0;
+        int right = len;
+        if (avail < 0) {
+            // it all goes
+        } else if (where == TruncateAt.START) {
+            right = len - breakText(buf, widths, len, false, avail);
+        } else if (where == TruncateAt.END) {
+            left = breakText(buf, widths, len, true, avail);
+        } else {
+            right = len - breakText(buf, widths, len, false, avail / 2);
+            avail -= sum(widths, right, len);
+            left = breakText(buf, widths, right, true, avail);
+        }
+        if (callback != null) {
+            callback.ellipsized(left, right);
+        }
+
+        final Spanned sp = text instanceof Spanned ? (Spanned) text : null;
+        final int removed = right - left;
+        final int remaining = len - removed;
+        if (preserveLength) {
+            if (remaining > 0 && removed >= ellipsis.length()) {
+                ellipsis.getChars(0, ellipsis.length(), buf, left);
+                left += ellipsis.length();
+            } // else skip the ellipsis
+            for (int i = left; i < right; i++) {
+                buf[i] = '\uFEFF'; // ZERO WIDTH NO-BREAK SPACE
+            }
+            String s = new String(buf, 0, len);
+            if (sp == null) {
+                return s;
+            }
+            SpannableString ss = new SpannableString(s);
+            copySpansFrom(sp, 0, len, Object.class, ss, 0);
+            return ss;
+        }
+        if (remaining == 0) {
+            return "";
+        }
+        if (sp == null) {
+            StringBuilder sb = new StringBuilder(remaining + ellipsis.length());
+            sb.append(buf, 0, left);
+            sb.append(ellipsis);
+            sb.append(buf, right, len - right);
+            return sb.toString();
+        }
+        SpannableStringBuilder ssb = new SpannableStringBuilder();
+        ssb.append(text, 0, left);
+        ssb.append(ellipsis);
+        ssb.append(text, right, len);
+        return ssb;
+    }
+
+    /** AOSP MeasuredParagraph.breakText: how many characters from either end fit. */
+    private static int breakText(char[] buf, float[] w, int limit, boolean forwards,
+            float width) {
+        if (forwards) {
+            int i = 0;
+            while (i < limit) {
+                width -= w[i];
+                if (width < 0.0f) break;
+                i++;
+            }
+            while (i > 0 && buf[i - 1] == ' ') i--;
+            return i;
+        }
+        int i = limit - 1;
+        while (i >= 0) {
+            width -= w[i];
+            if (width < 0.0f) break;
+            i--;
+        }
+        while (i < limit - 1 && (buf[i + 1] == ' ' || w[i + 1] == 0.0f)) {
+            i++;
+        }
+        return limit - i - 1;
+    }
+
+    private static float sum(float[] w, int start, int end) {
+        float total = 0;
+        for (int i = start; i < end; i++) {
+            total += w[i];
+        }
+        return total;
     }
     public static boolean equals(CharSequence p0, CharSequence p1) {
         if (p0 == p1) return true;
