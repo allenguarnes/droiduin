@@ -55,6 +55,9 @@ pub struct Translator<'a> {
     defs: Vec<u32>,
     /// `(class type index, proto index)` of every `<init>` method reference, sorted.
     inits: Vec<(u32, u32)>,
+    /// `(class type index, proto index)` of constructors R8 inlined away from new
+    /// instances, sorted: see `codegen::inlined_inits`.
+    inlined_inits: Vec<(u32, u32)>,
 }
 
 impl<'a> Translator<'a> {
@@ -86,6 +89,10 @@ impl<'a> Translator<'a> {
             .map(|m| (m.class, m.proto))
             .collect();
         inits.sort_unstable();
+        let inlined_inits = codegen::inlined_inits(dex, |ty| {
+            let i = *defs.get(ty as usize)?;
+            dex.classes.get(i as usize)
+        });
         Translator {
             dex,
             info,
@@ -93,6 +100,7 @@ impl<'a> Translator<'a> {
             kinds,
             defs,
             inits,
+            inlined_inits,
         }
     }
 

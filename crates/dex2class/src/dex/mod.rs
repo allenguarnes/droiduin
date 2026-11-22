@@ -8,11 +8,15 @@
 //! All indices (`u32`) refer to the tables of [`Dex`]: string, type, proto,
 //! field, method. Access flags are raw dex values; see [`access`].
 
+#[cfg(test)]
+mod builder;
 mod decode;
 mod insn;
 mod parse;
 
-pub use decode::decode;
+#[cfg(test)]
+pub(crate) use builder::DexBuilder;
+pub use decode::{decode, insn_units};
 pub use insn::*;
 
 use std::borrow::Cow;

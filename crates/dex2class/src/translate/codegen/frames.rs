@@ -20,6 +20,7 @@ pub(super) fn width(cat: u8) -> u16 {
 }
 
 /// JVM local slots: one per (dex register, category), assigned on first use.
+#[derive(Clone)]
 pub(super) struct Locals {
     /// `reg * 5 + category bit index`; `u16::MAX` = unassigned.
     slots: Vec<u16>,

@@ -16,6 +16,8 @@
 //!   enter through a trampoline after the body that stores or pops the
 //!   exception, then jumps to the handler instruction, so a handler that is also
 //!   a branch target sees an empty stack. See [`exceptions`].
+//! - **Size:** a straight-line method over the JVM's 64 KB code limit is split
+//!   into chained parts ([`split`]).
 //! - **Frames** ([`frames`]) are registered after the whole method is emitted, at
 //!   every instruction the type checker needs one: branch and switch targets,
 //!   code after an unconditional transfer, handler instructions, trampolines.
@@ -24,11 +26,12 @@ mod exceptions;
 mod frames;
 mod init;
 mod invoke;
+mod split;
 
 use exceptions::Trampoline;
 pub(crate) use frames::FrameBuf;
 use frames::{Locals, width};
-pub(crate) use init::forwarding_init;
+pub(crate) use init::{forwarding_init, inlined_inits};
 
 use crate::class::{ArithOp, ClassFile, Code, CodeBuilder, Cond, JStr, JType, Label};
 use crate::desc::{self, internal};
@@ -72,8 +75,18 @@ pub(crate) fn method_code(
     };
     // Over 32 KB, a conditional branch may widen to `goto_w`, whose fallthrough
     // then needs a frame. Rare, so only then rebuild with one after every branch.
-    match body.emit(cf, buf, false) {
-        Err((_, e)) if e.0.contains("widened to goto_w") => body.emit(cf, buf, true),
+    // Over 64 KB, a straight-line method is split into parts.
+    let mut layout = None;
+    match body.emit(cf, buf, false, None, &mut layout) {
+        Err((_, e)) if e.0.contains("widened to goto_w") => {
+            body.emit(cf, buf, true, None, &mut layout)
+        }
+        Err((at, e)) if e.0.contains(split::TOO_LONG) => match layout {
+            Some(layout) if split::straight_line(&insns, &code.tries) => {
+                split::emit_parts(&body, cf, buf, &layout)
+            }
+            _ => Err((at, e)),
+        },
         r => r,
     }
     .map(Some)
@@ -101,13 +114,17 @@ enum Emitted {
 }
 
 impl Body<'_> {
-    /// Emits the method. `cond_frames` registers a frame after every conditional branch.
-    /// Errors carry the address of the failing instruction, if any.
+    /// Emits the method, or with `part`, one part of it (see [`split`]). `cond_frames`
+    /// registers a frame after every conditional branch. Leaves the final slot map in
+    /// `layout`, also when the code turns out too long. Errors carry the address of the
+    /// failing instruction, if any.
     fn emit(
         &self,
         cf: &mut ClassFile,
         buf: &mut FrameBuf,
         cond_frames: bool,
+        part: Option<&split::Part>,
+        layout: &mut Option<Locals>,
     ) -> std::result::Result<Code, (Option<Addr>, Error)> {
         let (dex, code, insns) = (self.t.dex, self.code, self.insns);
         let mut c = cf.code();
@@ -137,20 +154,30 @@ impl Body<'_> {
             tramps: Vec::new(),
         };
 
-        // Parameters first: they take the JVM parameter slots in order.
-        let mut r = code.registers - code.ins;
-        if self.method.access & access::STATIC == 0 {
-            g.locals.slot(r, REF);
-            r += 1;
-        }
-        for &t in &proto.params {
-            let cat = cat_of_desc(&dex.type_desc(t));
-            g.locals.slot(r, cat);
-            r += width(cat);
-        }
+        let range = match part {
+            Some(p) => {
+                g.locals = p.layout.clone();
+                p.enter(&mut g.c);
+                p.range.clone()
+            }
+            None => {
+                // Parameters first: they take the JVM parameter slots in order.
+                let mut r = code.registers - code.ins;
+                if self.method.access & access::STATIC == 0 {
+                    g.locals.slot(r, REF);
+                    r += 1;
+                }
+                for &t in &proto.params {
+                    let cat = cat_of_desc(&dex.type_desc(t));
+                    g.locals.slot(r, cat);
+                    r += width(cat);
+                }
+                0..insns.len()
+            }
+        };
 
         let mut emitted = vec![Emitted::Nothing; insns.len()];
-        for i in 0..insns.len() {
+        for i in range {
             g.c.bind(g.labels[i]);
             if let Some(pre) = self.types.frame(i) {
                 g.split = can_throw(&insns[i].1).then_some(i);
@@ -158,10 +185,14 @@ impl Body<'_> {
             }
         }
         g.split = None;
+        if let Some(next) = part.and_then(|p| p.next.as_ref()) {
+            next.call(&mut g.c, g.ret);
+        }
         let none = |e| (None, e);
         g.exceptions(&code.tries, &emitted).map_err(none)?;
         g.frames(&emitted, cond_frames, buf);
         let max_locals = g.locals.max().map_err(none)?;
+        *layout = Some(g.locals);
         g.c.finish(max_locals).map_err(none)
     }
 }

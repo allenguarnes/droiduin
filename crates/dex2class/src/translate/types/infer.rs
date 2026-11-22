@@ -437,19 +437,39 @@ pub fn infer(
         cur.copy_from_slice(&w.slots[i * (n + 1)..][..n + 1]);
         let result = std::mem::take(&mut cur[n]);
 
-        if can_throw(insn) {
+        let to_handlers = |w: &mut Work, cur: &[RegType]| {
             for (k, t) in code.tries.iter().enumerate() {
                 if (t.start..t.end).contains(addr) {
                     for &h in &handlers[spans[k]..spans[k + 1]] {
-                        w.flow(h, &cur);
+                        w.flow(h, cur);
                     }
                 }
             }
+        };
+        if can_throw(insn) {
+            to_handlers(&mut w, &cur);
         }
+        // The JVM checks a handler of `invokespecial <init>` on a new instance against the
+        // frame after the call, with the object initialized (JVMS §4.10.1.9); dex against
+        // the one before. Flowing both leaves the object unusable in the handler.
+        let inits_new = match insn {
+            Insn::Invoke {
+                kind: InvokeKind::Direct,
+                method,
+                args,
+            } => {
+                dex.strings[dex.methods[*method as usize].name as usize] == b"<init>"
+                    && matches!(cur[args[0] as usize].ref_type, Some(RefType::Uninit(_)))
+            }
+            _ => false,
+        };
 
         cur[n] = ctx
             .step(i, *addr, insn, &mut cur[..n], result)
             .map_err(|m| fail(*addr, m))?;
+        if inits_new {
+            to_handlers(&mut w, &cur);
+        }
 
         let (targets, cases, falls): (&[Addr], &[(i32, Addr)], bool) = match insn {
             Insn::Goto { target } => (std::slice::from_ref(target), &[], false),
@@ -952,6 +972,36 @@ mod tests {
         assert_eq!(reg(&t, 4, 1), known(obj));
         // Another new-instance stays uninitialized.
         assert_eq!(reg(&t, 4, 2), uninit(1));
+    }
+
+    #[test]
+    fn handler_of_new_instance_init_sees_it_unusable() {
+        let mut s = setup(&[], "V", 2);
+        let obj = ty(&mut s.0, "Ljava/lang/Object;");
+        let init = init(&mut s.0, obj);
+        s.2.code.as_mut().unwrap().tries = vec![Try {
+            start: 1,
+            end: 2,
+            catches: Vec::new(),
+            catch_all: Some(3),
+        }];
+        let t = run(
+            &s,
+            vec![
+                NewInstance { dst: 0, ty: obj },
+                Invoke {
+                    kind: InvokeKind::Direct,
+                    method: init,
+                    args: vec![0],
+                },
+                ReturnVoid,
+                MoveException { dst: 1 },
+                ReturnVoid,
+            ],
+        )
+        .unwrap();
+        // Dex sees it uninitialized there, the JVM initialized: neither may use it.
+        assert_eq!(reg(&t, 3, 0).cats & REF, 0);
     }
 
     #[test]

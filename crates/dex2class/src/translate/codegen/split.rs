@@ -1,0 +1,286 @@
+//! Methods over the JVM's 64 KB code limit (JVMS §4.7.3 `code_length`), which dex does
+//! not have: big static initializers that build constant tables or `fill-array-data`.
+//!
+//! A straight-line method (no branches, switches or try blocks) is split at instruction
+//! boundaries into parts. The first part stays the method; each part ends by calling the
+//! next, a static synthetic method `<name>$d2c<k>`, and returning its result. The call
+//! passes every JVM local slot of the boundary's frame as an argument in slot order, so
+//! the next part's parameters land in the same slots and it is emitted with the whole
+//! method's slot map: no liveness analysis, no values to hand back. Slots that are `Top`
+//! there pass `0`; `null` ones are re-created in the callee, whose descriptor can only say
+//! `Object`. A boundary must not hold an uninitialized object (it cannot be passed) or
+//! split an invoke from its `move-result`. A part still too long is split again.
+//!
+//! Static final fields stay assignable from the parts: class files below version 53 may
+//! `putstatic` them from any method of their class.
+
+use std::ops::Range;
+
+use super::frames::{FrameBuf, Locals};
+use super::{Body, jt};
+use crate::Error;
+use crate::class::{self, ClassFile, Code, CodeBuilder, JType, Method as JMethod, VType};
+use crate::dex::{Addr, Insn, Try, access};
+use crate::translate::types::{REF, RefType};
+
+/// What the class writer reports for too long code.
+pub(super) const TOO_LONG: &str = "exceeds 65535 bytes";
+
+/// JVM limit on a static method's parameter slots (JVMS §4.3.3).
+const MAX_PARAM_SLOTS: usize = 255;
+
+/// Whether the method of `insns` and `tries` can be split: no control flow between parts.
+pub(super) fn straight_line(insns: &[(Addr, Insn)], tries: &[Try]) -> bool {
+    use Insn::*;
+    tries.is_empty()
+        && !insns.iter().any(|(_, i)| {
+            matches!(
+                i,
+                Goto { .. } | If { .. } | IfZ { .. } | PackedSwitch { .. } | SparseSwitch { .. }
+            )
+        })
+}
+
+/// One part of a split method.
+pub(super) struct Part<'l> {
+    pub(super) range: Range<usize>,
+    /// The whole method's slot map.
+    pub(super) layout: &'l Locals,
+    /// Slots the entry frame holds `null` in.
+    nulls: Vec<u16>,
+    /// The next part, called at the end.
+    pub(super) next: Option<Call>,
+}
+
+impl Part<'_> {
+    /// Entry code: re-creates the `null` slots.
+    pub(super) fn enter(&self, c: &mut CodeBuilder) {
+        for &s in &self.nulls {
+            c.aconst_null();
+            c.store(JType::Ref, s);
+        }
+    }
+}
+
+/// A call of the next part, with the boundary frame's slots as arguments.
+#[derive(Clone)]
+pub(super) struct Call {
+    owner: String,
+    name: String,
+    desc: String,
+    interface: bool,
+    args: Vec<VType>,
+}
+
+impl Call {
+    /// Loads the arguments, calls the part and returns its result (category `ret`, 0 for void).
+    pub(super) fn call(&self, c: &mut CodeBuilder, ret: u8) {
+        let mut slot = 0u16;
+        for v in &self.args {
+            match v {
+                VType::Top => c.iconst(0),
+                VType::Int => c.load(JType::Int, slot),
+                VType::Float => c.load(JType::Float, slot),
+                VType::Long => c.load(JType::Long, slot),
+                VType::Double => c.load(JType::Double, slot),
+                VType::Null => c.aconst_null(),
+                _ => c.load(JType::Ref, slot),
+            }
+            slot += slots(v);
+        }
+        if self.interface {
+            c.invokestatic_interface(&self.owner, &self.name, &self.desc);
+        } else {
+            c.invokestatic(&self.owner, &self.name, &self.desc);
+        }
+        match ret {
+            0 => c.return_void(),
+            _ => c.return_value(jt(ret)),
+        }
+    }
+}
+
+fn slots(v: &VType) -> u16 {
+    match v {
+        VType::Long | VType::Double => 2,
+        _ => 1,
+    }
+}
+
+/// Emits `body` split into parts; adds the parts after the first to `cf` and returns the
+/// first part's code. `layout` is the slot map of the whole method's (too long) emission.
+pub(super) fn emit_parts(
+    body: &Body,
+    cf: &mut ClassFile,
+    buf: &mut FrameBuf,
+    layout: &Locals,
+) -> std::result::Result<Code, (Option<Addr>, Error)> {
+    let n = body.insns.len();
+    let dex = body.t.dex;
+    let mref = dex.methods[body.method.method as usize];
+    let base = dex.str(mref.name).trim_matches(['<', '>']).to_owned();
+    let ret = dex.type_desc(dex.protos[mref.proto as usize].return_type);
+    let interface = body.def.access & access::INTERFACE != 0;
+    let mut bounds = vec![0, n];
+    // The part to split next: at first the whole method.
+    let mut failed = 0;
+    loop {
+        let (a, b) = (bounds[failed], bounds[failed + 1]);
+        let Some(m) = boundary(body, layout, buf, a, b) else {
+            return Err((None, Error(format!("code {TOO_LONG} and cannot be split"))));
+        };
+        bounds.insert(failed + 1, m);
+
+        // Parts in reverse, so each knows the call of its successor.
+        let mut parts: Vec<(Code, Option<Call>)> = Vec::with_capacity(bounds.len() - 1);
+        let mut next: Option<Call> = None;
+        let mut retry = None;
+        for k in (0..bounds.len() - 1).rev() {
+            let range = bounds[k]..bounds[k + 1];
+            let args = match k {
+                0 => Vec::new(),
+                _ => {
+                    boundary_frame(body, layout, buf, range.start)
+                        .expect("boundary was checked")
+                        .1
+                }
+            };
+            let part = Part {
+                range,
+                layout,
+                nulls: null_slots(&args),
+                next: next.take(),
+            };
+            let mut unused = None;
+            let code = match body.emit(cf, buf, false, Some(&part), &mut unused) {
+                Ok(code) => code,
+                Err((_, e)) if e.0.contains(TOO_LONG) => {
+                    retry = Some(k);
+                    break;
+                }
+                Err(e) => return Err(e),
+            };
+            let call = (k > 0).then(|| Call {
+                owner: cf.this_class.clone(),
+                name: format!("{base}$d2c{k}"),
+                desc: part_desc(&args, &ret),
+                interface,
+                args,
+            });
+            // This part is what the previous one calls.
+            next = call.clone();
+            parts.push((code, call));
+        }
+        if let Some(k) = retry {
+            failed = k;
+            continue;
+        }
+        let access = if interface {
+            class::access::PUBLIC
+        } else {
+            class::access::PRIVATE
+        } | class::access::STATIC
+            | class::access::SYNTHETIC;
+        // `parts` runs from the last part to the first.
+        let (first, _) = parts.pop().expect("at least two parts");
+        for (code, call) in parts {
+            let call = call.expect("only the first part is not called");
+            let mut m = JMethod::new(access, &call.name, &call.desc);
+            m.code = Some(code);
+            cf.methods.push(m);
+        }
+        return Ok(first);
+    }
+}
+
+/// Descriptor of a part taking slots `args` and returning `ret`.
+fn part_desc(args: &[VType], ret: &str) -> String {
+    let mut desc = String::from("(");
+    for v in args {
+        push_desc(v, &mut desc);
+    }
+    desc.push(')');
+    desc.push_str(ret);
+    desc
+}
+
+/// The instruction in `a + 1..b` nearest the middle by address that can start a part.
+fn boundary(body: &Body, layout: &Locals, buf: &mut FrameBuf, a: usize, b: usize) -> Option<usize> {
+    let insns = body.insns;
+    let (lo, hi) = (insns[a].0, insns[b - 1].0);
+    let mid = lo + (hi - lo) / 2;
+    let mut candidates: Vec<usize> = (a + 1..b).collect();
+    candidates.sort_by_key(|&i| insns[i].0.abs_diff(mid));
+    candidates
+        .into_iter()
+        .find(|&i| boundary_frame(body, layout, buf, i).is_some())
+}
+
+/// Instruction `i` with the argument slots of its frame, if it can start a part.
+fn boundary_frame(
+    body: &Body,
+    layout: &Locals,
+    buf: &mut FrameBuf,
+    i: usize,
+) -> Option<(usize, Vec<VType>)> {
+    if matches!(body.insns[i].1, Insn::MoveResult { .. }) {
+        return None;
+    }
+    let regs = body.types.frame(i)?;
+    let uninit = regs.iter().any(|r| {
+        r.cats & REF != 0 && matches!(r.ref_type, Some(RefType::Uninit(_) | RefType::UninitThis))
+    });
+    if uninit {
+        return None;
+    }
+    let (dex, types) = (body.t.dex, body.types);
+    buf.fill(
+        layout,
+        regs,
+        |t| types.desc(dex, t),
+        |_| unreachable!("no uninit"),
+    );
+    let mut args = buf.locals.clone();
+    // A wide value's second slot is part of it, not an argument.
+    let mut k = 0;
+    args.retain(|v| {
+        let keep = k == 0;
+        k = if keep { slots(v) as usize - 1 } else { k - 1 };
+        keep
+    });
+    while args.last() == Some(&VType::Top) {
+        args.pop();
+    }
+    let n: usize = args.iter().map(|v| slots(v) as usize).sum();
+    (n <= MAX_PARAM_SLOTS).then_some((i, args))
+}
+
+/// Slots of `args` that hold `null`.
+fn null_slots(args: &[VType]) -> Vec<u16> {
+    let mut slot = 0;
+    let mut out = Vec::new();
+    for v in args {
+        if *v == VType::Null {
+            out.push(slot);
+        }
+        slot += slots(v);
+    }
+    out
+}
+
+/// Appends the parameter descriptor of a slot of type `v`.
+fn push_desc(v: &VType, out: &mut String) {
+    match v {
+        VType::Top | VType::Int => out.push('I'),
+        VType::Float => out.push('F'),
+        VType::Long => out.push('J'),
+        VType::Double => out.push('D'),
+        VType::Object(name) if name.starts_with('[') => out.push_str(name),
+        VType::Object(name) => {
+            out.push('L');
+            out.push_str(name);
+            out.push(';');
+        }
+        _ => out.push_str("Ljava/lang/Object;"),
+    }
+}

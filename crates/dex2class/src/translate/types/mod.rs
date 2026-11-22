@@ -343,25 +343,34 @@ pub(crate) fn unary_cats(op: UnaryOp) -> (u8, u8) {
 }
 
 /// Whether `insn` can throw, and so flows its pre-frame into enclosing handlers.
-/// Returns do not, matching ART's verifier: d8 places `return` inside
-/// `synchronized` catch-all ranges after overwriting the monitor register.
+/// Matches ART's verifier (`kThrow` in `dex_instruction_list.h`): of the arithmetic,
+/// only integer division and remainder throw. Returns do not either: d8 places `return`
+/// inside `synchronized` catch-all ranges after overwriting the monitor register.
 pub fn can_throw(insn: &Insn) -> bool {
     use Insn::*;
-    !matches!(
-        insn,
-        Nop | Move { .. }
-            | MoveResult { .. }
-            | MoveException { .. }
-            | Return { .. }
-            | ReturnVoid
-            | Const { .. }
-            | ConstWide { .. }
-            | Goto { .. }
-            | If { .. }
-            | IfZ { .. }
-            | PackedSwitch { .. }
-            | SparseSwitch { .. }
-    )
+    match insn {
+        Nop
+        | Move { .. }
+        | MoveResult { .. }
+        | MoveException { .. }
+        | Return { .. }
+        | ReturnVoid
+        | Const { .. }
+        | ConstWide { .. }
+        | Goto { .. }
+        | If { .. }
+        | IfZ { .. }
+        | PackedSwitch { .. }
+        | SparseSwitch { .. }
+        | Cmp { .. }
+        | Unary { .. } => false,
+        Binary { op, ty, .. } => {
+            matches!(op, BinaryOp::Div | BinaryOp::Rem)
+                && matches!(ty, NumType::Int | NumType::Long)
+        }
+        BinaryLit { op, .. } => matches!(op, LitOp::Div | LitOp::Rem),
+        _ => true,
+    }
 }
 
 /// `Lcom/Foo;->bar(IJ)V`.
@@ -378,6 +387,54 @@ pub fn method_name(dex: &Dex, method: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_integer_division_throws_among_arithmetic() {
+        use Insn::*;
+        let bin = |op, ty| Binary {
+            op,
+            ty,
+            dst: 0,
+            a: 0,
+            b: 2,
+        };
+        let lit = |op| BinaryLit {
+            op,
+            dst: 0,
+            src: 0,
+            lit: 3,
+        };
+        for (insn, throws) in [
+            (bin(BinaryOp::Sub, NumType::Long), false),
+            (bin(BinaryOp::Div, NumType::Float), false),
+            (bin(BinaryOp::Rem, NumType::Double), false),
+            (bin(BinaryOp::Div, NumType::Int), true),
+            (bin(BinaryOp::Rem, NumType::Long), true),
+            (lit(LitOp::Add), false),
+            (lit(LitOp::Div), true),
+            (lit(LitOp::Rem), true),
+            (
+                Cmp {
+                    op: CmpOp::Long,
+                    dst: 0,
+                    a: 0,
+                    b: 2,
+                },
+                false,
+            ),
+            (
+                Unary {
+                    op: UnaryOp::NegInt,
+                    dst: 0,
+                    src: 0,
+                },
+                false,
+            ),
+            (ArrayLength { dst: 0, array: 1 }, true),
+        ] {
+            assert_eq!(can_throw(&insn), throws, "{insn:?}");
+        }
+    }
 
     #[test]
     fn ref_join() {

@@ -49,6 +49,69 @@ pub fn decode(insns: &[u16]) -> Result<Vec<(Addr, Insn)>> {
     Ok(out)
 }
 
+/// The code units of each instruction in `insns`, in order, without decoding them (payload
+/// pseudo-instructions are skipped). A quick scan for a few opcodes; stops early at
+/// malformed code, which [`decode`] then reports.
+pub fn insn_units(insns: &[u16]) -> impl Iterator<Item = &[u16]> {
+    let mut pc = 0usize;
+    std::iter::from_fn(move || {
+        loop {
+            let w = *insns.get(pc)?;
+            let len = if w & 0xff == 0 && w != 0 {
+                payload_len(insns, pc).ok()?
+            } else {
+                insn_len(w as u8)
+            };
+            let units = insns.get(pc..pc.checked_add(len)?)?;
+            pc += len;
+            if w & 0xff != 0 || w == 0 {
+                return Some(units);
+            }
+        }
+    })
+}
+
+/// Code-unit length of an instruction with opcode `op` (its format's size). Unused
+/// opcodes count as one unit.
+fn insn_len(op: u8) -> usize {
+    match op {
+        0x02
+        | 0x05
+        | 0x08
+        | 0x13
+        | 0x15
+        | 0x16
+        | 0x19
+        | 0x1a
+        | 0x1c
+        | 0x1f..=0x20
+        | 0x22
+        | 0x23
+        | 0x29
+        | 0x2d..=0x3d
+        | 0x44..=0x6d
+        | 0x90..=0xaf
+        | 0xd0..=0xe2
+        | 0xfe
+        | 0xff => 2,
+        0x03
+        | 0x06
+        | 0x09
+        | 0x14
+        | 0x17
+        | 0x1b
+        | 0x24..=0x26
+        | 0x2a..=0x2c
+        | 0x6e..=0x72
+        | 0x74..=0x78
+        | 0xfc
+        | 0xfd => 3,
+        0xfa | 0xfb => 4,
+        0x18 => 5,
+        _ => 1,
+    }
+}
+
 fn err(pc: usize, msg: &str) -> crate::Error {
     crate::Error(format!("insn @{pc:#06x}: {msg}"))
 }
@@ -772,6 +835,25 @@ mod tests {
                 targets: vec![3, 3]
             }
         );
+    }
+
+    #[test]
+    fn insn_len_matches_decode() {
+        for op in 0..=0xffu16 {
+            // Zero operands; switch and fill-array-data then point at themselves and fail.
+            let code = [op, 0, 0, 0, 0];
+            if let Ok((_, len)) = decode_one(&code, 0) {
+                assert_eq!(insn_len(op as u8), len, "opcode {op:#04x}");
+            }
+        }
+        // packed-switch v0, +4; return-void; nop(pad); payload; const/4
+        let code = [
+            0x002b, 0x0004, 0x0000, 0x000e, 0x0100, 1, 10, 0, 3, 0, 0x0012,
+        ];
+        let units: Vec<&[u16]> = insn_units(&code).collect();
+        assert_eq!(units, [&code[0..3], &code[3..4], &code[10..11]]);
+        // Truncated: stops.
+        assert_eq!(insn_units(&[0x0012, 0x0014, 1]).count(), 1);
     }
 
     #[test]
