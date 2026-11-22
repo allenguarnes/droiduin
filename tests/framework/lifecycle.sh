@@ -3,7 +3,9 @@
 # lifecycle test APK, runs it with `droiduin run`, and checks the app's log
 # lines: Application and Activity lifecycle in order, the window's system bar state (theme
 # colors and light bars, setters, insets controller appearance/behavior, legacy system UI
-# flags), a Handler.postDelayed that calls finish(), then teardown and a clean exit.
+# flags), a layout requested in a frame's animation phase (View.postOnAnimation, a frame
+# callback) done in that frame, a Handler.postDelayed that calls finish(), then teardown and a
+# clean exit.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -34,6 +36,7 @@ D/Lifecycle: onStart
 D/Lifecycle: onPostCreate
 D/Lifecycle: onResume
 D/Lifecycle: onPostResume
+D/Lifecycle: same-frame layout postOnAnimation=true,20 frameCallback=true,30
 D/Lifecycle: postDelayed fired, finishing
 D/Lifecycle: finish() returned, isFinishing=true
 D/Lifecycle: onPause isFinishing=true

@@ -1112,16 +1112,24 @@ public class MainActivity extends Activity {
         host.setLayoutTransition(lt);
         frame(t + 16);
 
+        // Each change is made in a frame's animation phase (at t + 32 here) and laid out by
+        // that frame's traversal (AOSP). Animators started during the animation phase or the
+        // traversal take their first step, and their start time, from the next frame (t + 48),
+        // so 50% is at t + 148.
         // Appearing: b added above a; a moves down 40 px.
-        host.addView(b, 0, new LinearLayout.LayoutParams(100, 40));
-        frame(t + 32);
+        inFrame(t + 32, new Runnable() {
+            @Override
+            public void run() {
+                host.addView(b, 0, new LinearLayout.LayoutParams(100, 40));
+            }
+        });
         frame(t + 32 + 16);
-        Bitmap mid = drawAt(t + 132, host, "layout-add");
+        Bitmap mid = drawAt(t + 148, host, "layout-add");
         log("layout add 50% b alpha=" + f3(b.getAlpha()) + " a top=" + a.getTop()
                 + " running=" + lt.isRunning());
         log("probe layout add b half blue=" + near(mid.getPixel(50, 10), 0xff8080ff)
                 + " a moved=" + hex(mid.getPixel(50, 50)) + " below=" + hex(mid.getPixel(50, 65)));
-        for (long ms = 148; ms <= 300; ms += 16) {
+        for (long ms = 164; ms <= 300; ms += 16) {
             frame(t + ms);
         }
         log("layout add end b alpha=" + f3(b.getAlpha()) + " a top=" + a.getTop()
@@ -1129,16 +1137,20 @@ public class MainActivity extends Activity {
         events.clear();
 
         // Disappearing: b removed; drawn while it fades, a moves back up.
-        host.removeView(b);
-        frame(t + 332);
+        inFrame(t + 332, new Runnable() {
+            @Override
+            public void run() {
+                host.removeView(b);
+            }
+        });
         frame(t + 332 + 16);
-        mid = drawAt(t + 432, host, "layout-remove");
+        mid = drawAt(t + 448, host, "layout-remove");
         log("layout remove 50% children=" + host.getChildCount() + " b parent kept="
                 + (b.getParent() == host) + " attached=" + b.isAttachedToWindow() + " alpha="
                 + f3(b.getAlpha()) + " a top=" + a.getTop());
         log("probe layout remove b half blue=" + near(mid.getPixel(50, 10), 0xff8080ff)
                 + " a at 50=" + hex(mid.getPixel(50, 50)));
-        for (long ms = 448; ms <= 600; ms += 16) {
+        for (long ms = 464; ms <= 600; ms += 16) {
             frame(t + ms);
         }
         Bitmap end = drawAt(t + 616, host, "layout-removed");
@@ -1153,12 +1165,16 @@ public class MainActivity extends Activity {
             frame(t + ms);
         }
         events.clear();
-        a.setVisibility(View.GONE);
-        frame(t + 916);
+        inFrame(t + 916, new Runnable() {
+            @Override
+            public void run() {
+                a.setVisibility(View.GONE);
+            }
+        });
         frame(t + 916 + 16);
-        frame(t + 1016);
+        frame(t + 1032);
         log("layout hide 50% a alpha=" + f3(a.getAlpha()) + " b top=" + b.getTop());
-        for (long ms = 1032; ms <= 1200; ms += 16) {
+        for (long ms = 1048; ms <= 1200; ms += 16) {
             frame(t + ms);
         }
         log("layout hide end a child=" + (a.getParent() == host) + " attached="
@@ -1167,12 +1183,16 @@ public class MainActivity extends Activity {
         events.clear();
 
         // Changing: b grows from 40 to 80 px.
-        b.setLayoutParams(new LinearLayout.LayoutParams(100, 80));
-        frame(t + 1216);
+        inFrame(t + 1216, new Runnable() {
+            @Override
+            public void run() {
+                b.setLayoutParams(new LinearLayout.LayoutParams(100, 80));
+            }
+        });
         frame(t + 1216 + 16);
-        frame(t + 1316);
+        frame(t + 1332);
         log("layout change 50% b bottom=" + b.getBottom());
-        for (long ms = 1332; ms <= 1500; ms += 16) {
+        for (long ms = 1348; ms <= 1500; ms += 16) {
             frame(t + ms);
         }
         log("layout change end b bottom=" + b.getBottom() + " events=" + events);

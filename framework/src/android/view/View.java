@@ -2548,12 +2548,18 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return true;
     }
 
+    /** AOSP: runs in the next frame's animation phase, before that frame's traversal. */
     public void postOnAnimation(Runnable action) {
-        post(action);
+        postOnAnimationDelayed(action, 0);
     }
 
     public void postOnAnimationDelayed(Runnable action, long delayMillis) {
-        postDelayed(action, delayMillis);
+        final AttachInfo attachInfo = mAttachInfo;
+        if (attachInfo != null) {
+            attachInfo.root.postOnAnimation(action, delayMillis);
+        } else {
+            getRunQueue().postDelayed(action, delayMillis);
+        }
     }
 
     public boolean removeCallbacks(Runnable action) {
@@ -2561,6 +2567,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             final AttachInfo attachInfo = mAttachInfo;
             if (attachInfo != null) {
                 attachInfo.handler.removeCallbacks(action);
+                attachInfo.root.removeOnAnimation(action);
             }
             if (mRunQueue != null) {
                 mRunQueue.removeCallbacks(action);
