@@ -62,9 +62,11 @@
 //! [`jni_names`]; a short name binds every native overload of that name), then the root's
 //! `JNI_OnLoad` runs with the real `JavaVM*`. It runs from a native method of a trampoline
 //! class defined into the app's class loader, so `FindClass` in `JNI_OnLoad` sees the app's
-//! classes, as Android's `FindClass` does there.
+//! classes, as Android's `FindClass` does there. ART-only member names those libraries look
+//! up (`FileDescriptor.descriptor`) resolve through [`jni_env`]'s patched function table.
 
 mod elf;
+pub(crate) mod jni_env;
 pub(crate) mod jni_names;
 mod library;
 #[cfg(test)]

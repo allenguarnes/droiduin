@@ -8,7 +8,8 @@
 # __android_log_print, a C++ exception and std::to_string through libc++_shared,
 # AAssetManager_open, AndroidBitmap pixels written natively and read in Java, ELF TLS
 # (__thread through __tls_get_addr and TLS descriptors) on two threads, getaddrinfo, regex,
-# semaphores, an OpenSL ES buffer queue played on the null sink, and the error for a
+# semaphores, an OpenSL ES buffer queue played on the null sink, FileDescriptor.descriptor
+# (ART's name for HotSpot's fd) on the main thread and an attached one, and the error for a
 # missing library. Then two SurfaceViews: one filled through ANativeWindow_lock (its center
 # probed), one cleared through the shim's libEGL + GLES 2 (read back). Finally the same app
 # runs live in a headless cage (tools/wl-inject, 420x900, density 1) and both surfaces are
@@ -39,6 +40,7 @@ D/Ndk: net 127.0.0.1:80 family 2 canon ok
 D/Ndk: regex comp 0 nsub 2 exec 0 [4,10) [4,7) [8,10) miss 1
 D/Ndk: sem wait 0 timedwait -1 errno 110
 D/Ndk: sles played 30 buffers, full queue 7, position >= 150 ms, real time
+D/Ndk: descriptor main PK thread PK unmapped fail
 D/Ndk: missing true'
 window='D/Ndk: window 300x200 posted 3 center #c2185b'
 gl='D/Ndk: gl read #2e7d32 swapped 1 error 0x0'

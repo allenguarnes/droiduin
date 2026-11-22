@@ -27,7 +27,11 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         Err(jni::errors::Error::JavaException) => return env.exception_clear(),
         Err(e) => return Err(e),
     }
-    ndk::shim::set_vm(env.get_java_vm()?);
+    let vm = env.get_java_vm()?;
+    if let Err(e) = ndk::jni_env::install(vm.get_java_vm_pointer()) {
+        eprintln!("W/droiduin: ART JNI names unavailable: {e}");
+    }
+    ndk::shim::set_vm(vm);
     ndk::shim::set_platform(ndk::shim::Platform {
         subsurface: super::surface::subsurface,
         bitmap_pixels,
