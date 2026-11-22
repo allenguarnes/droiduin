@@ -17,31 +17,64 @@ use std::{
     sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
+/// Zeroed, 16-byte aligned bytes, so frame-aligned `i16`/`f32` views of them are valid.
+pub(crate) struct AlignedBuf {
+    ptr: NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: plain owned memory; access is synchronized by its users.
+unsafe impl Send for AlignedBuf {}
+// SAFETY: as above.
+unsafe impl Sync for AlignedBuf {}
+
+const ALIGN: usize = 16;
+
+impl AlignedBuf {
+    pub(crate) fn zeroed(len: usize) -> Self {
+        let len = len.max(1);
+        let layout = Layout::from_size_align(len, ALIGN).expect("buffer size");
+        // SAFETY: the layout has a non-zero size.
+        let ptr = unsafe { alloc::alloc_zeroed(layout) };
+        let ptr = NonNull::new(ptr).unwrap_or_else(|| alloc::handle_alloc_error(layout));
+        Self { ptr, len }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn as_ptr(&self) -> *mut u8 {
+        self.ptr.as_ptr()
+    }
+}
+
+impl Drop for AlignedBuf {
+    fn drop(&mut self) {
+        // SAFETY: allocated in `zeroed` with this layout.
+        unsafe {
+            alloc::dealloc(
+                self.ptr.as_ptr(),
+                Layout::from_size_align_unchecked(self.len, ALIGN),
+            );
+        }
+    }
+}
+
 /// Byte ring for PCM frames. Capacity is fixed at creation.
 pub(crate) struct ByteRing {
-    buf: NonNull<u8>,
+    buf: AlignedBuf,
     cap: usize,
     read: AtomicU64,
     write: AtomicU64,
 }
 
-// SAFETY: the producer and consumer touch disjoint regions, published through the atomics.
-unsafe impl Send for ByteRing {}
-// SAFETY: as above; the single-producer/single-consumer discipline is the caller's contract.
-unsafe impl Sync for ByteRing {}
-
-const ALIGN: usize = 16;
-
 impl ByteRing {
     pub(crate) fn new(cap: usize) -> Self {
-        let cap = cap.max(1);
-        let layout = Layout::from_size_align(cap, ALIGN).expect("ring size");
-        // SAFETY: the layout has a non-zero size.
-        let ptr = unsafe { alloc::alloc_zeroed(layout) };
-        let buf = NonNull::new(ptr).unwrap_or_else(|| alloc::handle_alloc_error(layout));
+        let buf = AlignedBuf::zeroed(cap);
         Self {
+            cap: buf.len(),
             buf,
-            cap,
             read: AtomicU64::new(0),
             write: AtomicU64::new(0),
         }
@@ -132,18 +165,6 @@ impl ByteRing {
     pub(crate) unsafe fn clear(&self) {
         let w = self.write.load(Ordering::Acquire);
         self.read.store(w, Ordering::Release);
-    }
-}
-
-impl Drop for ByteRing {
-    fn drop(&mut self) {
-        // SAFETY: allocated in `new` with this layout.
-        unsafe {
-            alloc::dealloc(
-                self.buf.as_ptr(),
-                Layout::from_size_align_unchecked(self.cap, ALIGN),
-            );
-        }
     }
 }
 

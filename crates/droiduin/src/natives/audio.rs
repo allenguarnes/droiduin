@@ -169,11 +169,6 @@ extern "system" fn create_pool(
         Source::Pool(Pool::new(max_streams.max(1) as usize)),
         512,
     );
-    // A pool is always "playing"; it runs while voices sound.
-    stream.play();
-    stream
-        .running
-        .store(false, std::sync::atomic::Ordering::SeqCst);
     into_handle(stream)
 }
 
@@ -252,17 +247,22 @@ fn fill_typed<T: Copy + Default, const N: usize>(
         get(at / size, typed);
         return;
     }
-    // A partial frame (via the carry buffer): convert element by element.
+    // Unaligned (a partial frame in the carry buffer): convert through a stack buffer.
     let mut tmp = [T::default(); N];
-    let first = at / size;
-    let skip = at % size;
-    let count = (skip + dst.len()).div_ceil(size).min(N);
-    get(first, &mut tmp[..count]);
     let mut bytes = [0u8; 8];
-    for (i, b) in dst.iter_mut().enumerate() {
-        let k = skip + i;
-        to_bytes(tmp[k / size], &mut bytes[..size]);
-        *b = bytes[k % size];
+    let mut done = 0;
+    while done < dst.len() {
+        let pos = at + done;
+        let skip = pos % size;
+        let count = (skip + dst.len() - done).div_ceil(size).min(N);
+        get(pos / size, &mut tmp[..count]);
+        let take = (count * size - skip).min(dst.len() - done);
+        for (i, b) in dst[done..done + take].iter_mut().enumerate() {
+            let k = skip + i;
+            to_bytes(tmp[k / size], &mut bytes[..size]);
+            *b = bytes[k % size];
+        }
+        done += take;
     }
 }
 
@@ -718,4 +718,29 @@ extern "system" fn seek(mut env: JNIEnv, _: JClass, handle: jlong, ms: jlong) {
 extern "system" fn close(_: JNIEnv, _: JClass, handle: jlong) {
     // SAFETY: from `open`, closed exactly once by Java.
     drop(unsafe { Box::from_raw(handle as *mut Player) });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `fill_typed` reproduces the source bytes for aligned, unaligned and mid-element spans.
+    #[test]
+    fn fill_typed_copies_any_span() {
+        let src: Vec<i16> = (0..100).map(|i| i * 300 - 7000).collect();
+        let bytes: Vec<u8> = src.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut backing = vec![0u64; 40];
+        // SAFETY: a byte view of the u64 backing.
+        let all = unsafe { std::slice::from_raw_parts_mut(backing.as_mut_ptr().cast::<u8>(), 320) };
+        for (dst_off, at, len) in [(0, 0, 200), (1, 0, 200), (1, 3, 151), (8, 2, 7)] {
+            let dst = &mut all[dst_off..dst_off + len];
+            fill_typed::<i16, 32>(
+                dst,
+                at,
+                |v, b| b.copy_from_slice(&v.to_le_bytes()),
+                |i, out| out.copy_from_slice(&src[i..i + out.len()]),
+            );
+            assert_eq!(dst, &bytes[at..at + len], "dst+{dst_off} at {at} len {len}");
+        }
+    }
 }

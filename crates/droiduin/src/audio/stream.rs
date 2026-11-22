@@ -22,7 +22,10 @@ use std::{
     time::Duration,
 };
 
-use super::{mixer::Pool, ring::ByteRing};
+use super::{
+    mixer::Pool,
+    ring::{AlignedBuf, ByteRing},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Encoding {
@@ -80,7 +83,7 @@ pub(crate) enum Source {
 
 /// `MODE_STATIC` data with its play position and loop points (all in frames).
 pub(crate) struct StaticBuffer {
-    data: UnsafeCell<Box<[u8]>>,
+    data: AlignedBuf,
     len: AtomicU64,
     pos: AtomicU64,
     loop_start: AtomicU64,
@@ -91,7 +94,7 @@ pub(crate) struct StaticBuffer {
 impl StaticBuffer {
     pub(crate) fn new(bytes: usize) -> Self {
         Self {
-            data: UnsafeCell::new(vec![0; bytes].into()),
+            data: AlignedBuf::zeroed(bytes),
             len: AtomicU64::new(0),
             pos: AtomicU64::new(0),
             loop_start: AtomicU64::new(0),
@@ -188,9 +191,10 @@ impl Stream {
         source: Source,
         latency_frames: u32,
     ) -> Self {
-        let scratch = match source {
-            Source::Pool(_) => vec![0.0; SCRATCH_FRAMES * 2].into(),
-            _ => Box::default(),
+        // A pool is always playing; it runs while its voices sound.
+        let (scratch, state) = match source {
+            Source::Pool(_) => (vec![0.0; SCRATCH_FRAMES * 2].into(), PLAYING),
+            _ => (Box::default(), STOPPED),
         };
         Self {
             id,
@@ -198,7 +202,7 @@ impl Stream {
             latency_frames,
             stream_type: stream_type.min(STREAM_TYPES - 1),
             source,
-            state: AtomicU8::new(STOPPED),
+            state: AtomicU8::new(state),
             busy: AtomicBool::new(false),
             running: AtomicBool::new(false),
             volume: [const { AtomicU32::new(0x3f80_0000) }; 2],
@@ -332,7 +336,7 @@ impl Stream {
     fn render_static(&self, buffer: &StaticBuffer, out: &mut [u8]) -> u64 {
         let fb = self.format.frame_bytes();
         // SAFETY: the producer writes the data only while the consumer is quiescent.
-        let data = unsafe { &*buffer.data.get() };
+        let data = unsafe { std::slice::from_raw_parts(buffer.data.as_ptr(), buffer.data.len()) };
         let end = buffer.len.load(Ordering::Acquire) / fb as u64;
         let mut pos = buffer.pos.load(Ordering::Relaxed);
         let (start, stop) = (
@@ -627,7 +631,8 @@ impl Stream {
         }
         self.quiesce();
         // SAFETY: the consumer is quiescent and reads only while PLAYING.
-        let data = unsafe { &mut *buffer.data.get() };
+        let data =
+            unsafe { std::slice::from_raw_parts_mut(buffer.data.as_ptr(), buffer.data.len()) };
         let fb = self.format.frame_bytes();
         let n = len.min(data.len()) / fb * fb;
         fill(&mut data[..n]);
@@ -670,10 +675,7 @@ impl Stream {
     pub(crate) fn capacity_frames(&self) -> usize {
         match &self.source {
             Source::Ring(ring) => ring.capacity() / self.format.frame_bytes(),
-            Source::Static(buffer) => {
-                // SAFETY: the length of the boxed slice never changes.
-                unsafe { &*buffer.data.get() }.len() / self.format.frame_bytes()
-            }
+            Source::Static(buffer) => buffer.data.len() / self.format.frame_bytes(),
             Source::Pool(_) => 0,
         }
     }
