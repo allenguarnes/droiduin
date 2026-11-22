@@ -958,8 +958,9 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         }
         return null;
     }
+    /** AOSP: explicit intents need no type for resolution. */
     public String resolveTypeIfNeeded(android.content.ContentResolver p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#resolveTypeIfNeeded(android.content.ContentResolver)");
+        return mComponent != null ? mType : resolveType(p0);
     }
     public android.content.Intent setAction(String action) {
         mAction = action != null ? action.intern() : null;
