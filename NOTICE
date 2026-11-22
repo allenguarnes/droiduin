@@ -128,6 +128,11 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/media/{MediaMetadata,MediaDescription,Rating,PlaybackParams}.java  frameworks/base media/java/android/media/
   framework/src/android/media/session/PlaybackState.java    frameworks/base media/java/android/media/session/PlaybackState.java
 
+  framework/src/android/app/AppOpsManager.java              frameworks/base core/java/android/app/AppOpsManager.java (op table)
+  framework/src/android/net/UrlQuerySanitizer.java          frameworks/base core/java/android/net/UrlQuerySanitizer.java
+  framework/src/android/widget/SearchView.java              frameworks/base core/java/android/widget/SearchView.java
+  framework/src/android/view/TouchDelegate.java             frameworks/base core/java/android/view/TouchDelegate.java
+  framework/src/android/text/format/DateUtilsBridge.java    frameworks/base core/java/android/text/format/DateUtilsBridge.java
 Fonts fetched at build time by framework/fonts/build.sh (not committed) are AOSP's
 Roboto (Apache-2.0, external/roboto-fonts) and Droid Sans Mono (Apache-2.0,
 frameworks/base/data/fonts); their NOTICE files are fetched alongside them and must
