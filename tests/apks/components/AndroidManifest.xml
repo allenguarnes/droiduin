@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.components" android:versionCode="42" android:versionName="4.2">
+    <!-- Visibility declarations only: never installed as components. -->
+    <queries>
+        <provider android:authorities="com.example.queried" />
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+        </intent>
+    </queries>
     <application android:name=".App" android:label="Components">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>

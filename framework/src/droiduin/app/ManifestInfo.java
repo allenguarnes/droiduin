@@ -230,9 +230,17 @@ public final class ManifestInfo {
             Boolean exported = null;
             java.util.ArrayList<android.content.IntentFilter> filters = new java.util.ArrayList<>();
             android.content.IntentFilter filter = null;
+            // Components are children of <application>; <queries> holds same-named elements
+            // that only declare visibility.
+            boolean inApplication = false;
             int type;
             while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
                 int depth = p.getDepth();
+                if (depth == 2 && type == XmlPullParser.START_TAG) {
+                    inApplication = p.getName().equals("application");
+                } else if (depth == 2 && type == XmlPullParser.END_TAG) {
+                    inApplication = false;
+                }
                 if (type == XmlPullParser.END_TAG) {
                     if (depth == 3 && info != null) {
                         info.exported = exported != null ? exported
@@ -248,7 +256,7 @@ public final class ManifestInfo {
                 }
                 String name = p.getName();
                 boolean alias = tag.equals("activity") && name.equals("activity-alias");
-                if (depth == 3 && (name.equals(tag) || alias)) {
+                if (depth == 3 && inApplication && (name.equals(tag) || alias)) {
                     info = switch (tag) {
                         case "provider" -> new android.content.pm.ProviderInfo();
                         case "service" -> new android.content.pm.ServiceInfo();
