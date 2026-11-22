@@ -6,6 +6,9 @@ set -eu
 cd "$(dirname "$0")/.."
 log=target/gate
 mkdir -p "$log"
+# Safety net: nothing a test installs may land in the user's ~/.local/share (app menu).
+export XDG_DATA_HOME="$PWD/$log/xdg"
+mkdir -p "$XDG_DATA_HOME"
 failed=""
 
 step() {
