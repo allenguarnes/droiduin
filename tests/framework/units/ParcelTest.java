@@ -1,0 +1,146 @@
+import android.os.Bundle;
+import android.os.Parcel;
+import android.os.Parcelable;
+import android.os.PersistableBundle;
+import android.util.SparseArray;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+
+/** Parcel wire layout, typed values, Parcelables through CREATOR, and Bundle round trips. */
+public class ParcelTest {
+    static final class Point implements Parcelable {
+        final int x;
+        final String label;
+
+        Point(int x, String label) {
+            this.x = x;
+            this.label = label;
+        }
+
+        @Override
+        public int describeContents() {
+            return 0;
+        }
+
+        @Override
+        public void writeToParcel(Parcel out, int flags) {
+            out.writeInt(x);
+            out.writeString(label);
+        }
+
+        public static final Creator<Point> CREATOR = new Creator<Point>() {
+            @Override
+            public Point createFromParcel(Parcel in) {
+                return new Point(in.readInt(), in.readString());
+            }
+
+            @Override
+            public Point[] newArray(int size) {
+                return new Point[size];
+            }
+        };
+    }
+
+    static void check(boolean ok, String what) {
+        if (!ok) {
+            throw new AssertionError(what);
+        }
+    }
+
+    public static void main(String[] args) {
+        Parcel p = Parcel.obtain();
+        p.writeInt(7);
+        p.writeString("hé");
+        p.writeLong(-3L);
+        p.writeByte((byte) 5);
+        p.writeString(null);
+        p.writeIntArray(new int[] {1, 2, 3});
+        p.writeDouble(1.5);
+        // int, string (length + 3 UTF-16 units incl. NUL padded to 8), long, byte as int,
+        // null string (-1), int[] (length + 3 ints), double
+        check(p.dataPosition() == 4 + 12 + 8 + 4 + 4 + 16 + 8, "aligned layout: " + p.dataPosition());
+        p.setDataPosition(0);
+        check(p.readInt() == 7, "int");
+        check("hé".equals(p.readString()), "string");
+        check(p.readLong() == -3L, "long");
+        check(p.readByte() == 5, "byte");
+        check(p.readString() == null, "null string");
+        check(Arrays.equals(p.createIntArray(), new int[] {1, 2, 3}), "int[]");
+        check(p.readDouble() == 1.5, "double");
+        check(p.dataAvail() == 0, "consumed");
+        check(p.readInt() == 0, "read past end is 0");
+
+        byte[] image = p.marshall();
+        Parcel q = Parcel.obtain();
+        q.unmarshall(image, 0, image.length);
+        q.setDataPosition(0);
+        check(q.readInt() == 7 && "hé".equals(q.readString()), "marshall/unmarshall");
+        q.recycle();
+        p.recycle();
+
+        // Values and Parcelables.
+        p = Parcel.obtain();
+        ArrayList<Object> list = new ArrayList<>(Arrays.asList(1, "two", 3L, true));
+        HashMap<String, Object> map = new HashMap<>();
+        map.put("k", new float[] {0.5f});
+        SparseArray<Object> sparse = new SparseArray<>();
+        sparse.put(4, "four");
+        p.writeValue(list);
+        p.writeValue(map);
+        p.writeValue(new Point(9, "nine"));
+        p.writeValue(sparse);
+        p.writeParcelable(null, 0);
+        p.writeTypedObject(new Point(1, "one"), 0);
+        p.writeTypedList(Arrays.asList(new Point(2, "a"), null));
+        p.setDataPosition(0);
+        ClassLoader cl = ParcelTest.class.getClassLoader();
+        check(list.equals(p.readValue(cl)), "list value");
+        HashMap<?, ?> m = (HashMap<?, ?>) p.readValue(cl);
+        check(Arrays.equals((float[]) m.get("k"), new float[] {0.5f}), "map value");
+        Point pt = (Point) p.readValue(cl);
+        check(pt.x == 9 && pt.label.equals("nine"), "parcelable value");
+        check("four".equals(((SparseArray<?>) p.readValue(cl)).get(4)), "sparse value");
+        check(p.readParcelable(cl, Point.class) == null, "null parcelable");
+        check(p.readTypedObject(Point.CREATOR).label.equals("one"), "typed object");
+        ArrayList<Point> typed = p.createTypedArrayList(Point.CREATOR);
+        check(typed.size() == 2 && typed.get(0).x == 2 && typed.get(1) == null, "typed list");
+        p.recycle();
+
+        // Bundles, nested, through Parcel and as a Parcelable.
+        Bundle b = new Bundle();
+        b.putInt("i", 42);
+        b.putString("s", "str");
+        b.putParcelable("p", new Point(3, "three"));
+        Bundle inner = new Bundle();
+        inner.putBooleanArray("z", new boolean[] {true, false});
+        b.putBundle("inner", inner);
+        b.putCharSequence("cs", "chars");
+        p = Parcel.obtain();
+        p.writeBundle(b);
+        p.writeBundle(null);
+        p.setDataPosition(0);
+        Bundle r = p.readBundle(cl);
+        check(r.getInt("i") == 42 && "str".equals(r.getString("s")), "bundle primitives");
+        check(r.<Point>getParcelable("p", Point.class).x == 3, "bundle parcelable");
+        check(r.getBundle("inner").getBooleanArray("z")[0], "nested bundle");
+        check("chars".equals(r.getCharSequence("cs").toString()), "bundle charsequence");
+        check(p.readBundle() == null, "null bundle");
+        check(r.keySet().equals(b.keySet()), "bundle keys");
+        p.recycle();
+
+        PersistableBundle pb = new PersistableBundle();
+        pb.putLong("l", 5L);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        try {
+            pb.writeToStream(out);
+            PersistableBundle back = PersistableBundle.readFromStream(
+                    new java.io.ByteArrayInputStream(out.toByteArray()));
+            check(back.getLong("l") == 5L, "persistable stream");
+        } catch (java.io.IOException e) {
+            throw new AssertionError(e);
+        }
+        System.out.println("ok: ParcelTest");
+    }
+}

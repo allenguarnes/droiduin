@@ -234,8 +234,9 @@ public abstract class Drawable {
         return f.equals(tintFilter) ? tintFilter : f;
     }
 
-    /** AOSP {@code Drawable.parseTintMode}. */
-    static PorterDuff.Mode parseTintMode(int value, PorterDuff.Mode defaultMode) {
+    /** AOSP {@code Drawable.parseTintMode} (hidden there; widgets parse their tint modes). */
+    @droiduin.Internal
+    public static PorterDuff.Mode parseTintMode(int value, PorterDuff.Mode defaultMode) {
         switch (value) {
             case 3: return PorterDuff.Mode.SRC_OVER;
             case 5: return PorterDuff.Mode.SRC_IN;
@@ -247,8 +248,9 @@ public abstract class Drawable {
         }
     }
 
-    /** The {@code BlendMode} Skia applies for a Porter-Duff mode. */
-    static android.graphics.BlendMode blendOf(PorterDuff.Mode mode) {
+    /** The {@code BlendMode} Skia applies for a Porter-Duff mode (AOSP's hidden fromValue). */
+    @droiduin.Internal
+    public static android.graphics.BlendMode blendOf(PorterDuff.Mode mode) {
         switch (mode) {
             case MULTIPLY:
                 return android.graphics.BlendMode.MODULATE;
@@ -260,7 +262,8 @@ public abstract class Drawable {
     }
 
     /** {@code PorterDuff.Mode} of a {@code BlendMode}, for drawables that tint with PorterDuff. */
-    static PorterDuff.Mode porterDuff(android.graphics.BlendMode mode) {
+    @droiduin.Internal
+    public static PorterDuff.Mode porterDuff(android.graphics.BlendMode mode) {
         for (PorterDuff.Mode m : PorterDuff.Mode.values()) {
             if (blendOf(m) == mode) {
                 return m;

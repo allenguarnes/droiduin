@@ -21,8 +21,8 @@ package android.view;
 /**
  * A key event. Dispatch, tracking and meta-state logic follow AOSP. Characters come from the
  * host keyboard layout when the display bridge supplies one ({@link #setUnicodeChar}), else
- * from a built-in US QWERTY map ({@link #getUnicodeChar}); {@code KeyCharacterMap} objects
- * are not implemented yet.
+ * from a built-in US QWERTY map ({@link #getUnicodeChar}), which {@link KeyCharacterMap}
+ * shares.
  */
 public class KeyEvent extends android.view.InputEvent implements android.os.Parcelable {
     public static final int ACTION_DOWN = 0;
@@ -686,7 +686,7 @@ public class KeyEvent extends android.view.InputEvent implements android.os.Parc
     private static final String DIGIT_SHIFTED = ")!@#$%^&*(";
 
     /** The character of {@code keyCode} on a US QWERTY keyboard, or 0. */
-    private static int usChar(int keyCode, int meta) {
+    static int usChar(int keyCode, int meta) {
         if ((meta & (META_CTRL_ON | META_ALT_ON | META_META_ON)) != 0) {
             return 0;
         }
@@ -1027,19 +1027,19 @@ public class KeyEvent extends android.view.InputEvent implements android.os.Parc
         }
     }
     public static int getDeadChar(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.KeyEvent#getDeadChar(int,int)");
+        return KeyCharacterMap.getDeadChar(p0, p1);
     }
     public final android.view.KeyCharacterMap getKeyCharacterMap() {
-        throw new droiduin.NotImplemented("android.view.KeyEvent#getKeyCharacterMap()");
+        return KeyCharacterMap.load(mDeviceId);
     }
     @Deprecated public boolean getKeyData(android.view.KeyCharacterMap.KeyData p0) {
         throw new droiduin.NotImplemented("android.view.KeyEvent#getKeyData(android.view.KeyCharacterMap.KeyData)");
     }
     public char getMatch(char[] p0) {
-        throw new droiduin.NotImplemented("android.view.KeyEvent#getMatch(char[])");
+        return getMatch(p0, 0);
     }
     public char getMatch(char[] p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.KeyEvent#getMatch(char[],int)");
+        return getKeyCharacterMap().getMatch(mKeyCode, p0, p1);
     }
     public static final boolean isGamepadButton(int p0) {
         throw new droiduin.NotImplemented("android.view.KeyEvent#isGamepadButton(int)");

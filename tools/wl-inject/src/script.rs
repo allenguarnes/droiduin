@@ -52,6 +52,8 @@ pub enum Step {
     WaitExit(u64),
     Screenshot(PathBuf),
     Resize(i32, i32),
+    /// Output scale (wl_output.scale / fractional scale), as `--scale` sets at start.
+    Scale(f64),
     ExpectPixel {
         x: i32,
         y: i32,
@@ -149,6 +151,16 @@ fn parse_step(w: &[String]) -> Result<Step, String> {
         ),
         "wait" => (1, 1, Step::Wait(ms(0, None)?)),
         "resize" => (2, 2, Step::Resize(n(0)?, n(1)?)),
+        "scale" => (
+            1,
+            1,
+            Step::Scale(
+                args.first()
+                    .and_then(|s| s.parse().ok())
+                    .filter(|s: &f64| *s > 0.0)
+                    .ok_or("scale: expected a positive number")?,
+            ),
+        ),
         "wait-log" => {
             let re = args.first().ok_or("missing regex")?;
             let re = Regex::new(re).map_err(|e| format!("bad regex: {e}"))?;

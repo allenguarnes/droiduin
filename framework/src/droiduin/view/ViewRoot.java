@@ -53,6 +53,8 @@ public final class ViewRoot implements ViewParent {
     private int mHeight;
     private boolean mAdded;
     private boolean mFirst = true;
+    /** Insets go to the tree on the first traversal and after requestApplyInsets. */
+    private boolean mApplyInsetsRequested = true;
     private boolean mTraversalScheduled;
     private boolean mLayoutRequested;
     private boolean mDirty;
@@ -110,6 +112,7 @@ public final class ViewRoot implements ViewParent {
         if (width != mWidth || height != mHeight) {
             mWidth = width;
             mHeight = height;
+            mApplyInsetsRequested = true; // the insets carry the frame size
             mView.forceLayout();
             requestLayout();
         }
@@ -175,6 +178,13 @@ public final class ViewRoot implements ViewParent {
         if (first) {
             ViewAccess.get().dispatchAttachedToWindow(mView, mAttachInfo);
             ViewAccess.get().dispatchOnWindowAttachedChange(mAttachInfo.treeObserver, true);
+            mLayoutRequested = true;
+        }
+        if (mApplyInsetsRequested) {
+            // AOSP dispatchApplyInsets: a desktop window has no bars, so the insets are zero.
+            mApplyInsetsRequested = false;
+            mView.dispatchApplyWindowInsets(
+                    android.view.WindowInsets.forFrame(mWidth, mHeight));
             mLayoutRequested = true;
         }
         if (mLayoutRequested) {
@@ -341,6 +351,13 @@ public final class ViewRoot implements ViewParent {
      * {@code FLAG_FALLBACK} (the {@code ESCAPE -> fallback BACK} of Android's key character
      * map), so apps can use Escape and it still closes the ones that don't.
      */
+    /** AOSP ViewPostImeInputStage: an unhandled Ctrl chord is tried as a key shortcut. */
+    private boolean dispatchShortcut(KeyEvent event) {
+        return event.getAction() == KeyEvent.ACTION_DOWN && event.isCtrlPressed()
+                && event.getRepeatCount() == 0 && !KeyEvent.isModifierKey(event.getKeyCode())
+                && mView.dispatchKeyShortcutEvent(event);
+    }
+
     public boolean dispatchKey(KeyEvent event) {
         if (!mAdded || mFirst) {
             return false;
@@ -348,7 +365,8 @@ public final class ViewRoot implements ViewParent {
         if (checkForLeavingTouchModeAndConsume(event)) {
             return true;
         }
-        final boolean handled = mView.dispatchKeyEvent(event) || performFocusNavigation(event);
+        final boolean handled = mView.dispatchKeyEvent(event) || dispatchShortcut(event)
+                || performFocusNavigation(event);
         if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE) {
             return fallbackToBack(event, handled);
         }
@@ -499,33 +517,14 @@ public final class ViewRoot implements ViewParent {
         return null;
     }
 
-    /**
-     * The next focusable view in tree order: forward, down and right go to the next one
-     * (tab wraps around), backward, up and left to the previous one. AOSP's FocusFinder
-     * searches geometrically for arrow keys; this is the Phase 1 approximation.
-     */
+    /** AOSP ViewRootImpl: the geometric search of {@link android.view.FocusFinder}. */
     @Override
     public View focusSearch(View focused, int direction) {
-        ArrayList<View> focusables = new ArrayList<>();
-        mView.addFocusables(focusables, direction, View.FOCUSABLES_ALL);
-        final int count = focusables.size();
-        if (count == 0) {
+        if (!(mView instanceof android.view.ViewGroup)) {
             return null;
         }
-        final boolean forward = direction == View.FOCUS_FORWARD || direction == View.FOCUS_DOWN
-                || direction == View.FOCUS_RIGHT;
-        final int index = focused == null ? -1 : focusables.indexOf(focused);
-        if (index < 0) {
-            return forward ? focusables.get(0) : focusables.get(count - 1);
-        }
-        final int next = index + (forward ? 1 : -1);
-        if (next >= 0 && next < count) {
-            return focusables.get(next);
-        }
-        if (direction == View.FOCUS_FORWARD || direction == View.FOCUS_BACKWARD) {
-            return focusables.get((next + count) % count);
-        }
-        return null;
+        return android.view.FocusFinder.getInstance().findNextFocus(
+                (android.view.ViewGroup) mView, focused, direction);
     }
 
     @Override
@@ -694,6 +693,8 @@ public final class ViewRoot implements ViewParent {
 
     @Override
     public void requestFitSystemWindows() {
+        mApplyInsetsRequested = true;
+        scheduleTraversals();
     }
 
     @Override

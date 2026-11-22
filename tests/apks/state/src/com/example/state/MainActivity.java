@@ -1,0 +1,95 @@
+package com.example.state;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.util.Log;
+import android.view.View;
+import android.widget.CompoundButton;
+import android.widget.EditText;
+import android.widget.RadioGroup;
+import android.widget.TextView;
+
+/**
+ * Saved-state check: each Button click counts (kept in the instance state Bundle) and appends
+ * an "x" to the EditText (kept by the EditText's own saved state). Every onCreate logs the
+ * restored values, the inflated layout's orientation, the density and the retained object.
+ */
+public class MainActivity extends Activity {
+    private int clicks;
+    private EditText edit;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+        if (savedInstanceState != null) {
+            clicks = savedInstanceState.getInt("clicks");
+        }
+        edit = (EditText) findViewById(R.id.edit);
+        edit.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                Log.d("State", "text " + s + " sel=" + edit.getSelectionStart() + ","
+                        + edit.getSelectionEnd());
+            }
+        });
+        CompoundButton.OnCheckedChangeListener log = new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton v, boolean isChecked) {
+                Log.d("State", "checked " + getResources().getResourceEntryName(v.getId()) + "="
+                        + isChecked);
+            }
+        };
+        ((CompoundButton) findViewById(R.id.check)).setOnCheckedChangeListener(log);
+        ((CompoundButton) findViewById(R.id.sw)).setOnCheckedChangeListener(log);
+        ((CompoundButton) findViewById(R.id.toggle)).setOnCheckedChangeListener(log);
+        findViewById(R.id.button).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                clicks++;
+                edit.append("x");
+                Log.d("State", "click " + clicks);
+            }
+        });
+    }
+
+    @Override
+    protected void onPostCreate(Bundle savedInstanceState) {
+        super.onPostCreate(savedInstanceState);
+        // After onRestoreInstanceState: the views hold their restored state now.
+        Log.d("State", "create saved=" + (savedInstanceState != null)
+                + " layout=" + ((TextView) findViewById(R.id.orientation)).getText()
+                + " density=" + getResources().getDisplayMetrics().density
+                + " clicks=" + clicks + " edit=" + edit.getText()
+                + " retained=" + getLastNonConfigurationInstance()
+                + " check=" + checked(R.id.check) + " switch=" + checked(R.id.sw)
+                + " toggle=" + checked(R.id.toggle) + " radio="
+                + getResources().getResourceEntryName(
+                        ((RadioGroup) findViewById(R.id.radio)).getCheckedRadioButtonId()));
+    }
+
+    private boolean checked(int id) {
+        return ((CompoundButton) findViewById(id)).isChecked();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt("clicks", clicks);
+    }
+
+    @Override
+    public Object onRetainNonConfigurationInstance() {
+        return "kept" + clicks;
+    }
+}

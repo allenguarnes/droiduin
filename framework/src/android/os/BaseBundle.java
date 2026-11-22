@@ -2,8 +2,8 @@ package android.os;
 
 /**
  * Key/value store shared by {@link Bundle} and {@link PersistableBundle}, kept as a plain
- * insertion-ordered map: Droiduin never parcels across processes, so there is no lazy
- * unparceling. Typed getters return the default when the key is missing or holds another
+ * insertion-ordered map: Droiduin never parcels across processes, so values are unparceled
+ * eagerly (no lazy values). Typed getters return the default when the key is missing or holds another
  * type (logging the mismatch, as Android does).
  */
 public class BaseBundle {
@@ -19,6 +19,17 @@ public class BaseBundle {
 
     BaseBundle(BaseBundle b) {
         mMap = new java.util.LinkedHashMap<>(b.mMap);
+    }
+
+    /** Writes the length-prefixed map body (Android's Bundle wire layout). */
+    final void writeToParcelInner(Parcel parcel) {
+        parcel.writeBundleMap(mMap);
+    }
+
+    /** Replaces the map with the body {@link #writeToParcelInner} wrote, after its length. */
+    final void readMapBody(Parcel parcel, int length, ClassLoader loader) {
+        mMap.clear();
+        parcel.readBundleMap(mMap, length, loader);
     }
 
     /** The value of {@code key} if it is a {@code c}, else null. */

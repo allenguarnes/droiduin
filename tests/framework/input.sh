@@ -1,7 +1,7 @@
 #!/bin/sh
 # End-to-end input test over real Wayland input: runs the interactive test APK
 # inside a headless cage through tools/wl-inject (1280x720 output, density 1)
-# and checks the app's log: two Button clicks, typed keys, BackSpace, key
+# and checks the app's log: two Button clicks, three gap-free taps, typed keys, BackSpace, key
 # repeat from a held key, the Button background (resting and hovered) in screenshots, and Escape
 # (BACK) finishing the Activity so the app and cage exit 0.
 set -eu
@@ -36,6 +36,12 @@ click 640 386
 wait-log "^D/Input: click 1$"
 click 640 386
 wait-log "^D/Input: click 2$"
+# Back-to-back taps with no gap between press, release and the next press all land, in order.
+down 640 386
+up
+click 640 386
+click 640 386
+wait-log "^D/Input: click 5$"
 type "hi"
 wait-log "^D/Input: key KEYCODE_I "
 key BackSpace
@@ -67,6 +73,7 @@ check() {
 check "button bounds" '^D/ViewRoot:       android.widget.Button app:id/button \[540,358\]\[740,414\]$'
 check "click 1" '^D/Input: click 1$'
 check "click 2" '^D/Input: click 2$'
+check "0 ms taps" '^D/Input: click 5$'
 check "key h" '^D/Input: key KEYCODE_H repeat=0 char=104$'
 check "key i" '^D/Input: key KEYCODE_I repeat=0 char=105$'
 check "BackSpace" '^D/Input: key KEYCODE_DEL repeat=0 '
@@ -74,4 +81,4 @@ check "key a" '^D/Input: key KEYCODE_A repeat=0 char=97$'
 check "key repeat" '^D/Input: key KEYCODE_A repeat=[1-9][0-9]* char=97$'
 
 repeats=$(grep -c '^D/Input: key KEYCODE_A repeat=[1-9]' "$log")
-echo "ok: input (2 clicks, typing, BackSpace, $repeats repeats, Escape exit)"
+echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit)"

@@ -62,4 +62,24 @@ public abstract class AppAccess {
 
     /** Whatever of {@code onPause}, {@code onStop}, {@code onDestroy} the state still needs. */
     public abstract void performTeardown(Activity activity);
+
+    /**
+     * Before {@code onCreate}: {@code recreateRequest} runs on {@code recreate()}, and
+     * {@code getLastNonConfigurationInstance} returns {@code lastNonConfigurationInstance}.
+     */
+    public abstract void setRelaunchState(Activity activity, Runnable recreateRequest,
+            Object lastNonConfigurationInstance);
+
+    /** {@code onRestoreInstanceState}, between {@code onStart} and {@code onPostCreate}. */
+    public abstract void performRestoreInstanceState(Activity activity, Bundle state);
+
+    /** {@code onConfigurationChanged}, for changes the manifest's configChanges handles. */
+    public abstract void performConfigurationChanged(Activity activity,
+            android.content.res.Configuration config);
+
+    /** Pauses and stops an Activity relaunched for {@code changes}; returns its saved state. */
+    public abstract Bundle performStopForRelaunch(Activity activity, int changes);
+
+    /** Destroys a relaunched Activity; returns its {@code onRetainNonConfigurationInstance}. */
+    public abstract Object performDestroyForRelaunch(Activity activity);
 }

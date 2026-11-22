@@ -175,6 +175,10 @@ impl Session {
         self.configure_output(Some((w, h)), None)
     }
 
+    pub fn set_scale(&mut self, scale: f64) -> Result<(), String> {
+        self.configure_output(None, Some(scale))
+    }
+
     fn configure_output(
         &mut self,
         size: Option<(i32, i32)>,

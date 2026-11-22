@@ -8,9 +8,9 @@ import java.io.File;
 /**
  * The base {@link Context} of an app: package identity, data directories under the app's
  * data dir ({@code ~/.droiduin/data/data/<pkg>/}), main looper and class loader. System
- * services other than the {@code LayoutInflater} and {@code WindowManager} are not available
- * yet ({@link #getSystemService} returns null). Broadcasts stay in the process
- * ({@link Broadcasts}). Resources load lazily on first use and are
+ * services other than the {@code LayoutInflater}, {@code WindowManager}, the clipboard and the
+ * (disabled) accessibility manager are not available yet ({@link #getSystemService} returns
+ * null). Broadcasts stay in the process ({@link Broadcasts}). Resources load lazily on first use and are
  * shared by every context of the app. Members without a body here throw
  * {@link droiduin.NotImplemented}.
  */
@@ -28,6 +28,7 @@ public final class ContextImpl extends Context {
     private android.content.res.Resources.Theme mTheme;
     private android.view.LayoutInflater mInflater;
     private android.view.WindowManager mWindowManager;
+    private android.content.ClipboardManager mClipboard;
     /** Resources for an override configuration ({@link #createConfigurationContext}). */
     private android.content.res.Resources mResourcesOverride;
 
@@ -443,6 +444,15 @@ public final class ContextImpl extends Context {
             }
             return mWindowManager;
         }
+        if (ACCESSIBILITY_SERVICE.equals(name)) {
+            return android.view.accessibility.AccessibilityManager.getInstance();
+        }
+        if (CLIPBOARD_SERVICE.equals(name)) {
+            if (mClipboard == null) {
+                mClipboard = new android.content.ClipboardManager(this);
+            }
+            return mClipboard;
+        }
         return null;
     }
 
@@ -451,7 +461,13 @@ public final class ContextImpl extends Context {
         if (serviceClass == android.view.LayoutInflater.class) {
             return LAYOUT_INFLATER_SERVICE;
         }
-        return serviceClass == android.view.WindowManager.class ? WINDOW_SERVICE : null;
+        if (serviceClass == android.view.WindowManager.class) {
+            return WINDOW_SERVICE;
+        }
+        if (serviceClass == android.view.accessibility.AccessibilityManager.class) {
+            return ACCESSIBILITY_SERVICE;
+        }
+        return serviceClass == android.content.ClipboardManager.class ? CLIPBOARD_SERVICE : null;
     }
 
     @Override

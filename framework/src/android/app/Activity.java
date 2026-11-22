@@ -132,7 +132,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return null;
     }
     public int getChangingConfigurations() {
-        return 0;
+        return mConfigChangeFlags;
     }
     public android.content.ComponentName getComponentName() {
         return mComponent;
@@ -159,8 +159,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return mIntent;
     }
     public Object getLastNonConfigurationInstance() {
-        // Configuration changes never recreate an Activity here, so nothing is retained.
-        return null;
+        return mLastNonConfigurationInstance;
     }
     public String getLaunchedFromPackage() {
         throw new droiduin.NotImplemented("android.app.Activity#getLaunchedFromPackage()");
@@ -248,7 +247,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#isActivityTransitionRunning()");
     }
     public boolean isChangingConfigurations() {
-        return false;
+        return mChangingConfigurations;
     }
     @Deprecated public final boolean isChild() {
         return false;
@@ -323,7 +322,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#onChildTitleChanged(android.app.Activity,java.lang.CharSequence)");
     }
     public void onConfigurationChanged(android.content.res.Configuration p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onConfigurationChanged(android.content.res.Configuration)");
+        mCalled = true;
     }
     public void onContentChanged() {
     }
@@ -521,10 +520,15 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mCalled = true;
     }
     protected void onRestoreInstanceState(android.os.Bundle p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onRestoreInstanceState(android.os.Bundle)");
+        android.os.Bundle windowState = p0.getBundle(WINDOW_HIERARCHY_TAG);
+        if (windowState != null) {
+            mWindow.restoreHierarchyState(windowState);
+        }
     }
     public void onRestoreInstanceState(android.os.Bundle p0, android.os.PersistableBundle p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onRestoreInstanceState(android.os.Bundle,android.os.PersistableBundle)");
+        if (p0 != null) {
+            onRestoreInstanceState(p0);
+        }
     }
     protected void onResume() {
         dispatch(RESUMED, null);
@@ -534,10 +538,12 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return null;
     }
     protected void onSaveInstanceState(android.os.Bundle p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onSaveInstanceState(android.os.Bundle)");
+        p0.putBundle(WINDOW_HIERARCHY_TAG, mWindow.saveHierarchyState());
+        // ponytail: framework (android.app) Fragments are not saved; AndroidX saves its own.
+        dispatch(SAVE_STATE, p0);
     }
     public void onSaveInstanceState(android.os.Bundle p0, android.os.PersistableBundle p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onSaveInstanceState(android.os.Bundle,android.os.PersistableBundle)");
+        onSaveInstanceState(p0);
     }
     public boolean onSearchRequested(android.view.SearchEvent p0) {
         throw new droiduin.NotImplemented("android.app.Activity#onSearchRequested(android.view.SearchEvent)");
@@ -550,7 +556,6 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mCalled = true;
     }
     @Deprecated public void onStateNotSaved() {
-        throw new droiduin.NotImplemented("android.app.Activity#onStateNotSaved()");
     }
     protected void onStop() {
         dispatch(STOPPED, null);
@@ -608,8 +613,11 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void postponeEnterTransition() {
         throw new droiduin.NotImplemented("android.app.Activity#postponeEnterTransition()");
     }
+    /** Relaunches this Activity with its saved state, as a configuration change would. */
     public void recreate() {
-        throw new droiduin.NotImplemented("android.app.Activity#recreate()");
+        if (mRecreateRequest != null && !mFinished && !mDestroyed) {
+            mRecreateRequest.run();
+        }
     }
     public void registerActivityLifecycleCallbacks(android.app.Application.ActivityLifecycleCallbacks callback) {
         synchronized (mActivityLifecycleCallbacks) {
@@ -946,6 +954,11 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private boolean mResumed;
     private boolean mFinished;
     private boolean mDestroyed;
+    private Runnable mRecreateRequest;
+    private Object mLastNonConfigurationInstance;
+    private boolean mChangingConfigurations;
+    private int mConfigChangeFlags;
+    private static final String WINDOW_HIERARCHY_TAG = "android:viewHierarchyState";
 
     final void attach(android.content.Context base, Application application,
             android.content.Intent intent, android.content.ComponentName component,
@@ -1045,6 +1058,45 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         }
     }
 
+    /** AOSP performSaveInstanceState: onSaveInstanceState between the pre/post callbacks. */
+    final android.os.Bundle performSaveInstanceState() {
+        android.os.Bundle state = new android.os.Bundle();
+        dispatch(PRE_SAVE_STATE, state);
+        onSaveInstanceState(state);
+        dispatch(POST_SAVE_STATE, state);
+        return state;
+    }
+
+    final void performRestoreInstanceState(android.os.Bundle state) {
+        onRestoreInstanceState(state);
+    }
+
+    final void performConfigurationChanged(android.content.res.Configuration config) {
+        mCalled = false;
+        onConfigurationChanged(config);
+        checkCalled("onConfigurationChanged()");
+    }
+
+    /** Pauses, stops and saves the state of an Activity that is relaunched for {@code changes}. */
+    final android.os.Bundle performStopForRelaunch(int changes) {
+        mChangingConfigurations = true;
+        mConfigChangeFlags = changes;
+        if (mResumed) {
+            performPause();
+        }
+        if (mStarted) {
+            performStop();
+        }
+        return performSaveInstanceState();
+    }
+
+    /** Destroys a relaunched Activity; returns what it retains for its successor. */
+    final Object performDestroyForRelaunch() {
+        Object retained = onRetainNonConfigurationInstance();
+        performDestroy();
+        return retained;
+    }
+
     /** Runs whatever of onPause, onStop and onDestroy the current state still needs. */
     final void performTeardown() {
         if (mResumed) {
@@ -1086,6 +1138,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private static final int PRE_DESTROYED = 15;
     private static final int DESTROYED = 16;
     private static final int POST_DESTROYED = 17;
+    private static final int PRE_SAVE_STATE = 18;
+    private static final int SAVE_STATE = 19;
+    private static final int POST_SAVE_STATE = 20;
 
     private void dispatch(int event, android.os.Bundle state) {
         Object[] own;
@@ -1133,6 +1188,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
             case PRE_DESTROYED -> c.onActivityPreDestroyed(this);
             case DESTROYED -> c.onActivityDestroyed(this);
             case POST_DESTROYED -> c.onActivityPostDestroyed(this);
+            case PRE_SAVE_STATE -> c.onActivityPreSaveInstanceState(this, state);
+            case SAVE_STATE -> c.onActivitySaveInstanceState(this, state);
+            case POST_SAVE_STATE -> c.onActivityPostSaveInstanceState(this, state);
             default -> throw new IllegalArgumentException("event " + event);
         }
     }
@@ -1173,6 +1231,34 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         @Override
         public void performTeardown(Activity activity) {
             activity.performTeardown();
+        }
+
+        @Override
+        public void setRelaunchState(Activity activity, Runnable recreateRequest,
+                Object lastNonConfigurationInstance) {
+            activity.mRecreateRequest = recreateRequest;
+            activity.mLastNonConfigurationInstance = lastNonConfigurationInstance;
+        }
+
+        @Override
+        public void performRestoreInstanceState(Activity activity, android.os.Bundle state) {
+            activity.performRestoreInstanceState(state);
+        }
+
+        @Override
+        public void performConfigurationChanged(Activity activity,
+                android.content.res.Configuration config) {
+            activity.performConfigurationChanged(config);
+        }
+
+        @Override
+        public android.os.Bundle performStopForRelaunch(Activity activity, int changes) {
+            return activity.performStopForRelaunch(changes);
+        }
+
+        @Override
+        public Object performDestroyForRelaunch(Activity activity) {
+            return activity.performDestroyForRelaunch();
         }
     }
 }

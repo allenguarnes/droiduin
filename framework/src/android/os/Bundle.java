@@ -1,10 +1,21 @@
 package android.os;
 
-/** A {@link BaseBundle} for any value type. Parceling is not implemented. */
+/** A {@link BaseBundle} for any value type, parceled in Android's Bundle layout. */
 
 public final class Bundle extends android.os.BaseBundle implements java.lang.Cloneable, android.os.Parcelable {
     private ClassLoader mClassLoader;
-    public static final android.os.Parcelable.Creator<android.os.Bundle> CREATOR = null;
+    public static final android.os.Parcelable.Creator<android.os.Bundle> CREATOR =
+            new Parcelable.Creator<Bundle>() {
+                @Override
+                public Bundle createFromParcel(Parcel in) {
+                    return in.readBundle();
+                }
+
+                @Override
+                public Bundle[] newArray(int size) {
+                    return new Bundle[size];
+                }
+            };
     public static final android.os.Bundle EMPTY = new Bundle();
     public Bundle() {
         super();
@@ -213,12 +224,16 @@ public final class Bundle extends android.os.BaseBundle implements java.lang.Clo
         mMap.put(p0, p1);
     }
     public void readFromParcel(android.os.Parcel p0) {
-        throw new droiduin.NotImplemented("android.os.Bundle#readFromParcel(android.os.Parcel)");
+        int length = p0.readInt();
+        if (length < 0) {
+            throw new RuntimeException("Bad length in parcel: " + length);
+        }
+        readMapBody(p0, length, mClassLoader);
     }
     public void setClassLoader(ClassLoader p0) {
         mClassLoader = p0;
     }
     public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.os.Bundle#writeToParcel(android.os.Parcel,int)");
+        writeToParcelInner(p0);
     }
 }

@@ -1,0 +1,115 @@
+#!/bin/sh
+# End-to-end saved-state test over real Wayland: runs the state test APK in a headless cage
+# (720x1280 portrait, density 1); the logged config changes are orientation + screen size +
+# screen layout (0x580), then density (0x1000). It clicks its Button twice, checks a CheckBox,
+# Switch, RadioButton and ToggleButton by pointer (probing their drawables), toggles the
+# CheckBox with Tab focus and Space (Right finds no view to its right), edits the EditText with keys and the clipboard, then
+#   - resizes within portrait: relayout only, no relaunch;
+#   - resizes to landscape: the app has a layout-land, so the Activity is relaunched with
+#     its instance state (click count), the EditText's text, the retained object, and the
+#     landscape layout;
+#   - changes the output scale to 2: a density change relaunches it again at density 2.
+set -eu
+cd "$(dirname "$0")/../.."
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+sh tests/apks/state/build.sh > /dev/null
+cargo build -q -p droiduin -p wl-inject
+
+root=target/framework-tests/state
+rm -rf "$root" && mkdir -p "$root"
+log=$root/app.log
+
+# The Button is 200x56 dp at the top left in both layouts.
+cat > "$root/steps" <<'STEPS'
+wait-log "^D/State: create saved=false" 30000
+click 100 28
+wait-log "^D/State: click 1$"
+click 100 28
+wait-log "^D/State: click 2$"
+# CheckBox, Switch, the second RadioButton and the ToggleButton (view bounds from the dump).
+click 16 137
+click 120 166
+click 16 228
+click 60 267
+move 600 600
+wait 800
+screenshot target/framework-tests/state/checked.png
+expect-pixel 12 133 #475d92 12
+expect-pixel 140 166 #455b8f 12
+expect-pixel 16 196 #eeedf4 6
+expect-pixel 16 228 #475d92 12
+expect-pixel 60 284 #475d92 12
+# Keyboard: Tab to the CheckBox (Button, EditText, CheckBox), Space unchecks and checks it.
+key Tab
+key Tab
+key Tab
+key space
+wait-log "^D/State: checked check=false$"
+# Nothing lies to the right of the CheckBox: geometric focus search keeps focus on it (tree
+# order would move to the Switch).
+key Right
+key space
+wait-log "^D/State: checked check=true$"
+# EditText keys: typing, Left, Shift+Home selects, Ctrl+C copies, End, Ctrl+V pastes,
+# BackSpace, Home, Delete; then Ctrl+A and typing replace everything with "xx" again.
+click 100 98
+type "ab"
+key Left
+keydown Shift_L
+key Home
+keyup Shift_L
+keydown Control_L
+key c
+keyup Control_L
+key End
+keydown Control_L
+key v
+keyup Control_L
+key BackSpace
+key Home
+key Delete
+wait-log "^D/State: text xabxx sel=0,0$"
+keydown Control_L
+key a
+keyup Control_L
+type "xx"
+wait-log "^D/State: text xx sel=2,2$"
+resize 720 1000
+wait 300
+resize 1280 720
+wait-log "^D/State: create saved=true layout=land"
+scale 2
+wait-log "^D/State: create saved=true layout=land density=2.0"
+key Escape
+wait-exit 10000
+STEPS
+
+target/debug/wl-inject --size 720x1280 --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 tests/apks/state/build/state.apk || {
+    echo "FAIL: wl-inject failed; app log:" >&2
+    grep -v '\[INFO\]' "$log" >&2 || true
+    exit 1
+}
+
+got=$(grep -e '^D/State: create' -e '^I/Launcher: Relaunching' "$log" || true)
+want='D/State: create saved=false layout=port density=1.0 clicks=0 edit= retained=null check=false switch=false toggle=false radio=r1
+I/Launcher: Relaunching com.example.state/.MainActivity for config changes 0x580
+D/State: create saved=true layout=land density=1.0 clicks=2 edit=xx retained=kept2 check=true switch=true toggle=true radio=r2
+I/Launcher: Relaunching com.example.state/.MainActivity for config changes 0x1000
+D/State: create saved=true layout=land density=2.0 clicks=2 edit=xx retained=kept2 check=true switch=true toggle=true radio=r2'
+if [ "$got" != "$want" ]; then
+    echo "FAIL: state log differs; want:" >&2
+    printf '%s\n' "$want" >&2
+    echo "got:" >&2
+    printf '%s\n' "$got" >&2
+    grep -v '\[INFO\]' "$log" | grep -B2 -A8 'Exception\|NotImplemented' >&2 || true
+    exit 1
+fi
+if grep -q 'NotImplemented\|^Exception in thread' "$log"; then
+    echo "FAIL: framework gaps or uncaught exceptions:" >&2
+    grep -B2 -A6 'NotImplemented\|^Exception in thread' "$log" >&2
+    exit 1
+fi
+echo "ok: state (compound buttons by pointer and Space; EditText keys and clipboard; 2 relaunches: layout-land, density; instance + view state restored)"

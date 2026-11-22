@@ -1812,6 +1812,45 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     @Override
+    public void addChildrenForAccessibility(java.util.ArrayList<View> outChildren) {
+        for (int i = 0; i < mChildrenCount; i++) {
+            final View child = mChildren[i];
+            if ((child.mViewFlags & F_VISIBILITY_MASK) == VISIBLE) {
+                if (child.isImportantForAccessibility()) {
+                    outChildren.add(child);
+                } else {
+                    child.addChildrenForAccessibility(outChildren);
+                }
+            }
+        }
+    }
+
+    /** AOSP (targetSdk 30+): every child gets the insets unless this view consumed them. */
+    @Override
+    public android.view.WindowInsets dispatchApplyWindowInsets(android.view.WindowInsets insets) {
+        insets = super.dispatchApplyWindowInsets(insets);
+        if (insets.isConsumed()) {
+            return insets;
+        }
+        for (int i = 0; i < mChildrenCount; i++) {
+            mChildren[i].dispatchApplyWindowInsets(insets);
+        }
+        return insets;
+    }
+
+    @Override
+    public boolean dispatchKeyShortcutEvent(android.view.KeyEvent event) {
+        if ((mPrivateFlags & (PFLAG_FOCUSED | PFLAG_HAS_BOUNDS))
+                == (PFLAG_FOCUSED | PFLAG_HAS_BOUNDS)) {
+            return super.dispatchKeyShortcutEvent(event);
+        } else if (mFocused != null && (mFocused.mPrivateFlags & PFLAG_HAS_BOUNDS)
+                == PFLAG_HAS_BOUNDS) {
+            return mFocused.dispatchKeyShortcutEvent(event);
+        }
+        return false;
+    }
+
+    @Override
     public boolean dispatchKeyEventPreIme(android.view.KeyEvent event) {
         if ((mPrivateFlags & (PFLAG_FOCUSED | PFLAG_HAS_BOUNDS))
                 == (PFLAG_FOCUSED | PFLAG_HAS_BOUNDS)) {
@@ -2085,10 +2124,33 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         throw new droiduin.NotImplemented("android.view.ViewGroup#debug(int)");
     }
     protected void dispatchFreezeSelfOnly(android.util.SparseArray<android.os.Parcelable> p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#dispatchFreezeSelfOnly(android.util.SparseArray)");
+        super.dispatchSaveInstanceState(p0);
+    }
+
+    @Override
+    protected void dispatchSaveInstanceState(android.util.SparseArray<android.os.Parcelable> p0) {
+        super.dispatchSaveInstanceState(p0);
+        for (int i = 0; i < mChildrenCount; i++) {
+            View c = mChildren[i];
+            if (c.isSaveFromParentEnabled()) {
+                c.dispatchSaveInstanceState(p0);
+            }
+        }
+    }
+
+    @Override
+    protected void dispatchRestoreInstanceState(
+            android.util.SparseArray<android.os.Parcelable> p0) {
+        super.dispatchRestoreInstanceState(p0);
+        for (int i = 0; i < mChildrenCount; i++) {
+            View c = mChildren[i];
+            if (c.isSaveFromParentEnabled()) {
+                c.dispatchRestoreInstanceState(p0);
+            }
+        }
     }
     protected void dispatchThawSelfOnly(android.util.SparseArray<android.os.Parcelable> p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#dispatchThawSelfOnly(android.util.SparseArray)");
+        super.dispatchRestoreInstanceState(p0);
     }
     public void endViewTransition(android.view.View p0) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#endViewTransition(android.view.View)");
@@ -2148,10 +2210,80 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         throw new droiduin.NotImplemented("android.view.ViewGroup#isTransitionGroup()");
     }
     public final void offsetDescendantRectToMyCoords(android.view.View p0, android.graphics.Rect p1) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#offsetDescendantRectToMyCoords(android.view.View,android.graphics.Rect)");
+        offsetRectBetweenParentAndChild(p0, p1, true, false);
     }
     public final void offsetRectIntoDescendantCoords(android.view.View p0, android.graphics.Rect p1) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#offsetRectIntoDescendantCoords(android.view.View,android.graphics.Rect)");
+        offsetRectBetweenParentAndChild(p0, p1, false, false);
+    }
+
+    /** AOSP: offsets {@code rect} between this view's and a descendant's coordinates. */
+    void offsetRectBetweenParentAndChild(View descendant, android.graphics.Rect rect,
+            boolean offsetFromChildToParent, boolean clipToBounds) {
+
+        // already in the same coord system :)
+        if (descendant == this) {
+            return;
+        }
+
+        android.view.ViewParent theParent = descendant.mParent;
+
+        // search and offset up to the parent
+        while ((theParent != null)
+                && (theParent instanceof View)
+                && (theParent != this)) {
+
+            if (offsetFromChildToParent) {
+                rect.offset(descendant.mLeft - descendant.mScrollX,
+                        descendant.mTop - descendant.mScrollY);
+                if (clipToBounds) {
+                    View p = (View) theParent;
+                    boolean intersected = rect.intersect(0, 0, p.mRight - p.mLeft,
+                            p.mBottom - p.mTop);
+                    if (!intersected) {
+                        rect.setEmpty();
+                    }
+                }
+            } else {
+                if (clipToBounds) {
+                    View p = (View) theParent;
+                    boolean intersected = rect.intersect(0, 0, p.mRight - p.mLeft,
+                            p.mBottom - p.mTop);
+                    if (!intersected) {
+                        rect.setEmpty();
+                    }
+                }
+                rect.offset(descendant.mScrollX - descendant.mLeft,
+                        descendant.mScrollY - descendant.mTop);
+            }
+
+            descendant = (View) theParent;
+            theParent = descendant.mParent;
+        }
+
+        // now that we are up to this view, need to offset one more time
+        // to get into our coordinate space
+        if (theParent == this) {
+            if (offsetFromChildToParent) {
+                rect.offset(descendant.mLeft - descendant.mScrollX,
+                        descendant.mTop - descendant.mScrollY);
+            } else {
+                rect.offset(descendant.mScrollX - descendant.mLeft,
+                        descendant.mScrollY - descendant.mTop);
+            }
+        } else {
+            throw new IllegalArgumentException("parameter must be a descendant of this view");
+        }
+    }
+
+    @Override
+    public void addTouchables(java.util.ArrayList<View> views) {
+        super.addTouchables(views);
+        for (int i = 0; i < mChildrenCount; i++) {
+            final View child = mChildren[i];
+            if ((child.mViewFlags & F_VISIBILITY_MASK) == VISIBLE) {
+                child.addTouchables(views);
+            }
+        }
     }
     /** Views have no scroll bars, so there is nothing to intercept by default. */
     public boolean onInterceptHoverEvent(android.view.MotionEvent event) {
@@ -2161,7 +2293,8 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         throw new droiduin.NotImplemented("android.view.ViewGroup#onNestedPrePerformAccessibilityAction(android.view.View,int,android.os.Bundle)");
     }
     public boolean onRequestSendAccessibilityEvent(android.view.View p0, android.view.accessibility.AccessibilityEvent p1) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#onRequestSendAccessibilityEvent(android.view.View,android.view.accessibility.AccessibilityEvent)");
+        AccessibilityDelegate delegate = getAccessibilityDelegate();
+        return delegate == null || delegate.onRequestSendAccessibilityEvent(this, p0, p1);
     }
     public void propagateRequestedFrameRate(float p0, boolean p1) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#propagateRequestedFrameRate(float,boolean)");

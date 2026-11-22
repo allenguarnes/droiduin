@@ -25,6 +25,11 @@ public final class AssetManager implements java.lang.AutoCloseable {
 
     private final Object mLock = new Object();
     private long mObject;
+    /**
+     * Native config flags that any value looked up so far varies by: tells a configuration
+     * change whether resources already in use would resolve differently.
+     */
+    private int mSeenNativeConfigs;
     /** Decoded global-pool strings, per cookie, filled on demand. */
     private final String[][] mStrings;
 
@@ -106,6 +111,7 @@ public final class AssetManager implements java.lang.AutoCloseable {
         outValue.data = v[1];
         outValue.assetCookie = v[2];
         outValue.resourceId = v[3];
+        mSeenNativeConfigs |= v[4];
         outValue.changingConfigurations = configNativeToJava(v[4]);
         outValue.density = v[5];
         outValue.sourceResourceId = 0;
@@ -177,11 +183,31 @@ public final class AssetManager implements java.lang.AutoCloseable {
             int[] attrs, int[] outValues, int[] outIndices) {
         long xml = parser != null ? parser.mParseState : 0;
         nativeApplyStyle(theme, xml, defStyleAttr, defStyleRes, attrs, outValues, outIndices);
+        noteStyleConfigs(outValues);
+    }
+
+    private void noteStyleConfigs(int[] values) {
+        int seen = mSeenNativeConfigs;
+        for (int i = TypedArray.STYLE_CHANGING_CONFIGURATIONS; i < values.length;
+                i += TypedArray.STYLE_NUM_ENTRIES) {
+            seen |= values[i];
+        }
+        mSeenNativeConfigs = seen;
+    }
+
+    /**
+     * The {@code ActivityInfo.CONFIG_*} bits that resources looked up so far have
+     * alternatives for (each value's {@code changingConfigurations}, accumulated).
+     */
+    @droiduin.Internal
+    public int getUsedChangingConfigurations() {
+        return configNativeToJava(mSeenNativeConfigs);
     }
 
     void retrieveAttributes(XmlBlock.Parser parser, int[] attrs, int[] outValues,
             int[] outIndices) {
         nativeRetrieveAttributes(handle(), parser.mParseState, attrs, outValues, outIndices);
+        noteStyleConfigs(outValues);
     }
 
     // Copied from AOSP Configuration.NATIVE_CONFIG_* via ActivityInfo.CONFIG_NATIVE_BITS.

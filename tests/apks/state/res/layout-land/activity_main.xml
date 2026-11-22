@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Button sits at the top left (200x56 dp) in both orientations. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="horizontal">
+
+    <Button
+        android:id="@+id/button"
+        android:layout_width="200dp"
+        android:layout_height="56dp"
+        android:text="Click me" />
+
+    <TextView
+        android:id="@+id/orientation"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="land" />
+
+    <EditText
+        android:id="@+id/edit"
+        android:layout_width="200dp"
+        android:layout_height="wrap_content"
+        android:inputType="text" />
+
+    <CheckBox
+        android:id="@+id/check"
+        android:layout_width="150dp"
+        android:layout_height="wrap_content"
+        android:text="Check" />
+
+    <Switch
+        android:id="@+id/sw"
+        android:layout_width="150dp"
+        android:layout_height="wrap_content"
+        android:text="Switch" />
+
+    <RadioGroup
+        android:id="@+id/radio"
+        android:layout_width="150dp"
+        android:layout_height="wrap_content">
+
+        <RadioButton
+            android:id="@+id/r1"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:checked="true"
+            android:text="One" />
+
+        <RadioButton
+            android:id="@+id/r2"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Two" />
+    </RadioGroup>
+
+    <ToggleButton
+        android:id="@+id/toggle"
+        android:layout_width="120dp"
+        android:layout_height="wrap_content" />
+</LinearLayout>

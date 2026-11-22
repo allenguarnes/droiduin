@@ -889,10 +889,38 @@ public class Paint {
         throw new droiduin.NotImplemented("android.graphics.Paint#getTextPath(java.lang.String,int,int,float,float,android.graphics.Path)");
     }
     public int getTextRunCursor(char[] p0, int p1, int p2, boolean p3, int p4, int p5) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getTextRunCursor(char[],int,int,boolean,int,int)");
+        return getTextRunCursor(java.nio.CharBuffer.wrap(p0), p1, p1 + p2, p3, p4, p5);
     }
+    /**
+     * The cursor position next to {@code offset} within {@code [contextStart, contextEnd)}, on
+     * grapheme cluster boundaries (java.text character iterator; Android asks HarfBuzz).
+     */
     public int getTextRunCursor(CharSequence p0, int p1, int p2, boolean p3, int p4, int p5) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getTextRunCursor(java.lang.CharSequence,int,int,boolean,int,int)");
+        if (p4 < p1 || p4 > p2 || p5 < CURSOR_AFTER || p5 > CURSOR_AT) {
+            throw new IndexOutOfBoundsException("offset " + p4 + " outside [" + p1 + ", " + p2 + "]");
+        }
+        java.text.BreakIterator it = java.text.BreakIterator.getCharacterInstance();
+        it.setText(p0.subSequence(p1, p2).toString());
+        int offset = p4 - p1;
+        int result;
+        switch (p5) {
+            case CURSOR_AFTER:
+                result = offset >= p2 - p1 ? java.text.BreakIterator.DONE : it.following(offset);
+                break;
+            case CURSOR_BEFORE:
+                result = offset <= 0 ? java.text.BreakIterator.DONE : it.preceding(offset);
+                break;
+            case CURSOR_AT_OR_AFTER:
+                result = it.isBoundary(offset) ? offset : it.following(offset);
+                break;
+            case CURSOR_AT_OR_BEFORE:
+                result = it.isBoundary(offset) ? offset : it.preceding(offset);
+                break;
+            default:
+                result = it.isBoundary(offset) ? offset : java.text.BreakIterator.DONE;
+                break;
+        }
+        return result == java.text.BreakIterator.DONE ? -1 : result + p1;
     }
     public float getWordSpacing() {
         throw new droiduin.NotImplemented("android.graphics.Paint#getWordSpacing()");
