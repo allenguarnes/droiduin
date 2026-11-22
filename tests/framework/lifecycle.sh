@@ -1,8 +1,9 @@
 #!/bin/sh
 # End-to-end lifecycle test: builds framework.jar and framework-res.apk (if missing) and the
 # lifecycle test APK, runs it with `droiduin run`, and checks the app's log
-# lines: Application and Activity lifecycle in order, a Handler.postDelayed
-# that calls finish(), then teardown and a clean exit.
+# lines: Application and Activity lifecycle in order, the window's system bar state (theme
+# colors and light bars, setters, insets controller appearance/behavior, legacy system UI
+# flags), a Handler.postDelayed that calls finish(), then teardown and a clean exit.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -27,6 +28,8 @@ got=$(echo "$log" | grep '^D/Lifecycle: ' || true)
 want='D/Lifecycle: Application.onCreate com.example.lifecycle main=true
 D/Lifecycle: onCreate android.intent.action.MAIN true com.example.lifecycle/.MainActivity app=LifecycleApp files=files
 D/Lifecycle: resources OK theme=true
+D/Lifecycle: bars theme status=ff112233 nav=ff445566 divider=ff778899 appearance=8 contrast=false,true
+D/Lifecycle: bars set status=80000000 nav=0 divider=1 contrast=true,false legacy=16 appearance=8 behavior=2 controllable=0 sysui=10 same=true
 D/Lifecycle: onStart
 D/Lifecycle: onPostCreate
 D/Lifecycle: onResume

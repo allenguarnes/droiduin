@@ -4,13 +4,17 @@ import android.content.Context;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
 
 /**
  * The root view of an Activity window (AOSP {@code DecorView}). Touch, generic motion and
  * key events go first to the window callback (the Activity), which hands them back to the
  * tree through {@link PhoneWindow}'s {@code superDispatch*} methods. Attach and focus changes are reported to the
- * callback too. There is no action bar or system bar area: the content view fills it. A
+ * callback too. There is no action bar or system bar area: the content view fills it. Legacy
+ * system UI visibility flags are mirrored into the window's insets controller (light bars as
+ * appearance, fullscreen/hide-navigation as hidden types), as AOSP's ViewRootImpl does. A
  * floating window measured {@code AT_MOST} (a wrapped dialog) is at least the theme's
  * minimum width for the display's orientation (AOSP {@code DecorView.onMeasure}).
  */
@@ -46,6 +50,34 @@ public final class DecorView extends FrameLayout {
                     Math.min(min, MeasureSpec.getSize(widthMeasureSpec)), MeasureSpec.EXACTLY),
                     heightMeasureSpec);
         }
+    }
+
+    @Override
+    @Deprecated
+    public void setSystemUiVisibility(int visibility) {
+        super.setSystemUiVisibility(visibility);
+        final PhoneWindow.InsetsController c = mWindow.mInsetsController;
+        int appearance = 0;
+        if ((visibility & SYSTEM_UI_FLAG_LIGHT_STATUS_BAR) != 0) {
+            appearance |= WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+        }
+        if ((visibility & SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR) != 0) {
+            appearance |= WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        }
+        c.setLegacyLightBars(appearance);
+        int hidden = 0;
+        if ((visibility & SYSTEM_UI_FLAG_FULLSCREEN) != 0) {
+            hidden |= WindowInsets.Type.statusBars();
+        }
+        if ((visibility & SYSTEM_UI_FLAG_HIDE_NAVIGATION) != 0) {
+            hidden |= WindowInsets.Type.navigationBars();
+        }
+        c.mHiddenTypes = (c.mHiddenTypes & ~WindowInsets.Type.systemBars()) | hidden;
+    }
+
+    @Override
+    public WindowInsetsController getWindowInsetsController() {
+        return mWindow.mInsetsController;
     }
 
     @Override

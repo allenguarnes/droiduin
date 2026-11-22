@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- System bar attrs the window reads (stored and reported; desktop windows have no bars). -->
+    <style name="LifecycleTheme" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#ff112233</item>
+        <item name="android:navigationBarColor">#ff445566</item>
+        <item name="android:navigationBarDividerColor">#ff778899</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

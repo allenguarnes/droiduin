@@ -222,7 +222,7 @@ public abstract class Window {
         throw new droiduin.NotImplemented("android.view.Window#getFrameRateBoostOnTouchEnabled()");
     }
     public android.view.WindowInsetsController getInsetsController() {
-        throw new droiduin.NotImplemented("android.view.Window#getInsetsController()");
+        return null;
     }
     public abstract android.view.LayoutInflater getLayoutInflater();
     public android.media.session.MediaController getMediaController() {
@@ -230,7 +230,7 @@ public abstract class Window {
     }
     @Deprecated public abstract int getNavigationBarColor();
     @Deprecated public int getNavigationBarDividerColor() {
-        throw new droiduin.NotImplemented("android.view.Window#getNavigationBarDividerColor()");
+        return 0;
     }
     public android.window.OnBackInvokedDispatcher getOnBackInvokedDispatcher() {
         throw new droiduin.NotImplemented("android.view.Window#getOnBackInvokedDispatcher()");
@@ -294,11 +294,11 @@ public abstract class Window {
         throw new droiduin.NotImplemented("android.view.Window#isFrameRatePowerSavingsBalanced()");
     }
     public boolean isNavigationBarContrastEnforced() {
-        throw new droiduin.NotImplemented("android.view.Window#isNavigationBarContrastEnforced()");
+        return false;
     }
     public abstract boolean isShortcutKey(int p0, android.view.KeyEvent p1);
     @Deprecated public boolean isStatusBarContrastEnforced() {
-        throw new droiduin.NotImplemented("android.view.Window#isStatusBarContrastEnforced()");
+        return false;
     }
     public boolean isWideColorGamut() {
         throw new droiduin.NotImplemented("android.view.Window#isWideColorGamut()");
@@ -421,11 +421,9 @@ public abstract class Window {
         throw new droiduin.NotImplemented("android.view.Window#setMediaController(android.media.session.MediaController)");
     }
     @Deprecated public abstract void setNavigationBarColor(int p0);
-    public void setNavigationBarContrastEnforced(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setNavigationBarContrastEnforced(boolean)");
+    public void setNavigationBarContrastEnforced(boolean enforceContrast) {
     }
-    @Deprecated public void setNavigationBarDividerColor(int p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setNavigationBarDividerColor(int)");
+    @Deprecated public void setNavigationBarDividerColor(int dividerColor) {
     }
     public void setPreferMinimalPostProcessing(boolean p0) {
         throw new droiduin.NotImplemented("android.view.Window#setPreferMinimalPostProcessing(boolean)");
@@ -456,8 +454,7 @@ public abstract class Window {
         mSharedElementsUseOverlay = p0;
     }
     @Deprecated public abstract void setStatusBarColor(int p0);
-    @Deprecated public void setStatusBarContrastEnforced(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setStatusBarContrastEnforced(boolean)");
+    @Deprecated public void setStatusBarContrastEnforced(boolean ensureContrast) {
     }
     public void setSustainedPerformanceMode(boolean p0) {
         throw new droiduin.NotImplemented("android.view.Window#setSustainedPerformanceMode(boolean)");

@@ -8,6 +8,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
 
 /**
@@ -19,8 +20,12 @@ import android.widget.FrameLayout;
  * {@code windowMinWidthMajor}/{@code Minor} and {@code windowCloseOnTouchOutside}, load
  * drawable backgrounds, and show the title above the content ({@code dialog_title_material})
  * unless {@code FEATURE_NO_TITLE} or {@code windowNoTitle}. The options panel opens as a
- * popup menu at the window's top end. Members without a body here throw
- * {@link droiduin.NotImplemented}.
+ * popup menu at the window's top end. Desktop windows have no system bars: the bar colors,
+ * divider, contrast flags and the {@link WindowInsetsController} appearance, behavior and
+ * hidden types are stored and reported (theme defaults from {@code statusBarColor},
+ * {@code navigationBarColor}, {@code navigationBarDividerColor}, {@code windowLightStatusBar},
+ * {@code windowLightNavigationBar} and the {@code enforce*Contrast} attrs) but nothing is
+ * drawn and insets stay zero. Members without a body here throw {@link droiduin.NotImplemented}.
  */
 public final class PhoneWindow extends Window {
     private static final String VIEWS_TAG = "android:views";
@@ -37,6 +42,15 @@ public final class PhoneWindow extends Window {
     private android.widget.TextView mTitleView;
     private CharSequence mTitle;
     private com.android.internal.view.menu.MenuPopupHelper mOptionsPanel;
+    private int mStatusBarColor;
+    private int mNavigationBarColor;
+    private int mNavigationBarDividerColor;
+    private boolean mForcedStatusBarColor;
+    private boolean mForcedNavigationBarColor;
+    private boolean mForcedNavigationBarDividerColor;
+    private boolean mEnforceStatusBarContrast;
+    private boolean mEnforceNavigationBarContrast = true;
+    final InsetsController mInsetsController = new InsetsController();
 
     public PhoneWindow(Context context) {
         super(context);
@@ -67,6 +81,7 @@ public final class PhoneWindow extends Window {
         if (theme.resolveAttribute(android.R.attr.windowCloseOnTouchOutside, tv, true)) {
             setCloseOnTouchOutsideIfNotSet(tv.data != 0);
         }
+        readSystemBarAttrs(context, theme, tv);
         TypedValue background = new TypedValue();
         if (theme.resolveAttribute(android.R.attr.windowBackground, background, true)) {
             if (background.type >= TypedValue.TYPE_FIRST_COLOR_INT
@@ -92,6 +107,157 @@ public final class PhoneWindow extends Window {
             mContentParent = content;
         }
         mDecor = decor;
+    }
+
+    /** AOSP {@code PhoneWindow.generateLayout}'s system bar attrs (setters called earlier win). */
+    private void readSystemBarAttrs(Context context, android.content.res.Resources.Theme theme,
+            TypedValue tv) {
+        if (!mForcedStatusBarColor) {
+            mStatusBarColor = color(context, theme, android.R.attr.statusBarColor, 0xFF000000, tv);
+        }
+        if (!mForcedNavigationBarColor) {
+            mNavigationBarColor = color(context, theme, android.R.attr.navigationBarColor,
+                    0xFF000000, tv);
+        }
+        if (!mForcedNavigationBarDividerColor) {
+            mNavigationBarDividerColor = color(context, theme,
+                    android.R.attr.navigationBarDividerColor, 0, tv);
+        }
+        if (theme.resolveAttribute(android.R.attr.enforceStatusBarContrast, tv, true)) {
+            mEnforceStatusBarContrast = tv.data != 0;
+        }
+        if (theme.resolveAttribute(android.R.attr.enforceNavigationBarContrast, tv, true)) {
+            mEnforceNavigationBarContrast = tv.data != 0;
+        }
+        int light = 0;
+        if (theme.resolveAttribute(android.R.attr.windowLightStatusBar, tv, true)
+                && tv.data != 0) {
+            light |= WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+        }
+        if (theme.resolveAttribute(android.R.attr.windowLightNavigationBar, tv, true)
+                && tv.data != 0) {
+            light |= WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        }
+        mInsetsController.setLegacyLightBars(light);
+    }
+
+    private static int color(Context context, android.content.res.Resources.Theme theme, int attr,
+            int def, TypedValue tv) {
+        if (!theme.resolveAttribute(attr, tv, true)) {
+            return def;
+        }
+        if (tv.type >= TypedValue.TYPE_FIRST_COLOR_INT && tv.type <= TypedValue.TYPE_LAST_COLOR_INT) {
+            return tv.data;
+        }
+        return tv.resourceId != 0 ? context.getColor(tv.resourceId) : def;
+    }
+
+    @Override
+    public WindowInsetsController getInsetsController() {
+        return mInsetsController;
+    }
+
+    @Override
+    public void setNavigationBarDividerColor(int dividerColor) {
+        mNavigationBarDividerColor = dividerColor;
+        mForcedNavigationBarDividerColor = true;
+    }
+
+    @Override
+    public int getNavigationBarDividerColor() {
+        return mNavigationBarDividerColor;
+    }
+
+    @Override
+    public void setStatusBarContrastEnforced(boolean ensureContrast) {
+        mEnforceStatusBarContrast = ensureContrast;
+    }
+
+    @Override
+    public boolean isStatusBarContrastEnforced() {
+        return mEnforceStatusBarContrast;
+    }
+
+    @Override
+    public void setNavigationBarContrastEnforced(boolean enforceContrast) {
+        mEnforceNavigationBarContrast = enforceContrast;
+    }
+
+    @Override
+    public boolean isNavigationBarContrastEnforced() {
+        return mEnforceNavigationBarContrast;
+    }
+
+    /**
+     * The window's insets controller. There are no controllable bars, so listeners hear 0
+     * types once and animation requests are cancelled.
+     */
+    static final class InsetsController implements WindowInsetsController {
+        private static final int LIGHT_BARS = APPEARANCE_LIGHT_STATUS_BARS
+                | APPEARANCE_LIGHT_NAVIGATION_BARS;
+        private int mAppearance;
+        /** Set once the app sets the appearance; then theme and legacy flags no longer apply. */
+        private boolean mAppearanceControlled;
+        private int mBehavior = BEHAVIOR_DEFAULT;
+        /** Types hidden through {@link #hide} (or legacy system UI visibility flags). */
+        int mHiddenTypes;
+
+        @Override
+        public void setSystemBarsAppearance(int appearance, int mask) {
+            mAppearanceControlled = true;
+            mAppearance = (mAppearance & ~mask) | (appearance & mask);
+        }
+
+        /** Light bars from the theme or {@code SYSTEM_UI_FLAG_LIGHT_*} (AOSP ViewRootImpl). */
+        void setLegacyLightBars(int appearance) {
+            if (!mAppearanceControlled) {
+                mAppearance = (mAppearance & ~LIGHT_BARS) | (appearance & LIGHT_BARS);
+            }
+        }
+
+        @Override
+        public int getSystemBarsAppearance() {
+            return mAppearance;
+        }
+
+        @Override
+        public void setSystemBarsBehavior(int behavior) {
+            mBehavior = behavior;
+        }
+
+        @Override
+        public int getSystemBarsBehavior() {
+            return mBehavior;
+        }
+
+        @Override
+        public void hide(int types) {
+            mHiddenTypes |= types;
+        }
+
+        @Override
+        public void show(int types) {
+            mHiddenTypes &= ~types;
+        }
+
+        @Override
+        public void addOnControllableInsetsChangedListener(
+                OnControllableInsetsChangedListener listener) {
+            listener.onControllableInsetsChanged(this, 0);
+        }
+
+        @Override
+        public void removeOnControllableInsetsChangedListener(
+                OnControllableInsetsChangedListener listener) {
+        }
+
+        @Override
+        public void controlWindowInsetsAnimation(int types, long durationMillis,
+                android.view.animation.Interpolator interpolator,
+                android.os.CancellationSignal cancellationSignal,
+                android.view.WindowInsetsAnimationControlListener listener) {
+            listener.onCancelled(null);
+        }
     }
 
     private void contentChanged() {
@@ -248,13 +414,13 @@ public final class PhoneWindow extends Window {
     @Override
     @Deprecated
     public int getNavigationBarColor() {
-        throw new droiduin.NotImplemented("droiduin.view.PhoneWindow#getNavigationBarColor()");
+        return mNavigationBarColor;
     }
 
     @Override
     @Deprecated
     public int getStatusBarColor() {
-        throw new droiduin.NotImplemented("droiduin.view.PhoneWindow#getStatusBarColor()");
+        return mStatusBarColor;
     }
 
     @Override
@@ -399,8 +565,9 @@ public final class PhoneWindow extends Window {
 
     @Override
     @Deprecated
-    public void setNavigationBarColor(int p0) {
-        throw new droiduin.NotImplemented("droiduin.view.PhoneWindow#setNavigationBarColor(int)");
+    public void setNavigationBarColor(int color) {
+        mNavigationBarColor = color;
+        mForcedNavigationBarColor = true;
     }
 
     @Override
@@ -410,8 +577,9 @@ public final class PhoneWindow extends Window {
 
     @Override
     @Deprecated
-    public void setStatusBarColor(int p0) {
-        throw new droiduin.NotImplemented("droiduin.view.PhoneWindow#setStatusBarColor(int)");
+    public void setStatusBarColor(int color) {
+        mStatusBarColor = color;
+        mForcedStatusBarColor = true;
     }
 
     @Override

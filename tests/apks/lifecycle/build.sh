@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds build/lifecycle.apk with SDK build-tools only (no Gradle): an
-# Application and an Activity that log every lifecycle step. Unsigned.
+# Application and an Activity that log every lifecycle step and the window's system bar
+# state. Unsigned.
 set -eu
 cd "$(dirname "$0")"
 sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
@@ -9,9 +10,10 @@ jar=$sdk/platforms/${PLATFORM:-android-37.0}/android.jar
 out=build
 
 rm -rf "$out" && mkdir -p "$out/classes"
+"$bt/aapt2" compile --dir res -o "$out/res.zip"
 "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml \
     --min-sdk-version 21 --target-sdk-version 35 --version-code 1 --version-name 1.0 \
-    -o "$out/lifecycle.apk"
+    -o "$out/lifecycle.apk" "$out/res.zip"
 javac --release 8 -Xlint:-options -cp "$jar" -d "$out/classes" $(find src -name '*.java')
 "$bt/d8" --lib "$jar" --min-api 21 --output "$out" $(find "$out/classes" -name '*.class')
 (cd "$out" && zip -q lifecycle.apk classes.dex)
