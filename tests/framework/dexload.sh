@@ -1,0 +1,58 @@
+#!/bin/sh
+# End-to-end runtime dex loading test: builds the dexload test APK, whose assets carry a
+# second dex (plugin.dex, and plugin.jar with a resource), and runs it twice headless in
+# one fresh prefix. The app loads the plugin with DexClassLoader (reflection, a plugin class
+# through an interface the app defines, getResource on the jar, findLibrary, toString),
+# InMemoryDexClassLoader, DelegateLastClassLoader (own classes before the parent's) and
+# DexFile, and checks its own loader is a PathClassLoader. The first run translates the
+# plugin (two distinct inputs: the jar, and the dex shared by the other loaders); the second
+# finds every translation in the code cache. Prints the translation and loader timings.
+set -eu
+cd "$(dirname "$0")/../.."
+# Settings from the store only, never from the desktop running the test.
+export DROIDUIN_HOST=none
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+sh tests/apks/dexload/build.sh > /dev/null
+cargo build -q
+
+root=target/framework-tests/dexload
+rm -rf "$root"
+want='D/DexLoad: app pathLoader=true path=true lib=null
+D/DexLoad: dex reflect=plugin iface=plugin greets app (app, greeter) own=true greeter=true
+D/DexLoad: resource hello from the plugin jar missing=null lib=true noLib=null
+D/DexLoad: toString dalvik.system.DexClassLoader[DexPathList[[zip file "<files>/plugin.jar"],nativeLibraryDirectories=[<files>/libs]]]
+D/DexLoad: memory plugin greets app (app, greeter) position=0 dalvik.system.InMemoryDexClassLoader[DexPathList[[dex file "InMemoryDexFile[0]"],nativeLibraryDirectories=[]]]
+D/DexLoad: delegateLast plugin greets app (plugin, greeter) shared=true string=true greeter=true parentFirst=app
+D/DexLoad: dexFile [com.example.dexload.Plugin, com.example.dexload.Shared] defined=true missing=null name=true'
+
+# run <n> <cold> <cached>: runs the app, checks its lines and the number of cold and
+# cached translations.
+run() {
+    log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+        -J-Ddroiduin.headless=1 tests/apks/dexload/build/dexload.apk 2>&1) || {
+        echo "FAIL: run $1: droiduin run exited nonzero:" >&2
+        echo "$log" >&2
+        exit 1
+    }
+    got=$(echo "$log" | grep '^D/DexLoad: ' | grep -v '^D/DexLoad: timing' || true)
+    if [ "$got" != "$want" ]; then
+        echo "FAIL: run $1: unexpected output:" >&2
+        echo "$log" >&2
+        exit 1
+    fi
+    cold=$(echo "$log" | grep -c '^I/droiduin: dex load .* cold' || true)
+    cached=$(echo "$log" | grep -c '^I/droiduin: dex load .* cached' || true)
+    if [ "$cold" != "$2" ] || [ "$cached" != "$3" ]; then
+        echo "FAIL: run $1: $cold cold and $cached cached translations, want $2 and $3:" >&2
+        echo "$log" >&2
+        exit 1
+    fi
+    echo "  run $1:"
+    echo "$log" | sed -n -e 's/^I\/droiduin: dex load .*\/\(.*\.jar\)/    \1/p' \
+        -e 's/^D\/DexLoad: timing/    loaders:/p'
+}
+
+run 1 2 2
+run 2 0 4
+echo "ok: dexload"
