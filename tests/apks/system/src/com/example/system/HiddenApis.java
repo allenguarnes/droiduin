@@ -3,10 +3,13 @@ package com.example.system;
 import android.content.Context;
 import android.util.Log;
 
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+
 /**
  * Members outside the public SDK that apps reach by reflection: the hidden storage members
  * (StorageVolume.getPath/getPathFile/getUserLabel, StorageManager.getVolumeList/getVolumePaths/
- * getVolumeState).
+ * getVolumeState) and AudioManager's system-API volume group callback (API 34+).
  */
 final class HiddenApis {
     static void log(Context context) {
@@ -37,5 +40,21 @@ final class HiddenApis {
         }
         Log.d(MainActivity.TAG, sb.toString());
 
+        sb = new StringBuilder("volumeGroups");
+        try {
+            Class<?> callback = Class.forName("android.media.AudioManager$VolumeGroupCallback");
+            Method changed = callback.getMethod("onAudioVolumeGroupChanged", int.class, int.class);
+            Method register = android.media.AudioManager.class.getMethod(
+                    "registerVolumeGroupCallback", java.util.concurrent.Executor.class, callback);
+            Method unregister = android.media.AudioManager.class.getMethod(
+                    "unregisterVolumeGroupCallback", callback);
+            sb.append(" abstract=").append(Modifier.isAbstract(callback.getModifiers()))
+                    .append(" changed=").append(changed.getReturnType())
+                    .append(" register=").append(register.getReturnType())
+                    .append(" unregister=").append(unregister.getReturnType());
+        } catch (ReflectiveOperationException e) {
+            sb.append(' ').append(e);
+        }
+        Log.d(MainActivity.TAG, sb.toString());
     }
 }

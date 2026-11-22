@@ -466,6 +466,29 @@ public class AudioManager {
     @Deprecated public void unregisterRemoteController(android.media.RemoteController p0) {
         throw new droiduin.NotImplemented("android.media.AudioManager#unregisterRemoteController(android.media.RemoteController)");
     }
+    /**
+     * System API {@code registerVolumeGroupCallback} (API 34+): there are no volume groups
+     * here, so a registered callback never hears of a change.
+     */
+    @droiduin.Internal
+    public void registerVolumeGroupCallback(java.util.concurrent.Executor executor,
+            VolumeGroupCallback callback) {
+        java.util.Objects.requireNonNull(executor, "executor must not be null");
+        java.util.Objects.requireNonNull(callback, "volume group change cb must not be null");
+    }
+    /** System API {@code unregisterVolumeGroupCallback}. */
+    @droiduin.Internal
+    public void unregisterVolumeGroupCallback(VolumeGroupCallback callback) {
+        java.util.Objects.requireNonNull(callback, "volume group change cb must not be null");
+    }
+    /** System API (API 34+) callback for volume group changes; see registerVolumeGroupCallback. */
+    @droiduin.Internal
+    public abstract static class VolumeGroupCallback {
+        public VolumeGroupCallback() {
+        }
+        public void onAudioVolumeGroupChanged(int group, int flags) {
+        }
+    }
     public abstract static class AudioPlaybackCallback {
         public AudioPlaybackCallback() {
         }
