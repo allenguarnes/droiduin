@@ -31,8 +31,8 @@ import javax.imageio.ImageIO;
  * member the host JDK lacks: Android-only API).
  * <li>{@code blank <png>}: prints how much structure the picture has: its edge pixels (a
  * neighbor below or to the right differs by more than 48 in summed RGB) in units of the
- * picture's width. An empty window or a bare toolbar scores under 4; real screens score
- * well above (a mostly empty text editor about 8), however much of them is one background.
+ * picture's width. A blank window scores 0; real screens score from about 3 (an empty note:
+ * three menu icons and a hint) up, however much of them is one background.
  * </ul>
  */
 public final class Compat {
