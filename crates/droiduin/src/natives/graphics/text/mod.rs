@@ -31,7 +31,7 @@ thread_local! {
     static SCRATCH: RefCell<(Vec<i32>, Vec<u8>)> = const { RefCell::new((Vec::new(), Vec::new())) };
 }
 
-/// Binds `Paint`'s text natives, `Typeface.nCreate` and the `android.text.Layout` natives.
+/// Binds `Paint`'s text natives, `Typeface.nCreate`/`nCreateFromData` and the `android.text.Layout` natives.
 pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     macro_rules! m {
         ($name:literal, $sig:literal, $f:expr) => {
