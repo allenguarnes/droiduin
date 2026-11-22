@@ -26,7 +26,7 @@ cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none
 fetch=
 [ "${1:-}" = "--fetch" ] && fetch=1
-sh framework/build.sh > /dev/null
+[ -f target/framework/framework.jar ] || sh framework/build.sh > /dev/null
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
 sh tests/apks/webview/build.sh > /dev/null
