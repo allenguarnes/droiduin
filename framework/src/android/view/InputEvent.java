@@ -13,7 +13,7 @@ public abstract class InputEvent implements android.os.Parcelable {
         throw new droiduin.NotImplemented("android.view.InputEvent#describeContents()");
     }
     public final android.view.InputDevice getDevice() {
-        throw new droiduin.NotImplemented("android.view.InputEvent#getDevice()");
+        return InputDevice.getDevice(getDeviceId());
     }
     public abstract int getDeviceId();
     public abstract long getEventTime();
