@@ -13,12 +13,21 @@ import java.util.Arrays;
  * bounds as a superset of the real clip.
  *
  * <p>A canvas made with {@link #Canvas()} or {@link #Canvas(Bitmap)} draws into its bitmap (or
- * nowhere): it records into a list of its own and replays it over the pixels after each draw or
- * restore at save count 1, so the bitmap is current whenever the app's drawing is balanced.
- * Draws inside a save are flushed by the restore that returns to save count 1.
+ * nowhere): it records into a list of its own and replays the pending ops over the pixels in one
+ * native call only when something observes them (a pixel read, a copy, the bitmap drawn
+ * elsewhere, see {@link Bitmap#syncPending}), when the canvas is re-targeted, or when the list
+ * grows past {@link #FLUSH_BYTES}. The live save/clip/matrix state is kept as a log of ops
+ * ({@link #mLog}) and re-recorded at the head of the next batch, so clips (paths, differences)
+ * stay exact across batches. A layer open across a flush continues as a plain save.
+ *
+ * <p>Ops lock {@link #mLock}: the target bitmap for a bitmap canvas, so one thread may draw
+ * while another reads the pixels; the canvas itself otherwise (never contended).
  */
 public class Canvas {
     public static final int ALL_SAVE_FLAG = 31;
+
+    /** A bitmap canvas flushes once its pending list is this large, observed or not. */
+    private static final int FLUSH_BYTES = 256 * 1024;
 
     private final DisplayList mList;
     private int mWidth;
@@ -37,6 +46,16 @@ public class Canvas {
     /** Draws go to {@link #mBitmap} (or nowhere), not into a frame's list. */
     private final boolean mDirect;
     private Bitmap mBitmap;
+    private Object mLock = this;
+    /** The list holds draws not yet replayed into {@link #mBitmap}. */
+    private boolean mPending;
+    /**
+     * Bitmap canvases: ops that rebuild the live state from identity and no clip ({@code
+     * SET_MATRIX} + {@code SAVE} per save level, {@code SET_MATRIX} + the clip op per clip), in
+     * {@link DisplayList} format; {@link #mLogAt} is its length at each save level.
+     */
+    private java.nio.ByteBuffer mLog;
+    private int[] mLogAt;
 
     /** A canvas recording into {@code list}; created once per list by {@link DisplayList}. */
     @Internal
@@ -49,6 +68,8 @@ public class Canvas {
     public Canvas() {
         mList = new DisplayList(this);
         mDirect = true;
+        mLog = java.nio.ByteBuffer.allocate(256).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        mLogAt = new int[8];
         beginList(0, 0);
     }
 
@@ -69,42 +90,92 @@ public class Canvas {
             bitmap.checkDrawable();
             mDensity = bitmap.getDensity();
         }
-        mBitmap = bitmap;
-        mList.reset();
-        beginList(bitmap == null ? 0 : bitmap.getWidth(), bitmap == null ? 0 : bitmap.getHeight());
-    }
-
-    /** After a draw or restore: a bitmap canvas back at save count 1 flushes to its pixels. */
-    private void drawn() {
-        if (mDirect && mSaveCount == 1) {
+        synchronized (mLock) {
             flush();
         }
+        mBitmap = bitmap;
+        mLock = bitmap == null ? this : bitmap;
+        synchronized (mLock) {
+            mList.reset();
+            beginList(bitmap == null ? 0 : bitmap.getWidth(),
+                    bitmap == null ? 0 : bitmap.getHeight());
+        }
     }
 
-    // ponytail: one replay per top-level draw; batch until a Bitmap pixel read if bitmap
-    // canvases get hot (needs a flush hook in Bitmap's read paths).
-    private void flush() {
+    /** After a draw: a bitmap canvas now has pending ops for its bitmap. Lock held. */
+    private void drawn() {
+        if (mDirect) {
+            if (!mPending && mBitmap != null) {
+                mPending = true;
+                mBitmap.addWriter(this);
+            }
+            if (mList.size() > FLUSH_BYTES) {
+                flush();
+            }
+        }
+    }
+
+    /**
+     * Replays the pending ops into the bitmap, then restarts the list with the live state.
+     * {@link #mLock} held.
+     */
+    void flush() {
         DisplayList dl = mList;
-        if (mBitmap != null) {
-            dl.replayInto(mBitmap);
+        Bitmap target = mBitmap;
+        if (mPending) {
+            mPending = false;
+            target.dropWriter(this);
+            if (!target.isRecycled()) {
+                dl.replayInto(target);
+                target.touched();
+            }
         }
         dl.reset();
-        // Each replay starts unclipped at identity: carry the clip (its device bounds; path
-        // clips widen to their bounds) and matrix over to the next batch.
-        if (mClipL > 0 || mClipT > 0 || mClipR < mWidth || mClipB < mHeight) {
-            dl.op(Op.CLIP_RECT, 0, 20);
-            dl.f(mClipL);
-            dl.f(mClipT);
-            dl.f(mClipR);
-            dl.f(mClipB);
-            dl.i(1);
+        int n = mLog.position();
+        if (n > 0) {
+            dl.ensure(n);
+            dl.buffer().put(mLog.array(), 0, n);
         }
-        float[] m = mMatrix;
-        if (m[0] != 1 || m[1] != 0 || m[2] != 0 || m[3] != 0 || m[4] != 1 || m[5] != 0
-                || m[6] != 0 || m[7] != 0 || m[8] != 1) {
+        if (!isIdentity(mMatrix)) {
             dl.op(Op.SET_MATRIX, 0, 36);
-            dl.floats(m, 0, 9);
+            dl.floats(mMatrix, 0, 9);
         }
+    }
+
+    /** Drops the pending ops (the bitmap is being recycled). {@link #mLock} held. */
+    void discard() {
+        mPending = false;
+        mList.reset();
+        beginList(mWidth, mHeight);
+    }
+
+    /** Bitmap canvases: appends {@code SET_MATRIX} (the current matrix) to the state log. */
+    private void logMatrix(int extra) {
+        java.nio.ByteBuffer log = mLog;
+        if (log.remaining() < 40 + extra) {
+            mLog = log = java.nio.ByteBuffer.allocate(Math.max(log.capacity() * 2,
+                    log.position() + 40 + extra)).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    .put(log.array(), 0, log.position());
+        }
+        log.putInt(Op.SET_MATRIX);
+        for (float v : mMatrix) {
+            log.putFloat(v);
+        }
+    }
+
+    /** Bitmap canvases: logs the clip op recorded at list bytes {@code [from, size())}. */
+    private void logClip(int from) {
+        if (mDirect) {
+            int n = mList.size() - from;
+            logMatrix(n);
+            mList.buffer().get(from, mLog.array(), mLog.position(), n);
+            mLog.position(mLog.position() + n);
+        }
+    }
+
+    private static boolean isIdentity(float[] m) {
+        return m[0] == 1 && m[1] == 0 && m[2] == 0 && m[3] == 0 && m[4] == 1 && m[5] == 0
+                && m[6] == 0 && m[7] == 0 && m[8] == 1;
     }
 
     /** Resets the state for a new recording of {@code width x height}. */
@@ -113,6 +184,9 @@ public class Canvas {
         mWidth = width;
         mHeight = height;
         mSaveCount = 1;
+        if (mDirect) {
+            mLog.clear();
+        }
         resetMatrix(mMatrix);
         mClipL = 0;
         mClipT = 0;
@@ -147,9 +221,11 @@ public class Canvas {
     // ---- save stack ----
 
     public int save() {
-        push();
-        mList.op(Op.SAVE, 0, 0);
-        return mSaveCount - 1;
+        synchronized (mLock) {
+            push();
+            mList.op(Op.SAVE, 0, 0);
+            return mSaveCount - 1;
+        }
     }
 
     public int saveLayer(RectF bounds, Paint paint) {
@@ -195,58 +271,64 @@ public class Canvas {
     }
 
     private int layer(boolean hasBounds, float l, float t, float r, float b, Paint paint) {
-        int slot = paint == null ? 0 : slot(paint) + 1;
-        push();
-        if (hasBounds) {
-            clipDevice(l, t, r, b, true);
+        synchronized (mLock) {
+            int slot = paint == null ? 0 : slot(paint) + 1;
+            push();
+            if (hasBounds) {
+                clipDevice(l, t, r, b, true);
+            }
+            DisplayList dl = mList;
+            dl.op(Op.SAVE_LAYER, slot, 20);
+            dl.f(l);
+            dl.f(t);
+            dl.f(r);
+            dl.f(b);
+            dl.i(hasBounds ? 1 : 0);
+            return mSaveCount - 1;
         }
-        DisplayList dl = mList;
-        dl.op(Op.SAVE_LAYER, slot, 20);
-        dl.f(l);
-        dl.f(t);
-        dl.f(r);
-        dl.f(b);
-        dl.i(hasBounds ? 1 : 0);
-        return mSaveCount - 1;
     }
 
     private int layerAlpha(boolean hasBounds, float l, float t, float r, float b, int alpha) {
-        push();
-        if (hasBounds) {
-            clipDevice(l, t, r, b, true);
+        synchronized (mLock) {
+            push();
+            if (hasBounds) {
+                clipDevice(l, t, r, b, true);
+            }
+            DisplayList dl = mList;
+            dl.op(Op.SAVE_LAYER_ALPHA, 0, 24);
+            dl.f(l);
+            dl.f(t);
+            dl.f(r);
+            dl.f(b);
+            dl.i(hasBounds ? 1 : 0);
+            dl.i(Math.min(Math.max(alpha, 0), 255));
+            return mSaveCount - 1;
         }
-        DisplayList dl = mList;
-        dl.op(Op.SAVE_LAYER_ALPHA, 0, 24);
-        dl.f(l);
-        dl.f(t);
-        dl.f(r);
-        dl.f(b);
-        dl.i(hasBounds ? 1 : 0);
-        dl.i(Math.min(Math.max(alpha, 0), 255));
-        return mSaveCount - 1;
     }
 
     public void restore() {
-        if (mSaveCount <= 1) {
-            throw new IllegalStateException("Underflow in restore - more restores than saves");
+        synchronized (mLock) {
+            if (mSaveCount <= 1) {
+                throw new IllegalStateException("Underflow in restore - more restores than saves");
+            }
+            pop(mSaveCount - 1);
+            mList.op(Op.RESTORE, 0, 0);
         }
-        pop(mSaveCount - 1);
-        mList.op(Op.RESTORE, 0, 0);
-        drawn();
     }
 
     public void restoreToCount(int saveCount) {
-        if (saveCount < 1) {
-            throw new IllegalArgumentException(
-                    "Underflow in restoreToCount - more restores than saves");
+        synchronized (mLock) {
+            if (saveCount < 1) {
+                throw new IllegalArgumentException(
+                        "Underflow in restoreToCount - more restores than saves");
+            }
+            if (saveCount >= mSaveCount) {
+                return;
+            }
+            pop(saveCount);
+            mList.op(Op.RESTORE_TO_COUNT, 0, 4);
+            mList.i(saveCount);
         }
-        if (saveCount >= mSaveCount) {
-            return;
-        }
-        pop(saveCount);
-        mList.op(Op.RESTORE_TO_COUNT, 0, 4);
-        mList.i(saveCount);
-        drawn();
     }
 
     public int getSaveCount() {
@@ -263,6 +345,14 @@ public class Canvas {
         mStack[at + 10] = mClipT;
         mStack[at + 11] = mClipR;
         mStack[at + 12] = mClipB;
+        if (mDirect) {
+            if (mSaveCount > mLogAt.length) {
+                mLogAt = Arrays.copyOf(mLogAt, mLogAt.length * 2);
+            }
+            mLogAt[mSaveCount - 1] = mLog.position();
+            logMatrix(4);
+            mLog.putInt(Op.SAVE);
+        }
         mSaveCount++;
     }
 
@@ -275,39 +365,46 @@ public class Canvas {
         mClipR = mStack[at + 11];
         mClipB = mStack[at + 12];
         mSaveCount = saveCount;
+        if (mDirect) {
+            mLog.position(mLogAt[saveCount - 1]);
+        }
     }
 
     // ---- matrix ----
 
     public void translate(float dx, float dy) {
-        if (dx == 0 && dy == 0) {
-            return;
+        synchronized (mLock) {
+            if (dx == 0 && dy == 0) {
+                return;
+            }
+            float[] m = mMatrix;
+            m[2] += m[0] * dx + m[1] * dy;
+            m[5] += m[3] * dx + m[4] * dy;
+            m[8] += m[6] * dx + m[7] * dy;
+            DisplayList dl = mList;
+            dl.op(Op.TRANSLATE, 0, 8);
+            dl.f(dx);
+            dl.f(dy);
         }
-        float[] m = mMatrix;
-        m[2] += m[0] * dx + m[1] * dy;
-        m[5] += m[3] * dx + m[4] * dy;
-        m[8] += m[6] * dx + m[7] * dy;
-        DisplayList dl = mList;
-        dl.op(Op.TRANSLATE, 0, 8);
-        dl.f(dx);
-        dl.f(dy);
     }
 
     public void scale(float sx, float sy) {
-        if (sx == 1 && sy == 1) {
-            return;
+        synchronized (mLock) {
+            if (sx == 1 && sy == 1) {
+                return;
+            }
+            float[] m = mMatrix;
+            m[0] *= sx;
+            m[3] *= sx;
+            m[6] *= sx;
+            m[1] *= sy;
+            m[4] *= sy;
+            m[7] *= sy;
+            DisplayList dl = mList;
+            dl.op(Op.SCALE, 0, 8);
+            dl.f(sx);
+            dl.f(sy);
         }
-        float[] m = mMatrix;
-        m[0] *= sx;
-        m[3] *= sx;
-        m[6] *= sx;
-        m[1] *= sy;
-        m[4] *= sy;
-        m[7] *= sy;
-        DisplayList dl = mList;
-        dl.op(Op.SCALE, 0, 8);
-        dl.f(sx);
-        dl.f(sy);
     }
 
     public final void scale(float sx, float sy, float px, float py) {
@@ -320,15 +417,17 @@ public class Canvas {
     }
 
     public void rotate(float degrees) {
-        if (degrees == 0) {
-            return;
+        synchronized (mLock) {
+            if (degrees == 0) {
+                return;
+            }
+            double r = Math.toRadians(degrees);
+            float c = (float) Math.cos(r), s = (float) Math.sin(r);
+            preConcat(c, -s, 0, s, c, 0);
+            DisplayList dl = mList;
+            dl.op(Op.ROTATE, 0, 4);
+            dl.f(degrees);
         }
-        double r = Math.toRadians(degrees);
-        float c = (float) Math.cos(r), s = (float) Math.sin(r);
-        preConcat(c, -s, 0, s, c, 0);
-        DisplayList dl = mList;
-        dl.op(Op.ROTATE, 0, 4);
-        dl.f(degrees);
     }
 
     public final void rotate(float degrees, float px, float py) {
@@ -341,33 +440,39 @@ public class Canvas {
     }
 
     public void skew(float sx, float sy) {
-        if (sx == 0 && sy == 0) {
-            return;
+        synchronized (mLock) {
+            if (sx == 0 && sy == 0) {
+                return;
+            }
+            preConcat(1, sx, 0, sy, 1, 0);
+            DisplayList dl = mList;
+            dl.op(Op.SKEW, 0, 8);
+            dl.f(sx);
+            dl.f(sy);
         }
-        preConcat(1, sx, 0, sy, 1, 0);
-        DisplayList dl = mList;
-        dl.op(Op.SKEW, 0, 8);
-        dl.f(sx);
-        dl.f(sy);
     }
 
     public void concat(Matrix matrix) {
-        if (matrix == null || matrix.isIdentity()) {
-            return;
+        synchronized (mLock) {
+            if (matrix == null || matrix.isIdentity()) {
+                return;
+            }
+            Matrix.multiply(mMatrix, matrix.mValues, mMatrix);
+            DisplayList dl = mList;
+            dl.op(Op.CONCAT, 0, 36);
+            dl.floats(matrix.mValues, 0, 9);
         }
-        Matrix.multiply(mMatrix, matrix.mValues, mMatrix);
-        DisplayList dl = mList;
-        dl.op(Op.CONCAT, 0, 36);
-        dl.floats(matrix.mValues, 0, 9);
     }
 
     /** Replaces the matrix (relative to the list's origin, as in a RenderNode). */
     public void setMatrix(Matrix matrix) {
-        float[] v = matrix == null ? Matrix.IDENTITY_MATRIX.mValues : matrix.mValues;
-        System.arraycopy(v, 0, mMatrix, 0, 9);
-        DisplayList dl = mList;
-        dl.op(Op.SET_MATRIX, 0, 36);
-        dl.floats(v, 0, 9);
+        synchronized (mLock) {
+            float[] v = matrix == null ? Matrix.IDENTITY_MATRIX.mValues : matrix.mValues;
+            System.arraycopy(v, 0, mMatrix, 0, 9);
+            DisplayList dl = mList;
+            dl.op(Op.SET_MATRIX, 0, 36);
+            dl.floats(v, 0, 9);
+        }
     }
 
     public void getMatrix(Matrix ctm) {
@@ -455,29 +560,37 @@ public class Canvas {
     }
 
     private boolean clipPath(Path path, boolean intersect) {
-        if (intersect && !path.isInverseFillType()) {
-            float[] b = path.bounds(mTmp);
-            clipDevice(b[0], b[1], b[2], b[3], false);
+        synchronized (mLock) {
+            if (intersect && !path.isInverseFillType()) {
+                float[] b = path.bounds(mTmp);
+                clipDevice(b[0], b[1], b[2], b[3], false);
+            }
+            DisplayList dl = mList;
+            int from = dl.size();
+            dl.op(Op.CLIP_PATH, 0, 4);
+            dl.i(intersect ? 1 : 0);
+            path.write(dl);
+            logClip(from);
+            return !clipEmpty();
         }
-        DisplayList dl = mList;
-        dl.op(Op.CLIP_PATH, 0, 4);
-        dl.i(intersect ? 1 : 0);
-        path.write(dl);
-        return !clipEmpty();
     }
 
     private boolean clip(float l, float t, float r, float b, boolean intersect) {
-        if (intersect) {
-            clipDevice(l, t, r, b, true);
+        synchronized (mLock) {
+            if (intersect) {
+                clipDevice(l, t, r, b, true);
+            }
+            DisplayList dl = mList;
+            int from = dl.size();
+            dl.op(Op.CLIP_RECT, 0, 20);
+            dl.f(l);
+            dl.f(t);
+            dl.f(r);
+            dl.f(b);
+            dl.i(intersect ? 1 : 0);
+            logClip(from);
+            return !clipEmpty();
         }
-        DisplayList dl = mList;
-        dl.op(Op.CLIP_RECT, 0, 20);
-        dl.f(l);
-        dl.f(t);
-        dl.f(r);
-        dl.f(b);
-        dl.i(intersect ? 1 : 0);
-        return !clipEmpty();
     }
 
     private static boolean intersect(Region.Op op) {
@@ -608,17 +721,21 @@ public class Canvas {
     }
 
     private void color(int color, BlendMode mode) {
-        DisplayList dl = mList;
-        dl.op(Op.DRAW_COLOR, 0, 8);
-        dl.i(color);
-        dl.i(mode.ordinal());
-        drawn();
+        synchronized (mLock) {
+            DisplayList dl = mList;
+            dl.op(Op.DRAW_COLOR, 0, 8);
+            dl.i(color);
+            dl.i(mode.ordinal());
+            drawn();
+        }
     }
 
     public void drawPaint(Paint paint) {
-        int s = slot(paint);
-        mList.op(Op.DRAW_PAINT, s, 0);
-        drawn();
+        synchronized (mLock) {
+            int s = slot(paint);
+            mList.op(Op.DRAW_PAINT, s, 0);
+            drawn();
+        }
     }
 
     // ---- shapes ----
@@ -644,14 +761,16 @@ public class Canvas {
     }
 
     private void rect(int op, float l, float t, float r, float b, Paint paint) {
-        int s = slot(paint);
-        DisplayList dl = mList;
-        dl.op(op, s, 16);
-        dl.f(l);
-        dl.f(t);
-        dl.f(r);
-        dl.f(b);
-        drawn();
+        synchronized (mLock) {
+            int s = slot(paint);
+            DisplayList dl = mList;
+            dl.op(op, s, 16);
+            dl.f(l);
+            dl.f(t);
+            dl.f(r);
+            dl.f(b);
+            drawn();
+        }
     }
 
     public void drawRoundRect(RectF rect, float rx, float ry, Paint paint) {
@@ -660,26 +779,30 @@ public class Canvas {
 
     public void drawRoundRect(float left, float top, float right, float bottom, float rx,
             float ry, Paint paint) {
-        int s = slot(paint);
-        DisplayList dl = mList;
-        dl.op(Op.DRAW_RRECT, s, 24);
-        dl.f(left);
-        dl.f(top);
-        dl.f(right);
-        dl.f(bottom);
-        dl.f(rx);
-        dl.f(ry);
-        drawn();
+        synchronized (mLock) {
+            int s = slot(paint);
+            DisplayList dl = mList;
+            dl.op(Op.DRAW_RRECT, s, 24);
+            dl.f(left);
+            dl.f(top);
+            dl.f(right);
+            dl.f(bottom);
+            dl.f(rx);
+            dl.f(ry);
+            drawn();
+        }
     }
 
     public void drawCircle(float cx, float cy, float radius, Paint paint) {
-        int s = slot(paint);
-        DisplayList dl = mList;
-        dl.op(Op.DRAW_CIRCLE, s, 12);
-        dl.f(cx);
-        dl.f(cy);
-        dl.f(radius);
-        drawn();
+        synchronized (mLock) {
+            int s = slot(paint);
+            DisplayList dl = mList;
+            dl.op(Op.DRAW_CIRCLE, s, 12);
+            dl.f(cx);
+            dl.f(cy);
+            dl.f(radius);
+            drawn();
+        }
     }
 
     public void drawArc(RectF oval, float startAngle, float sweepAngle, boolean useCenter,
@@ -690,28 +813,32 @@ public class Canvas {
 
     public void drawArc(float left, float top, float right, float bottom, float startAngle,
             float sweepAngle, boolean useCenter, Paint paint) {
-        int s = slot(paint);
-        DisplayList dl = mList;
-        dl.op(Op.DRAW_ARC, s, 28);
-        dl.f(left);
-        dl.f(top);
-        dl.f(right);
-        dl.f(bottom);
-        dl.f(startAngle);
-        dl.f(sweepAngle);
-        dl.i(useCenter ? 1 : 0);
-        drawn();
+        synchronized (mLock) {
+            int s = slot(paint);
+            DisplayList dl = mList;
+            dl.op(Op.DRAW_ARC, s, 28);
+            dl.f(left);
+            dl.f(top);
+            dl.f(right);
+            dl.f(bottom);
+            dl.f(startAngle);
+            dl.f(sweepAngle);
+            dl.i(useCenter ? 1 : 0);
+            drawn();
+        }
     }
 
     public void drawLine(float startX, float startY, float stopX, float stopY, Paint paint) {
-        int s = slot(paint);
-        DisplayList dl = mList;
-        dl.op(Op.DRAW_LINE, s, 16);
-        dl.f(startX);
-        dl.f(startY);
-        dl.f(stopX);
-        dl.f(stopY);
-        drawn();
+        synchronized (mLock) {
+            int s = slot(paint);
+            DisplayList dl = mList;
+            dl.op(Op.DRAW_LINE, s, 16);
+            dl.f(startX);
+            dl.f(startY);
+            dl.f(stopX);
+            dl.f(stopY);
+            drawn();
+        }
     }
 
     /** {@code count} floats from {@code offset}, each 4 a line. */
@@ -736,37 +863,43 @@ public class Canvas {
     }
 
     private void points(int mode, float[] pts, int offset, int n, Paint paint) {
-        if ((offset | n | (pts.length - offset - n)) < 0) {
-            throw new ArrayIndexOutOfBoundsException();
+        synchronized (mLock) {
+            if ((offset | n | (pts.length - offset - n)) < 0) {
+                throw new ArrayIndexOutOfBoundsException();
+            }
+            if (n == 0) {
+                return;
+            }
+            int s = slot(paint);
+            DisplayList dl = mList;
+            dl.op(Op.DRAW_POINTS, s, 8 + 4 * n);
+            dl.i(mode);
+            dl.i(n);
+            dl.floats(pts, offset, n);
+            drawn();
         }
-        if (n == 0) {
-            return;
-        }
-        int s = slot(paint);
-        DisplayList dl = mList;
-        dl.op(Op.DRAW_POINTS, s, 8 + 4 * n);
-        dl.i(mode);
-        dl.i(n);
-        dl.floats(pts, offset, n);
-        drawn();
     }
 
     public void drawPath(Path path, Paint paint) {
-        int s = slot(paint);
-        mList.op(Op.DRAW_PATH, s, 0);
-        path.write(mList);
-        drawn();
+        synchronized (mLock) {
+            int s = slot(paint);
+            mList.op(Op.DRAW_PATH, s, 0);
+            path.write(mList);
+            drawn();
+        }
     }
 
     // ---- text ----
 
     public void drawText(char[] text, int index, int count, float x, float y, Paint paint) {
-        if ((index | count | (text.length - index - count)) < 0) {
-            throw new IndexOutOfBoundsException();
+        synchronized (mLock) {
+            if ((index | count | (text.length - index - count)) < 0) {
+                throw new IndexOutOfBoundsException();
+            }
+            DisplayList dl = textOp(count, x, y, Paint.BIDI_DEFAULT_LTR, paint);
+            dl.chars(text, index, count);
+            drawn();
         }
-        DisplayList dl = textOp(count, x, y, Paint.BIDI_DEFAULT_LTR, paint);
-        dl.chars(text, index, count);
-        drawn();
     }
 
     public void drawText(String text, float x, float y, Paint paint) {
@@ -778,36 +911,42 @@ public class Canvas {
     }
 
     public void drawText(CharSequence text, int start, int end, float x, float y, Paint paint) {
-        if ((start | end | (end - start) | (text.length() - end)) < 0) {
-            throw new IndexOutOfBoundsException();
+        synchronized (mLock) {
+            if ((start | end | (end - start) | (text.length() - end)) < 0) {
+                throw new IndexOutOfBoundsException();
+            }
+            DisplayList dl = textOp(end - start, x, y, Paint.BIDI_DEFAULT_LTR, paint);
+            dl.chars(text, start, end - start);
+            drawn();
         }
-        DisplayList dl = textOp(end - start, x, y, Paint.BIDI_DEFAULT_LTR, paint);
-        dl.chars(text, start, end - start);
-        drawn();
     }
 
     /** Draws one directional run; the context range is not used for shaping. */
     public void drawTextRun(char[] text, int index, int count, int contextIndex,
             int contextCount, float x, float y, boolean isRtl, Paint paint) {
-        if ((index | count | (text.length - index - count)) < 0) {
-            throw new IndexOutOfBoundsException();
+        synchronized (mLock) {
+            if ((index | count | (text.length - index - count)) < 0) {
+                throw new IndexOutOfBoundsException();
+            }
+            DisplayList dl = textOp(count, x, y,
+                    isRtl ? Paint.BIDI_FORCE_RTL : Paint.BIDI_FORCE_LTR, paint);
+            dl.chars(text, index, count);
+            drawn();
         }
-        DisplayList dl = textOp(count, x, y, isRtl ? Paint.BIDI_FORCE_RTL : Paint.BIDI_FORCE_LTR,
-                paint);
-        dl.chars(text, index, count);
-        drawn();
     }
 
     /** Draws one directional run; the context range is not used for shaping. */
     public void drawTextRun(CharSequence text, int start, int end, int contextStart,
             int contextEnd, float x, float y, boolean isRtl, Paint paint) {
-        if ((start | end | (end - start) | (text.length() - end)) < 0) {
-            throw new IndexOutOfBoundsException();
+        synchronized (mLock) {
+            if ((start | end | (end - start) | (text.length() - end)) < 0) {
+                throw new IndexOutOfBoundsException();
+            }
+            DisplayList dl = textOp(end - start, x, y,
+                    isRtl ? Paint.BIDI_FORCE_RTL : Paint.BIDI_FORCE_LTR, paint);
+            dl.chars(text, start, end - start);
+            drawn();
         }
-        DisplayList dl = textOp(end - start, x, y,
-                isRtl ? Paint.BIDI_FORCE_RTL : Paint.BIDI_FORCE_LTR, paint);
-        dl.chars(text, start, end - start);
-        drawn();
     }
 
     private DisplayList textOp(int n, float x, float y, int bidi, Paint paint) {
@@ -870,21 +1009,23 @@ public class Canvas {
 
     private void image(Bitmap bitmap, float sl, float st, float sr, float sb, float dl, float dt,
             float dr, float db, Paint paint) {
-        bitmap.checkDrawable();
-        DisplayList list = mList;
-        int s = paint == null ? 0 : slot(paint) + 1;
-        int obj = list.object(bitmap);
-        list.op(Op.DRAW_IMAGE_RECT, s, 36);
-        list.i(obj);
-        list.f(sl);
-        list.f(st);
-        list.f(sr);
-        list.f(sb);
-        list.f(dl);
-        list.f(dt);
-        list.f(dr);
-        list.f(db);
-        drawn();
+        synchronized (mLock) {
+            bitmap.checkDrawable();
+            DisplayList list = mList;
+            int s = paint == null ? 0 : slot(paint) + 1;
+            int obj = list.object(bitmap);
+            list.op(Op.DRAW_IMAGE_RECT, s, 36);
+            list.i(obj);
+            list.f(sl);
+            list.f(st);
+            list.f(sr);
+            list.f(sb);
+            list.f(dl);
+            list.f(dt);
+            list.f(dr);
+            list.f(db);
+            drawn();
+        }
     }
 
     public void drawPatch(NinePatch patch, Rect dst, Paint paint) {
@@ -903,20 +1044,22 @@ public class Canvas {
     @Internal
     public void drawLattice(Bitmap bitmap, int[] divs, int nx, int ny, float l, float t, float r,
             float b, Paint paint) {
-        bitmap.checkDrawable();
-        DisplayList dl = mList;
-        int s = paint == null ? 0 : slot(paint) + 1;
-        int obj = dl.object(bitmap);
-        dl.op(Op.DRAW_IMAGE_LATTICE, s, 28 + 4 * (nx + ny));
-        dl.i(obj);
-        dl.i(nx);
-        dl.i(ny);
-        dl.f(l);
-        dl.f(t);
-        dl.f(r);
-        dl.f(b);
-        dl.ints(divs, nx + ny);
-        drawn();
+        synchronized (mLock) {
+            bitmap.checkDrawable();
+            DisplayList dl = mList;
+            int s = paint == null ? 0 : slot(paint) + 1;
+            int obj = dl.object(bitmap);
+            dl.op(Op.DRAW_IMAGE_LATTICE, s, 28 + 4 * (nx + ny));
+            dl.i(obj);
+            dl.i(nx);
+            dl.i(ny);
+            dl.f(l);
+            dl.f(t);
+            dl.f(r);
+            dl.f(b);
+            dl.ints(divs, nx + ny);
+            drawn();
+        }
     }
 
     // ---- paints ----

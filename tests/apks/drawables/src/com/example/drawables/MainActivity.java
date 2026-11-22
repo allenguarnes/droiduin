@@ -137,6 +137,19 @@ public class MainActivity extends Activity {
                 + " pixel12=" + hex(px[6]) + " bytes=" + bm.getByteCount());
         c.drawBitmap(bm, null, new Rect(290, 0, 330, 40), null);
 
+        // A bitmap canvas drawn as a source with its draws still pending: the replay flushes
+        // them, including the ones made after the frame recorded the bitmap.
+        Bitmap batched = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888);
+        Canvas bc = new Canvas(batched);
+        android.graphics.Paint bp = new android.graphics.Paint();
+        bp.setColor(0xFFFF0000);
+        for (int i = 0; i < 100; i++) {
+            bc.drawRect(0, 0, 10, 10, bp);
+        }
+        c.drawBitmap(batched, 390, 0, null);
+        bp.setColor(0xFF00FF00);
+        bc.drawRect(5, 0, 10, 10, bp);
+
         // <bitmap tileMode="repeat">: a 2x2 checker through a BitmapShader.
         Drawable tiles = getDrawable(R.drawable.tiles);
         tiles.setBounds(340, 0, 380, 40);
@@ -204,6 +217,8 @@ public class MainActivity extends Activity {
         probe(png, "patch far corner", 278, 18);
         probe(png, "bitmap 0,0", 295, 5);
         probe(png, "bitmap 1,2", 305, 25);
+        probe(png, "canvas bitmap drawn", 392, 5);
+        probe(png, "canvas bitmap later", 397, 5);
         probe(png, "tiles 0,0", 340, 0);
         probe(png, "tiles 1,0", 341, 0);
         probe(png, "tiles 1,1", 341, 1);

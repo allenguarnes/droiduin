@@ -14,6 +14,7 @@ public final class Debug {
      * @throws java.io.UncheckedIOException if the file cannot be written
      */
     public static void renderPng(DisplayList list, int width, int height, String path) {
+        list.syncObjects();
         synchronized (DisplayList.HANDLE_LOCK) {
             int n = list.fillHandles();
             nRenderPng(list.buffer(), list.size(), list.handles(), n, width, height, path);
@@ -22,6 +23,7 @@ public final class Debug {
 
     /** Mean nanoseconds of {@code iterations} raster replays of {@code list} (after one warm-up). */
     public static long rasterReplayNanos(DisplayList list, int width, int height, int iterations) {
+        list.syncObjects();
         synchronized (DisplayList.HANDLE_LOCK) {
             int n = list.fillHandles();
             return nRasterReplayNanos(list.buffer(), list.size(), list.handles(), n, width,

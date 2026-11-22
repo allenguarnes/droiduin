@@ -91,6 +91,7 @@ public final class DisplayList {
 
     /** Replays the recording over the pixels of {@code target}, without clearing them. */
     public void replayInto(Bitmap target) {
+        syncObjects();
         synchronized (HANDLE_LOCK) {
             target.checkDrawable();
             int n = fillHandles();
@@ -124,9 +125,20 @@ public final class DisplayList {
      * @throws IllegalArgumentException if the buffer is malformed
      */
     public long recordPicture() {
+        syncObjects();
         synchronized (HANDLE_LOCK) {
             int n = fillHandles();
             return nRecordPicture(mBuf, mBuf.position(), mHandles, n, mWidth, mHeight);
+        }
+    }
+
+    /**
+     * Flushes bitmap canvases' pending draws into the object table's bitmaps before a replay reads
+     * them. Call without {@link #HANDLE_LOCK} held.
+     */
+    public void syncObjects() {
+        for (int i = 0; i < mObjectCount; i++) {
+            mObjects[i].syncPending();
         }
     }
 

@@ -210,6 +210,7 @@ public class MainActivity extends Activity {
         audio();
         canvas();
         compat();
+        canvasBatch();
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
 
@@ -1077,6 +1078,99 @@ public class MainActivity extends Activity {
 
         sb.append(" crashHandler=").append(Thread.getDefaultUncaughtExceptionHandler() != null);
         Log.d(TAG, sb.toString());
+    /**
+     * Bitmap canvases batch their draws until the pixels are read: many draws then a read, a
+     * path clip and a difference clip that stay exact across reads (also inside a save), the
+     * generation id, a worker thread drawing while this one reads. Times a 500-op draw + read.
+     */
+    private void canvasBatch() {
+        Bitmap bm = Bitmap.createBitmap(25, 20, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bm);
+        Paint p = new Paint();
+        long best = Long.MAX_VALUE;
+        int last = 0;
+        for (int rep = 0; rep < 30; rep++) {
+            long t0 = System.nanoTime();
+            for (int i = 0; i < 500; i++) {
+                p.setColor(0xff000000 | i);
+                c.drawRect(i % 25, i / 25, i % 25 + 1, i / 25 + 1, p);
+            }
+            last = bm.getPixel(24, 19);
+            best = Math.min(best, System.nanoTime() - t0);
+        }
+        String many = Integer.toHexString(bm.getPixel(0, 0)) + "," + Integer.toHexString(last);
+
+        Bitmap clip = Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888);
+        clip.eraseColor(0xffffffff);
+        int gen0 = clip.getGenerationId();
+        Canvas cc = new Canvas(clip);
+        android.graphics.Path circle = new android.graphics.Path();
+        circle.addCircle(10, 10, 8, android.graphics.Path.Direction.CW);
+        cc.clipPath(circle);
+        cc.clipOutRect(9, 9, 11, 11);
+        p.setColor(0xffff0000);
+        for (int i = 0; i < 50; i++) {
+            cc.drawPaint(p);
+        }
+        int genPending = clip.getGenerationId();
+        String first = Integer.toHexString(clip.getPixel(3, 3)) + ","
+                + Integer.toHexString(clip.getPixel(10, 10)) + ","
+                + Integer.toHexString(clip.getPixel(10, 5));
+        int gen1 = clip.getGenerationId();
+        cc.save();
+        cc.translate(1, 0);
+        cc.clipRect(0, 0, 10, 20);
+        p.setColor(0xff0000ff);
+        cc.drawPaint(p);
+        String inSave = Integer.toHexString(clip.getPixel(3, 3)) + ","
+                + Integer.toHexString(clip.getPixel(6, 10));
+        cc.drawPaint(p);
+        cc.restore();
+        p.setColor(0xff00ff00);
+        cc.drawPaint(p);
+        String after = Integer.toHexString(clip.getPixel(3, 3)) + ","
+                + Integer.toHexString(clip.getPixel(10, 10)) + ","
+                + Integer.toHexString(clip.getPixel(14, 10));
+
+        final Bitmap shared = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
+        final Canvas wc = new Canvas(shared);
+        final int[] errors = {0};
+        Thread worker = new Thread(() -> {
+            Paint wp = new Paint();
+            for (int i = 0; i < 2000; i++) {
+                wp.setColor(0xff000000 | (i & 0xff));
+                wc.save();
+                wc.clipRect(0, 0, 4, 8);
+                wc.drawRect(0, 0, 8, 8, wp);
+                wc.restore();
+            }
+            wp.setColor(0xff123456);
+            wc.drawPaint(wp);
+        });
+        worker.start();
+        int reads = 0;
+        while (worker.isAlive()) {
+            try {
+                int px = shared.getPixel(6, 0);
+                if (px != 0 && px != 0xff123456) {
+                    errors[0]++;
+                }
+            } catch (RuntimeException e) {
+                errors[0]++;
+            }
+            reads++;
+        }
+        try {
+            worker.join();
+        } catch (InterruptedException e) {
+            throw new RuntimeException(e);
+        }
+        Log.d(TAG, "canvas batch many=" + many + " clip=" + first + " inSave=" + inSave
+                + " after=" + after + " gen pending=" + (genPending == gen0) + " flushed="
+                + (gen1 != gen0) + " worker=" + Integer.toHexString(shared.getPixel(1, 1))
+                + "," + Integer.toHexString(shared.getPixel(6, 1)) + " errors=" + errors[0]);
+        Log.i(TAG, "canvas batch 500 ops + read " + best / 1000 + " us (best of 30), worker reads "
+                + reads);
     }
 
     // ---- shortcuts ----

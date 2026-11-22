@@ -74,6 +74,9 @@ public final class Bitmap implements android.os.Parcelable {
     private int mListGeneration;
     private int mListIndex;
 
+    /** The canvas with draws not yet replayed into these pixels; guarded by {@code this}. */
+    private Canvas mWriter;
+
     private Bitmap(long handle, int width, int height, Config config, boolean mutable,
             boolean hasAlpha, int density, int chunkLength) {
         mReleaser = new Releaser(handle);
@@ -157,8 +160,40 @@ public final class Bitmap implements android.os.Parcelable {
         }
     }
 
-    private void touched() {
+    void touched() {
         mGenerationId++;
+    }
+
+    /**
+     * {@code canvas} has pending draws for these pixels; another canvas's pending draws are
+     * flushed first so the order holds. Called with {@code this} locked.
+     */
+    void addWriter(Canvas canvas) {
+        if (mWriter != null && mWriter != canvas) {
+            mWriter.flush();
+        }
+        mWriter = canvas;
+    }
+
+    /** Called with {@code this} locked by a canvas about to replay its pending draws. */
+    void dropWriter(Canvas canvas) {
+        if (mWriter == canvas) {
+            mWriter = null;
+        }
+    }
+
+    /**
+     * Replays a bitmap canvas's pending draws into these pixels. Every path that reads the pixels
+     * calls this first, outside {@link DisplayList#HANDLE_LOCK} (lock order: bitmap, then
+     * handles).
+     */
+    @Internal
+    public void syncPending() {
+        synchronized (this) {
+            if (mWriter != null) {
+                mWriter.flush();
+            }
+        }
     }
 
     private static Bitmap wrapNew(long handle, int width, int height, Config config,
@@ -287,6 +322,7 @@ public final class Bitmap implements android.os.Parcelable {
             return src;
         }
         long h;
+        src.syncPending();
         synchronized (DisplayList.HANDLE_LOCK) {
             src.checkRecycled("Can't call createScaledBitmap on a recycled bitmap");
             h = nCopy(src.mReleaser.handle, dstWidth, dstHeight, filter);
@@ -297,6 +333,7 @@ public final class Bitmap implements android.os.Parcelable {
     /** Copies to ARGB_8888 whatever {@code config} asks (HARDWARE included). */
     public Bitmap copy(Config config, boolean isMutable) {
         long h;
+        syncPending();
         synchronized (DisplayList.HANDLE_LOCK) {
             checkRecycled("Can't copy a recycled bitmap");
             h = nCopy(mReleaser.handle, mWidth, mHeight, false);
@@ -366,6 +403,12 @@ public final class Bitmap implements android.os.Parcelable {
     }
 
     public void recycle() {
+        synchronized (this) {
+            if (mWriter != null) {
+                mWriter.discard();
+                mWriter = null;
+            }
+        }
         mReleaser.run();
         mChunk = null;
     }
@@ -482,6 +525,7 @@ public final class Bitmap implements android.os.Parcelable {
     }
 
     public int getPixel(int x, int y) {
+        syncPending();
         synchronized (DisplayList.HANDLE_LOCK) {
             checkRecycled("Can't call getPixel() on a recycled bitmap");
             checkXY(x, y);
@@ -491,6 +535,7 @@ public final class Bitmap implements android.os.Parcelable {
 
     public void getPixels(int[] pixels, int offset, int stride, int x, int y, int width,
             int height) {
+        syncPending();
         synchronized (DisplayList.HANDLE_LOCK) {
             checkRecycled("Can't call getPixels() on a recycled bitmap");
             if (width == 0 || height == 0) {
@@ -502,6 +547,7 @@ public final class Bitmap implements android.os.Parcelable {
     }
 
     public void setPixel(int x, int y, int color) {
+        syncPending();
         synchronized (DisplayList.HANDLE_LOCK) {
             checkRecycled("Can't call setPixel() on a recycled bitmap");
             checkMutable();
@@ -524,6 +570,7 @@ public final class Bitmap implements android.os.Parcelable {
 
     private void setPixelsUnchecked(int[] pixels, int offset, int stride, int x, int y,
             int width, int height) {
+        syncPending();
         synchronized (DisplayList.HANDLE_LOCK) {
             nSetPixels(mReleaser.handle, pixels, offset, stride, x, y, width, height);
         }
@@ -531,6 +578,7 @@ public final class Bitmap implements android.os.Parcelable {
     }
 
     public void eraseColor(int c) {
+        syncPending();
         synchronized (DisplayList.HANDLE_LOCK) {
             checkRecycled("Can't erase a recycled bitmap");
             checkMutable();
