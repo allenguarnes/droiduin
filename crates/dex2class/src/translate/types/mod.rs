@@ -205,8 +205,9 @@ impl TypeTable {
 
     /// Element category of an `aget`/`aput` of `kind` on an array of type `array`.
     /// `None` when the array type is not known and the category matters (`Int`
-    /// and `Wide` kinds). On a `null` array the access always throws, so `Int`
-    /// gives INT, `Wide` gives LONG, and `Object` gives REF.
+    /// and `Wide` kinds). On a `null` array the access always throws, so the value is
+    /// every category of the kind (`Int` INT|FLOAT, `Wide` LONG|DOUBLE): that keeps the
+    /// result monotone as `null` joins into an array type during inference.
     fn elem_cat(&self, dex: &Dex, array: RefType, kind: MemberKind) -> Option<u8> {
         use MemberKind as K;
         match (kind, array) {
@@ -215,8 +216,8 @@ impl TypeTable {
                 Some(cat_of_bytes(&self.bytes(dex, t)[1..]))
             }
             (K::Object, _) => Some(REF),
-            (K::Wide, RefType::Null) => Some(LONG),
-            (_, RefType::Null) => Some(INT),
+            (K::Wide, RefType::Null) => Some(WIDE),
+            (_, RefType::Null) => Some(INT | FLOAT),
             _ => None,
         }
     }
