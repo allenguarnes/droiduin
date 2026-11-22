@@ -163,10 +163,12 @@ fi
 
 # Back callbacks: Escape goes to the PRIORITY_OVERLAY callback (an animation callback: started,
 # then invoked), then to the default one, each unregistering itself; the third Escape reaches
-# onBackPressed, which finishes the Activity.
+# onBackPressed, which finishes the Activity. The Activity opts in to back callbacks
+# (enableOnBackInvokedCallback), so the views see the release of a press a callback took as
+# canceled and onBackPressed does not run for it.
 blog=$root/back.log
 cat > "$root/back-steps" <<'EOF'
-wait-log "^D/Back: view dispatcher same=true$" 30000
+wait-log "^D/Back: view dispatcher same=true group=true$" 30000
 key Escape
 wait-log "^D/Back: invoked high$"
 key Escape
@@ -185,7 +187,10 @@ target/debug/wl-inject --log "$blog" --script "$root/back-steps" -- \
 got=$(grep '^D/Back: ' "$blog" | sed 's/^D\/Back: //' | grep -v '^view dispatcher')
 want='started high edge=2
 invoked high
+keyUp canceled=true
 invoked low
+keyUp canceled=true
+keyUp canceled=false
 onBackPressed'
 if [ "$got" != "$want" ]; then
     echo "FAIL: back callbacks: got" >&2

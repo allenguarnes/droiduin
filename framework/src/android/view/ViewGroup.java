@@ -2291,7 +2291,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         throw new droiduin.NotImplemented("android.view.ViewGroup#endViewTransition(android.view.View)");
     }
     public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcherForChild(android.view.View p0, android.view.View p1) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#findOnBackInvokedDispatcherForChild(android.view.View,android.view.View)");
+        // AOSP: walk up to the window, whose root returns its dispatcher.
+        ViewParent parent = getParent();
+        return parent != null ? parent.findOnBackInvokedDispatcherForChild(this, p1) : null;
     }
     protected int getChildDrawingOrder(int p0, int p1) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#getChildDrawingOrder(int,int)");

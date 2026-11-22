@@ -16,10 +16,71 @@ import java.io.File;
  * intent filters, and the providers, services and receivers ({@link #components}), with the
  * {@code <meta-data>} of each component.
  */
-final class ManifestInfo {
+public final class ManifestInfo {
     private static final String TAG = "ManifestInfo";
 
+    /** {@code android:enableOnBackInvokedCallback}: the application's, then per activity. */
+    private static boolean sBackCallbackApp;
+    private static java.util.HashMap<String, Boolean> sBackCallbackActivities;
+
     private ManifestInfo() {}
+
+    /**
+     * Whether Back in {@code context}'s window goes only to {@code OnBackInvokedCallback}s
+     * (AOSP {@code WindowOnBackInvokedDispatcher.isOnBackInvokedCallbackEnabled}): the
+     * activity's {@code android:enableOnBackInvokedCallback} if it sets one, else the
+     * application's (default false at API 35). The manifest is read once per process.
+     */
+    public static synchronized boolean backCallbackEnabled(android.content.Context context) {
+        if (sBackCallbackActivities == null) {
+            sBackCallbackActivities = new java.util.HashMap<>();
+            String pkg = context.getPackageName();
+            try (XmlResourceParser p = context.getAssets()
+                    .openXmlResourceParser("AndroidManifest.xml")) {
+                int type;
+                while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
+                    if (type != XmlPullParser.START_TAG) {
+                        continue;
+                    }
+                    boolean app = p.getName().equals("application");
+                    if (!app && !p.getName().equals("activity")) {
+                        continue;
+                    }
+                    String name = null;
+                    Boolean enabled = null;
+                    for (int i = 0; i < p.getAttributeCount(); i++) {
+                        switch (p.getAttributeNameResource(i)) {
+                            case android.R.attr.name -> name = className(pkg,
+                                    p.getAttributeValue(i));
+                            case android.R.attr.enableOnBackInvokedCallback ->
+                                    enabled = p.getAttributeBooleanValue(i, false);
+                            default -> { }
+                        }
+                    }
+                    if (enabled != null) {
+                        if (app) {
+                            sBackCallbackApp = enabled;
+                        } else if (name != null) {
+                            sBackCallbackActivities.put(name, enabled);
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Cannot read the manifest of " + pkg + ": " + e);
+            }
+        }
+        while (context instanceof android.content.ContextWrapper w
+                && !(context instanceof android.app.Activity)) {
+            context = w.getBaseContext();
+        }
+        if (context instanceof android.app.Activity a) {
+            Boolean enabled = sBackCallbackActivities.get(a.getComponentName().getClassName());
+            if (enabled != null) {
+                return enabled;
+            }
+        }
+        return sBackCallbackApp;
+    }
 
     static ApplicationInfo read(Resources res, String packageName, String apkPath,
             File dataDir) {

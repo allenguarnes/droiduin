@@ -136,10 +136,22 @@ public class MainActivity extends Activity {
         content.post(new Runnable() {
             @Override
             public void run() {
+                View button = findViewById(R.id.button);
                 Log.d("Back", "view dispatcher same="
-                        + (findViewById(R.id.button).findOnBackInvokedDispatcher() == d));
+                        + (button.findOnBackInvokedDispatcher() == d) + " group="
+                        + (((android.view.ViewGroup) button.getParent())
+                                .findOnBackInvokedDispatcherForChild(button, button) == d));
             }
         });
+    }
+
+    /** Opted in to back callbacks: a press a callback took reaches the views canceled. */
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK && System.getProperty("interactive.back") != null) {
+            Log.d("Back", "keyUp canceled=" + event.isCanceled());
+        }
+        return super.onKeyUp(keyCode, event);
     }
 
     @Override

@@ -82,6 +82,8 @@ public final class ViewRoot implements ViewParent {
     private boolean mBackFallback;
     /** The window's back callbacks (Activity and Dialog windows); null for other windows. */
     private BackDispatcher mBackDispatcher;
+    /** The app opted in to {@code OnBackInvokedCallback}s for this window; null until asked. */
+    private Boolean mBackCallbacksOnly;
     private ArrayList<View> mLayoutRequesters;
 
     /** A root for {@code view}, sized {@code width} x {@code height} px until told otherwise. */
@@ -472,7 +474,8 @@ public final class ViewRoot implements ViewParent {
      * arrows and tab move focus. An unhandled Escape is delivered again as Back with
      * {@code FLAG_FALLBACK} (the {@code ESCAPE -> fallback BACK} of Android's key character
      * map), so apps can use Escape and it still closes the ones that don't. Back, either way,
-     * goes to the window's {@link BackDispatcher} instead while it has a callback.
+     * goes to the window's {@link BackDispatcher} instead while it has a callback; see
+     * {@link #dispatchBack}.
      */
     /** AOSP ViewPostImeInputStage: an unhandled Ctrl chord is tried as a key shortcut. */
     private boolean dispatchShortcut(KeyEvent event) {
@@ -488,8 +491,8 @@ public final class ViewRoot implements ViewParent {
         if (checkForLeavingTouchModeAndConsume(event)) {
             return true;
         }
-        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && dispatchBackToCallbacks(event)) {
-            return true;
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            return dispatchBack(event);
         }
         final boolean handled = mView.dispatchKeyEvent(event) || dispatchShortcut(event)
                 || performFocusNavigation(event);
@@ -517,11 +520,30 @@ public final class ViewRoot implements ViewParent {
                 KeyEvent.KEYCODE_BACK, event.getRepeatCount(), event.getMetaState(),
                 event.getDeviceId(), event.getScanCode(),
                 event.getFlags() | KeyEvent.FLAG_FALLBACK, event.getSource());
-        return dispatchBackToCallbacks(back) || mView.dispatchKeyEvent(back) || handled;
+        return dispatchBack(back) || handled;
     }
 
-    private boolean dispatchBackToCallbacks(KeyEvent event) {
-        return mBackDispatcher != null && mBackDispatcher.dispatchBackKey(event);
+    /**
+     * A Back key event: to the top {@code OnBackInvokedCallback} if the window has one, else
+     * down the key path ({@code onKeyDown}/{@code onKeyUp}, {@code onBackPressed}). For a
+     * window whose app opted in ({@code android:enableOnBackInvokedCallback}), the views still
+     * see a press that went to a callback, with its release canceled, so the key path never
+     * acts on it (AOSP {@code ViewRootImpl.doOnBackKeyEvent}). Without a callback, the key path
+     * stands in for the system's default callback (finish the Activity, cancel the Dialog).
+     */
+    private boolean dispatchBack(KeyEvent event) {
+        if (mBackDispatcher == null || !mBackDispatcher.dispatchBackKey(event)) {
+            return mView.dispatchKeyEvent(event);
+        }
+        if (mBackCallbacksOnly == null) {
+            mBackCallbacksOnly = droiduin.app.ManifestInfo.backCallbackEnabled(mView.getContext());
+        }
+        if (mBackCallbacksOnly) {
+            mView.dispatchKeyEvent(event.getAction() == KeyEvent.ACTION_UP
+                    ? KeyEvent.changeFlags(event, event.getFlags() | KeyEvent.FLAG_CANCELED)
+                    : event);
+        }
+        return true;
     }
 
     /** Set by the Activity or Dialog that owns this window. */
