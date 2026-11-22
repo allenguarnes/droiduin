@@ -537,6 +537,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private int mNextFocusRightId = NO_ID;
     private int mNextFocusUpId = NO_ID;
     private int mNextFocusForwardId = NO_ID;
+    private int mNextClusterForwardId = NO_ID;
     private boolean mHapticFeedbackEnabled = true;
     private boolean mSoundEffectsEnabled = true;
     private boolean mDrawingCacheEnabled = false;
@@ -3341,8 +3342,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
     public void addExtraDataToAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo p0, String p1, android.os.Bundle p2) {
     }
-    public void addKeyboardNavigationClusters(java.util.Collection<android.view.View> p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.View#addKeyboardNavigationClusters(java.util.Collection,int)");
+    public void addKeyboardNavigationClusters(java.util.Collection<android.view.View> views, int direction) {
+        if (isKeyboardNavigationCluster() && hasFocusable()) {
+            views.add(this);
+        }
     }
     public void addOnUnhandledKeyEventListener(android.view.View.OnUnhandledKeyEventListener p0) {
 
@@ -3756,8 +3759,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public boolean getFitsSystemWindows() {
         return mFitsSystemWindows;
     }
-    public java.util.ArrayList<android.view.View> getFocusables(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#getFocusables(int)");
+    public java.util.ArrayList<android.view.View> getFocusables(int direction) {
+        java.util.ArrayList<View> result = new java.util.ArrayList<>(24);
+        addFocusables(result, direction);
+        return result;
     }
     public int getForegroundGravity() {
         throw new droiduin.NotImplemented("android.view.View#getForegroundGravity()");
@@ -3854,7 +3859,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mMatrix;
     }
     public int getNextClusterForwardId() {
-        throw new droiduin.NotImplemented("android.view.View#getNextClusterForwardId()");
+        return mNextClusterForwardId;
     }
     public int getNextFocusDownId() {
         return mNextFocusDownId;
@@ -4053,8 +4058,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         p0.set(0, 0, top.getWidth(), top.getHeight());
         p0.offset(-ai.windowLeft, -ai.windowTop);
     }
+    /** Focusability is never "auto" here, so explicit and plain focusability agree. */
     public boolean hasExplicitFocusable() {
-        throw new droiduin.NotImplemented("android.view.View#hasExplicitFocusable()");
+        return hasFocusable();
     }
     public boolean hasNestedScrollingParent() {
         return false;
@@ -4186,8 +4192,14 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public boolean isVisibleToUserForAutofill(int p0) {
         throw new droiduin.NotImplemented("android.view.View#isVisibleToUserForAutofill(int)");
     }
-    public android.view.View keyboardNavigationClusterSearch(android.view.View p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.View#keyboardNavigationClusterSearch(android.view.View,int)");
+    // ponytail: no cluster navigation yet (FocusFinder lacks it), so the search ends at the
+    // top of the view tree with no cluster; walk the tree's clusters there when it lands.
+    public android.view.View keyboardNavigationClusterSearch(android.view.View currentCluster, int direction) {
+        if (isKeyboardNavigationCluster()) {
+            currentCluster = this;
+        }
+        return mParent instanceof View parent
+                ? parent.keyboardNavigationClusterSearch(currentCluster, direction) : null;
     }
     protected void onAnimationEnd() {
         mPrivateFlags &= ~PFLAG_ANIMATION_STARTED;
@@ -4382,8 +4394,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             mParent.requestFitSystemWindows();
         }
     }
+    /** AOSP: leaves touch mode (as the window's ensureTouchMode(false)), then takes focus. */
     public final boolean requestFocusFromTouch() {
-        throw new droiduin.NotImplemented("android.view.View#requestFocusFromTouch()");
+        if (mAttachInfo != null && mAttachInfo.inTouchMode) {
+            mAttachInfo.inTouchMode = false;
+            mAttachInfo.treeObserver.dispatchOnTouchModeChanged(false);
+        }
+        return requestFocus(View.FOCUS_DOWN);
     }
     public void requestPointerCapture() {
         throw new droiduin.NotImplemented("android.view.View#requestPointerCapture()");
@@ -4404,7 +4421,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#resetPivot()");
     }
     public boolean restoreDefaultFocus() {
-        throw new droiduin.NotImplemented("android.view.View#restoreDefaultFocus()");
+        return requestFocus(View.FOCUS_DOWN);
     }
     public void restoreHierarchyState(android.util.SparseArray<android.os.Parcelable> p0) {
         dispatchRestoreInstanceState(p0);
@@ -4729,8 +4746,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setNestedScrollingEnabled(boolean p0) {
         mNestedScrollingEnabled = p0;
     }
-    public void setNextClusterForwardId(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setNextClusterForwardId(int)");
+    public void setNextClusterForwardId(int nextClusterForwardId) {
+        mNextClusterForwardId = nextClusterForwardId;
     }
     public void setNextFocusDownId(int p0) {
         mNextFocusDownId = p0;

@@ -89,6 +89,27 @@ public class MainActivity extends Activity {
             }
         });
         setContentView(text);
+        final TextView view = text;
+        final boolean[] touchModeChange = new boolean[1];
+        text.getViewTreeObserver().addOnTouchModeChangeListener(
+                new android.view.ViewTreeObserver.OnTouchModeChangeListener() {
+                    @Override
+                    public void onTouchModeChanged(boolean isInTouchMode) {
+                        touchModeChange[0] = !isInTouchMode;
+                    }
+                });
+        text.post(new Runnable() {
+            @Override
+            public void run() {
+                boolean before = view.isInTouchMode();
+                boolean took = view.requestFocusFromTouch();
+                Log.d("Select", "fromTouch touchMode=" + before + "," + view.isInTouchMode()
+                        + " took=" + took + " focused=" + view.isFocused() + " listener="
+                        + touchModeChange[0] + " focusables="
+                        + view.getRootView().getFocusables(View.FOCUS_FORWARD).size()
+                        + " explicit=" + view.hasExplicitFocusable());
+            }
+        });
     }
 
     /**

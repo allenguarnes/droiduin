@@ -6,7 +6,8 @@
 # (BACK) finishing the Activity so the app and cage exit 0 with no message sent to the quit Looper.
 # A second run checks the clipboard against cage's Wayland selection (see the phase below), a
 # third clicks links (ClickableSpan, autoLink URL), a fourth checks OnBackInvokedCallbacks, a
-# fifth selects non-editable selectable text with the mouse and keys and copies it.
+# fifth selects non-editable selectable text with the mouse and keys and copies it (and
+# checks requestFocusFromTouch leaving touch mode).
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -240,4 +241,5 @@ target/debug/wl-inject --log "$slog" --script "$root/select-steps" -- \
 }
 log=$slog
 check "selectable" '^D/Select: selectable false,true focusable=true,true editable=false$'
+check "requestFocusFromTouch" '^D/Select: fromTouch touchMode=true,false took=true focused=true listener=true focusables=1 explicit=true$'
 echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text)"
