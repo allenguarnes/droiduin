@@ -1,12 +1,12 @@
 #!/bin/sh
-# Opt-in check of the PipeWire output path (not part of the gate). Starts a private PipeWire
+# Opt-in check of the PipeWire output path (not part of the gate, which runs tests/framework/*.sh). Starts a private PipeWire
 # daemon whose sockets live under target/ (no D-Bus, no devices: a dummy driver and a null
 # sink), stands in for the session manager by configuring and linking the app's stream nodes
 # to that sink, and runs the audio test APK's bench mode (-J-Daudio.bench=1) against it.
 # Never connects to the user's PipeWire: XDG_RUNTIME_DIR, PIPEWIRE_RUNTIME_DIR and
 # PIPEWIRE_REMOTE all point at the private daemon. Prints the bench lines (write-to-play
 # latency, audio-thread CPU idle and with 8 SoundPool voices); fails if the stream never plays.
-# usage: tests/framework/audio-pipewire.sh [--release]
+# usage: tests/audio/pipewire.sh [--release]
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none
