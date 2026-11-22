@@ -9,6 +9,8 @@
 # StrictMode policies (stored only), TextClock formats, a Toolbar and the decor action bar,
 # the display (Context.getDisplay, DisplayManager, window metrics), settings intents (hub
 # pages and desktop modules, logged with stand-in programs, nothing started headless),
+# default sounds (RingtoneManager,
+# Ringtone on the null sink),
 # the default uncaught exception handler, then a framework AsyncTaskLoader through the Activity's LoaderManager (loads off
 # the main thread, delivers on it; restart, destroy) and AsyncTask (pre-execute, progress and
 # result on the main thread in order; cancel while running). A second run crashes a thread
@@ -18,8 +20,8 @@
 # onCreate before the loader chain; keep new checks there so the async order stays stable.
 set -eu
 cd "$(dirname "$0")/../.."
-# Settings from the store only, never from the desktop running the test.
-export DROIDUIN_HOST=none
+# Settings from the store only, never from the desktop running the test; no sound out.
+export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/system/build.sh > /dev/null
@@ -54,6 +56,7 @@ D/System: clock defaults=null,null default=true zone=UTC text=true
 D/System: toolbar T/S menu=2 setActionBar=IllegalState bar=System,true
 D/System: display id=0 default=true displays=1 presentation=0 rotation=0 rate=60.0 modes=1 mode=1,true,true real=true cutout=null hdr=false,0 current=true max=true
 D/System: settings started=7/7 resolve=true
+D/System: ringtones default=content://settings/system/alarm_alert type=2 isDefault=true,false actual=true playing=true stopped=true missing=false title=sound silent=null
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true
 D/System: loader 1 finished second@background onMain=true started=true

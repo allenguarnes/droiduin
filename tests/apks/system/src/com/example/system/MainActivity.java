@@ -93,6 +93,7 @@ public class MainActivity extends Activity {
         toolbar();
         display();
         settingsIntents();
+        ringtones();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
@@ -384,6 +385,41 @@ public class MainActivity extends Activity {
         edit.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         sb.append(" editorAction=").append(actions);
         sb.append(" title=").append(getTitle());
+        Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * Default sounds resolve through RingtoneManager; a Ringtone plays through MediaPlayer (the
+     * null sink in tests), or silently when the host has no sound theme or the file is missing.
+     */
+    private void ringtones() {
+        StringBuilder sb = new StringBuilder("ringtones");
+        android.net.Uri def = android.media.RingtoneManager.getDefaultUri(
+                android.media.RingtoneManager.TYPE_ALARM);
+        sb.append(" default=").append(def)
+                .append(" type=").append(android.media.RingtoneManager.getDefaultType(
+                        android.provider.Settings.System.DEFAULT_NOTIFICATION_URI))
+                .append(" isDefault=").append(android.media.RingtoneManager.isDefault(def))
+                .append(',').append(android.media.RingtoneManager.isDefault(
+                        android.net.Uri.parse("file:///x.ogg")));
+        android.net.Uri actual = android.media.RingtoneManager.getActualDefaultRingtoneUri(this,
+                android.media.RingtoneManager.TYPE_ALARM);
+        sb.append(" actual=").append(actual == null || "file".equals(actual.getScheme()));
+        android.media.Ringtone ring = android.media.RingtoneManager.getRingtone(this, def);
+        ring.setLooping(true);
+        ring.play();
+        sb.append(" playing=").append(ring.isPlaying() == (actual != null));
+        ring.stop();
+        sb.append(" stopped=").append(!ring.isPlaying());
+        android.media.Ringtone missing = android.media.RingtoneManager.getRingtone(this,
+                android.net.Uri.parse("file:///nonexistent/sound.ogg"));
+        missing.play();
+        sb.append(" missing=").append(missing.isPlaying()).append(" title=")
+                .append(missing.getTitle(this));
+        android.media.RingtoneManager.setActualDefaultRingtoneUri(this,
+                android.media.RingtoneManager.TYPE_RINGTONE, null);
+        sb.append(" silent=").append(android.media.RingtoneManager.getActualDefaultRingtoneUri(
+                this, android.media.RingtoneManager.TYPE_RINGTONE));
         Log.d(TAG, sb.toString());
     }
 
