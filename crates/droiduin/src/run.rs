@@ -22,6 +22,8 @@
 //!   it when the VM exits, and recreates it when it no longer matches its base or class
 //!   path. Until a base exists, the JDK's default archive is the base, named explicitly so
 //!   an app archive left on top of a stale base is recreated rather than disabling CDS.
+//!   An archive captured headless (icon rendering, tests) lacks the display classes: the
+//!   first live run drops it once (marker `app.jsa.headless`) and recaptures it.
 //!
 //! The settings (`live_settings`) resolve on their own thread while the VM starts; the
 //! launcher waits for them only before handing over to the framework.
@@ -174,7 +176,16 @@ fn archive_opts(
 ) -> Result<(Vec<String>, String)> {
     let mut opts = Vec::new();
     let mut summary = String::new();
+    let marker = app.with_extension("jsa.headless");
+    if app.is_file() && !headless && marker.exists() {
+        let _ = fs::remove_file(app);
+        eprintln!("I/droiduin: CDS: the app archive was captured headless; recapturing it live");
+    }
     if !app.is_file() {
+        match headless {
+            true => fs::write(&marker, "")?,
+            false => drop(fs::remove_file(&marker)),
+        }
         summary.push_str("capturing ");
     }
     let base_path = match base {
@@ -409,3 +420,29 @@ fn exit_vm(env: &mut JNIEnv) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headless_app_archive_is_recaptured_once_live() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/droiduin-tests/app-archive");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let app = dir.join("app.jsa");
+        let summary = |headless| archive_opts(None, &app, headless, &dir).unwrap().1;
+        // Headless capture: marked. (The VM would write app.jsa at exit.)
+        assert_eq!(summary(true), "capturing app on JDK base");
+        fs::write(&app, "").unwrap();
+        assert_eq!(summary(true), "app on JDK base");
+        assert!(app.is_file());
+        // The first live run drops it and captures again, unmarked.
+        assert_eq!(summary(false), "capturing app on JDK base");
+        assert!(!app.exists() && !app.with_extension("jsa.headless").exists());
+        fs::write(&app, "").unwrap();
+        assert_eq!(summary(false), "app on JDK base");
+        assert!(app.is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
