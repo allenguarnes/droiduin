@@ -85,9 +85,16 @@ pub fn start(data_dir: &Path, deliver: fn(Event)) -> Result<(), String> {
         .current_dir()
         .ok_or("the WebView component (CEF) is not installed")?;
     std::fs::create_dir_all(data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
+    // Without the bridge socket pages still work; only addJavascriptInterface does not.
     let bridge_path = data_dir.join("bridge");
-    let server =
-        Server::listen(&bridge_path).map_err(|e| format!("{}: {e}", bridge_path.display()))?;
+    let server = Server::listen(&bridge_path)
+        .inspect_err(|e| {
+            eprintln!(
+                "webview: no JavaScript bridge: {}: {e}",
+                bridge_path.display()
+            )
+        })
+        .ok();
     let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
     let fd = theirs.as_raw_fd();
     let theirs = OwnedFd::from(theirs);
@@ -98,10 +105,12 @@ pub fn start(data_dir: &Path, deliver: fn(Event)) -> Result<(), String> {
         .arg("--data-dir")
         .arg(data_dir)
         .env("DROIDUIN_CEF_DIR", &cef)
-        .env(bridge::ENV, &bridge_path)
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DISPLAY")
         .stdin(Stdio::null());
+    if server.is_some() {
+        command.env(bridge::ENV, &bridge_path);
+    }
     // SAFETY: only an async-signal-safe fcntl between fork and exec.
     unsafe {
         command.pre_exec(move || {
@@ -125,7 +134,7 @@ pub fn start(data_dir: &Path, deliver: fn(Event)) -> Result<(), String> {
         socket: ours,
         out: Vec::with_capacity(4096),
     });
-    *BRIDGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(server);
+    *BRIDGE.lock().unwrap_or_else(|e| e.into_inner()) = server;
     Ok(())
 }
 

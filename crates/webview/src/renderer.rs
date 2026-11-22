@@ -141,7 +141,8 @@ unsafe extern "C" fn on_context_created(
     let Some(context) = (unsafe { Ref::own(context) }) else {
         return;
     };
-    let Some(view) = with(|r| r.views.get(&id).copied()) else {
+    // Without a bridge (the app said why) the page gets nothing injected.
+    let Some(view) = with(|r| r.views.get(&id).copied()).filter(|_| BROKER.get().is_some()) else {
         return;
     };
     let (dom_storage, objects) = match call(&BridgeRequest::Context { view }) {
