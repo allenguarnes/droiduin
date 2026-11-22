@@ -1,0 +1,430 @@
+package droiduin.app;
+
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.os.Handler;
+import android.os.Looper;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * The app's one task: its back stack of Activities, each driven by a {@link Launcher}. All in
+ * this process, with no activity manager: starting an Activity resolves the intent against the
+ * app's own manifest ({@link ApplicationPackageManager}), or hands it to the host
+ * ({@link HostIntents}), else throws {@link ActivityNotFoundException}, as Android does; the
+ * launch itself runs from the main loop, after the caller returns.
+ *
+ * <p>Lifecycle order is Android's. Starting B from A: A.onPause, B.onCreate/onStart/onResume,
+ * then A.onStop (and its state save). Finishing B: B.onPause, A.onRestart/onStart, A's
+ * new intents and results, A.onResume, then B.onStop/onDestroy. When the last Activity
+ * finishes, the window closes and the main loop ends.
+ *
+ * <p>Launch modes and flags: {@code standard}; {@code singleTop} and
+ * {@code FLAG_ACTIVITY_SINGLE_TOP} deliver {@code onNewIntent} to an equal top Activity;
+ * {@code singleTask}, {@code singleInstance} and {@code FLAG_ACTIVITY_CLEAR_TOP} finish the
+ * Activities above an existing instance, which gets {@code onNewIntent} (a {@code standard}
+ * one without {@code SINGLE_TOP} is finished and created again, as on Android);
+ * {@code FLAG_ACTIVITY_NEW_TASK} stays in this task; with {@code FLAG_ACTIVITY_CLEAR_TASK} it
+ * finishes every other Activity first; {@code noHistory} Activities finish once covered.
+ *
+ * <p>The task has one window ({@link droiduin.display.Window}): the resumed Activity's decor
+ * is swapped into it, so starting an Activity opens no new toplevel. Closing the window
+ * finishes the whole task.
+ */
+public final class ActivityTask {
+    /** {@code Activity.getTaskId()}: there is one task. */
+    public static final int TASK_ID = 1;
+
+    private static ActivityTask sCurrent;
+
+    private final String mPackageName;
+    private final ApplicationPackageManager mPackageManager;
+    private final droiduin.display.Window mWindow;
+    private final Looper mMainLooper;
+    private final Handler mMain;
+    /** Bottom first. Records leave it as soon as they finish, before their teardown. */
+    private final ArrayList<Launcher> mStack = new ArrayList<>();
+    private final Runnable mCloseRequest;
+
+    ActivityTask(String packageName, ApplicationPackageManager packageManager,
+            droiduin.display.Window window, Looper mainLooper) {
+        mPackageName = packageName;
+        mPackageManager = packageManager;
+        mWindow = window;
+        mMainLooper = mainLooper;
+        mMain = new Handler(mainLooper);
+        final Runnable finishAll = new Runnable() {
+            @Override
+            public void run() {
+                finish(reversed(mStack), null);
+            }
+        };
+        mCloseRequest = new Runnable() {
+            @Override
+            public void run() {
+                mMain.post(finishAll);
+            }
+        };
+        if (window != null) {
+            window.setConfigurationCallback(new Runnable() {
+                @Override
+                public void run() {
+                    Launcher top = top();
+                    if (top != null) {
+                        top.onConfigurationChanged(0);
+                    }
+                }
+            });
+        }
+        droiduin.settings.SystemSettings.setListener(
+                new droiduin.settings.SystemSettings.Listener() {
+            @Override
+            public void onSettingsChanged(boolean assets) {
+                Launcher top = top();
+                if (top != null) {
+                    top.applySettings(assets);
+                }
+            }
+        });
+        sCurrent = this;
+    }
+
+    /** Launches the task's first Activity (the launcher Activity). */
+    void start(Launcher first) {
+        mStack.add(first);
+        first.launchOrThrow();
+    }
+
+    /** What closing the window does: finish every Activity, from the loop. */
+    Runnable closeRequest() {
+        return mCloseRequest;
+    }
+
+    // ---- entry points: Activity and Context ----
+
+    /**
+     * {@code startActivity}, {@code startActivityForResult} ({@code requestCode >= 0}) and
+     * {@code startActivities} of {@code caller}, or of a non-Activity context when it is null.
+     * Resolves every intent now (throwing {@link ActivityNotFoundException}) and launches from
+     * the loop. Of several intents only the last is created; the others are created when the
+     * user goes back to them.
+     */
+    public static void startActivities(Activity caller, Intent[] intents, int requestCode) {
+        ActivityTask task = sCurrent;
+        if (task == null) {
+            throw new IllegalStateException("No activity task in this process");
+        }
+        task.start(caller, intents, requestCode);
+    }
+
+    /** {@code Activity.isTaskRoot()}: whether {@code activity} is the bottom of the task. */
+    public static boolean isTaskRoot(Activity activity) {
+        ActivityTask task = sCurrent;
+        return task != null && !task.mStack.isEmpty()
+                && task.mStack.get(0).activity() == activity;
+    }
+
+    /** {@code Activity.finishAffinity()}: finishes {@code activity} and those below it. */
+    public static void finishAffinity(final Activity activity) {
+        final ActivityTask task = sCurrent;
+        task.mMain.post(new Runnable() {
+            @Override
+            public void run() {
+                int i = task.indexOf(activity);
+                if (i >= 0) {
+                    task.finish(reversed(task.mStack.subList(0, i + 1)), task.mStack.get(i));
+                }
+            }
+        });
+    }
+
+    /** {@code Activity.finishAndRemoveTask()}: finishes every Activity. */
+    public static void finishTask(final Activity activity) {
+        final ActivityTask task = sCurrent;
+        task.mMain.post(new Runnable() {
+            @Override
+            public void run() {
+                int i = task.indexOf(activity);
+                task.finish(reversed(task.mStack), i >= 0 ? task.mStack.get(i) : null);
+            }
+        });
+    }
+
+    /** {@code Activity.finishActivity(requestCode)}: finishes what it started for a result. */
+    public static void finishActivity(final Activity caller, final int requestCode) {
+        final ActivityTask task = sCurrent;
+        task.mMain.post(new Runnable() {
+            @Override
+            public void run() {
+                ArrayList<Launcher> started = new ArrayList<>();
+                for (int i = task.mStack.size() - 1; i >= 0; i--) {
+                    Launcher r = task.mStack.get(i);
+                    if (r.mResultTo != null && r.mResultTo.activity() == caller
+                            && r.mRequestCode == requestCode) {
+                        started.add(r);
+                    }
+                }
+                task.finish(started, null);
+            }
+        });
+    }
+
+    // ---- starting ----
+
+    private void start(final Activity caller, Intent[] intents, final int requestCode) {
+        final int n = intents.length;
+        if (n == 0) {
+            throw new IllegalArgumentException("No intents");
+        }
+        final Intent[] resolved = new Intent[n];
+        final ActivityInfo[] infos = new ActivityInfo[n];
+        for (int i = 0; i < n; i++) {
+            if (intents[i] == null) {
+                throw new IllegalArgumentException("null intent at " + i);
+            }
+            Intent intent = new Intent(intents[i]);
+            if (Intent.ACTION_CHOOSER.equals(intent.getAction())) {
+                Intent target = intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
+                if (target != null) {
+                    intent = new Intent(target);
+                }
+            }
+            List<ResolveInfo> found =
+                    mPackageManager.queryOwn(intent, PackageManager.MATCH_DEFAULT_ONLY);
+            if (!found.isEmpty()) {
+                infos[i] = found.get(0).activityInfo;
+                resolved[i] = intent.setComponent(new ComponentName(mPackageName,
+                        infos[i].name));
+                continue;
+            }
+            ComponentName component = intent.getComponent();
+            if (component != null) {
+                throw new ActivityNotFoundException("Unable to find explicit activity class {"
+                        + component.flattenToShortString()
+                        + "}; have you declared this activity in your AndroidManifest.xml?");
+            }
+            if (n == 1 && HostIntents.start(intent)) {
+                if (requestCode >= 0 && caller != null) {
+                    mMain.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            cancelResult(caller, requestCode);
+                        }
+                    });
+                }
+                return;
+            }
+            throw new ActivityNotFoundException("No Activity found to handle " + intent);
+        }
+        mMain.post(new Runnable() {
+            @Override
+            public void run() {
+                launch(caller, resolved, infos, requestCode);
+            }
+        });
+    }
+
+    /** An intent the host handled has no result: the caller gets RESULT_CANCELED. */
+    private void cancelResult(Activity caller, int requestCode) {
+        int i = indexOf(caller);
+        if (i < 0) {
+            return;
+        }
+        Launcher r = mStack.get(i);
+        r.addResult(requestCode, Activity.RESULT_CANCELED, null);
+        if (r.isResumed()) {
+            r.pause();
+            r.resume();
+        }
+    }
+
+    private void launch(Activity caller, Intent[] intents, ActivityInfo[] infos,
+            int requestCode) {
+        Launcher prev = resumed();
+        int from = caller != null ? indexOf(caller) : -1;
+        Launcher resultTo = requestCode >= 0 && from >= 0 ? mStack.get(from) : null;
+        // Finished here, torn down once the new top resumed; top first.
+        ArrayList<Launcher> removed = new ArrayList<>();
+        int last = intents.length - 1;
+        Intent intent = intents[last];
+        ActivityInfo info = infos[last];
+        int flags = intents[0].getFlags();
+        if ((flags & Intent.FLAG_ACTIVITY_NEW_TASK) != 0
+                && (flags & Intent.FLAG_ACTIVITY_CLEAR_TASK) != 0) {
+            for (Launcher r : reversed(mStack)) {
+                remove(r, false);
+                removed.add(r);
+            }
+        } else if (last == 0) {
+            flags = intent.getFlags();
+            int mode = info.launchMode;
+            boolean singleTop = mode == ActivityInfo.LAUNCH_SINGLE_TOP
+                    || (flags & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0;
+            boolean clearTop = mode == ActivityInfo.LAUNCH_SINGLE_TASK
+                    || mode == ActivityInfo.LAUNCH_SINGLE_INSTANCE
+                    || (flags & Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0;
+            Launcher top = top();
+            Launcher existing = clearTop ? find(info.name) : null;
+            if (existing != null) {
+                for (int i = mStack.size() - 1; mStack.get(i) != existing; i--) {
+                    Launcher r = mStack.get(i);
+                    remove(r, false);
+                    removed.add(r);
+                }
+                if (mode != ActivityInfo.LAUNCH_MULTIPLE || singleTop) {
+                    if (prev != null && prev != existing) {
+                        prev.pause();
+                    }
+                    existing.addNewIntent(intent);
+                    if (existing == prev) {
+                        existing.pause();
+                    }
+                    existing.resume();
+                    destroy(removed);
+                    return;
+                }
+                remove(existing, false);
+                removed.add(existing);
+            } else if (singleTop && top != null && top.isActive()
+                    && info.name.equals(top.mInfo.name)) {
+                top.pause();
+                top.addNewIntent(intent);
+                top.resume();
+                return;
+            }
+        }
+        if (prev != null) {
+            prev.pause();
+        }
+        Launcher template = prev != null ? prev : !removed.isEmpty() ? removed.get(0) : top();
+        for (int i = 0; i < last; i++) {
+            mStack.add(template.create(infos[i], intents[i], null, -1));
+        }
+        Launcher record = template.create(info, intent, resultTo, requestCode);
+        mStack.add(record);
+        record.launchOrThrow();
+        if (record.isResumed() && prev != null && mStack.contains(prev)) {
+            if (prev.isNoHistory()) {
+                remove(prev, false);
+                removed.add(prev);
+            } else {
+                prev.stop();
+            }
+        }
+        destroy(removed);
+    }
+
+    // ---- finishing ----
+
+    /** Finishes {@code record}: its own {@code finish()}, run from the loop. */
+    void finish(Launcher record) {
+        ArrayList<Launcher> one = new ArrayList<>(1);
+        one.add(record);
+        finish(one, record);
+    }
+
+    /**
+     * Finishes {@code records} (top first). {@code self}, if one of them, called finish and
+     * passes its result; the others pass RESULT_CANCELED. If the top changes, the new top
+     * resumes before the finished ones stop; if none is left, the task ends.
+     */
+    private void finish(List<Launcher> records, Launcher self) {
+        Launcher oldTop = top();
+        for (Launcher r : records) {
+            if (mStack.contains(r)) {
+                remove(r, r == self);
+            }
+        }
+        if (mStack.isEmpty()) {
+            destroy(records);
+            end();
+            return;
+        }
+        Launcher newTop = top();
+        if (newTop != oldTop) {
+            if (oldTop != null) {
+                oldTop.pause();
+            }
+            newTop.resume();
+        }
+        destroy(records);
+    }
+
+    /** Takes {@code record} off the stack and queues its result for its caller. */
+    private void remove(Launcher record, boolean ownResult) {
+        mStack.remove(record);
+        Launcher to = record.mResultTo;
+        if (to == null || record.mRequestCode < 0 || !mStack.contains(to)) {
+            return;
+        }
+        Activity activity = record.activity();
+        if (ownResult && activity != null) {
+            Intent[] data = new Intent[1];
+            int code = AppAccess.get().result(activity, data);
+            to.addResult(record.mRequestCode, code, data[0]);
+        } else {
+            to.addResult(record.mRequestCode, Activity.RESULT_CANCELED, null);
+        }
+    }
+
+    private static void destroy(List<Launcher> records) {
+        for (Launcher r : records) {
+            r.destroy();
+        }
+    }
+
+    /** The last Activity is gone: close the window and end the main loop. */
+    private void end() {
+        if (mWindow != null) {
+            mWindow.close();
+        }
+        mMainLooper.quitSafely();
+    }
+
+    // ---- lookups ----
+
+    private Launcher top() {
+        return mStack.isEmpty() ? null : mStack.get(mStack.size() - 1);
+    }
+
+    private Launcher resumed() {
+        for (int i = mStack.size() - 1; i >= 0; i--) {
+            if (mStack.get(i).isResumed()) {
+                return mStack.get(i);
+            }
+        }
+        return null;
+    }
+
+    /** The topmost live record of the activity (or alias) {@code name}. */
+    private Launcher find(String name) {
+        for (int i = mStack.size() - 1; i >= 0; i--) {
+            Launcher r = mStack.get(i);
+            if (r.mInfo.name.equals(name)) {
+                return r;
+            }
+        }
+        return null;
+    }
+
+    private int indexOf(Activity activity) {
+        for (int i = 0; i < mStack.size(); i++) {
+            if (mStack.get(i).activity() == activity) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static ArrayList<Launcher> reversed(List<Launcher> list) {
+        ArrayList<Launcher> out = new ArrayList<>(list);
+        java.util.Collections.reverse(out);
+        return out;
+    }
+}

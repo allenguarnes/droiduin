@@ -82,4 +82,32 @@ public abstract class AppAccess {
 
     /** Destroys a relaunched Activity; returns its {@code onRetainNonConfigurationInstance}. */
     public abstract Object performDestroyForRelaunch(Activity activity);
+
+    /** {@code onPause}, with the super-call check and lifecycle callbacks. */
+    public abstract void performPause(Activity activity);
+
+    /**
+     * {@code onStop}, with the super-call check and lifecycle callbacks, then (unless the
+     * Activity is finishing) {@code onSaveInstanceState}, as from API 28.
+     */
+    public abstract void performStop(Activity activity);
+
+    /** {@code onRestart} then {@code onStart}, for a stopped Activity coming back. */
+    public abstract void performRestart(Activity activity);
+
+    /** {@code onNewIntent}, before the Activity resumes. */
+    public abstract void performNewIntent(Activity activity, Intent intent);
+
+    /** {@code onActivityResult}, before the Activity resumes. */
+    public abstract void performActivityResult(Activity activity, int requestCode,
+            int resultCode, Intent data);
+
+    /** The result {@code setResult} last set: the code, and its data in {@code data[0]}. */
+    public abstract int result(Activity activity, Intent[] data);
+
+    /** Marks an Activity the task removes as finishing, without calling {@code finish()}. */
+    public abstract void setFinishing(Activity activity);
+
+    /** What {@code getCallingActivity} returns: the Activity that wants a result, or null. */
+    public abstract void setCallingActivity(Activity activity, ComponentName caller);
 }

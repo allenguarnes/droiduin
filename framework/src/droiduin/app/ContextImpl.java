@@ -15,8 +15,6 @@ import java.io.File;
  * {@link droiduin.NotImplemented}.
  */
 public final class ContextImpl extends Context {
-    private static final android.content.pm.PackageManager PACKAGE_MANAGER =
-            new ApplicationPackageManager();
     private final String mPackageName;
     private final String mApkPath;
     private final File mDataDir;
@@ -118,6 +116,28 @@ public final class ContextImpl extends Context {
                 mApplicationInfo = ManifestInfo.read(get(), packageName, mApkPath, dataDir);
             }
             return mApplicationInfo;
+        }
+
+        private java.util.List<ManifestInfo.ActivityEntry> mActivities;
+        private ApplicationPackageManager mPackageManager;
+
+        /** The app's activities and activity aliases, read from its manifest on first use. */
+        synchronized java.util.List<ManifestInfo.ActivityEntry> activities(String packageName,
+                File dataDir) {
+            if (mActivities == null) {
+                mActivities = ManifestInfo.activities(get(),
+                        applicationInfo(packageName, dataDir));
+            }
+            return mActivities;
+        }
+
+        /** The app's package manager, shared by all its contexts. */
+        synchronized ApplicationPackageManager packageManager(String packageName,
+                File dataDir) {
+            if (mPackageManager == null) {
+                mPackageManager = new ApplicationPackageManager(this, packageName, dataDir);
+            }
+            return mPackageManager;
         }
 
         private final java.util.HashMap<android.content.res.Configuration,
@@ -439,7 +459,7 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.pm.PackageManager getPackageManager() {
-        return PACKAGE_MANAGER;
+        return mResources.packageManager(mPackageName, mDataDir);
     }
 
     @Override
@@ -713,22 +733,23 @@ public final class ContextImpl extends Context {
 
     @Override
     public void startActivities(android.content.Intent[] p0) {
-        throw new droiduin.NotImplemented("android.content.Context#startActivities(android.content.Intent[])");
+        startActivities(p0, null);
     }
 
     @Override
     public void startActivities(android.content.Intent[] p0, android.os.Bundle p1) {
-        throw new droiduin.NotImplemented("android.content.Context#startActivities(android.content.Intent[],android.os.Bundle)");
+        // Android asks a non-Activity context for FLAG_ACTIVITY_NEW_TASK; there is one task.
+        ActivityTask.startActivities(null, p0, -1);
     }
 
     @Override
     public void startActivity(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.content.Context#startActivity(android.content.Intent)");
+        startActivity(p0, null);
     }
 
     @Override
     public void startActivity(android.content.Intent p0, android.os.Bundle p1) {
-        throw new droiduin.NotImplemented("android.content.Context#startActivity(android.content.Intent,android.os.Bundle)");
+        startActivities(new android.content.Intent[] {p0}, p1);
     }
 
     @Override

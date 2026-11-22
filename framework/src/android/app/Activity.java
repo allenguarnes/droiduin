@@ -97,20 +97,23 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
             mFinishRequest.run();
         }
     }
-    public void finishActivity(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#finishActivity(int)");
+    public void finishActivity(int requestCode) {
+        droiduin.app.ActivityTask.finishActivity(this, requestCode);
     }
     @Deprecated public void finishActivityFromChild(android.app.Activity p0, int p1) {
         throw new droiduin.NotImplemented("android.app.Activity#finishActivityFromChild(android.app.Activity,int)");
     }
     public void finishAffinity() {
-        finish();
+        if (mCallingActivity != null) {
+            throw new IllegalStateException("Can not be called to deliver a result");
+        }
+        droiduin.app.ActivityTask.finishAffinity(this);
     }
     public void finishAfterTransition() {
         finish();
     }
     public void finishAndRemoveTask() {
-        finish();
+        droiduin.app.ActivityTask.finishTask(this);
     }
     @Deprecated public void finishFromChild(android.app.Activity p0) {
         throw new droiduin.NotImplemented("android.app.Activity#finishFromChild(android.app.Activity)");
@@ -126,10 +129,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#getCaller()");
     }
     public android.content.ComponentName getCallingActivity() {
-        return null;
+        return mCallingActivity;
     }
     public String getCallingPackage() {
-        return null;
+        return mCallingActivity != null ? mCallingActivity.getPackageName() : null;
     }
     public int getChangingConfigurations() {
         return mConfigChangeFlags;
@@ -216,7 +219,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#getSplashScreen()");
     }
     public int getTaskId() {
-        throw new droiduin.NotImplemented("android.app.Activity#getTaskId()");
+        return droiduin.app.ActivityTask.TASK_ID;
     }
     public final CharSequence getTitle() {
         return mTitle;
@@ -274,7 +277,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#isLocalVoiceInteractionSupported()");
     }
     public boolean isTaskRoot() {
-        return true;
+        return droiduin.app.ActivityTask.isTaskRoot(this);
     }
     public boolean isVoiceInteraction() {
         throw new droiduin.NotImplemented("android.app.Activity#isVoiceInteraction()");
@@ -303,11 +306,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void onActivityReenter(int p0, android.content.Intent p1) {
         throw new droiduin.NotImplemented("android.app.Activity#onActivityReenter(int,android.content.Intent)");
     }
-    protected void onActivityResult(int p0, int p1, android.content.Intent p2) {
-        throw new droiduin.NotImplemented("android.app.Activity#onActivityResult(int,int,android.content.Intent)");
+    protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
     }
-    public void onActivityResult(int p0, int p1, android.content.Intent p2, android.app.ComponentCaller p3) {
-        throw new droiduin.NotImplemented("android.app.Activity#onActivityResult(int,int,android.content.Intent,android.app.ComponentCaller)");
+    public void onActivityResult(int requestCode, int resultCode, android.content.Intent data, android.app.ComponentCaller caller) {
+        onActivityResult(requestCode, resultCode, data);
     }
     @Deprecated public void onAttachFragment(android.app.Fragment p0) {
         throw new droiduin.NotImplemented("android.app.Activity#onAttachFragment(android.app.Fragment)");
@@ -440,11 +442,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     @Deprecated public boolean onNavigateUpFromChild(android.app.Activity p0) {
         throw new droiduin.NotImplemented("android.app.Activity#onNavigateUpFromChild(android.app.Activity)");
     }
-    protected void onNewIntent(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onNewIntent(android.content.Intent)");
+    protected void onNewIntent(android.content.Intent intent) {
     }
-    public void onNewIntent(android.content.Intent p0, android.app.ComponentCaller p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onNewIntent(android.content.Intent,android.app.ComponentCaller)");
+    public void onNewIntent(android.content.Intent intent, android.app.ComponentCaller caller) {
+        onNewIntent(intent);
     }
     public boolean onOptionsItemSelected(android.view.MenuItem p0) {
         throw new droiduin.NotImplemented("android.app.Activity#onOptionsItemSelected(android.view.MenuItem)");
@@ -835,11 +836,28 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public android.view.ActionMode startActionMode(android.view.ActionMode.Callback p0, int p1) {
         throw new droiduin.NotImplemented("android.app.Activity#startActionMode(android.view.ActionMode.Callback,int)");
     }
-    public void startActivityForResult(android.content.Intent p0, int p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#startActivityForResult(android.content.Intent,int)");
+    public void startActivityForResult(android.content.Intent intent, int requestCode) {
+        startActivityForResult(intent, requestCode, null);
     }
-    public void startActivityForResult(android.content.Intent p0, int p1, android.os.Bundle p2) {
-        throw new droiduin.NotImplemented("android.app.Activity#startActivityForResult(android.content.Intent,int,android.os.Bundle)");
+    public void startActivityForResult(android.content.Intent intent, int requestCode, android.os.Bundle options) {
+        droiduin.app.ActivityTask.startActivities(this, new android.content.Intent[] {intent},
+                requestCode);
+    }
+    @Override
+    public void startActivity(android.content.Intent intent) {
+        startActivity(intent, null);
+    }
+    @Override
+    public void startActivity(android.content.Intent intent, android.os.Bundle options) {
+        startActivityForResult(intent, -1, options);
+    }
+    @Override
+    public void startActivities(android.content.Intent[] intents) {
+        startActivities(intents, null);
+    }
+    @Override
+    public void startActivities(android.content.Intent[] intents, android.os.Bundle options) {
+        droiduin.app.ActivityTask.startActivities(this, intents, -1);
     }
     @Deprecated public void startActivityFromChild(android.app.Activity p0, android.content.Intent p1, int p2) {
         throw new droiduin.NotImplemented("android.app.Activity#startActivityFromChild(android.app.Activity,android.content.Intent,int)");
@@ -945,6 +963,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private int mTitleColor;
     private int mResultCode = RESULT_CANCELED;
     private android.content.Intent mResultData;
+    /** The Activity that started this one for a result, or null. */
+    private android.content.ComponentName mCallingActivity;
     private final java.util.ArrayList<Application.ActivityLifecycleCallbacks> mActivityLifecycleCallbacks =
             new java.util.ArrayList<>();
 
@@ -992,6 +1012,14 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mFragments.dispatchState(FragmentManagerImpl.STARTED);
         mStarted = true;
         dispatch(POST_STARTED, null);
+    }
+
+    /** AOSP performRestart: onRestart, then onStart through performStart. */
+    final void performRestart() {
+        mCalled = false;
+        onRestart();
+        checkCalled("onRestart()");
+        performStart();
     }
 
     final void performPostCreate(android.os.Bundle icicle) {
@@ -1259,6 +1287,54 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         @Override
         public Object performDestroyForRelaunch(Activity activity) {
             return activity.performDestroyForRelaunch();
+        }
+
+        @Override
+        public void performPause(Activity activity) {
+            activity.performPause();
+        }
+
+        @Override
+        public void performStop(Activity activity) {
+            activity.performStop();
+            if (!activity.mFinished) {
+                activity.performSaveInstanceState();
+            }
+        }
+
+        @Override
+        public void performRestart(Activity activity) {
+            activity.performRestart();
+        }
+
+        @Override
+        public void performNewIntent(Activity activity, android.content.Intent intent) {
+            activity.onNewIntent(intent);
+        }
+
+        @Override
+        public void performActivityResult(Activity activity, int requestCode, int resultCode,
+                android.content.Intent data) {
+            activity.onActivityResult(requestCode, resultCode, data);
+        }
+
+        @Override
+        public int result(Activity activity, android.content.Intent[] data) {
+            synchronized (activity) {
+                data[0] = activity.mResultData;
+                return activity.mResultCode;
+            }
+        }
+
+        @Override
+        public void setFinishing(Activity activity) {
+            activity.mFinished = true;
+        }
+
+        @Override
+        public void setCallingActivity(Activity activity,
+                android.content.ComponentName caller) {
+            activity.mCallingActivity = caller;
         }
     }
 }

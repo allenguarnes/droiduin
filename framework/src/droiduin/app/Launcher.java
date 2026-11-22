@@ -13,7 +13,12 @@ import java.io.File;
 /**
  * Runs one app in this process: the main thread becomes the main Looper, then the Application
  * and the launcher Activity are created and driven to resumed, and the loop runs until the
- * Activity finishes. There is no ActivityThread or system server: this class is both.
+ * app's {@link ActivityTask} is empty. There is no ActivityThread or system server: this class
+ * and the task are both.
+ *
+ * <p>Each Launcher instance drives one Activity of the task through its lifecycle: launch,
+ * pause, stop, restart and resume, relaunch on configuration changes, destroy, and the new
+ * intents and results it gets before resuming. The task decides when.
  *
  * <p>Called by {@code droiduin run} with the arguments {@code <package> <activity-class>
  * <apk-path> <data-dir> <application-class> <theme> <label> <classes-jar>}: class names fully
@@ -49,9 +54,36 @@ public final class Launcher {
             new android.content.res.Configuration();
     private Activity mActivity;
 
+    private final ActivityTask mTask;
+    final android.content.pm.ActivityInfo mInfo;
+    private final Intent mIntent;
+    /** The record that started this one for a result ({@code mRequestCode}), or null. */
+    final Launcher mResultTo;
+    final int mRequestCode;
+    /** Lifecycle state: one of the {@code STATE_*} below. */
+    private int mState = STATE_NEW;
+    /** {@code recreate()} or a configuration change while not resumed: relaunch on resume. */
+    private boolean mRelaunchOnResume;
+    /** Delivered just before the Activity next resumes: new intents, then results. */
+    private final java.util.ArrayList<Intent> mNewIntents = new java.util.ArrayList<>();
+    private final java.util.ArrayList<Result> mResults = new java.util.ArrayList<>();
+
+    private record Result(int requestCode, int resultCode, Intent data) {}
+
+    /** Not created yet (a lower {@code startActivities} intent). */
+    private static final int STATE_NEW = 0;
+    /** Created, then finished before it resumed. */
+    private static final int STATE_CREATED = 1;
+    private static final int STATE_RESUMED = 2;
+    private static final int STATE_PAUSED = 3;
+    private static final int STATE_STOPPED = 4;
+    private static final int STATE_DESTROYED = 5;
+
     private Launcher(AppAccess access, String packageName, String apkPath, File dataDir,
             ClassLoader loader, Looper mainLooper, ContextImpl.SharedResources resources,
-            Application app, String activityClass, int theme, droiduin.display.Window window) {
+            Application app, droiduin.display.Window window, ActivityTask task,
+            android.content.pm.ActivityInfo info, Intent intent, Launcher resultTo,
+            int requestCode) {
         mAccess = access;
         mPackageName = packageName;
         mApkPath = apkPath;
@@ -60,27 +92,142 @@ public final class Launcher {
         mMainLooper = mainLooper;
         mResources = resources;
         mApp = app;
-        mActivityClass = activityClass;
-        mComponent = new ComponentName(packageName, activityClass);
-        mTheme = theme;
+        mActivityClass = info.targetActivity != null ? info.targetActivity : info.name;
+        mComponent = new ComponentName(packageName, info.name);
+        mTheme = info.getThemeResource();
         mWindow = window;
         mMain = new Handler(mainLooper);
-        mConfigChanges = ManifestInfo.configChanges(resources.get(), packageName, activityClass);
-        if (window != null) {
-            window.setConfigurationCallback(new Runnable() {
-                @Override
-                public void run() {
-                    onConfigurationChanged(0);
-                }
-            });
+        mConfigChanges = info.configChanges;
+        mTask = task;
+        mInfo = info;
+        mIntent = intent;
+        mResultTo = resultTo;
+        mRequestCode = requestCode;
+    }
+
+    /** A record for another Activity of the same app and task. */
+    Launcher create(android.content.pm.ActivityInfo info, Intent intent, Launcher resultTo,
+            int requestCode) {
+        return new Launcher(mAccess, mPackageName, mApkPath, mDataDir, mLoader, mMainLooper,
+                mResources, mApp, mWindow, mTask, info, intent, resultTo, requestCode);
+    }
+
+    Activity activity() {
+        return mActivity;
+    }
+
+    /** Whether the Activity runs (created, not destroyed) and has not finished. */
+    boolean isActive() {
+        return mActivity != null && mState != STATE_DESTROYED && !mActivity.isFinishing();
+    }
+
+    boolean isResumed() {
+        return mState == STATE_RESUMED;
+    }
+
+    /** Whether the Activity is gone as soon as another one covers it. */
+    boolean isNoHistory() {
+        return (mInfo.flags & android.content.pm.ActivityInfo.FLAG_NO_HISTORY) != 0
+                || (mIntent.getFlags() & Intent.FLAG_ACTIVITY_NO_HISTORY) != 0;
+    }
+
+    /** Queues an intent for {@code onNewIntent} before the Activity next resumes. */
+    void addNewIntent(Intent intent) {
+        mNewIntents.add(intent);
+    }
+
+    /** Queues a result for {@code onActivityResult} before the Activity next resumes. */
+    void addResult(int requestCode, int resultCode, Intent data) {
+        mResults.add(new Result(requestCode, resultCode, data));
+    }
+
+    /** {@code onPause}, if resumed. */
+    void pause() {
+        if (mState == STATE_RESUMED) {
+            mAccess.performPause(mActivity);
+            mState = STATE_PAUSED;
         }
-        droiduin.settings.SystemSettings.setListener(
-                new droiduin.settings.SystemSettings.Listener() {
-            @Override
-            public void onSettingsChanged(boolean assets) {
-                applySettings(assets);
+    }
+
+    /** {@code onStop} (and the state save), if paused. */
+    void stop() {
+        if (mState == STATE_PAUSED) {
+            mAccess.performStop(mActivity);
+            mState = STATE_STOPPED;
+        }
+    }
+
+    /** Whatever of {@code onPause}, {@code onStop} and {@code onDestroy} is still due. */
+    void destroy() {
+        if (mActivity != null && mState != STATE_DESTROYED) {
+            mAccess.setFinishing(mActivity);
+            mAccess.performTeardown(mActivity);
+        }
+        mState = STATE_DESTROYED;
+    }
+
+    /**
+     * Brings the Activity to resumed and into the window: creates it if it was never
+     * created, relaunches it if {@code recreate()} or a configuration change asked for that
+     * while it was in the background, else restarts a stopped one; then it gets its queued
+     * new intents and results, and resumes.
+     */
+    void resume() {
+        if (mActivity == null || mRelaunchOnResume) {
+            boolean created = mActivity != null;
+            mRelaunchOnResume = false;
+            if (created) {
+                relaunch(0);
+            } else {
+                launchOrThrow();
             }
-        });
+            return;
+        }
+        if (mState == STATE_STOPPED) {
+            Activity before = mActivity;
+            onConfigurationChanged(0);
+            if (mActivity != before) {
+                return; // relaunched, now resumed
+            }
+            mAccess.performRestart(mActivity);
+            mState = STATE_PAUSED;
+        }
+        if (mState == STATE_PAUSED) {
+            deliverPending();
+            mAccess.performResume(mActivity);
+            mState = STATE_RESUMED;
+            show();
+        }
+    }
+
+    /** Creates the Activity and drives it to resumed: {@link #launch} for a new record. */
+    void launchOrThrow() {
+        try {
+            launch(null, null);
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException("Cannot instantiate activity " + mActivityClass, e);
+        }
+    }
+
+    private void deliverPending() {
+        Activity activity = mActivity;
+        while (!mNewIntents.isEmpty()) {
+            mAccess.performNewIntent(activity, mNewIntents.remove(0));
+        }
+        while (!mResults.isEmpty()) {
+            Result r = mResults.remove(0);
+            mAccess.performActivityResult(activity, r.requestCode(), r.resultCode(), r.data());
+        }
+    }
+
+    /** Makes the resumed Activity's decor the window's content. */
+    private void show() {
+        // Activity.performResume attached the decor to its window root.
+        android.view.View decor = mActivity.getWindow().peekDecorView();
+        if (mWindow != null && decor != null
+                && decor.getParent() instanceof droiduin.view.ViewRoot) {
+            mWindow.attach((droiduin.view.ViewRoot) decor.getParent(), mTask.closeRequest());
+        }
     }
 
     /**
@@ -88,7 +235,7 @@ public final class Launcher {
      * palette did ({@code assets}): rebuild the Resources' configuration for the current
      * metrics and pass the change on like a window's.
      */
-    private void applySettings(boolean assets) {
+    void applySettings(boolean assets) {
         android.content.res.Resources res = mResources.get();
         res.updateConfiguration(droiduin.res.AppResources.configuration(res.getDisplayMetrics()),
                 null);
@@ -104,30 +251,26 @@ public final class Launcher {
         ContextImpl activityContext = new ContextImpl(mPackageName, mApkPath, mDataDir, mLoader,
                 mMainLooper, mResources);
         activityContext.setApplication(mApp);
-        Intent intent = new Intent(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_LAUNCHER)
-                .setComponent(mComponent);
+        Intent intent = mIntent;
         final Activity activity = (Activity) mLoader.loadClass(mActivityClass)
                 .getDeclaredConstructor().newInstance();
         mActivity = activity;
         mConfig.setTo(mResources.get().getConfiguration());
-        // finish() only requests the teardown; it runs from the loop, after the caller
-        // returns. Inner classes, not lambdas: bootstrapping capturing lambdas costs
+        // finish() only requests the teardown; the task runs it from the loop, after the
+        // caller returns. Inner classes, not lambdas: bootstrapping capturing lambdas costs
         // milliseconds at startup.
-        final Runnable teardown = new Runnable() {
+        final Runnable finish = new Runnable() {
             @Override
             public void run() {
-                mAccess.performTeardown(activity);
-                if (mWindow != null) {
-                    mWindow.close();
+                if (mActivity == activity) {
+                    mTask.finish(Launcher.this);
                 }
-                mMainLooper.quitSafely();
             }
         };
         Runnable finishRequest = new Runnable() {
             @Override
             public void run() {
-                mMain.post(teardown);
+                mMain.post(finish);
             }
         };
         Runnable recreateRequest = new Runnable() {
@@ -137,7 +280,11 @@ public final class Launcher {
                     @Override
                     public void run() {
                         if (mActivity == activity && !activity.isFinishing()) {
-                            relaunch(0);
+                            if (mState == STATE_RESUMED) {
+                                relaunch(0);
+                            } else {
+                                mRelaunchOnResume = true;
+                            }
                         }
                     }
                 });
@@ -147,9 +294,11 @@ public final class Launcher {
         mAccess.attachActivity(activity, activityContext, mApp, intent, mComponent,
                 finishRequest);
         mAccess.setRelaunchState(activity, recreateRequest, retained);
+        mAccess.setCallingActivity(activity, mResultTo != null ? mResultTo.mComponent : null);
         if (mTheme != 0) {
             activity.setTheme(mTheme);
         }
+        mState = STATE_CREATED;
         mAccess.performCreate(activity, state);
         if (!activity.isFinishing()) {
             mAccess.performStart(activity);
@@ -161,18 +310,10 @@ public final class Launcher {
             mAccess.performRestoreInstanceState(activity, state);
         }
         mAccess.performPostCreate(activity, state);
+        deliverPending();
         mAccess.performResume(activity);
-        // Activity.performResume attached the decor to its window root.
-        android.view.View decor = activity.getWindow().peekDecorView();
-        if (mWindow != null && decor != null
-                && decor.getParent() instanceof droiduin.view.ViewRoot) {
-            mWindow.attach((droiduin.view.ViewRoot) decor.getParent(), new Runnable() {
-                @Override
-                public void run() {
-                    activity.finish();
-                }
-            });
-        }
+        mState = STATE_RESUMED;
+        show();
     }
 
     /**
@@ -184,7 +325,7 @@ public final class Launcher {
      * alternatives (a {@code layout-land}). Other unhandled changes (size: every resize) only
      * relayout, unlike Android, which would relaunch for them too.
      */
-    private void onConfigurationChanged(int extra) {
+    void onConfigurationChanged(int extra) {
         Activity activity = mActivity;
         if (activity == null || activity.isFinishing()) {
             return;
@@ -286,10 +427,27 @@ public final class Launcher {
         appContext.setApplication(app);
         app.onCreate();
 
+        ApplicationPackageManager pm = resources.packageManager(packageName, dataDir);
+        ManifestInfo.ActivityEntry entry =
+                pm.activity(new ComponentName(packageName, activityClass));
+        android.content.pm.ActivityInfo info;
+        if (entry != null) {
+            info = entry.info;
+        } else {
+            info = new android.content.pm.ActivityInfo();
+            info.applicationInfo = resources.applicationInfo(packageName, dataDir);
+            info.packageName = packageName;
+            info.name = activityClass;
+            info.theme = theme;
+        }
+        Intent intent = new Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(new ComponentName(packageName, info.name));
+        ActivityTask task = new ActivityTask(packageName, pm, window, mainLooper);
         Launcher launcher = new Launcher(access, packageName, apkPath, dataDir, loader,
-                mainLooper, resources, app, activityClass, theme, window);
-        launcher.launch(null, null);
-        if (launcher.mActivity != null && !launcher.mActivity.isFinishing()) {
+                mainLooper, resources, app, window, task, info, intent, null, -1);
+        task.start(launcher);
+        if (launcher.isResumed()) {
             Log.i(TAG, new StringBuilder("Resumed ")
                     .append(launcher.mComponent.flattenToShortString()).append(" in ")
                     .append((System.nanoTime() - start) / 1_000_000).append(" ms").toString());

@@ -16,8 +16,10 @@ import droiduin.view.Frames;
 import droiduin.view.ViewRoot;
 
 /**
- * An Activity's window: a Wayland toplevel, or nothing when headless, that its
- * {@link ViewRoot} draws into. As the root's {@link FrameSink}, each frame is recorded into a
+ * An app task's window: a Wayland toplevel, or nothing when headless, that the resumed
+ * Activity's {@link ViewRoot} draws into. Starting or returning to another Activity of the
+ * task swaps its root in ({@link #attach}); the root it replaces stops drawing and loses
+ * focus. As the root's {@link FrameSink}, each frame is recorded into a
  * {@link DisplayList}, turned into a Skia Picture and handed to the render thread. As the
  * {@link Frames} driver, it runs frames on Wayland frame callbacks: a request while a submitted
  * frame's callback is outstanding waits for it; otherwise the frame runs right away. Nothing
@@ -25,7 +27,7 @@ import droiduin.view.ViewRoot;
  *
  * <p>Configure events update the Resources' {@code DisplayMetrics} and {@code Configuration},
  * let the launcher handle the configuration change (it may relaunch the Activity), then
- * resize the root; close finishes the Activity. With {@code -Ddroiduin.snapshot=<png>},
+ * resize the root; close finishes the task. With {@code -Ddroiduin.snapshot=<png>},
  * the first drawn frame is also rasterized to that file and the Activity finishes (this works
  * headless too).
  */
@@ -50,6 +52,8 @@ public final class Window implements FrameSink {
     private Runnable mFinish;
     private Runnable mConfigurationCallback;
     private boolean mCloseRequested;
+    /** The compositor's last activation state, for roots swapped in later. */
+    private boolean mFocused = true;
 
     private boolean mConfigured;
     private int mWidth;
@@ -126,9 +130,17 @@ public final class Window implements FrameSink {
 
     /**
      * Makes {@code root} this window's content: it draws through this window, which drives
-     * its frames and delivers input to it. {@code finish} finishes the Activity.
+     * its frames and delivers input to it. {@code finish} runs when the window is closed. A
+     * previously attached root stops drawing and loses window focus; a root that was shown
+     * before gets the window's focus back.
      */
     public void attach(ViewRoot root, Runnable finish) {
+        ViewRoot old = mRoot;
+        if (old != null && old != root) {
+            mInput.reset();
+            old.setFrameSink(null);
+            old.setWindowFocus(false);
+        }
         mRoot = root;
         mFinish = finish;
         if (mId >= 0) {
@@ -138,6 +150,9 @@ public final class Window implements FrameSink {
             }
         }
         root.setFrameSink(this);
+        if (old != root && root.getView().isAttachedToWindow()) {
+            root.setWindowFocus(mFocused);
+        }
         if (mCloseRequested) {
             finish.run();
         }
@@ -289,6 +304,7 @@ public final class Window implements FrameSink {
     }
 
     void onFocus(boolean focused) {
+        mFocused = focused;
         if (!focused) {
             mInput.reset();
         }

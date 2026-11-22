@@ -1,12 +1,100 @@
 package droiduin.app;
 
 /**
- * The app's {@link android.content.pm.PackageManager}. Droiduin keeps no package database
- * in the process yet, so every lookup by name answers {@link NameNotFoundException}, which
- * apps (AppCompat's manifest checks, for one) treat as "not declared". Other queries throw
- * {@link droiduin.NotImplemented}.
+ * The app's {@link android.content.pm.PackageManager}. It knows the app's own activities from
+ * its manifest: {@link #getActivityInfo}, {@link #queryIntentActivities} and
+ * {@link #resolveActivity} match them (and the intents the host handles, see
+ * {@link HostIntents}). Droiduin keeps no package database, so other lookups by name answer
+ * {@link NameNotFoundException}, which apps (AppCompat's manifest checks, for one) treat as
+ * "not declared". Other queries throw {@link droiduin.NotImplemented}.
  */
 final class ApplicationPackageManager extends android.content.pm.PackageManager {
+    private static final java.util.Comparator<android.content.pm.ResolveInfo> BEST_FIRST =
+            new java.util.Comparator<android.content.pm.ResolveInfo>() {
+                @Override
+                public int compare(android.content.pm.ResolveInfo a,
+                        android.content.pm.ResolveInfo b) {
+                    return a.priority != b.priority ? Integer.compare(b.priority, a.priority)
+                            : Integer.compare(b.match, a.match);
+                }
+            };
+    private final ContextImpl.SharedResources mResources;
+    private final String mPackageName;
+    private final java.io.File mDataDir;
+
+    ApplicationPackageManager(ContextImpl.SharedResources resources, String packageName,
+            java.io.File dataDir) {
+        mResources = resources;
+        mPackageName = packageName;
+        mDataDir = dataDir;
+    }
+
+    /** The app's activity or alias {@code component} names, or null. */
+    ManifestInfo.ActivityEntry activity(android.content.ComponentName component) {
+        if (!mPackageName.equals(component.getPackageName())) {
+            return null;
+        }
+        for (ManifestInfo.ActivityEntry e : mResources.activities(mPackageName, mDataDir)) {
+            if (component.getClassName().equals(e.info.name)) {
+                return e;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The app's enabled activities that {@code intent} resolves to, best first (AOSP
+     * resolve order: filter priority, then match quality). An explicit component resolves
+     * to itself; an intent for another package resolves to nothing. With
+     * {@link #MATCH_DEFAULT_ONLY}, filters must have {@code CATEGORY_DEFAULT}, as for
+     * {@code startActivity}.
+     */
+    java.util.List<android.content.pm.ResolveInfo> queryOwn(android.content.Intent intent,
+            int flags) {
+        java.util.ArrayList<android.content.pm.ResolveInfo> out = new java.util.ArrayList<>();
+        android.content.ComponentName component = intent.getComponent();
+        if (component != null) {
+            ManifestInfo.ActivityEntry e = activity(component);
+            if (e != null && e.info.isEnabled()) {
+                android.content.pm.ResolveInfo ri = new android.content.pm.ResolveInfo();
+                ri.activityInfo = e.info;
+                out.add(ri);
+            }
+            return out;
+        }
+        if (intent.getPackage() != null && !mPackageName.equals(intent.getPackage())) {
+            return out;
+        }
+        boolean defaultOnly = (flags & MATCH_DEFAULT_ONLY) != 0;
+        for (ManifestInfo.ActivityEntry e : mResources.activities(mPackageName, mDataDir)) {
+            if (!e.info.isEnabled()) {
+                continue;
+            }
+            android.content.pm.ResolveInfo best = null;
+            for (android.content.IntentFilter f : e.filters) {
+                boolean isDefault = f.hasCategory(android.content.Intent.CATEGORY_DEFAULT);
+                if (defaultOnly && !isDefault) {
+                    continue;
+                }
+                int match = f.match(intent.getAction(), intent.getType(), intent.getScheme(),
+                        intent.getData(), intent.getCategories(), "PackageManager");
+                if (match >= 0 && (best == null || f.getPriority() > best.priority
+                        || f.getPriority() == best.priority && match > best.match)) {
+                    best = new android.content.pm.ResolveInfo();
+                    best.activityInfo = e.info;
+                    best.filter = f;
+                    best.priority = f.getPriority();
+                    best.match = match;
+                    best.isDefault = isDefault;
+                }
+            }
+            if (best != null) {
+                out.add(best);
+            }
+        }
+        out.sort(BEST_FIRST);
+        return out;
+    }
     @Override
     public void addPackageToPreferred(String p0) {
         throw new droiduin.NotImplemented("android.content.pm.PackageManager#addPackageToPreferred(java.lang.String)");
@@ -94,7 +182,11 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.content.pm.ActivityInfo getActivityInfo(android.content.ComponentName p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException {
-        throw new NameNotFoundException(String.valueOf(p0));
+        ManifestInfo.ActivityEntry e = activity(p0);
+        if (e == null) {
+            throw new NameNotFoundException(String.valueOf(p0));
+        }
+        return new android.content.pm.ActivityInfo(e.info);
     }
 
     @Override
@@ -209,7 +301,19 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.content.Intent getLaunchIntentForPackage(String p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getLaunchIntentForPackage(java.lang.String)");
+        if (!mPackageName.equals(p0)) {
+            return null;
+        }
+        android.content.Intent main = new android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_LAUNCHER).setPackage(p0);
+        java.util.List<android.content.pm.ResolveInfo> found = queryOwn(main, 0);
+        if (found.isEmpty()) {
+            return null;
+        }
+        return new android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+                .setClassName(p0, found.get(0).activityInfo.name)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
     }
 
     @Override
@@ -406,7 +510,12 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public java.util.List<android.content.pm.ResolveInfo> queryIntentActivities(android.content.Intent p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#queryIntentActivities(android.content.Intent,int)");
+        java.util.List<android.content.pm.ResolveInfo> out = queryOwn(p0, p1);
+        android.content.pm.ResolveInfo host = HostIntents.resolve(p0);
+        if (host != null) {
+            out.add(host);
+        }
+        return out;
     }
 
     @Override
@@ -441,7 +550,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.content.pm.ResolveInfo resolveActivity(android.content.Intent p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#resolveActivity(android.content.Intent,int)");
+        java.util.List<android.content.pm.ResolveInfo> found = queryOwn(p0, p1);
+        return !found.isEmpty() ? found.get(0) : HostIntents.resolve(p0);
     }
 
     @Override
