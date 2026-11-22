@@ -76,3 +76,8 @@ Apache License, Version 2.0:
                                                             AOSP frameworks/libs/systemui monet DynamicColors/CustomDynamicColors and
                                                             ThemeOverlayController (android-15.0.0_r36)
   framework/src/android/content/IntentFilter.java           frameworks/base core/java/android/content/IntentFilter.java
+  framework/src/android/os/Parcel.java                      frameworks/base core/java/android/os/Parcel.java
+  framework/src/android/view/{AbsSavedState,FocusFinder}.java  frameworks/base core/java/android/view/
+  framework/src/android/net/Uri.java                        frameworks/base core/java/android/net/Uri.java
+  framework/src/android/widget/{CompoundButton,CheckBox,RadioButton,RadioGroup,Switch,ToggleButton}.java  frameworks/base core/java/android/widget/
+  framework/src/android/text/method/{MetaKeyKeyListener,BaseKeyListener,TextKeyListener,QwertyKeyListener,NumberKeyListener,DigitsKeyListener,BaseMovementMethod,ArrowKeyMovementMethod}.java  frameworks/base core/java/android/text/method/
