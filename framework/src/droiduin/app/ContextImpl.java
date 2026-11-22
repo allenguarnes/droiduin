@@ -14,6 +14,8 @@ import java.io.File;
  * {@link droiduin.NotImplemented}.
  */
 public final class ContextImpl extends Context {
+    private static final android.content.pm.PackageManager PACKAGE_MANAGER =
+            new ApplicationPackageManager();
     private final String mPackageName;
     private final String mApkPath;
     private final File mDataDir;
@@ -24,6 +26,8 @@ public final class ContextImpl extends Context {
     private int mThemeResource;
     private android.content.res.Resources.Theme mTheme;
     private android.view.LayoutInflater mInflater;
+    /** Resources for an override configuration ({@link #createConfigurationContext}). */
+    private android.content.res.Resources mResourcesOverride;
 
     ContextImpl(String packageName, String apkPath, File dataDir, ClassLoader classLoader,
             Looper mainLooper, SharedResources resources) {
@@ -67,11 +71,42 @@ public final class ContextImpl extends Context {
             }
             return mResources;
         }
+
+        /**
+         * Resources for {@code config}: the shared ones when it is their configuration, else
+         * a separate table set (each AssetManager holds one configuration), cached.
+         */
+        synchronized android.content.res.Resources forConfiguration(
+                android.content.res.Configuration config) {
+            android.content.res.Resources base = get();
+            if (config.equals(base.getConfiguration())) {
+                return base;
+            }
+            android.content.res.Resources r = mVariants.get(config);
+            if (r == null) {
+                try {
+                    r = droiduin.res.AppResources.load(mApkPath, mFrameworkResPath, mMetrics,
+                            config);
+                } catch (java.io.IOException e) {
+                    throw new IllegalStateException("loading resources of " + mApkPath, e);
+                }
+                mVariants.put(new android.content.res.Configuration(config), r);
+            }
+            return r;
+        }
+
+        private final java.util.HashMap<android.content.res.Configuration,
+                android.content.res.Resources> mVariants = new java.util.HashMap<>();
     }
 
     /** What {@link #getApplicationContext} returns, once the Application exists. */
     void setApplication(Context application) {
         mApplication = application;
+    }
+
+    /** {@code <data>/shared_prefs/<name>.xml}; a null name is "null", as on Android. */
+    private File getSharedPreferencesPath(String name) {
+        return new File(new File(mDataDir, "shared_prefs"), name + ".xml");
     }
 
     /** {@code dir}, created if missing (as Android creates app directories on first use). */
@@ -136,7 +171,17 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.Context createConfigurationContext(android.content.res.Configuration p0) {
-        throw new droiduin.NotImplemented("android.content.Context#createConfigurationContext(android.content.res.Configuration)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("overrideConfiguration must not be null");
+        }
+        android.content.res.Configuration config =
+                new android.content.res.Configuration(getResources().getConfiguration());
+        config.updateFrom(p0);
+        ContextImpl c = new ContextImpl(mPackageName, mApkPath, mDataDir, mClassLoader,
+                mMainLooper, mResources);
+        c.mApplication = mApplication;
+        c.mResourcesOverride = mResources.forConfiguration(config);
+        return c;
     }
 
     @Override
@@ -175,8 +220,8 @@ public final class ContextImpl extends Context {
     }
 
     @Override
-    public boolean deleteSharedPreferences(String p0) {
-        throw new droiduin.NotImplemented("android.content.Context#deleteSharedPreferences(java.lang.String)");
+    public boolean deleteSharedPreferences(String name) {
+        return SharedPreferencesImpl.delete(getSharedPreferencesPath(name));
     }
 
     @Override
@@ -332,7 +377,7 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.pm.PackageManager getPackageManager() {
-        throw new droiduin.NotImplemented("android.content.Context#getPackageManager()");
+        return PACKAGE_MANAGER;
     }
 
     @Override
@@ -347,12 +392,12 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.res.Resources getResources() {
-        return mResources.get();
+        return mResourcesOverride != null ? mResourcesOverride : mResources.get();
     }
 
     @Override
-    public android.content.SharedPreferences getSharedPreferences(String p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.Context#getSharedPreferences(java.lang.String,int)");
+    public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
+        return SharedPreferencesImpl.get(getSharedPreferencesPath(name));
     }
 
     @Override
