@@ -1,12 +1,20 @@
 package com.example.formats;
 
+import android.icu.number.Notation;
+import android.icu.number.NumberFormatter;
+import android.icu.number.Precision;
+import android.icu.text.BreakIterator;
 import android.icu.text.CompactDecimalFormat;
 import android.icu.text.DateFormat;
 import android.icu.text.DecimalFormat;
 import android.icu.text.DecimalFormatSymbols;
 import android.icu.text.DisplayContext;
 import android.icu.text.NumberFormat;
+import android.icu.text.DateTimePatternGenerator;
 import android.icu.text.SimpleDateFormat;
+import android.icu.util.Calendar;
+import android.icu.util.GregorianCalendar;
+import android.icu.util.MeasureUnit;
 import android.icu.util.TimeZone;
 import android.icu.util.ULocale;
 
@@ -17,7 +25,9 @@ import java.util.Locale;
  * android.icu number formats and locales: CompactDecimalFormat short and long (en-US, de-DE,
  * ja-JP), NumberFormat factories, DecimalFormat patterns, DecimalFormatSymbols and ULocale;
  * date formats from skeletons (as Compose's date picker uses them), styles and patterns, and
- * time zones.
+ * time zones; Calendar fields and week data, DateTimePatternGenerator best patterns and hour
+ * cycles, BreakIterator boundaries and word statuses, NumberFormatter (precision, grouping,
+ * sign, compact, units, temperature usage as androidx LocalePreferences asks it).
  * Each line's expected value is what ICU4J prints for the same calls.
  */
 final class Icu {
@@ -129,6 +139,120 @@ final class Icu {
         } catch (java.text.ParseException e) {
             sb.append(" parsed=").append(e);
         }
+        return sb.toString();
+    }
+
+    static String calendars() {
+        StringBuilder sb = new StringBuilder("icuCalendar");
+        TimeZone utc = TimeZone.getTimeZone("UTC");
+        Calendar c = Calendar.getInstance(utc, Locale.US);
+        c.setTimeInMillis(1709647680000L); // 2024-03-05 14:08 UTC
+        sb.append(" type=").append(c.getType()).append(" fields=").append(c.get(Calendar.YEAR))
+                .append(',').append(c.get(Calendar.MONTH)).append(',')
+                .append(c.get(Calendar.DAY_OF_MONTH)).append(',')
+                .append(c.get(Calendar.DAY_OF_WEEK)).append(',')
+                .append(c.get(Calendar.HOUR_OF_DAY)).append(',')
+                .append(c.get(Calendar.EXTENDED_YEAR)).append(',')
+                .append(c.get(Calendar.JULIAN_DAY)).append(',')
+                .append(c.get(Calendar.MILLISECONDS_IN_DAY)).append(',')
+                .append(c.get(Calendar.DOW_LOCAL));
+        Calendar de = Calendar.getInstance(Locale.GERMANY);
+        sb.append(" week=").append(c.getFirstDayOfWeek()).append(',')
+                .append(c.getMinimalDaysInFirstWeek()).append(',').append(de.getFirstDayOfWeek())
+                .append(',').append(de.getMinimalDaysInFirstWeek()).append(',')
+                .append(Calendar.getInstance(Locale.forLanguageTag("ar-EG")).getFirstDayOfWeek());
+        Calendar next = (Calendar) c.clone();
+        next.add(Calendar.MONTH, -1);
+        sb.append(" feb=").append(next.get(Calendar.DAY_OF_MONTH)).append(',')
+                .append(next.getActualMaximum(Calendar.DAY_OF_MONTH)).append(',')
+                .append(next.before(c)).append(',').append(c.compareTo(next))
+                .append(',').append(c.equals(c.clone()));
+        GregorianCalendar g = new GregorianCalendar(utc, Locale.US);
+        g.clear();
+        g.set(1900, Calendar.JANUARY, 1);
+        sb.append(" leap=").append(g.isLeapYear(2024)).append(',').append(g.isLeapYear(1900))
+                .append(" millis=").append(g.getTimeInMillis()).append(" zone=")
+                .append(g.getTimeZone().getID());
+        return sb.toString();
+    }
+
+    static String patterns() {
+        StringBuilder sb = new StringBuilder("icuPatterns");
+        for (String tag : new String[] {"en-US", "de-DE", "ja-JP", "en-GB"}) {
+            DateTimePatternGenerator g =
+                    DateTimePatternGenerator.getInstance(Locale.forLanguageTag(tag));
+            sb.append(' ').append(tag).append('=').append(g.getBestPattern("yMMMd")).append('|')
+                    .append(g.getBestPattern("jm")).append('|').append(g.getDefaultHourCycle());
+        }
+        sb.append(" decimal=").append(DateTimePatternGenerator.getInstance(Locale.GERMANY)
+                .getDecimal());
+        return sb.toString();
+    }
+
+    static String breaks() {
+        StringBuilder sb = new StringBuilder("icuBreaks");
+        BreakIterator chars = BreakIterator.getCharacterInstance(Locale.US);
+        chars.setText("e\u0301\ud83d\udc4d\ud83c\udffda");
+        sb.append(" chars=").append(boundaries(chars));
+        BreakIterator words = BreakIterator.getWordInstance(Locale.US);
+        words.setText("Hello, world 42");
+        sb.append(" words=");
+        for (int b = words.first(); b != BreakIterator.DONE; b = words.next()) {
+            sb.append(b).append(':').append(words.getRuleStatus()).append(',');
+        }
+        BreakIterator sentences = BreakIterator.getSentenceInstance(Locale.US);
+        sentences.setText("Hi there. Bye now.");
+        sb.append(" sentences=").append(boundaries(sentences));
+        BreakIterator lines = BreakIterator.getLineInstance(Locale.US);
+        lines.setText("one two-three");
+        sb.append(" lines=").append(boundaries(lines)).append(" boundary=")
+                .append(lines.isBoundary(4)).append(lines.isBoundary(5)).append(" preceding=")
+                .append(lines.preceding(6)).append(" following=").append(lines.following(1));
+        return sb.toString();
+    }
+
+    private static String boundaries(BreakIterator it) {
+        StringBuilder sb = new StringBuilder();
+        for (int b = it.first(); b != BreakIterator.DONE; b = it.next()) {
+            sb.append(sb.length() == 0 ? "" : ",").append(b);
+        }
+        return sb.toString();
+    }
+
+    static String numberFormatter() {
+        StringBuilder sb = new StringBuilder("icuNumberFormatter");
+        for (String tag : new String[] {"en-US", "de-DE", "en-US-u-mu-celsius"}) {
+            // androidx.core LocalePreferences.getTemperatureUnit.
+            sb.append(' ').append(tag).append('=').append(NumberFormatter.with()
+                    .usage("temperature").unit(MeasureUnit.CELSIUS)
+                    .locale(Locale.forLanguageTag(tag)).format(1).getOutputUnit()
+                    .getIdentifier());
+        }
+        android.icu.number.LocalizedNumberFormatter us = NumberFormatter.withLocale(Locale.US);
+        sb.append(" plain=").append(us.format(1234.5678)).append('|').append(us.format(-42))
+                .append('|').append(us.format(0.1234567891))
+                .append(" fixed=").append(us.precision(Precision.fixedFraction(2)).format(1234.5678))
+                .append(" sig=").append(us.precision(Precision.maxSignificantDigits(3))
+                        .format(1234.5678))
+                .append(" int=").append(us.precision(Precision.integer()).format(1234.5678))
+                .append(" min=").append(us.precision(Precision.minFraction(2)).format(5))
+                .append(" grouping=").append(us.grouping(NumberFormatter.GroupingStrategy.OFF)
+                        .format(1234.5))
+                .append(" sign=").append(us.sign(NumberFormatter.SignDisplay.ALWAYS).format(3))
+                .append('|').append(us.sign(NumberFormatter.SignDisplay.EXCEPT_ZERO).format(0))
+                .append(" de=").append(NumberFormatter.withLocale(Locale.GERMANY).format(1234.5))
+                .append(" compact=").append(us.notation(Notation.compactShort()).format(1234))
+                .append('|').append(us.notation(Notation.compactLong()).format(5600000))
+                .append(" units=").append(us.unit(MeasureUnit.CELSIUS).format(21.5)).append('|')
+                .append(us.unit(MeasureUnit.KILOMETER).format(5)).append('|')
+                .append(us.unit(MeasureUnit.KILOMETER)
+                        .unitWidth(NumberFormatter.UnitWidth.FULL_NAME).format(5)).append('|')
+                .append(us.unit(MeasureUnit.PERCENT).format(25))
+                .append(" usage=").append(us.usage("temperature").unit(MeasureUnit.CELSIUS)
+                        .format(20))
+                .append(" decimal=").append(us.precision(Precision.fixedFraction(1)).format(2.25)
+                        .toBigDecimal())
+                .append(" id=").append(MeasureUnit.forIdentifier("kilometer-per-hour").getType());
         return sb.toString();
     }
 }

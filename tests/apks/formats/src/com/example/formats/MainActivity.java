@@ -44,6 +44,10 @@ public class MainActivity extends Activity {
         Log.d(TAG, Icu.numbers());
         Log.d(TAG, Icu.locales());
         Log.d(TAG, Icu.dates());
+        Log.d(TAG, Icu.calendars());
+        Log.d(TAG, Icu.patterns());
+        Log.d(TAG, Icu.breaks());
+        Log.d(TAG, Icu.numberFormatter());
         finish();
     }
 
