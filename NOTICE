@@ -91,6 +91,11 @@ Apache License, Version 2.0:
   framework/src/android/os/HandlerThread.java  frameworks/base core/java/android/os/HandlerThread.java
   framework/src/android/text/InputFilter.java  frameworks/base core/java/android/text/InputFilter.java
   framework/src/android/widget/{ExpandableListView,ExpandableListConnector,ExpandableListPosition,BaseExpandableListAdapter,SimpleExpandableListAdapter,MultiAutoCompleteTextView}.java  frameworks/base core/java/android/widget/
+  framework/src/android/text/Html.java  frameworks/base core/java/android/text/Html.java (markup read by our own droiduin/text/HtmlReader, not TagSoup)
+  framework/src/android/text/style/{AbsoluteSize,Alignment,BackgroundColor,Bullet,CharacterStyle,Clickable,DynamicDrawable,ForegroundColor,Image,LeadingMargin,MetricAffecting,Quote,RelativeSize,Replacement,Strikethrough,Style,Subscript,Superscript,Typeface,URL,Underline}*.java  frameworks/base core/java/android/text/style/
+  framework/src/android/graphics/drawable/{Icon,ClipDrawable,ScaleDrawable,AnimationScaleListDrawable}.java  frameworks/base graphics/java/android/graphics/drawable/
+  framework/src/android/widget/{ProgressBar,AbsSeekBar,SeekBar,RatingBar}.java  frameworks/base core/java/android/widget/
+  framework/src/android/graphics/Matrix.java (setRectToRect, setPolyToPoly)  Skia src/core/SkMatrix.cpp (BSD-3-Clause)
   framework/src/android/view/MenuInflater.java  frameworks/base core/java/android/view/MenuInflater.java
   framework/src/android/widget/{AdapterView,ArrayAdapter,BaseAdapter,HeaderViewListAdapter,CheckedTextView,RelativeLayout,PopupWindow,ListPopupWindow,PopupMenu,DropDownListView,MenuPopupWindow,ForwardingListener,MenuItemHoverListener}.java  frameworks/base core/java/android/widget/
   framework/src/com/android/internal/app/AlertController.java  frameworks/base core/java/com/android/internal/app/AlertController.java
