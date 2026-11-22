@@ -15,11 +15,14 @@ pub type WindowId = u32;
 
 #[derive(Debug)]
 pub enum Event {
-    /// New size, scale or activation state. Redraw at `size` before the next present.
+    /// New size, scale or state. Redraw at `size` before the next present. `floating`: a
+    /// toplevel neither maximized, fullscreen nor tiled (a size worth remembering).
     Configure {
         window: WindowId,
         size: WindowSize,
         activated: bool,
+        maximized: bool,
+        floating: bool,
     },
     /// A popup was placed (or moved) at `x`, `y` px relative to its parent window; its size
     /// follows as a `Configure`.
@@ -56,6 +59,8 @@ pub enum Event {
     },
     /// Keyboard focus changed (Android `onWindowFocusChanged`).
     Focus { window: WindowId, focused: bool },
+    /// An output was added, changed or removed, or a window entered one: modes may differ.
+    Outputs,
     /// Another client set the selection (clipboard); read it through a `Selection`.
     Selection,
     /// Key repeat settings of the seat (`wl_keyboard.repeat_info`); the framework synthesizes

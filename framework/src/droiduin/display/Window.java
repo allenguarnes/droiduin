@@ -37,16 +37,35 @@ import droiduin.view.ViewRoot;
  * {@code droiduin.snapshot_max_ms} (default 3000) after that frame, so content an app loads
  * on a background thread and posts back is in the picture. An app that finishes first is
  * snapshotted at its last frame.
+ *
+ * <p>Desktop integration: the toplevel's {@code app_id} is the app's desktop file id; its
+ * title follows the attached Activity's title ({@link #titleChanged}, else its label), and
+ * dialogs take their own title or the app label. The window opens at the size it last had
+ * (in dp, kept in the app's data directory), else {@link #DEFAULT_WIDTH_DP} x
+ * {@link #DEFAULT_HEIGHT_DP}, and cannot shrink below {@link #MIN_SIZE_DP}.
  */
 public final class Window extends Surface implements FrameSink {
     private static final String TAG = "Window";
     /** Initial window size in dp: a phone-sized portrait window. */
     public static final int DEFAULT_WIDTH_DP = 420;
     public static final int DEFAULT_HEIGHT_DP = 900;
+    /** Smallest window size in dp, both ways. */
+    public static final int MIN_SIZE_DP = 200;
+    /** Largest remembered size in dp: larger values in the size file are ignored. */
+    private static final int MAX_SIZE_DP = 16384;
+    /** The remembered window size, in the app's data directory. */
+    private static final String SIZE_FILE = ".droiduin_window";
     private static final long SNAPSHOT_SETTLE_MS = Long.getLong("droiduin.snapshot_settle_ms",
             300);
     private static final long SNAPSHOT_MAX_MS = Long.getLong("droiduin.snapshot_max_ms", 3000);
     private static final long SNAPSHOT_POLL_MS = 25;
+    /** The app's label: the first window's title, and the title of untitled dialogs. */
+    private static String sAppLabel = "";
+    /** The task's window, for titles and the default display's output. */
+    private static Window sMain;
+    /** Titles set on decor views ({@link #titleChanged}), for when their root is attached. */
+    private static final java.util.WeakHashMap<android.view.View, String> sTitles =
+            new java.util.WeakHashMap<>();
     /** How long startup waits for the compositor's first configure. */
     private static final int CONFIGURE_TIMEOUT_MS = 2000;
     /** Minimum spacing of frames run without a frame callback (after frames that drew nothing). */
@@ -86,6 +105,14 @@ public final class Window extends Surface implements FrameSink {
     private long mSnapshotStartMs;
     private long mLastBusyMs;
     private long mLastDrawMs;
+
+    /** Size memory: the size file, the title shown, and the last floating size in dp. */
+    private java.io.File mSizeFile;
+    private String mTitle;
+    private int mFloatingWidthDp;
+    private int mFloatingHeightDp;
+    private boolean mMaximized;
+    private boolean mStateFloating;
 
     // Stats: first frame on screen, per-frame main-thread time.
     private boolean mFirstSubmitted;
@@ -156,16 +183,25 @@ public final class Window extends Surface implements FrameSink {
      * its first configure, which sets {@code resources}' metrics to the window's size and
      * density. Returns null when there is no display.
      */
-    public static Window open(String title, String appId, Resources resources) {
+    public static Window open(String title, String packageName, Resources resources) {
+        sAppLabel = title;
         if (!Bridge.connect()) {
             return null;
         }
         Window w = new Window(resources);
-        w.mId = Bridge.createWindow(w, title, appId, DEFAULT_WIDTH_DP, DEFAULT_HEIGHT_DP);
+        w.mTitle = title;
+        w.mSizeFile = new java.io.File(android.os.Environment.getDataDirectory(),
+                "data/" + packageName + "/" + SIZE_FILE);
+        int[] size = readSize(w.mSizeFile);
+        w.mFloatingWidthDp = size[0];
+        w.mFloatingHeightDp = size[1];
+        w.mId = Bridge.createWindow(w, title, packageName, size[0], size[1], MIN_SIZE_DP,
+                MIN_SIZE_DP, size[2] != 0);
         if (w.mId < 0) {
             Bridge.disconnect();
             return null;
         }
+        sMain = w;
         final long deadline = SystemClock.uptimeMillis() + CONFIGURE_TIMEOUT_MS;
         while (!w.mConfigured) {
             long left = deadline - SystemClock.uptimeMillis();
@@ -186,6 +222,115 @@ public final class Window extends Surface implements FrameSink {
     }
 
     /**
+     * The remembered size: width and height in dp and 1 if maximized, else the default size.
+     * The file holds {@code "<width> <height> <maximized 0|1>"}.
+     */
+    private static int[] readSize(java.io.File file) {
+        int[] size = {DEFAULT_WIDTH_DP, DEFAULT_HEIGHT_DP, 0};
+        try {
+            String[] v = new String(java.nio.file.Files.readAllBytes(file.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8).trim().split(" ");
+            int width = Integer.parseInt(v[0]);
+            int height = Integer.parseInt(v[1]);
+            if (width >= MIN_SIZE_DP && height >= MIN_SIZE_DP && width <= MAX_SIZE_DP
+                    && height <= MAX_SIZE_DP) {
+                size[0] = width;
+                size[1] = height;
+                size[2] = v.length > 2 && v[2].equals("1") ? 1 : 0;
+                Log.i(TAG, "Restored window size " + width + "x" + height + " dp"
+                        + (size[2] != 0 ? ", maximized" : ""));
+            }
+        } catch (java.io.IOException | RuntimeException e) {
+            // No size remembered yet, or an unreadable file: the default size.
+        }
+        return size;
+    }
+
+    /** Remembers the last floating size (and whether the window was maximized). */
+    private void saveSize() {
+        if (mSizeFile == null || mFloatingWidthDp < MIN_SIZE_DP
+                || mFloatingHeightDp < MIN_SIZE_DP) {
+            return;
+        }
+        String text = mFloatingWidthDp + " " + mFloatingHeightDp + " " + (mMaximized ? 1 : 0);
+        try {
+            java.io.File tmp = new java.io.File(mSizeFile.getPath() + ".tmp");
+            java.nio.file.Files.write(tmp.toPath(),
+                    text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.nio.file.Files.move(tmp.toPath(), mSizeFile.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            Log.i(TAG, "Saved window size " + mFloatingWidthDp + "x" + mFloatingHeightDp
+                    + " dp" + (mMaximized ? ", maximized" : ""));
+        } catch (java.io.IOException e) {
+            Log.w(TAG, "Cannot save the window size: " + e);
+        }
+    }
+
+    /** The app's label, for dialogs without a title. */
+    static String appLabel() {
+        return sAppLabel;
+    }
+
+    /** The task's window id, or -1 when headless. */
+    static int mainId() {
+        Window w = sMain;
+        return w != null ? w.mId : -1;
+    }
+
+    /**
+     * {@code decor}'s window has a new title ({@code Window.setTitle}, which
+     * {@code Activity.setTitle} calls): the toplevel or dialog it is shown in, now or once it
+     * is attached, takes it. Empty titles fall back to the app label.
+     */
+    public static void titleChanged(android.view.View decor, CharSequence title) {
+        if (decor == null) {
+            return;
+        }
+        String text = title != null && title.length() > 0 ? title.toString() : sAppLabel;
+        sTitles.put(decor, text);
+        Surface s = Bridge.surfaceOfView(decor);
+        if (s instanceof Window w) {
+            w.showTitle(text);
+        } else if (s != null) {
+            Bridge.setTitle(Bridge.idOf(s), text);
+        }
+    }
+
+    private void showTitle(String title) {
+        if (mId >= 0 && !title.equals(mTitle)) {
+            mTitle = title;
+            Bridge.setTitle(mId, title);
+        }
+    }
+
+    /** The title of a root being attached: its window's title, else its Activity's. */
+    private static String titleOf(ViewRoot root) {
+        String title = sTitles.get(root.getView());
+        if (title != null) {
+            return title;
+        }
+        android.content.Context c = root.getView().getContext();
+        while (c instanceof android.content.ContextWrapper wrapper) {
+            if (c instanceof android.app.Activity activity) {
+                CharSequence t = activity.getTitle();
+                return t != null && t.length() > 0 ? t.toString() : sAppLabel;
+            }
+            c = wrapper.getBaseContext();
+        }
+        return null;
+    }
+
+    /**
+     * Asks the compositor to focus this window (an Activity started in response to input or
+     * a notification action); nothing when it has focus or there is no display.
+     */
+    public void requestActivation() {
+        if (mId >= 0 && !mFocused) {
+            Bridge.activate(mId);
+        }
+    }
+
+    /**
      * Makes {@code root} this window's content: it draws through this window, which drives
      * its frames and delivers input to it. {@code finish} runs when the window is closed. A
      * previously attached root stops drawing and loses window focus; a root that was shown
@@ -201,6 +346,10 @@ public final class Window extends Surface implements FrameSink {
         mRoot = root;
         mFinish = finish;
         if (mId >= 0) {
+            String title = titleOf(root);
+            if (title != null) {
+                showTitle(title);
+            }
             sDriver = this;
             Frames.setDriver(mRequestFrame);
             if (mConfigured) {
@@ -244,7 +393,9 @@ public final class Window extends Surface implements FrameSink {
             mUnpacedPosted = false;
             mWanted = false;
             Frames.stop();
+            saveSize();
             Bridge.disconnect();
+            sMain = null;
             if (mFrames > 0) {
                 Log.i(TAG, String.format("%d frames, main thread avg %.3f ms, max %.3f ms "
                         + "(traverse + record + submit)", mFrames,
@@ -350,8 +501,18 @@ public final class Window extends Surface implements FrameSink {
 
     // ---- display events (Bridge upcalls) ----
 
+    /** The toplevel state of the configure that follows. */
+    void onState(boolean maximized, boolean floating) {
+        mMaximized = maximized;
+        mStateFloating = floating;
+    }
+
     void onConfigure(int width, int height, float density) {
         mConfigured = true;
+        if (mStateFloating && density > 0) {
+            mFloatingWidthDp = Math.round(width / density);
+            mFloatingHeightDp = Math.round(height / density);
+        }
         DisplayMetrics old = mResources.getDisplayMetrics();
         if (width != mWidth || height != mHeight || density != old.density) {
             mWidth = width;

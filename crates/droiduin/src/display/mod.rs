@@ -28,12 +28,20 @@
 //! largest scale of the outputs the surface is on (both tracked by sctk). The compositor only
 //! names a surface's scale once it is mapped, so the first configure assumes the largest output
 //! scale (`metrics::initial_scale_120`). See `metrics` for the density formula.
+//!
+//! Desktop identity: a toplevel's `app_id` is the app's desktop file id (`desktop::app_id`),
+//! so the compositor groups its windows under the launcher entry and icon; dialogs share it.
+//! Toplevels request server-side decorations (`zxdg_decoration_manager_v1`, through sctk),
+//! and draw none themselves when the compositor refuses. Focus requests go through
+//! xdg-activation (`activation`); output modes for Android's `Display` come from `output`.
 
+mod activation;
 mod clipboard;
 pub mod demo;
 mod event;
 mod input;
 mod metrics;
+mod output;
 mod render;
 mod subsurface;
 mod window;
@@ -47,11 +55,12 @@ use std::{
 
 use skia_safe::{Canvas, Picture, PictureRecorder, Rect};
 use smithay_client_toolkit::{
+    activation::ActivationState,
     compositor::{CompositorHandler, CompositorState},
     data_device_manager::DataDeviceManagerState,
     delegate_dispatch2, delegate_registry,
     dispatch2::Dispatch2,
-    output::{OutputHandler, OutputState},
+    output::OutputState,
     reexports::protocols::wp::{
         fractional_scale::v1::client::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
@@ -66,7 +75,7 @@ use smithay_client_toolkit::{
         WaylandSurface,
         xdg::{
             XdgShell,
-            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
+            window::{DecorationMode, Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
     shm::{Shm, ShmHandler},
@@ -129,6 +138,9 @@ struct State {
     /// one.
     input_serial: u32,
     clipboard: clipboard::Clipboard,
+    activation: Option<ActivationState>,
+    /// `XDG_ACTIVATION_TOKEN` from the launcher, for the first toplevel once it is mapped.
+    startup_token: Option<String>,
 }
 
 struct Win {
@@ -142,6 +154,11 @@ struct Win {
     scale_known: bool,
     configured: bool,
     activated: bool,
+    /// Last toplevel state: maximized, and floating (neither maximized, fullscreen nor tiled).
+    maximized: bool,
+    floating: bool,
+    /// The output the surface entered last, if it is still on it.
+    output: Option<wl_output::WlOutput>,
 }
 
 /// User data for protocol objects whose events carry nothing we use.
@@ -192,6 +209,10 @@ impl Display {
             touches: Vec::with_capacity(10),
             input_serial: 0,
             clipboard: clipboard::Clipboard::new(data_devices, &conn),
+            activation: ActivationState::bind(&globals, &qh).ok(),
+            startup_token: std::env::var("XDG_ACTIVATION_TOKEN")
+                .ok()
+                .filter(|t| !t.is_empty()),
         };
         // SAFETY: plain syscall; the result is checked before it is owned.
         let wake = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
@@ -212,18 +233,24 @@ impl Display {
         })
     }
 
-    /// Opens a toplevel. It becomes drawable after its first [`Event::Configure`].
+    /// Opens a toplevel of `size_dp`, at least `min_dp`, maximized if `maximized`. It becomes
+    /// drawable after its first [`Event::Configure`].
     pub fn create_window(
         &mut self,
         title: &str,
         app_id: &str,
-        width_dp: u32,
-        height_dp: u32,
+        size_dp: (u32, u32),
+        min_dp: (u32, u32),
+        maximized: bool,
     ) -> io::Result<WindowId> {
-        let s = &self.state;
+        let factor = self.state.factor;
         let logical = (
-            dp_to_logical(width_dp, s.factor),
-            dp_to_logical(height_dp, s.factor),
+            dp_to_logical(size_dp.0, factor),
+            dp_to_logical(size_dp.1, factor),
+        );
+        let min = (
+            dp_to_logical(min_dp.0, factor),
+            dp_to_logical(min_dp.1, factor),
         );
         let qh = self.queue.handle();
         let (surface, fractional_scale, viewport) = self.state.new_surface(&qh);
@@ -233,19 +260,45 @@ impl Display {
             .create_window(surface, WindowDecorations::RequestServer, &qh);
         window.set_title(title);
         window.set_app_id(app_id);
+        window.set_min_size(Some(min));
+        if maximized {
+            window.set_maximized();
+        }
         window.commit();
         let shell = window::Shell::Toplevel {
             window,
             dialog: None,
         };
-        Ok(self.add(
+        let id = self.add(
             shell,
             None,
             fractional_scale,
             viewport,
             logical,
             SCALE_DENOM,
-        ))
+        );
+        eprintln!(
+            "I/droiduin: window {id}: toplevel app_id={app_id} title=\"{title}\" size={}x{} \
+             min={}x{} logical{}",
+            logical.0,
+            logical.1,
+            min.0,
+            min.1,
+            if maximized { " maximized" } else { "" }
+        );
+        Ok(id)
+    }
+
+    /// Sets a toplevel's (Activity's or dialog's) title; popups have none.
+    pub fn set_title(&mut self, id: WindowId, title: &str) -> io::Result<()> {
+        match self.state.win(id).map(|w| &w.shell) {
+            Some(window::Shell::Toplevel { window, .. }) => {
+                window.set_title(title);
+                eprintln!("I/droiduin: window {id}: title \"{title}\"");
+                Ok(())
+            }
+            _ => Err(io::Error::other("not a toplevel")),
+        }
     }
 
     /// Registers a new window with the state and the render thread.
@@ -272,6 +325,9 @@ impl Display {
             scale_known: false,
             configured: false,
             activated: false,
+            maximized: false,
+            floating: false,
+            output: None,
         }));
         id
     }
@@ -478,12 +534,14 @@ impl State {
         };
         w.size = WindowSize::new(logical.0, logical.1, scale_120, factor);
         if w.configured {
-            let (size, activated) = (w.size, w.activated);
-            self.events.push_back(Event::Configure {
+            let event = Event::Configure {
                 window: id,
-                size,
-                activated,
-            });
+                size: w.size,
+                activated: w.activated,
+                maximized: w.maximized,
+                floating: w.floating,
+            };
+            self.events.push_back(event);
         }
     }
 }
@@ -515,6 +573,7 @@ impl CompositorHandler for State {
 
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &WlSurface, time: u32) {
         if let Some(window) = self.window_of(surface) {
+            self.activate_at_startup(window);
             self.events.push_back(Event::Frame {
                 window,
                 time_ms: time,
@@ -526,18 +585,30 @@ impl CompositorHandler for State {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlSurface,
-        _: &wl_output::WlOutput,
+        surface: &WlSurface,
+        output: &wl_output::WlOutput,
     ) {
+        if let Some(id) = self.window_of(surface)
+            && let Some(w) = self.win_mut(id)
+        {
+            w.output = Some(output.clone());
+            self.events.push_back(Event::Outputs);
+        }
     }
 
     fn surface_leave(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlSurface,
-        _: &wl_output::WlOutput,
+        surface: &WlSurface,
+        output: &wl_output::WlOutput,
     ) {
+        if let Some(id) = self.window_of(surface)
+            && let Some(w) = self.win_mut(id)
+            && w.output.as_ref() == Some(output)
+        {
+            w.output = None;
+        }
     }
 }
 
@@ -579,8 +650,17 @@ impl WindowHandler for State {
             configure.new_size.0.map_or(s.width_logical, |v| v.get()),
             configure.new_size.1.map_or(s.height_logical, |v| v.get()),
         );
+        if !w.configured {
+            let mode = match configure.decoration_mode {
+                DecorationMode::Server => "server",
+                DecorationMode::Client => "client (none drawn)",
+            };
+            eprintln!("I/droiduin: window {id}: decorations {mode}");
+        }
         w.configured = true;
         w.activated = configure.is_activated();
+        w.maximized = configure.is_maximized();
+        w.floating = !(w.maximized || configure.is_fullscreen() || configure.is_tiled());
         self.resize(id, logical, guess.unwrap_or(s.scale_120));
     }
 }
@@ -602,15 +682,6 @@ impl Dispatch2<WpFractionalScaleV1, State> for ScaleOf {
 
 impl<I: Proxy> Dispatch2<I, State> for NoEvents {
     fn event(&self, _: &mut State, _: &I, _: I::Event, _: &Connection, _: &QueueHandle<State>) {}
-}
-
-impl OutputHandler for State {
-    fn output_state(&mut self) -> &mut OutputState {
-        &mut self.output
-    }
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 }
 
 impl ShmHandler for State {

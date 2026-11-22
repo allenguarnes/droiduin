@@ -38,16 +38,50 @@ final class Bridge {
         sWindows = new Surface[0];
     }
 
-    /** Opens a toplevel for {@code window}; returns its id, or -1. */
-    static int createWindow(Window window, String title, String appId, int widthDp,
-            int heightDp) {
-        return register(nCreateWindow(title, appId, widthDp, heightDp), window);
+    /**
+     * Opens a toplevel for {@code window} of app {@code packageName} (its {@code app_id} is
+     * the app's desktop file id), {@code widthDp} x {@code heightDp}, at least
+     * {@code minWidthDp} x {@code minHeightDp}; returns its id, or -1.
+     */
+    static int createWindow(Window window, String title, String packageName, int widthDp,
+            int heightDp, int minWidthDp, int minHeightDp, boolean maximized) {
+        return register(nCreateWindow(title, packageName, widthDp, heightDp, minWidthDp,
+                minHeightDp, maximized), window);
     }
 
     /** Opens a dialog toplevel of window {@code parent}, sized in px; returns its id, or -1. */
-    static int createDialog(SubWindow window, int parent, String title, String appId,
+    static int createDialog(SubWindow window, int parent, String title, String packageName,
             int width, int height, boolean modal) {
-        return register(nCreateDialog(parent, title, appId, width, height, modal), window);
+        return register(nCreateDialog(parent, title, packageName, width, height, modal),
+                window);
+    }
+
+    /** Retitles a toplevel (an Activity's window or a dialog). */
+    static void setTitle(int id, String title) {
+        nSetTitle(id, title);
+    }
+
+    /** Asks the compositor to focus toplevel {@code id} (xdg-activation). */
+    static void activate(int id) {
+        nActivate(id);
+    }
+
+    /**
+     * The modes of the output window {@code id} is on: the current mode's index, then width,
+     * height and refresh rate (mHz) per mode; null without a display or output.
+     */
+    static int[] output(int id) {
+        return nOutput(id);
+    }
+
+    /** The surface whose root draws {@code view} (a decor view), or null. */
+    static Surface surfaceOfView(android.view.View view) {
+        for (Surface s : sWindows) {
+            if (s != null && s.root() != null && s.root().getView() == view) {
+                return s;
+            }
+        }
+        return null;
     }
 
     /**
@@ -131,11 +165,19 @@ final class Bridge {
     // ---- upcalls from nativePollOnce / nPoll ----
 
     private static void onConfigure(int id, int width, int height, float density,
-            boolean activated) {
+            boolean activated, boolean maximized, boolean floating) {
         Surface w = window(id);
+        if (w instanceof Window main) {
+            main.onState(maximized, floating);
+        }
         if (w != null) {
             w.onConfigure(width, height, density);
         }
+    }
+
+    /** Outputs changed: the default display's modes may be different. */
+    private static void onOutputs() {
+        Output.changed();
     }
 
     private static void onPosition(int id, int x, int y) {
@@ -254,14 +296,21 @@ final class Bridge {
 
     private static native void nDisconnect();
 
-    private static native int nCreateWindow(String title, String appId, int widthDp,
-            int heightDp);
+    private static native int nCreateWindow(String title, String packageName, int widthDp,
+            int heightDp, int minWidthDp, int minHeightDp, boolean maximized);
+
+    private static native void nSetTitle(int id, String title);
+
+    private static native void nActivate(int id);
+
+    private static native int[] nOutput(int id);
 
     private static native void nPoll(int timeoutMs);
 
     private static native boolean nSubmit(int window, long picture);
 
-    private static native int nCreateDialog(int parent, String title, String appId, int width,
+    private static native int nCreateDialog(int parent, String title, String packageName,
+            int width,
             int height, boolean modal);
 
     private static native int nCreatePopup(int parent, int anchorX, int anchorY,

@@ -10,7 +10,9 @@
 //! Sub-windows (dialogs, popups) are opened, moved and destroyed through `nCreateDialog`,
 //! `nCreatePopup`, `nReposition`, `nResize` and `nDestroy`; their events use the same upcalls,
 //! plus `onPosition` for where the compositor placed a popup, and `onSelection` when another
-//! client set the clipboard.
+//! client set the clipboard. Toplevels take the app's package and get its desktop file id as
+//! `app_id`; `nSetTitle` retitles them, `nActivate` asks for focus, and `nOutput` reads the
+//! modes of the output a window is on (`onOutputs` when outputs change).
 
 use std::{cell::RefCell, ffi::c_void, os::fd::AsRawFd};
 
@@ -18,12 +20,15 @@ use jni::{
     JNIEnv, NativeMethod,
     objects::{GlobalRef, JClass, JObject, JStaticMethodID, JString, JValue},
     signature::{Primitive, ReturnType},
-    sys::{jboolean, jint, jlong, jvalue},
+    sys::{jboolean, jint, jintArray, jlong, jvalue},
 };
 use skia_safe::Picture;
 
 use super::{clipboard, message_queue::event_loop};
-use crate::display::{Display, Event, Placement, PointerKind, TouchKind};
+use crate::{
+    desktop,
+    display::{Display, Event, Placement, PointerKind, TouchKind},
+};
 
 const BRIDGE: &str = "droiduin/display/Bridge";
 
@@ -68,6 +73,7 @@ struct Upcalls {
     key: JStaticMethodID,
     repeat: JStaticMethodID,
     selection: JStaticMethodID,
+    outputs: JStaticMethodID,
 }
 
 fn i(v: impl TryInto<i32>) -> jvalue {
@@ -86,7 +92,7 @@ impl Upcalls {
     fn new(env: &mut JNIEnv, class: &JClass) -> jni::errors::Result<Upcalls> {
         let mut id = |name: &str, sig: &str| env.get_static_method_id(class, name, sig);
         Ok(Upcalls {
-            configure: id("onConfigure", "(IIIFZ)V")?,
+            configure: id("onConfigure", "(IIIFZZZ)V")?,
             position: id("onPosition", "(III)V")?,
             frame: id("onFrame", "(I)V")?,
             close: id("onClose", "(I)V")?,
@@ -97,6 +103,7 @@ impl Upcalls {
             key: id("onKey", "(IZIIII)V")?,
             repeat: id("onRepeatInfo", "(II)V")?,
             selection: id("onSelection", "()V")?,
+            outputs: id("onOutputs", "()V")?,
             class: env.new_global_ref(class)?,
         })
     }
@@ -122,6 +129,8 @@ impl Upcalls {
                 window,
                 size,
                 activated,
+                maximized,
+                floating,
             } => self.call(
                 env,
                 self.configure,
@@ -131,6 +140,8 @@ impl Upcalls {
                     i(size.height_px),
                     f(size.density),
                     z(activated),
+                    z(maximized),
+                    z(floating),
                 ],
             ),
             Event::Position { window, x, y } => {
@@ -223,6 +234,7 @@ impl Upcalls {
                 self.call(env, self.repeat, &[i(rate), i(delay_ms)])
             }
             Event::Selection => self.call(env, self.selection, &[]),
+            Event::Outputs => self.call(env, self.outputs, &[]),
         }
     }
 }
@@ -382,9 +394,16 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nDisconnect", "()V", disconnect as *mut c_void),
             native(
                 "nCreateWindow",
-                "(Ljava/lang/String;Ljava/lang/String;II)I",
+                "(Ljava/lang/String;Ljava/lang/String;IIIIZ)I",
                 create_window as *mut c_void,
             ),
+            native(
+                "nSetTitle",
+                "(ILjava/lang/String;)V",
+                set_title as *mut c_void,
+            ),
+            native("nActivate", "(I)V", activate as *mut c_void),
+            native("nOutput", "(I)[I", output as *mut c_void),
             native("nPoll", "(I)V", poll as *mut c_void),
             native("nSubmit", "(IJ)Z", submit as *mut c_void),
             native(
@@ -476,33 +495,72 @@ extern "system" fn disconnect(_: JNIEnv, _: JClass) {
     }
 }
 
+/// A toplevel for `package` (its `app_id` is the package's desktop file id), `width_dp` x
+/// `height_dp`, at least `min_width_dp` x `min_height_dp`.
+#[allow(clippy::too_many_arguments)] // JNI: one parameter per Java argument
 extern "system" fn create_window(
     mut env: JNIEnv,
     _: JClass,
     title: JString,
-    app_id: JString,
+    package: JString,
     width_dp: jint,
     height_dp: jint,
+    min_width_dp: jint,
+    min_height_dp: jint,
+    maximized: jboolean,
 ) -> jint {
-    let (Ok(title), Ok(app_id)) = (env.get_string(&title), env.get_string(&app_id)) else {
+    let (Ok(title), Ok(package)) = (env.get_string(&title), env.get_string(&package)) else {
         return -1;
     };
-    let (title, app_id) = (String::from(title), String::from(app_id));
-    CONN.with_borrow_mut(|c| {
-        let c = c.as_mut()?;
-        let id = c
-            .display
-            .create_window(
-                &title,
-                &app_id,
-                width_dp.max(1) as u32,
-                height_dp.max(1) as u32,
-            )
-            .inspect_err(|e| eprintln!("E/droiduin: create window: {e}"))
-            .ok()?;
-        Some(id as jint)
+    let (title, app_id) = (String::from(title), desktop::app_id(&String::from(package)));
+    let dp = |v: jint| v.max(1) as u32;
+    with_display(|d| {
+        d.create_window(
+            &title,
+            &app_id,
+            (dp(width_dp), dp(height_dp)),
+            (dp(min_width_dp), dp(min_height_dp)),
+            maximized != 0,
+        )
+        .map(|id| id as jint)
     })
     .unwrap_or(-1)
+}
+
+extern "system" fn set_title(mut env: JNIEnv, _: JClass, id: jint, title: JString) {
+    let Ok(title) = env.get_string(&title) else {
+        return;
+    };
+    let title = String::from(title);
+    with_display(|d| d.set_title(id as u32, &title));
+}
+
+extern "system" fn activate(_: JNIEnv, _: JClass, id: jint) {
+    with_display(|d| {
+        d.activate(id as u32);
+        Ok(())
+    });
+}
+
+/// The modes of the output window `id` is on: `[current index, then width, height, refresh
+/// in mHz per mode]`, or null when there is none.
+extern "system" fn output(env: JNIEnv, _: JClass, id: jint) -> jintArray {
+    let Some((modes, current)) = CONN.with_borrow(|c| c.as_ref()?.display.output_modes(id as u32))
+    else {
+        return std::ptr::null_mut();
+    };
+    let mut values = Vec::with_capacity(1 + modes.len() * 3);
+    values.push(current as jint);
+    for m in &modes {
+        values.extend([m.width, m.height, m.refresh_mhz]);
+    }
+    let Ok(array) = env.new_int_array(values.len() as i32) else {
+        return std::ptr::null_mut();
+    };
+    if env.set_int_array_region(&array, 0, &values).is_err() {
+        return std::ptr::null_mut();
+    }
+    array.into_raw()
 }
 
 #[allow(clippy::too_many_arguments)] // JNI: one parameter per Java argument
@@ -511,15 +569,15 @@ extern "system" fn create_dialog(
     _: JClass,
     parent: jint,
     title: JString,
-    app_id: JString,
+    package: JString,
     width: jint,
     height: jint,
     modal: jboolean,
 ) -> jint {
-    let (Ok(title), Ok(app_id)) = (env.get_string(&title), env.get_string(&app_id)) else {
+    let (Ok(title), Ok(package)) = (env.get_string(&title), env.get_string(&package)) else {
         return -1;
     };
-    let (title, app_id) = (String::from(title), String::from(app_id));
+    let (title, app_id) = (String::from(title), desktop::app_id(&String::from(package)));
     with_display(|d| {
         d.create_dialog(
             parent as u32,

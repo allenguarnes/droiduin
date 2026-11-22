@@ -50,7 +50,7 @@ public final class SubWindow extends Surface {
     /** The window this one is on top of; null when there is none (laid out headless). */
     private ViewRoot mParent;
     private final int mKind;
-    private final String mAppId;
+    private final String mPackageName;
     private final Runnable mOnClose;
     private final DisplayList mList = new DisplayList();
     private final Input mInput = new Input();
@@ -87,12 +87,12 @@ public final class SubWindow extends Surface {
      * compositor closes it. Call {@link #attach} to start drawing into it.
      */
     public SubWindow(ViewRoot root, ViewRoot parent, int kind, WindowManager.LayoutParams params,
-            String appId, Runnable onClose) {
+            String packageName, Runnable onClose) {
         mRoot = root;
         mParent = parent;
         mKind = kind;
         mParams = params;
-        mAppId = appId;
+        mPackageName = packageName;
         mOnClose = onClose;
     }
 
@@ -214,8 +214,9 @@ public final class SubWindow extends Surface {
             final boolean modal = (flags & (WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                     | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)) == 0;
             CharSequence title = mParams.getTitle();
-            mId = Bridge.createDialog(this, parentId, title.length() > 0 ? title.toString()
-                    : mAppId, mAppId, mWidth, mHeight, modal);
+            mId = Bridge.createDialog(this, parentId, title != null && title.length() > 0
+                    ? title.toString() : Window.appLabel(), mPackageName, mWidth, mHeight,
+                    modal);
         } else {
             final boolean touchable =
                     (flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0;

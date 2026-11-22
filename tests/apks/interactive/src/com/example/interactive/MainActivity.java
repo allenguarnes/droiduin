@@ -50,6 +50,9 @@ public class MainActivity extends Activity {
                 clicks++;
                 status.setText("Clicked " + clicks + (clicks == 1 ? " time" : " times"));
                 Log.d("Input", "click " + clicks);
+                if (System.getProperty("interactive.title") != null) {
+                    setTitle("Clicked " + clicks);
+                }
             }
         });
         if (System.getProperty("interactive.clipboard") != null) {

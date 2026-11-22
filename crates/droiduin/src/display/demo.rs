@@ -230,7 +230,13 @@ pub fn run(args: &[String]) -> Result<()> {
         return Err("usage: droiduin demo-window".into());
     }
     let mut display = Display::connect()?;
-    let window = display.create_window("Droiduin demo", "dev.droiduin.Demo", 480, 320)?;
+    let window = display.create_window(
+        "Droiduin demo",
+        "dev.droiduin.Demo",
+        (480, 320),
+        (200, 200),
+        false,
+    )?;
     debug_assert_eq!(window, WIN);
 
     let epoll = epoll::create(epoll::CreateFlags::CLOEXEC)?;

@@ -146,6 +146,7 @@ impl Display {
             logical,
             scale_120,
         );
+        eprintln!("I/droiduin: window {id}: dialog of {parent} app_id={app_id} title=\"{title}\"");
         Ok(id)
     }
 

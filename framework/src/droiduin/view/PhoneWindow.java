@@ -449,6 +449,8 @@ public final class PhoneWindow extends Window {
             mTitleView.setVisibility(title == null || title.length() == 0 ? View.GONE
                     : View.VISIBLE);
         }
+        // The toplevel or dialog showing this window takes the title too.
+        droiduin.display.Window.titleChanged(mDecor, title);
     }
 
     @Override

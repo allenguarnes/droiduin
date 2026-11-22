@@ -34,8 +34,8 @@ import java.util.List;
  * finishes every other Activity first; {@code noHistory} Activities finish once covered.
  *
  * <p>The task has one window ({@link droiduin.display.Window}): the resumed Activity's decor
- * is swapped into it, so starting an Activity opens no new toplevel. Closing the window
- * finishes the whole task.
+ * is swapped into it, so starting an Activity opens no new toplevel, but asks the compositor
+ * to focus the window if it lacks focus. Closing the window finishes the whole task.
  */
 public final class ActivityTask {
     /** {@code Activity.getTaskId()}: there is one task. */
@@ -262,6 +262,11 @@ public final class ActivityTask {
             @Override
             public void run() {
                 launch(caller, resolved, infos, requestCode);
+                // Started from input in another window, or a notification action: ask for
+                // focus (a no-op while the window has it).
+                if (mWindow != null) {
+                    mWindow.requestActivation();
+                }
             }
         });
     }
