@@ -71,11 +71,12 @@ impl Render for Hub {
             SidebarMenuItem::new(page.title())
                 .icon(page.icon())
                 .active(self.page == page)
-                .on_click(cx.listener(move |hub, _, _, cx| {
+                .on_click(cx.listener(move |hub, _, window, cx| {
                     if hub.page != page {
                         eprintln!("hub: page {}", page.title());
                         hub.page = page;
                         cx.notify();
+                        draw_now(window, cx);
                     }
                 }))
         }));
@@ -97,6 +98,17 @@ impl Render for Hub {
             )
             .child(div().flex_1().h_full().overflow_hidden().child(content))
     }
+}
+
+/// Lays out the window again as soon as the current event is handled, instead of at the
+/// next frame callback.
+///
+/// GPUI hit-tests mouse events against the last drawn frame, and `notify` only redraws on
+/// the compositor's next frame callback. A click that arrives before then (e.g. right
+/// after switching pages) would land on the old page's controls. The deferred draw runs
+/// once the event dispatch has returned; the frame callback then only presents it.
+fn draw_now(window: &Window, cx: &mut App) {
+    window.defer(cx, |window, cx| window.draw(cx).clear(cx));
 }
 
 fn apply_theme(prefs: &Entity<Prefs>, cx: &mut App) {
