@@ -18,14 +18,13 @@ use std::{
 };
 
 use jni::{JNIEnv, JavaVM, objects::JValue};
+use prefix::{Prefix, packages};
 
 use crate::{
     Result, USAGE, exec, jvm,
     jvm::JvmClassInfo,
     live_settings,
     manifest::{self, Manifest},
-    packages,
-    prefix::Prefix,
     translate::AppJar,
 };
 

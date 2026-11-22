@@ -1,31 +1,11 @@
-//! Where the hub finds things: the Droiduin prefix (`$DROIDUIN_ROOT`, default `~/.droiduin`),
-//! the installed apps' hicolor icons under `$XDG_DATA_HOME`, and the `droiduin` CLI. These
-//! follow the CLI's own rules (`crates/droiduin/src/{prefix,desktop}.rs`).
+//! Where the hub finds things outside the prefix (which is `prefix::Prefix`): the installed
+//! apps' hicolor icons under `$XDG_DATA_HOME`, and the `droiduin` CLI. These follow the CLI's
+//! own rules (`crates/droiduin/src/desktop.rs`).
 
-use std::{
-    env,
-    path::{Path, PathBuf},
-};
+use std::{env, path::PathBuf};
 
 fn home() -> PathBuf {
     env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
-}
-
-/// `$DROIDUIN_ROOT`, else `~/.droiduin`, made absolute.
-pub fn root() -> PathBuf {
-    let root = env::var_os("DROIDUIN_ROOT")
-        .filter(|r| !r.is_empty())
-        .map_or_else(|| home().join(".droiduin"), PathBuf::from);
-    std::path::absolute(&root).unwrap_or(root)
-}
-
-pub fn packages_list(root: &Path) -> PathBuf {
-    root.join("data/system/packages.list")
-}
-
-/// `data/data/<pkg>`: the app's own files.
-pub fn data_dir(root: &Path, package: &str) -> PathBuf {
-    root.join("data/data").join(package)
 }
 
 /// The 96 px icon `droiduin install` exported for `package`.

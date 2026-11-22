@@ -20,6 +20,10 @@ use jni::{
     objects::{JObject, JObjectArray, JString, JValue},
     sys::jsize,
 };
+use prefix::{
+    Prefix,
+    packages::{self, Package},
+};
 use zip::ZipArchive;
 
 use crate::{
@@ -27,8 +31,6 @@ use crate::{
     jvm::JvmClassInfo,
     manifest::{self, Manifest},
     natives,
-    packages::{self, Package},
-    prefix::Prefix,
     run::{VmArgs, app_vm},
     translate::AppJar,
 };

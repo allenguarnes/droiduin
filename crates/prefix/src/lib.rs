@@ -1,0 +1,130 @@
+//! The per-user Droiduin prefix (`$DROIDUIN_ROOT`, default `~/.droiduin`) and where things
+//! live in it, shared by the `droiduin` CLI and the hub:
+//!
+//! ```text
+//! bin/                   droiduin, droiduin-hub (written by `droiduin setup`)
+//! system/framework/      framework.jar, framework-res.apk, fonts/ (unless --framework names another dir)
+//! data/app/<pkg>/        base.apk (installed apps), classes.jar + its stamp, app.jsa (AppCDS)
+//! data/data/<pkg>/       the app's own files
+//! data/system/packages.list   installed packages (see `packages`)
+//! ```
+
+pub mod packages;
+
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Clone)]
+pub struct Prefix {
+    pub root: PathBuf,
+}
+
+impl Prefix {
+    /// `$DROIDUIN_ROOT`, else `~/.droiduin`, made absolute.
+    pub fn from_env() -> io::Result<Prefix> {
+        let root = match env::var_os("DROIDUIN_ROOT").filter(|r| !r.is_empty()) {
+            Some(root) => PathBuf::from(root),
+            None => {
+                let home = env::var_os("HOME").ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "neither DROIDUIN_ROOT nor HOME is set",
+                    )
+                })?;
+                PathBuf::from(home).join(".droiduin")
+            }
+        };
+        Ok(Prefix {
+            root: std::path::absolute(root)?,
+        })
+    }
+
+    /// `bin/`: the installed `droiduin` and `droiduin-hub`.
+    pub fn bin_dir(&self) -> PathBuf {
+        self.root.join("bin")
+    }
+
+    /// The prefix's own framework directory: framework.jar, framework-res.apk and fonts/.
+    pub fn system_framework(&self) -> PathBuf {
+        self.root.join("system/framework")
+    }
+
+    /// The directory holding framework.jar and framework-res.apk: `dir` if given, else the
+    /// prefix's own. Errors when framework.jar is missing there.
+    pub fn framework_dir(&self, dir: Option<&Path>) -> io::Result<PathBuf> {
+        let dir = match dir {
+            Some(d) => std::path::absolute(d)?,
+            None => self.system_framework(),
+        };
+        let jar = dir.join("framework.jar");
+        if !jar.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "{} not found: run `droiduin setup --framework <dir>`, or pass --framework <dir>",
+                    jar.display()
+                ),
+            ));
+        }
+        Ok(dir)
+    }
+
+    /// `data/app/<pkg>`: the APK, its translation and its CDS archive.
+    pub fn app_dir(&self, package: &str) -> PathBuf {
+        self.root.join("data/app").join(package)
+    }
+
+    /// `data/data/<pkg>`: the app's own files.
+    pub fn data_dir(&self, package: &str) -> PathBuf {
+        self.root.join("data/data").join(package)
+    }
+
+    pub fn packages_list(&self) -> PathBuf {
+        self.root.join("data/system/packages.list")
+    }
+
+    /// Empties `data/data/<pkg>` (keeping the directory); a missing one is already clear.
+    /// `package` must be a valid package name (no `/`, no `..`): callers check.
+    pub fn clear_data(&self, package: &str) -> io::Result<()> {
+        let dir = self.data_dir(package);
+        let entries = match fs::read_dir(&dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())?;
+            } else {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_data_empties_the_dir_and_keeps_it() {
+        // Under target/, never /tmp.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/prefix-tests/clear-{}",
+            std::process::id()
+        ));
+        let prefix = Prefix { root: root.clone() };
+        let data = prefix.data_dir("a.b");
+        fs::create_dir_all(data.join("shared_prefs")).unwrap();
+        fs::write(data.join("shared_prefs/p.xml"), "x").unwrap();
+        fs::write(data.join("f"), "x").unwrap();
+        prefix.clear_data("a.b").unwrap();
+        assert!(data.is_dir());
+        assert_eq!(fs::read_dir(&data).unwrap().count(), 0);
+        prefix.clear_data("missing").unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}

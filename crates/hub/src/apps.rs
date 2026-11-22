@@ -5,7 +5,7 @@
 use std::{
     cell::Cell,
     io::{BufRead as _, BufReader},
-    path::PathBuf,
+    path::Path,
     process::{Command, Stdio},
     rc::Rc,
 };
@@ -25,13 +25,15 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::{
+use prefix::{
+    Prefix,
     packages::{self, Package},
-    paths,
 };
 
+use crate::paths;
+
 pub struct AppsPage {
-    root: PathBuf,
+    prefix: Prefix,
     packages: Vec<Package>,
     search: Entity<InputState>,
     /// Output of the last CLI command run from this page, and whether it is still running.
@@ -40,13 +42,14 @@ pub struct AppsPage {
 }
 
 impl AppsPage {
-    pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> AppsPage {
-        let list = paths::packages_list(&root);
-        match packages::watch(&list) {
+    pub fn new(prefix: Prefix, window: &mut Window, cx: &mut Context<Self>) -> AppsPage {
+        let list = prefix.packages_list();
+        let packages = read(&list);
+        match crate::packages::watch(&list) {
             Ok(changes) => {
                 cx.spawn(async move |this, cx| {
                     while changes.recv().await.is_ok() {
-                        let packages = packages::read(&list);
+                        let packages = read(&list);
                         if this
                             .update(cx, |p, cx| p.set_packages(packages, cx))
                             .is_err()
@@ -67,8 +70,8 @@ impl AppsPage {
         })
         .detach();
         AppsPage {
-            packages: packages::read(&paths::packages_list(&root)),
-            root,
+            packages,
+            prefix,
             search,
             output: Vec::new(),
             running: false,
@@ -188,17 +191,18 @@ impl AppsPage {
             return;
         }
         let this = cx.entity();
-        let dir = paths::data_dir(&self.root, &p.name);
+        let (prefix, name) = (self.prefix.clone(), p.name.clone());
         let label = p.label.clone();
         window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, dir) = (this.clone(), dir.clone());
+            let (this, prefix, name) = (this.clone(), prefix.clone(), name.clone());
             alert
                 .title(format!("Clear data of {label}?"))
                 .description("Deletes the app's files, databases and preferences.")
                 .confirm()
                 .ok_text("Clear data")
                 .on_ok(move |_, _, cx| {
-                    let result = clear_dir(&dir);
+                    let dir = prefix.data_dir(&name);
+                    let result = prefix.clear_data(&name);
                     eprintln!("hub: cleared {}: {result:?}", dir.display());
                     this.update(cx, |p, cx| {
                         p.output = vec![match result {
@@ -285,20 +289,12 @@ fn launch_detached(package: &str) {
 }
 
 /// Empties `dir` (the app's data directory) but keeps it. A missing directory is empty.
-fn clear_dir(dir: &std::path::Path) -> std::io::Result<()> {
-    let entries = match std::fs::read_dir(dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        entries => entries?,
-    };
-    for entry in entries {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            std::fs::remove_dir_all(entry.path())?;
-        } else {
-            std::fs::remove_file(entry.path())?;
-        }
-    }
-    Ok(())
+/// The installed packages; none (logged) if the list is unreadable.
+fn read(list: &Path) -> Vec<Package> {
+    packages::read(list).unwrap_or_else(|e| {
+        eprintln!("hub: {e}");
+        Vec::new()
+    })
 }
 
 impl Render for AppsPage {

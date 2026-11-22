@@ -12,8 +12,6 @@
 
 use std::{fs, io, path::Path};
 
-use crate::Result;
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Package {
     pub name: String,
@@ -26,16 +24,16 @@ pub struct Package {
 }
 
 /// Every package listed in `path`; none if the file does not exist.
-pub fn read(path: &Path) -> Result<Vec<Package>> {
+pub fn read(path: &Path) -> io::Result<Vec<Package>> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(parse(&text)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(format!("{}: {e}", path.display()).into()),
+        Err(e) => Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
     }
 }
 
 /// Writes `packages` to `path` (write then rename, so readers never see a partial file).
-pub fn write(path: &Path, packages: &[Package]) -> Result<()> {
+pub fn write(path: &Path, packages: &[Package]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }

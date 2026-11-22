@@ -111,12 +111,15 @@ fn apply_theme(prefs: &Entity<Prefs>, cx: &mut App) {
 
 fn main() {
     let started = std::time::Instant::now();
+    let prefix = prefix::Prefix::from_env().unwrap_or_else(|e| {
+        eprintln!("hub: {e}");
+        std::process::exit(1);
+    });
     let app = Application::with_platform(gpui_platform::current_platform(false))
         .with_assets(gpui_kit_assets::Assets);
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
-        let root = paths::root();
-        let prefs = Prefs::new(cx, &root);
+        let prefs = Prefs::new(cx, &prefix.root);
         Theme::change(ThemeMode::Light, None, cx);
         apply_theme(&prefs, cx);
         cx.observe(&prefs, |prefs, cx| apply_theme(&prefs, cx))
@@ -133,10 +136,10 @@ fn main() {
             window.set_window_title("Droiduin Hub");
             let hub = cx.new(|cx| Hub {
                 page: Page::Apps,
-                apps: cx.new(|cx| AppsPage::new(root.clone(), window, cx)),
+                apps: cx.new(|cx| AppsPage::new(prefix.clone(), window, cx)),
                 appearance: cx.new(|cx| AppearancePage::new(prefs.clone(), window, cx)),
                 developer: cx.new(|cx| DeveloperPage::new(prefs.clone(), window, cx)),
-                about: cx.new(|_| AboutPage::new(root.clone())),
+                about: cx.new(|_| AboutPage::new(&prefix)),
             });
             window.on_next_frame(move |_, _| {
                 eprintln!("hub: first frame after {:?}", started.elapsed());

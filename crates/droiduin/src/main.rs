@@ -8,8 +8,6 @@ mod jvm;
 mod live_settings;
 mod manifest;
 mod natives;
-mod packages;
-mod prefix;
 mod run;
 mod translate;
 

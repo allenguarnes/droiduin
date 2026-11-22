@@ -1360,6 +1360,7 @@ dependencies = [
  "libc",
  "libloading 0.9.1",
  "libsqlite3-sys",
+ "prefix",
  "rustix",
  "settings",
  "skia-safe",
@@ -2849,6 +2850,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
+ "prefix",
  "rustix",
  "settings",
 ]
@@ -4874,6 +4876,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 
 [[package]]
+name = "prefix"
+version = "0.1.0"
+
+[[package]]
 name = "presser"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5869,6 +5875,7 @@ dependencies = [
 name = "settings"
 version = "0.1.0"
 dependencies = [
+ "prefix",
  "rustix",
 ]
 

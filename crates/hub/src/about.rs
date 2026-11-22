@@ -1,12 +1,14 @@
 //! The About page: versions, paths, and whether the prefix has the framework apps need.
 
-use std::{path::PathBuf, process::Command};
+use std::process::Command;
 
 use gpui::{
     Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
     prelude::FluentBuilder as _,
 };
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, label::Label, v_flex};
+
+use prefix::Prefix;
 
 use crate::paths;
 
@@ -18,9 +20,10 @@ pub struct AboutPage {
 }
 
 impl AboutPage {
-    pub fn new(root: PathBuf) -> AboutPage {
+    pub fn new(prefix: &Prefix) -> AboutPage {
+        let root = &prefix.root;
         let droiduin = paths::droiduin();
-        // ponytail: the CLI has no --version yet; this falls back to the hub's version.
+        // Falls back to the hub's own version when the CLI is missing.
         let version = Command::new(&droiduin)
             .arg("--version")
             .output()
@@ -40,14 +43,8 @@ impl AboutPage {
             version: version.into(),
             rows: vec![
                 ("Prefix", root.display().to_string()),
-                (
-                    "Packages",
-                    paths::packages_list(&root).display().to_string(),
-                ),
-                (
-                    "Settings",
-                    settings::store_path(&root).display().to_string(),
-                ),
+                ("Packages", prefix.packages_list().display().to_string()),
+                ("Settings", settings::store_path(root).display().to_string()),
                 ("CLI", droiduin.display().to_string()),
             ],
             framework,
