@@ -77,6 +77,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         android.R.attr.descendantFocusability,
         android.R.attr.splitMotionEvents,
         android.R.attr.layoutAnimation,
+        android.R.attr.animateLayoutChanges,
     };
     private static final int[] DESCENDANT_FOCUSABILITY_FLAGS = {
         FOCUS_BEFORE_DESCENDANTS, FOCUS_AFTER_DESCENDANTS, FOCUS_BLOCK_DESCENDANTS
@@ -99,6 +100,10 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     private Transformation mChildTransformation;
     /** Removed children still drawn while their view animation runs. */
     private java.util.ArrayList<View> mDisappearingChildren;
+    /** Views kept drawn after removal while a LayoutTransition runs (AOSP). */
+    private java.util.ArrayList<View> mTransitioningViews;
+    /** Transitioning views hidden rather than removed: kept attached at the end (AOSP). */
+    private java.util.ArrayList<View> mVisibilityChangingChildren;
     private LayoutAnimationController mLayoutAnimationController;
     private Boolean mTransitionGroup;
     private Animation.AnimationListener mAnimationListener;
@@ -148,6 +153,11 @@ public abstract class ViewGroup extends android.view.View implements android.vie
                     }
                     break;
                 }
+                case 6:
+                    if (a.getBoolean(attr, false)) {
+                        setLayoutTransition(new android.animation.LayoutTransition());
+                    }
+                    break;
                 default:
                     break;
             }
@@ -257,9 +267,17 @@ public abstract class ViewGroup extends android.view.View implements android.vie
 
     private void addViewInner(View child, int index, LayoutParams params,
             boolean preventRequestLayout) {
+        if (mTransition != null) {
+            // Don't prevent other add transitions from completing, but cancel remove
+            // transitions to let them complete the process before we add to the container
+            mTransition.cancel(android.animation.LayoutTransition.DISAPPEARING);
+        }
         if (child.getParent() != null) {
             throw new IllegalStateException("The specified child already has a parent. "
                     + "You must call removeView() on the child's parent first.");
+        }
+        if (mTransition != null) {
+            mTransition.addChild(this, child);
         }
         if (!checkLayoutParams(params)) {
             params = generateLayoutParams(params);
@@ -325,14 +343,19 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         if (start == end) {
             return;
         }
+        // A transitioning view keeps its parent until endViewTransition (AOSP).
         if (end == childrenCount) {
             for (int i = start; i < end; i++) {
-                children[i].mParent = null;
+                if (!isViewTransitioning(children[i])) {
+                    children[i].mParent = null;
+                }
                 children[i] = null;
             }
         } else {
             for (int i = start; i < end; i++) {
-                children[i].mParent = null;
+                if (!isViewTransitioning(children[i])) {
+                    children[i].mParent = null;
+                }
             }
             System.arraycopy(children, end, children, start, childrenCount - end);
             for (int i = childrenCount - (end - start); i < childrenCount; i++) {
@@ -403,6 +426,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     private void removeViewInternal(int index, View view) {
+        if (mTransition != null) {
+            mTransition.removeChild(this, view);
+        }
         boolean clearChildFocus = false;
         if (view == mFocused) {
             view.unFocus(null);
@@ -410,7 +436,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         }
         cancelTouchTarget(view);
         cancelHoverTarget(view);
-        if (view.getAnimation() != null) {
+        if (view.getAnimation() != null || isViewTransitioning(view)) {
             addDisappearingView(view);
         } else if (view.mAttachInfo != null) {
             view.dispatchDetachedFromWindow();
@@ -433,13 +459,16 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         final View[] children = mChildren;
         for (int i = start; i < end; i++) {
             final View view = children[i];
+            if (mTransition != null) {
+                mTransition.removeChild(this, view);
+            }
             if (view == focused) {
                 view.unFocus(null);
                 clearChildFocus = true;
             }
             cancelTouchTarget(view);
             cancelHoverTarget(view);
-            if (view.getAnimation() != null) {
+            if (view.getAnimation() != null || isViewTransitioning(view)) {
                 addDisappearingView(view);
             } else if (detach) {
                 view.dispatchDetachedFromWindow();
@@ -470,13 +499,16 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         boolean clearChildFocus = false;
         for (int i = count - 1; i >= 0; i--) {
             final View view = children[i];
+            if (mTransition != null) {
+                mTransition.removeChild(this, view);
+            }
             if (view == focused) {
                 view.unFocus(null);
                 clearChildFocus = true;
             }
             cancelTouchTarget(view);
             cancelHoverTarget(view);
-            if (view.getAnimation() != null) {
+            if (view.getAnimation() != null || isViewTransitioning(view)) {
                 addDisappearingView(view);
             } else if (detach) {
                 view.dispatchDetachedFromWindow();
@@ -491,11 +523,14 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     protected void removeDetachedView(android.view.View child, boolean animate) {
+        if (mTransition != null) {
+            mTransition.removeChild(this, child);
+        }
         if (child == mFocused) {
             child.clearFocus();
         }
         cancelTouchTarget(child);
-        if (animate && child.getAnimation() != null) {
+        if ((animate && child.getAnimation() != null) || isViewTransitioning(child)) {
             addDisappearingView(child);
         } else if (child.mAttachInfo != null) {
             child.dispatchDetachedFromWindow();
@@ -721,7 +756,11 @@ public abstract class ViewGroup extends android.view.View implements android.vie
 
     @Override
     public final void layout(int l, int t, int r, int b) {
-        if ((mGroupFlags & FLAG_LAYOUT_SUPPRESSED) == 0) {
+        if ((mGroupFlags & FLAG_LAYOUT_SUPPRESSED) == 0
+                && (mTransition == null || !mTransition.isChangingLayout())) {
+            if (mTransition != null) {
+                mTransition.layoutChange(this);
+            }
             super.layout(l, t, r, b);
         } else {
             // Record the fact that we noop'd it; request layout when transition finishes.
@@ -1059,6 +1098,22 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     /** Called by a child whose visibility changed (AOSP hidden API). */
     @droiduin.Internal
     protected void onChildVisibilityChanged(View child, int oldVisibility, int newVisibility) {
+        if (mTransition != null) {
+            if (newVisibility == VISIBLE) {
+                mTransition.showChild(this, child, oldVisibility);
+            } else {
+                mTransition.hideChild(this, child, newVisibility);
+                if (isViewTransitioning(child)) {
+                    // Only track this on disappearing views - appearing views are already visible
+                    // and don't need special handling during drawChild()
+                    if (mVisibilityChangingChildren == null) {
+                        mVisibilityChangingChildren = new java.util.ArrayList<>();
+                    }
+                    mVisibilityChangingChildren.add(child);
+                    addDisappearingView(child);
+                }
+            }
+        }
     }
 
     public boolean shouldDelayChildPressedState() {
@@ -2435,8 +2490,27 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     protected void dispatchThawSelfOnly(android.util.SparseArray<android.os.Parcelable> p0) {
         super.dispatchRestoreInstanceState(p0);
     }
-    /** Removal animations keep no disappearing child here, so there is nothing to end. */
-    public void endViewTransition(android.view.View p0) {
+    /** Finally removes a view kept drawn by {@link #startViewTransition} (AOSP). */
+    public void endViewTransition(android.view.View view) {
+        if (mTransitioningViews != null) {
+            mTransitioningViews.remove(view);
+            final java.util.ArrayList<View> disappearingChildren = mDisappearingChildren;
+            if (disappearingChildren != null && disappearingChildren.contains(view)) {
+                disappearingChildren.remove(view);
+                if (mVisibilityChangingChildren != null
+                        && mVisibilityChangingChildren.contains(view)) {
+                    mVisibilityChangingChildren.remove(view);
+                } else {
+                    if (view.mAttachInfo != null) {
+                        view.dispatchDetachedFromWindow();
+                    }
+                    if (view.mParent != null) {
+                        view.mParent = null;
+                    }
+                }
+                invalidate();
+            }
+        }
     }
     public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcherForChild(android.view.View p0, android.view.View p1) {
         // AOSP: walk up to the window, whose root returns its dispatcher.
@@ -2625,10 +2699,44 @@ public abstract class ViewGroup extends android.view.View implements android.vie
             requestLayout();
         }
     }
-    public void setLayoutTransition(android.animation.LayoutTransition p0) {
-        // Stored; add/remove/layout changes do not run the transition's animators yet.
-        mTransition = p0;
+    public void setLayoutTransition(android.animation.LayoutTransition transition) {
+        if (mTransition != null) {
+            android.animation.LayoutTransition previousTransition = mTransition;
+            previousTransition.cancel();
+            previousTransition.removeTransitionListener(mLayoutTransitionListener);
+        }
+        mTransition = transition;
+        if (mTransition != null) {
+            mTransition.addTransitionListener(mLayoutTransitionListener);
+        }
     }
+
+    /** Keeps disappearing children drawn until their transition ends (AOSP). */
+    private final android.animation.LayoutTransition.TransitionListener mLayoutTransitionListener =
+            new android.animation.LayoutTransition.TransitionListener() {
+        @Override
+        public void startTransition(android.animation.LayoutTransition transition,
+                ViewGroup container, View view, int transitionType) {
+            // We only care about disappearing items, since we need special logic to keep
+            // those items visible after they've been 'removed'
+            if (transitionType == android.animation.LayoutTransition.DISAPPEARING) {
+                startViewTransition(view);
+            }
+        }
+
+        @Override
+        public void endTransition(android.animation.LayoutTransition transition,
+                ViewGroup container, View view, int transitionType) {
+            if (mLayoutCalledWhileSuppressed && !transition.isChangingLayout()) {
+                requestLayout();
+                mLayoutCalledWhileSuppressed = false;
+            }
+            if (transitionType == android.animation.LayoutTransition.DISAPPEARING
+                    && mTransitioningViews != null) {
+                endViewTransition(view);
+            }
+        }
+    };
     @Deprecated public void setPersistentDrawingCache(int p0) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#setPersistentDrawingCache(int)");
     }
@@ -2658,6 +2766,18 @@ public abstract class ViewGroup extends android.view.View implements android.vie
             requestLayout();
         }
     }
-    public void startViewTransition(android.view.View p0) {
+    /** Keeps {@code view} drawn after it is removed, until {@link #endViewTransition} (AOSP). */
+    public void startViewTransition(android.view.View view) {
+        if (view.mParent == this) {
+            if (mTransitioningViews == null) {
+                mTransitioningViews = new java.util.ArrayList<>();
+            }
+            mTransitioningViews.add(view);
+        }
+    }
+
+    /** Whether {@code view} is kept drawn by {@link #startViewTransition} (AOSP). */
+    boolean isViewTransitioning(View view) {
+        return mTransitioningViews != null && mTransitioningViews.contains(view);
     }
 }

@@ -4,6 +4,7 @@ import android.animation.Animator;
 import android.animation.AnimatorInflater;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.AnimatorSet;
+import android.animation.LayoutTransition;
 import android.animation.ArgbEvaluator;
 import android.animation.ObjectAnimator;
 import android.animation.PropertyValuesHolder;
@@ -52,6 +53,7 @@ import android.view.animation.TranslateAnimation;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.Switch;
 
@@ -264,6 +266,7 @@ public class MainActivity extends Activity {
         t = ripple(t + 1000);
         t = selectors(t + 1000);
         t = widgets(t + 1000);
+        t = layoutTransitions(t + 1000);
         t = frameAnimations(t + 1000);
         t = viewAnimate(t + 1000);
         t = viewAnimations(t + 1000);
@@ -1063,6 +1066,124 @@ public class MainActivity extends Activity {
         return t + 1600;
     }
 
+    /**
+     * LayoutTransition on a vertical LinearLayout attached to the window (frames run the real
+     * traversals): every type 200 ms, linear, no delays. A child added on top fades in while
+     * the other moves down; a removed child stays drawn while it fades out and is detached at
+     * the end; a hidden child fades out and stays attached; a taller child (CHANGING) grows.
+     * Values and pixels at 50%. Then animateLayoutChanges from XML.
+     */
+    private long layoutTransitions(long t) {
+        LinearLayout host = new LinearLayout(this);
+        host.setOrientation(LinearLayout.VERTICAL);
+        host.setBackgroundColor(Color.WHITE);
+        View a = new View(this);
+        a.setBackgroundColor(Color.RED);
+        View b = new View(this);
+        b.setBackgroundColor(Color.BLUE);
+        host.addView(a, new LinearLayout.LayoutParams(100, 40));
+        addContentView(host, new FrameLayout.LayoutParams(100, 200));
+        frame(t);
+        LayoutTransition lt = new LayoutTransition();
+        lt.enableTransitionType(LayoutTransition.CHANGING);
+        lt.setDuration(200);
+        int[] types = {LayoutTransition.APPEARING, LayoutTransition.DISAPPEARING,
+            LayoutTransition.CHANGE_APPEARING, LayoutTransition.CHANGE_DISAPPEARING,
+            LayoutTransition.CHANGING};
+        for (int type : types) {
+            lt.setStartDelay(type, 0);
+            lt.setInterpolator(type, new LinearInterpolator());
+        }
+        final ArrayList<String> events = new ArrayList<>();
+        lt.addTransitionListener(new LayoutTransition.TransitionListener() {
+            @Override
+            public void startTransition(LayoutTransition tr, android.view.ViewGroup c, View v,
+                    int type) {
+                events.add((v == a ? "a" : "b") + "+" + type);
+            }
+
+            @Override
+            public void endTransition(LayoutTransition tr, android.view.ViewGroup c, View v,
+                    int type) {
+                events.add((v == a ? "a" : "b") + "-" + type);
+            }
+        });
+        host.setLayoutTransition(lt);
+        frame(t + 16);
+
+        // Appearing: b added above a; a moves down 40 px.
+        host.addView(b, 0, new LinearLayout.LayoutParams(100, 40));
+        frame(t + 32);
+        frame(t + 32 + 16);
+        Bitmap mid = drawAt(t + 132, host, "layout-add");
+        log("layout add 50% b alpha=" + f3(b.getAlpha()) + " a top=" + a.getTop()
+                + " running=" + lt.isRunning());
+        log("probe layout add b half blue=" + near(mid.getPixel(50, 10), 0xff8080ff)
+                + " a moved=" + hex(mid.getPixel(50, 50)) + " below=" + hex(mid.getPixel(50, 65)));
+        for (long ms = 148; ms <= 300; ms += 16) {
+            frame(t + ms);
+        }
+        log("layout add end b alpha=" + f3(b.getAlpha()) + " a top=" + a.getTop()
+                + " running=" + lt.isRunning() + " events=" + events);
+        events.clear();
+
+        // Disappearing: b removed; drawn while it fades, a moves back up.
+        host.removeView(b);
+        frame(t + 332);
+        frame(t + 332 + 16);
+        mid = drawAt(t + 432, host, "layout-remove");
+        log("layout remove 50% children=" + host.getChildCount() + " b parent kept="
+                + (b.getParent() == host) + " attached=" + b.isAttachedToWindow() + " alpha="
+                + f3(b.getAlpha()) + " a top=" + a.getTop());
+        log("probe layout remove b half blue=" + near(mid.getPixel(50, 10), 0xff8080ff)
+                + " a at 50=" + hex(mid.getPixel(50, 50)));
+        for (long ms = 448; ms <= 600; ms += 16) {
+            frame(t + ms);
+        }
+        Bitmap end = drawAt(t + 616, host, "layout-removed");
+        log("layout remove end b parent=" + b.getParent() + " attached="
+                + b.isAttachedToWindow() + " a top=" + a.getTop() + " top pixel="
+                + hex(end.getPixel(50, 10)) + " events=" + events);
+        events.clear();
+
+        // Hidden: a fades out and stays a child, attached.
+        host.addView(b, new LinearLayout.LayoutParams(100, 40));
+        for (long ms = 632; ms <= 900; ms += 16) {
+            frame(t + ms);
+        }
+        events.clear();
+        a.setVisibility(View.GONE);
+        frame(t + 916);
+        frame(t + 916 + 16);
+        frame(t + 1016);
+        log("layout hide 50% a alpha=" + f3(a.getAlpha()) + " b top=" + b.getTop());
+        for (long ms = 1032; ms <= 1200; ms += 16) {
+            frame(t + ms);
+        }
+        log("layout hide end a child=" + (a.getParent() == host) + " attached="
+                + a.isAttachedToWindow() + " visibility=" + a.getVisibility() + " b top="
+                + b.getTop() + " events=" + events);
+        events.clear();
+
+        // Changing: b grows from 40 to 80 px.
+        b.setLayoutParams(new LinearLayout.LayoutParams(100, 80));
+        frame(t + 1216);
+        frame(t + 1216 + 16);
+        frame(t + 1316);
+        log("layout change 50% b bottom=" + b.getBottom());
+        for (long ms = 1332; ms <= 1500; ms += 16) {
+            frame(t + ms);
+        }
+        log("layout change end b bottom=" + b.getBottom() + " events=" + events);
+        ((android.view.ViewGroup) host.getParent()).removeView(host);
+
+        View inflated = getLayoutInflater().inflate(R.layout.animated, null);
+        log("layout xml animateLayoutChanges transition="
+                + (((android.view.ViewGroup) inflated).getLayoutTransition() != null));
+        frame(t + 1516);
+        return t + 1600;
+    }
+
     private static boolean sameRegion(Bitmap a, Bitmap b, int x, int y, int w, int h) {
         for (int j = y; j < y + h; j++) {
             for (int i = x; i < x + w; i++) {
@@ -1205,7 +1326,7 @@ public class MainActivity extends Activity {
     }
 
     /** Draws {@code box} inside the frame at {@code ms} (the animation clock) and renders it. */
-    private Bitmap drawAt(long ms, final FrameLayout box, final String name) {
+    private Bitmap drawAt(long ms, final View box, final String name) {
         final DisplayList dl = new DisplayList();
         inFrame(ms, new Runnable() {
             @Override
