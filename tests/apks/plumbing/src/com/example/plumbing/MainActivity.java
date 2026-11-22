@@ -1287,6 +1287,18 @@ public class MainActivity extends Activity {
         } catch (RuntimeException e) {
             sb.append(" translucent=").append(e.getMessage().replace('\'', '`'));
         }
+        final StringBuilder actions = new StringBuilder();
+        android.widget.EditText edit = new android.widget.EditText(this);
+        edit.setOnEditorActionListener(new android.widget.TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(android.widget.TextView v, int actionId,
+                    android.view.KeyEvent event) {
+                actions.append(actionId).append(event == null ? "" : "key");
+                return true;
+            }
+        });
+        edit.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        sb.append(" editorAction=").append(actions);
         Log.d(TAG, sb.toString());
     }
 

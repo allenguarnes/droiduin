@@ -142,6 +142,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private java.util.Locale mTextLocale;
     private boolean mShowSoftInputOnFocus = true;
     private int mImeOptions;
+    private OnEditorActionListener mEditorActionListener;
     /** Pixel width and height bounds (AOSP's PIXELS mode); ems and lines modes are separate. */
     private int mMinWidthPx;
     private int mMaxWidthPx = Integer.MAX_VALUE;
@@ -1149,7 +1150,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
         switch (keyCode) {
             case android.view.KeyEvent.KEYCODE_ENTER:
             case android.view.KeyEvent.KEYCODE_NUMPAD_ENTER:
-                // One line: Enter does not insert a newline.
+                // One line: Enter does not insert a newline. AOSP: a hardware Enter goes to
+                // the editor action listener first, as IME_NULL with the key event.
+                if (mSingleLine && event.hasNoModifiers() && mEditorActionListener != null
+                        && mEditorActionListener.onEditorAction(this,
+                                android.view.inputmethod.EditorInfo.IME_NULL, event)) {
+                    return true;
+                }
                 if (mSingleLine && event.hasNoModifiers()) {
                     return super.onKeyDown(keyCode, event);
                 }
@@ -1658,8 +1665,23 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public void onCommitCorrection(android.view.inputmethod.CorrectionInfo p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#onCommitCorrection(android.view.inputmethod.CorrectionInfo)");
     }
-    public void onEditorAction(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#onEditorAction(int)");
+    /** AOSP: the listener first; else Next/Previous move focus. There is no soft keyboard. */
+    public void onEditorAction(int actionCode) {
+        if (mEditorActionListener != null
+                && mEditorActionListener.onEditorAction(this, actionCode, null)) {
+            return;
+        }
+        final int direction = actionCode == android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
+                ? FOCUS_FORWARD
+                : actionCode == android.view.inputmethod.EditorInfo.IME_ACTION_PREVIOUS
+                        ? FOCUS_BACKWARD : 0;
+        if (direction != 0) {
+            final android.view.View v = focusSearch(direction);
+            if (v != null && !v.requestFocus(direction)) {
+                throw new IllegalStateException("focus search returned a view "
+                        + "that wasn't able to take focus!");
+            }
+        }
     }
     public void onEndBatchEdit() {
         throw new droiduin.NotImplemented("android.widget.TextView#onEndBatchEdit()");
@@ -2070,7 +2092,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         }
     }
     public void setOnEditorActionListener(android.widget.TextView.OnEditorActionListener p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setOnEditorActionListener(android.widget.TextView.OnEditorActionListener)");
+        mEditorActionListener = p0;
     }
     public void setPaintFlags(int p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setPaintFlags(int)");
