@@ -1,5 +1,6 @@
 package com.example.system;
 
+import android.accounts.AccountManager;
 import android.app.Activity;
 import android.app.Application;
 import android.app.LoaderManager;
@@ -83,6 +84,7 @@ public class MainActivity extends Activity {
         transitions();
         jobs();
         wifi();
+        accounts();
         shortcuts();
         users();
         audio();
@@ -256,6 +258,17 @@ public class MainActivity extends Activity {
                 + " scans=" + wifi.getScanResults().size() + " scan=" + wifi.startScan()
                 + " ssid=" + wifi.getConnectionInfo().getSSID()
                 + " 5ghz=" + wifi.is5GHzBandSupported() + " locks=" + wifiLocks(wifi));
+    }
+
+    private void accounts() {
+        AccountManager accounts = AccountManager.get(this);
+        int[] updates = {0};
+        accounts.addOnAccountsUpdatedListener(a -> updates[0] += 1 + a.length, null, false);
+        Log.d(TAG, "accounts all=" + accounts.getAccounts().length
+                + " byType=" + accounts.getAccountsByType("com.example").length
+                + " authenticators=" + accounts.getAuthenticatorTypes().length
+                + " same=" + (accounts == AccountManager.get(getApplicationContext()))
+                + " updates=" + updates[0]);
     }
 
     private static String wifiLocks(WifiManager wifi) {
