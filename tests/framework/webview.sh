@@ -20,6 +20,13 @@
 #    (127.0.0.1, server.log) loads with an extra header, the cookie and DOM storage turned
 #    on. A second run pretends user namespaces are missing: the server's page is refused.
 #    The first page is local (a data: URL); the link's navigation is cancelled.
+#    Then the repaint check: frames drawn straight from the helper's triple-buffered shared
+#    memory stay correct while consecutive frames change different rectangles (180 frames
+#    as fast as Chromium paints; each box must show its last color), followed by 240 timed
+#    script changes (latency and CPU per frame, printed). It runs on cage's pixman renderer,
+#    and once more on a GPU cage (--renderer gles2, droiduin on Vulkan) when the machine has
+#    a render node; a GPU cage that cannot start is a skip. WEBVIEW_TEST_RENDERER=gles2 runs
+#    the main real-CEF run on the GPU cage too.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -221,7 +228,8 @@ wait-log "^D/WebTest: finished http://127.0.0.1:[0-9]*/page progress=100$" 10000
 key Escape
 wait-exit 15000
 EOF
-DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+DROIDUIN_AUDIO=null target/debug/wl-inject --renderer "${WEBVIEW_TEST_RENDERER:-pixman}" \
+    --log "$log" --script "$root/steps" -- \
     env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
     target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
     "-J-Dwebtest.server=$server" "$apk" &
@@ -281,3 +289,40 @@ if grep -q '^GET /page' "$root/server.log"; then
     fail "the server's page loaded without a sandbox" "$log"
 fi
 echo "ok: webview with CEF $version"
+
+# Repaints: three 100x100 boxes at (0,0), (400,300) and the bottom-right corner of the
+# 1280x720 output end blue, yellow and cyan over white.
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: repaint burst done$" 60000
+wait 300
+expect-pixel 50 50 #0000ff 4
+expect-pixel 450 350 #ffff00 4
+expect-pixel 1230 670 #00ffff 4
+expect-pixel 640 200 #ffffff 4
+click 640 200
+wait-log "^D/WebTest: perf " 60000
+key Escape
+wait-exit 15000
+EOF
+# repaint <cage renderer>
+repaint() {
+    log=$root/repaint-$1.log
+    DROIDUIN_AUDIO=null target/debug/wl-inject --renderer "$1" --log "$log" \
+        --script "$root/steps" -- env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+        target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+        -J-Dwebtest.mode=repaint "$apk"
+}
+repaint pixman || fail "repaints (pixman)" "$root/repaint-pixman.log"
+grep -h -e '^droiduin: renderer' -e '^D/WebTest: perf' "$root/repaint-pixman.log" | sed 's/^/  /'
+echo "ok: webview repaints (pixman)"
+if ! ls /dev/dri/renderD* > /dev/null 2>&1; then
+    echo "skip: webview repaints on a GPU cage (no render node)"
+elif repaint gles2; then
+    grep -h -e '^droiduin: renderer' -e '^D/WebTest: perf' "$root/repaint-gles2.log" | sed 's/^/  /'
+    echo "ok: webview repaints (GPU cage)"
+elif ! grep -q 'WebTest' "$root/repaint-gles2.log"; then
+    # The app never started: cage (or its GPU renderer) did not come up.
+    echo "skip: webview repaints on a GPU cage (cage did not start; see $root/repaint-gles2.log)"
+else
+    fail "repaints (GPU cage)" "$root/repaint-gles2.log"
+fi
