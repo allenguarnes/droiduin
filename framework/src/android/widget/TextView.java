@@ -1187,7 +1187,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getTextCursorDrawable()");
     }
     public android.text.TextDirectionHeuristic getTextDirectionHeuristic() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTextDirectionHeuristic()");
+        // ponytail: LTR only, like the rest of this TextView; resolve textDirection for RTL.
+        return android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR;
     }
     public java.util.Locale getTextLocale() {
         return mTextLocale != null ? mTextLocale : java.util.Locale.getDefault();

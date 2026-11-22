@@ -4,7 +4,9 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
+import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.RadioGroup;
 import android.widget.TextView;
 
 /**
@@ -24,6 +26,16 @@ public class MainActivity extends Activity {
             clicks = savedInstanceState.getInt("clicks");
         }
         edit = (EditText) findViewById(R.id.edit);
+        CompoundButton.OnCheckedChangeListener log = new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton v, boolean isChecked) {
+                Log.d("State", "checked " + getResources().getResourceEntryName(v.getId()) + "="
+                        + isChecked);
+            }
+        };
+        ((CompoundButton) findViewById(R.id.check)).setOnCheckedChangeListener(log);
+        ((CompoundButton) findViewById(R.id.sw)).setOnCheckedChangeListener(log);
+        ((CompoundButton) findViewById(R.id.toggle)).setOnCheckedChangeListener(log);
         findViewById(R.id.button).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -42,7 +54,15 @@ public class MainActivity extends Activity {
                 + " layout=" + ((TextView) findViewById(R.id.orientation)).getText()
                 + " density=" + getResources().getDisplayMetrics().density
                 + " clicks=" + clicks + " edit=" + edit.getText()
-                + " retained=" + getLastNonConfigurationInstance());
+                + " retained=" + getLastNonConfigurationInstance()
+                + " check=" + checked(R.id.check) + " switch=" + checked(R.id.sw)
+                + " toggle=" + checked(R.id.toggle) + " radio="
+                + getResources().getResourceEntryName(
+                        ((RadioGroup) findViewById(R.id.radio)).getCheckedRadioButtonId()));
+    }
+
+    private boolean checked(int id) {
+        return ((CompoundButton) findViewById(id)).isChecked();
     }
 
     @Override
