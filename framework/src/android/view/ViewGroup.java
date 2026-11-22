@@ -52,6 +52,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     private static final int FLAG_RUN_ANIMATION = 0x8;
     private static final int FLAG_ANIMATION_DONE = 0x10;
     private static final int FLAG_NOTIFY_ANIMATION_LISTENER = 0x200;
+    private static final int FLAG_USE_CHILD_DRAWING_ORDER = 0x400;
+    // Reused by buildOrderedChildList.
+    private java.util.ArrayList<View> mPreSortedChildren;
     private static final int FLAG_PADDING_NOT_NULL = 0x20;
     private static final int FLAG_ADD_STATES_FROM_CHILDREN = 0x2000;
     private static final int FLAG_MASK_FOCUSABILITY = 0x60000;
@@ -763,13 +766,21 @@ public abstract class ViewGroup extends android.view.View implements android.vie
                     mScrollY + mBottom - mTop - mPaddingBottom);
         }
         final long drawingTime = getDrawingTime();
+        // AOSP sorts by Z here only for software drawing (render nodes reorder on the render
+        // thread); our display list replays in order, so sort always.
+        final java.util.ArrayList<View> preorderedList = buildOrderedChildList();
+        final boolean customOrder = preorderedList == null && isChildrenDrawingOrderEnabled();
         for (int i = 0; i < childrenCount; i++) {
-            final View child = children[i];
+            final int childIndex = getAndVerifyPreorderedIndex(childrenCount, i, customOrder);
+            final View child = getAndVerifyPreorderedView(preorderedList, children, childIndex);
             // A hidden child still draws while its view animation runs (AOSP).
             if ((child.mViewFlags & F_VISIBILITY_MASK) == VISIBLE
                     || child.getAnimation() != null) {
                 drawChild(canvas, child, drawingTime);
             }
+        }
+        if (preorderedList != null) {
+            preorderedList.clear();
         }
         final java.util.ArrayList<View> disappearing = mDisappearingChildren;
         if (disappearing != null) {
@@ -855,6 +866,73 @@ public abstract class ViewGroup extends android.view.View implements android.vie
             mDisappearingChildren = new java.util.ArrayList<>();
         }
         mDisappearingChildren.add(view);
+    }
+
+    /**
+     * The children in drawing order: custom order if enabled, then stably sorted by Z
+     * ({@link View#getZ}); null when no child has a Z (draw in index or custom order). The
+     * list is reused; callers clear it when done (AOSP).
+     */
+    java.util.ArrayList<View> buildOrderedChildList() {
+        final int childrenCount = mChildrenCount;
+        if (childrenCount <= 1 || !hasChildWithZ()) {
+            return null;
+        }
+        if (mPreSortedChildren == null) {
+            mPreSortedChildren = new java.util.ArrayList<>(childrenCount);
+        } else {
+            // callers should clear, so clear shouldn't be necessary, but for safety...
+            mPreSortedChildren.clear();
+            mPreSortedChildren.ensureCapacity(childrenCount);
+        }
+        final boolean customOrder = isChildrenDrawingOrderEnabled();
+        for (int i = 0; i < childrenCount; i++) {
+            // add next child (in child order) to end of list
+            final int childIndex = getAndVerifyPreorderedIndex(childrenCount, i, customOrder);
+            final View nextChild = mChildren[childIndex];
+            final float currentZ = nextChild.getZ();
+            // insert ahead of any Views with greater Z
+            int insertIndex = i;
+            while (insertIndex > 0 && mPreSortedChildren.get(insertIndex - 1).getZ() > currentZ) {
+                insertIndex--;
+            }
+            mPreSortedChildren.add(insertIndex, nextChild);
+        }
+        return mPreSortedChildren;
+    }
+
+    private boolean hasChildWithZ() {
+        for (int i = 0; i < mChildrenCount; i++) {
+            if (mChildren[i].getZ() != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int getAndVerifyPreorderedIndex(int childrenCount, int i, boolean customOrder) {
+        if (!customOrder) {
+            return i;
+        }
+        final int childIndex = getChildDrawingOrder(childrenCount, i);
+        if (childIndex >= childrenCount) {
+            throw new IndexOutOfBoundsException("getChildDrawingOrder() returned invalid index "
+                    + childIndex + " (child count is " + childrenCount + ")");
+        }
+        return childIndex;
+    }
+
+    private static View getAndVerifyPreorderedView(java.util.ArrayList<View> preorderedList,
+            View[] children, int childIndex) {
+        if (preorderedList == null) {
+            return children[childIndex];
+        }
+        final View child = preorderedList.get(childIndex);
+        if (child == null) {
+            throw new RuntimeException("Invalid preorderedList contained null child at index "
+                    + childIndex);
+        }
+        return child;
     }
 
     protected boolean drawChild(android.graphics.Canvas canvas, android.view.View child, long drawingTime) {
@@ -1073,9 +1151,16 @@ public abstract class ViewGroup extends android.view.View implements android.vie
                         final float y = ev.getY(actionIndex);
                         // Find a child that can receive the event.
                         // Scan children from front to back.
+                        final java.util.ArrayList<View> preorderedList =
+                                buildOrderedChildList();
+                        final boolean customOrder = preorderedList == null
+                                && isChildrenDrawingOrderEnabled();
                         final View[] children = mChildren;
                         for (int i = childrenCount - 1; i >= 0; i--) {
-                            final View child = children[i];
+                            final int childIndex = getAndVerifyPreorderedIndex(
+                                    childrenCount, i, customOrder);
+                            final View child = getAndVerifyPreorderedView(
+                                    preorderedList, children, childIndex);
                             if (!child.canReceivePointerEvents()
                                     || !isTransformedTouchPointInView(x, y, child, null)) {
                                 continue;
@@ -1097,6 +1182,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
                                 alreadyDispatchedToNewTouchTarget = true;
                                 break;
                             }
+                        }
+                        if (preorderedList != null) {
+                            preorderedList.clear();
                         }
                     }
 
@@ -1454,10 +1542,16 @@ public abstract class ViewGroup extends android.view.View implements android.vie
             final float y = event.getY(0);
             final int childrenCount = mChildrenCount;
             if (childrenCount != 0) {
+                final java.util.ArrayList<View> preorderedList = buildOrderedChildList();
+                final boolean customOrder = preorderedList == null
+                        && isChildrenDrawingOrderEnabled();
                 final View[] children = mChildren;
                 HoverTarget lastHoverTarget = null;
                 for (int i = childrenCount - 1; i >= 0; i--) {
-                    final View child = children[i];
+                    final int childIndex = getAndVerifyPreorderedIndex(childrenCount, i,
+                            customOrder);
+                    final View child = getAndVerifyPreorderedView(preorderedList, children,
+                            childIndex);
                     if (!child.canReceivePointerEvents()
                             || !isTransformedTouchPointInView(x, y, child, null)) {
                         continue;
@@ -1522,6 +1616,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
                     if (handled) {
                         break;
                     }
+                }
+                if (preorderedList != null) {
+                    preorderedList.clear();
                 }
             }
         }
@@ -1653,17 +1750,28 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         if (childrenCount != 0) {
             final float x = event.getX(0);
             final float y = event.getY(0);
+            final java.util.ArrayList<View> preorderedList = buildOrderedChildList();
+            final boolean customOrder = preorderedList == null
+                    && isChildrenDrawingOrderEnabled();
             final View[] children = mChildren;
             for (int i = childrenCount - 1; i >= 0; i--) {
-                final View child = children[i];
+                final int childIndex = getAndVerifyPreorderedIndex(childrenCount, i, customOrder);
+                final View child = getAndVerifyPreorderedView(preorderedList, children,
+                        childIndex);
                 if (!child.canReceivePointerEvents()
                         || !isTransformedTouchPointInView(x, y, child, null)) {
                     continue;
                 }
 
                 if (dispatchTransformedGenericPointerEvent(event, child)) {
+                    if (preorderedList != null) {
+                        preorderedList.clear();
+                    }
                     return true;
                 }
+            }
+            if (preorderedList != null) {
+                preorderedList.clear();
             }
         }
 
@@ -2295,11 +2403,15 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         ViewParent parent = getParent();
         return parent != null ? parent.findOnBackInvokedDispatcherForChild(this, p1) : null;
     }
-    protected int getChildDrawingOrder(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#getChildDrawingOrder(int,int)");
+    /**
+     * The child index to draw at {@code drawingPosition} when the drawing order is enabled;
+     * also the reverse order touch and hover hit-testing walk (AOSP).
+     */
+    protected int getChildDrawingOrder(int childCount, int drawingPosition) {
+        return drawingPosition;
     }
-    public final int getChildDrawingOrder(int p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#getChildDrawingOrder(int)");
+    public final int getChildDrawingOrder(int drawingPosition) {
+        return getChildDrawingOrder(getChildCount(), drawingPosition);
     }
     /** Static child transformations are not applied when drawing. */
     protected boolean getChildStaticTransformation(android.view.View child, android.view.animation.Transformation t) {
@@ -2339,7 +2451,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         throw new droiduin.NotImplemented("android.view.ViewGroup#isAnimationCacheEnabled()");
     }
     protected boolean isChildrenDrawingOrderEnabled() {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#isChildrenDrawingOrderEnabled()");
+        return (mGroupFlags & FLAG_USE_CHILD_DRAWING_ORDER) == FLAG_USE_CHILD_DRAWING_ORDER;
     }
     @Deprecated protected boolean isChildrenDrawnWithCacheEnabled() {
         throw new droiduin.NotImplemented("android.view.ViewGroup#isChildrenDrawnWithCacheEnabled()");
@@ -2449,8 +2561,8 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     @Deprecated protected void setChildrenDrawingCacheEnabled(boolean p0) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#setChildrenDrawingCacheEnabled(boolean)");
     }
-    protected void setChildrenDrawingOrderEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#setChildrenDrawingOrderEnabled(boolean)");
+    protected void setChildrenDrawingOrderEnabled(boolean enabled) {
+        setGroupFlag(FLAG_USE_CHILD_DRAWING_ORDER, enabled);
     }
     @Deprecated protected void setChildrenDrawnWithCacheEnabled(boolean p0) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#setChildrenDrawnWithCacheEnabled(boolean)");

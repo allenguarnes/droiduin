@@ -51,6 +51,8 @@ public class MainActivity extends Activity {
                     check();
                     checkRenderNode();
                     Canvases.run();
+                    ViewDrawing.check(MainActivity.this,
+                            System.getProperty("drawables.out").replace(".png", ""));
                     time();
                 } catch (Exception e) {
                     Log.e(TAG, "failed", e);
