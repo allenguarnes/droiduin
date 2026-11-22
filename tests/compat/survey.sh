@@ -52,9 +52,18 @@ fetch() {
 }
 
 # first_failure <log>: the root cause of the first uncaught exception (deepest "Caused by"),
-# with the first app frame that led to it.
+# with the first app frame that led to it. An uncaught exception (the JVM's "Exception in
+# thread" or the framework's "FATAL EXCEPTION" log) wins over exceptions that were only
+# logged before it; without one, the first exception-looking line counts.
 first_failure() {
-    awk '
+    n=$(grep -n -m1 '^Exception in thread\|^E/AndroidRuntime: FATAL EXCEPTION: ' "$1" | cut -d: -f1)
+    if [ -n "$n" ]; then
+        tail -n +"$n" "$1" | sed -e 's#^E/AndroidRuntime: ##' -e '/^Process: .*, PID: [0-9]*$/d' \
+            -e 's/^FATAL EXCEPTION: \(.*\)/Exception in thread "\1" /' |
+            sed '/^Exception in thread "[^"]*" $/{N;s/\n//}'
+    else
+        cat "$1"
+    fi | awk '
         /^Exception in thread|^java\.|^droiduin\.NotImplemented|^Caused by: / && !done {
             line = $0; sub(/^Caused by: /, "", line); sub(/^Exception in thread "[^"]*" /, "", line)
             cause = line; inexc = 1; if (at) outer = at; at = ""; next
@@ -66,7 +75,7 @@ first_failure() {
         inexc && /^[ \t]+\.\.\./ { next }
         inexc { done = 1 }
         END { if (!at) at = outer; if (cause) print cause (at ? " @ " at : "") }
-    ' "$1" | head -c 400
+    ' | head -c 400
 }
 
 grep -v '^#' tests/compat/apps.tsv | while IFS='	' read -r pkg ver cat sha; do
