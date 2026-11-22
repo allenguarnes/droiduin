@@ -5,7 +5,8 @@
 # gravity, weights, margins, padding, <include>, <merge>, RelativeLayout rules; the GONE
 # ViewSwitcher child is left out), then the app's log: ViewSwitcher switching, Scroller
 # (scroll, abort, fling distance against OverScroller's, clamping), compound drawable tint
-# from code and XML (pixel probes), a synthetic
+# from code and XML (pixel probes), Icon sources (resource, bitmap, data, file path) loaded
+# with their tint (pixel probes), a synthetic
 # tap on a plain view (not handled) and on the Button (click), window focus, Tab and Enter
 # through the window root (focus, click), and Back finishing the Activity. Prints the app's
 # inflate and measure/layout timings.
@@ -89,6 +90,7 @@ D/Views: scroller fling final=1295 overscroller=1294 duration=924 velocity>0=tru
 D/Views: scroller fling clamped final=0
 D/Views: tint code=ff0000ff mode=SRC_IN; xml=ff00ff00 mode=SRC_IN padding=8
 D/Views: probe tint code = ff0000ff xml = ff00ff00
+D/Views: icon types=2,1,3,4 res=com.example.views:true getResId=IllegalState probes res=ffff0000 bitmap=ff00ff00 data=ff0000ff file=ff000080 adaptive=true other=null
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true
 D/Views: onWindowFocusChanged true

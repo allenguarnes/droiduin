@@ -6,7 +6,9 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.PorterDuff;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Icon;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
@@ -63,6 +65,7 @@ public class MainActivity extends Activity {
                 switchViews();
                 scrollers();
                 compoundTint();
+                icons();
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
             }
@@ -129,6 +132,61 @@ public class MainActivity extends Activity {
                 code.getPaddingLeft() + 10, code.getHeight() / 2)) + " xml = "
                 + Integer.toHexString(png.getPixel(50 + xml.getPaddingLeft() + 10,
                 xml.getHeight() / 2)));
+    }
+
+    /** Renders {@code d} at 20x20 onto white and returns the center pixel as hex. */
+    private String probe(Drawable d) {
+        if (d == null) {
+            return "null";
+        }
+        DisplayList dl = new DisplayList();
+        Canvas c = dl.beginRecording(20, 20);
+        c.drawColor(0xffffffff);
+        d.setBounds(0, 0, 20, 20);
+        d.draw(c);
+        dl.endRecording();
+        String out = getCacheDir() + "/probe.png";
+        Debug.renderPng(dl, 20, 20, out);
+        return Integer.toHexString(BitmapFactory.decodeFile(out).getPixel(10, 10));
+    }
+
+    /** Icon: each source type loads into a drawable, with its tint. */
+    private void icons() {
+        Icon res = Icon.createWithResource(this, R.drawable.square).setTint(0xffff0000);
+        Bitmap bits = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
+        bits.eraseColor(0xff00ff00);
+        Icon bitmap = Icon.createWithBitmap(bits);
+        DisplayList dl = new DisplayList();
+        dl.beginRecording(4, 4).drawColor(0xff0000ff);
+        dl.endRecording();
+        String path = getCacheDir() + "/blue.png";
+        Debug.renderPng(dl, 4, 4, path);
+        byte[] data;
+        try {
+            data = java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(path));
+        } catch (java.io.IOException e) {
+            throw new RuntimeException(e);
+        }
+        Icon bytes = Icon.createWithData(data, 0, data.length);
+        Icon file = Icon.createWithFilePath(path).setTintMode(PorterDuff.Mode.MULTIPLY)
+                .setTint(0xff808080);
+        Icon other = Icon.createWithResource("com.example.missing", R.drawable.square);
+        String state;
+        try {
+            bitmap.getResId();
+            state = "allowed";
+        } catch (IllegalStateException e) {
+            state = "IllegalState";
+        }
+        Log.d(TAG, "icon types=" + res.getType() + "," + bitmap.getType() + ","
+                + bytes.getType() + "," + file.getType() + " res=" + res.getResPackage() + ":"
+                + (res.getResId() == R.drawable.square) + " getResId=" + state
+                + " probes res=" + probe(res.loadDrawable(this)) + " bitmap="
+                + probe(bitmap.loadDrawable(this)) + " data=" + probe(bytes.loadDrawable(this))
+                + " file=" + probe(file.loadDrawable(this)) + " adaptive="
+                + (Icon.createWithAdaptiveBitmap(bits).loadDrawable(this)
+                        instanceof android.graphics.drawable.AdaptiveIconDrawable)
+                + " other=" + other.loadDrawable(this));
     }
 
     /** ViewSwitcher: the inflated one shows its next child; a factory-made one gets two. */
