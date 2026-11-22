@@ -9,7 +9,8 @@
 # with their tint (pixel probes), Html.fromHtml spans (tags, entities, CSS colors, compact
 # mode, TagHandler), toHtml and escapeHtml, ProgressBar (determinate tints and clamping as
 # pixel probes, the themed spinner's animated drawable starting on draw), ScaleGestureDetector
-# (a synthetic pinch, a double-tap-drag quick scale), SeekBar (arrow keys,
+# (a synthetic pinch, a double-tap-drag quick scale), PointerIcon (system, bitmap, XML, resolved
+# under a hover point), SeekBar (arrow keys,
 # a synthetic drag, listener order), RatingBar (star tints), a synthetic
 # tap on a plain view (not handled) and on the Button (click), window focus, Tab and Enter
 # through the window root (focus, click), and Back finishing the Activity. Prints the app's
@@ -111,6 +112,7 @@ D/Views: seekbar keys=1 drag=8 events=2c 3u 2u 1u start 5u 8u stop thumb=true of
 D/Views: ratingbar probes star1=ffff0000 star5=ff0000ff
 D/Views: ratingbar stars=5 rating=3.5 progress=7/10 indicator=false
 D/Views: scale pinch begin@400,500 end scale=1.82 quick=true begin@200,300 end up=true
+D/Views: pointer shared=true equal=true/false hash=true outside=IllegalArgument loaded=PointerIcon{type=-1, hotspotX=2.0, hotspotY=3.0} button=true w1=PointerIcon{type=1007, hotspotX=0.0, hotspotY=0.0} get=true
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true
 D/Views: onWindowFocusChanged true

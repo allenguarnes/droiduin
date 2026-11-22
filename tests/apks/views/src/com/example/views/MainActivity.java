@@ -15,6 +15,7 @@ import android.util.Log;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
+import android.view.PointerIcon;
 import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -69,6 +70,7 @@ public class MainActivity extends Activity {
                 html();
                 progressBars();
                 scaleGestures();
+                pointerIcons();
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
             }
@@ -129,6 +131,43 @@ public class MainActivity extends Activity {
         }
         Log.d(TAG, "scale pinch " + pinch + " quick=" + d.isQuickScaleEnabled() + " " + seen
                 + "up=" + (total[0] > 1));
+    }
+
+    /**
+     * PointerIcon: system icons are shared per type, custom ones (bitmap or XML) keep their
+     * hot spot; the window's views resolve the icon under a hover point topmost child first.
+     */
+    private void pointerIcons() {
+        PointerIcon hand = PointerIcon.getSystemIcon(this, PointerIcon.TYPE_HAND);
+        findViewById(R.id.button).setPointerIcon(hand);
+        findViewById(R.id.root).setPointerIcon(
+                PointerIcon.getSystemIcon(this, PointerIcon.TYPE_CROSSHAIR));
+        android.graphics.Bitmap bits = android.graphics.Bitmap.createBitmap(4, 4,
+                android.graphics.Bitmap.Config.ARGB_8888);
+        PointerIcon custom = PointerIcon.create(bits, 1, 2);
+        String outside;
+        try {
+            PointerIcon.create(bits, 4, 0);
+            outside = "created";
+        } catch (IllegalArgumentException e) {
+            outside = "IllegalArgument";
+        }
+        PointerIcon loaded = PointerIcon.load(getResources(), R.drawable.cursor);
+        View decor = getWindow().getDecorView();
+        Log.d(TAG, "pointer shared=" + (hand == PointerIcon.getSystemIcon(this, PointerIcon.TYPE_HAND))
+                + " equal=" + custom.equals(PointerIcon.create(bits, 1, 2)) + "/"
+                + custom.equals(PointerIcon.create(bits, 1, 1)) + " hash="
+                + (custom.hashCode() == PointerIcon.create(bits, 1, 2).hashCode())
+                + " outside=" + outside + " loaded=" + loaded
+                + " button=" + (resolve(decor, 420, 574) == hand) + " w1="
+                + resolve(decor, 135, 70) + " get=" + (findViewById(R.id.button).getPointerIcon() == hand));
+    }
+
+    private static PointerIcon resolve(View decor, float x, float y) {
+        MotionEvent e = MotionEvent.obtain(0, 0, MotionEvent.ACTION_HOVER_MOVE, x, y, 0);
+        PointerIcon icon = decor.onResolvePointerIcon(e, 0);
+        e.recycle();
+        return icon;
     }
 
     /** One pinch event: {@code count} fingers on a horizontal line at y 500, each {@code half} px off x 400. */

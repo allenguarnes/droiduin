@@ -85,6 +85,8 @@ public final class ViewRoot implements ViewParent {
     /** The app opted in to {@code OnBackInvokedCallback}s for this window; null until asked. */
     private Boolean mBackCallbacksOnly;
     private ArrayList<View> mLayoutRequesters;
+    /** The last resolved pointer icon ({@link #setPointerIcon}); null for the default. */
+    private android.view.PointerIcon mPointerIcon;
 
     /** A root for {@code view}, sized {@code width} x {@code height} px until told otherwise. */
     public ViewRoot(View view, int width, int height) {
@@ -465,7 +467,27 @@ public final class ViewRoot implements ViewParent {
         if (!mAdded || mFirst) {
             return false;
         }
-        return mView.dispatchGenericMotionEvent(event);
+        final boolean handled = mView.dispatchGenericMotionEvent(event);
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE ->
+                    setPointerIcon(mView.onResolvePointerIcon(event, 0));
+            case MotionEvent.ACTION_HOVER_EXIT -> setPointerIcon(null);
+            default -> {
+            }
+        }
+        return handled;
+    }
+
+    /**
+     * Stores the pointer shape the views under the hovering pointer asked for (AOSP
+     * ViewRootImpl updatePointerIcon); null means the default arrow. Hook for the display's
+     * cursor: nothing shows it yet; the
+     * display should map {@link android.view.PointerIcon#getType()} to a
+     * {@code wp_cursor_shape_v1} shape (TYPE_HAND to pointer, TYPE_TEXT to text, ...) and a
+     * TYPE_CUSTOM bitmap to a cursor surface.
+     */
+    private void setPointerIcon(android.view.PointerIcon icon) {
+        mPointerIcon = icon;
     }
 
     /**

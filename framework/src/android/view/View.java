@@ -4488,8 +4488,32 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public android.view.ContentInfo onReceiveContent(android.view.ContentInfo p0) {
         throw new droiduin.NotImplemented("android.view.View#onReceiveContent(android.view.ContentInfo)");
     }
-    public android.view.PointerIcon onResolvePointerIcon(android.view.MotionEvent p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.View#onResolvePointerIcon(android.view.MotionEvent,int)");
+    /**
+     * AOSP's View and ViewGroup behavior in one place: a group asks the topmost child under
+     * the pointer first (in that child's coordinates), then falls back to its own icon. The
+     * scroll bar thumb's arrow is not special-cased (scroll bars take no pointer input here).
+     */
+    public android.view.PointerIcon onResolvePointerIcon(android.view.MotionEvent event, int pointerIndex) {
+        if (this instanceof ViewGroup group) {
+            final float x = event.getX(pointerIndex);
+            final float y = event.getY(pointerIndex);
+            for (int i = group.getChildCount() - 1; i >= 0; i--) {
+                final View child = group.getChildAt(i);
+                final float dx = mScrollX - child.mLeft - child.getTranslationX();
+                final float dy = mScrollY - child.mTop - child.getTranslationY();
+                if (!child.canReceivePointerEvents() || !child.pointInView(x + dx, y + dy)) {
+                    continue;
+                }
+                final MotionEvent local = MotionEvent.obtain(event);
+                local.offsetLocation(dx, dy);
+                final PointerIcon icon = child.onResolvePointerIcon(local, pointerIndex);
+                local.recycle();
+                if (icon != null) {
+                    return icon;
+                }
+            }
+        }
+        return mPointerIcon;
     }
     protected void onRestoreInstanceState(android.os.Parcelable p0) {
         mPrivateFlags |= PFLAG_SAVE_STATE_CALLED;
