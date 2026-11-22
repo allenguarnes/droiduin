@@ -10,7 +10,7 @@
 # the display (Context.getDisplay, DisplayManager, window metrics), settings intents (hub
 # pages and desktop modules, logged with stand-in programs, nothing started headless),
 # default sounds (RingtoneManager, Ringtone on the null sink), storage volumes (StorageManager,
-# Environment), keyboard shortcut data (KeyboardShortcutGroup/Info) and Window.Callback
+# Environment; hidden StorageVolume/StorageManager members by reflection), keyboard shortcut data (KeyboardShortcutGroup/Info) and Window.Callback
 # defaults on a Dialog, FileObserver (inotify events in the data dir, a shared watch, one
 # watcher thread), the sensor service without sensors (and its rotation math), the battery
 # service (host sysfs, values only range-checked), app ops (install-time grant), RemoteCallbackList,
@@ -74,6 +74,7 @@ D/System: display id=0 default=true displays=1 presentation=0 rotation=0 rate=60
 D/System: settings started=7/7 resolve=true
 D/System: ringtones default=content://settings/system/alarm_alert type=2 isDefault=true,false actual=true playing=true stopped=true missing=false title=sound silent=null
 D/System: storage same=true volumes=1 primary=true dir=true desc=Internal shared storage uuid=null flags=true,true,false state=mounted ofFile=true,null tree=android.intent.action.OPEN_DOCUMENT_TREE content://com.android.externalstorage.documents/root/primary pathUuid=true free=true quota=true alloc=false env=mounted,true,true
+D/System: hiddenStorage volumes=1,1 path=true file=true paths=true label=null id=emulated;0 state=mounted,unknown
 D/System: keyboardShortcuts Edit Copy:31:-:4096 Find:0:f:4096 bad=IllegalArgument dialogDefaults=0
 D/System: ime same=true show=false hide=false active=false,false methods=0 anchor=1-3,12.0,RectF(1.0, 2.0, 3.0, 4.0),null editor=[lo |world|]
 D/System: input devices=[-1, 0] seat keyboard=true mouse=true virtual=false x=0.0 synthesized=true none=null

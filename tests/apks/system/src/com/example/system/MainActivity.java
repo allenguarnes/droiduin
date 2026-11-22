@@ -108,6 +108,7 @@ public class MainActivity extends Activity {
         settingsIntents();
         ringtones();
         storage();
+        HiddenApis.log(this);
         keyboardShortcuts();
         inputMethod();
         fileObserver();

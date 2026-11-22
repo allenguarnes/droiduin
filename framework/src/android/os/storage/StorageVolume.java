@@ -26,6 +26,58 @@ public final class StorageVolume implements android.os.Parcelable {
     StorageVolume(java.io.File path) {
         mPath = path;
     }
+    // Hidden members apps reach by reflection (pre-API 30 storage code paths).
+
+    /** Hidden {@code getId()}: the primary emulated volume's id. */
+    @droiduin.Internal
+    public String getId() {
+        return "emulated;0";
+    }
+    /** Hidden {@code getPath()}: the volume's mount point. */
+    @droiduin.Internal
+    public String getPath() {
+        return mPath.getPath();
+    }
+    /** Hidden {@code getInternalPath()}: no FUSE layer here, so the mount point itself. */
+    @droiduin.Internal
+    public String getInternalPath() {
+        return mPath.getPath();
+    }
+    /** Hidden {@code getPathFile()}. */
+    @droiduin.Internal
+    public java.io.File getPathFile() {
+        return mPath;
+    }
+    /** Hidden {@code getUserLabel()}: the label of a removable volume; null for the primary. */
+    @droiduin.Internal
+    public String getUserLabel() {
+        return null;
+    }
+    /** Hidden {@code allowMassStorage()}. */
+    @droiduin.Internal
+    public boolean allowMassStorage() {
+        return false;
+    }
+    /** Hidden {@code getMaxFileSize()}: 0 is "no limit". */
+    @droiduin.Internal
+    public long getMaxFileSize() {
+        return 0;
+    }
+    /** Hidden {@code isExternallyManaged()}. */
+    @droiduin.Internal
+    public boolean isExternallyManaged() {
+        return false;
+    }
+    /** Hidden {@code getFatVolumeId()}: -1 when the volume is not FAT. */
+    @droiduin.Internal
+    public int getFatVolumeId() {
+        return -1;
+    }
+    /** Hidden {@code getNormalizedUuid()}. */
+    @droiduin.Internal
+    public String getNormalizedUuid() {
+        return null;
+    }
     @Deprecated public android.content.Intent createAccessIntent(String p0) {
         throw new droiduin.NotImplemented("android.os.storage.StorageVolume#createAccessIntent(java.lang.String)");
     }
