@@ -24,8 +24,9 @@
 //! or a paint definition neither locks the table nor builds a font when the key repeats.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 use skia_safe::font::Edging;
 use skia_safe::font_arguments::{VariationPosition, variation_position::Coordinate};
@@ -49,8 +50,12 @@ const FAKE_ITALIC_SKEW: f32 = -0.25;
 static DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// Sets the bundled fonts directory; only the first call counts, and only before first use.
+/// Starts seeding the table (fontconfig init and the default faces, ~20 ms) on a thread of its
+/// own, so that it overlaps the app's startup instead of delaying its first `Typeface`.
 pub(crate) fn set_dir(dir: PathBuf) {
-    let _ = DIR.set(dir);
+    if DIR.set(dir).is_ok() {
+        std::thread::spawn(|| drop(table()));
+    }
 }
 
 fn dir() -> Option<&'static PathBuf> {
@@ -62,8 +67,24 @@ fn dir() -> Option<&'static PathBuf> {
     DIR.get()
 }
 
+/// The system font manager (fontconfig), created once: each `FontMgr::new()` reloads the
+/// whole fontconfig configuration (~10 ms).
+struct SharedMgr(FontMgr);
+
+// SAFETY: `SkFontMgr` is thread-safe: its refcount is atomic (`SkRefCnt`), and the fontconfig
+// manager serializes every fontconfig call behind a global mutex (`FCLocker`) and its typeface
+// cache behind `fTFCacheMutex` (skia `src/ports/SkFontMgr_fontconfig.cpp`). It is never mutated
+// through this handle.
+unsafe impl Send for SharedMgr {}
+// SAFETY: as for `Send`.
+unsafe impl Sync for SharedMgr {}
+
+fn mgr() -> &'static FontMgr {
+    static MGR: OnceLock<SharedMgr> = OnceLock::new();
+    &MGR.get_or_init(|| SharedMgr(FontMgr::new())).0
+}
+
 struct Face {
-    family: Box<str>,
     weight: i32,
     italic: bool,
     typeface: Typeface,
@@ -73,16 +94,21 @@ struct Face {
 
 struct Table {
     faces: Vec<Face>,
+    /// Face ids by family name, for [`typeface_id`] and [`variation_id`].
+    ids: HashMap<Box<str>, Vec<i32>>,
     loaded: bool,
     roboto: Option<Typeface>,
     mono: Option<Typeface>,
 }
 
-static TABLE: Mutex<Table> = Mutex::new(Table {
-    faces: Vec::new(),
-    loaded: false,
-    roboto: None,
-    mono: None,
+static TABLE: LazyLock<Mutex<Table>> = LazyLock::new(|| {
+    Mutex::new(Table {
+        faces: Vec::new(),
+        ids: HashMap::new(),
+        loaded: false,
+        roboto: None,
+        mono: None,
+    })
 });
 
 /// Table ids 0..4, which `Typeface`'s static initializer assumes without a native call (JNI
@@ -138,16 +164,36 @@ fn family(name: &str) -> Family<'_> {
 }
 
 impl Table {
+    /// The id of `family`'s face at `weight`/`italic`, if already in the table.
+    fn find(&self, family: &str, weight: i32, italic: bool) -> Option<i32> {
+        self.ids.get(family)?.iter().copied().find(|&i| {
+            let f = &self.faces[i as usize];
+            f.weight == weight && f.italic == italic
+        })
+    }
+
+    /// Adds `face` as a face of `family`; returns its id.
+    fn push(&mut self, family: &str, face: Face) -> i32 {
+        let id = self.faces.len() as i32;
+        self.faces.push(face);
+        match self.ids.get_mut(family) {
+            Some(ids) => ids.push(id),
+            None => {
+                self.ids.insert(family.into(), vec![id]);
+            }
+        }
+        id
+    }
+
     fn load(&mut self) {
         if self.loaded {
             return;
         }
         self.loaded = true;
         let Some(dir) = dir() else { return };
-        let mgr = FontMgr::new();
         let read = |name: &str| {
             let bytes = std::fs::read(dir.join(name)).ok()?;
-            mgr.new_from_data(Data::new_copy(&bytes), None)
+            mgr().new_from_data(Data::new_copy(&bytes), None)
         };
         self.roboto = read("Roboto-Regular.ttf");
         self.mono = read("DroidSansMono.ttf");
@@ -156,7 +202,7 @@ impl Table {
     /// The face for `name` at `weight`/`italic`, or `None` if nothing matches at all.
     fn face(&mut self, name: &str, weight: i32, italic: bool) -> Option<Face> {
         if let Some(ids) = name.strip_prefix('\0') {
-            return self.loaded_face(name, ids, weight, italic);
+            return self.loaded_face(ids, weight, italic);
         }
         self.load();
         let roboto = |width: f32| {
@@ -180,7 +226,7 @@ impl Table {
                     Slant::Upright
                 };
                 let style = FontStyle::new(Weight::from(weight), Width::NORMAL, slant);
-                let mgr = FontMgr::new();
+                let mgr = mgr();
                 mgr.match_family_style(query, style)
                     .or_else(|| roboto(100.0))
                     .or_else(|| mgr.legacy_make_typeface(None, style))
@@ -189,14 +235,13 @@ impl Table {
         .or_else(|| {
             // No bundled fonts: everything comes from fontconfig.
             let style = FontStyle::new(Weight::from(weight), Width::NORMAL, Slant::Upright);
-            let mgr = FontMgr::new();
+            let mgr = mgr();
             mgr.match_family_style(name, style)
                 .or_else(|| mgr.legacy_make_typeface(None, style))
         })?;
         let style = typeface.font_style();
         let have = *style.weight();
         Some(Face {
-            family: name.into(),
             weight,
             italic,
             fake_bold: weight >= 600 && weight - have >= 200,
@@ -207,13 +252,12 @@ impl Table {
 
     /// The face of loaded-font family `name` (comma-separated face ids `ids`) closest to
     /// `weight`/`italic`, synthesizing what it lacks.
-    fn loaded_face(&self, name: &str, ids: &str, weight: i32, italic: bool) -> Option<Face> {
+    fn loaded_face(&self, ids: &str, weight: i32, italic: bool) -> Option<Face> {
         let base = ids
             .split(',')
             .filter_map(|id| self.faces.get(id.parse::<usize>().ok()?))
             .min_by_key(|f| (f.weight - weight).abs() + if f.italic != italic { 200 } else { 0 })?;
         Some(Face {
-            family: name.into(),
             weight,
             italic,
             fake_bold: weight >= 600 && weight - base.weight >= 200,
@@ -234,7 +278,7 @@ pub(crate) fn typeface_from_data(
     weight: i32,
     italic: Option<bool>,
 ) -> Option<(i32, i32, bool)> {
-    let mut typeface = FontMgr::new().new_from_data(Data::new_copy(bytes), ttc_index)?;
+    let mut typeface = mgr().new_from_data(Data::new_copy(bytes), ttc_index)?;
     if !axes.is_empty() {
         let coords: Vec<Coordinate> = axes
             .iter()
@@ -252,16 +296,15 @@ pub(crate) fn typeface_from_data(
     let weight = if weight > 0 { weight } else { *style.weight() };
     let italic = italic.unwrap_or(style.slant() != Slant::Upright);
     let mut t = table();
-    let id = t.faces.len();
-    t.faces.push(Face {
-        family: format!("\0{id}").into(),
+    let family = format!("\0{}", t.faces.len());
+    let face = Face {
         weight,
         italic,
         typeface,
         fake_bold: false,
         fake_italic: false,
-    });
-    Some((id as i32, weight, italic))
+    };
+    Some((t.push(&family, face), weight, italic))
 }
 
 /// The face of table entry `typeface` with variation `axes` (`(tag, value)`, later ones
@@ -294,10 +337,10 @@ pub(crate) fn variation_id(typeface: i32, axes: &[(u32, f32)]) -> Option<i32> {
     for (tag, value) in &wanted {
         family.push_str(&format!(",{tag:08x}={:08x}", value.to_bits()));
     }
-    if let Some(i) = t.faces.iter().position(|f| *f.family == *family) {
-        return Some(i as i32);
-    }
     let base = &t.faces[typeface as usize];
+    if let Some(i) = t.find(&family, base.weight, base.italic) {
+        return Some(i);
+    }
     let mut coords = base
         .typeface
         .variation_design_position()
@@ -315,15 +358,13 @@ pub(crate) fn variation_id(typeface: i32, axes: &[(u32, f32)]) -> Option<i32> {
         coordinates: &coords,
     });
     let face = Face {
-        family: family.into(),
         weight: base.weight,
         italic: base.italic,
         typeface: base.typeface.clone_with_arguments(&args)?,
         fake_bold: base.fake_bold,
         fake_italic: base.fake_italic,
     };
-    t.faces.push(face);
-    Some(t.faces.len() as i32 - 1)
+    Some(t.push(&family, face))
 }
 
 fn coord(tag: &[u8; 4], value: f32) -> Coordinate {
@@ -343,7 +384,7 @@ fn table() -> std::sync::MutexGuard<'static, Table> {
     if t.faces.is_empty() {
         for (family, weight) in SEEDED {
             if let Some(face) = t.face(family, weight, false) {
-                t.faces.push(face);
+                t.push(family, face);
             }
         }
     }
@@ -357,16 +398,11 @@ pub(crate) fn typeface_id(family: &str, weight: i32, italic: bool) -> Option<i32
     if t.faces.len() < SEEDED.len() {
         return None;
     }
-    if let Some(i) = t
-        .faces
-        .iter()
-        .position(|f| &*f.family == family && f.weight == weight && f.italic == italic)
-    {
-        return Some(i as i32);
+    if let Some(i) = t.find(family, weight, italic) {
+        return Some(i);
     }
     let face = t.face(family, weight, italic)?;
-    t.faces.push(face);
-    Some(t.faces.len() as i32 - 1)
+    Some(t.push(family, face))
 }
 
 /// Font parameters as `Paint` passes them.
@@ -404,12 +440,11 @@ impl FontKey {
 thread_local! {
     static FONTS: RefCell<(Vec<(FontKey, Font)>, usize)> =
         RefCell::new((Vec::with_capacity(FONT_CACHE), 0));
-    static FALLBACK: FontMgr = FontMgr::new();
 }
 
 /// The system font manager, for scripts the requested face lacks.
 pub(super) fn fallback() -> FontMgr {
-    FALLBACK.with(|m| m.clone())
+    mgr().clone()
 }
 
 /// The font for `key`, or `None` for an unknown typeface id.
@@ -494,6 +529,12 @@ pub(super) mod tests {
         };
         let condensed = typeface_id("sans-serif-condensed", 400, false).unwrap();
         assert!(width(1) > width(0) && width(condensed) < width(0));
+        // Repeated requests reuse the entry; the seeded ones are found by name too.
+        assert_eq!(
+            typeface_id("sans-serif-condensed", 400, false),
+            Some(condensed)
+        );
+        assert_eq!(typeface_id("sans-serif", 700, false), Some(1));
         // Mono has no bold face: synthesized.
         let mono_bold = typeface_id("monospace", 700, false).unwrap();
         assert!(table().faces[mono_bold as usize].fake_bold);
