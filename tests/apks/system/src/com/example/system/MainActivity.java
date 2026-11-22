@@ -115,6 +115,7 @@ public class MainActivity extends Activity {
         storageStats();
         vmProperties();
         os();
+        textToSpeech();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
@@ -346,6 +347,24 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             Log.d(TAG, "os " + e);
         }
+    }
+
+    /** No speech engine: init reports ERROR before the constructor returns; speaking fails. */
+    private void textToSpeech() {
+        final int[] status = {1};
+        android.speech.tts.TextToSpeech tts = new android.speech.tts.TextToSpeech(this,
+                new android.speech.tts.TextToSpeech.OnInitListener() {
+                    @Override
+                    public void onInit(int s) {
+                        status[0] = s;
+                    }
+                });
+        Log.d(TAG, "tts init=" + status[0] + " lang=" + tts.isLanguageAvailable(
+                java.util.Locale.US) + " set=" + tts.setLanguage(java.util.Locale.US)
+                + " speak=" + tts.speak("hi", android.speech.tts.TextToSpeech.QUEUE_FLUSH, null,
+                        "u") + " voices=" + tts.getVoices() + " rate=" + tts.setSpeechRate(1.5f)
+                + " engines=" + tts.getEngines().size() + " speaking=" + tts.isSpeaking());
+        tts.shutdown();
     }
 
     /** Storage stats: the prefix's volume, this app's APK and data directories. */
