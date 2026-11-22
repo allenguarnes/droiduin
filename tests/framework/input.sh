@@ -21,7 +21,7 @@ log=$root/app.log
 # The Button is 200x56 dp, centred below the status text: at density 1 its
 # bounds are [540,358][740,414] (checked against the view dump below).
 cat > "$root/steps" <<'EOF'
-wait-log "^D/ViewRoot: first measure" 30000
+wait-log "^I/Window: First frame on screen" 30000
 # cage starts its pointer at the output center, over the Button; move it away so
 # the screenshot shows the resting background, then hover to see the ripple's
 # hover background (20% of colorControlHighlight, faded in over 80 ms).

@@ -45,7 +45,7 @@ log=$root/app.log
 # coroutine that reads the input field off the main thread, so they race (input.sh checks
 # that the framework delivers gap-free taps in order).
 cat > "$root/steps" <<STEPS
-wait-log "^D/ViewRoot: first measure" 30000
+wait-log "^I/Window: First frame on screen" 30000
 move 10 450
 wait 300
 screenshot $root/main.png
