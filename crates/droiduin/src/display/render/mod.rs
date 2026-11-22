@@ -6,6 +6,10 @@
 //! the window's next `wl_surface.frame` and applies viewport/buffer scale right before its
 //! commit, so surface state always matches the buffer it ships with.
 //!
+//! Destroyed windows come back as `Retired` protocol objects: the render thread frees the
+//! window's backend state (swapchain, EGL surface, shm buffers) first, then drops them, so a
+//! surface never goes away under its swapchain.
+//!
 //! Backends, chosen once on the render thread (`DROIDUIN_RENDERER=vulkan|gl|raster`, else the
 //! `droiduin.renderer` setting; default auto = Vulkan, then GL, then raster): [`vulkan`]
 //! (Ganesh on `VK_KHR_wayland_surface`), [`gl`] (Ganesh on GLES 3 over EGL/`wl_egl_window`),
@@ -37,7 +41,7 @@ use wayland_client::{
     protocol::{wl_shm::WlShm, wl_surface::WlSurface},
 };
 
-use super::{State, WindowId, WindowSize, metrics::SCALE_DENOM};
+use super::{State, WindowId, WindowSize, metrics::SCALE_DENOM, window::Retired};
 
 /// One way to put pixels on a window. Three implementations, picked at runtime.
 trait Backend {
@@ -60,6 +64,9 @@ trait Backend {
         surface: &WlSurface,
         damage: &[[i32; 4]],
     ) -> io::Result<bool>;
+
+    /// Frees the window's state; its surface is about to be destroyed.
+    fn remove(&mut self, window: usize);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -110,6 +117,8 @@ struct Slot {
 #[derive(Default)]
 struct Queue {
     windows: Vec<Slot>,
+    /// Destroyed windows, in destruction order (children before parents).
+    retired: Vec<(WindowId, Retired)>,
     quit: bool,
     stats: Stats,
 }
@@ -166,6 +175,15 @@ impl Renderer {
             size: None,
             damage: Vec::with_capacity(8),
         });
+    }
+
+    /// Drops the window's pending frame and hands its protocol objects over for teardown.
+    pub(super) fn remove(&self, window: WindowId, retired: Retired) {
+        let mut q = self.shared.lock();
+        q.windows[window as usize].frame = None;
+        q.retired.push((window, retired));
+        drop(q);
+        self.shared.wake.notify_one();
     }
 
     /// Hands `picture` to the render thread, replacing a frame it has not started yet.
@@ -239,6 +257,7 @@ impl Ctx {
         let mut backend = self.select(kinds, &mut next);
         let mut wins: Vec<Win> = Vec::new();
         let mut damage: Vec<[i32; 4]> = Vec::with_capacity(8);
+        let mut retired = Vec::new();
         loop {
             let (id, picture, size) = {
                 let mut q = self.shared.lock();
@@ -251,6 +270,17 @@ impl Ctx {
                             target: slot.target.clone(),
                             applied: (0, 0, 0),
                         });
+                    }
+                    if !q.retired.is_empty() {
+                        std::mem::swap(&mut retired, &mut q.retired);
+                        drop(q);
+                        for (id, objects) in retired.drain(..) {
+                            backend.remove(id as usize);
+                            drop(objects);
+                        }
+                        let _ = self.conn.flush();
+                        q = self.shared.lock();
+                        continue;
                     }
                     if let Some(i) = q.windows.iter().position(|s| s.frame.is_some()) {
                         let slot = &mut q.windows[i];

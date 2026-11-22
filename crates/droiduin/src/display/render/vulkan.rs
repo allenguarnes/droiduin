@@ -627,6 +627,16 @@ impl Backend for Vulkan {
             Err(e) => Err(vk_err(e)),
         }
     }
+
+    fn remove(&mut self, window: usize) {
+        let Some(win) = self.windows.get_mut(window).and_then(Option::take) else {
+            return;
+        };
+        self.context.flush_submit_and_sync_cpu().ok();
+        // SAFETY: the window's images may still be in flight; wait before destroying them.
+        unsafe { self.gpu.device.device_wait_idle().ok() };
+        win.destroy(&self.gpu);
+    }
 }
 
 impl Drop for Vulkan {

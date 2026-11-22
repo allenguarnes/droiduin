@@ -68,6 +68,12 @@ pub(crate) fn logical_to_px(logical: u32, scale_120: u32) -> u32 {
     ((logical as u64 * scale_120 as u64 + SCALE_DENOM as u64 / 2) / SCALE_DENOM as u64) as u32
 }
 
+/// Logical length that covers `px` buffer pixels at `scale_120` (rounded up, at least 1): a
+/// window sized from measured content in px.
+pub(crate) fn px_to_logical(px: u32, scale_120: u32) -> u32 {
+    ((px as u64 * SCALE_DENOM as u64).div_ceil(scale_120.max(1) as u64) as u32).max(1)
+}
+
 /// Scale to assume until the compositor names the surface's own, which it does only once a
 /// buffer is mapped (`wl_surface.enter`, `preferred_buffer_scale`, fractional
 /// `preferred_scale`): the largest output scale. On one output, or several at the same scale,
@@ -116,6 +122,14 @@ mod tests {
         assert_eq!(s.density, 1.5);
         assert_eq!(s.dpi(), 240.0);
         assert_eq!(s.to_px(10.0), 15.0);
+    }
+
+    #[test]
+    fn px_to_logical_covers_the_content() {
+        assert_eq!(px_to_logical(300, 120), 300);
+        assert_eq!(px_to_logical(301, 240), 151);
+        assert!(logical_to_px(px_to_logical(301, 180), 180) >= 301);
+        assert_eq!(px_to_logical(0, 120), 1);
     }
 
     #[test]

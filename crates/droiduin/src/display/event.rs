@@ -21,9 +21,13 @@ pub enum Event {
         size: WindowSize,
         activated: bool,
     },
+    /// A popup was placed (or moved) at `x`, `y` px relative to its parent window; its size
+    /// follows as a `Configure`.
+    Position { window: WindowId, x: i32, y: i32 },
     /// `wl_surface.frame` fired: the compositor wants the next frame (Choreographer vsync).
     Frame { window: WindowId, time_ms: u32 },
-    /// The user asked to close the window.
+    /// The user asked to close the window; for a popup, the compositor dismissed it
+    /// (`popup_done`, e.g. a click outside a grabbing popup).
     Close { window: WindowId },
     Pointer {
         window: WindowId,

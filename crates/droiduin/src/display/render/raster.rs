@@ -62,6 +62,12 @@ impl Backend for Raster {
         surface.commit();
         Ok(true)
     }
+
+    fn remove(&mut self, window: usize) {
+        if let Some(slot) = self.windows.get_mut(window) {
+            *slot = None;
+        }
+    }
 }
 
 /// Upper bound on buffers per window. Two suffice when the compositor releases promptly.

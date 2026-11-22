@@ -295,6 +295,28 @@ impl Backend for Gl {
         }
         Ok(true)
     }
+
+    fn remove(&mut self, window: usize) {
+        let Some(win) = self.windows.get_mut(window).and_then(Option::take) else {
+            return;
+        };
+        // The Skia surface goes while its EGL surface is current, then the EGL objects.
+        let current = self.egl.make_current(
+            self.display,
+            Some(win.surface),
+            Some(win.surface),
+            Some(self.context),
+        );
+        drop(win.skia);
+        if current.is_ok() {
+            self.skia.flush_and_submit().ok();
+        }
+        self.egl
+            .make_current(self.display, None, None, Some(self.context))
+            .ok();
+        self.egl.destroy_surface(self.display, win.surface).ok();
+        drop(win.native);
+    }
 }
 
 impl Drop for Gl {

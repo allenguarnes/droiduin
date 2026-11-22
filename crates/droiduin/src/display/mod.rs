@@ -6,6 +6,12 @@
 //! replays it on the GPU (Vulkan, else GL) or into `wl_shm` buffers and commits. The main
 //! thread never waits for the GPU.
 //!
+//! Besides Activity toplevels there are sub-windows (`window`): dialogs (toplevels transient for
+//! a parent, optionally modal through `xdg_wm_dialog_v1`) and popups (`xdg_popup`, positioned
+//! by an `xdg_positioner` relative to the parent, with or without a grab). Every surface is a
+//! window here: it has its own id, size, scale, frame callbacks and render-thread state, and
+//! input is reported surface-local.
+//!
 //! The caller owns the event loop: register [`Display::fd`] with epoll, call [`Display::flush`]
 //! before sleeping and [`Display::dispatch`] when the fd is readable, then drain
 //! [`Display::next_event`]. Nothing here blocks.
@@ -22,6 +28,7 @@ mod event;
 mod input;
 mod metrics;
 mod render;
+mod window;
 
 use std::{
     collections::VecDeque,
@@ -40,7 +47,7 @@ use smithay_client_toolkit::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
             wp_fractional_scale_v1::{self, WpFractionalScaleV1},
         },
-        viewporter::client::wp_viewporter::WpViewporter,
+        viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -65,6 +72,7 @@ pub use event::{Event, PointerKind, TouchKind, WindowId};
 pub use metrics::WindowSize;
 use metrics::{SCALE_DENOM, dp_to_logical, initial_scale_120, user_factor};
 use render::{Renderer, Target};
+pub use window::Placement;
 
 /// A Wayland connection and the windows created on it.
 pub struct Display {
@@ -88,7 +96,8 @@ struct State {
     /// Both present, or neither: fractional scaling needs the viewport to map the buffer.
     fractional: Option<(WpFractionalScaleManagerV1, WpViewporter)>,
     factor: f32,
-    windows: Vec<Win>,
+    /// Indexed by [`WindowId`]; `None` once destroyed (ids are not reused).
+    windows: Vec<Option<Win>>,
     events: VecDeque<Event>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
@@ -97,12 +106,16 @@ struct State {
     modifiers: Modifiers,
     /// Active touch points: id, window, last position in px.
     touches: Vec<(i32, WindowId, f32, f32)>,
+    /// Serial of the latest button, key or touch press: popup grabs need one.
+    input_serial: u32,
 }
 
 struct Win {
-    window: Window,
+    shell: window::Shell,
+    /// The window this one is a dialog or popup of.
+    parent: Option<WindowId>,
     /// Kept alive for `preferred_scale` events.
-    _fractional_scale: Option<WpFractionalScaleV1>,
+    fractional_scale: Option<WpFractionalScaleV1>,
     size: WindowSize,
     /// The compositor has named this surface's scale; until then `size` uses a guess.
     scale_known: bool,
@@ -152,6 +165,7 @@ impl Display {
             key_focus: None,
             modifiers: Modifiers::default(),
             touches: Vec::with_capacity(10),
+            input_serial: 0,
         };
         let renderer = Renderer::spawn(&conn, state.shm.wl_shm(), &qh, gpu_buffers);
         Ok(Display {
@@ -172,40 +186,60 @@ impl Display {
         width_dp: u32,
         height_dp: u32,
     ) -> io::Result<WindowId> {
+        let s = &self.state;
+        let logical = (
+            dp_to_logical(width_dp, s.factor),
+            dp_to_logical(height_dp, s.factor),
+        );
         let qh = self.queue.handle();
-        let s = &mut self.state;
-        let id = s.windows.len() as WindowId;
-        let surface = s.compositor.create_surface(&qh);
-        let (fractional_scale, viewport) = match &s.fractional {
-            Some((manager, viewporter)) => (
-                Some(manager.get_fractional_scale(&surface, &qh, ScaleOf(id))),
-                Some(viewporter.get_viewport(&surface, &qh, NoEvents)),
-            ),
-            None => (None, None),
-        };
-        let window = s
+        let (surface, fractional_scale, viewport) = self.state.new_surface(&qh);
+        let window = self
+            .state
             .xdg
             .create_window(surface, WindowDecorations::RequestServer, &qh);
         window.set_title(title);
         window.set_app_id(app_id);
         window.commit();
-        let (w, h) = (
-            dp_to_logical(width_dp, s.factor),
-            dp_to_logical(height_dp, s.factor),
-        );
+        let shell = window::Shell::Toplevel {
+            window,
+            dialog: None,
+        };
+        Ok(self.add(
+            shell,
+            None,
+            fractional_scale,
+            viewport,
+            logical,
+            SCALE_DENOM,
+        ))
+    }
+
+    /// Registers a new window with the state and the render thread.
+    fn add(
+        &mut self,
+        shell: window::Shell,
+        parent: Option<WindowId>,
+        fractional_scale: Option<WpFractionalScaleV1>,
+        viewport: Option<WpViewport>,
+        logical: (u32, u32),
+        scale_120: u32,
+    ) -> WindowId {
+        let s = &mut self.state;
+        let id = s.windows.len() as WindowId;
         self.renderer.add_window(Target {
-            surface: window.wl_surface().clone(),
+            surface: shell.wl_surface().clone(),
             viewport,
         });
-        s.windows.push(Win {
-            window,
-            _fractional_scale: fractional_scale,
-            size: WindowSize::new(w, h, SCALE_DENOM, s.factor),
+        s.windows.push(Some(Win {
+            shell,
+            parent,
+            fractional_scale,
+            size: WindowSize::new(logical.0, logical.1, scale_120, s.factor),
             scale_known: false,
             configured: false,
             activated: false,
-        });
-        Ok(id)
+        }));
+        id
     }
 
     /// The connection fd, for the caller's epoll set (readable = call [`Self::dispatch`]).
@@ -247,13 +281,13 @@ impl Display {
     }
 
     pub fn size(&self, window: WindowId) -> Option<WindowSize> {
-        self.state.windows.get(window as usize).map(|w| w.size)
+        self.state.win(window).map(|w| w.size)
     }
 
     /// A recording canvas for the window's next frame at its current pixel size. `None` until
     /// the first configure.
     pub fn begin_frame(&mut self, window: WindowId) -> io::Result<Option<&Canvas>> {
-        let Some(w) = self.state.windows.get(window as usize) else {
+        let Some(w) = self.state.win(window) else {
             return Ok(None);
         };
         if !w.configured {
@@ -273,7 +307,7 @@ impl Display {
         picture: Picture,
         damage: &[[i32; 4]],
     ) -> io::Result<()> {
-        match self.state.windows.get(window as usize) {
+        match self.state.win(window) {
             Some(w) if w.configured => self.renderer.submit(window, picture, w.size, damage),
             _ => Err(io::Error::other("window not configured")),
         }
@@ -320,16 +354,43 @@ impl Display {
 }
 
 impl State {
+    fn win(&self, id: WindowId) -> Option<&Win> {
+        self.windows.get(id as usize)?.as_ref()
+    }
+
+    fn win_mut(&mut self, id: WindowId) -> Option<&mut Win> {
+        self.windows.get_mut(id as usize)?.as_mut()
+    }
+
     fn window_of(&self, surface: &WlSurface) -> Option<WindowId> {
         self.windows
             .iter()
-            .position(|w| w.window.wl_surface() == surface)
+            .position(|w| w.as_ref().is_some_and(|w| w.shell.wl_surface() == surface))
             .map(|i| i as WindowId)
+    }
+
+    /// A surface with its fractional-scale and viewport objects (when the compositor has them).
+    fn new_surface(
+        &self,
+        qh: &QueueHandle<State>,
+    ) -> (WlSurface, Option<WpFractionalScaleV1>, Option<WpViewport>) {
+        let id = self.windows.len() as WindowId;
+        let surface = self.compositor.create_surface(qh);
+        match &self.fractional {
+            Some((manager, viewporter)) => {
+                let scale = manager.get_fractional_scale(&surface, qh, ScaleOf(id));
+                let viewport = viewporter.get_viewport(&surface, qh, NoEvents);
+                (surface, Some(scale), Some(viewport))
+            }
+            None => (surface, None, None),
+        }
     }
 
     /// Applies a scale the compositor named for the window's surface.
     fn set_scale(&mut self, id: WindowId, scale_120: u32) {
-        let w = &mut self.windows[id as usize];
+        let Some(w) = self.win_mut(id) else {
+            return;
+        };
         w.scale_known = true;
         let s = w.size;
         if s.scale_120 != scale_120 {
@@ -340,7 +401,9 @@ impl State {
     /// Recomputes the window's size after a configure or scale change.
     fn resize(&mut self, id: WindowId, logical: (u32, u32), scale_120: u32) {
         let factor = self.factor;
-        let w = &mut self.windows[id as usize];
+        let Some(w) = self.win_mut(id) else {
+            return;
+        };
         w.size = WindowSize::new(logical.0, logical.1, scale_120, factor);
         if w.configured {
             let (size, activated) = (w.size, w.activated);
@@ -424,7 +487,10 @@ impl WindowHandler for State {
         let Some(id) = self.window_of(window.wl_surface()) else {
             return;
         };
-        let guess = (!self.windows[id as usize].scale_known).then(|| {
+        let Some(w) = self.win(id) else {
+            return;
+        };
+        let guess = (!w.scale_known).then(|| {
             let output = &self.output;
             initial_scale_120(
                 output
@@ -433,7 +499,9 @@ impl WindowHandler for State {
                     .map(|i| i.scale_factor),
             )
         });
-        let w = &mut self.windows[id as usize];
+        let Some(w) = self.win_mut(id) else {
+            return;
+        };
         let s = w.size;
         let logical = (
             configure.new_size.0.map_or(s.width_logical, |v| v.get()),

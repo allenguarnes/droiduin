@@ -22,8 +22,10 @@ use super::{Event, PointerKind, State, TouchKind, WindowId};
 
 impl State {
     fn px(&self, window: WindowId, (x, y): (f64, f64)) -> (f32, f32) {
-        let s = self.windows[window as usize].size;
-        (s.to_px(x), s.to_px(y))
+        match self.win(window) {
+            Some(w) => (w.size.to_px(x), w.size.to_px(y)),
+            None => (0.0, 0.0),
+        }
     }
 
     fn key(&mut self, pressed: bool, e: KeyEvent) {
@@ -81,12 +83,17 @@ impl PointerHandler for State {
                 continue;
             };
             let (x, y) = self.px(window, e.position);
-            let s = self.windows[window as usize].size;
+            let Some(s) = self.win(window).map(|w| w.size) else {
+                continue;
+            };
             let kind = match e.kind {
                 PointerEventKind::Enter { .. } => PointerKind::Enter,
                 PointerEventKind::Leave { .. } => PointerKind::Leave,
                 PointerEventKind::Motion { .. } => PointerKind::Motion,
-                PointerEventKind::Press { button, .. } => PointerKind::Down { button },
+                PointerEventKind::Press { button, serial, .. } => {
+                    self.input_serial = serial;
+                    PointerKind::Down { button }
+                }
                 PointerEventKind::Release { button, .. } => PointerKind::Up { button },
                 PointerEventKind::Axis {
                     horizontal,
@@ -110,12 +117,13 @@ impl TouchHandler for State {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &WlTouch,
-        _: u32,
+        serial: u32,
         _: u32,
         surface: WlSurface,
         id: i32,
         position: (f64, f64),
     ) {
+        self.input_serial = serial;
         if let Some(window) = self.window_of(&surface) {
             self.touches.push((id, window, 0.0, 0.0));
             self.touch(id, Some(position), TouchKind::Down);
@@ -201,9 +209,10 @@ impl KeyboardHandler for State {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
-        _: u32,
+        serial: u32,
         e: KeyEvent,
     ) {
+        self.input_serial = serial;
         self.key(true, e);
     }
 

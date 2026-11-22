@@ -7,6 +7,9 @@
 //! `droiduin.display.Bridge` with primitive arguments only, made from inside
 //! `nativePollOnce`; key codes are mapped evdev to Android here ([`android_keycode`]).
 //! Frames arrive as `Box<Picture>` handles from `DisplayList.recordPicture` (`nSubmit`).
+//! Sub-windows (dialogs, popups) are opened, moved and destroyed through `nCreateDialog`,
+//! `nCreatePopup`, `nReposition`, `nResize` and `nDestroy`; their events use the same upcalls,
+//! plus `onPosition` for where the compositor placed a popup.
 
 use std::{cell::RefCell, ffi::c_void, os::fd::AsRawFd};
 
@@ -19,7 +22,7 @@ use jni::{
 use skia_safe::Picture;
 
 use super::message_queue::event_loop;
-use crate::display::{Display, Event, PointerKind, TouchKind};
+use crate::display::{Display, Event, Placement, PointerKind, TouchKind};
 
 const BRIDGE: &str = "droiduin/display/Bridge";
 
@@ -52,6 +55,7 @@ impl Conn {
 struct Upcalls {
     class: GlobalRef,
     configure: JStaticMethodID,
+    position: JStaticMethodID,
     frame: JStaticMethodID,
     close: JStaticMethodID,
     focus: JStaticMethodID,
@@ -79,6 +83,7 @@ impl Upcalls {
         let mut id = |name: &str, sig: &str| env.get_static_method_id(class, name, sig);
         Ok(Upcalls {
             configure: id("onConfigure", "(IIIFZ)V")?,
+            position: id("onPosition", "(III)V")?,
             frame: id("onFrame", "(I)V")?,
             close: id("onClose", "(I)V")?,
             focus: id("onFocus", "(IZ)V")?,
@@ -123,6 +128,9 @@ impl Upcalls {
                     z(activated),
                 ],
             ),
+            Event::Position { window, x, y } => {
+                self.call(env, self.position, &[i(window), i(x), i(y)])
+            }
             Event::Frame { window, .. } => self.call(env, self.frame, &[i(window)]),
             Event::Close { window } => self.call(env, self.close, &[i(window)]),
             Event::Focus { window, focused } => {
@@ -372,6 +380,19 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             native("nPoll", "(I)V", poll as *mut c_void),
             native("nSubmit", "(IJ)Z", submit as *mut c_void),
+            native(
+                "nCreateDialog",
+                "(ILjava/lang/String;Ljava/lang/String;IIZ)I",
+                create_dialog as *mut c_void,
+            ),
+            native(
+                "nCreatePopup",
+                "(IIIIIIIIIIII)I",
+                create_popup as *mut c_void,
+            ),
+            native("nReposition", "(IIIIIIIIIII)Z", reposition as *mut c_void),
+            native("nResize", "(III)Z", resize as *mut c_void),
+            native("nDestroy", "(I)V", destroy as *mut c_void),
         ],
     )
 }
@@ -456,6 +477,129 @@ extern "system" fn create_window(
         Some(id as jint)
     })
     .unwrap_or(-1)
+}
+
+#[allow(clippy::too_many_arguments)] // JNI: one parameter per Java argument
+extern "system" fn create_dialog(
+    mut env: JNIEnv,
+    _: JClass,
+    parent: jint,
+    title: JString,
+    app_id: JString,
+    width: jint,
+    height: jint,
+    modal: jboolean,
+) -> jint {
+    let (Ok(title), Ok(app_id)) = (env.get_string(&title), env.get_string(&app_id)) else {
+        return -1;
+    };
+    let (title, app_id) = (String::from(title), String::from(app_id));
+    with_display(|d| {
+        d.create_dialog(
+            parent as u32,
+            &title,
+            &app_id,
+            width.max(1) as u32,
+            height.max(1) as u32,
+            modal != 0,
+        )
+        .map(|id| id as jint)
+    })
+    .unwrap_or(-1)
+}
+
+/// A [`Placement`] from the `nCreatePopup` / `nReposition` arguments.
+#[allow(clippy::too_many_arguments)]
+fn placement(
+    ax: jint,
+    ay: jint,
+    aw: jint,
+    ah: jint,
+    anchor: jint,
+    gravity: jint,
+    ox: jint,
+    oy: jint,
+    width: jint,
+    height: jint,
+) -> Placement {
+    Placement {
+        anchor_rect: [ax, ay, aw, ah],
+        anchor: anchor as u32,
+        gravity: gravity as u32,
+        offset: (ox, oy),
+        size: (width.max(1) as u32, height.max(1) as u32),
+    }
+}
+
+/// `flags`: bit 0 grab, bit 1 no input.
+#[allow(clippy::too_many_arguments)] // JNI: one parameter per Java argument
+extern "system" fn create_popup(
+    _: JNIEnv,
+    _: JClass,
+    parent: jint,
+    ax: jint,
+    ay: jint,
+    aw: jint,
+    ah: jint,
+    anchor: jint,
+    gravity: jint,
+    ox: jint,
+    oy: jint,
+    width: jint,
+    height: jint,
+    flags: jint,
+) -> jint {
+    let place = placement(ax, ay, aw, ah, anchor, gravity, ox, oy, width, height);
+    with_display(|d| {
+        d.create_popup(parent as u32, &place, flags & 1 != 0, flags & 2 == 0)
+            .map(|id| id as jint)
+    })
+    .unwrap_or(-1)
+}
+
+#[allow(clippy::too_many_arguments)] // JNI: one parameter per Java argument
+extern "system" fn reposition(
+    _: JNIEnv,
+    _: JClass,
+    id: jint,
+    ax: jint,
+    ay: jint,
+    aw: jint,
+    ah: jint,
+    anchor: jint,
+    gravity: jint,
+    ox: jint,
+    oy: jint,
+    width: jint,
+    height: jint,
+) -> jboolean {
+    let place = placement(ax, ay, aw, ah, anchor, gravity, ox, oy, width, height);
+    with_display(|d| d.reposition_popup(id as u32, &place))
+        .is_some()
+        .into()
+}
+
+extern "system" fn resize(_: JNIEnv, _: JClass, id: jint, width: jint, height: jint) -> jboolean {
+    with_display(|d| d.resize_dialog(id as u32, width.max(1) as u32, height.max(1) as u32))
+        .is_some()
+        .into()
+}
+
+extern "system" fn destroy(_: JNIEnv, _: JClass, id: jint) {
+    with_display(|d| {
+        d.destroy_window(id as u32);
+        Ok(())
+    });
+}
+
+/// Runs `f` on the connected display; `None` (logged) when there is none or `f` fails.
+fn with_display<T>(f: impl FnOnce(&mut Display) -> std::io::Result<T>) -> Option<T> {
+    CONN.with_borrow_mut(|c| {
+        let c = c.as_mut()?;
+        f(&mut c.display)
+            .inspect_err(|e| eprintln!("E/droiduin: display: {e}"))
+            .ok()
+    })
 }
 
 /// Waits up to `timeout_ms` for display events and delivers them (startup, before the
