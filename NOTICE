@@ -150,6 +150,7 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/view/{ViewOverlay,ViewGroupOverlay}.java  frameworks/base core/java/android/view/
   framework/src/android/graphics/ColorMatrix.java           frameworks/base libs/hwui/apex/java/android/graphics/ColorMatrix.java
   framework/src/android/graphics/ColorMatrixColorFilter.java  frameworks/base graphics/java/android/graphics/ColorMatrixColorFilter.java
+  framework/src/android/app/NativeActivity.java             frameworks/base core/java/android/app/NativeActivity.java
 
 Fonts fetched at build time by framework/fonts/build.sh (not committed) are AOSP's
 Roboto (Apache-2.0, external/roboto-fonts) and Droid Sans Mono (Apache-2.0,
