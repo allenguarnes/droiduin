@@ -3,7 +3,8 @@ package android.net.wifi;
 /**
  * The {@code wifi} service, inert: there is no Wi-Fi control on the host yet, so Wi-Fi reports
  * disabled, scans find nothing, the connection is disconnected and no band or feature is
- * supported. Calls that would change state return false and do nothing.
+ * supported. Calls that would change state return false and do nothing. Wi-Fi and multicast
+ * locks only keep their reference counts.
  */
 public class WifiManager {
     public static final String ACTION_PICK_WIFI_NETWORK = "android.net.wifi.PICK_WIFI_NETWORK";
@@ -144,13 +145,13 @@ public class WifiManager {
         return p0 - p1;
     }
     public android.net.wifi.WifiManager.MulticastLock createMulticastLock(String p0) {
-        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#createMulticastLock(java.lang.String)");
+        return new MulticastLock(p0);
     }
     public android.net.wifi.WifiManager.WifiLock createWifiLock(int p0, String p1) {
-        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#createWifiLock(int,java.lang.String)");
+        return new WifiLock(p1);
     }
     @Deprecated public android.net.wifi.WifiManager.WifiLock createWifiLock(String p0) {
-        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#createWifiLock(java.lang.String)");
+        return new WifiLock(p0);
     }
     @Deprecated public boolean disableNetwork(int p0) {
         return false;
@@ -526,19 +527,25 @@ public class WifiManager {
         }
     }
     public class MulticastLock {
-        MulticastLock() {
+        // The host manages its own radio: the lock only keeps Android's reference counting.
+        private final String tag;
+        private int count;
+        private boolean refCounted = true;
+        MulticastLock(String tag) {
+            this.tag = tag;
         }
-        public void acquire() {
-            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.MulticastLock#acquire()");
+        public synchronized void acquire() {
+            count = refCounted ? count + 1 : 1;
         }
-        public boolean isHeld() {
-            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.MulticastLock#isHeld()");
+        public synchronized boolean isHeld() {
+            return count > 0;
         }
-        public void release() {
-            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.MulticastLock#release()");
+        public synchronized void release() {
+            if (count == 0 && refCounted) throw new RuntimeException("MulticastLock under-locked " + tag);
+            count = refCounted ? count - 1 : 0;
         }
-        public void setReferenceCounted(boolean p0) {
-            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.MulticastLock#setReferenceCounted(boolean)");
+        public synchronized void setReferenceCounted(boolean p0) {
+            refCounted = p0;
         }
     }
     public abstract static class ScanResultsCallback {
@@ -559,22 +566,27 @@ public class WifiManager {
         public void onUserApprovalStatusChange(int p0);
     }
     public class WifiLock {
-        WifiLock() {
+        // The host manages its own radio: the lock only keeps Android's reference counting.
+        private final String tag;
+        private int count;
+        private boolean refCounted = true;
+        WifiLock(String tag) {
+            this.tag = tag;
         }
-        public void acquire() {
-            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.WifiLock#acquire()");
+        public synchronized void acquire() {
+            count = refCounted ? count + 1 : 1;
         }
-        public boolean isHeld() {
-            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.WifiLock#isHeld()");
+        public synchronized boolean isHeld() {
+            return count > 0;
         }
-        public void release() {
-            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.WifiLock#release()");
+        public synchronized void release() {
+            if (count == 0 && refCounted) throw new RuntimeException("WifiLock under-locked " + tag);
+            count = refCounted ? count - 1 : 0;
         }
-        public void setReferenceCounted(boolean p0) {
-            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.WifiLock#setReferenceCounted(boolean)");
+        public synchronized void setReferenceCounted(boolean p0) {
+            refCounted = p0;
         }
         public void setWorkSource(android.os.WorkSource p0) {
-            throw new droiduin.NotImplemented("android.net.wifi.WifiManager.WifiLock#setWorkSource(android.os.WorkSource)");
         }
     }
     public static interface WifiStateChangedListener {

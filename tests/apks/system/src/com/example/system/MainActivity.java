@@ -255,7 +255,29 @@ public class MainActivity extends Activity {
         Log.d(TAG, "wifi enabled=" + wifi.isWifiEnabled() + " state=" + wifi.getWifiState()
                 + " scans=" + wifi.getScanResults().size() + " scan=" + wifi.startScan()
                 + " ssid=" + wifi.getConnectionInfo().getSSID()
-                + " 5ghz=" + wifi.is5GHzBandSupported());
+                + " 5ghz=" + wifi.is5GHzBandSupported() + " locks=" + wifiLocks(wifi));
+    }
+
+    private static String wifiLocks(WifiManager wifi) {
+        WifiManager.WifiLock lock = wifi.createWifiLock("w");
+        lock.acquire();
+        lock.acquire();
+        lock.release();
+        String line = lock.isHeld() + ",";
+        lock.release();
+        line += lock.isHeld();
+        try {
+            lock.release();
+        } catch (RuntimeException e) {
+            line += ",under";
+        }
+        WifiManager.MulticastLock multicast = wifi.createMulticastLock("m");
+        multicast.setReferenceCounted(false);
+        multicast.acquire();
+        multicast.acquire();
+        multicast.release();
+        multicast.release();
+        return line + "," + multicast.isHeld();
     }
 
     private ShortcutInfo shortcut(String id, int rank) {
