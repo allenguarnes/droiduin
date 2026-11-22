@@ -761,7 +761,15 @@ mod tests {
             let st = st.clone();
             thread::spawn(move || write(&st, &[1; 8], true))
         };
-        thread::sleep(Duration::from_millis(20));
+        // Stop only once the writer filled the ring and is blocked for room: a sleep alone
+        // raced a slow-starting writer on a loaded machine, which then blocked forever.
+        let Source::Ring(ring) = &st.source else {
+            unreachable!()
+        };
+        while ring.available() < 4 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        thread::sleep(Duration::from_millis(5));
         st.stop();
         assert_eq!(writer.join().unwrap(), 4, "stop returns the partial count");
         st.play();
