@@ -2,7 +2,10 @@ package droiduin.graphics;
 
 import java.nio.ByteBuffer;
 
-/** Debug and test entry points: raster replay of a {@link DisplayList} without a window. */
+/**
+ * Debug and test entry points: raster replay of a {@link DisplayList} (and the render nodes it
+ * draws) without a window.
+ */
 public final class Debug {
     private Debug() {}
 
@@ -16,8 +19,13 @@ public final class Debug {
     public static void renderPng(DisplayList list, int width, int height, String path) {
         list.syncObjects();
         synchronized (DisplayList.HANDLE_LOCK) {
-            int n = list.fillHandles();
-            nRenderPng(list.buffer(), list.size(), list.handles(), n, width, height, path);
+            Frame f = list.frame();
+            try {
+                nRenderPng(f.buffers, f.lists, f.listCount, f.refs, f.handles, f.handleCount,
+                        f.propsBuffer(), f.propsSize(), width, height, path);
+            } finally {
+                f.release();
+            }
         }
     }
 
@@ -25,15 +33,24 @@ public final class Debug {
     public static long rasterReplayNanos(DisplayList list, int width, int height, int iterations) {
         list.syncObjects();
         synchronized (DisplayList.HANDLE_LOCK) {
-            int n = list.fillHandles();
-            return nRasterReplayNanos(list.buffer(), list.size(), list.handles(), n, width,
-                    height, iterations);
+            Frame f = list.frame();
+            try {
+                return nRasterReplayNanos(f.buffers, f.lists, f.listCount, f.refs, f.handles,
+                        f.handleCount, f.propsBuffer(), f.propsSize(), width, height,
+                        iterations);
+            } finally {
+                f.release();
+            }
         }
     }
 
-    private static native void nRenderPng(ByteBuffer ops, int size, long[] objects,
-            int objectCount, int width, int height, String path);
+    // Frame arguments: see Frame.
 
-    private static native long nRasterReplayNanos(ByteBuffer ops, int size, long[] objects,
-            int objectCount, int width, int height, int iterations);
+    private static native void nRenderPng(Object[] buffers, int[] lists, int listCount,
+            int[] refs, long[] handles, int handleCount, ByteBuffer props, int propsSize,
+            int width, int height, String path);
+
+    private static native long nRasterReplayNanos(Object[] buffers, int[] lists, int listCount,
+            int[] refs, long[] handles, int handleCount, ByteBuffer props, int propsSize,
+            int width, int height, int iterations);
 }

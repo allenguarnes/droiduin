@@ -1122,8 +1122,16 @@ public class Canvas {
     public void drawRegion(android.graphics.Region p0, android.graphics.Paint p1) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#drawRegion(android.graphics.Region,android.graphics.Paint)");
     }
-    public void drawRenderNode(android.graphics.RenderNode p0) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawRenderNode(android.graphics.RenderNode)");
+    /**
+     * Records a reference to {@code renderNode}: its recording and properties as they are when
+     * this canvas's frame is handed over (or, for a bitmap canvas, at this draw's flush). Unlike
+     * AOSP, software (bitmap) canvases support it too.
+     */
+    public void drawRenderNode(RenderNode renderNode) {
+        DisplayList dl = mList;
+        dl.op(Op.DRAW_RENDER_NODE, 0, 4);
+        dl.i(dl.node(renderNode));
+        drawn();
     }
     public void drawTextOnPath(char[] p0, int p1, int p2, android.graphics.Path p3, float p4, float p5, android.graphics.Paint p6) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#drawTextOnPath(char[],int,int,android.graphics.Path,float,float,android.graphics.Paint)");

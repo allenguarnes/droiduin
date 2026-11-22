@@ -30,6 +30,8 @@ package droiduin.graphics;
  * DRAW_IMAGE_RECT     i object, f src l t r b, f dst l t r b; slot = paint slot + 1, 0 for none
  * DRAW_IMAGE_LATTICE  i object, i nx, i ny, f dst l t r b, i[nx] xDivs, i[ny] yDivs (nine-patch
  *                     stretch pairs, as Skia's lattice); slot = paint slot + 1, 0 for none
+ * DRAW_RENDER_NODE    i node: index into the list's node table; replays that node's current
+ *                     recording after its property prologue (see {@link Frame})
  * PAINT               paint record, defines slot:
  *                     i argb, i flags (Paint flags), i style | cap << 2 | join << 4 | align << 6
  *                     | (blendMode + 1) << 8, f strokeWidth miter textSize textScaleX textSkewX
@@ -78,6 +80,7 @@ public final class Op {
     public static final int PAINT = 25;
     public static final int DRAW_IMAGE_RECT = 26;
     public static final int DRAW_IMAGE_LATTICE = 27;
+    public static final int DRAW_RENDER_NODE = 28;
 
     public static final int VERB_MOVE = 0;
     public static final int VERB_LINE = 1;

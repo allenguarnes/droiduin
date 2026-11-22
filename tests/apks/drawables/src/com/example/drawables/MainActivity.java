@@ -6,7 +6,10 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Outline;
+import android.graphics.RecordingCanvas;
 import android.graphics.Rect;
+import android.graphics.RenderNode;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
@@ -28,8 +31,9 @@ import java.util.zip.ZipFile;
  * Loads drawables from resources (density variants, XML shapes, selectors, layer lists, a
  * nine-patch, a tiled bitmap), draws them and the theme's default Button (default and
  * pressed) into a recording canvas, replays that to a PNG with {@link Debug#renderPng},
- * decodes the PNG back and logs pixel probes. Then times decoding, the drawable cache and
- * bitmap replay, and finishes. Expects density 2 (xhdpi).
+ * decodes the PNG back and logs pixel probes, and the same for a RenderNode drawn into another
+ * list. Then times decoding, the drawable cache and bitmap replay, and finishes. Expects
+ * density 2 (xhdpi).
  */
 public class MainActivity extends Activity {
     static final String TAG = "Drawables";
@@ -45,6 +49,7 @@ public class MainActivity extends Activity {
             public void run() {
                 try {
                     check();
+                    checkRenderNode();
                     time();
                 } catch (Exception e) {
                     Log.e(TAG, "failed", e);
@@ -257,6 +262,62 @@ public class MainActivity extends Activity {
         int pressedColor = png.getPixel(290, 148);
         Log.d(TAG, "button normal=" + hex(normalColor) + " pressed=" + hex(pressedColor)
                 + " darker=" + (Color.red(pressedColor) < Color.red(normalColor)));
+    }
+
+    /**
+     * A RenderNode (translated, scaled to half width about its center, half transparent,
+     * clipped to a circular outline) drawn twice into a list at different offsets; then only
+     * the node is re-recorded, then its recording discarded. The list is recorded once.
+     */
+    private void checkRenderNode() {
+        RenderNode node = new RenderNode("tile");
+        node.setPosition(0, 0, 40, 40);
+        node.setTranslationX(10);
+        node.setTranslationY(5);
+        node.setScaleX(0.5f);
+        node.setAlpha(0.5f);
+        Outline outline = new Outline();
+        outline.setRoundRect(0, 0, 40, 40, 20);
+        node.setOutline(outline);
+        node.setClipToOutline(true);
+        RecordingCanvas rc = node.beginRecording();
+        rc.drawColor(Color.RED);
+        node.endRecording();
+        Log.d(TAG, "rendernode valid=" + node.hasDisplayList() + " accelerated="
+                + rc.isHardwareAccelerated() + " ids distinct="
+                + (node.getUniqueId() != new RenderNode("other").getUniqueId()) + " memory="
+                + (node.computeApproximateMemoryUsage() > 0));
+
+        DisplayList dl = new DisplayList();
+        Canvas c = dl.beginRecording(200, 60);
+        c.drawColor(Color.WHITE);
+        c.drawRenderNode(node);
+        c.translate(100, 0);
+        c.drawRenderNode(node);
+        dl.endRecording();
+
+        String out = System.getProperty("drawables.out").replace(".png", "-node.png");
+        Debug.renderPng(dl, 200, 60, out);
+        Bitmap png = BitmapFactory.decodeFile(out);
+        // Node center (20, 20) + translation = (30, 25); half width: x radius 10.
+        probe(png, "node a center", 30, 25);
+        probe(png, "node a outline corner", 22, 7);
+        probe(png, "node a scaled away", 44, 25);
+        probe(png, "node b center", 130, 25);
+
+        rc = node.beginRecording();
+        rc.drawColor(Color.BLUE);
+        node.endRecording();
+        Debug.renderPng(dl, 200, 60, out);
+        png = BitmapFactory.decodeFile(out);
+        probe(png, "node re-recorded a center", 30, 25);
+        probe(png, "node re-recorded b center", 130, 25);
+
+        node.discardDisplayList();
+        Debug.renderPng(dl, 200, 60, out);
+        png = BitmapFactory.decodeFile(out);
+        Log.d(TAG, "rendernode discarded valid=" + node.hasDisplayList());
+        probe(png, "node discarded b center", 130, 25);
     }
 
     private static Bitmap decodeUnscaled(Resources res, int id) {

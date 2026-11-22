@@ -1,0 +1,669 @@
+package android.graphics;
+
+import droiduin.Internal;
+import droiduin.graphics.DisplayList;
+import droiduin.graphics.Op;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
+
+/**
+ * A display list of its own plus the properties applied when another list draws it
+ * ({@link Canvas#drawRenderNode}). A parent records only a reference: the node's current
+ * recording and properties are read when the frame holding the parent is handed to the
+ * renderer, so re-recording the node or changing a property changes every list that draws it
+ * without re-recording them.
+ *
+ * <p>At hand-off the properties become a short op prologue (translation to the node's position,
+ * its transform, clips, an alpha layer) replayed before the node's ops; see
+ * {@link droiduin.graphics.Frame}. Elevation shadows are not drawn, and render effects and
+ * compositing-layer paints are stored only.
+ */
+public final class RenderNode {
+    private static final AtomicLong sIds = new AtomicLong();
+    /** Builds outline clip paths at hand-off, which runs under {@link DisplayList#HANDLE_LOCK}. */
+    private static final Path sOutlinePath = new Path();
+
+    private final long mId = sIds.incrementAndGet();
+    private final Function<DisplayList, Canvas> mCanvasFactory;
+    private DisplayList mList;
+    private Canvas mRecordingCanvas;
+    private boolean mValid;
+
+    private int mLeft, mTop, mRight, mBottom;
+    private float mTranslationX, mTranslationY, mTranslationZ;
+    private float mScaleX = 1, mScaleY = 1;
+    private float mRotationX, mRotationY, mRotationZ;
+    private float mPivotX, mPivotY;
+    private boolean mPivotSet;
+    private float mCameraDistance = 8;
+    private float mAlpha = 1;
+    private float mElevation;
+    private boolean mClipToBounds = true;
+    private boolean mHasClipRect;
+    private final Rect mClipRect = new Rect();
+    private boolean mClipToOutline;
+    /** Copy of the outline, or null for none. */
+    private Outline mOutline;
+    private boolean mOverlapping = true;
+    private boolean mCompositingLayer;
+    private Paint mLayerPaint;
+    private RenderEffect mRenderEffect;
+    private int mAmbientShadowColor = 0xFF000000;
+    private int mSpotShadowColor = 0xFF000000;
+    private boolean mForceDarkAllowed = true;
+    private boolean mProjectBackwards;
+    private boolean mProjectionReceiver;
+
+    /** Transform about the node's origin (pivot applied), Android order; see {@link #matrix}. */
+    private final float[] mMatrix = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    private boolean mMatrixDirty;
+    private boolean mIdentity = true;
+
+    private int mFrameStamp;
+    private int mFrameIndex;
+    private DisplayList mListOwner;
+    private int mListGeneration;
+    private int mListIndex;
+
+    public RenderNode(String name) {
+        this(name, RecordingCanvas::new);
+    }
+
+    /**
+     * A node whose recordings go through canvases made by {@code canvasFactory}: the hidden
+     * {@code android.view.RenderNode} records with a {@code DisplayListCanvas}.
+     */
+    @Internal
+    public RenderNode(String name, Function<DisplayList, Canvas> canvasFactory) {
+        mCanvasFactory = canvasFactory;
+    }
+
+    // ---- recording ----
+
+    public RecordingCanvas beginRecording(int width, int height) {
+        return (RecordingCanvas) startRecording(width, height);
+    }
+
+    public RecordingCanvas beginRecording() {
+        return beginRecording(mRight - mLeft, mBottom - mTop);
+    }
+
+    /** {@link #beginRecording(int, int)} returning this node's canvas type. */
+    @Internal
+    public Canvas startRecording(int width, int height) {
+        if (mRecordingCanvas != null) {
+            throw new IllegalStateException(
+                    "Recording currently in progress - missing #endRecording() call?");
+        }
+        if (mList == null) {
+            mList = new DisplayList(mCanvasFactory);
+        }
+        mRecordingCanvas = mList.beginRecording(width, height);
+        return mRecordingCanvas;
+    }
+
+    public void endRecording() {
+        if (mRecordingCanvas == null) {
+            throw new IllegalStateException("No recording in progress, forgot to call "
+                    + "#beginRecording()?");
+        }
+        mList.endRecording();
+        mRecordingCanvas = null;
+        mValid = true;
+    }
+
+    public boolean hasDisplayList() {
+        return mValid;
+    }
+
+    /** Frees the recording; the node draws nothing until it records again. */
+    public void discardDisplayList() {
+        if (mRecordingCanvas == null) {
+            mList = null;
+        }
+        mValid = false;
+    }
+
+    public long computeApproximateMemoryUsage() {
+        return 256 + (mList == null ? 0 : mList.buffer().capacity());
+    }
+
+    public long getUniqueId() {
+        return mId;
+    }
+
+    // ---- position ----
+
+    public boolean setPosition(int left, int top, int right, int bottom) {
+        if (mLeft == left && mTop == top && mRight == right && mBottom == bottom) {
+            return false;
+        }
+        boolean resized = right - left != mRight - mLeft || bottom - top != mBottom - mTop;
+        mLeft = left;
+        mTop = top;
+        mRight = right;
+        mBottom = bottom;
+        if (resized && !mPivotSet) {
+            mMatrixDirty = true;
+        }
+        return true;
+    }
+
+    public boolean setPosition(Rect position) {
+        return setPosition(position.left, position.top, position.right, position.bottom);
+    }
+
+    /** Hidden AOSP name of {@link #setPosition(int, int, int, int)}. */
+    @Internal
+    public boolean setLeftTopRightBottom(int left, int top, int right, int bottom) {
+        return setPosition(left, top, right, bottom);
+    }
+
+    public boolean offsetLeftAndRight(int offset) {
+        return offset != 0 && setPosition(mLeft + offset, mTop, mRight + offset, mBottom);
+    }
+
+    public boolean offsetTopAndBottom(int offset) {
+        return offset != 0 && setPosition(mLeft, mTop + offset, mRight, mBottom + offset);
+    }
+
+    public int getLeft() {
+        return mLeft;
+    }
+
+    public int getTop() {
+        return mTop;
+    }
+
+    public int getRight() {
+        return mRight;
+    }
+
+    public int getBottom() {
+        return mBottom;
+    }
+
+    public int getWidth() {
+        return mRight - mLeft;
+    }
+
+    public int getHeight() {
+        return mBottom - mTop;
+    }
+
+    // ---- transform ----
+
+    private boolean transform(float old, float value) {
+        if (old == value) {
+            return false;
+        }
+        mMatrixDirty = true;
+        return true;
+    }
+
+    public boolean setTranslationX(float translationX) {
+        boolean c = transform(mTranslationX, translationX);
+        mTranslationX = translationX;
+        return c;
+    }
+
+    public boolean setTranslationY(float translationY) {
+        boolean c = transform(mTranslationY, translationY);
+        mTranslationY = translationY;
+        return c;
+    }
+
+    public boolean setTranslationZ(float translationZ) {
+        boolean c = mTranslationZ != translationZ;
+        mTranslationZ = translationZ;
+        return c;
+    }
+
+    public boolean setScaleX(float scaleX) {
+        boolean c = transform(mScaleX, scaleX);
+        mScaleX = scaleX;
+        return c;
+    }
+
+    public boolean setScaleY(float scaleY) {
+        boolean c = transform(mScaleY, scaleY);
+        mScaleY = scaleY;
+        return c;
+    }
+
+    public boolean setRotationX(float rotationX) {
+        boolean c = transform(mRotationX, rotationX);
+        mRotationX = rotationX;
+        return c;
+    }
+
+    public boolean setRotationY(float rotationY) {
+        boolean c = transform(mRotationY, rotationY);
+        mRotationY = rotationY;
+        return c;
+    }
+
+    public boolean setRotationZ(float rotation) {
+        boolean c = transform(mRotationZ, rotation);
+        mRotationZ = rotation;
+        return c;
+    }
+
+    public boolean setPivotX(float pivotX) {
+        boolean c = !mPivotSet || mPivotX != pivotX;
+        mPivotX = pivotX;
+        mPivotSet = true;
+        mMatrixDirty |= c;
+        return c;
+    }
+
+    public boolean setPivotY(float pivotY) {
+        boolean c = !mPivotSet || mPivotY != pivotY;
+        mPivotY = pivotY;
+        mPivotSet = true;
+        mMatrixDirty |= c;
+        return c;
+    }
+
+    public boolean resetPivot() {
+        boolean c = mPivotSet;
+        mPivotSet = false;
+        mMatrixDirty |= c;
+        return c;
+    }
+
+    public boolean isPivotExplicitlySet() {
+        return mPivotSet;
+    }
+
+    public boolean setCameraDistance(float distance) {
+        if (!Float.isFinite(distance) || distance < 0) {
+            throw new IllegalArgumentException("distance must be finite & positive, given="
+                    + distance);
+        }
+        boolean c = transform(mCameraDistance, distance);
+        mCameraDistance = distance;
+        return c;
+    }
+
+    public float getTranslationX() {
+        return mTranslationX;
+    }
+
+    public float getTranslationY() {
+        return mTranslationY;
+    }
+
+    public float getTranslationZ() {
+        return mTranslationZ;
+    }
+
+    public float getScaleX() {
+        return mScaleX;
+    }
+
+    public float getScaleY() {
+        return mScaleY;
+    }
+
+    public float getRotationX() {
+        return mRotationX;
+    }
+
+    public float getRotationY() {
+        return mRotationY;
+    }
+
+    public float getRotationZ() {
+        return mRotationZ;
+    }
+
+    public float getPivotX() {
+        matrix();
+        return mPivotX;
+    }
+
+    public float getPivotY() {
+        matrix();
+        return mPivotY;
+    }
+
+    public float getCameraDistance() {
+        return mCameraDistance;
+    }
+
+    public boolean hasIdentityMatrix() {
+        matrix();
+        return mIdentity;
+    }
+
+    public void getMatrix(Matrix outMatrix) {
+        outMatrix.setValues(matrix());
+    }
+
+    public void getInverseMatrix(Matrix outMatrix) {
+        outMatrix.setValues(matrix());
+        outMatrix.invert(outMatrix);
+    }
+
+    /**
+     * The transform about the node's origin (hwui {@code RenderProperties::updateMatrix}):
+     * translation, then rotation and scale about the pivot (the center unless set), or, with
+     * an X or Y rotation, a camera projection (Skia {@code Sk3DView}: camera
+     * {@link #getCameraDistance} inches, 72 px each, behind the node).
+     */
+    private float[] matrix() {
+        if (!mMatrixDirty) {
+            return mMatrix;
+        }
+        mMatrixDirty = false;
+        if (!mPivotSet) {
+            mPivotX = (mRight - mLeft) / 2f;
+            mPivotY = (mBottom - mTop) / 2f;
+        }
+        final float[] m = mMatrix;
+        final float px = mPivotX, py = mPivotY, sx = mScaleX, sy = mScaleY;
+        if (mRotationX == 0 && mRotationY == 0) {
+            // T(t) * R(rotation about p) * S(scale about p).
+            double r = Math.toRadians(mRotationZ);
+            float cos = (float) Math.cos(r), sin = (float) Math.sin(r);
+            if (mRotationZ == 0) {
+                cos = 1;
+                sin = 0;
+            }
+            m[0] = cos * sx;
+            m[1] = -sin * sy;
+            m[3] = sin * sx;
+            m[4] = cos * sy;
+            m[2] = mTranslationX + px - m[0] * px - m[1] * py;
+            m[5] = mTranslationY + py - m[3] * px - m[4] * py;
+            m[6] = 0;
+            m[7] = 0;
+            m[8] = 1;
+        } else {
+            // R = Rx(rx) * Ry'(ry) * Rz(-rz) (Sk3DView: Y about (0,-1,0)); the camera at
+            // z = -72 * distance projects (x, y, 0) to [R00 -R01 0; -R10 R11 0;
+            // R20/d -R21/d 1] with d = 72 * distance.
+            double ax = Math.toRadians(mRotationX), ay = Math.toRadians(mRotationY);
+            double az = Math.toRadians(-mRotationZ);
+            double cx = Math.cos(ax), snx = Math.sin(ax);
+            double cy = Math.cos(ay), sny = Math.sin(ay);
+            double cz = Math.cos(az), snz = Math.sin(az);
+            // Rx * Ry' with Ry' = [cy 0 -sny; 0 1 0; sny 0 cy].
+            double a00 = cy, a01 = 0, a02 = -sny;
+            double a10 = -snx * sny, a11 = cx, a12 = -snx * cy;
+            double a20 = cx * sny, a21 = snx, a22 = cx * cy;
+            // ... * Rz with Rz = [cz -snz 0; snz cz 0; 0 0 1]: only the first two columns.
+            double r00 = a00 * cz + a01 * snz, r01 = -a00 * snz + a01 * cz;
+            double r10 = a10 * cz + a11 * snz, r11 = -a10 * snz + a11 * cz;
+            double r20 = a20 * cz + a21 * snz, r21 = -a20 * snz + a21 * cz;
+            double d = 72.0 * mCameraDistance;
+            // Camera matrix C, then C * T(-p) moved by +p + t, applied after S(scale about p).
+            double c00 = r00, c01 = -r01, c10 = -r10, c11 = r11, c20 = r20 / d, c21 = -r21 / d;
+            // C' = T(p + t) * C * T(-p).
+            double tx = px + mTranslationX, ty = py + mTranslationY;
+            double w0 = c20, w1 = c21, w2 = 1 - c20 * px - c21 * py;
+            double n00 = c00 + tx * w0, n01 = c01 + tx * w1;
+            double n02 = -c00 * px - c01 * py + tx * w2;
+            double n10 = c10 + ty * w0, n11 = c11 + ty * w1;
+            double n12 = -c10 * px - c11 * py + ty * w2;
+            // C' * S, S = [sx 0 px - sx*px; 0 sy py - sy*py; 0 0 1].
+            double ox = px - sx * px, oy = py - sy * py;
+            m[0] = (float) (n00 * sx);
+            m[1] = (float) (n01 * sy);
+            m[2] = (float) (n00 * ox + n01 * oy + n02);
+            m[3] = (float) (n10 * sx);
+            m[4] = (float) (n11 * sy);
+            m[5] = (float) (n10 * ox + n11 * oy + n12);
+            m[6] = (float) (w0 * sx);
+            m[7] = (float) (w1 * sy);
+            m[8] = (float) (w0 * ox + w1 * oy + w2);
+        }
+        mIdentity = m[0] == 1 && m[1] == 0 && m[2] == 0 && m[3] == 0 && m[4] == 1 && m[5] == 0
+                && m[6] == 0 && m[7] == 0 && m[8] == 1;
+        return m;
+    }
+
+    // ---- alpha, clips, outline, shadow ----
+
+    public boolean setAlpha(float alpha) {
+        boolean c = mAlpha != alpha;
+        mAlpha = alpha;
+        return c;
+    }
+
+    public float getAlpha() {
+        return mAlpha;
+    }
+
+    public boolean setHasOverlappingRendering(boolean hasOverlappingRendering) {
+        boolean c = mOverlapping != hasOverlappingRendering;
+        mOverlapping = hasOverlappingRendering;
+        return c;
+    }
+
+    public boolean hasOverlappingRendering() {
+        return mOverlapping;
+    }
+
+    public boolean setClipToBounds(boolean clipToBounds) {
+        boolean c = mClipToBounds != clipToBounds;
+        mClipToBounds = clipToBounds;
+        return c;
+    }
+
+    public boolean getClipToBounds() {
+        return mClipToBounds;
+    }
+
+    /** Clips the node to {@code rect} in its own coordinates; null removes the clip. */
+    public boolean setClipRect(Rect rect) {
+        if (rect == null) {
+            boolean c = mHasClipRect;
+            mHasClipRect = false;
+            return c;
+        }
+        boolean c = !mHasClipRect || !mClipRect.equals(rect);
+        mHasClipRect = true;
+        mClipRect.set(rect);
+        return c;
+    }
+
+    public boolean setOutline(Outline outline) {
+        if (outline == null) {
+            boolean c = mOutline != null;
+            mOutline = null;
+            return c;
+        }
+        if (mOutline == null) {
+            mOutline = new Outline(outline);
+        } else {
+            mOutline.set(outline);
+        }
+        return true;
+    }
+
+    public boolean setClipToOutline(boolean clipToOutline) {
+        boolean c = mClipToOutline != clipToOutline;
+        mClipToOutline = clipToOutline;
+        return c;
+    }
+
+    public boolean getClipToOutline() {
+        return mClipToOutline;
+    }
+
+    public boolean setElevation(float lift) {
+        boolean c = mElevation != lift;
+        mElevation = lift;
+        return c;
+    }
+
+    public float getElevation() {
+        return mElevation;
+    }
+
+    public boolean hasShadow() {
+        return mElevation + mTranslationZ > 0 && mOutline != null && !mOutline.isEmpty()
+                && mOutline.getAlpha() != 0;
+    }
+
+    public boolean setAmbientShadowColor(int color) {
+        boolean c = mAmbientShadowColor != color;
+        mAmbientShadowColor = color;
+        return c;
+    }
+
+    public int getAmbientShadowColor() {
+        return mAmbientShadowColor;
+    }
+
+    public boolean setSpotShadowColor(int color) {
+        boolean c = mSpotShadowColor != color;
+        mSpotShadowColor = color;
+        return c;
+    }
+
+    public int getSpotShadowColor() {
+        return mSpotShadowColor;
+    }
+
+    // ---- stored only ----
+
+    public boolean setUseCompositingLayer(boolean forceToLayer, Paint paint) {
+        boolean c = mCompositingLayer != forceToLayer || mLayerPaint != paint;
+        mCompositingLayer = forceToLayer;
+        mLayerPaint = paint;
+        return c;
+    }
+
+    public boolean getUseCompositingLayer() {
+        return mCompositingLayer;
+    }
+
+    public boolean setRenderEffect(RenderEffect renderEffect) {
+        boolean c = mRenderEffect != renderEffect;
+        mRenderEffect = renderEffect;
+        return c;
+    }
+
+    public boolean setForceDarkAllowed(boolean allow) {
+        boolean c = mForceDarkAllowed != allow;
+        mForceDarkAllowed = allow;
+        return c;
+    }
+
+    public boolean isForceDarkAllowed() {
+        return mForceDarkAllowed;
+    }
+
+    public boolean setProjectBackwards(boolean shouldProject) {
+        boolean c = mProjectBackwards != shouldProject;
+        mProjectBackwards = shouldProject;
+        return c;
+    }
+
+    public boolean setProjectionReceiver(boolean shouldReceive) {
+        boolean c = mProjectionReceiver != shouldReceive;
+        mProjectionReceiver = shouldReceive;
+        return c;
+    }
+
+    // ---- hand-off (droiduin.graphics.Frame) ----
+
+    /**
+     * The recording a frame replays for this node, or null when it draws nothing: no complete
+     * recording (none yet, discarded, or being re-recorded) or fully transparent.
+     */
+    @Internal
+    public DisplayList frameList() {
+        return mValid && mRecordingCanvas == null && mAlpha > 0 ? mList : null;
+    }
+
+    /** This node's index in the frame being built with {@code stamp}, or -1. */
+    @Internal
+    public int frameIndex(int stamp) {
+        return mFrameStamp == stamp ? mFrameIndex : -1;
+    }
+
+    @Internal
+    public void setFrameIndex(int stamp, int index) {
+        mFrameStamp = stamp;
+        mFrameIndex = index;
+    }
+
+    /** Node table index of this node in {@code list}'s recording {@code generation}, or -1. */
+    @Internal
+    public int listIndex(DisplayList list, int generation) {
+        return mListOwner == list && mListGeneration == generation ? mListIndex : -1;
+    }
+
+    @Internal
+    public void setListIndex(DisplayList list, int generation, int index) {
+        mListOwner = list;
+        mListGeneration = generation;
+        mListIndex = index;
+    }
+
+    /**
+     * Writes the ops that apply this node's properties before its recording replays (hwui
+     * {@code RenderNodeDrawable}): move to its position, its transform, the bounds and clip
+     * rect clips, the outline clip, and an alpha layer over its bounds. Allocation-free; call
+     * under {@link DisplayList#HANDLE_LOCK}.
+     */
+    @Internal
+    public void writeProperties(DisplayList p) {
+        final float w = mRight - mLeft, h = mBottom - mTop;
+        if (mLeft != 0 || mTop != 0) {
+            p.op(Op.TRANSLATE, 0, 8);
+            p.f(mLeft);
+            p.f(mTop);
+        }
+        float[] m = matrix();
+        if (!mIdentity) {
+            p.op(Op.CONCAT, 0, 36);
+            p.floats(m, 0, 9);
+        }
+        if (mClipToBounds) {
+            clipRect(p, 0, 0, w, h);
+        }
+        if (mHasClipRect) {
+            clipRect(p, mClipRect.left, mClipRect.top, mClipRect.right, mClipRect.bottom);
+        }
+        Outline o = mOutline;
+        if (mClipToOutline && o != null && !o.isEmpty()) {
+            Path path;
+            if (o.mMode == Outline.MODE_PATH) {
+                path = o.mPath;
+            } else {
+                path = sOutlinePath;
+                path.rewind();
+                Rect r = o.mRect;
+                float radius = Math.max(o.mRadius, 0);
+                path.addRoundRect(r.left, r.top, r.right, r.bottom, radius, radius,
+                        Path.Direction.CW);
+            }
+            p.op(Op.CLIP_PATH, 0, 4);
+            p.i(1);
+            path.write(p);
+        }
+        if (mAlpha < 1) {
+            p.op(Op.SAVE_LAYER_ALPHA, 0, 24);
+            p.f(0);
+            p.f(0);
+            p.f(w);
+            p.f(h);
+            p.i(1);
+            p.i(Math.round(255 * mAlpha));
+        }
+    }
+
+    private static void clipRect(DisplayList p, float l, float t, float r, float b) {
+        p.op(Op.CLIP_RECT, 0, 20);
+        p.f(l);
+        p.f(t);
+        p.f(r);
+        p.f(b);
+        p.i(1);
+    }
+}

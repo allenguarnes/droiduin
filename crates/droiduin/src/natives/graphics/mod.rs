@@ -4,8 +4,9 @@
 //! breaking), bitmaps ([`bitmap`]) and `Path.op` ([`pathops`]).
 //!
 //! Drawing makes no JNI call per op: `Canvas` records into a direct `ByteBuffer`, and one call
-//! per frame ([`record_picture`]) replays it ([`replay`]). The list's object table arrives as a
-//! `long[]` of bitmap handles in the same call. A Picture handle is a `Box<skia_safe::Picture>`
+//! per frame ([`record_picture`]) replays it ([`replay`]). The call carries a whole
+//! `droiduin.graphics.Frame`: the root list, the lists of the render nodes it draws, every
+//! list's object table as a `long[]` of bitmap handles, and the nodes' property prologues. A Picture handle is a `Box<skia_safe::Picture>`
 //! pointer; whoever takes ownership frees it (`nFreePicture`).
 
 pub(crate) mod bitmap;
@@ -17,20 +18,32 @@ mod text;
 use std::ffi::c_void;
 use std::time::Instant;
 
-use jni::objects::{JByteBuffer, JClass, JLongArray, JString};
+use jni::objects::{JByteBuffer, JClass, JIntArray, JLongArray, JObjectArray, JString};
 use jni::sys::{jint, jlong};
 use jni::{JNIEnv, NativeMethod};
 use skia_safe::{Color, Image, Picture, PictureRecorder, Rect, surfaces};
 
-use replay::replay;
+use replay::{List, replay, replay_frame};
 
 const PAINT: &str = "android/graphics/Paint";
 const IAE: &str = "java/lang/IllegalArgumentException";
 
+/// Frame scratch, reused across replays on a thread.
+#[derive(Default)]
+struct Scratch {
+    /// `Frame.lists`.
+    meta: Vec<jint>,
+    /// `Frame.refs`.
+    refs: Vec<jint>,
+    /// `Frame.handles`, then their images.
+    raw: Vec<jlong>,
+    images: Vec<Option<Image>>,
+    /// Always empty between replays; keeps its allocation.
+    lists: Vec<List<'static>>,
+}
+
 thread_local! {
-    /// Object table scratch: Java's handles, then their images for one replay.
-    static OBJECTS: std::cell::RefCell<(Vec<jlong>, Vec<Option<Image>>)> =
-        std::cell::RefCell::default();
+    static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::default();
 }
 
 /// Binds the graphics natives. A classpath without the framework has no `Paint`; registration
@@ -57,11 +70,15 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         &[
             m!(
                 "nRecordPicture",
-                "(Ljava/nio/ByteBuffer;I[JIII)J",
+                "([Ljava/lang/Object;[II[I[JILjava/nio/ByteBuffer;III)J",
                 record_picture
             ),
             m!("nFreePicture", "(J)V", free_picture),
-            m!("nReplayInto", "(Ljava/nio/ByteBuffer;I[JIJ)V", replay_into),
+            m!(
+                "nReplayInto",
+                "([Ljava/lang/Object;[II[I[JILjava/nio/ByteBuffer;IJ)V",
+                replay_into
+            ),
         ],
     )?;
     env.register_native_methods(
@@ -69,12 +86,12 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         &[
             m!(
                 "nRenderPng",
-                "(Ljava/nio/ByteBuffer;I[JIIILjava/lang/String;)V",
+                "([Ljava/lang/Object;[II[I[JILjava/nio/ByteBuffer;IIILjava/lang/String;)V",
                 render_png
             ),
             m!(
                 "nRasterReplayNanos",
-                "(Ljava/nio/ByteBuffer;I[JIIII)J",
+                "([Ljava/lang/Object;[II[I[JILjava/nio/ByteBuffer;IIII)J",
                 raster_replay_nanos
             ),
         ],
@@ -107,40 +124,116 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     )
 }
 
-/// Replays `ops` into `canvas` with the object table `handles[..n]`; `Err` carries the message
-/// of a malformed buffer, or `None` if reading the handles raised a Java exception.
-fn replay_objects(
+/// The JNI arguments describing a `droiduin.graphics.Frame`.
+struct FrameArgs<'l> {
+    buffers: JObjectArray<'l>,
+    lists: JIntArray<'l>,
+    list_count: jint,
+    refs: JIntArray<'l>,
+    handles: JLongArray<'l>,
+    handle_count: jint,
+    props: JByteBuffer<'l>,
+    props_size: jint,
+}
+
+/// Ints per frame list in `Frame.lists`.
+const STRIDE: usize = 7;
+
+/// Reuses `v`'s allocation for another element type of the same layout; empty on return.
+fn recycle<T, U>(mut v: Vec<T>) -> Vec<U> {
+    v.clear();
+    v.into_iter().map(|_| unreachable!()).collect()
+}
+
+/// Replays the frame `a` into `canvas`; `Err` carries the message of a malformed frame, or
+/// `None` if a Java exception is pending.
+fn replay_args(
     env: &mut JNIEnv,
-    ops: &[u8],
-    handles: &JLongArray,
-    n: jint,
+    a: &FrameArgs,
     canvas: &skia_safe::Canvas,
 ) -> Result<(), Option<String>> {
-    with_objects(env, handles, n, |images| {
-        replay(ops, images, canvas).map_err(|e| Some(e.to_string()))
+    with_frame(env, a, |frame| {
+        replay_frame(frame, canvas).map_err(|e| Some(e.to_string()))
     })?
 }
 
-/// Runs `f` on the images of the object table `handles[..n]`; `Err(None)` if reading the
-/// handles raised a Java exception.
-fn with_objects<R>(
+/// Runs `f` on the frame `a` describes (images converted from the handles, op buffers mapped);
+/// `Err(None)` if reading it raised a Java exception, `Err(Some(_))` if it is inconsistent.
+fn with_frame<R>(
     env: &mut JNIEnv,
-    handles: &JLongArray,
-    n: jint,
-    f: impl FnOnce(&[Option<Image>]) -> R,
+    a: &FrameArgs,
+    f: impl FnOnce(&[List]) -> R,
 ) -> Result<R, Option<String>> {
-    OBJECTS.with_borrow_mut(|(raw, images)| {
-        raw.resize(usize::try_from(n).map_err(|_| None)?, 0);
+    let bad = || Some("malformed frame tables".to_owned());
+    SCRATCH.with_borrow_mut(|s| {
+        let n = usize::try_from(a.list_count).map_err(|_| bad())?;
+        s.meta.resize(n * STRIDE, 0);
         if n > 0 {
-            env.get_long_array_region(handles, 0, raw)
+            env.get_int_array_region(&a.lists, 0, &mut s.meta)
                 .map_err(|_| None)?;
         }
+        let refs =
+            usize::try_from(env.get_array_length(&a.refs).map_err(|_| None)?).map_err(|_| bad())?;
+        s.refs.resize(refs, 0);
+        if refs > 0 {
+            env.get_int_array_region(&a.refs, 0, &mut s.refs)
+                .map_err(|_| None)?;
+        }
+        s.raw
+            .resize(usize::try_from(a.handle_count).map_err(|_| bad())?, 0);
+        if !s.raw.is_empty() {
+            env.get_long_array_region(&a.handles, 0, &mut s.raw)
+                .map_err(|_| None)?;
+        }
+        let props: &[u8] = if a.props_size == 0 {
+            &[]
+        } else {
+            ops(env, &a.props, a.props_size).ok_or(None)?
+        };
         // SAFETY: Java holds the display list handle lock across this call, so no handle in
         // the table is freed (recycled) meanwhile.
-        unsafe { bitmap::collect_images(raw, images) };
-        let r = f(images);
-        images.clear();
-        Ok(r)
+        unsafe { bitmap::collect_images(&s.raw, &mut s.images) };
+        let mut lists: Vec<List> = recycle(std::mem::take(&mut s.lists));
+        let mut result = Ok(());
+        for (k, m) in s.meta.as_chunks::<STRIDE>().0.iter().enumerate() {
+            let range = |start: jint, len: jint| {
+                let start = usize::try_from(start).ok()?;
+                Some(start..start.checked_add(usize::try_from(len).ok()?)?)
+            };
+            let buf = match env.get_object_array_element(&a.buffers, k as jint) {
+                Ok(b) => JByteBuffer::from(b),
+                Err(_) => {
+                    result = Err(None);
+                    break;
+                }
+            };
+            let ops = ops(env, &buf, m[0]);
+            let _ = env.delete_local_ref(buf);
+            let Some(ops) = ops else {
+                result = Err(None);
+                break;
+            };
+            let images = range(m[1], m[2]).and_then(|r| s.images.get(r));
+            let nodes = range(m[3], m[4]).and_then(|r| s.refs.get(r));
+            let prologue = usize::try_from(m[5])
+                .ok()
+                .zip(usize::try_from(m[6]).ok())
+                .and_then(|(start, end)| props.get(start..end));
+            let (Some(images), Some(nodes), Some(prologue)) = (images, nodes, prologue) else {
+                result = Err(bad());
+                break;
+            };
+            lists.push(List {
+                ops,
+                images,
+                nodes,
+                prologue,
+            });
+        }
+        let r = result.map(|()| f(&lists));
+        s.lists = recycle(lists);
+        s.images.clear();
+        r
     })
 }
 
@@ -178,19 +271,30 @@ fn ops<'b>(env: &mut JNIEnv, buf: &JByteBuffer, size: jint) -> Option<&'b [u8]> 
 extern "system" fn record_picture<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
-    buf: JByteBuffer<'l>,
-    size: jint,
-    objects: JLongArray<'l>,
-    n_objects: jint,
+    buffers: JObjectArray<'l>,
+    lists: JIntArray<'l>,
+    list_count: jint,
+    refs: JIntArray<'l>,
+    handles: JLongArray<'l>,
+    handle_count: jint,
+    props: JByteBuffer<'l>,
+    props_size: jint,
     width: jint,
     height: jint,
 ) -> jlong {
-    let Some(ops) = ops(&mut env, &buf, size) else {
-        return 0;
+    let frame = FrameArgs {
+        buffers,
+        lists,
+        list_count,
+        refs,
+        handles,
+        handle_count,
+        props,
+        props_size,
     };
     let mut rec = PictureRecorder::new();
     let canvas = rec.begin_recording(Rect::from_wh(width as f32, height as f32), false);
-    if let Err(e) = replay_objects(&mut env, ops, &objects, n_objects, canvas) {
+    if let Err(e) = replay_args(&mut env, &frame, canvas) {
         if let Some(e) = e {
             throw(&mut env, IAE, &e);
         }
@@ -216,27 +320,39 @@ extern "system" fn free_picture<'l>(_: JNIEnv<'l>, _: JClass<'l>, handle: jlong)
     }
 }
 
-/// Replays `ops` over the pixels of bitmap `target` without clearing them: a bitmap-backed
+/// Replays a frame over the pixels of bitmap `target` without clearing them: a bitmap-backed
 /// `Canvas`. The images are snapshotted first, so a bitmap may draw into itself.
+#[allow(clippy::too_many_arguments)]
 extern "system" fn replay_into<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
-    buf: JByteBuffer<'l>,
-    size: jint,
-    objects: JLongArray<'l>,
-    n_objects: jint,
+    buffers: JObjectArray<'l>,
+    lists: JIntArray<'l>,
+    list_count: jint,
+    refs: JIntArray<'l>,
+    handles: JLongArray<'l>,
+    handle_count: jint,
+    props: JByteBuffer<'l>,
+    props_size: jint,
     target: jlong,
 ) {
-    let Some(ops) = ops(&mut env, &buf, size) else {
-        return;
+    let frame = FrameArgs {
+        buffers,
+        lists,
+        list_count,
+        refs,
+        handles,
+        handle_count,
+        props,
+        props_size,
     };
     if target == 0 {
         return throw(&mut env, IAE, "recycled bitmap");
     }
     // SAFETY: a non-zero handle is live: Java holds the handle lock across this call.
     let target = unsafe { bitmap::from_handle(target) };
-    match with_objects(&mut env, &objects, n_objects, |images| {
-        target.draw(|canvas| replay(ops, images, canvas))
+    match with_frame(&mut env, &frame, |lists| {
+        target.draw(|canvas| replay_frame(lists, canvas))
     }) {
         Ok(Some(Ok(()))) | Err(None) => {}
         Ok(Some(Err(e))) => throw(&mut env, IAE, &e.to_string()),
@@ -277,16 +393,27 @@ extern "system" fn rasterize<'l>(
 extern "system" fn render_png<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
-    buf: JByteBuffer<'l>,
-    size: jint,
-    objects: JLongArray<'l>,
-    n_objects: jint,
+    buffers: JObjectArray<'l>,
+    lists: JIntArray<'l>,
+    list_count: jint,
+    refs: JIntArray<'l>,
+    handles: JLongArray<'l>,
+    handle_count: jint,
+    props: JByteBuffer<'l>,
+    props_size: jint,
     width: jint,
     height: jint,
     path: JString<'l>,
 ) {
-    let Some(ops) = ops(&mut env, &buf, size) else {
-        return;
+    let frame = FrameArgs {
+        buffers,
+        lists,
+        list_count,
+        refs,
+        handles,
+        handle_count,
+        props,
+        props_size,
     };
     let Ok(path) = env.get_string(&path).map(String::from) else {
         return;
@@ -294,7 +421,7 @@ extern "system" fn render_png<'l>(
     let Some(mut surface) = surfaces::raster_n32_premul((width, height)) else {
         return throw(&mut env, IAE, "bad surface size");
     };
-    if let Err(e) = replay_objects(&mut env, ops, &objects, n_objects, surface.canvas()) {
+    if let Err(e) = replay_args(&mut env, &frame, surface.canvas()) {
         if let Some(e) = e {
             throw(&mut env, IAE, &e);
         }
@@ -321,16 +448,27 @@ extern "system" fn render_png<'l>(
 extern "system" fn raster_replay_nanos<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
-    buf: JByteBuffer<'l>,
-    size: jint,
-    objects: JLongArray<'l>,
-    n_objects: jint,
+    buffers: JObjectArray<'l>,
+    lists: JIntArray<'l>,
+    list_count: jint,
+    refs: JIntArray<'l>,
+    handles: JLongArray<'l>,
+    handle_count: jint,
+    props: JByteBuffer<'l>,
+    props_size: jint,
     width: jint,
     height: jint,
     iterations: jint,
 ) -> jlong {
-    let Some(ops) = ops(&mut env, &buf, size) else {
-        return 0;
+    let frame = FrameArgs {
+        buffers,
+        lists,
+        list_count,
+        refs,
+        handles,
+        handle_count,
+        props,
+        props_size,
     };
     let Some(mut surface) = surfaces::raster_n32_premul((width, height)) else {
         throw(&mut env, IAE, "bad surface size");
@@ -339,11 +477,11 @@ extern "system" fn raster_replay_nanos<'l>(
     let canvas = surface.canvas();
     let n = iterations.max(1);
     let mut elapsed = 0;
-    // The first run is the warm-up; each timed run includes the object table conversion.
+    // The first run is the warm-up; each timed run includes reading the frame tables.
     for k in 0..=n {
         canvas.clear(Color::TRANSPARENT);
         let t = Instant::now();
-        if let Err(e) = replay_objects(&mut env, ops, &objects, n_objects, canvas) {
+        if let Err(e) = replay_args(&mut env, &frame, canvas) {
             if let Some(e) = e {
                 throw(&mut env, IAE, &e);
             }

@@ -6,7 +6,9 @@
 # the theme's Material Button background (ripple > inset > shape, its padding), View
 # background state and padding, and pixel probes of everything drawn into a recording canvas,
 # replayed to a PNG in the app (Debug.renderPng) and decoded back, including the Button
-# default and pressed. Prints the app's decode, cache and bitmap replay timings.
+# default and pressed; and a RenderNode (transform, alpha, outline clip) drawn twice at two
+# offsets, then re-recorded alone, then discarded. Prints the app's decode, cache and bitmap
+# replay timings.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -71,7 +73,16 @@ D/Drawables: probe tiles 0,0 = ff000000
 D/Drawables: probe tiles 1,0 = ffffffff
 D/Drawables: probe tiles 1,1 = ff000000
 D/Drawables: probe button inset = ffffffff
-D/Drawables: button normal=ffd6d7d7 pressed=ffabacac darker=true'
+D/Drawables: button normal=ffd6d7d7 pressed=ffabacac darker=true
+D/Drawables: rendernode valid=true accelerated=true ids distinct=true memory=true
+D/Drawables: probe node a center = ffff7f7f
+D/Drawables: probe node a outline corner = ffffffff
+D/Drawables: probe node a scaled away = ffffffff
+D/Drawables: probe node b center = ffff7f7f
+D/Drawables: probe node re-recorded a center = ff7f7fff
+D/Drawables: probe node re-recorded b center = ff7f7fff
+D/Drawables: rendernode discarded valid=false
+D/Drawables: probe node discarded b center = ffffffff'
 if [ "$got" != "$want" ]; then
     echo "FAIL: app log differs" >&2
     printf '%s\n' "$want" > "$root/want.txt"

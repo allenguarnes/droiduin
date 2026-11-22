@@ -9,6 +9,11 @@
 //! Bitmaps come from the list's object table: ops name an index into `images`, which the JNI
 //! entry fills from the bitmap handles once per replay (an image refcount each, no pixel copy).
 //! `None` is a bitmap recycled after recording; its draws are skipped.
+//!
+//! A frame (`droiduin.graphics.Frame`) is a root list plus the lists of the render nodes drawn
+//! from it, transitively. `DRAW_RENDER_NODE` replays the node's property prologue (transform,
+//! clips, alpha layer: ordinary ops) in the drawing list's context, then the node's list with
+//! its own object table and paint slots, nested up to [`MAX_DEPTH`].
 
 use std::cell::RefCell;
 use std::fmt;
@@ -26,6 +31,9 @@ use super::text::{self, FontKey, Style};
 
 /// Paint slots a list may use (`DisplayList.PAINT_SLOTS`).
 const SLOTS: usize = 16;
+
+/// Render node nesting limit; deeper node draws (a node drawing itself) are skipped.
+const MAX_DEPTH: usize = 64;
 
 mod op {
     pub const SAVE: u8 = 1;
@@ -55,6 +63,7 @@ mod op {
     pub const PAINT: u8 = 25;
     pub const DRAW_IMAGE_RECT: u8 = 26;
     pub const DRAW_IMAGE_LATTICE: u8 = 27;
+    pub const DRAW_RENDER_NODE: u8 = 28;
 }
 
 /// `Paint.FILTER_BITMAP_FLAG`.
@@ -224,31 +233,27 @@ struct Slot {
     filter: bool,
 }
 
-fn sampling(filter: bool) -> SamplingOptions {
-    let mode = if filter {
-        FilterMode::Linear
-    } else {
-        FilterMode::Nearest
-    };
-    SamplingOptions::new(mode, MipmapMode::None)
+/// One list of a frame.
+#[derive(Clone, Copy)]
+pub(crate) struct List<'a> {
+    pub ops: &'a [u8],
+    /// The list's object table.
+    pub images: &'a [Option<Image>],
+    /// The frame list of each node table entry; 0 (the root, never a node) draws nothing.
+    pub nodes: &'a [i32],
+    /// For a node's list, the ops applying the node's properties.
+    pub prologue: &'a [u8],
 }
 
-/// Paint slots and scratch buffers, reused across replays on a thread.
-struct Replayer {
+/// The paint slots of one list being replayed.
+struct Scope {
     slots: [Slot; SLOTS],
     defined: u16,
-    colors: Vec<Color4f>,
-    floats: Vec<f32>,
-    points: Vec<Point>,
-    divs: Vec<i32>,
-    /// The paint of image ops recorded without one.
-    plain: Paint,
-    units: Vec<u16>,
 }
 
-impl Default for Replayer {
+impl Default for Scope {
     fn default() -> Self {
-        Replayer {
+        Scope {
             slots: std::array::from_fn(|_| Slot {
                 paint: Paint::default(),
                 font: None,
@@ -269,6 +274,38 @@ impl Default for Replayer {
                 filter: false,
             }),
             defined: 0,
+        }
+    }
+}
+
+fn sampling(filter: bool) -> SamplingOptions {
+    let mode = if filter {
+        FilterMode::Linear
+    } else {
+        FilterMode::Nearest
+    };
+    SamplingOptions::new(mode, MipmapMode::None)
+}
+
+/// Paint slots and scratch buffers, reused across replays on a thread.
+struct Replayer {
+    /// Paint slots per render node nesting level; `depth` is the list being replayed.
+    scopes: Vec<Scope>,
+    depth: usize,
+    colors: Vec<Color4f>,
+    floats: Vec<f32>,
+    points: Vec<Point>,
+    divs: Vec<i32>,
+    /// The paint of image ops recorded without one.
+    plain: Paint,
+    units: Vec<u16>,
+}
+
+impl Default for Replayer {
+    fn default() -> Self {
+        Replayer {
+            scopes: vec![Scope::default()],
+            depth: 0,
             colors: Vec::new(),
             floats: Vec::new(),
             points: Vec::new(),
@@ -283,36 +320,106 @@ thread_local! {
     static REPLAYER: RefCell<Replayer> = RefCell::default();
 }
 
-/// Replays `ops` into `canvas`, with `images` as the list's object table. The list's save count 1
-/// and identity matrix map to the canvas state on entry, which is restored on return, success or
-/// not.
+/// Replays `ops` into `canvas`, with `images` as the list's object table: a frame of one list
+/// that draws no render nodes.
 pub(crate) fn replay(
     ops: &[u8],
     images: &[Option<Image>],
     canvas: &Canvas,
 ) -> Result<(), Malformed> {
+    let list = List {
+        ops,
+        images,
+        nodes: &[],
+        prologue: &[],
+    };
+    replay_frame(&[list], canvas)
+}
+
+/// Replays the root list of `frame` (and the nodes it draws) into `canvas`. The list's save
+/// count 1 and identity matrix map to the canvas state on entry, which is restored on return,
+/// success or not. A malformed nested list fails the root op that draws it.
+pub(crate) fn replay_frame(frame: &[List], canvas: &Canvas) -> Result<(), Malformed> {
+    let Some(root) = frame.first() else {
+        return Ok(());
+    };
     REPLAYER.with_borrow_mut(|r| {
-        r.defined = 0;
+        r.depth = 0;
+        r.scopes[0].defined = 0;
+        r.run(frame, root, canvas)
+            .map_err(|offset| Malformed { offset })
+    })
+}
+
+impl Replayer {
+    /// Replays `list` at the current depth (fresh paint slots); `Err` is the failing op's offset.
+    fn run(&mut self, frame: &[List], list: &List, canvas: &Canvas) -> Result<(), usize> {
         let base = canvas.save();
         let initial = canvas.local_to_device();
-        let mut rd = Reader { buf: ops, pos: 0 };
+        let mut rd = Reader {
+            buf: list.ops,
+            pos: 0,
+        };
         let mut result = Ok(());
-        while rd.pos < ops.len() {
+        while rd.pos < list.ops.len() {
             let at = rd.pos;
-            if r.op(&mut rd, images, canvas, base, &initial).is_err() {
-                result = Err(Malformed { offset: at });
+            if self
+                .op(&mut rd, frame, list, canvas, base, &initial)
+                .is_err()
+            {
+                result = Err(at);
                 break;
             }
         }
         canvas.restore_to_count(base);
         result
-    })
-}
+    }
 
-impl Replayer {
+    /// `DRAW_RENDER_NODE` of frame list `target` from `list`.
+    fn draw_node(
+        &mut self,
+        frame: &[List],
+        list: &List,
+        target: i32,
+        canvas: &Canvas,
+        initial: &M44,
+    ) -> R<()> {
+        if target == 0 {
+            return Ok(());
+        }
+        let node = usize::try_from(target)
+            .ok()
+            .and_then(|i| frame.get(i))
+            .ok_or(Bad)?;
+        if self.depth + 1 >= MAX_DEPTH {
+            return Ok(());
+        }
+        let save = canvas.save();
+        let mut rd = Reader {
+            buf: node.prologue,
+            pos: 0,
+        };
+        let mut result = Ok(());
+        while result.is_ok() && rd.pos < node.prologue.len() {
+            result = self.op(&mut rd, frame, list, canvas, save, initial);
+        }
+        if result.is_ok() {
+            self.depth += 1;
+            if self.scopes.len() == self.depth {
+                self.scopes.push(Scope::default());
+            }
+            self.scopes[self.depth].defined = 0;
+            result = self.run(frame, node, canvas).map_err(|_| Bad);
+            self.depth -= 1;
+        }
+        canvas.restore_to_count(save);
+        result
+    }
+
     fn slot(&self, s: usize) -> R<&Slot> {
-        if s < SLOTS && self.defined & (1 << s) != 0 {
-            Ok(&self.slots[s])
+        let scope = &self.scopes[self.depth];
+        if s < SLOTS && scope.defined & (1 << s) != 0 {
+            Ok(&scope.slots[s])
         } else {
             Err(Bad)
         }
@@ -330,11 +437,13 @@ impl Replayer {
     fn op(
         &mut self,
         rd: &mut Reader,
-        images: &[Option<Image>],
+        frame: &[List],
+        list: &List,
         canvas: &Canvas,
         base: usize,
         initial: &M44,
     ) -> R<()> {
+        let images = list.images;
         let header = rd.i()? as u32;
         let code = header as u8;
         let arg = (header >> 8) as usize;
@@ -467,10 +576,10 @@ impl Replayer {
                         .iter()
                         .map(|c| u16::from_le_bytes([c[0], c[1]])),
                 );
-                if arg >= SLOTS || self.defined & (1 << arg) == 0 || !(0..=5).contains(&bidi) {
+                if !(0..=5).contains(&bidi) {
                     return Err(Bad);
                 }
-                let slot = &self.slots[arg];
+                let slot = self.slot(arg)?;
                 let Some(font) = &slot.font else {
                     return Err(Bad);
                 };
@@ -535,7 +644,11 @@ impl Replayer {
                     return Err(Bad);
                 }
                 self.read_paint(rd, images, arg)?;
-                self.defined |= 1 << arg;
+                self.scopes[self.depth].defined |= 1 << arg;
+            }
+            op::DRAW_RENDER_NODE => {
+                let target = pick(list.nodes, rd.i()?)?;
+                self.draw_node(frame, list, target, canvas, initial)?;
             }
             _ => return Err(Bad),
         }
@@ -555,7 +668,7 @@ impl Replayer {
             skew_x: rd.f()?,
             typeface: {
                 let spacing = rd.f()?;
-                self.slots[s].text.spacing = spacing;
+                self.scopes[self.depth].slots[s].text.spacing = spacing;
                 rd.i()?
             },
             flags,
@@ -590,7 +703,7 @@ impl Replayer {
         let shadow = read_shadow(rd)?;
         let font = text::font(key).ok_or(Bad)?;
 
-        let slot = &mut self.slots[s];
+        let slot = &mut self.scopes[self.depth].slots[s];
         slot.text.font = key;
         slot.text.features = features;
         slot.decorations = flags & (UNDERLINE_TEXT_FLAG | STRIKE_THRU_TEXT_FLAG);
@@ -932,6 +1045,81 @@ mod tests {
             bad.f(0.0);
         }
         assert_eq!(render_with(&bad.0, &[None]).0, Err(Malformed { offset: 0 }));
+    }
+
+    /// Replays `frame` onto a 64x64 surface; returns the result and ARGB pixels.
+    fn render_frame(frame: &[List]) -> (Result<(), Malformed>, Vec<u32>) {
+        let mut s = surfaces::raster_n32_premul((64, 64)).unwrap();
+        let r = replay_frame(frame, s.canvas());
+        assert_eq!(s.canvas().save_count(), 1, "replay must restore the canvas");
+        let pm = s.peek_pixels().unwrap();
+        let px = (0..64 * 64)
+            .map(|i| {
+                let c = pm.get_color((i % 64, i / 64));
+                u32::from(c.a()) << 24
+                    | u32::from(c.r()) << 16
+                    | u32::from(c.g()) << 8
+                    | u32::from(c.b())
+            })
+            .collect();
+        (r, px)
+    }
+
+    fn list<'a>(ops: &'a Ops, nodes: &'a [i32], prologue: &'a Ops) -> List<'a> {
+        List {
+            ops: &ops.0,
+            images: &[],
+            nodes,
+            prologue: &prologue.0,
+        }
+    }
+
+    #[test]
+    fn replays_render_nodes() {
+        // Root: slot 0 green; draws node 0 (frame list 1), moves right, draws it again, then
+        // a green rect with its own slot 0, which the node's slot 0 must not have replaced.
+        let mut root = Ops::default();
+        root.paint(0, 0xFF00FF00, None);
+        root.op(op::DRAW_RENDER_NODE, 0).i(0);
+        root.op(op::TRANSLATE, 0).f(32.0).f(0.0);
+        root.op(op::DRAW_RENDER_NODE, 0).i(0);
+        root.op(op::DRAW_RENDER_NODE, 0).i(1);
+        root.op(op::DRAW_RECT, 0).f(0.0).f(48.0).f(8.0).f(56.0);
+        // Node: a red 16x16 square in its own slot 0, at (8, 8) by its prologue and clipped to
+        // 8x8 there; it also draws itself (cut off by the nesting limit).
+        let mut node = Ops::default();
+        node.paint(0, 0xFFFF0000, None);
+        node.op(op::DRAW_RECT, 0).f(0.0).f(0.0).f(16.0).f(16.0);
+        node.op(op::DRAW_RENDER_NODE, 0).i(0);
+        let mut prologue = Ops::default();
+        prologue.op(op::TRANSLATE, 0).f(8.0).f(8.0);
+        prologue
+            .op(op::CLIP_RECT, 0)
+            .f(0.0)
+            .f(0.0)
+            .f(8.0)
+            .f(8.0)
+            .i(1);
+        let none = Ops::default();
+        let (root_refs, node_refs) = ([1, 0], [1]);
+        let frame = [
+            list(&root, &root_refs, &none),
+            list(&node, &node_refs, &prologue),
+        ];
+        let (r, px) = render_frame(&frame);
+        assert_eq!(r, Ok(()));
+        let at = |x: usize, y: usize| px[y * 64 + x];
+        let red = 0xFFFF0000;
+        assert_eq!((at(10, 10), at(42, 10)), (red, red), "node drawn twice");
+        assert_eq!((at(18, 18), at(4, 4)), (0, 0), "node clip and position");
+        assert_eq!(at(36, 50), 0xFF00FF00, "root slot 0 kept across the node");
+
+        // A node reference past the frame fails the op that draws it.
+        let mut bad = Ops::default();
+        bad.op(op::DRAW_RENDER_NODE, 0).i(0);
+        let bad_refs = [5];
+        let frame = [list(&bad, &bad_refs, &none)];
+        assert_eq!(render_frame(&frame).0, Err(Malformed { offset: 0 }));
     }
 
     #[test]

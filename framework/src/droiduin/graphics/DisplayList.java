@@ -2,8 +2,10 @@ package droiduin.graphics;
 
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.RenderNode;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.function.Function;
 
 /**
  * A recorded frame: {@link Canvas} ops appended to an off-heap little-endian buffer, replayed into
@@ -20,6 +22,10 @@ import java.nio.ByteOrder;
  * <p>Bitmaps go into a per-recording object table: ops name an index, and replay receives the
  * table as native bitmap handles in the same call, so a frame copies no pixels. A bitmap caches
  * its index for the current recording, so drawing it again costs no lookup.
+ *
+ * <p>{@link RenderNode}s drawn into the list go into a node table the same way; their own lists
+ * are gathered, with their properties, into one {@link Frame} when the list is handed over, so a
+ * frame still crosses JNI once however many nodes it draws.
  *
  * <p>Not thread-safe: record on one thread, then hand the buffer (or the Picture) over.
  */
@@ -40,10 +46,15 @@ public final class DisplayList {
     private int mHeight;
 
     private Bitmap[] mObjects = new Bitmap[8];
-    private long[] mHandles = new long[8];
     private int mObjectCount;
-    /** Bumped per recording; keys the bitmaps' cached object table indices. */
+    private RenderNode[] mNodes = NO_NODES;
+    private int mNodeCount;
+    /** Bumped per recording; keys the bitmaps' and nodes' cached table indices. */
     private int mGeneration;
+    /** Hand-off scratch, made on first use. */
+    private Frame mFrame;
+
+    private static final RenderNode[] NO_NODES = {};
 
     private final Object[] mSlotKey = new Object[PAINT_SLOTS];
     private final int[] mSlotVersion = new int[PAINT_SLOTS];
@@ -52,6 +63,12 @@ public final class DisplayList {
     public DisplayList() {
         mBuf = ByteBuffer.allocateDirect(16 * 1024).order(ByteOrder.LITTLE_ENDIAN);
         mCanvas = new Canvas(this);
+    }
+
+    /** A list recording through the canvas {@code canvasFactory} makes for it (render nodes). */
+    public DisplayList(Function<DisplayList, Canvas> canvasFactory) {
+        mBuf = ByteBuffer.allocateDirect(1024).order(ByteOrder.LITTLE_ENDIAN);
+        mCanvas = canvasFactory.apply(this);
     }
 
     /**
@@ -79,11 +96,16 @@ public final class DisplayList {
         return mCanvas;
     }
 
-    /** Drops the recorded ops, object table and paint slots; the canvas state is untouched. */
+    /**
+     * Drops the recorded ops, object and node tables and paint slots; the canvas state is
+     * untouched.
+     */
     public void reset() {
         mBuf.clear();
         java.util.Arrays.fill(mObjects, 0, mObjectCount, null);
         mObjectCount = 0;
+        java.util.Arrays.fill(mNodes, 0, mNodeCount, null);
+        mNodeCount = 0;
         mGeneration++;
         java.util.Arrays.fill(mSlotKey, null);
         mEvict = 0;
@@ -94,8 +116,13 @@ public final class DisplayList {
         syncObjects();
         synchronized (HANDLE_LOCK) {
             target.checkDrawable();
-            int n = fillHandles();
-            nReplayInto(mBuf, mBuf.position(), mHandles, n, target.nativeHandle());
+            Frame f = frame();
+            try {
+                nReplayInto(f.buffers, f.lists, f.listCount, f.refs, f.handles, f.handleCount,
+                        f.propsBuffer(), f.propsSize(), target.nativeHandle());
+            } finally {
+                f.release();
+            }
         }
     }
 
@@ -127,18 +154,36 @@ public final class DisplayList {
     public long recordPicture() {
         syncObjects();
         synchronized (HANDLE_LOCK) {
-            int n = fillHandles();
-            return nRecordPicture(mBuf, mBuf.position(), mHandles, n, mWidth, mHeight);
+            Frame f = frame();
+            try {
+                return nRecordPicture(f.buffers, f.lists, f.listCount, f.refs, f.handles,
+                        f.handleCount, f.propsBuffer(), f.propsSize(), mWidth, mHeight);
+            } finally {
+                f.release();
+            }
         }
     }
 
     /**
-     * Flushes bitmap canvases' pending draws into the object table's bitmaps before a replay reads
-     * them. Call without {@link #HANDLE_LOCK} held.
+     * Flushes bitmap canvases' pending draws into the bitmaps of this list and the render nodes
+     * it draws, before a replay reads them. Call without {@link #HANDLE_LOCK} held.
      */
     public void syncObjects() {
+        syncObjects(0);
+    }
+
+    // ponytail: revisits shared nodes; depth-capped like the native replay (cycles end there).
+    private void syncObjects(int depth) {
         for (int i = 0; i < mObjectCount; i++) {
             mObjects[i].syncPending();
+        }
+        if (depth < 64) {
+            for (int j = 0, n = nodeCount(); j < n; j++) {
+                DisplayList l = nodeAt(j).frameList();
+                if (l != null) {
+                    l.syncObjects(depth + 1);
+                }
+            }
         }
     }
 
@@ -148,20 +193,37 @@ public final class DisplayList {
     }
 
     /**
-     * Writes the native handle of every object table entry into {@link #handles} (0 for a
-     * recycled bitmap) and returns the count. Call with {@link #HANDLE_LOCK} held, and keep it
-     * held until the replay that uses them returns.
+     * Gathers this list and every node it draws, transitively, into its (reused) frame
+     * scratch. Call with {@link #HANDLE_LOCK} held, keep it held until the native call using
+     * the frame returns, then {@link Frame#release} it.
      */
-    public int fillHandles() {
-        for (int i = 0; i < mObjectCount; i++) {
-            mHandles[i] = mObjects[i].nativeHandle();
+    Frame frame() {
+        Frame f = mFrame;
+        if (f == null) {
+            f = mFrame = new Frame();
         }
+        f.build(this);
+        return f;
+    }
+
+    /** Recorded object table entries. */
+    int objectCount() {
         return mObjectCount;
     }
 
-    /** The object table handles {@link #fillHandles} wrote. */
-    public long[] handles() {
-        return mHandles;
+    /** Object table entry {@code i}. */
+    Bitmap objectAt(int i) {
+        return mObjects[i];
+    }
+
+    /** Recorded node table entries. */
+    int nodeCount() {
+        return mNodeCount;
+    }
+
+    /** Node table entry {@code i}. */
+    RenderNode nodeAt(int i) {
+        return mNodes[i];
     }
 
     /** Object table index of {@code bitmap} in this recording, adding it if new. */
@@ -173,10 +235,24 @@ public final class DisplayList {
         i = mObjectCount++;
         if (i == mObjects.length) {
             mObjects = java.util.Arrays.copyOf(mObjects, i * 2);
-            mHandles = new long[i * 2];
         }
         mObjects[i] = bitmap;
         bitmap.setListIndex(this, mGeneration, i);
+        return i;
+    }
+
+    /** Node table index of {@code node} in this recording, adding it if new. */
+    public int node(RenderNode node) {
+        int i = node.listIndex(this, mGeneration);
+        if (i >= 0) {
+            return i;
+        }
+        i = mNodeCount++;
+        if (i == mNodes.length) {
+            mNodes = java.util.Arrays.copyOf(mNodes, Math.max(4, i * 2));
+        }
+        mNodes[i] = node;
+        node.setListIndex(this, mGeneration, i);
         return i;
     }
 
@@ -278,11 +354,15 @@ public final class DisplayList {
         return -1 - s;
     }
 
-    private static native long nRecordPicture(ByteBuffer ops, int size, long[] objects,
-            int objectCount, int width, int height);
+    // Frame arguments: see Frame.
+
+    private static native long nRecordPicture(Object[] buffers, int[] lists, int listCount,
+            int[] refs, long[] handles, int handleCount, ByteBuffer props, int propsSize,
+            int width, int height);
 
     private static native void nFreePicture(long picture);
 
-    private static native void nReplayInto(ByteBuffer ops, int size, long[] objects, int n,
+    private static native void nReplayInto(Object[] buffers, int[] lists, int listCount,
+            int[] refs, long[] handles, int handleCount, ByteBuffer props, int propsSize,
             long bitmap);
 }
