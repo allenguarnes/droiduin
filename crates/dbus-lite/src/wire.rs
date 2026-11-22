@@ -1,5 +1,6 @@
-//! D-Bus message encoding (little-endian only) of method calls, replies and signals whose
-//! arguments are basic types, string and byte arrays, structs and `a{sv}` dicts, and
+//! D-Bus message encoding (little-endian only) of method calls, replies, errors and signals
+//! whose arguments are basic types, string and byte arrays, structs, variants and `a{sv}`
+//! dicts, and
 //! signature-driven decoding of any message body.
 //!
 //! Spec: <https://dbus.freedesktop.org/doc/dbus-specification.html#message-protocol-marshaling>.
@@ -54,13 +55,19 @@ pub enum Arg<'a> {
     Bool(bool),
     I32(i32),
     U32(u32),
+    I64(i64),
+    F64(f64),
     Str(&'a str),
+    /// `o`.
+    ObjectPath(&'a str),
     StrArray(&'a [&'a str]),
     /// `ay`.
     Bytes(&'a [u8]),
     Struct(Vec<Arg<'a>>),
     /// `a{sv}`: each value is sent in a variant.
     Dict(Vec<(&'a str, Arg<'a>)>),
+    /// `v`.
+    Variant(Box<Arg<'a>>),
 }
 
 impl Arg<'_> {
@@ -70,7 +77,10 @@ impl Arg<'_> {
             Arg::Bool(_) => out.push('b'),
             Arg::I32(_) => out.push('i'),
             Arg::U32(_) => out.push('u'),
+            Arg::I64(_) => out.push('x'),
+            Arg::F64(_) => out.push('d'),
             Arg::Str(_) => out.push('s'),
+            Arg::ObjectPath(_) => out.push('o'),
             Arg::StrArray(_) => out.push_str("as"),
             Arg::Bytes(_) => out.push_str("ay"),
             Arg::Struct(fields) => {
@@ -81,6 +91,7 @@ impl Arg<'_> {
                 out.push(')');
             }
             Arg::Dict(_) => out.push_str("a{sv}"),
+            Arg::Variant(_) => out.push('v'),
         }
     }
 }
@@ -108,6 +119,7 @@ pub(crate) struct Header<'a> {
     pub interface: Option<&'a str>,
     pub member: Option<&'a str>,
     pub destination: Option<&'a str>,
+    pub error_name: Option<&'a str>,
     pub reply_serial: Option<u32>,
 }
 
@@ -124,6 +136,11 @@ impl Writer {
 
     fn u32(&mut self, v: u32) {
         self.pad(4);
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    fn u64(&mut self, v: u64) {
+        self.pad(8);
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
@@ -156,7 +173,9 @@ impl Writer {
             Arg::Bool(b) => self.u32(*b as u32),
             Arg::I32(i) => self.u32(*i as u32),
             Arg::U32(u) => self.u32(*u),
-            Arg::Str(s) => self.str(s),
+            Arg::I64(i) => self.u64(*i as u64),
+            Arg::F64(d) => self.u64(d.to_bits()),
+            Arg::Str(s) | Arg::ObjectPath(s) => self.str(s),
             Arg::StrArray(items) => self.array(4, |w| items.iter().for_each(|s| w.str(s))),
             Arg::Bytes(bytes) => self.array(1, |w| w.buf.extend_from_slice(bytes)),
             Arg::Struct(fields) => {
@@ -164,17 +183,21 @@ impl Writer {
                 fields.iter().for_each(|f| self.arg(f));
             }
             Arg::Dict(entries) => self.array(8, |w| {
-                let mut sig = String::new();
                 for (key, value) in entries {
                     w.pad(8);
                     w.str(key);
-                    sig.clear();
-                    value.signature(&mut sig);
-                    w.sig(&sig);
-                    w.arg(value);
+                    w.variant(value);
                 }
             }),
+            Arg::Variant(value) => self.variant(value),
         }
+    }
+
+    fn variant(&mut self, value: &Arg) {
+        let mut sig = String::new();
+        value.signature(&mut sig);
+        self.sig(&sig);
+        self.arg(value);
     }
 
     /// A header field `(y v)` with a string-like variant.
@@ -212,6 +235,7 @@ pub(crate) fn encode(header: &Header, args: &[Arg]) -> Vec<u8> {
         (DESTINATION, "s", header.destination),
         (INTERFACE, "s", header.interface),
         (MEMBER, "s", header.member),
+        (ERROR_NAME, "s", header.error_name),
     ];
     for (code, sig, value) in strings {
         if let Some(value) = value {
@@ -569,6 +593,47 @@ mod tests {
         assert_eq!(
             decode(&msg).unwrap().body,
             [Value::Array(vec![]), Value::Array(vec![]), Value::Uint(1)]
+        );
+    }
+
+    #[test]
+    fn variants_and_wide_numbers_round_trip() {
+        // MPRIS `Metadata` as a `Properties.Get` reply: a variant holding an `a{sv}` with an
+        // object path, an `x` and a string array, then a `d` and an error name.
+        let msg = encode(
+            &Header {
+                kind: ERROR,
+                serial: 3,
+                error_name: Some("org.freedesktop.DBus.Error.UnknownMethod"),
+                reply_serial: Some(1),
+                ..Header::default()
+            },
+            &[
+                Arg::Variant(Box::new(Arg::Dict(vec![
+                    ("mpris:trackid", Arg::ObjectPath("/t/1")),
+                    ("mpris:length", Arg::I64(-3_000_000_000)),
+                    ("xesam:artist", Arg::StrArray(&["a"])),
+                ]))),
+                Arg::F64(1.5),
+            ],
+        );
+        let decoded = decode(&msg).unwrap();
+        assert_eq!(
+            decoded.error_name.as_deref(),
+            Some("org.freedesktop.DBus.Error.UnknownMethod")
+        );
+        let s = |v: &str| Value::Str(v.into());
+        let entry = |k: &str, v: Value| Value::Struct(vec![s(k), Value::Variant(Box::new(v))]);
+        assert_eq!(
+            decoded.body,
+            [
+                Value::Variant(Box::new(Value::Array(vec![
+                    entry("mpris:trackid", s("/t/1")),
+                    entry("mpris:length", Value::Int(-3_000_000_000)),
+                    entry("xesam:artist", Value::Array(vec![s("a")])),
+                ]))),
+                Value::Double(1.5),
+            ]
         );
     }
 

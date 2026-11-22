@@ -1,6 +1,8 @@
 //! dbus-lite: a minimal blocking D-Bus client: SASL `EXTERNAL`
 //! authentication over a Unix socket, method calls, signal delivery, and just enough of the
-//! serving side (incoming calls, replies, emitted signals) for small test services.
+//! serving side for small services: well-known names, incoming calls, replies and errors,
+//! emitted signals, and `PropertiesChanged` (the service answers
+//! `org.freedesktop.DBus.Properties` calls itself).
 //!
 //! It exists so that the portal settings and desktop notifications do not pull an async
 //! runtime into the binaries that use it. std only: no fd passing, no bus activation of its
@@ -29,6 +31,9 @@ use wire::{ERROR, Header, METHOD_CALL, METHOD_RETURN, Message, SIGNAL};
 
 const BUS: &str = "org.freedesktop.DBus";
 const BUS_PATH: &str = "/org/freedesktop/DBus";
+
+/// The standard properties interface (`Get`, `GetAll`, `Set`, `PropertiesChanged`).
+pub const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 
 /// How long a method call may block. Portal activation on first use can take a moment.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -198,6 +203,12 @@ impl Connection {
         }
     }
 
+    /// Gives up a well-known name (`ReleaseName`).
+    pub fn release_name(&mut self, name: &str) -> io::Result<()> {
+        self.call(BUS, BUS_PATH, BUS, "ReleaseName", &[Arg::Str(name)])
+            .map(drop)
+    }
+
     /// The next method call addressed to this connection, waiting up to the call timeout
     /// (then `Err` with `WouldBlock` or `TimedOut`).
     pub fn next_call(&mut self) -> io::Result<MethodCall> {
@@ -224,6 +235,45 @@ impl Connection {
             args,
         )
         .map(drop)
+    }
+
+    /// Replies to `call` with the error `name` (e.g.
+    /// `org.freedesktop.DBus.Error.UnknownMethod`) and a message.
+    pub fn reply_error(&mut self, call: &MethodCall, name: &str, message: &str) -> io::Result<()> {
+        self.send(
+            Header {
+                kind: ERROR,
+                destination: call.sender.as_deref(),
+                error_name: Some(name),
+                reply_serial: Some(call.serial),
+                ..Header::default()
+            },
+            &[Arg::Str(message)],
+        )
+        .map(drop)
+    }
+
+    /// Emits `org.freedesktop.DBus.Properties.PropertiesChanged` for `interface` at `path`
+    /// with the new values of `changed`; `invalidated` names properties whose values are not
+    /// sent.
+    pub fn emit_properties_changed(
+        &mut self,
+        path: &str,
+        interface: &str,
+        changed: Vec<(&str, Arg)>,
+        invalidated: &[&str],
+    ) -> io::Result<()> {
+        self.emit(
+            None,
+            path,
+            PROPERTIES,
+            "PropertiesChanged",
+            &[
+                Arg::Str(interface),
+                Arg::Dict(changed),
+                Arg::StrArray(invalidated),
+            ],
+        )
     }
 
     /// Emits a signal, to `destination` only when given (else to every matching rule).
@@ -267,6 +317,18 @@ impl Connection {
             self.queue(msg);
         }
         Ok(self.signals.drain(..).collect())
+    }
+
+    /// Method calls already received, then whatever the socket has without blocking (call
+    /// after `poll` reports it readable). Signals that arrive meanwhile are dropped: a
+    /// service that also wants them uses [`Connection::drain_signals`] first.
+    /// `Err` with `UnexpectedEof` when the bus went away.
+    pub fn drain_calls(&mut self) -> io::Result<Vec<MethodCall>> {
+        while let Some(msg) = self.next_message(false)? {
+            self.queue(msg);
+        }
+        self.signals.clear();
+        Ok(self.calls.drain(..).collect())
     }
 
     /// Keeps a signal or an incoming call for later; drops anything else (stray replies).
