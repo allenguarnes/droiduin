@@ -186,10 +186,29 @@ impl JvmClassInfo {
     /// cannot find are not interfaces.
     fn query(&self, internal_name: &str) -> Option<bool> {
         let mut env = self.vm()?.attach_current_thread_permanently().ok()?;
-        // FindClass loads and links without running static initializers.
-        let answer = env
-            .find_class(internal_name)
-            .and_then(|cls| env.call_method(cls, "isInterface", "()Z", &[])?.z());
+        // Class.forName(name, false, system loader), not FindClass: HotSpot's FindClass runs
+        // static initializers, here on a translation thread before the app's main Looper exists.
+        // A local frame: this thread stays attached, so its local refs would pile up.
+        let answer = env.with_local_frame(4, |env| -> jni::errors::Result<bool> {
+            let loader = env
+                .call_static_method(
+                    "java/lang/ClassLoader",
+                    "getSystemClassLoader",
+                    "()Ljava/lang/ClassLoader;",
+                    &[],
+                )?
+                .l()?;
+            let name = env.new_string(internal_name.replace('/', "."))?;
+            let cls = env
+                .call_static_method(
+                    "java/lang/Class",
+                    "forName",
+                    "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
+                    &[(&name).into(), false.into(), (&loader).into()],
+                )?
+                .l()?;
+            env.call_method(cls, "isInterface", "()Z", &[])?.z()
+        });
         if answer.is_err() {
             let _ = env.exception_clear();
         }
