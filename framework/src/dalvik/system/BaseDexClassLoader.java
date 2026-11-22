@@ -11,8 +11,6 @@ import java.security.cert.Certificate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 
 /**
  * A class loader over dex code: dex, jar and APK files, or dex bytes. Their dex is
@@ -22,7 +20,8 @@ import java.util.zip.ZipFile;
  * means the framework (Android's boot class path).
  *
  * <p>Classes are defined with the translated jar as their code source, so they can be
- * stored in and mapped from the app's dynamic CDS archive.
+ * stored in and mapped from the app's dynamic CDS archive. Their bytes come from the mapped
+ * jar ({@link ClassJar}); the VM still needs them for an archived class (the CDS checksum).
  */
 public class BaseDexClassLoader extends ClassLoader {
     static {
@@ -35,7 +34,7 @@ public class BaseDexClassLoader extends ClassLoader {
     /** Android's {@code DexPathList.toString()}, for {@link #toString} and errors. */
     private final String mPathList;
     /** The translated classes; null if there is no dex or translation failed. */
-    private final ZipFile mClasses;
+    private final ClassJar mClasses;
     private final ProtectionDomain mDomain;
     /** Why there are no classes, reported with {@link ClassNotFoundException}. */
     private final IOException mError;
@@ -102,21 +101,22 @@ public class BaseDexClassLoader extends ClassLoader {
                         + e.getMessage());
             }
         }
-        ZipFile zip = null;
+        ClassJar jar = null;
         ProtectionDomain domain = null;
         if (classes != null) {
             try {
-                zip = new ZipFile(classes);
+                // The app's own loader (javaOnly) is never collected.
+                jar = new ClassJar(classes, javaOnly);
                 domain = new ProtectionDomain(
                         new CodeSource(classes.toURI().toURL(), (Certificate[]) null), null);
             } catch (IOException e) {
                 error = e;
             }
         }
-        mClasses = zip;
+        mClasses = jar;
         mDomain = domain;
         mError = error;
-        if (zip != null) {
+        if (jar != null) {
             resources.add(0, new ZipResources(classes, false));
         }
         mResources = resources.toArray(new ZipResources[0]);
@@ -124,17 +124,9 @@ public class BaseDexClassLoader extends ClassLoader {
 
     @Override
     protected Class<?> findClass(String name) throws ClassNotFoundException {
-        if (mClasses != null) {
-            ZipEntry entry = mClasses.getEntry(name.replace('.', '/').concat(".class"));
-            if (entry != null) {
-                byte[] bytes;
-                try (InputStream in = mClasses.getInputStream(entry)) {
-                    bytes = in.readAllBytes();
-                } catch (IOException e) {
-                    throw new ClassNotFoundException(name, e);
-                }
-                return defineClass(name, bytes, 0, bytes.length, mDomain);
-            }
+        ByteBuffer bytes = mClasses != null ? mClasses.find(name) : null;
+        if (bytes != null) {
+            return defineClass(name, bytes, mDomain);
         }
         ClassNotFoundException e = new ClassNotFoundException(
                 "Didn't find class \"" + name + "\" on path: " + mPathList);
