@@ -6,7 +6,15 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.os.Bundle;
 import android.text.Editable;
+import android.text.Selection;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextWatcher;
+import android.text.method.LinkMovementMethod;
+import android.text.style.ClickableSpan;
+import android.text.style.URLSpan;
+import android.text.util.Linkify;
+import android.util.TypedValue;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
@@ -17,7 +25,9 @@ import android.widget.TextView;
 /**
  * Manual input check: the Button counts clicks; key presses are echoed. With the system
  * property {@code interactive.clipboard} set, a focused EditText is added and clipboard
- * changes and the EditText's text are logged (tag {@code Clip}).
+ * changes and the EditText's text are logged (tag {@code Clip}). With
+ * {@code interactive.links}, the window shows two link TextViews at the top-left (tag
+ * {@code Links}).
  */
 public class MainActivity extends Activity {
     private TextView status;
@@ -40,6 +50,48 @@ public class MainActivity extends Activity {
         if (System.getProperty("interactive.clipboard") != null) {
             addClipboardCheck();
         }
+        if (System.getProperty("interactive.links") != null) {
+            showLinks();
+        }
+    }
+
+    /**
+     * Two 60 px TextViews, each 80 px tall, from the window's top-left: a ClickableSpan on
+     * "here" plus a Linkify'd URL, and an autoLink="web" URL alone.
+     */
+    private void showLinks() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        final TextView first = new TextView(this);
+        first.setTextSize(TypedValue.COMPLEX_UNIT_PX, 60);
+        first.setIncludeFontPadding(false);
+        final SpannableString s = new SpannableString("here and https://example.com/page");
+        s.setSpan(new ClickableSpan() {
+            @Override
+            public void onClick(View widget) {
+                CharSequence t = ((TextView) widget).getText();
+                Log.d("Links", "clicked here sel=" + Selection.getSelectionStart(t) + "-"
+                        + Selection.getSelectionEnd(t));
+            }
+        }, 0, 4, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        boolean linked = Linkify.addLinks(s, Linkify.WEB_URLS);
+        URLSpan[] urls = s.getSpans(0, s.length(), URLSpan.class);
+        Log.d("Links", "linkify " + linked + " " + urls.length + " "
+                + (urls.length > 0 ? urls[0].getURL() + " at " + s.getSpanStart(urls[0]) : ""));
+        first.setText(s);
+        first.setMovementMethod(LinkMovementMethod.getInstance());
+        root.addView(first, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 80));
+        TextView second = new TextView(this);
+        second.setTextSize(TypedValue.COMPLEX_UNIT_PX, 60);
+        second.setIncludeFontPadding(false);
+        second.setAutoLinkMask(Linkify.WEB_URLS);
+        second.setText("https://droiduin.test/auto");
+        Log.d("Links", "autolink " + second.getUrls().length + " "
+                + (second.getMovementMethod() instanceof LinkMovementMethod));
+        root.addView(second, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 80));
+        setContentView(root);
     }
 
     private void addClipboardCheck() {

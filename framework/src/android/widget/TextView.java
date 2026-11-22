@@ -21,8 +21,9 @@ import android.view.Gravity;
  * Displays text. A lean TextView: text and hint, size, color state lists, gravity,
  * min/max lines, single line, ellipsizing, line spacing and font padding, with text
  * appearance styles resolved as on Android. Text is laid out by {@link BoringLayout} (one
- * left-to-right line that fits) or {@link StaticLayout} (high-quality line breaking, bidi);
- * spans, editing, compound drawables, typefaces, links and selection are not supported.
+ * left-to-right line that fits) or {@link StaticLayout} (high-quality line breaking, bidi), both
+ * drawing spans. Links: a movement method (LinkMovementMethod) gets touches, {@code autoLink}
+ * runs {@link android.text.util.Linkify}, and spans use the {@code textColorLink} color.
  *
  * <p>Text is measured and laid out lazily: a TextView measured EXACTLY in both dimensions
  * never touches its {@link Paint} until it draws.
@@ -38,6 +39,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         android.R.attr.textSize,
         android.R.attr.textColor,
         android.R.attr.textColorHint,
+        android.R.attr.textColorLink,
     };
     private static final int[] TEXT_VIEW_ATTRS = {
         android.R.attr.textAppearance,
@@ -68,6 +70,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
         android.R.attr.drawableTint,
         android.R.attr.drawableTintMode,
         android.R.attr.maxLength,
+        android.R.attr.textColorLink,
+        android.R.attr.autoLink,
+        android.R.attr.linksClickable,
     };
     private static final int A_TEXT_APPEARANCE = 0;
     private static final int A_TEXT_SIZE = 1;
@@ -97,6 +102,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private static final int A_DRAWABLE_TINT = 25;
     private static final int A_DRAWABLE_TINT_MODE = 26;
     private static final int A_MAX_LENGTH = 27;
+    private static final int A_TEXT_COLOR_LINK = 28;
+    private static final int A_AUTO_LINK = 29;
+    private static final int A_LINKS_CLICKABLE = 30;
     private static final android.text.InputFilter[] NO_FILTERS = new android.text.InputFilter[0];
     private static final int DEFAULT_HIGHLIGHT_COLOR = 0x6633B5E5;
     /** {@code android:ellipsize="end"}. */
@@ -140,6 +148,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private CharSequence mHint;
     private ColorStateList mTextColor;
     private ColorStateList mHintTextColor;
+    private ColorStateList mLinkTextColor;
+    private int mAutoLinkMask;
+    private boolean mLinksClickable = true;
     private int mCurTextColor;
     private int mCurHintTextColor;
     private float mTextSize = DEFAULT_TEXT_SIZE_PX;
@@ -182,10 +193,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         final int ap = a.getResourceId(A_TEXT_APPEARANCE, 0);
         if (ap != 0) {
             TypedArray appearance = theme.obtainStyledAttributes(ap, APPEARANCE_ATTRS);
-            readTextAppearance(appearance, 0, 1, 2);
+            readTextAppearance(appearance, 0, 1, 2, 3);
             appearance.recycle();
         }
-        readTextAppearance(a, A_TEXT_SIZE, A_TEXT_COLOR, A_TEXT_COLOR_HINT);
+        readTextAppearance(a, A_TEXT_SIZE, A_TEXT_COLOR, A_TEXT_COLOR_HINT, A_TEXT_COLOR_LINK);
 
         CharSequence text = "";
         Drawable left = null, top = null, right = null, bottom = null, start = null, end = null;
@@ -279,6 +290,12 @@ public class TextView extends android.view.View implements android.view.ViewTree
                         };
                     }
                     break;
+                case A_AUTO_LINK:
+                    mAutoLinkMask = a.getInt(attr, 0);
+                    break;
+                case A_LINKS_CLICKABLE:
+                    mLinksClickable = a.getBoolean(attr, true);
+                    break;
                 default:
                     break;
             }
@@ -323,7 +340,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         setText(text);
     }
 
-    private void readTextAppearance(TypedArray a, int size, int color, int hint) {
+    private void readTextAppearance(TypedArray a, int size, int color, int hint, int link) {
+        if (a.hasValue(link)) {
+            mLinkTextColor = a.getColorStateList(link);
+        }
         if (a.hasValue(size)) {
             mTextSize = a.getDimensionPixelSize(size, (int) mTextSize);
         }
@@ -358,10 +378,26 @@ public class TextView extends android.view.View implements android.view.ViewTree
             android.text.Editable editable = mEditableFactory.newEditable(text);
             editable.setFilters(mFilters);
             text = editable;
-        } else if (type == BufferType.SPANNABLE) {
+        } else if (type == BufferType.SPANNABLE || mMovement != null) {
             text = mSpannableFactory.newSpannable(text);
         }
         final CharSequence old = mText;
+        if (mAutoLinkMask != 0) {
+            // AOSP: linkify a spannable copy; links make the text spannable and clickable.
+            android.text.Spannable s2 = text instanceof android.text.Spannable sp ? sp
+                    : mSpannableFactory.newSpannable(text);
+            if (android.text.util.Linkify.addLinks(s2, mAutoLinkMask)) {
+                text = s2;
+                if (mLinksClickable && !(text instanceof android.text.Editable)
+                        && mMovement == null) {
+                    // Set directly: setMovementMethod would set the text again.
+                    mMovement = android.text.method.LinkMovementMethod.getInstance();
+                    setFocusable(true);
+                    setClickable(true);
+                    setLongClickable(true);
+                }
+            }
+        }
         final int oldLength = old.length();
         sendBeforeTextChanged(old, 0, oldLength, text.length());
         if (old instanceof android.text.Spannable sp && mChangeWatcher != null) {
@@ -456,6 +492,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 if (mEditor != null) {
                     mEditor.makeBlink();
                 }
+                invalidate();
+            } else if (what instanceof android.text.style.UpdateLayout
+                    || what instanceof android.text.style.ParagraphStyle
+                    || what instanceof android.text.style.MetricAffectingSpan) {
+                textChanged();
+            } else if (what instanceof android.text.style.UpdateAppearance
+                    || what instanceof android.text.style.CharacterStyle) {
                 invalidate();
             }
         }
@@ -703,8 +746,21 @@ public class TextView extends android.view.View implements android.view.ViewTree
 
     private CharSequence displayText() {
         CharSequence t = mText.length() == 0 && mHint != null ? mHint : transformedText();
-        // SingleLineTransformationMethod: line feeds show as spaces.
-        return mSingleLine ? t.toString().replace('\n', ' ') : t;
+        return mSingleLine ? singleLine(t) : t;
+    }
+
+    /** SingleLineTransformationMethod: line feeds show as spaces; spans are kept. */
+    private static CharSequence singleLine(CharSequence t) {
+        if (!(t instanceof android.text.Spanned sp)) {
+            return t.toString().replace('\n', ' ');
+        }
+        if (TextUtils.indexOf(t, '\n') < 0) {
+            return t;
+        }
+        android.text.SpannableString s = new android.text.SpannableString(
+                t.toString().replace('\n', ' '));
+        TextUtils.copySpansFrom(sp, 0, t.length(), Object.class, s, 0);
+        return s;
     }
 
     /** The text through the transformation method (cached until the text changes). */
@@ -762,7 +818,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
             return 0;
         }
         if (mSingleLine) {
-            return paint().measureText(text.toString().replace('\n', ' '));
+            text = singleLine(text);
+            if (!(text instanceof android.text.Spanned)) {
+                return paint().measureText(text, 0, text.length());
+            }
         }
         return Layout.getDesiredWidth(text, paint());
     }
@@ -936,6 +995,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
         final TextPaint paint = paint();
         paint.setColor(mText.length() == 0 ? getCurrentHintTextColor() : mCurTextColor);
         paint.drawableState = getDrawableState();
+        if (mLinkTextColor != null) {
+            paint.linkColor = mLinkTextColor.getColorForState(paint.drawableState, 0);
+        }
         final int left = getCompoundPaddingLeft();
         final int top = getCompoundPaddingTop();
         final int saveCount = canvas.save();
@@ -946,12 +1008,43 @@ public class TextView extends android.view.View implements android.view.ViewTree
         if (mEditor != null) {
             mEditor.drawHighlight(canvas, mLayout, paint, mHighlightColor);
             paint.setColor(mText.length() == 0 ? getCurrentHintTextColor() : mCurTextColor);
+        } else if (mMovement != null && (isFocused() || isPressed())) {
+            drawSelection(canvas, paint);
+            paint.setColor(mText.length() == 0 ? getCurrentHintTextColor() : mCurTextColor);
         }
         mLayout.draw(canvas);
         if (mEditor != null) {
             mEditor.drawCursor(canvas, mLayout, paint, mCurTextColor);
         }
         canvas.restoreToCount(saveCount);
+    }
+
+    /**
+     * The selection of non-editable text with a movement method, such as a pressed link (AOSP
+     * getUpdatedHighlightPath).
+     */
+    private void drawSelection(android.graphics.Canvas canvas, TextPaint paint) {
+        int start = android.text.Selection.getSelectionStart(mText);
+        int end = android.text.Selection.getSelectionEnd(mText);
+        if (start < 0 || end < 0 || start == end) {
+            return;
+        }
+        if (start > end) {
+            int t = start;
+            start = end;
+            end = t;
+        }
+        paint.setColor(mHighlightColor);
+        int first = mLayout.getLineForOffset(start);
+        int last = mLayout.getLineForOffset(end);
+        for (int line = first; line <= last; line++) {
+            float left = line == first ? mLayout.getPrimaryHorizontal(start)
+                    : mLayout.getLineLeft(line);
+            float right = line == last ? mLayout.getPrimaryHorizontal(end)
+                    : mLayout.getLineRight(line);
+            canvas.drawRect(Math.min(left, right), mLayout.getLineTop(line),
+                    Math.max(left, right), mLayout.getLineBottom(line), paint);
+        }
     }
 
     /** Draws the compound drawables around the text box, centered on it (AOSP onDraw). */
@@ -1150,12 +1243,18 @@ public class TextView extends android.view.View implements android.view.ViewTree
 
     @Override
     public boolean onTouchEvent(android.view.MotionEvent event) {
-        final boolean handled = super.onTouchEvent(event);
+        final boolean superResult = super.onTouchEvent(event);
         if (mEditor != null && event.getActionMasked() == android.view.MotionEvent.ACTION_UP
                 && isFocused() && isEnabled()) {
             mEditor.onTap(event.getX(), event.getY());
         }
-        return handled;
+        // AOSP: the movement method (links, scrolling) sees the touch of non-editable text.
+        if (mMovement != null && mEditor == null && isEnabled()
+                && mText instanceof android.text.Spannable sp && getLayout() != null
+                && mMovement.onTouchEvent(this, sp, event)) {
+            return true;
+        }
+        return superResult;
     }
 
     public enum BufferType {
@@ -1192,7 +1291,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#extractText(android.view.inputmethod.ExtractedTextRequest,android.view.inputmethod.ExtractedText)");
     }
     public final int getAutoLinkMask() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getAutoLinkMask()");
+        return mAutoLinkMask;
     }
     public int getAutoSizeMaxTextSize() {
         throw new droiduin.NotImplemented("android.widget.TextView#getAutoSizeMaxTextSize()");
@@ -1355,10 +1454,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getLineBreakWordStyle()");
     }
     public final android.content.res.ColorStateList getLinkTextColors() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getLinkTextColors()");
+        return mLinkTextColor;
     }
     public final boolean getLinksClickable() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getLinksClickable()");
+        return mLinksClickable;
     }
     public int getMarqueeRepeatLimit() {
         throw new droiduin.NotImplemented("android.widget.TextView#getMarqueeRepeatLimit()");
@@ -1492,7 +1591,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return paint().getTypeface();
     }
     public android.text.style.URLSpan[] getUrls() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getUrls()");
+        if (mText instanceof android.text.Spanned sp) {
+            return sp.getSpans(0, mText.length(), android.text.style.URLSpan.class);
+        }
+        return new android.text.style.URLSpan[0];
     }
     public boolean getUseBoundsForWidth() {
         throw new droiduin.NotImplemented("android.widget.TextView#getUseBoundsForWidth()");
@@ -1628,8 +1730,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
             setTransformationMethod(null);
         }
     }
-    public final void setAutoLinkMask(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setAutoLinkMask(int)");
+    /** Applies on the next {@link #setText}, as in AOSP. */
+    public final void setAutoLinkMask(int mask) {
+        mAutoLinkMask = mask;
     }
     public void setAutoSizeTextTypeUniformWithConfiguration(int p0, int p1, int p2, int p3) {
         throw new droiduin.NotImplemented("android.widget.TextView#setAutoSizeTextTypeUniformWithConfiguration(int,int,int,int)");
@@ -1892,14 +1995,16 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public void setLineHeight(int p0, float p1) {
         throw new droiduin.NotImplemented("android.widget.TextView#setLineHeight(int,float)");
     }
-    public final void setLinkTextColor(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setLinkTextColor(int)");
+    public final void setLinkTextColor(int color) {
+        setLinkTextColor(ColorStateList.valueOf(color));
     }
-    public final void setLinkTextColor(android.content.res.ColorStateList p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setLinkTextColor(android.content.res.ColorStateList)");
+    public final void setLinkTextColor(android.content.res.ColorStateList colors) {
+        mLinkTextColor = colors;
+        invalidate();
     }
-    public final void setLinksClickable(boolean p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setLinksClickable(boolean)");
+    /** Whether autoLink installs LinkMovementMethod; applies on the next {@link #setText}. */
+    public final void setLinksClickable(boolean whether) {
+        mLinksClickable = whether;
     }
     public void setLocalePreferredLineHeightForMinimumUsed(boolean p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setLocalePreferredLineHeightForMinimumUsed(boolean)");
@@ -1997,7 +2102,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         // Size and colors, as the constructor reads them from android:textAppearance.
         final float oldSize = mTextSize;
         TypedArray appearance = p0.obtainStyledAttributes(p1, APPEARANCE_ATTRS);
-        readTextAppearance(appearance, 0, 1, 2);
+        readTextAppearance(appearance, 0, 1, 2, 3);
         appearance.recycle();
         updateTextColors();
         if (mTextSize != oldSize) {
