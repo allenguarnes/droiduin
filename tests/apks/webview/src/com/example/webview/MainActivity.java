@@ -1,6 +1,8 @@
 package com.example.webview;
 
 import android.app.Activity;
+import android.content.Context;
+import android.graphics.Canvas;
 import android.os.Bundle;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -15,6 +17,9 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import java.io.File;
+import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.Collections;
 
 /**
@@ -35,6 +40,15 @@ import java.util.Collections;
  * returns; once an option is picked, DOM storage is turned on and the server's {@code page}
  * loads with an extra header. {@code webtest.mode=blocked} loads the server's page right after
  * the first page instead (the run without a renderer sandbox, which must refuse it).
+ *
+ * <p>{@code webtest.mode=repaint} shows {@link #REPAINT} instead: three 100x100 boxes (top-left,
+ * at (400, 300), bottom-right) over a full-window background. On load the page repaints one
+ * box per animation frame, 180 times, so consecutive frames change different rectangles; the
+ * last colors are blue, yellow and cyan. It then logs {@code repaint burst done}. A click
+ * starts the timed run: {@value #PERF_FRAMES} script changes of the whole background, each
+ * sent after the previous change was drawn, then one {@code perf} line (sizes, frames, the
+ * script change to {@code onDraw} latency, and the main and render threads' CPU time per
+ * frame from {@code /proc/.../schedstat}).
  */
 public class MainActivity extends Activity {
     private static final String TAG = "WebTest";
@@ -59,6 +73,126 @@ public class MainActivity extends Activity {
             + "droid.log('rtt ' + ((performance.now() - t) / 2).toFixed(1) + ' us');"
             + "try { droid.fail(); } catch (e) { droid.log('threw ' + e.message); }"
             + "</script></body></html>";
+
+    private static final int PERF_FRAMES = 240;
+    private static final String REPAINT = "<html><head><title>repaint</title><style>"
+            + "body{margin:0}"
+            + "#bg{position:fixed;left:0;top:0;right:0;bottom:0;background:#fff}"
+            + ".b{position:fixed;width:100px;height:100px;background:#000}"
+            + "#b0{left:0;top:0}#b1{left:400px;top:300px}#b2{right:0;bottom:0}"
+            + "</style></head><body onclick=\"document.title='go'\"><div id=bg></div>"
+            + "<div class=b id=b0></div><div class=b id=b1></div><div class=b id=b2></div>"
+            + "<script>var C=['#f00','#0f0','#00f','#ff0','#0ff','#f0f','#800'];"
+            + "function step(i,full){"
+            + "document.getElementById('b'+(i%3)).style.background=C[i%7];"
+            + "if(full)document.getElementById('bg').style.background=i%2?'#eee':'#ddd';}"
+            + "var n=0;function burst(){step(n,false);n++;"
+            + "if(n<180)requestAnimationFrame(burst);"
+            + "else requestAnimationFrame(function(){console.log('repaint burst done')});}"
+            + "requestAnimationFrame(burst);"
+            + "</script></body></html>";
+
+    /** A WebView that tells {@link #onDrawn} when it draws. */
+    static final class TimedWebView extends WebView {
+        Runnable onDrawn;
+        int draws;
+
+        TimedWebView(Context context) {
+            super(context);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            draws++;
+            Runnable r = onDrawn;
+            if (r != null) {
+                onDrawn = null;
+                r.run();
+            }
+        }
+    }
+
+    /** The timed run (see the class comment). */
+    static final class Perf {
+        final TimedWebView web;
+        final long[] latency = new long[PERF_FRAMES];
+        int step;
+        long sent;
+        long mainCpu;
+        long renderCpu;
+        int draws;
+
+        Perf(TimedWebView web) {
+            this.web = web;
+        }
+
+        void start() {
+            mainCpu = cpu("thread-self");
+            renderCpu = renderCpu();
+            draws = web.draws;
+            next();
+        }
+
+        void next() {
+            if (step > 0) {
+                latency[step - 1] = System.nanoTime() - sent;
+            }
+            if (step == PERF_FRAMES) {
+                report();
+                return;
+            }
+            web.onDrawn = this::next;
+            sent = System.nanoTime();
+            web.evaluateJavascript("step(" + step + ",true)", null);
+            step++;
+        }
+
+        void report() {
+            long main = cpu("thread-self") - mainCpu;
+            long render = renderCpu() - renderCpu;
+            int frames = web.draws - draws;
+            long[] l = latency.clone();
+            Arrays.sort(l);
+            Log.d(TAG, "perf " + web.getWidth() + "x" + web.getHeight() + " frames=" + frames
+                    + " latency median=" + us(l[l.length / 2]) + " p95="
+                    + us(l[l.length * 95 / 100]) + " us; cpu per frame main=" + us(main / frames)
+                    + " render=" + (render < 0 ? "n/a" : us(render / frames)) + " us");
+        }
+
+        static long us(long ns) {
+            return ns / 1000;
+        }
+
+        /** CPU time (ns) of the render thread, or -1 if there is none. */
+        static long renderCpu() {
+            File[] tasks = new File("/proc/self/task").listFiles();
+            if (tasks != null) {
+                for (File t : tasks) {
+                    try {
+                        String comm = new String(Files.readAllBytes(new File(t, "comm").toPath()));
+                        if (comm.trim().equals("droiduin-render")) {
+                            return cpu("self/task/" + t.getName());
+                        }
+                    } catch (java.io.IOException e) {
+                        // The thread ended.
+                    }
+                }
+            }
+            return -1;
+        }
+
+        /** CPU time (ns) of the thread at /proc/{@code path}. */
+        static long cpu(String path) {
+            try {
+                String s = new String(Files.readAllBytes(new File("/proc/" + path + "/schedstat")
+                        .toPath()));
+                return Long.parseLong(s.substring(0, s.indexOf(' ')));
+            } catch (java.io.IOException | RuntimeException e) {
+                return -1;
+            }
+        }
+    }
 
     /** The injected object: pages call it on the JavaBridge thread. */
     static final class Bridge {
@@ -95,6 +229,10 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         final String server = System.getProperty("webtest.server");
         final boolean blocked = "blocked".equals(System.getProperty("webtest.mode"));
+        if ("repaint".equals(System.getProperty("webtest.mode"))) {
+            repaint();
+            return;
+        }
         if (server != null) {
             CookieManager cookies = CookieManager.getInstance();
             cookies.setCookie(server, "exp=1; Expires=Wed, 21 Oct 2037 07:28:00 GMT");
@@ -159,5 +297,26 @@ public class MainActivity extends Activity {
                 Log.d(TAG, "tapped");
             });
         }
+    }
+
+    private void repaint() {
+        final TimedWebView web = new TimedWebView(this);
+        setContentView(web);
+        web.getSettings().setJavaScriptEnabled(true);
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onReceivedTitle(WebView view, String title) {
+                if (title.equals("go")) {
+                    new Perf(web).start();
+                }
+            }
+
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage message) {
+                Log.d(TAG, message.message());
+                return true;
+            }
+        });
+        web.loadData(REPAINT, "text/html", null);
     }
 }
