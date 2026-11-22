@@ -137,6 +137,52 @@ impl<'m, 'a> Hierarchy<'m, 'a> {
         }
     }
 
+    /// Whether constructor `ctor` of `class` can simply forward to the superclass: `class`
+    /// is a `Throwable` and `ctor` takes only messages and causes (`String`, `Throwable`,
+    /// `Exception`), which the superclass accepts in the same order. Such exception
+    /// constructors are pure data, so stubs forward them instead of throwing.
+    pub fn forwards_to_super(&self, class: &Class<'a>, ctor: &crate::model::Method<'a>) -> bool {
+        const DATA: [&str; 6] = [
+            "String",
+            "java.lang.String",
+            "Throwable",
+            "java.lang.Throwable",
+            "Exception",
+            "java.lang.Exception",
+        ];
+        let is_throwable = {
+            let mut c = Some(class);
+            let mut found = false;
+            while let Some(k) = c {
+                let Some(ext) = &k.extends else { break };
+                if ext.name == "java.lang.Throwable" {
+                    found = true;
+                    break;
+                }
+                c = self.get(ext.name).map(|e| e.class);
+            }
+            found
+        };
+        let data = ctor.params.iter().all(|p| {
+            !p.varargs && p.ty.args.is_empty() && p.ty.dims == 0 && DATA.contains(&p.ty.name)
+        });
+        if !is_throwable || !data {
+            return false;
+        }
+        let Some(sup) = class.extends.as_ref().and_then(|e| self.get(e.name)) else {
+            return false;
+        };
+        let base = |n: &str| n.rsplit('.').next().unwrap_or(n).to_string();
+        sup.class.ctors.iter().any(|m| {
+            m.mods.0 & (Mods::PUBLIC | Mods::PROTECTED) != 0
+                && m.params.len() == ctor.params.len()
+                && m.params.iter().zip(&ctor.params).all(|(s, o)| {
+                    let (s, o) = (base(s.ty.name), base(o.ty.name));
+                    s == o || s == "Throwable" && o == "Exception"
+                })
+        })
+    }
+
     /// The superclass constructor call for constructors of `class`.
     pub fn super_call(&self, class: &Class<'a>) -> SuperCall {
         let Some(ext) = &class.extends else {
