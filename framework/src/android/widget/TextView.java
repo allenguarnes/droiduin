@@ -173,6 +173,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private java.util.Locale mTextLocale;
     private boolean mShowSoftInputOnFocus = true;
     private int mImeOptions;
+    /** Open {@link #beginBatchEdit}s; the input method hears of changes when they close. */
+    private int mBatchEditNesting;
+    private boolean mImeUpdatePending;
     private OnEditorActionListener mEditorActionListener;
     /** Pixel width and height bounds (AOSP's PIXELS mode); ems and lines modes are separate. */
     private int mMinWidthPx;
@@ -545,6 +548,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         public void onTextChanged(CharSequence s, int start, int before, int count) {
             textChanged();
             sendOnTextChanged(s, start, before, count);
+            imeChanged();
         }
 
         @Override
@@ -575,6 +579,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
                     mEditor.makeBlink();
                 }
                 invalidate();
+                imeChanged();
             } else if (what instanceof android.text.style.UpdateLayout
                     || what instanceof android.text.style.ParagraphStyle
                     || what instanceof android.text.style.MetricAffectingSpan) {
@@ -625,6 +630,69 @@ public class TextView extends android.view.View implements android.view.ViewTree
 
     public final void setHint(int resid) {
         setHint(getContext().getResources().getText(resid));
+    }
+
+    /** The text or selection changed: the input method hears of it after the batch edit. */
+    private void imeChanged() {
+        if (mBatchEditNesting > 0) {
+            mImeUpdatePending = true;
+        } else {
+            reportToIme();
+        }
+    }
+
+    private void reportToIme() {
+        mImeUpdatePending = false;
+        final android.view.inputmethod.InputMethodManager imm =
+                android.view.inputmethod.InputMethodManager.get();
+        if (!imm.isActive(this)) {
+            return;
+        }
+        int composingStart = -1;
+        int composingEnd = -1;
+        if (mText instanceof android.text.Spannable sp) {
+            composingStart = android.view.inputmethod.BaseInputConnection.getComposingSpanStart(sp);
+            composingEnd = android.view.inputmethod.BaseInputConnection.getComposingSpanEnd(sp);
+        }
+        imm.updateSelection(this, getSelectionStart(), getSelectionEnd(), composingStart,
+                composingEnd);
+    }
+
+    /** AOSP: an editor with an input type that is not {@code TYPE_NULL}. */
+    @Override
+    public boolean onCheckIsTextEditor() {
+        return mEditor != null && mKeyListener != null
+                && getInputType() != android.text.InputType.TYPE_NULL;
+    }
+
+    /**
+     * AOSP: the editor's attributes (input type, IME options with a default Next or Done
+     * action, hint, selection) and a connection editing its {@link android.text.Editable}.
+     */
+    @Override
+    public android.view.inputmethod.InputConnection onCreateInputConnection(
+            android.view.inputmethod.EditorInfo outAttrs) {
+        if (!onCheckIsTextEditor() || !isEnabled()
+                || !(mText instanceof android.text.Editable)) {
+            return null;
+        }
+        final int inputType = getInputType();
+        outAttrs.inputType = inputType;
+        outAttrs.imeOptions = mImeOptions;
+        if ((outAttrs.imeOptions & android.view.inputmethod.EditorInfo.IME_MASK_ACTION)
+                == android.view.inputmethod.EditorInfo.IME_ACTION_UNSPECIFIED) {
+            outAttrs.imeOptions |= focusSearch(FOCUS_DOWN) != null
+                    ? android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
+                    : android.view.inputmethod.EditorInfo.IME_ACTION_DONE;
+        }
+        if ((inputType & (android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | android.text.InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE)) != 0) {
+            outAttrs.imeOptions |= android.view.inputmethod.EditorInfo.IME_FLAG_NO_ENTER_ACTION;
+        }
+        outAttrs.hintText = getHint();
+        outAttrs.initialSelStart = getSelectionStart();
+        outAttrs.initialSelEnd = getSelectionEnd();
+        return new droiduin.view.EditableInputConnection(this);
     }
 
     private void textChanged() {
@@ -1375,7 +1443,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         mListeners.add(p0);
     }
     public void beginBatchEdit() {
-        throw new droiduin.NotImplemented("android.widget.TextView#beginBatchEdit()");
+        mBatchEditNesting++;
     }
     public boolean bringPointIntoView(int offset) {
         return bringPointIntoView(offset, false);
@@ -1505,10 +1573,26 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#didTouchFocusSelect()");
     }
     public void endBatchEdit() {
-        throw new droiduin.NotImplemented("android.widget.TextView#endBatchEdit()");
+        if (mBatchEditNesting > 0 && --mBatchEditNesting == 0) {
+            onEndBatchEdit();
+            if (mImeUpdatePending) {
+                reportToIme();
+            }
+        }
     }
+    /** All of the text, with the selection (AOSP extracts a window when asked to). */
     public boolean extractText(android.view.inputmethod.ExtractedTextRequest p0, android.view.inputmethod.ExtractedText p1) {
-        throw new droiduin.NotImplemented("android.widget.TextView#extractText(android.view.inputmethod.ExtractedTextRequest,android.view.inputmethod.ExtractedText)");
+        if (!(mText instanceof android.text.Editable) || p1 == null) {
+            return false;
+        }
+        p1.text = mText.toString();
+        p1.startOffset = 0;
+        p1.partialStartOffset = -1;
+        p1.partialEndOffset = -1;
+        p1.selectionStart = getSelectionStart();
+        p1.selectionEnd = getSelectionEnd();
+        p1.flags = mSingleLine ? android.view.inputmethod.ExtractedText.FLAG_SINGLE_LINE : 0;
+        return true;
     }
     public final int getAutoLinkMask() {
         return mAutoLinkMask;
@@ -1915,8 +1999,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
             }
         }
     }
+    /** Called when the last open batch edit closes; does nothing by default. */
     public void onEndBatchEdit() {
-        throw new droiduin.NotImplemented("android.widget.TextView#onEndBatchEdit()");
     }
     public boolean onPrivateIMECommand(String p0, android.os.Bundle p1) {
         throw new droiduin.NotImplemented("android.widget.TextView#onPrivateIMECommand(java.lang.String,android.os.Bundle)");

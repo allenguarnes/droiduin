@@ -20,7 +20,8 @@ import java.util.HashSet;
 /**
  * The top of a window's view hierarchy (AOSP {@code ViewRootImpl}): the parent of the
  * window's root view, it schedules traversals on the {@link Frames} clock and runs
- * measure (EXACTLY the window size), layout and draw. Frames are drawn into the canvas of
+ * measure (EXACTLY the window size), layout and draw. Focus changes in the window and of the
+ * window go to the input method manager, which serves the focused editor. Frames are drawn into the canvas of
  * a {@link FrameSink}; without one, drawing is skipped (logged once). Traversals fire the
  * window's {@link android.view.ViewTreeObserver}: attach, global layout, pre-draw (which may
  * cancel the draw: the traversal is rescheduled), scroll and draw, plus window focus and
@@ -124,6 +125,8 @@ public final class ViewRoot implements ViewParent {
         ViewAccess.get().assignParent(mView, null);
         mAdded = false;
         setKeepScreenOn(false);
+        // An editor served in this window is not any more.
+        android.view.inputmethod.InputMethodManager.get().focusChanged(mView);
         WindowManagerGlobal.getInstance().doRemoveView(this);
     }
 
@@ -248,6 +251,7 @@ public final class ViewRoot implements ViewParent {
         }
         mView.dispatchWindowFocusChanged(hasFocus);
         ViewAccess.get().dispatchOnWindowFocusChange(mAttachInfo.treeObserver, hasFocus);
+        android.view.inputmethod.InputMethodManager.get().focusChanged(mView);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -803,11 +807,13 @@ public final class ViewRoot implements ViewParent {
     @Override
     public void requestChildFocus(View child, View focused) {
         scheduleTraversals();
+        android.view.inputmethod.InputMethodManager.get().focusChanged(mView);
     }
 
     @Override
     public void clearChildFocus(View child) {
         scheduleTraversals();
+        android.view.inputmethod.InputMethodManager.get().focusChanged(mView);
     }
 
     @Override

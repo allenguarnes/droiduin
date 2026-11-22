@@ -29,7 +29,8 @@
 //! names a surface's scale once it is mapped, so the first configure assumes the largest output
 //! scale (`metrics::initial_scale_120`). See `metrics` for the density formula.
 //!
-//! A window that keeps the screen on carries an idle inhibitor (`idle`).
+//! A window that keeps the screen on carries an idle inhibitor (`idle`). Input methods reach
+//! the focused editor through `zwp_text_input_v3` (`text_input`).
 //!
 //! Desktop identity: a toplevel's `app_id` is the app's desktop file id (`desktop::app_id`),
 //! so the compositor groups its windows under the launcher entry and icon; dialogs share it.
@@ -47,6 +48,7 @@ mod metrics;
 mod output;
 mod render;
 mod subsurface;
+mod text_input;
 mod window;
 
 use std::{
@@ -103,6 +105,7 @@ pub use metrics::WindowSize;
 use metrics::{SCALE_DENOM, dp_to_logical, initial_scale_120, user_factor};
 use render::{Renderer, Target};
 pub use subsurface::{SubPlacement, Subsurface};
+pub use text_input::Editor;
 pub use window::Placement;
 
 /// A Wayland connection and the windows created on it.
@@ -148,6 +151,7 @@ struct State {
     /// one.
     input_serial: u32,
     clipboard: clipboard::Clipboard,
+    text_input: text_input::TextInput,
     activation: Option<ActivationState>,
     /// `XDG_ACTIVATION_TOKEN` from the launcher, for the first toplevel once it is mapped.
     startup_token: Option<String>,
@@ -223,6 +227,7 @@ impl Display {
             touches: Vec::with_capacity(10),
             input_serial: 0,
             clipboard: clipboard::Clipboard::new(data_devices, &conn),
+            text_input: text_input::TextInput::new(globals.bind(&qh, 1..=1, ()).ok()),
             activation: ActivationState::bind(&globals, &qh).ok(),
             startup_token: std::env::var("XDG_ACTIVATION_TOKEN")
                 .ok()

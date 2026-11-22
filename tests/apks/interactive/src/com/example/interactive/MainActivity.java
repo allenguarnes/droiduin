@@ -34,7 +34,10 @@ import android.widget.TextView;
  * {@code Back}); with {@code interactive.select}, a selectable (non-editable) TextView fills the
  * window's top-left and clipboard changes are logged (tag {@code Select}). With
  * {@code interactive.awake}, the digit keys 1 to 7 step through wake locks and
- * keep-screen-on (tag {@code Awake}, see {@link #awakeStep}).
+ * keep-screen-on (tag {@code Awake}, see {@link #awakeStep}). With {@code interactive.ime}, a
+ * focused EditText is fed input method edits through the input method manager's display
+ * entry, as the compositor's text-input events would be (tag {@code Ime}, see
+ * {@link #driveIme}).
  */
 public class MainActivity extends Activity {
     private TextView status;
@@ -73,6 +76,82 @@ public class MainActivity extends Activity {
         if (System.getProperty("interactive.awake") != null) {
             checkWakeLockCounting();
         }
+        if (System.getProperty("interactive.ime") != null) {
+            addImeCheck();
+        }
+    }
+
+    /** A focused EditText that, once the input method manager serves it, gets {@link #driveIme}. */
+    private void addImeCheck() {
+        final EditText edit = new EditText(this);
+        ((LinearLayout) status.getParent()).addView(edit, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        edit.requestFocus();
+        final android.view.inputmethod.InputMethodManager imm =
+                getSystemService(android.view.inputmethod.InputMethodManager.class);
+        edit.postDelayed(new Runnable() {
+            private int tries;
+
+            @Override
+            public void run() {
+                if (imm.isAcceptingText() || ++tries > 50) {
+                    Log.d("Ime", "served=" + imm.isAcceptingText() + " active="
+                            + imm.isActive(edit) + " editor=" + edit.onCheckIsTextEditor());
+                    driveIme(imm, edit);
+                } else {
+                    edit.postDelayed(this, 50);
+                }
+            }
+        }, 50);
+    }
+
+    /**
+     * The edits a pinyin input method makes typing "nihao", then corrections, as
+     * {@code zwp_text_input_v3} events after their conversion to UTF-16 (the display calls
+     * {@code onTextInput(window, preedit, cursorBegin, cursorEnd, commit, deleteBefore,
+     * deleteAfter)}; the window is the editor's, -1 when headless).
+     */
+    private void driveIme(android.view.inputmethod.InputMethodManager imm, EditText edit) {
+        java.lang.reflect.Method done;
+        try {
+            done = imm.getClass().getMethod("onTextInput", int.class, String.class, int.class,
+                    int.class, String.class, int.class, int.class);
+        } catch (NoSuchMethodException e) {
+            Log.d("Ime", "no onTextInput");
+            return;
+        }
+        Object[][] steps = {
+            {"preedit", -1, "ni", 2, 2, null, 0, 0},
+            {"preedit2", -1, "nihao", 5, 5, null, 0, 0},
+            {"commit", -1, null, -1, -1, "\u4f60\u597d", 0, 0},
+            {"caret", -1, "ma", 1, 1, null, 0, 0},
+            {"replace", -1, null, -1, -1, "!", 1, 0},
+            {"emoji", -1, null, -1, -1, "\ud83d\ude00", 0, 0},
+            {"delete", -1, null, -1, -1, null, 2, 0},
+            {"other-window", 7, null, -1, -1, "x", 0, 0},
+            {"clear", -1, "zz", 2, 2, null, 0, 0},
+            {"cleared", -1, null, -1, -1, null, 0, 0},
+        };
+        for (Object[] s : steps) {
+            try {
+                done.invoke(imm, s[1], s[2], s[3], s[4], s[5], s[6], s[7]);
+            } catch (ReflectiveOperationException e) {
+                Log.d("Ime", s[0] + " failed: " + e.getCause());
+                return;
+            }
+            android.text.Editable t = edit.getText();
+            StringBuilder hex = new StringBuilder();
+            for (int i = 0; i < t.length(); i++) {
+                hex.append(i == 0 ? "" : " ").append(Integer.toHexString(t.charAt(i)));
+            }
+            Log.d("Ime", s[0] + " text=[" + hex + "] sel=" + edit.getSelectionStart() + "-"
+                    + edit.getSelectionEnd() + " composing="
+                    + android.view.inputmethod.BaseInputConnection.getComposingSpanStart(t) + "-"
+                    + android.view.inputmethod.BaseInputConnection.getComposingSpanEnd(t)
+                    + " underlined=" + (t.getSpans(0, t.length(),
+                            android.text.style.UnderlineSpan.class).length > 0));
+        }
+        finish();
     }
 
     /** Reference counting, timeouts aside, and the power service's fixed answers. */

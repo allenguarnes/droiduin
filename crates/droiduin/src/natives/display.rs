@@ -13,7 +13,8 @@
 //! client set the clipboard. Toplevels take the app's package and get its desktop file id as
 //! `app_id`; `nSetTitle` retitles them, `nActivate` asks for focus, and `nOutput` reads the
 //! modes of the output a window is on (`onOutputs` when outputs change). `nIdleInhibit` keeps
-//! the screen awake while a window is visible.
+//! the screen awake while a window is visible. `nSetTextInput` names the editor an input
+//! method serves (`zwp_text_input_v3`), whose edits come back through `onTextInput`.
 
 use std::{cell::RefCell, ffi::c_void, os::fd::AsRawFd};
 
@@ -28,7 +29,7 @@ use skia_safe::Picture;
 use super::{clipboard, message_queue::event_loop};
 use crate::{
     desktop,
-    display::{Display, Event, Placement, PointerKind, TouchKind},
+    display::{Display, Editor, Event, Placement, PointerKind, TouchKind},
 };
 
 const BRIDGE: &str = "droiduin/display/Bridge";
@@ -75,6 +76,7 @@ struct Upcalls {
     repeat: JStaticMethodID,
     selection: JStaticMethodID,
     outputs: JStaticMethodID,
+    text_input: JStaticMethodID,
 }
 
 fn i(v: impl TryInto<i32>) -> jvalue {
@@ -105,6 +107,10 @@ impl Upcalls {
             repeat: id("onRepeatInfo", "(II)V")?,
             selection: id("onSelection", "()V")?,
             outputs: id("onOutputs", "()V")?,
+            text_input: id(
+                "onTextInput",
+                "(ILjava/lang/String;IILjava/lang/String;II)V",
+            )?,
             class: env.new_global_ref(class)?,
         })
     }
@@ -233,6 +239,36 @@ impl Upcalls {
             }
             Event::RepeatInfo { rate, delay_ms } => {
                 self.call(env, self.repeat, &[i(rate), i(delay_ms)])
+            }
+            Event::TextInput {
+                window,
+                preedit,
+                cursor,
+                commit,
+                delete_before,
+                delete_after,
+            } => {
+                let string = |s: Option<String>| match s {
+                    Some(s) => env.new_string(s).map(JObject::from),
+                    None => Ok(JObject::null()),
+                };
+                let (Ok(preedit), Ok(commit)) = (string(preedit), string(commit)) else {
+                    return; // OutOfMemoryError pending
+                };
+                let (begin, end) = cursor.unwrap_or((-1, -1));
+                self.call(
+                    env,
+                    self.text_input,
+                    &[
+                        i(window),
+                        JValue::Object(&preedit).as_jni(),
+                        i(begin),
+                        i(end),
+                        JValue::Object(&commit).as_jni(),
+                        i(delete_before),
+                        i(delete_after),
+                    ],
+                );
             }
             Event::Selection => self.call(env, self.selection, &[]),
             Event::Outputs => self.call(env, self.outputs, &[]),
@@ -421,6 +457,16 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nResize", "(III)Z", resize as *mut c_void),
             native("nDestroy", "(I)V", destroy as *mut c_void),
             native("nIdleInhibit", "(IZ)V", idle_inhibit as *mut c_void),
+            native(
+                "nTextInputAvailable",
+                "()Z",
+                text_input_available as *mut c_void,
+            ),
+            native(
+                "nSetTextInput",
+                "(IIILjava/lang/String;IIIIII)V",
+                set_text_input as *mut c_void,
+            ),
         ],
     )
 }
@@ -681,6 +727,58 @@ extern "system" fn destroy(_: JNIEnv, _: JClass, id: jint) {
 /// Keeps the screen awake (`on`) while window `id` is visible, or stops doing so.
 extern "system" fn idle_inhibit(_: JNIEnv, _: JClass, id: jint, on: jboolean) {
     with_display(|d| d.set_idle_inhibit(id as u32, on != 0));
+}
+
+/// Whether the compositor offers input methods (`zwp_text_input_v3`).
+extern "system" fn text_input_available(_: JNIEnv, _: JClass) -> jboolean {
+    CONN.with_borrow(|c| c.as_ref().is_some_and(|c| c.display.text_input_available()))
+        .into()
+}
+
+/// The editor an input method serves: window `id` (-1: none), its `inputType` and
+/// `imeOptions`, the text around its selection (null: unchanged) with the selection in it
+/// (UTF-16 offsets), and the cursor rectangle in window px (`w` < 0: unchanged).
+#[allow(clippy::too_many_arguments)] // JNI: one parameter per Java argument
+extern "system" fn set_text_input(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jint,
+    input_type: jint,
+    ime_options: jint,
+    text: JString,
+    sel_start: jint,
+    sel_end: jint,
+    x: jint,
+    y: jint,
+    w: jint,
+    h: jint,
+) {
+    let editor = if id < 0 {
+        None
+    } else {
+        let text = if text.is_null() {
+            None
+        } else {
+            let Ok(s) = env.get_string(&text) else {
+                return;
+            };
+            let offset = |v: jint| v.max(0) as u32;
+            // Wayland's cursor is where the selection ends, its anchor where it starts.
+            Some((String::from(s), offset(sel_end), offset(sel_start)))
+        };
+        Some(Editor {
+            window: id as u32,
+            input_type,
+            ime_options,
+            text,
+            cursor: (w >= 0).then_some([x, y, w, h]),
+        })
+    };
+    CONN.with_borrow_mut(|c| {
+        if let Some(c) = c {
+            c.display.set_text_input(editor);
+        }
+    });
 }
 
 /// Runs `f` on the calling (main) thread's display; `None` (logged) when there is none or
