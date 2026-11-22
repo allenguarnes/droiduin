@@ -115,7 +115,10 @@ grep -v '^#' tests/compat/apps.tsv | while IFS='	' read -r pkg ver cat sha; do
         [ -n "$failure" ] || failure=$(grep -m1 -i 'not implemented\|error' "$dir/run.log" | head -c 400)
         if [ -n "$abis" ]; then
             load=$(grep -m1 -o 'UnsatisfiedLinkError.*' "$dir/run.log" | head -c 200)
-            [ -n "$load" ] || load=not-attempted
+            if [ -z "$load" ]; then
+                n=$(grep -c '^I/droiduin: native .* loaded' "$dir/run.log" || true)
+                if [ "$n" -gt 0 ]; then load="loaded $n"; else load=not-attempted; fi
+            fi
         fi
         java tests/compat/Compat.java scan "$fw/framework.jar" "$jar" > "$out/scan/$pkg.tsv"
     fi
