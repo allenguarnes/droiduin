@@ -103,8 +103,17 @@ unsafe extern "C" fn asset_manager_from_java(
     };
     // SAFETY: `mgr` is a live local or global reference from the caller.
     let mgr = unsafe { JObject::from_raw(mgr) };
+    // SAFETY: as above.
+    unsafe { asset_manager(&env, &mgr) }
+}
+
+/// An `AAssetManager*` for the Java `AssetManager` `mgr`, or null.
+///
+/// # Safety
+/// `mgr` is a live reference.
+pub(super) unsafe fn asset_manager(env: &JNIEnv, mgr: &JObject) -> *mut c_void {
     // ponytail: one global ref per call, never freed; apps call this once per manager.
-    match env.new_global_ref(&mgr) {
+    match env.new_global_ref(mgr) {
         Ok(g) => Box::into_raw(Box::new(AssetManager(g))).cast(),
         Err(_) => ptr::null_mut(),
     }

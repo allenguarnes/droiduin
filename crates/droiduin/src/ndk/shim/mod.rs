@@ -15,11 +15,13 @@
 //! `natives/ndk.rs` installs at startup; the framework classes the native glue calls into
 //! (`NativeActivity`, `droiduin.ndk.*`) get their natives from [`register`].
 
+mod activity;
 mod android;
 mod bionic;
 mod bitmap;
 mod dl;
 mod egl;
+mod input;
 mod log;
 mod looper;
 mod netdb;
@@ -32,6 +34,7 @@ mod window;
 
 use std::{
     ffi::CString,
+    os::fd::RawFd,
     sync::{Arc, OnceLock},
 };
 
@@ -59,6 +62,9 @@ pub(crate) struct Platform {
     pub egl_swap_interval: fn(usize, i32) -> u32,
     pub egl_terminate: fn(usize) -> u32,
     pub egl_error: fn() -> i32,
+    /// Has the calling (main) thread's `MessageQueue` run `f` whenever `fd` is readable;
+    /// false if it cannot.
+    pub watch_main_fd: fn(&mut JNIEnv, RawFd, fn()) -> bool,
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
@@ -69,6 +75,12 @@ pub(crate) fn set_platform(p: Platform) {
 
 fn platform() -> Option<&'static Platform> {
     PLATFORM.get()
+}
+
+/// Binds the natives of the framework classes the native glue calls into.
+pub(crate) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    activity::register(env)?;
+    input::register(env)
 }
 
 /// A bionic system library, and the host library that implements its ABI, if any.
@@ -155,7 +167,9 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| android::lookup(name))
         .or_else(|| bitmap::lookup(name))
         .or_else(|| window::lookup(name))
+        .or_else(|| activity::lookup(name))
         .or_else(|| looper::lookup(name))
+        .or_else(|| input::lookup(name))
         .or_else(|| egl::lookup(name))
         .or_else(|| opensles::lookup(name))
     {
