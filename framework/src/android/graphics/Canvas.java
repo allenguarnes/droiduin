@@ -1134,14 +1134,30 @@ public class Canvas {
     public void drawMesh(android.graphics.Mesh p0, android.graphics.BlendMode p1, android.graphics.Paint p2) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#drawMesh(android.graphics.Mesh,android.graphics.BlendMode,android.graphics.Paint)");
     }
+    /** As AOSP: ends the picture's recording and replays it in a save/restore. */
     public void drawPicture(android.graphics.Picture p0) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawPicture(android.graphics.Picture)");
+        p0.endRecording();
+        int count = save();
+        p0.draw(this);
+        restoreToCount(count);
     }
+    /** The picture scaled into {@code p1}, as AOSP. */
     public void drawPicture(android.graphics.Picture p0, android.graphics.RectF p1) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawPicture(android.graphics.Picture,android.graphics.RectF)");
+        drawPictureIn(p0, p1.left, p1.top, p1.width(), p1.height());
     }
     public void drawPicture(android.graphics.Picture p0, android.graphics.Rect p1) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawPicture(android.graphics.Picture,android.graphics.Rect)");
+        drawPictureIn(p0, p1.left, p1.top, p1.width(), p1.height());
+    }
+
+    private void drawPictureIn(Picture picture, float left, float top, float width,
+            float height) {
+        int count = save();
+        translate(left, top);
+        if (picture.getWidth() > 0 && picture.getHeight() > 0) {
+            scale(width / picture.getWidth(), height / picture.getHeight());
+        }
+        drawPicture(picture);
+        restoreToCount(count);
     }
     public void drawRegion(android.graphics.Region p0, android.graphics.Paint p1) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#drawRegion(android.graphics.Region,android.graphics.Paint)");
