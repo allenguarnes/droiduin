@@ -34,7 +34,10 @@ rm -rf "$root" && mkdir -p "$root"
 log=$root/app.log
 
 # Key centers at 420x900: 1 (58,730), 2 (159,730), + (361,730), 7 (58,504), = (361,843).
-# Clicks are 100 ms apart, like a fast human; the pointer then moves off the keys.
+# Clicks are 100 ms apart, like a fast human; the pointer then moves off the keys. Taps a
+# few ms apart garble the input in the app itself: each key launches a Dispatchers.Default
+# coroutine that reads the input field off the main thread, so they race (input.sh checks
+# that the framework delivers gap-free taps in order).
 cat > "$root/steps" <<STEPS
 wait-log "^D/ViewRoot: first measure" 30000
 move 10 450
