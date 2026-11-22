@@ -5,9 +5,10 @@ package droiduin.app;
  * components from its manifest: {@link #getPackageInfo}, the {@code get*Info} lookups, and
  * the intent queries for activities (plus the intents the host handles, see
  * {@link HostIntents}), services and receivers, and providers by authority. Component
- * enabled states set at runtime last until the process exits. Droiduin keeps no package database, so other lookups by name answer
- * {@link NameNotFoundException}, which apps (AppCompat's manifest checks, for one) treat as
- * "not declared". Other queries throw {@link droiduin.NotImplemented}.
+ * enabled states set at runtime last until the process exits. Droiduin keeps no package
+ * database, so lookups of anything else by name answer {@link NameNotFoundException}, which
+ * apps (AppCompat's manifest checks, for one) treat as "not declared". Other queries throw
+ * {@link droiduin.NotImplemented}.
  */
 final class ApplicationPackageManager extends android.content.pm.PackageManager {
     private static final java.util.Comparator<android.content.pm.ResolveInfo> BEST_FIRST =

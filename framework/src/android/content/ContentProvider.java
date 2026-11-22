@@ -49,8 +49,9 @@ public abstract class ContentProvider implements android.content.ComponentCallba
     }
     public abstract int delete(android.net.Uri p0, String p1, String[] p2);
     public int delete(android.net.Uri p0, android.os.Bundle p1) {
-        return delete(p0, p1 != null ? p1.getString(ContentResolver.QUERY_ARG_SQL_SELECTION) : null,
-                p1 != null ? p1.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS) : null);
+        android.os.Bundle args = p1 != null ? p1 : android.os.Bundle.EMPTY;
+        return delete(p0, args.getString(ContentResolver.QUERY_ARG_SQL_SELECTION),
+                args.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS));
     }
     public void dump(java.io.FileDescriptor p0, java.io.PrintWriter p1, String[] p2) {
         p1.println("nothing to dump");
@@ -192,8 +193,9 @@ public abstract class ContentProvider implements android.content.ComponentCallba
     }
     public abstract int update(android.net.Uri p0, android.content.ContentValues p1, String p2, String[] p3);
     public int update(android.net.Uri p0, android.content.ContentValues p1, android.os.Bundle p2) {
-        return update(p0, p1, p2 != null ? p2.getString(ContentResolver.QUERY_ARG_SQL_SELECTION) : null,
-                p2 != null ? p2.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS) : null);
+        android.os.Bundle args = p2 != null ? p2 : android.os.Bundle.EMPTY;
+        return update(p0, p1, args.getString(ContentResolver.QUERY_ARG_SQL_SELECTION),
+                args.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS));
     }
     public final class CallingIdentity {
         CallingIdentity() {

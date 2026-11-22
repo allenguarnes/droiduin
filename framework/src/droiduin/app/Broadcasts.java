@@ -64,7 +64,7 @@ final class Broadcasts {
         }
     }
 
-    /** Whether the manifest receiver {@code r} is enabled now (the package manager can change it). */
+    /** Whether manifest receiver {@code r} is enabled now (the package manager can change it). */
     private static boolean enabled(Registration r) {
         if (r.manifest == null) {
             return true;
