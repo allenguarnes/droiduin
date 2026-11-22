@@ -353,10 +353,19 @@ extern "system" fn get_identifier(mut env: JNIEnv, _: JClass, h: jlong, name: JS
     };
     // SAFETY: Java passes its live AssetManager handle.
     let tables = unsafe { assets(h) }.tables();
-    match tables.table().find(&name) {
-        Ok(Some(id)) => id as jint,
-        _ => 0,
-    }
+    let find = |name: &str| tables.table().find(name).ok().flatten();
+    find(&name)
+        .or_else(|| find(&private_attr(&name)?))
+        .map_or(0, |id| id as jint)
+}
+
+/// `package:^attr-private/entry` for `[@]package:attr/entry`: a framework attribute that is
+/// not public lives in its own type, which `getIdentifier` also searches for `attr`s (AOSP
+/// `AssetManager2::GetResourceId`).
+fn private_attr(name: &str) -> Option<String> {
+    let (package, rest) = name.strip_prefix('@').unwrap_or(name).split_once(':')?;
+    let entry = rest.strip_prefix("attr/")?;
+    Some(format!("{package}:^attr-private/{entry}"))
 }
 
 /// Opens XML file `path` from the APK with Java cookie `cookie`.
@@ -626,4 +635,23 @@ extern "system" fn retrieve_attributes(
         drop(tables);
         store_results(&mut env, s, &out_values, &out_indices);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::private_attr;
+
+    #[test]
+    fn private_attr_fallback_names() {
+        assert_eq!(
+            private_attr("android:attr/foo").as_deref(),
+            Some("android:^attr-private/foo")
+        );
+        assert_eq!(
+            private_attr("@android:attr/foo").as_deref(),
+            Some("android:^attr-private/foo")
+        );
+        assert_eq!(private_attr("android:id/foo"), None);
+        assert_eq!(private_attr("attr/foo"), None);
+    }
 }

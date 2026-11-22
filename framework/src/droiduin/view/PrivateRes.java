@@ -8,8 +8,8 @@ import java.util.HashMap;
 /**
  * Ids of private framework resources ({@code com.android.internal.R} in AOSP), looked up by
  * name in framework-res once and cached: their ids are assigned when framework-res is
- * built, so framework code cannot compile them in. Private attributes are in framework-res's
- * {@code ^attr-private} type.
+ * built, so framework code cannot compile them in. {@code getIdentifier} finds private
+ * attributes (framework-res's {@code ^attr-private} type) under {@code attr}, as on Android.
  */
 public final class PrivateRes {
     private static final HashMap<String, Integer> sIds = new HashMap<>();
@@ -23,10 +23,6 @@ public final class PrivateRes {
             Integer id = sIds.get(key);
             if (id == null) {
                 id = res.getIdentifier(name, type, "android");
-                if (id == 0 && type.equals("attr")) {
-                    // Private attributes have their own type (AOSP AssetManager2 does this too).
-                    id = res.getIdentifier(name, "^attr-private", "android");
-                }
                 sIds.put(key, id);
             }
             return id;
