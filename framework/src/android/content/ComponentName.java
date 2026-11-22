@@ -2,10 +2,20 @@ package android.content;
 
 /**
  * Identifier for an application component: a package name plus a class name.
- * Parcel members throw {@link droiduin.NotImplemented}.
+ * Parcels as two strings (package, class); a null component as a null package.
  */
 public final class ComponentName implements java.lang.Cloneable, java.lang.Comparable<android.content.ComponentName>, android.os.Parcelable {
-    public static final android.os.Parcelable.Creator<android.content.ComponentName> CREATOR = null;
+    public static final android.os.Parcelable.Creator<android.content.ComponentName> CREATOR =
+            new android.os.Parcelable.Creator<>() {
+                @Override
+                public ComponentName createFromParcel(android.os.Parcel in) {
+                    return new ComponentName(in);
+                }
+                @Override
+                public ComponentName[] newArray(int size) {
+                    return new ComponentName[size];
+                }
+            };
     public ComponentName(String pkg, String cls) {
         if (pkg == null) throw new NullPointerException("package name is null");
         if (cls == null) throw new NullPointerException("class name is null");
@@ -19,7 +29,7 @@ public final class ComponentName implements java.lang.Cloneable, java.lang.Compa
         this(pkg.getPackageName(), cls.getName());
     }
     public ComponentName(android.os.Parcel p0) {
-        throw new droiduin.NotImplemented("android.content.ComponentName#<init>(android.os.Parcel)");
+        this(p0.readString(), p0.readString());
     }
     public android.content.ComponentName clone() {
         return new ComponentName(mPackage, mClass);
@@ -62,7 +72,8 @@ public final class ComponentName implements java.lang.Cloneable, java.lang.Compa
         return mClass;
     }
     public static android.content.ComponentName readFromParcel(android.os.Parcel p0) {
-        throw new droiduin.NotImplemented("android.content.ComponentName#readFromParcel(android.os.Parcel)");
+        String pkg = p0.readString();
+        return pkg != null ? new ComponentName(pkg, p0.readString()) : null;
     }
     public String toShortString() {
         return "{" + mPackage + "/" + mClass + "}";
@@ -80,10 +91,15 @@ public final class ComponentName implements java.lang.Cloneable, java.lang.Compa
         return new ComponentName(pkg, cls);
     }
     public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.ComponentName#writeToParcel(android.os.Parcel,int)");
+        p0.writeString(mPackage);
+        p0.writeString(mClass);
     }
     public static void writeToParcel(android.content.ComponentName p0, android.os.Parcel p1) {
-        throw new droiduin.NotImplemented("android.content.ComponentName#writeToParcel(android.content.ComponentName,android.os.Parcel)");
+        if (p0 != null) {
+            p0.writeToParcel(p1, 0);
+        } else {
+            p1.writeString(null);
+        }
     }
 
     private final String mPackage;

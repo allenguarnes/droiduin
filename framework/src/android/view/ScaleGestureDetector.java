@@ -193,7 +193,7 @@ public class ScaleGestureDetector {
     public ScaleGestureDetector(Context context, OnScaleGestureListener listener,
             Handler handler) {
         this(context, ViewConfiguration.get(context).getScaledTouchSlop() * 2,
-                minimumScalingSpan(context), handler, listener);
+                ViewConfiguration.get(context).getScaledMinimumScalingSpan(), handler, listener);
     }
 
     /**
@@ -228,15 +228,6 @@ public class ScaleGestureDetector {
         if (targetSdkVersion > Build.VERSION_CODES.LOLLIPOP_MR1) {
             setStylusScaleEnabled(true);
         }
-    }
-
-    /**
-     * AOSP's {@code ViewConfiguration.getScaledMinimumScalingSpan}: config_minScalingSpan,
-     * 27 mm, in pixels.
-     */
-    private static int minimumScalingSpan(Context context) {
-        return (int) android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_MM,
-                27, context.getResources().getDisplayMetrics());
     }
 
     /**

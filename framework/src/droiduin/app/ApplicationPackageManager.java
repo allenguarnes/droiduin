@@ -409,12 +409,23 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.graphics.drawable.Drawable getDefaultActivityIcon() {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getDefaultActivityIcon()");
+        return mResources.get().getDrawable(android.R.drawable.sym_def_app_icon, null);
     }
 
     @Override
     public android.graphics.drawable.Drawable getDrawable(String p0, int p1, android.content.pm.ApplicationInfo p2) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getDrawable(java.lang.String,int,android.content.pm.ApplicationInfo)");
+        android.content.res.Resources res = resourcesOf(p0, p1);
+        try {
+            return res != null ? res.getDrawable(p1, null) : null;
+        } catch (android.content.res.Resources.NotFoundException e) {
+            return null;
+        }
+    }
+
+    /** This app's (or the framework's) resources if {@code resid} can be one; else null. */
+    private android.content.res.Resources resourcesOf(String packageName, int resid) {
+        return resid != 0 && (mPackageName.equals(packageName) || "android".equals(packageName))
+                ? mResources.get() : null;
     }
 
     @Override
@@ -658,7 +669,12 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public CharSequence getText(String p0, int p1, android.content.pm.ApplicationInfo p2) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getText(java.lang.String,int,android.content.pm.ApplicationInfo)");
+        android.content.res.Resources res = resourcesOf(p0, p1);
+        try {
+            return res != null ? res.getText(p1) : null;
+        } catch (android.content.res.Resources.NotFoundException e) {
+            return null;
+        }
     }
 
     @Override

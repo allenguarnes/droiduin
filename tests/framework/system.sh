@@ -13,6 +13,7 @@
 # Ringtone on the null sink),
 # default sounds (RingtoneManager,
 # Ringtone on the null sink), storage volumes (StorageManager, Environment),
+# keyboard shortcut data (KeyboardShortcutGroup/Info) and Window.Callback defaults on a Dialog,
 # the default uncaught exception handler, then a framework AsyncTaskLoader through the Activity's LoaderManager (loads off
 # the main thread, delivers on it; restart, destroy) and AsyncTask (pre-execute, progress and
 # result on the main thread in order; cancel while running). A second run crashes a thread
@@ -60,6 +61,7 @@ D/System: display id=0 default=true displays=1 presentation=0 rotation=0 rate=60
 D/System: settings started=7/7 resolve=true
 D/System: ringtones default=content://settings/system/alarm_alert type=2 isDefault=true,false actual=true playing=true stopped=true missing=false title=sound silent=null
 D/System: storage same=true volumes=1 primary=true dir=true desc=Internal shared storage uuid=null flags=true,true,false state=mounted ofFile=true,null tree=android.intent.action.OPEN_DOCUMENT_TREE content://com.android.externalstorage.documents/root/primary pathUuid=true free=true quota=true alloc=false env=mounted,true,true
+D/System: keyboardShortcuts Edit Copy:31:-:4096 Find:0:f:4096 bad=IllegalArgument dialogDefaults=0
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true
 D/System: loader 1 finished second@background onMain=true started=true

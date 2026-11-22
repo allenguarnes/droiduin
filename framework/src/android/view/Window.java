@@ -523,11 +523,9 @@ public abstract class Window {
         public boolean onMenuOpened(int p0, android.view.Menu p1);
         public void onPanelClosed(int p0, android.view.Menu p1);
         public default void onPointerCaptureChanged(boolean p0) {
-            throw new droiduin.NotImplemented("android.view.Window.Callback#onPointerCaptureChanged(boolean)");
         }
         public boolean onPreparePanel(int p0, android.view.View p1, android.view.Menu p2);
         public default void onProvideKeyboardShortcuts(java.util.List<android.view.KeyboardShortcutGroup> p0, android.view.Menu p1, int p2) {
-            throw new droiduin.NotImplemented("android.view.Window.Callback#onProvideKeyboardShortcuts(java.util.List,android.view.Menu,int)");
         }
         public boolean onSearchRequested();
         public boolean onSearchRequested(android.view.SearchEvent p0);

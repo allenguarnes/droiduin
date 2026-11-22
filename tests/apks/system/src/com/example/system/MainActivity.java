@@ -95,6 +95,7 @@ public class MainActivity extends Activity {
         settingsIntents();
         ringtones();
         storage();
+        keyboardShortcuts();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
@@ -459,6 +460,43 @@ public class MainActivity extends Activity {
         sb.append(" env=").append(android.os.Environment.getStorageState(ext)).append(',')
                 .append(android.os.Environment.isExternalStorageManager()).append(',')
                 .append(android.os.Environment.isExternalStorageEmulated());
+        Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * KeyboardShortcutGroup/Info data and parceling; Window.Callback defaults on a callback
+     * that is not an Activity (a Dialog).
+     */
+    private void keyboardShortcuts() {
+        StringBuilder sb = new StringBuilder("keyboardShortcuts");
+        android.view.KeyboardShortcutGroup group = new android.view.KeyboardShortcutGroup("Edit");
+        group.addItem(new android.view.KeyboardShortcutInfo("Copy", android.view.KeyEvent.KEYCODE_C,
+                android.view.KeyEvent.META_CTRL_ON));
+        group.addItem(new android.view.KeyboardShortcutInfo("Find", 'f',
+                android.view.KeyEvent.META_CTRL_ON));
+        Parcel p = Parcel.obtain();
+        group.writeToParcel(p, 0);
+        p.setDataPosition(0);
+        android.view.KeyboardShortcutGroup copy =
+                android.view.KeyboardShortcutGroup.CREATOR.createFromParcel(p);
+        p.recycle();
+        sb.append(' ').append(copy.getLabel());
+        for (android.view.KeyboardShortcutInfo info : copy.getItems()) {
+            sb.append(' ').append(info.getLabel()).append(':').append(info.getKeycode())
+                    .append(':').append(info.getBaseCharacter() == 0 ? "-" : String.valueOf(
+                            info.getBaseCharacter())).append(':').append(info.getModifiers());
+        }
+        try {
+            new android.view.KeyboardShortcutInfo("Bad", Character.MIN_VALUE, 0);
+            sb.append(" bad=ok");
+        } catch (IllegalArgumentException e) {
+            sb.append(" bad=IllegalArgument");
+        }
+        android.app.Dialog dialog = new android.app.Dialog(this);
+        List<android.view.KeyboardShortcutGroup> data = new ArrayList<>();
+        dialog.onProvideKeyboardShortcuts(data, null, 0);
+        dialog.onPointerCaptureChanged(true);
+        sb.append(" dialogDefaults=").append(data.size());
         Log.d(TAG, sb.toString());
     }
 

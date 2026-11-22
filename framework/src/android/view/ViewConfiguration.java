@@ -42,12 +42,15 @@ public class ViewConfiguration {
     private final int mOverflingDistance;
     private final int mHoverSlop;
     private final float mScrollFactor;
+    private final int mMinScalingSpan;
 
     @Deprecated public ViewConfiguration() {
-        this(1.0f);
+        this(1.0f, 0);
     }
 
-    private ViewConfiguration(float density) {
+    /** {@code minScalingSpan}: AOSP's config_minScalingSpan (27 mm) in pixels; 0 unknown. */
+    private ViewConfiguration(float density, int minScalingSpan) {
+        mMinScalingSpan = minScalingSpan;
         mTouchSlop = (int) (density * TOUCH_SLOP_DP + 0.5f);
         mDoubleTapSlop = (int) (density * DOUBLE_TAP_SLOP_DP + 0.5f);
         mWindowTouchSlop = (int) (density * WINDOW_TOUCH_SLOP_DP + 0.5f);
@@ -62,11 +65,13 @@ public class ViewConfiguration {
     }
 
     public static android.view.ViewConfiguration get(android.content.Context context) {
-        final float density = context.getResources().getDisplayMetrics().density;
+        final android.util.DisplayMetrics dm = context.getResources().getDisplayMetrics();
+        final float density = dm.density;
         synchronized (sConfigurations) {
             ViewConfiguration c = sConfigurations.get(density);
             if (c == null) {
-                c = new ViewConfiguration(density);
+                c = new ViewConfiguration(density, (int) android.util.TypedValue.applyDimension(
+                        android.util.TypedValue.COMPLEX_UNIT_MM, 27, dm));
                 sConfigurations.put(density, c);
             }
             return c;
@@ -230,7 +235,7 @@ public class ViewConfiguration {
         throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledMinimumFlingVelocity(int,int,int)");
     }
     public int getScaledMinimumScalingSpan() {
-        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledMinimumScalingSpan()");
+        return mMinScalingSpan;
     }
     public float getScaledVerticalScrollFactor() {
         return mScrollFactor;

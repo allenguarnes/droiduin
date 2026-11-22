@@ -1,6 +1,9 @@
 package android.content.pm;
 
-/** Base of package component descriptions: plain data. Labels and icons do not load yet. */
+/**
+ * Base of package component descriptions. Labels and icons load through the PackageManager
+ * as AOSP's do: a component falls back to its application's label and icon.
+ */
 public class PackageItemInfo {
     public int banner;
     public int icon;
@@ -25,7 +28,20 @@ public class PackageItemInfo {
         isArchived = p0.isArchived;
     }
     protected PackageItemInfo(android.os.Parcel p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageItemInfo#<init>(android.os.Parcel)");
+        readItem(p0);
+    }
+
+    /** Reads what {@link #writeToParcel} wrote (AOSP's field order). */
+    void readItem(android.os.Parcel in) {
+        name = in.readString();
+        packageName = in.readString();
+        labelRes = in.readInt();
+        nonLocalizedLabel = android.text.TextUtils.CHAR_SEQUENCE_CREATOR.createFromParcel(in);
+        icon = in.readInt();
+        logo = in.readInt();
+        metaData = in.readBundle();
+        banner = in.readInt();
+        isArchived = in.readInt() != 0;
     }
     protected void dumpBack(android.util.Printer p0, String p1) {
         throw new droiduin.NotImplemented("android.content.pm.PackageItemInfo#dumpBack(android.util.Printer,java.lang.String)");
@@ -34,19 +50,53 @@ public class PackageItemInfo {
         throw new droiduin.NotImplemented("android.content.pm.PackageItemInfo#dumpFront(android.util.Printer,java.lang.String)");
     }
     public android.graphics.drawable.Drawable loadBanner(android.content.pm.PackageManager p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageItemInfo#loadBanner(android.content.pm.PackageManager)");
+        return drawable(p0, this instanceof ComponentInfo c ? c.getBannerResource() : banner);
     }
+    /** No work profiles, so no badge: the unbadged icon. */
     public android.graphics.drawable.Drawable loadIcon(android.content.pm.PackageManager p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageItemInfo#loadIcon(android.content.pm.PackageManager)");
+        return loadUnbadgedIcon(p0);
     }
+    /**
+     * AOSP {@code loadUnsafeLabel} (with ComponentInfo's application fallback): the label,
+     * else the application's, else the name, else the package name.
+     */
     public CharSequence loadLabel(android.content.pm.PackageManager p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageItemInfo#loadLabel(android.content.pm.PackageManager)");
+        if (nonLocalizedLabel != null) {
+            return nonLocalizedLabel;
+        }
+        final ApplicationInfo app = this instanceof ComponentInfo c ? c.applicationInfo : null;
+        if (labelRes != 0) {
+            final CharSequence label = p0.getText(packageName, labelRes, app);
+            if (label != null) {
+                return app != null ? label : label.toString().trim();
+            }
+        }
+        if (app != null) {
+            if (app.nonLocalizedLabel != null) {
+                return app.nonLocalizedLabel;
+            }
+            if (app.labelRes != 0) {
+                final CharSequence label = p0.getText(packageName, app.labelRes, app);
+                if (label != null) {
+                    return label;
+                }
+            }
+        }
+        return name != null ? name : packageName;
     }
     public android.graphics.drawable.Drawable loadLogo(android.content.pm.PackageManager p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageItemInfo#loadLogo(android.content.pm.PackageManager)");
+        return drawable(p0, this instanceof ComponentInfo c ? c.getLogoResource() : logo);
     }
     public android.graphics.drawable.Drawable loadUnbadgedIcon(android.content.pm.PackageManager p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageItemInfo#loadUnbadgedIcon(android.content.pm.PackageManager)");
+        final android.graphics.drawable.Drawable d =
+                drawable(p0, this instanceof ComponentInfo c ? c.getIconResource() : icon);
+        return d != null ? d : p0.getDefaultActivityIcon();
+    }
+
+    /** The drawable {@code resid} of this package; null for 0 or a missing one. */
+    private android.graphics.drawable.Drawable drawable(PackageManager pm, int resid) {
+        return resid != 0 ? pm.getDrawable(packageName, resid,
+                this instanceof ComponentInfo c ? c.applicationInfo : null) : null;
     }
     public android.content.res.XmlResourceParser loadXmlMetaData(android.content.pm.PackageManager p0, String p1) {
         // AOSP: the XML resource a <meta-data android:resource> names.
@@ -57,7 +107,15 @@ public class PackageItemInfo {
         return resid != 0 ? p0.getXml(packageName, resid, null) : null;
     }
     public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageItemInfo#writeToParcel(android.os.Parcel,int)");
+        p0.writeString(name);
+        p0.writeString(packageName);
+        p0.writeInt(labelRes);
+        android.text.TextUtils.writeToParcel(nonLocalizedLabel, p0, p1);
+        p0.writeInt(icon);
+        p0.writeInt(logo);
+        p0.writeBundle(metaData);
+        p0.writeInt(banner);
+        p0.writeInt(isArchived ? 1 : 0);
     }
     public static class DisplayNameComparator implements java.util.Comparator<android.content.pm.PackageItemInfo> {
         public DisplayNameComparator(android.content.pm.PackageManager p0) {

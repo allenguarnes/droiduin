@@ -1,6 +1,9 @@
 package android.content.pm;
 
-/** An {@code <activity>} or {@code <activity-alias>} of a manifest: plain data. */
+/**
+ * An {@code <activity>} or {@code <activity-alias>} of a manifest: plain data. Parcels its
+ * own and its component fields; the applicationInfo and windowLayout are not parceled.
+ */
 public class ActivityInfo extends android.content.pm.ComponentInfo implements android.os.Parcelable {
     public static final int COLOR_MODE_DEFAULT = 0;
     public static final int COLOR_MODE_HDR = 2;
@@ -25,7 +28,42 @@ public class ActivityInfo extends android.content.pm.ComponentInfo implements an
     public static final int CONFIG_SMALLEST_SCREEN_SIZE = 2048;
     public static final int CONFIG_TOUCHSCREEN = 8;
     public static final int CONFIG_UI_MODE = 512;
-    public static final android.os.Parcelable.Creator<android.content.pm.ActivityInfo> CREATOR = null;
+    public static final android.os.Parcelable.Creator<android.content.pm.ActivityInfo> CREATOR =
+            new android.os.Parcelable.Creator<>() {
+                @Override
+                public ActivityInfo createFromParcel(android.os.Parcel in) {
+                    ActivityInfo a = new ActivityInfo();
+                    a.readItem(in);
+                    a.processName = in.readString();
+                    a.splitName = in.readString();
+                    a.attributionTags = in.createStringArray();
+                    a.descriptionRes = in.readInt();
+                    a.enabled = in.readInt() != 0;
+                    a.exported = in.readInt() != 0;
+                    a.directBootAware = in.readInt() != 0;
+                    a.theme = in.readInt();
+                    a.launchMode = in.readInt();
+                    a.documentLaunchMode = in.readInt();
+                    a.permission = in.readString();
+                    a.taskAffinity = in.readString();
+                    a.targetActivity = in.readString();
+                    a.parentActivityName = in.readString();
+                    a.flags = in.readInt();
+                    a.screenOrientation = in.readInt();
+                    a.configChanges = in.readInt();
+                    a.softInputMode = in.readInt();
+                    a.uiOptions = in.readInt();
+                    a.maxRecents = in.readInt();
+                    a.persistableMode = in.readInt();
+                    a.colorMode = in.readInt();
+                    a.requiredDisplayCategory = in.readString();
+                    return a;
+                }
+                @Override
+                public ActivityInfo[] newArray(int size) {
+                    return new ActivityInfo[size];
+                }
+            };
     public static final int DOCUMENT_LAUNCH_ALWAYS = 2;
     public static final int DOCUMENT_LAUNCH_INTO_EXISTING = 1;
     public static final int DOCUMENT_LAUNCH_NEVER = 3;
@@ -114,7 +152,34 @@ public class ActivityInfo extends android.content.pm.ComponentInfo implements an
         windowLayout = p0.windowLayout;
     }
     public int describeContents() {
-        throw new droiduin.NotImplemented("android.content.pm.ActivityInfo#describeContents()");
+        return 0;
+    }
+    @Override
+    public void writeToParcel(android.os.Parcel p0, int p1) {
+        super.writeToParcel(p0, p1);
+        p0.writeString(processName);
+        p0.writeString(splitName);
+        p0.writeStringArray(attributionTags);
+        p0.writeInt(descriptionRes);
+        p0.writeInt(enabled ? 1 : 0);
+        p0.writeInt(exported ? 1 : 0);
+        p0.writeInt(directBootAware ? 1 : 0);
+        p0.writeInt(theme);
+        p0.writeInt(launchMode);
+        p0.writeInt(documentLaunchMode);
+        p0.writeString(permission);
+        p0.writeString(taskAffinity);
+        p0.writeString(targetActivity);
+        p0.writeString(parentActivityName);
+        p0.writeInt(flags);
+        p0.writeInt(screenOrientation);
+        p0.writeInt(configChanges);
+        p0.writeInt(softInputMode);
+        p0.writeInt(uiOptions);
+        p0.writeInt(maxRecents);
+        p0.writeInt(persistableMode);
+        p0.writeInt(colorMode);
+        p0.writeString(requiredDisplayCategory);
     }
     public void dump(android.util.Printer p0, String p1) {
         throw new droiduin.NotImplemented("android.content.pm.ActivityInfo#dump(android.util.Printer,java.lang.String)");

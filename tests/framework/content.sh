@@ -11,15 +11,16 @@
 # requestPermissions results posted on the main thread), Intent.fillIn flags,
 # Intent.resolveType through the app's provider, Android's built-in providers (contract URIs;
 # empty cursors with the default or requested columns; contract MIME types; writes dropped;
-# files never found), DocumentsContract URI helpers, IntentFilter matching and in-process
+# files never found), DocumentsContract URI helpers, Parcel round trips (ComponentName, Intent
+# with extras, ActivityInfo), PackageItemInfo labels and icons, IntentFilter matching and in-process
 # broadcasts (normal, ordered with priorities, abort, result receivers, unregister).
 # Add checks here for: providers, resolvers, intents, permissions, resources, assets, files
 # and storage, broadcasts. Synchronous lines log from onCreate in order; the permission result
 # is posted and starts the broadcasts, so keep new synchronous checks in onCreate.
 set -eu
 cd "$(dirname "$0")/../.."
-# Settings from the store only, never from the desktop running the test.
-export DROIDUIN_HOST=none
+# Settings from the store only, never from the desktop running the test; no sound out.
+export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/content/build.sh > /dev/null
@@ -56,6 +57,8 @@ D/Content: providers uris unset=0 content://com.android.contacts/contacts conten
 D/Content: providers query contacts=0,true phones=0,true lookup=0,true calls=0,true images=0,true words=0,true events=0,true blocked=0,true sms=0,true
 D/Content: providers projection=[_id, number, custom] first=false types=vnd.android.cursor.dir/contact,vnd.android.cursor.item/contact,vnd.android.cursor.item/calls,vnd.android.cursor.dir/phone_v2,vnd.android.cursor.dir/image,vnd.android-dir/sms,vnd.android.cursor.dir/event insert=null update=0 delete=0 bulk=0 file=FileNotFound unknown=null blockedOk=false
 D/Content: documents doc=content://com.x.docs/document/root%3Aa%20b id=root:a b tree=content://com.x.docs/tree/root%3A/document/root%3Ac treeId=root:,root:c isTree=true,false children=content://com.x.docs/document/d/children search=q x root=r isDocument=false bad=IllegalArgument
+D/Content: parcels cn=true null=null intent=true act.X x://y/z [cat.A] flags=10000000 extras=str,7,true selector=act.SEL activity=com.example.content.MainActivity,true,-1 left=0
+D/Content: labels app=Content activity=Content bare=com.example.content icon=true,true logo=null
 D/Content: permissions result 42 [android.permission.CAMERA, android.permission.RECORD_AUDIO] [0, -1] onMain=true
 D/Content: filter text=true image=-1 action=-3
 D/Content: sent

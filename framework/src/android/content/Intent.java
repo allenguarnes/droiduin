@@ -3,8 +3,8 @@ package android.content;
 /**
  * A description of an operation to perform. Holds action, data, type, package, component,
  * categories, flags, extras (a {@link android.os.Bundle}, kept in process), identifier,
- * selector, clip data and source bounds. Parceling and URI forms throw
- * {@link droiduin.NotImplemented}.
+ * selector, clip data and source bounds. Parcels as AOSP does, extras through the Bundle (fields
+ * Droiduin lacks left out). URI forms throw {@link droiduin.NotImplemented}.
  */
 public class Intent implements java.lang.Cloneable, android.os.Parcelable {
     public static final String ACTION_AIRPLANE_MODE_CHANGED = "android.intent.action.AIRPLANE_MODE";
@@ -202,7 +202,19 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
     public static final String CATEGORY_VOICE = "android.intent.category.VOICE";
     public static final String CATEGORY_VR_HOME = "android.intent.category.VR_HOME";
     public static final int CHOOSER_CONTENT_TYPE_ALBUM = 1;
-    public static final android.os.Parcelable.Creator<android.content.Intent> CREATOR = null;
+    public static final android.os.Parcelable.Creator<android.content.Intent> CREATOR =
+            new android.os.Parcelable.Creator<>() {
+                @Override
+                public Intent createFromParcel(android.os.Parcel in) {
+                    Intent intent = new Intent();
+                    intent.readFromParcel(in);
+                    return intent;
+                }
+                @Override
+                public Intent[] newArray(int size) {
+                    return new Intent[size];
+                }
+            };
     public static final String EXTRA_ALARM_COUNT = "android.intent.extra.ALARM_COUNT";
     public static final String EXTRA_ALLOW_MULTIPLE = "android.intent.extra.ALLOW_MULTIPLE";
     @Deprecated public static final String EXTRA_ALLOW_REPLACE = "android.intent.extra.ALLOW_REPLACE";
@@ -892,8 +904,28 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         extras().putStringArrayList(p0, p1);
         return this;
     }
+    /** AOSP {@code Intent.readFromParcel}, for the fields Droiduin has. */
     public void readFromParcel(android.os.Parcel p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#readFromParcel(android.os.Parcel)");
+        mAction = p0.readString();
+        mData = android.net.Uri.CREATOR.createFromParcel(p0);
+        mType = p0.readString();
+        mIdentifier = p0.readString();
+        mFlags = p0.readInt();
+        mPackage = p0.readString();
+        mComponent = ComponentName.readFromParcel(p0);
+        mSourceBounds = p0.readInt() != 0
+                ? android.graphics.Rect.CREATOR.createFromParcel(p0) : null;
+        int n = p0.readInt();
+        mCategories = null;
+        if (n > 0) {
+            mCategories = new java.util.LinkedHashSet<>();
+            for (int i = 0; i < n; i++) {
+                mCategories.add(p0.readString());
+            }
+        }
+        mSelector = p0.readInt() != 0 ? CREATOR.createFromParcel(p0) : null;
+        mClipData = p0.readInt() != 0 ? ClipData.CREATOR.createFromParcel(p0) : null;
+        mExtras = p0.readBundle();
     }
     public void removeCategory(String category) {
         if (mCategories != null) {
@@ -1047,8 +1079,42 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
     public String toUri(int p0) {
         throw new droiduin.NotImplemented("android.content.Intent#toUri(int)");
     }
+    /** AOSP {@code Intent.writeToParcel}, for the fields Droiduin has. */
     public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#writeToParcel(android.os.Parcel,int)");
+        p0.writeString(mAction);
+        android.net.Uri.writeToParcel(p0, mData);
+        p0.writeString(mType);
+        p0.writeString(mIdentifier);
+        p0.writeInt(mFlags);
+        p0.writeString(mPackage);
+        ComponentName.writeToParcel(mComponent, p0);
+        if (mSourceBounds != null) {
+            p0.writeInt(1);
+            mSourceBounds.writeToParcel(p0, p1);
+        } else {
+            p0.writeInt(0);
+        }
+        if (mCategories != null) {
+            p0.writeInt(mCategories.size());
+            for (String category : mCategories) {
+                p0.writeString(category);
+            }
+        } else {
+            p0.writeInt(0);
+        }
+        if (mSelector != null) {
+            p0.writeInt(1);
+            mSelector.writeToParcel(p0, p1);
+        } else {
+            p0.writeInt(0);
+        }
+        if (mClipData != null) {
+            p0.writeInt(1);
+            mClipData.writeToParcel(p0, p1);
+        } else {
+            p0.writeInt(0);
+        }
+        p0.writeBundle(mExtras);
     }
     public static final class FilterComparison {
         public FilterComparison(android.content.Intent p0) {

@@ -35,20 +35,7 @@ public class LauncherActivityInfo {
         return res != 0 ? mContext.getResources().getDrawableForDensity(res, p0, null) : null;
     }
     public CharSequence getLabel() {
-        // ponytail: as Activity titles itself; PackageItemInfo.loadLabel would replace both.
-        final ActivityInfo info = mActivityInfo;
-        if (info.nonLocalizedLabel != null) {
-            return info.nonLocalizedLabel;
-        }
-        final android.content.res.Resources res = mContext.getResources();
-        if (info.labelRes != 0) {
-            return res.getText(info.labelRes);
-        }
-        final ApplicationInfo app = info.applicationInfo;
-        if (app != null && app.nonLocalizedLabel != null) {
-            return app.nonLocalizedLabel;
-        }
-        return app != null && app.labelRes != 0 ? res.getText(app.labelRes) : info.name;
+        return mActivityInfo.loadLabel(mContext.getPackageManager());
     }
     public float getLoadingProgress() {
         return 1f;

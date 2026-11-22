@@ -115,6 +115,64 @@ public class MainActivity extends Activity {
         resolveType();
         systemProviders();
         documents();
+        parcels();
+        labels();
+    }
+
+    /** ComponentName, Intent (extras through the Bundle) and ActivityInfo through a Parcel. */
+    private void parcels() {
+        StringBuilder sb = new StringBuilder("parcels");
+        ComponentName cn = new ComponentName(this, MainActivity.class);
+        Intent in = new Intent("act.X", android.net.Uri.parse("x://y/z"))
+                .setComponent(cn).addCategory("cat.A").addFlags(0x10000000)
+                .putExtra("s", "str").putExtra("i", 7).putExtra("cn", cn);
+        in.setSelector(new Intent("act.SEL"));
+        android.os.Parcel p = android.os.Parcel.obtain();
+        p.writeParcelable(cn, 0);
+        ComponentName.writeToParcel(null, p);
+        in.writeToParcel(p, 0);
+        try {
+            p.writeParcelable(getPackageManager().getActivityInfo(cn, 0), 0);
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+        p.setDataPosition(0);
+        ComponentName cn2 = p.readParcelable(getClassLoader());
+        sb.append(" cn=").append(cn.equals(cn2)).append(" null=")
+                .append(ComponentName.readFromParcel(p));
+        Intent out = Intent.CREATOR.createFromParcel(p);
+        out.setExtrasClassLoader(getClassLoader());
+        sb.append(" intent=").append(out.filterEquals(in)).append(' ').append(out.getAction())
+                .append(' ').append(out.getData()).append(' ').append(out.getCategories())
+                .append(" flags=").append(Integer.toHexString(out.getFlags()))
+                .append(" extras=").append(out.getStringExtra("s")).append(',')
+                .append(out.getIntExtra("i", 0)).append(',')
+                .append(cn.equals(out.getParcelableExtra("cn")))
+                .append(" selector=").append(out.getSelector().getAction());
+        android.content.pm.ActivityInfo ai = p.readParcelable(getClassLoader());
+        sb.append(" activity=").append(ai.name).append(',').append(ai.exported).append(',')
+                .append(ai.screenOrientation).append(" left=").append(p.dataAvail());
+        p.recycle();
+        Log.d(TAG, sb.toString());
+    }
+
+    /** Labels and icons load through the PackageManager; components fall back to the app's. */
+    private void labels() {
+        android.content.pm.PackageManager pm = getPackageManager();
+        try {
+            android.content.pm.ActivityInfo ai = pm.getActivityInfo(
+                    new ComponentName(this, MainActivity.class), 0);
+            android.content.pm.PackageItemInfo bare = new android.content.pm.PackageItemInfo();
+            bare.packageName = getPackageName();
+            Log.d(TAG, "labels app=" + getApplicationInfo().loadLabel(pm)
+                    + " activity=" + ai.loadLabel(pm)
+                    + " bare=" + bare.loadLabel(pm)
+                    + " icon=" + (ai.loadIcon(pm) != null) + ","
+                    + (ai.loadUnbadgedIcon(pm) != null)
+                    + " logo=" + ai.loadLogo(pm));
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            Log.d(TAG, "labels " + e);
+        }
     }
 
     // ---- preferences, resources, storage ----
