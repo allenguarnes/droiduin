@@ -1,6 +1,5 @@
 //! D-Bus message encoding (little-endian only) of method calls, replies, errors and signals
-//! whose arguments are basic types, string and byte arrays, structs, variants and `a{sv}`
-//! dicts, and
+//! whose arguments are basic types, arrays, structs, variants and dicts, and
 //! signature-driven decoding of any message body.
 //!
 //! Spec: <https://dbus.freedesktop.org/doc/dbus-specification.html#message-protocol-marshaling>.
@@ -69,6 +68,11 @@ pub enum Arg<'a> {
     Dict(Vec<(&'a str, Arg<'a>)>),
     /// `v`.
     Variant(Box<Arg<'a>>),
+    /// An array of values of the element signature given (`a(so)`, `au`, `a{ss}`, ...); the
+    /// signature also types an empty array.
+    Array(&'a str, Vec<Arg<'a>>),
+    /// A dict entry `{kv}`: an element of an [`Arg::Array`] whose signature is `{..}`.
+    Entry(Box<(Arg<'a>, Arg<'a>)>),
 }
 
 impl Arg<'_> {
@@ -94,6 +98,16 @@ impl Arg<'_> {
             }
             Arg::Dict(_) => out.push_str("a{sv}"),
             Arg::Variant(_) => out.push('v'),
+            Arg::Array(element, _) => {
+                out.push('a');
+                out.push_str(element);
+            }
+            Arg::Entry(entry) => {
+                out.push('{');
+                entry.0.signature(out);
+                entry.1.signature(out);
+                out.push('}');
+            }
         }
     }
 }
@@ -193,6 +207,15 @@ impl Writer {
                 }
             }),
             Arg::Variant(value) => self.variant(value),
+            Arg::Array(element, items) => {
+                let align = element.as_bytes().first().map_or(1, |&c| alignment(c));
+                self.array(align, |w| items.iter().for_each(|item| w.arg(item)));
+            }
+            Arg::Entry(entry) => {
+                self.pad(8);
+                self.arg(&entry.0);
+                self.arg(&entry.1);
+            }
         }
     }
 
@@ -636,6 +659,41 @@ mod tests {
                     entry("xesam:artist", Value::Array(vec![s("a")])),
                 ]))),
                 Value::Double(1.5),
+            ]
+        );
+    }
+
+    #[test]
+    fn typed_arrays_and_entries_round_trip() {
+        // AT-SPI shapes: `a(so)`, an empty `au`, `a{ss}` and `a(ua(so))`.
+        let reference = |path| Arg::Struct(vec![Arg::Str(":1.2"), Arg::ObjectPath(path)]);
+        let msg = call(&[
+            Arg::Array("(so)", vec![reference("/a"), reference("/b")]),
+            Arg::Array("u", vec![]),
+            Arg::Array(
+                "{ss}",
+                vec![Arg::Entry(Box::new((Arg::Str("k"), Arg::Str("v"))))],
+            ),
+            Arg::Array(
+                "(ua(so))",
+                vec![Arg::Struct(vec![
+                    Arg::U32(2),
+                    Arg::Array("(so)", vec![reference("/c")]),
+                ])],
+            ),
+        ]);
+        let s = |v: &str| Value::Str(v.into());
+        let reference = |path| Value::Struct(vec![s(":1.2"), s(path)]);
+        assert_eq!(
+            decode(&msg).unwrap().body,
+            [
+                Value::Array(vec![reference("/a"), reference("/b")]),
+                Value::Array(vec![]),
+                Value::Array(vec![Value::Struct(vec![s("k"), s("v")])]),
+                Value::Array(vec![Value::Struct(vec![
+                    Value::Uint(2),
+                    Value::Array(vec![reference("/c")]),
+                ])]),
             ]
         );
     }

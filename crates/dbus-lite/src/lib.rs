@@ -64,6 +64,8 @@ pub struct Connection {
     signals: VecDeque<Signal>,
     calls: VecDeque<MethodCall>,
     serial: u32,
+    /// The name the bus gave this connection (`Hello`).
+    unique_name: String,
 }
 
 impl Connection {
@@ -94,10 +96,19 @@ impl Connection {
             signals: VecDeque::new(),
             calls: VecDeque::new(),
             serial: 0,
+            unique_name: String::new(),
         };
         conn.authenticate()?;
-        conn.call(BUS, BUS_PATH, BUS, "Hello", &[])?;
+        if let Some(Value::Str(name)) = conn.call(BUS, BUS_PATH, BUS, "Hello", &[])?.pop() {
+            conn.unique_name = name;
+        }
         Ok(conn)
+    }
+
+    /// The unique name the bus gave this connection (`:1.42`), for object references other
+    /// peers resolve back to it.
+    pub fn unique_name(&self) -> &str {
+        &self.unique_name
     }
 
     fn authenticate(&mut self) -> io::Result<()> {
