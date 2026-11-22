@@ -3,19 +3,25 @@
 //! caches every theme of that AssetManager shares, and file access to the APKs
 //! (`assets/` listing, entries opened as streams or as file ranges).
 //!
-//! Ownership: each APK's `resources.arsc` is read once into a boxed slice
-//! that [`Assets`] owns for its whole life; the table borrows those slices.
-//! The borrow is widened to `'static` inside this module only, and the table
-//! is declared before the bytes so it is dropped first. A boxed slice never
-//! moves its heap data, so moving `Assets` (or the `Vec` of APKs) keeps the
-//! borrow valid. This is simpler than a self-referencing crate and needs no
-//! leak. AOSP mmaps the arsc instead; that saves the copy (18 MB for
-//! framework-res) but needs `libc`, which this crate does not depend on yet.
+//! An opened APK is shared by every AssetManager of the process that opens
+//! the same file ([`Apk::shared`]): framework-res is parsed once per process,
+//! not once per AssetManager (an app has at least two: `Resources.getSystem()`
+//! and its own).
+//!
+//! Ownership: each APK's `resources.arsc` is mapped (or, when compressed,
+//! read into a boxed slice) once; [`Assets`] holds an `Arc` of every APK it
+//! uses for its whole life, and its table borrows their arsc bytes. The borrow
+//! is widened to `'static` inside this module only, and the table is declared
+//! before the APKs so it is dropped first. Neither a mapping nor a boxed slice
+//! moves its bytes, so moving `Assets` keeps the borrow valid. This is simpler
+//! than a self-referencing crate and needs no leak.
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Read;
-use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard};
+use std::io::{Cursor, Read};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock, RwLockReadGuard, Weak};
 
 use apk::{Config, ResolvedBag, ResourceTable};
 use zip::{CompressionMethod, ZipArchive};
@@ -26,15 +32,25 @@ use super::palette::{self, Overrides};
 pub(crate) struct Assets {
     /// Borrows `apks[*].arsc`: must be declared (and so dropped) before `apks`.
     tables: RwLock<Tables>,
-    apks: Vec<Apk>,
+    apks: Vec<Arc<Apk>>,
 }
 
+/// One opened APK file, shared process-wide ([`Apk::shared`]).
 struct Apk {
     /// The APK's path: the process-wide key of its decoded images.
     path: Arc<str>,
+    /// Identifies the file behind `path` when it was opened: device, inode,
+    /// modification time (ns). A reinstall replaces the file, so a later open
+    /// of the same path gets a new `Apk`.
+    file: (u64, u64, i128),
+    /// The whole file, mapped.
+    map: Mapped,
     /// `resources.arsc`, borrowed by `Assets::tables`. Never mutated or replaced.
-    arsc: Box<[u8]>,
-    zip: Mutex<ZipArchive<File>>,
+    arsc: Arsc,
+    /// Reads from `map`: the central directory parses from memory instead of
+    /// with a `read` call per field (framework-res, 8,226 entries: 11 ms to
+    /// ~1 ms).
+    zip: Mutex<ZipArchive<Cursor<Mapped>>>,
     /// Decompressed XML files by path, shared by every parser opened on them.
     xml: Mutex<HashMap<String, Arc<[u8]>>>,
     /// Sorted names of the `assets/` entries without that prefix, built on the
@@ -68,34 +84,18 @@ pub(crate) struct Tables {
 impl Assets {
     /// Loads the APKs at `paths`; the cookie of `paths[i]` is `i`.
     pub fn open(paths: &[String]) -> Result<Assets, String> {
-        let mut apks = Vec::with_capacity(paths.len());
-        for path in paths {
-            let file = File::open(path).map_err(|e| format!("{path}: {e}"))?;
-            let mut zip = ZipArchive::new(file).map_err(|e| format!("{path}: {e}"))?;
-            let arsc = {
-                let mut f = zip
-                    .by_name("resources.arsc")
-                    .map_err(|e| format!("{path}: resources.arsc: {e}"))?;
-                let mut bytes = Vec::with_capacity(f.size() as usize);
-                f.read_to_end(&mut bytes)
-                    .map_err(|e| format!("{path}: resources.arsc: {e}"))?;
-                bytes.into_boxed_slice()
-            };
-            apks.push(Apk {
-                path: path.as_str().into(),
-                arsc,
-                zip: Mutex::new(zip),
-                xml: Mutex::new(HashMap::new()),
-                asset_names: OnceLock::new(),
-            });
-        }
+        let apks = paths
+            .iter()
+            .map(|p| Apk::shared(p))
+            .collect::<Result<Vec<_>, _>>()?;
         let arscs: Vec<&'static [u8]> = apks
             .iter()
-            // SAFETY: the slice lives in a `Box` owned by `apks`, which moves
-            // into the returned `Assets` and is neither mutated nor dropped
-            // before `tables` (field order). Only `Tables::table` hands it out,
-            // reborrowed for the lifetime of `&Tables`.
-            .map(|a| unsafe { &*std::ptr::from_ref::<[u8]>(&a.arsc) })
+            // SAFETY: the bytes live in the mapping or a `Box` of an `Apk` that
+            // `apks` holds an `Arc` of; `apks` moves into the returned `Assets`
+            // and is dropped after `tables` (field order), and the bytes never
+            // move or change while any `Arc` lives. Only `Tables::table` hands
+            // them out, reborrowed for the lifetime of `&Tables`.
+            .map(|a| unsafe { &*std::ptr::from_ref::<[u8]>(a.arsc()) })
             .collect();
         let table = ResourceTable::new(&arscs).map_err(|e| format!("resources.arsc: {e}"))?;
         Ok(Assets {
@@ -144,6 +144,7 @@ impl Assets {
     fn apk(&self, cookie: usize) -> Result<&Apk, String> {
         self.apks
             .get(cookie)
+            .map(|a| &**a)
             .ok_or_else(|| format!("bad asset cookie {cookie}"))
     }
 
@@ -178,7 +179,7 @@ impl Assets {
             Some(c) => c..(c + 1).min(self.apks.len()),
             None => 0..self.apks.len(),
         };
-        range.rev().map(|i| (i, &self.apks[i]))
+        range.rev().map(|i| (i, &*self.apks[i]))
     }
 
     /// Runs `f` on entry `path` (its uncompressed size and a reader), in the APK
@@ -264,7 +265,79 @@ fn list_dir<'a>(names: &'a [Box<str>], dir: &str, out: &mut Vec<&'a str>) {
     }
 }
 
+/// Every APK opened in this process, by path, while some AssetManager uses it.
+static OPEN: LazyLock<Mutex<HashMap<Arc<str>, Weak<Apk>>>> = LazyLock::new(Default::default);
+
 impl Apk {
+    /// The APK at `path`: the one already open in this process when it is the
+    /// same file, else newly opened.
+    fn shared(path: &str) -> Result<Arc<Apk>, String> {
+        let err = |e: &dyn std::fmt::Display| format!("{path}: {e}");
+        let file = File::open(path).map_err(|e| err(&e))?;
+        let meta = file.metadata().map_err(|e| err(&e))?;
+        let id = (
+            meta.dev(),
+            meta.ino(),
+            meta.mtime() as i128 * 1_000_000_000 + meta.mtime_nsec() as i128,
+        );
+        let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(apk) = open.get(path).and_then(Weak::upgrade)
+            && apk.file == id
+        {
+            return Ok(apk);
+        }
+        let apk = Arc::new(Apk::open(path, file, id)?);
+        open.retain(|_, w| w.strong_count() > 0);
+        open.insert(apk.path.clone(), Arc::downgrade(&apk));
+        Ok(apk)
+    }
+
+    fn open(path: &str, file: File, id: (u64, u64, i128)) -> Result<Apk, String> {
+        let map = Mapped(Arc::new(
+            Mapping::new(&file).map_err(|e| format!("{path}: {e}"))?,
+        ));
+        let mut zip =
+            ZipArchive::new(Cursor::new(map.clone())).map_err(|e| format!("{path}: {e}"))?;
+        let err = |e: &dyn std::fmt::Display| format!("{path}: resources.arsc: {e}");
+        let i = zip
+            .index_for_name("resources.arsc")
+            .ok_or_else(|| err(&"missing"))?;
+        let raw = zip.by_index_raw(i).map_err(|e| err(&e))?;
+        let range = match (raw.compression(), raw.data_start()) {
+            (CompressionMethod::Stored, Some(start)) => usize::try_from(start)
+                .ok()
+                .and_then(|s| Some(s..s.checked_add(usize::try_from(raw.size()).ok()?)?))
+                .filter(|r| r.end <= map.as_ref().len()),
+            _ => None,
+        };
+        drop(raw);
+        let arsc = match range {
+            Some(r) => Arsc::Mapped(r),
+            None => {
+                let mut f = zip.by_index(i).map_err(|e| err(&e))?;
+                let mut bytes = Vec::with_capacity(f.size() as usize);
+                f.read_to_end(&mut bytes).map_err(|e| err(&e))?;
+                Arsc::Read(bytes.into_boxed_slice())
+            }
+        };
+        Ok(Apk {
+            path: path.into(),
+            file: id,
+            map,
+            arsc,
+            zip: Mutex::new(zip),
+            xml: Mutex::new(HashMap::new()),
+            asset_names: OnceLock::new(),
+        })
+    }
+
+    fn arsc(&self) -> &[u8] {
+        match &self.arsc {
+            Arsc::Mapped(r) => &self.map.as_ref()[r.clone()],
+            Arsc::Read(b) => b,
+        }
+    }
+
     fn asset_names(&self) -> &[Box<str>] {
         self.asset_names.get_or_init(|| {
             let zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
@@ -285,6 +358,72 @@ impl Apk {
         f.read_to_end(&mut bytes)
             .map_err(|e| format!("{path}: {e}"))?;
         Ok(bytes.into())
+    }
+}
+
+/// Where `resources.arsc` is: a range of the mapped APK when stored
+/// uncompressed (as `aapt2` stores it), else read out.
+enum Arsc {
+    Mapped(std::ops::Range<usize>),
+    Read(Box<[u8]>),
+}
+
+/// A read-only private mapping of a whole file.
+struct Mapping {
+    base: *mut libc::c_void,
+    len: usize,
+}
+
+// SAFETY: the mapping is read-only and owned by this value alone until `drop`
+// unmaps it; reading it from any thread is safe.
+unsafe impl Send for Mapping {}
+// SAFETY: as for `Send`; `&Mapping` only reads.
+unsafe impl Sync for Mapping {}
+
+impl Mapping {
+    /// Maps all of `file`; the mapping outlives the descriptor.
+    fn new(file: &File) -> std::io::Result<Mapping> {
+        let len = usize::try_from(file.metadata()?.len()).map_err(std::io::Error::other)?;
+        if len == 0 {
+            return Err(std::io::Error::other("empty file"));
+        }
+        // SAFETY: a fresh private read-only mapping at an address the kernel
+        // picks; nothing else refers to it. APKs are replaced by rename on
+        // (re)install, never rewritten in place, so the bytes don't change
+        // under the mapping (the old inode stays alive while mapped).
+        let base = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if base == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Mapping { base, len })
+    }
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        // SAFETY: `base`/`len` are this value's own mapping, unmapped once.
+        unsafe { libc::munmap(self.base, self.len) };
+    }
+}
+
+/// A shared [`Mapping`], as `Cursor` reads it.
+#[derive(Clone)]
+struct Mapped(Arc<Mapping>);
+
+impl AsRef<[u8]> for Mapped {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: `len` bytes are mapped readable at `base` while the
+        // `Mapping` lives, which this `Arc` ensures for the borrow.
+        unsafe { std::slice::from_raw_parts(self.0.base.cast::<u8>(), self.0.len) }
     }
 }
 
@@ -317,7 +456,86 @@ impl Tables {
 
 #[cfg(test)]
 mod tests {
-    use super::list_dir;
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    use zip::ZipWriter;
+    use zip::write::SimpleFileOptions;
+
+    use super::*;
+
+    /// An empty `ResTable` chunk: no string pool, no packages.
+    const EMPTY_TABLE: [u8; 12] = [2, 0, 12, 0, 12, 0, 0, 0, 0, 0, 0, 0];
+
+    /// Writes an APK at `target/test-assets/<name>` with `resources.arsc`
+    /// (stored or deflated) and `assets/a.txt` holding `text`.
+    fn apk(name: &str, compress_arsc: bool, text: &str) -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-assets");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        let tmp = dir.join(format!("{name}.tmp"));
+        let mut z = ZipWriter::new(File::create(&tmp).unwrap());
+        let method = |deflate| {
+            SimpleFileOptions::default().compression_method(if deflate {
+                CompressionMethod::Deflated
+            } else {
+                CompressionMethod::Stored
+            })
+        };
+        z.start_file("resources.arsc", method(compress_arsc))
+            .unwrap();
+        z.write_all(&EMPTY_TABLE).unwrap();
+        z.start_file("assets/a.txt", method(true)).unwrap();
+        z.write_all(text.as_bytes()).unwrap();
+        z.finish().unwrap();
+        // Replaced by rename, as installs do.
+        std::fs::rename(&tmp, &path).unwrap();
+        path
+    }
+
+    fn open(path: &PathBuf) -> Assets {
+        Assets::open(&[path.display().to_string()]).unwrap()
+    }
+
+    #[test]
+    fn shares_open_apks() {
+        let path = apk("shared.apk", false, "one");
+        let a = open(&path);
+        let b = open(&path);
+        assert!(Arc::ptr_eq(&a.apks[0], &b.apks[0]));
+        assert!(matches!(a.apks[0].arsc, Arsc::Mapped(_)));
+        // Once no AssetManager uses it, the next open is a fresh one.
+        let first = Arc::downgrade(&a.apks[0]);
+        drop((a, b));
+        assert!(first.upgrade().is_none());
+        let c = open(&path);
+        assert_eq!(&*c.read(0, "assets/a.txt").unwrap(), b"one");
+    }
+
+    #[test]
+    fn mapping_outlives_replaced_file() {
+        let path = apk("replaced.apk", false, "old");
+        let old = open(&path);
+        // A reinstall replaces the file: new opens see it, the old
+        // AssetManager keeps reading its own (now unlinked) file.
+        apk("replaced.apk", false, "new");
+        let new = open(&path);
+        assert!(!Arc::ptr_eq(&old.apks[0], &new.apks[0]));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(&*old.read(0, "assets/a.txt").unwrap(), b"old");
+        assert_eq!(&*new.read(0, "assets/a.txt").unwrap(), b"new");
+        assert_eq!(old.tables().table().packages().count(), 0);
+        drop(new);
+        assert_eq!(old.apks[0].arsc(), EMPTY_TABLE);
+    }
+
+    #[test]
+    fn reads_compressed_arsc() {
+        let path = apk("deflated.apk", true, "x");
+        let a = open(&path);
+        assert!(matches!(a.apks[0].arsc, Arsc::Read(_)));
+        assert_eq!(a.apks[0].arsc(), EMPTY_TABLE);
+    }
 
     #[test]
     fn lists_direct_children() {
