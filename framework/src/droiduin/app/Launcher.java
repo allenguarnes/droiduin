@@ -255,7 +255,7 @@ public final class Launcher {
         final Looper mainLooper = Looper.myLooper();
         final AppAccess access = AppAccess.get();
         final ClassLoader loader = new AppClassLoader(packageName, new File(args[7]),
-                Launcher.class.getClassLoader());
+                new File(apkPath), Launcher.class.getClassLoader());
         Thread.currentThread().setContextClassLoader(loader);
 
         droiduin.settings.SystemSettings.init();
