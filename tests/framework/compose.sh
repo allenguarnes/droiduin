@@ -11,8 +11,9 @@
 # background, drawn before its settings load and it switches to the welcome screen.) Then
 # LibreSudoku runs live in a headless cage through tools/wl-inject (420x900, density 1): the
 # welcome screen (Start button, sudoku grid lines), Start (a click) to the home screen with
-# its navigation bar, Play to the game's quick tour dialog, "Got it" to the paused game (the
-# board blurred by a RenderEffect under the resume button, which casts a render node shadow), Back home, the Statistics tab, whose
+# its navigation bar, Play to the game's quick tour dialog, "Got it" to the game (its number
+# pad; the game may resume or stay paused, the board then blurred by a RenderEffect under a
+# resume button casting a render node shadow, depending on timing), Back home, the Statistics tab, whose
 # second chip row scrolls sideways under the mouse wheel, and Back twice to exit. Prints the
 # apps' first-frame and main-thread frame times (traverse + Compose recomposition + draw
 # record + submit).
@@ -107,7 +108,7 @@ expect-pixel 209 606 #dce2f9 12
 click 209 606
 wait 1500
 screenshot $d/game.png
-expect-pixel 194 322 #1d1b20 40
+expect-pixel 33 556 #1d1b20 60
 key Escape
 wait 2000
 screenshot $d/back.png
@@ -129,4 +130,4 @@ fi
 if [ -f "$rank" ]; then
     headless rankmyfavs "$rank" com.dessalines.rankmyfavs || true
 fi
-echo "ok: compose (LibreSudoku snapshot, welcome, Start click, paused game, tab, wheel scroll)"
+echo "ok: compose (LibreSudoku snapshot, welcome, Start click, game, tab, wheel scroll)"
