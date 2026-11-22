@@ -12,6 +12,7 @@ use std::{
     env,
     fs::{self, File},
     io::Read,
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -270,7 +271,14 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
     fs::create_dir_all(&dir)?;
     for (i, file) in names {
         let tmp = dir.join(format!("{file}.tmp"));
-        std::io::copy(&mut zip.by_index(i)?, &mut File::create(&tmp)?)?;
+        // 0755 as on Android: apps check `canExecute()` on helper binaries shipped as lib*.so.
+        let mut out = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o755)
+            .open(&tmp)?;
+        std::io::copy(&mut zip.by_index(i)?, &mut out)?;
         fs::rename(&tmp, dir.join(&file))?;
     }
     fs::write(&stamp_path, stamp)?;
