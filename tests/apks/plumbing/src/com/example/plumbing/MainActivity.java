@@ -29,6 +29,7 @@ import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
 import android.preference.PreferenceManager;
@@ -93,6 +94,33 @@ public class MainActivity extends Activity {
     private final Receiver mR1 = new Receiver("r1", false);
     private final Receiver mR2 = new Receiver("r2", false);
 
+    /** A HandlerThread runs posted work on its own looper and ends on quitSafely(). */
+    private void handlerThread() {
+        final boolean[] prepared = new boolean[1];
+        final String[] ran = new String[1];
+        HandlerThread thread = new HandlerThread("Worker") {
+            @Override
+            protected void onLooperPrepared() {
+                prepared[0] = true;
+            }
+        };
+        boolean before = thread.getLooper() == null;
+        thread.start();
+        Looper looper = thread.getLooper();
+        new Handler(looper).post(() -> ran[0] = Thread.currentThread().getName()
+                + " tid=" + (Process.myTid() == thread.getThreadId()));
+        boolean quit = thread.quitSafely();
+        try {
+            thread.join(5000);
+        } catch (InterruptedException e) {
+            throw new RuntimeException(e);
+        }
+        Log.d(TAG, "handlerThread before=" + before + " prepared=" + prepared[0]
+                + " own=" + (looper != Looper.getMainLooper()) + " ran=" + ran[0]
+                + " quit=" + quit + " alive=" + thread.isAlive()
+                + " after=" + (thread.getLooper() == null));
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         getWindow().requestFeature(Window.FEATURE_ACTIVITY_TRANSITIONS);
@@ -103,6 +131,7 @@ public class MainActivity extends Activity {
         Log.d(TAG, "process " + Application.getProcessName() + " "
                 + Process.myProcessName() + " pid=" + (Process.myPid() > 0)
                 + " tid=" + (Process.myTid() > 0));
+        handlerThread();
         overrideConfiguration();
         transitions();
         WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);

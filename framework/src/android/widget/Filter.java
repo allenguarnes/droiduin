@@ -19,6 +19,7 @@
 package android.widget;
 
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Message;
 import android.util.Log;
@@ -54,24 +55,10 @@ public abstract class Filter {
     public final void filter(CharSequence constraint, FilterListener listener) {
         synchronized (mLock) {
             if (mThreadHandler == null) {
-                // A looper thread in place of android.os.HandlerThread.
-                final Looper[] looper = new Looper[1];
-                final java.util.concurrent.CountDownLatch ready =
-                        new java.util.concurrent.CountDownLatch(1);
-                Thread thread = new Thread(() -> {
-                    Looper.prepare();
-                    looper[0] = Looper.myLooper();
-                    ready.countDown();
-                    Looper.loop();
-                }, THREAD_NAME);
-                thread.setDaemon(true);
+                HandlerThread thread = new HandlerThread(
+                        THREAD_NAME, android.os.Process.THREAD_PRIORITY_BACKGROUND);
                 thread.start();
-                try {
-                    ready.await();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-                mThreadHandler = new RequestHandler(looper[0]);
+                mThreadHandler = new RequestHandler(thread.getLooper());
             }
 
             final long delay = (mDelayer == null) ? 0 : mDelayer.getPostingDelay(constraint);

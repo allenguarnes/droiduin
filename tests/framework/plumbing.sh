@@ -2,7 +2,7 @@
 # End-to-end startup plumbing test: builds the plumbing test APK, runs it with `droiduin run`
 # in a fresh prefix, and checks its log lines: default SharedPreferences and preference XML
 # defaults, array resources, external storage inside the prefix, process name, override
-# configurations, stored window transitions, the window service, Resources.getSystem(),
+# configurations, HandlerThread, stored window transitions, the window service, Resources.getSystem(),
 # rectangular regions, JobScheduler bookkeeping (schedule, namespaces, pending, cancel), the
 # inert Wi-Fi service, device-protected storage, PackageManager flags, Intent.parseIntent,
 # dynamic shortcuts (ShortcutManager), a framework AsyncTaskLoader through the Activity's
@@ -32,6 +32,7 @@ want='D/Plumbing: prefs com.example.plumbing_preferences flag=true name=7 choice
 D/Plumbing: arrays [one, two, three] [1, -2, 48] two typed=3 ffff0000 4 text string=NotFound
 D/Plumbing: storage ext=data/media/0 mounted download=data/media/0/Download files=data/media/0/Android/data/com.example.plumbing/files/Pictures true cache=data/media/0/Android/data/com.example.plumbing/cache obb=data/media/0/Android/obb/com.example.plumbing data=data/data/com.example.plumbing system=system
 D/Plumbing: process com.example.plumbing com.example.plumbing pid=true tid=true
+D/Plumbing: handlerThread before=true prepared=true own=true ran=Worker tid=true quit=true alive=false after=true
 D/Plumbing: override wrapper=true base=false created=true again=IllegalState
 D/Plumbing: transitions feature=true return=Fade reenter=Slide auto=3 sequential
 D/Plumbing: display modes=1 system=OK systemHasApp=false
