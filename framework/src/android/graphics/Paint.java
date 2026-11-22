@@ -70,6 +70,7 @@ public class Paint {
     private Shader mShader;
     private ColorFilter mColorFilter;
     private BlendMode mBlendMode;
+    private Xfermode mXfermode;
     /** Bumped by every setter; with the shader's version, keys the display list paint slots. */
     private int mVersion;
     private char[] mChars;
@@ -108,6 +109,7 @@ public class Paint {
         mShader = null;
         mColorFilter = null;
         mBlendMode = null;
+        mXfermode = null;
         mVersion++;
     }
 
@@ -133,6 +135,7 @@ public class Paint {
         mShader = src.mShader;
         mColorFilter = src.mColorFilter;
         mBlendMode = src.mBlendMode;
+        mXfermode = src.mXfermode;
         mVersion++;
     }
 
@@ -264,6 +267,7 @@ public class Paint {
 
     public void setBlendMode(BlendMode blendmode) {
         mBlendMode = blendmode;
+        mXfermode = null;
         mVersion++;
     }
 
@@ -894,7 +898,7 @@ public class Paint {
         throw new droiduin.NotImplemented("android.graphics.Paint#getWordSpacing()");
     }
     public android.graphics.Xfermode getXfermode() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getXfermode()");
+        return mXfermode;
     }
     public boolean hasGlyph(String p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#hasGlyph(java.lang.String)");
@@ -936,7 +940,9 @@ public class Paint {
         throw new droiduin.NotImplemented("android.graphics.Paint#setWordSpacing(float)");
     }
     public android.graphics.Xfermode setXfermode(android.graphics.Xfermode p0) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#setXfermode(android.graphics.Xfermode)");
+        setBlendMode(p0 != null ? p0.blend : null);
+        mXfermode = p0;
+        return p0;
     }
 
     // Not implemented yet.
