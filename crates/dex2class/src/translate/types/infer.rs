@@ -354,7 +354,13 @@ pub fn infer(
     }
     let mref = dex.methods[method.method as usize];
     let proto = &dex.protos[mref.proto as usize];
-    let n = code.registers as usize;
+    let regs = code.registers as usize;
+    let is_static = method.access & access::STATIC != 0;
+    let ctor = !is_static && dex.strings[mref.name as usize] == b"<init>";
+    // Constructors get one more register past the dex ones: the ghost of the JVM's slot 0,
+    // which holds `this` until its `<init>` call however the dex reuses the receiver
+    // register (see `MethodTypes::ghost`).
+    let n = regs + ctor as usize;
     let index = |addr: Addr, a: Addr| {
         insns
             .binary_search_by_key(&a, |(x, _)| *x)
@@ -363,12 +369,11 @@ pub fn infer(
 
     // Entry frame: arguments fill the last `ins` registers; the extra slot is the pending result.
     let mut cur = vec![RegType::default(); n + 1];
-    let mut r = n
+    let mut r = regs
         .checked_sub(code.ins as usize)
         .ok_or_else(|| fail(0, "ins exceeds registers".into()))?;
-    let is_static = method.access & access::STATIC != 0;
     let recv = (!is_static).then(|| {
-        RegType::reference(if dex.strings[mref.name as usize] == b"<init>" {
+        RegType::reference(if ctor {
             RefType::UninitThis
         } else {
             RefType::Known(TypeId(class_ty))
@@ -377,14 +382,17 @@ pub fn infer(
     let params = proto.params.iter().map(|&t| value_of_type(dex, t));
     for v in recv.into_iter().chain(params) {
         let w = if v.cats & WIDE != 0 { 2 } else { 1 };
-        if r + w > n {
+        if r + w > regs {
             return Err(fail(0, "arguments exceed ins".into()));
         }
         cur[r] = v;
         r += w;
     }
-    if r != n {
+    if r != regs {
         return Err(fail(0, "ins does not match the arguments".into()));
+    }
+    if ctor {
+        cur[regs] = RegType::reference(RefType::UninitThis);
     }
 
     let mut ctx = Ctx {
@@ -452,23 +460,26 @@ pub fn infer(
         // The JVM checks a handler of `invokespecial <init>` on a new instance against the
         // frame after the call, with the object initialized (JVMS §4.10.1.9); dex against
         // the one before. Flowing both leaves the object unusable in the handler.
-        let inits_new = match insn {
+        let inits = match insn {
             Insn::Invoke {
                 kind: InvokeKind::Direct,
                 method,
                 args,
-            } => {
-                dex.strings[dex.methods[*method as usize].name as usize] == b"<init>"
-                    && matches!(cur[args[0] as usize].ref_type, Some(RefType::Uninit(_)))
-            }
-            _ => false,
+            } if dex.strings[dex.methods[*method as usize].name as usize] == b"<init>" => args
+                .first()
+                .and_then(|&r| cur[..regs].get(r as usize)?.ref_type),
+            _ => None,
         };
 
         cur[n] = ctx
-            .step(i, *addr, insn, &mut cur[..n], result)
+            .step(i, *addr, insn, &mut cur[..regs], result)
             .map_err(|m| fail(*addr, m))?;
-        if inits_new {
-            to_handlers(&mut w, &cur);
+        match inits {
+            Some(RefType::Uninit(_)) => to_handlers(&mut w, &cur),
+            Some(RefType::UninitThis) if ctor => {
+                cur[regs] = RegType::reference(RefType::Known(TypeId(class_ty)));
+            }
+            _ => {}
         }
 
         let (targets, cases, falls): (&[Addr], &[(i32, Addr)], bool) = match insn {
@@ -494,6 +505,7 @@ pub fn infer(
     }
     Ok(MethodTypes {
         regs: n,
+        ghost: ctor.then_some(regs as Reg),
         slots: w.slots,
         reached: w.reached,
         table: ctx.table,

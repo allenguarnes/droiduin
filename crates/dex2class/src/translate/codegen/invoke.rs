@@ -1,15 +1,17 @@
-//! Method calls: `invoke-*` (with interface owners for statics, supers and
-//! interface privates, and a direct owner for supers to indirect superinterfaces), `invoke-polymorphic`'s receiver, `invoke-custom` to
+//! Method calls: `invoke-*` (with interface owners for statics, supers and interface
+//! privates, a direct owner for supers to indirect superinterfaces, and the receiver's class
+//! for `Object`'s protected methods), `invoke-polymorphic`'s receiver, `invoke-custom` to
 //! `invokedynamic`, and dex method handles as JVM `CONSTANT_MethodHandle`s.
 //!
 //! Spec references: JVMS §4.4.8 (method handles), §4.7.23 (bootstrap methods),
-//! §6.5 `invokedynamic`; dex `call_site_item` and `method_handle_item`.
+//! §4.10.1.8 (protected access), §6.5 `invokedynamic`; dex `call_site_item` and
+//! `method_handle_item`.
 
 use super::Gen;
 use crate::class::{BootstrapArg, Constant, HandleKind, JStr, MethodHandle as JHandle};
 use crate::desc::internal;
 use crate::dex::*;
-use crate::translate::types::{REF, RegType, cat_of_desc};
+use crate::translate::types::{REF, RefType, RegType, cat_of_desc};
 use crate::translate::{Translator, meta};
 use crate::{Error, Result};
 
@@ -52,6 +54,11 @@ impl Gen<'_, '_> {
             ),
             _ => (m.class, false),
         };
+        let owner = match kind {
+            InvokeKind::Virtual => self.protected_object_owner(pre, args[0], method),
+            _ => None,
+        }
+        .unwrap_or(owner);
         let owner = d.type_desc(owner);
         let (owner, name) = (internal(&owner), d.str(m.name));
         let desc = meta::method_descriptor(d, m.proto)?;
@@ -65,6 +72,36 @@ impl Gen<'_, '_> {
         }
         self.result(i, cat_of_desc(&d.type_desc(p.return_type)));
         Ok(())
+    }
+
+    /// The owner for an `invoke-virtual` of `Object`'s protected `clone()` or `finalize()`
+    /// (R8 rebinds `set.clone()` to `Object.clone`): the receiver's own type, unless it is
+    /// the current class, an array or an interface. Through `Object`, the JVM verifier checks
+    /// protected access and wants a receiver of the current class (JVMS §4.10.1.8); through
+    /// the receiver's class it does not, and resolution finds the same method, usually a
+    /// public override. `None` keeps `Object`.
+    fn protected_object_owner(&self, pre: &[RegType], receiver: Reg, method: u32) -> Option<u32> {
+        let d = self.dex;
+        let m = d.methods[method as usize];
+        let p = &d.protos[m.proto as usize];
+        let name = d.strings[m.name as usize].as_slice();
+        if !p.params.is_empty()
+            || !matches!(name, b"clone" | b"finalize")
+            || d.type_desc(m.class) != "Ljava/lang/Object;"
+        {
+            return None;
+        }
+        let RefType::Known(t) = Self::ref_type(pre, receiver) else {
+            return None;
+        };
+        // Derived ids are array element types, never in `dex.types`: skip them too.
+        let ty = (t.0 < d.types.len() as u32).then_some(t.0)?;
+        let desc = d.type_desc(ty);
+        (desc.starts_with('L')
+            && desc != "Ljava/lang/Object;"
+            && ty != self.def.ty
+            && !self.t.is_interface(ty))
+        .then_some(ty)
     }
 
     /// `invoke-custom` to `invokedynamic`. A call site is `[bootstrap method handle,
@@ -229,8 +266,8 @@ impl Translator<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::dex::{ClassDef, DexBuilder, access};
-    use crate::translate::{NoClassInfo, Translator};
+    use crate::dex::{ClassDef, Code, DexBuilder, Method, access};
+    use crate::translate::{NoClassInfo, Translator, run_on_jvm};
 
     fn def(b: &mut DexBuilder, desc: &str, sup: &str, ifaces: &[&str], flags: u32) -> ClassDef {
         ClassDef {
@@ -292,5 +329,58 @@ mod tests {
         );
         // Not a superinterface at all: unchanged.
         assert_eq!(owner(9, "LU;"), named("LU;", true));
+    }
+
+    #[test]
+    fn object_clone_names_the_receiver_class() {
+        // R8 rebinds `set.clone()` to Object.clone; through Object the verifier would want
+        // a receiver of class Main.
+        let mut b = DexBuilder::default();
+        let set = "Ljava/util/LinkedHashSet;";
+        let obj = "Ljava/lang/Object;";
+        let set_init = b.method(set, "<init>", &[], "V");
+        let add = b.method(set, "add", &[obj], "Z");
+        let clone = b.method(obj, "clone", &[], obj);
+        let println = b.method("Ljava/io/PrintStream;", "println", &[obj], "V");
+        let out = b.field("Ljava/lang/System;", "Ljava/io/PrintStream;", "out");
+        let main = b.method("LMain;", "main", &["[Ljava/lang/String;"], "V");
+        let (set_ty, a) = (b.t(set), b.s("a"));
+        let insns = vec![
+            0x0022,
+            set_ty as u16, // new-instance v0, LinkedHashSet
+            0x1070,
+            set_init as u16,
+            0x0000, // invoke-direct {v0}, LinkedHashSet.<init>()V
+            0x011a,
+            a as u16, // const-string v1, "a"
+            0x206e,
+            add as u16,
+            0x0010, // invoke-virtual {v0, v1}, LinkedHashSet.add
+            0x106e,
+            clone as u16,
+            0x0000, // invoke-virtual {v0}, Object.clone()
+            0x000c, // move-result-object v0
+            0x0162,
+            out as u16, // sget-object v1, System.out
+            0x206e,
+            println as u16,
+            0x0001, // invoke-virtual {v1, v0}, PrintStream.println(Object)
+            0x000e, // return-void
+        ];
+        let mut main_def = def(&mut b, "LMain;", obj, &[], access::PUBLIC);
+        main_def.direct_methods.push(Method {
+            method: main,
+            access: access::PUBLIC | access::STATIC,
+            code: Some(Code {
+                registers: 3,
+                ins: 1,
+                outs: 2,
+                insns,
+                tries: Vec::new(),
+            }),
+            ..Method::default()
+        });
+        b.0.classes = vec![main_def];
+        assert_eq!(run_on_jvm(&b.0, "object_clone", "Main"), "[a]\n");
     }
 }

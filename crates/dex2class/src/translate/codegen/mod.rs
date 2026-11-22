@@ -3,7 +3,8 @@
 //!
 //! - **Locals:** one JVM local per (dex register, category), allocated on first
 //!   use. Parameters are allocated first, in order, so they land in the JVM
-//!   parameter slots (receiver in slot 0).
+//!   parameter slots (receiver in slot 0; in a constructor that reuses the receiver
+//!   register before its super call, slot 0 is the ghost of `MethodTypes::ghost`).
 //! - **Defs** store into every category the value is still valid in at the next
 //!   instruction (from the inferred frames), so ambiguous constants get a typed
 //!   copy per category. **Uses** load the category the consumer needs. A use
@@ -141,7 +142,7 @@ impl Body<'_> {
             types: self.types,
             index,
             labels,
-            locals: Locals::new(code.registers),
+            locals: Locals::new(self.types.regs()),
             c,
             ret: cat_of_desc(&dex.type_desc(proto.return_type)),
             ret_ty: proto.return_type,
@@ -159,16 +160,25 @@ impl Body<'_> {
                 p.range.clone()
             }
             None => {
-                // Parameters first: they take the JVM parameter slots in order.
-                let mut r = code.registers - code.ins;
+                // Parameters first: they take the JVM parameter slots in order. A
+                // constructor's ghost takes the receiver's slot, and the receiver register
+                // a copy, when the dex overwrites it while `this` is uninitialized.
+                let recv = code.registers - code.ins;
+                let ghost = self.types.ghost();
+                let mut r = recv;
                 if self.method.access & access::STATIC == 0 {
-                    g.locals.slot(r, REF);
+                    g.locals.slot(ghost.unwrap_or(r), REF);
                     r += 1;
                 }
                 for &t in &proto.params {
                     let cat = cat_of_desc(&dex.type_desc(t));
                     g.locals.slot(r, cat);
                     r += width(cat);
+                }
+                if ghost.is_some() {
+                    g.c.load(JType::Ref, 0);
+                    let s = g.locals.slot(recv, REF);
+                    g.c.store(JType::Ref, s);
                 }
                 0..insns.len()
             }

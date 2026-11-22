@@ -28,9 +28,9 @@ pub(super) struct Locals {
 }
 
 impl Locals {
-    pub(super) fn new(registers: u16) -> Self {
+    pub(super) fn new(registers: usize) -> Self {
         Locals {
-            slots: vec![u16::MAX; registers as usize * 5],
+            slots: vec![u16::MAX; registers * 5],
             next: 0,
         }
     }
@@ -293,5 +293,125 @@ mod tests {
                 Top
             ]
         );
+    }
+
+    #[test]
+    fn constructor_keeps_uninitialized_this_when_the_receiver_register_is_reused() {
+        // R8 output: a `synchronized` block inlined before the super call, whose handler
+        // reuses the receiver register for the exception. The JVM keeps flagThisUninit on
+        // the handler path, so the merged frame needs `this` in some local.
+        use crate::dex::{ClassDef, Code, DexBuilder, Field, Method, Try, access};
+        let mut b = DexBuilder::default();
+        let obj = "Ljava/lang/Object;";
+        let lock = b.field("LT;", obj, "lock");
+        let count = b.field("LT;", "I", "count");
+        let n = b.field("LT;", "I", "n");
+        let obj_init = b.method(obj, "<init>", &[], "V");
+        let t_init = b.method("LT;", "<init>", &[], "V");
+        let println = b.method("Ljava/io/PrintStream;", "println", &["I"], "V");
+        let out = b.field("Ljava/lang/System;", "Ljava/io/PrintStream;", "out");
+        let main = b.method("LMain;", "main", &["[Ljava/lang/String;"], "V");
+        let (obj_ty, t_ty) = (b.t(obj), b.t("LT;"));
+        let ctor = vec![
+            0x0062,
+            lock as u16, // 0000 sget-object v0, T.lock
+            0x001d,      // 0002 monitor-enter v0
+            0x0160,
+            count as u16, // 0003 sget v1, T.count
+            0x01d8,
+            0x0101, // 0005 add-int/lit8 v1, v1, 1
+            0x0167,
+            count as u16, // 0007 sput v1, T.count
+            0x001e,       // 0009 monitor-exit v0
+            0x1070,
+            obj_init as u16,
+            0x0002, // 000a invoke-direct {v2}, Object.<init>()V
+            0x2159,
+            n as u16, // 000d iput v1, v2, T.n
+            0x000e,   // 000f return-void
+            0x020d,   // 0010 move-exception v2
+            0x001e,   // 0011 monitor-exit v0
+            0x0227,   // 0012 throw v2
+        ];
+        let main_insns = vec![
+            0x0022,
+            obj_ty as u16, // new-instance v0, Object
+            0x1070,
+            obj_init as u16,
+            0x0000, // invoke-direct {v0}, Object.<init>()V
+            0x0069,
+            lock as u16, // sput-object v0, T.lock
+            0x0022,
+            t_ty as u16, // new-instance v0, T
+            0x1070,
+            t_init as u16,
+            0x0000, // invoke-direct {v0}, T.<init>()V
+            0x0022,
+            t_ty as u16, // new-instance v0, T
+            0x1070,
+            t_init as u16,
+            0x0000, // invoke-direct {v0}, T.<init>()V
+            0x0052,
+            n as u16, // iget v0, v0, T.n
+            0x0162,
+            out as u16, // sget-object v1, System.out
+            0x206e,
+            println as u16,
+            0x0001, // invoke-virtual {v1, v0}, PrintStream.println(I)
+            0x000e, // return-void
+        ];
+        let code = |registers, ins, insns, tries| {
+            Some(Code {
+                registers,
+                ins,
+                outs: 2,
+                insns,
+                tries,
+            })
+        };
+        let field = |field, static_| Field {
+            field,
+            access: access::PUBLIC | if static_ { access::STATIC } else { 0 },
+            ..Field::default()
+        };
+        let t_def = ClassDef {
+            ty: t_ty,
+            access: access::PUBLIC,
+            superclass: Some(obj_ty),
+            static_fields: vec![field(lock, true), field(count, true)],
+            instance_fields: vec![field(n, false)],
+            direct_methods: vec![Method {
+                method: t_init,
+                access: access::PUBLIC,
+                code: code(
+                    3,
+                    1,
+                    ctor,
+                    vec![Try {
+                        start: 3,
+                        end: 9,
+                        catches: Vec::new(),
+                        catch_all: Some(0x10),
+                    }],
+                ),
+                ..Method::default()
+            }],
+            ..ClassDef::default()
+        };
+        let main_def = ClassDef {
+            ty: b.t("LMain;"),
+            access: access::PUBLIC,
+            superclass: Some(obj_ty),
+            direct_methods: vec![Method {
+                method: main,
+                access: access::PUBLIC | access::STATIC,
+                code: code(3, 1, main_insns, Vec::new()),
+                ..Method::default()
+            }],
+            ..ClassDef::default()
+        };
+        b.0.classes = vec![t_def, main_def];
+        let out = crate::translate::run_on_jvm(&b.0, "uninit_this_reused", "Main");
+        assert_eq!(out, "2\n");
     }
 }

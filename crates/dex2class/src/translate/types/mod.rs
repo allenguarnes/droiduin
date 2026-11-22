@@ -225,7 +225,14 @@ impl TypeTable {
 /// Inferred register types of one method.
 #[derive(Debug, Clone)]
 pub struct MethodTypes {
+    /// Registers per frame: the dex ones, plus the ghost in constructors.
     regs: usize,
+    /// In a constructor, the register past the dex ones that stands for the JVM's local 0:
+    /// `UninitThis` until the `<init>` call on `this`, then the class. The JVM keeps
+    /// `flagThisUninit` (JVMS §4.10.1.4) until that call even when the dex overwrites every
+    /// copy of the receiver (a `move-exception` into it in a handler before the super call),
+    /// and a frame can carry the flag only through a local holding `uninitializedThis`.
+    ghost: Option<Reg>,
     /// Pre-frames, `regs + 1` slots per instruction; the last slot is the pending
     /// `move-result` value (cats 0 = none), set only after invokes and `filled-new-array`.
     slots: Vec<RegType>,
@@ -243,7 +250,23 @@ impl MethodTypes {
         self.reached.is_empty()
     }
 
-    /// Register types before instruction `i`; `None` when unreachable.
+    /// Registers per frame: the dex ones, plus the ghost in constructors.
+    pub fn regs(&self) -> usize {
+        self.regs
+    }
+
+    /// The constructor's ghost register, when the JVM's local 0 must stay its own: some
+    /// reached frame has `this` uninitialized in the ghost but in no dex register.
+    pub fn ghost(&self) -> Option<Reg> {
+        let g = self.ghost?;
+        let uninit = |v: &RegType| v.ref_type == Some(RefType::UninitThis);
+        (0..self.len())
+            .filter_map(|i| self.frame(i))
+            .any(|f| uninit(&f[g as usize]) && !f[..g as usize].iter().any(uninit))
+            .then_some(g)
+    }
+
+    /// Register types before instruction `i`, the ghost included; `None` when unreachable.
     pub fn frame(&self, i: usize) -> Option<&[RegType]> {
         let w = self.regs + 1;
         self.reached

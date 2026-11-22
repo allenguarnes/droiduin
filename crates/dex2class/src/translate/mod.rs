@@ -166,3 +166,32 @@ impl<'a> Translator<'a> {
             .map(|&(_, i)| &self.dex.classes[i as usize])
     }
 }
+
+/// Test-only: translates every class of `dex` into `target/dex2class-tests/<name>/`, runs
+/// class `main` there with every class verified, and returns its stdout.
+#[cfg(test)]
+pub(crate) fn run_on_jvm(dex: &Dex, name: &str, main: &str) -> String {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/dex2class-tests")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let t = Translator::new(dex, &NoClassInfo);
+    for i in 0..dex.classes.len() {
+        let (class, bytes) = t.translate_class(i).unwrap();
+        std::fs::write(dir.join(format!("{class}.class")), bytes).unwrap();
+    }
+    let out = std::process::Command::new("java")
+        .args(["-Xverify:all", "-cp"])
+        .arg(&dir)
+        .arg(main)
+        .output()
+        .expect("java on PATH");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "java {main} failed:\n{}\n{stdout}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    stdout
+}
