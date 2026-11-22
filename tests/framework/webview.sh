@@ -1,0 +1,156 @@
+#!/bin/sh
+# End-to-end WebView test with the WebView test APK (tests/apks/webview), in two phases.
+#
+# 1. Without the CEF component (always; no network, no CEF): headless at density 2 with a
+#    snapshot, in a fresh prefix. The WebView draws its placeholder (#eeeeee), logs that the
+#    component is missing, and the app's own tap on it goes through the hub launcher, which
+#    does not start the hub in a headless run. No crash, no NotImplemented.
+# 2. With real CEF (opt-in): only when a component is cached at target/cef-cache/component/
+#    <version>/; pass --fetch to download CEF's newest stable Linux minimal build once into
+#    target/cef-cache (about 340 MB, checked against the index's SHA-1). Runs the app inside a
+#    headless cage through tools/wl-inject (1280x720, density 1) with a private D-Bus bus
+#    (tests/hub/bus.conf) and DROIDUIN_AUDIO=null: the page's red box (expect-pixel), a click
+#    on its link reaching shouldOverrideUrlLoading with a gesture, evaluateJavascript("6*7")
+#    returning 42, and typing into its <input> (the page sets its title to what was typed).
+#    The page is local (a data: URL); the link's navigation is cancelled.
+set -eu
+cd "$(dirname "$0")/../.."
+# Settings from the store only, never from the desktop running the test.
+export DROIDUIN_HOST=none
+fetch=
+[ "${1:-}" = "--fetch" ] && fetch=1
+sh framework/build.sh > /dev/null
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+[ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
+sh tests/apks/webview/build.sh > /dev/null
+cargo build -q -p droiduin -p wl-inject -p webview
+apk=tests/apks/webview/build/webview.apk
+
+root=target/framework-tests/webview
+rm -rf "$root" && mkdir -p "$root"
+
+# fail <what> <log>
+fail() {
+    echo "FAIL: $1; app log:" >&2
+    grep -v '\[INFO\]' "$2" >&2 || true
+    exit 1
+}
+# check <log> <what> <regex>
+check() {
+    grep -q "$3" "$1" || fail "$2: no line matches $3" "$1"
+}
+
+# Phase 1: no component.
+log=$root/placeholder.log
+DROIDUIN_ROOT=$root/empty timeout 120 target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=2 -J-Dwebtest.tap=1 \
+    -J-Ddroiduin.hub=/nonexistent/droiduin-hub "-J-Ddroiduin.snapshot=$PWD/$root/placeholder.png" \
+    "$apk" > "$log" 2>&1 || fail "droiduin run exited nonzero" "$log"
+check "$log" "missing component" '^W/WebView: The WebView component is not installed; showing a placeholder$'
+check "$log" "tap" '^I/WebView: Opening the hub.s Components page$'
+check "$log" "hub launcher" '^I/HostIntents: Opening hub page components with /nonexistent/droiduin-hub$'
+check "$log" "headless" '^I/HostIntents: Headless: not running /nonexistent/droiduin-hub --page components$'
+if grep -q -e 'Exception' -e 'NotImplemented' -e 'FATAL' "$log"; then
+    fail "an exception was logged" "$log"
+fi
+cat > "$root/Probe.java" <<'EOF'
+import java.io.File;
+import javax.imageio.ImageIO;
+
+public class Probe {
+    public static void main(String[] a) throws Exception {
+        var img = ImageIO.read(new File(a[0]));
+        int got = img.getRGB(Integer.parseInt(a[1]), Integer.parseInt(a[2]));
+        if (got != (int) Long.parseLong(a[3].substring(1), 16)) {
+            System.err.printf("FAIL: %s (%s,%s) is #%08x, want %s%n", a[0], a[1], a[2], got, a[3]);
+            System.exit(1);
+        }
+    }
+}
+EOF
+java "$root/Probe.java" "$root/placeholder.png" 4 4 "#ffeeeeee"
+echo "ok: placeholder"
+
+# Phase 2: real CEF.
+cache=target/cef-cache
+if [ -n "$fetch" ] && ! ls "$cache"/component/*/libcef.so > /dev/null 2>&1; then
+    mkdir -p "$cache"
+    curl -sSfL -o "$cache/index.json" "${DROIDUIN_CEF_INDEX:-https://cef-builds.spotifycdn.com/index.json}"
+    # name, sha1 and version of the newest stable linux64 minimal build.
+    set -- $(python3 -I -c '
+import json, sys
+v = [x for x in json.load(open(sys.argv[1]))["linux64"]["versions"] if x["channel"] == "stable"]
+key = lambda x: tuple(int(n) for n in x["cef_version"].split("+")[0].split("."))
+b = max(v, key=key)
+f = [f for f in b["files"] if f["type"] == "minimal"][0]
+print(f["name"], f["sha1"], b["cef_version"])' "$cache/index.json")
+    name=$1 sha1=$2 version=$3
+    curl -sSfL -o "$cache/$name" "https://cef-builds.spotifycdn.com/$(echo "$name" | sed 's/+/%2B/g')"
+    echo "$sha1  $cache/$name" | sha1sum -c --quiet
+    rm -rf "$cache/extract" && mkdir -p "$cache/extract" "$cache/component"
+    tar -xjf "$cache/$name" -C "$cache/extract"
+    dir="$cache/component/$version"
+    mkdir -p "$dir"
+    cp -r "$cache"/extract/*/Release/* "$cache"/extract/*/Resources/* "$dir/"
+    rm -rf "$cache/extract"
+    strip --strip-debug "$dir/libcef.so" 2> /dev/null || true
+fi
+component=$(ls -d "$cache"/component/*/ 2> /dev/null | head -1)
+if [ -z "$component" ] || [ ! -f "$component/libcef.so" ]; then
+    echo "skip: no CEF component in $cache/component (pass --fetch to download one)"
+    exit 0
+fi
+command -v cage > /dev/null || { echo "skip: cage not installed"; exit 0; }
+version=$(basename "$component")
+target/debug/droiduin-webview --check "$component" > /dev/null
+
+prefix=$PWD/$root/prefix
+mkdir -p "$prefix/components/cef"
+ln -s "$PWD/$component" "$prefix/components/cef/$version"
+echo "$version" > "$prefix/components/cef/current"
+
+pids=
+trap 'kill $pids 2> /dev/null || true' EXIT
+dbus-daemon --config-file=tests/hub/bus.conf --nofork --print-address=3 3> "$root/bus" &
+pids="$pids $!"
+i=0
+until grep -q unix: "$root/bus" 2> /dev/null; do
+    i=$((i + 1))
+    [ $i -lt 100 ] || { echo "FAIL: no private D-Bus bus" >&2; exit 1; }
+    sleep 0.05
+done
+bus=$(head -1 "$root/bus")
+
+# The page (CSS px = px at density 1, the WebView fills the window): red box at (0,0)-(100,100),
+# link text at y 120..160, input at y 200..240.
+log=$root/cef.log
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: js 42$" 60000
+wait 300
+expect-pixel 50 50 #ff0000 4
+expect-pixel 200 50 #ffffff 4
+screenshot target/framework-tests/webview/page.png
+click 40 140
+wait-log "^D/WebTest: override https://example.invalid/next main=true gesture=true$" 10000
+click 100 220
+wait 200
+type "hi"
+wait-log "^D/WebTest: title typed:hi$" 10000
+key Escape
+wait-exit 15000
+EOF
+DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 "$apk" ||
+    fail "wl-inject failed" "$log"
+check "$log" "page finished" '^D/WebTest: finished data progress=100$'
+check "$log" "console" '^D/WebTest: console script ran$'
+# The helper (and its Chromium children) exit with the app: none runs on this test's profile.
+i=0
+while pgrep -f "$prefix/data/data/com.example.webview/app_webview" > /dev/null; do
+    i=$((i + 1))
+    [ $i -lt 100 ] || fail "droiduin-webview outlived the app" "$log"
+    sleep 0.1
+done
+grep -e '^I/WebView: ' "$log" | sed 's/^/  /'
+echo "ok: webview with CEF $version"
