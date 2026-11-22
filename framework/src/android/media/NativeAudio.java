@@ -98,4 +98,12 @@ final class NativeAudio {
     }
 
     static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
+
+    private static final java.util.concurrent.atomic.AtomicInteger SESSION_IDS =
+            new java.util.concurrent.atomic.AtomicInteger(1);
+
+    /** A process-unique audio session id (AudioManager.generateAudioSessionId). */
+    static int newSessionId() {
+        return SESSION_IDS.getAndIncrement();
+    }
 }

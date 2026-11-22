@@ -182,7 +182,7 @@ public class AudioManager {
         throw new droiduin.NotImplemented("android.media.AudioManager#dispatchMediaKeyEvent(android.view.KeyEvent)");
     }
     public int generateAudioSessionId() {
-        throw new droiduin.NotImplemented("android.media.AudioManager#generateAudioSessionId()");
+        return NativeAudio.newSessionId();
     }
     public java.util.List<android.media.AudioPlaybackConfiguration> getActivePlaybackConfigurations() {
         throw new droiduin.NotImplemented("android.media.AudioManager#getActivePlaybackConfigurations()");
@@ -319,10 +319,10 @@ public class AudioManager {
         throw new droiduin.NotImplemented("android.media.AudioManager#loadSoundEffects()");
     }
     public void playSoundEffect(int p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#playSoundEffect(int)");
+        // Sound effects are off, as with touch sounds disabled.
     }
     public void playSoundEffect(int p0, float p1) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#playSoundEffect(int,float)");
+        // Sound effects are off, as with touch sounds disabled.
     }
     public void registerAudioDeviceCallback(android.media.AudioDeviceCallback p0, android.os.Handler p1) {
         // No devices ever come or go.

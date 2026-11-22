@@ -50,15 +50,13 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
     private static final int ERROR = 8;
     private static final int END = 9;
     private static final int PUMP_FRAMES = 4096;
-    private static final java.util.concurrent.atomic.AtomicInteger SESSION_IDS =
-            new java.util.concurrent.atomic.AtomicInteger(1);
 
     private final Object mLock = new Object();
     private final android.os.Handler mHandler;
     private int mState = IDLE;
     private Session mSession;
     private AudioAttributes mAttributes;
-    private int mAudioSessionId = SESSION_IDS.getAndIncrement();
+    private int mAudioSessionId = NativeAudio.newSessionId();
     private boolean mLooping;
     private float mVolumeLeft = 1f;
     private float mVolumeRight = 1f;

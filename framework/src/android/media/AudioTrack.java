@@ -36,9 +36,6 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
     // PCM_8 is widened to 16-bit on write; 24/32-bit integer PCM and compressed encodings are
     // rejected. Marker and periodic notifications poll the head position on the listener's
     // handler while playing.
-    private static final java.util.concurrent.atomic.AtomicInteger SESSION_IDS =
-            new java.util.concurrent.atomic.AtomicInteger(1);
-
     private final Object mWriteLock = new Object();
     private final NativeAudio.StreamRef mRef;
     private final AudioAttributes mAttributes;
@@ -129,7 +126,7 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         mAttributes = attributes;
         mFormat = new AudioFormat.Builder(format).setEncoding(encoding).setSampleRate(rate).build();
         mMode = mode;
-        mSessionId = sessionId > 0 ? sessionId : SESSION_IDS.getAndIncrement();
+        mSessionId = sessionId > 0 ? sessionId : NativeAudio.newSessionId();
         mStreamType = AudioAttributes.toLegacyStreamType(attributes);
         mSampleRate = rate;
         mChannelCount = channels;
@@ -498,7 +495,7 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         throw new droiduin.NotImplemented("android.media.AudioTrack#setDualMonoMode(int)");
     }
     public void setLogSessionId(android.media.metrics.LogSessionId p0) {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#setLogSessionId(android.media.metrics.LogSessionId)");
+        // Playback metrics are not collected.
     }
     public int setLoopPoints(int p0, int p1, int p2) {
         synchronized (this) {
@@ -721,9 +718,13 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         private int mMode = MODE_STREAM;
         private int mSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE;
         private int mPerformanceMode = PERFORMANCE_MODE_NONE;
+        private boolean mOffload;
         public Builder() {
         }
         public android.media.AudioTrack build() throws java.lang.UnsupportedOperationException {
+            if (mOffload) {
+                throw new UnsupportedOperationException("Offloaded playback is not supported");
+            }
             AudioAttributes attributes = mAttributes != null ? mAttributes
                     : new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build();
             AudioFormat format = mFormat != null ? mFormat : new AudioFormat.Builder()
@@ -774,7 +775,8 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
             throw new droiduin.NotImplemented("android.media.AudioTrack.Builder#setEncapsulationMode(int)");
         }
         public android.media.AudioTrack.Builder setOffloadedPlayback(boolean p0) {
-            throw new droiduin.NotImplemented("android.media.AudioTrack.Builder#setOffloadedPlayback(boolean)");
+            mOffload = p0;
+            return this;
         }
         public android.media.AudioTrack.Builder setPerformanceMode(int p0) {
             if (p0 < PERFORMANCE_MODE_NONE || p0 > PERFORMANCE_MODE_POWER_SAVING) {
