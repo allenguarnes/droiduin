@@ -12,6 +12,8 @@
 #     grid cells (plain, tinted, spanning two and four columns) and the gaps between them.
 set -eu
 cd "$(dirname "$0")/../.."
+# Settings from the store only, never from the desktop running the test.
+export DROIDUIN_HOST=none
 fw=target/framework
 [ -f "$fw/framework.jar" ] || sh framework/build.sh
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null

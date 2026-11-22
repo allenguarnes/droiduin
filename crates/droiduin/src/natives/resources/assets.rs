@@ -19,6 +19,8 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
 use apk::{Config, ResolvedBag, ResourceTable};
 use zip::ZipArchive;
 
+use super::palette::{self, Overrides};
+
 /// The APKs of one AssetManager and their resource table.
 pub(crate) struct Assets {
     /// Borrows `apks[*].arsc`: must be declared (and so dropped) before `apks`.
@@ -44,6 +46,10 @@ pub(crate) struct Tables {
     generation: u64,
     /// Parent-merged style bags (AOSP `cached_bags_`); `None` caches a miss.
     bags: Mutex<HashMap<u32, Option<Arc<ResolvedBag>>>>,
+    /// Material You colors replacing framework-res values ([`palette`]).
+    overrides: Option<Overrides>,
+    /// The [`palette::generation`] `overrides` belongs to.
+    overrides_generation: u64,
 }
 
 impl Assets {
@@ -83,12 +89,30 @@ impl Assets {
                 table,
                 generation: 0,
                 bags: Mutex::new(HashMap::new()),
+                overrides: None,
+                overrides_generation: 0,
             }),
             apks,
         })
     }
 
+    /// The tables, after picking up a palette change: like a configuration change, it
+    /// invalidates the themes and bag caches.
     pub fn tables(&self) -> RwLockReadGuard<'_, Tables> {
+        let t = self.tables.read().unwrap_or_else(|e| e.into_inner());
+        let generation = palette::generation();
+        if t.overrides_generation == generation {
+            return t;
+        }
+        drop(t);
+        let mut t = self.tables.write().unwrap_or_else(|e| e.into_inner());
+        if t.overrides_generation != generation {
+            t.overrides = palette::overrides(&t.table);
+            t.overrides_generation = generation;
+            t.generation += 1;
+            t.bags.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+        drop(t);
         self.tables.read().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -152,6 +176,11 @@ impl Tables {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// The Material You color replacing framework-res color `resid`, if any.
+    pub fn color_override(&self, resid: u32) -> Option<u32> {
+        palette::lookup(self.overrides.as_deref()?, resid)
     }
 
     /// Style bag `id` with its parents merged, cached until the next

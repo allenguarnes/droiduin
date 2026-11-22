@@ -1361,6 +1361,7 @@ dependencies = [
  "libloading 0.9.1",
  "libsqlite3-sys",
  "rustix",
+ "settings",
  "skia-safe",
  "smithay-client-toolkit",
  "wayland-client",

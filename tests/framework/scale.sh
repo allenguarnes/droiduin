@@ -10,6 +10,8 @@
 # then drops to 1: a density change, so the Activity relaunches and draws at density 1.
 set -eu
 cd "$(dirname "$0")/../.."
+# Settings from the store only, never from the desktop running the test.
+export DROIDUIN_HOST=none
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/interactive/build.sh > /dev/null

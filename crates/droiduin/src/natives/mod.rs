@@ -5,6 +5,7 @@ mod display;
 mod graphics;
 mod message_queue;
 mod resources;
+mod settings;
 mod sqlite;
 
 use std::{ffi::c_void, ptr};
@@ -17,6 +18,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     graphics::register(env)?;
     message_queue::register(env)?;
     resources::register(env)?;
+    settings::register(env)?;
     sqlite::register(env)?;
     env.register_native_methods(
         "droiduin/Native",

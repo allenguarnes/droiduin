@@ -6,9 +6,10 @@
 //! the window's next `wl_surface.frame` and applies viewport/buffer scale right before its
 //! commit, so surface state always matches the buffer it ships with.
 //!
-//! Backends, chosen once on the render thread (`DROIDUIN_RENDERER=vulkan|gl|raster`, default
-//! auto = Vulkan, then GL, then raster): [`vulkan`] (Ganesh on `VK_KHR_wayland_surface`),
-//! [`gl`] (Ganesh on GLES 3 over EGL/`wl_egl_window`), [`raster`] (`wl_shm`). Auto skips
+//! Backends, chosen once on the render thread (`DROIDUIN_RENDERER=vulkan|gl|raster`, else the
+//! `droiduin.renderer` setting; default auto = Vulkan, then GL, then raster): [`vulkan`]
+//! (Ganesh on `VK_KHR_wayland_surface`), [`gl`] (Ganesh on GLES 3 over EGL/`wl_egl_window`),
+//! [`raster`] (`wl_shm`). Auto skips
 //! straight to raster when the compositor takes no GPU buffers (no `zwp_linux_dmabuf_v1` or
 //! `wl_drm`, e.g. a pixman-rendered headless compositor): there, loading the GPU drivers costs
 //! hundreds of ms only to fail at present or land on a software rasterizer. A backend that
@@ -287,9 +288,12 @@ impl Ctx {
         }
     }
 
-    /// Backends to try, from `DROIDUIN_RENDERER`.
+    /// Backends to try, from `DROIDUIN_RENDERER` (an override), else the
+    /// `droiduin.renderer` setting.
     fn kinds(&self) -> &'static [Kind] {
-        let env = std::env::var("DROIDUIN_RENDERER").ok();
+        let env = std::env::var("DROIDUIN_RENDERER")
+            .ok()
+            .or_else(|| crate::live_settings::renderer().map(str::to_owned));
         let kinds = order(env.as_deref(), self.gpu_buffers).unwrap_or_else(|()| {
             eprintln!("droiduin: unknown DROIDUIN_RENDERER={env:?}; using auto");
             order(None, self.gpu_buffers).unwrap()

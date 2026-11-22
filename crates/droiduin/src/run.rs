@@ -7,6 +7,9 @@
 //! (for development) with its translation cached in the same app dir. Either way the VM
 //! maps the app's AppCDS archive (`data/app/<pkg>/app.jsa`), which the first run creates
 //! when the VM exits.
+//!
+//! The settings (`live_settings`) resolve on their own thread while the VM starts; the
+//! launcher waits for them only before handing over to the framework.
 
 use std::{
     fs,
@@ -19,6 +22,7 @@ use jni::{JNIEnv, JavaVM, objects::JValue};
 use crate::{
     Result, USAGE, exec, jvm,
     jvm::JvmClassInfo,
+    live_settings,
     manifest::{self, Manifest},
     packages,
     prefix::Prefix,
@@ -69,6 +73,7 @@ pub fn run(args: &[String]) -> Result<()> {
         return Err(USAGE.into());
     };
     let prefix = Prefix::from_env()?;
+    let settings = live_settings::start(&prefix.root);
     let framework = prefix.framework_dir(vm_args.framework.as_deref())?;
     let apk = resolve_target(&prefix, target)?;
     let manifest = Manifest::read(&apk)?;
@@ -109,6 +114,16 @@ pub fn run(args: &[String]) -> Result<()> {
         if cached { "cached" } else { "cold" },
     );
 
+    let t0 = Instant::now();
+    let settings_took = settings
+        .join()
+        .map_err(|_| "the settings thread panicked")?;
+    eprintln!(
+        "I/droiduin: settings {} us (waited {} us)",
+        settings_took.as_micros(),
+        t0.elapsed().as_micros()
+    );
+
     let launcher_args = [
         manifest.package,
         manifest.activity,
@@ -121,6 +136,7 @@ pub fn run(args: &[String]) -> Result<()> {
     ];
     let launcher_args: Vec<&String> = launcher_args.iter().collect();
     let mut env = vm.get_env()?;
+    live_settings::attach_vm(env.get_java_vm()?);
     exec::run_main(&mut env, LAUNCHER_CLASS, &launcher_args)?;
     exit_vm(&mut env)
 }

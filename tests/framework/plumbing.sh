@@ -7,6 +7,8 @@
 # priorities, abort, result receivers, unregister).
 set -eu
 cd "$(dirname "$0")/../.."
+# Settings from the store only, never from the desktop running the test.
+export DROIDUIN_HOST=none
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/plumbing/build.sh > /dev/null

@@ -137,6 +137,18 @@ impl Effective {
     }
 }
 
+/// Every key [`Effective::lookup`] derives from typed settings.
+pub(crate) const DERIVED: [(Namespace, &str); 8] = [
+    store::ANIMATOR_DURATION_SCALE,
+    store::TRANSITION_ANIMATION_SCALE,
+    store::WINDOW_ANIMATION_SCALE,
+    store::FONT_SCALE,
+    store::TIME_12_24,
+    UI_NIGHT_MODE,
+    CONTRAST_LEVEL,
+    SYSTEM_LOCALES,
+];
+
 /// Android keys that report effective values without a typed store key of their own.
 const UI_NIGHT_MODE: (Namespace, &str) = (Namespace::Secure, "ui_night_mode");
 const CONTRAST_LEVEL: (Namespace, &str) = (Namespace::Secure, "contrast_level");

@@ -8,6 +8,8 @@
 # inflate and measure/layout timings.
 set -eu
 cd "$(dirname "$0")/../.."
+# Settings from the store only, never from the desktop running the test.
+export DROIDUIN_HOST=none
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null

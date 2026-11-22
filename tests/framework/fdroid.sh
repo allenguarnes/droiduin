@@ -13,6 +13,8 @@
 # closes the app.
 set -eu
 cd "$(dirname "$0")/../.."
+# Settings from the store only, never from the desktop running the test.
+export DROIDUIN_HOST=none
 apk=target/apks/opencalc.apk
 url=https://f-droid.org/repo/com.darkempire78.opencalculator_53.apk
 sha=2642613868a8a80f0ce963a4863bc153e7281b97b3bbdf36ca92a99dded7134a

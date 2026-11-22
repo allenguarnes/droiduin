@@ -5,6 +5,7 @@ mod display;
 mod exec;
 mod install;
 mod jvm;
+mod live_settings;
 mod manifest;
 mod natives;
 mod packages;

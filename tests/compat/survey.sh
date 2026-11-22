@@ -21,6 +21,8 @@
 # usage: tests/compat/survey.sh [--timeout <s>] [<package>...]   (default: every app, 60 s)
 set -eu
 cd "$(dirname "$0")/../.."
+# Settings from the store only, never from the desktop running the test.
+export DROIDUIN_HOST=none
 timeout=60
 if [ "${1:-}" = "--timeout" ]; then timeout=$2; shift 2; fi
 only=" $* "

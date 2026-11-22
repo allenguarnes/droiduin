@@ -7,6 +7,8 @@
 # multi-window scan. Timings (D/SqlitePerf) are printed, not compared.
 set -eu
 cd "$(dirname "$0")/../.."
+# Settings from the store only, never from the desktop running the test.
+export DROIDUIN_HOST=none
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 sh tests/apks/sqlite/build.sh > /dev/null
 cargo build -q

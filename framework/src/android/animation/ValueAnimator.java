@@ -83,7 +83,8 @@ public class ValueAnimator extends Animator implements AnimationHandler.Animatio
 
     /**
      * The global animator duration scale at startup: the {@code droiduin.animator_duration_scale}
-     * system property (Android's {@code animator_duration_scale} setting), else 1.
+     * system property (an override, for tests), else the {@code animator_duration_scale}
+     * setting ({@link droiduin.settings.SystemSettings}, which also applies later changes).
      */
     private static float initialDurationScale() {
         final String value = System.getProperty("droiduin.animator_duration_scale");
@@ -94,10 +95,10 @@ public class ValueAnimator extends Animator implements AnimationHandler.Animatio
                     return scale;
                 }
             } catch (NumberFormatException e) {
-                // Fall back to the default.
+                // Fall back to the setting.
             }
         }
-        return 1.0f;
+        return droiduin.settings.SystemSettings.animatorDurationScale();
     }
 
     private static final ArrayList<WeakReference<DurationScaleChangeListener>>

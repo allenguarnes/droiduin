@@ -5,8 +5,9 @@ import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.util.DisplayMetrics;
 
+import droiduin.settings.SystemSettings;
+
 import java.io.IOException;
-import java.util.Locale;
 
 /** Builds an app's {@link Resources}: framework-res (package 0x01) plus the app APK (0x7f). */
 public final class AppResources {
@@ -14,7 +15,7 @@ public final class AppResources {
 
     /**
      * Loads {@code frameworkResPath} and {@code apkPath} and configures them
-     * for a display with {@code metrics} (density, size) and the default locale.
+     * for a display with {@code metrics} (density, size) and the user's settings.
      */
     public static Resources load(String apkPath, String frameworkResPath, DisplayMetrics metrics)
             throws IOException {
@@ -35,7 +36,10 @@ public final class AppResources {
                 configuration(metrics));
     }
 
-    /** The device configuration of a desktop window with {@code metrics}. */
+    /**
+     * The device configuration of a desktop window with {@code metrics} and the user's
+     * settings (night mode, font scale, locales).
+     */
     public static Configuration configuration(DisplayMetrics metrics) {
         Configuration c = new Configuration();
         c.densityDpi = metrics.densityDpi;
@@ -51,10 +55,11 @@ public final class AppResources {
         c.hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_NO;
         c.navigation = Configuration.NAVIGATION_NONAV;
         c.navigationHidden = Configuration.NAVIGATIONHIDDEN_YES;
-        c.uiMode = Configuration.UI_MODE_TYPE_NORMAL | Configuration.UI_MODE_NIGHT_NO;
+        c.uiMode = Configuration.UI_MODE_TYPE_NORMAL | SystemSettings.uiModeNight();
+        c.fontScale = SystemSettings.fontScale();
         c.screenLayout = screenSize(c.screenWidthDp, c.screenHeightDp)
                 | Configuration.SCREENLAYOUT_ROUND_NO;
-        c.setLocale(Locale.getDefault());
+        c.setLocales(SystemSettings.locales());
         return c;
     }
 

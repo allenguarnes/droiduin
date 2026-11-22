@@ -82,13 +82,14 @@ pub(crate) fn dp_to_logical(dp: u32, factor: f32) -> u32 {
     ((dp as f32 * factor).round() as u32).max(1)
 }
 
-/// User density factor from `DROIDUIN_DENSITY_FACTOR` (default 1.0, invalid or
-/// non-positive values ignored).
+/// User density factor: `DROIDUIN_DENSITY_FACTOR` (an override; invalid or non-positive
+/// values ignored), else the `droiduin.density_factor` setting, else 1.0.
 pub(crate) fn user_factor() -> f32 {
     std::env::var("DROIDUIN_DENSITY_FACTOR")
         .ok()
         .and_then(|v| v.parse::<f32>().ok())
         .filter(|f| f.is_finite() && *f > 0.0)
+        .or_else(crate::live_settings::density_factor)
         .unwrap_or(1.0)
 }
 

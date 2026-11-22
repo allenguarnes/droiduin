@@ -21,7 +21,13 @@ use rustix::{
     fs::inotify::{self, CreateFlags, WatchFlags},
 };
 
-use crate::{dbus::Connection, effective::Effective, host, host::Host, store::Store};
+use crate::{
+    dbus::Connection,
+    effective::{self, Effective},
+    host,
+    host::Host,
+    store::{Namespace, Store},
+};
 
 /// Changes arriving within this window are applied together (a desktop theme switch sends
 /// several portal signals).
@@ -39,6 +45,29 @@ impl Snapshot {
     /// Reads the store at `store_path` and the host, once.
     pub fn load(store_path: &Path) -> io::Result<Snapshot> {
         Ok(Snapshot::build(Store::load(store_path)?, Host::detect()))
+    }
+
+    /// The `Settings.{Global,Secure,System}` keys whose value apps see
+    /// ([`Effective::lookup`]) differs between `prev` and `self`: the ones whose
+    /// `content://settings/<ns>/<key>` observers to notify.
+    pub fn changed_settings(&self, prev: &Snapshot) -> Vec<(Namespace, String)> {
+        let mut changed = Vec::new();
+        for ns in [Namespace::Global, Namespace::Secure, Namespace::System] {
+            let stored = self.store.entries(ns).chain(prev.store.entries(ns));
+            let derived = effective::DERIVED.iter().filter(|(n, _)| *n == ns);
+            let keys = stored
+                .map(|(k, _)| k)
+                .chain(derived.map(|&(_, k)| k))
+                .collect::<std::collections::BTreeSet<_>>();
+            for key in keys {
+                if self.effective.lookup(&self.store, ns, key)
+                    != prev.effective.lookup(&prev.store, ns, key)
+                {
+                    changed.push((ns, key.to_owned()));
+                }
+            }
+        }
+        changed
     }
 
     fn build(store: Store, host: Host) -> Snapshot {
@@ -92,7 +121,11 @@ pub fn watch(
         dir,
         WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO | WatchFlags::DELETE,
     )?;
-    let mut bus = Connection::session().ok();
+    let mut bus = if host::mocked() {
+        None
+    } else {
+        Connection::session().ok()
+    };
     if let Some(conn) = &mut bus
         && host::subscribe(conn).is_err()
     {
@@ -254,5 +287,24 @@ mod tests {
 
         drop(watcher);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn changed_settings_lists_what_apps_see() {
+        let prev = Snapshot::build(Store::default(), Host::default());
+        let mut store = Store::default();
+        store.set_night_mode(Pref::Set(NightMode::Dark));
+        store.set(Namespace::Global, "adb_enabled", "1");
+        store.set(Namespace::Droiduin, "renderer", "gl");
+        let next = Snapshot::build(store, Host::default());
+        let changed = next.changed_settings(&prev);
+        assert_eq!(
+            changed,
+            [
+                (Namespace::Global, "adb_enabled".to_owned()),
+                (Namespace::Secure, "ui_night_mode".to_owned()),
+            ]
+        );
+        assert!(next.changed_settings(&next).is_empty());
     }
 }

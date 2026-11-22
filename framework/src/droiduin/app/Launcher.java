@@ -70,10 +70,29 @@ public final class Launcher {
             window.setConfigurationCallback(new Runnable() {
                 @Override
                 public void run() {
-                    onConfigurationChanged();
+                    onConfigurationChanged(0);
                 }
             });
         }
+        droiduin.settings.SystemSettings.setListener(
+                new droiduin.settings.SystemSettings.Listener() {
+            @Override
+            public void onSettingsChanged(boolean assets) {
+                applySettings(assets);
+            }
+        });
+    }
+
+    /**
+     * A setting in the configuration changed (night mode, font scale, locales), or the system
+     * palette did ({@code assets}): rebuild the Resources' configuration for the current
+     * metrics and pass the change on like a window's.
+     */
+    private void applySettings(boolean assets) {
+        android.content.res.Resources res = mResources.get();
+        res.updateConfiguration(droiduin.res.AppResources.configuration(res.getDisplayMetrics()),
+                null);
+        onConfigurationChanged(assets ? android.content.pm.ActivityInfo.CONFIG_ASSETS_PATHS : 0);
     }
 
     /**
@@ -157,24 +176,30 @@ public final class Launcher {
     }
 
     /**
-     * The window's configuration changed (its Resources already updated). As on Android, a
-     * change the manifest's {@code configChanges} handles goes to
-     * {@code onConfigurationChanged}; an unhandled density change relaunches the Activity, and
+     * The configuration changed (its Resources already updated), plus {@code extra} changes
+     * it does not show ({@code CONFIG_ASSETS_PATHS}). As on Android, a change the manifest's
+     * {@code configChanges} handles goes to {@code onConfigurationChanged}; an unhandled
+     * density, night mode, font scale, locale or assets change relaunches the Activity, and
      * so does an orientation change once the app has used resources with orientation
      * alternatives (a {@code layout-land}). Other unhandled changes (size: every resize) only
      * relayout, unlike Android, which would relaunch for them too.
      */
-    private void onConfigurationChanged() {
+    private void onConfigurationChanged(int extra) {
         Activity activity = mActivity;
         if (activity == null || activity.isFinishing()) {
             return;
         }
         android.content.res.Configuration config = mResources.get().getConfiguration();
-        int diff = mConfig.diff(config);
+        int diff = mConfig.diff(config) | extra;
         if (diff == 0) {
             return;
         }
-        int relaunchFor = android.content.pm.ActivityInfo.CONFIG_DENSITY;
+        int relaunchFor = android.content.pm.ActivityInfo.CONFIG_DENSITY
+                | android.content.pm.ActivityInfo.CONFIG_UI_MODE
+                | android.content.pm.ActivityInfo.CONFIG_FONT_SCALE
+                | android.content.pm.ActivityInfo.CONFIG_LOCALE
+                | android.content.pm.ActivityInfo.CONFIG_LAYOUT_DIRECTION
+                | android.content.pm.ActivityInfo.CONFIG_ASSETS_PATHS;
         if ((mResources.get().getAssets().getUsedChangingConfigurations()
                 & android.content.pm.ActivityInfo.CONFIG_ORIENTATION) != 0) {
             relaunchFor |= android.content.pm.ActivityInfo.CONFIG_ORIENTATION;
@@ -233,6 +258,7 @@ public final class Launcher {
                 Launcher.class.getClassLoader());
         Thread.currentThread().setContextClassLoader(loader);
 
+        droiduin.settings.SystemSettings.init();
         ContextImpl.SharedResources resources = new ContextImpl.SharedResources(apkPath,
                 System.getProperty("droiduin.framework_res"), defaultMetrics());
         android.content.res.Resources.setSystemLoader(

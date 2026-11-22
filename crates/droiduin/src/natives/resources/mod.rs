@@ -9,8 +9,11 @@
 //! AOSP.
 
 mod assets;
+mod palette;
 mod style;
 mod xml;
+
+pub(crate) use palette::install as install_palette;
 
 use std::cell::RefCell;
 use std::ffi::c_void;

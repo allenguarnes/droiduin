@@ -29,6 +29,8 @@ public final class ContextImpl extends Context {
     private android.view.LayoutInflater mInflater;
     private android.view.WindowManager mWindowManager;
     private android.content.ClipboardManager mClipboard;
+    /** Observers only ({@link android.content.ContentResolver}); made on first use. */
+    private android.content.ContentResolver mContentResolver;
     /** Resources for an override configuration ({@link #createConfigurationContext}). */
     private android.content.res.Resources mResourcesOverride;
 
@@ -330,7 +332,10 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.ContentResolver getContentResolver() {
-        throw new droiduin.NotImplemented("android.content.Context#getContentResolver()");
+        if (mContentResolver == null) {
+            mContentResolver = new android.content.ContentResolver(this) {};
+        }
+        return mContentResolver;
     }
 
     @Override
