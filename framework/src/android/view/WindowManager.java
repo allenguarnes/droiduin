@@ -36,12 +36,24 @@ public interface WindowManager extends android.view.ViewManager {
     public default int addScreenRecordingCallback(java.util.concurrent.Executor p0, java.util.function.Consumer<java.lang.Integer> p1) {
         throw new droiduin.NotImplemented("android.view.WindowManager#addScreenRecordingCallback(java.util.concurrent.Executor,java.util.function.Consumer)");
     }
+    /** The window's size (its display's metrics), with no insets. */
     public default android.view.WindowMetrics getCurrentWindowMetrics() {
-        throw new droiduin.NotImplemented("android.view.WindowManager#getCurrentWindowMetrics()");
+        android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+        getDefaultDisplay().getMetrics(m);
+        return new WindowMetrics(new android.graphics.Rect(0, 0, m.widthPixels, m.heightPixels),
+                new WindowInsets.Builder().build(), m.density);
     }
     @Deprecated public android.view.Display getDefaultDisplay();
+    /** The largest the window can get: its output's current mode, at the window's density. */
     public default android.view.WindowMetrics getMaximumWindowMetrics() {
-        throw new droiduin.NotImplemented("android.view.WindowManager#getMaximumWindowMetrics()");
+        Display display = getDefaultDisplay();
+        android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+        display.getMetrics(m);
+        Display.Mode mode = display.getMode();
+        int width = Math.max(mode.getPhysicalWidth(), m.widthPixels);
+        int height = Math.max(mode.getPhysicalHeight(), m.heightPixels);
+        return new WindowMetrics(new android.graphics.Rect(0, 0, width, height),
+                new WindowInsets.Builder().build(), m.density);
     }
     public default boolean isCrossWindowBlurEnabled() {
         throw new droiduin.NotImplemented("android.view.WindowManager#isCrossWindowBlurEnabled()");

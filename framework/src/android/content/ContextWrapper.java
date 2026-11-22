@@ -101,6 +101,9 @@ public class ContextWrapper extends android.content.Context {
     public android.content.res.AssetManager getAssets() {
         return mBase.getAssets();
     }
+    public android.view.Display getDisplay() {
+        return mBase.getDisplay();
+    }
     public android.content.Context getBaseContext() {
         return mBase;
     }

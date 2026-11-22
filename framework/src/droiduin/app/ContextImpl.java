@@ -561,6 +561,12 @@ public final class ContextImpl extends Context {
         return mResourcesOverride != null ? mResourcesOverride : mResources.get();
     }
 
+    /** The window's display, whose metrics follow this context's resources. */
+    @Override
+    public android.view.Display getDisplay() {
+        return android.view.Display.forWindow(getResources().getDisplayMetrics());
+    }
+
     @Override
     public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
         return SharedPreferencesImpl.get(getSharedPreferencesPath(name));
@@ -629,6 +635,8 @@ public final class ContextImpl extends Context {
                 c -> android.media.MediaRouter.get());
         service(LAUNCHER_APPS_SERVICE, android.content.pm.LauncherApps.class, true,
                 android.content.pm.LauncherApps::new);
+        service(DISPLAY_SERVICE, android.hardware.display.DisplayManager.class, true,
+                android.hardware.display.DisplayManager::new);
     }
 
     /** This context's per-context services, made on first use. */
