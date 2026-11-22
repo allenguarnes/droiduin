@@ -107,7 +107,8 @@ public class Process {
         }
     }
     public static final int myUid() {
-        throw new droiduin.NotImplemented("android.os.Process#myUid()");
+        // One app per process: the uid ApplicationInfo reports (Process.FIRST_APPLICATION_UID).
+        return FIRST_APPLICATION_UID;
     }
     public static android.os.UserHandle myUserHandle() {
         throw new droiduin.NotImplemented("android.os.Process#myUserHandle()");

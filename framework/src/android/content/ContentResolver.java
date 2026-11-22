@@ -254,11 +254,16 @@ public abstract class ContentResolver {
         String scheme = p0.getScheme();
         if (SCHEME_ANDROID_RESOURCE.equals(scheme)) {
             android.content.res.Resources res = mContext.getResources();
+            android.util.TypedValue value = new android.util.TypedValue();
             try {
-                return res.openRawResource(resourceId(p0, res));
+                res.getValue(resourceId(p0, res), value, true);
             } catch (android.content.res.Resources.NotFoundException e) {
                 throw new java.io.FileNotFoundException("Resource does not exist: " + p0);
             }
+            if (value.string == null) {
+                throw new java.io.FileNotFoundException("Resource is not a file: " + p0);
+            }
+            return apkEntry(value.string.toString());
         }
         if (SCHEME_FILE.equals(scheme)) {
             return new java.io.FileInputStream(p0.getPath());
@@ -397,6 +402,36 @@ public abstract class ContentResolver {
     }
 
     /**
+     * A file of the app's APK (a raw resource). ponytail: reads the zip directly because
+     * {@code Resources.openRawResource} is not implemented yet; use it once it is.
+     */
+    private java.io.InputStream apkEntry(String name) throws java.io.FileNotFoundException {
+        try {
+            final java.util.zip.ZipFile zip =
+                    new java.util.zip.ZipFile(mContext.getPackageResourcePath());
+            java.util.zip.ZipEntry entry = zip.getEntry(name);
+            if (entry == null) {
+                zip.close();
+                throw new java.io.FileNotFoundException(name);
+            }
+            return new java.io.FilterInputStream(zip.getInputStream(entry)) {
+                @Override
+                public void close() throws java.io.IOException {
+                    try {
+                        super.close();
+                    } finally {
+                        zip.close();
+                    }
+                }
+            };
+        } catch (java.io.FileNotFoundException e) {
+            throw e;
+        } catch (java.io.IOException e) {
+            throw new java.io.FileNotFoundException(name + ": " + e.getMessage());
+        }
+    }
+
+    /**
      * The resource an {@code android.resource://<package>/<id>} or
      * {@code android.resource://<package>/<type>/<name>} URI names, in this app's resources
      * (AOSP ContentResolver.getResourceId).
@@ -407,7 +442,7 @@ public abstract class ContentResolver {
         if (pkg == null || pkg.isEmpty()) {
             throw new java.io.FileNotFoundException("No authority: " + uri);
         }
-        if (!pkg.equals(mContext.getPackageName()) && !pkg.equals("android")) {
+        if (!pkg.equals(mContext.getPackageName())) {
             throw new java.io.FileNotFoundException("No package found for authority: " + uri);
         }
         java.util.List<String> path = uri.getPathSegments();

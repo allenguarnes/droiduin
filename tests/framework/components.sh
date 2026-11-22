@@ -1,0 +1,73 @@
+#!/bin/sh
+# End-to-end app components test: builds the components test APK, runs it headless with
+# `droiduin run` in a fresh prefix, and checks its log lines: content providers created in
+# initOrder between Application.attachBaseContext and onCreate, ContentResolver calls to the
+# app's providers (query/insert/getType/call, observers, unknown authorities), file://,
+# android.resource:// and provider file streams, the app's own PackageInfo and component
+# lookups, the activity service, started/bound/intent services, a manifest receiver, an
+# alarm's PendingIntent, a JobService run and the connectivity service.
+set -eu
+cd "$(dirname "$0")/../.."
+# Settings from the store only, never from the desktop running the test.
+export DROIDUIN_HOST=none
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+sh tests/apks/components/build.sh > /dev/null
+cargo build -q
+
+root=target/framework-tests/components
+rm -rf "$root"
+log=$(DROIDUIN_ROOT=$root timeout 120 target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 tests/apks/components/build/components.apk 2>&1) || {
+    echo "FAIL: droiduin run exited nonzero:" >&2
+    echo "$log" >&2
+    exit 1
+}
+
+got=$(echo "$log" | grep '^D/Components: ' || true)
+want='D/Components: app attachBaseContext
+D/Components: provider attach Early order=10 appContext=true
+D/Components: provider onCreate Early context=true
+D/Components: provider attach Data order=5 appContext=true
+D/Components: provider onCreate Data context=true
+D/Components: provider attach Files order=0 appContext=true
+D/Components: provider onCreate Files context=true
+D/Components: app onCreate
+D/Components: provider insert=content://com.example.components.data/names/1 rows=1=ada 2=bob bob=1 type=vnd.android.cursor.dir/vnd.example.name changes=1 call=hi:x
+D/Components: provider unknown query=null type=null insert=IllegalArgument disabled=null
+D/Components: streams file=file text res=raw resource fd=file text size=10 provider=file text type=text/plain unknown=FileNotFound
+D/Components: package version=4.2/42 services=4 providers=3 receivers=1 activities=null resolve=com.example.components.Providers$Data meta greeting=hello count=3 flag=true label=Label text res=true
+D/Components: package other=NameNotFound receivers disabled=0 default=1 services=1
+D/Components: activity manager class>0=true large>=class=true lowRam=false mem=true processes=1 monkey=false same=true
+D/Components: importance resumed=100
+D/Components: startService returned .Services$Started missing=null
+D/Components: started onCreate app=true
+D/Components: started onStartCommand id=1 n=1
+D/Components: started onStartCommand id=2 n=2
+D/Components: started stopSelfResult(1)=false
+D/Components: started onDestroy
+D/Components: bindService returned true
+D/Components: bound onBind com.example.components.BIND
+D/Components: bound connected .Services$Bound answer=42 main=true
+D/Components: bound onUnbind
+D/Components: bound onDestroy
+D/Components: work onHandleIntent w1 main=false
+D/Components: work onDestroy
+D/Components: receiver com.example.components.PING context=App:true n=3
+D/Components: alarm same=true
+D/Components: receiver com.example.components.ALARM context=App:true n=4
+D/Components: job onStartJob id=9
+D/Components: job onDestroy
+D/Components: network internet=true validated=true metered=false connected=true
+D/Components: network onAvailable
+D/Components: done'
+if [ "$got" != "$want" ]; then
+    echo "FAIL: components log differs" >&2
+    printf '%s\n' "$want" > "$root/want.txt"
+    printf '%s\n' "$got" > "$root/got.txt"
+    diff -u "$root/want.txt" "$root/got.txt" >&2 || true
+    echo "full log:" >&2
+    echo "$log" >&2
+    exit 1
+fi
+echo "ok: components ($(echo "$got" | wc -l) lines)"

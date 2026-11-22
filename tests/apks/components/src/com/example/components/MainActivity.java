@@ -1,0 +1,287 @@
+package com.example.components;
+
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
+import android.content.ComponentName;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ProviderInfo;
+import android.database.ContentObserver;
+import android.database.Cursor;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+
+/**
+ * Checks providers, package info and system services in onCreate, then walks the
+ * asynchronous steps (services, receiver, alarm, job, network) one at a time, each started
+ * when the previous one reports to {@link #next}, and finishes.
+ */
+public class MainActivity extends Activity {
+    private static final String TAG = App.TAG;
+    private static final String DATA = "content://com.example.components.data/names";
+    private static MainActivity sCurrent;
+    private int mStep;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        sCurrent = this;
+        try {
+            providers();
+            files();
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+        packages();
+        activityManager();
+        next();
+    }
+
+    /** The current step reported done: run the next one (from the main loop). */
+    static void next() {
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                sCurrent.step(sCurrent.mStep++);
+            }
+        });
+    }
+
+    private void providers() {
+        ContentResolver cr = getContentResolver();
+        Uri names = Uri.parse(DATA);
+        final int[] changes = new int[1];
+        cr.registerContentObserver(names, true, new ContentObserver(null) {
+            @Override
+            public void onChange(boolean self) {
+                changes[0]++;
+            }
+        });
+        ContentValues v = new ContentValues();
+        v.put("name", "ada");
+        Uri first = cr.insert(names, v);
+        v.put("name", "bob");
+        cr.insert(Uri.parse("content://com.example.components.data2/names"), v);
+        StringBuilder rows = new StringBuilder();
+        try (Cursor c = cr.query(names, null, null, null, null)) {
+            while (c.moveToNext()) {
+                rows.append(c.getInt(0)).append('=').append(c.getString(1)).append(' ');
+            }
+        }
+        int bob;
+        try (Cursor c = cr.query(names, null, "name=?", new String[] {"bob"}, null)) {
+            bob = c.getCount();
+        }
+        Log.d(TAG, "provider insert=" + first + " rows=" + rows + "bob=" + bob
+                + " type=" + cr.getType(names) + " changes=" + changes[0]
+                + " call=" + cr.call(names, "hi", "x", null).getString("echo"));
+        String unknown;
+        try {
+            cr.insert(Uri.parse("content://nobody/x"), v);
+            unknown = "inserted";
+        } catch (IllegalArgumentException e) {
+            unknown = "IllegalArgument";
+        }
+        Log.d(TAG, "provider unknown query=" + cr.query(Uri.parse("content://nobody/x"), null,
+                null, null, null) + " type=" + cr.getType(Uri.parse("content://nobody/x"))
+                + " insert=" + unknown + " disabled="
+                + cr.acquireContentProviderClient("com.example.components.disabled"));
+    }
+
+    private void files() throws IOException {
+        File file = new File(getFilesDir(), "note.txt");
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write("file text\n".getBytes("UTF-8"));
+        }
+        ContentResolver cr = getContentResolver();
+        String viaFile = readLine(cr.openInputStream(Uri.fromFile(file)));
+        String viaRes = readLine(cr.openInputStream(
+                Uri.parse("android.resource://" + getPackageName() + "/raw/hello")));
+        Uri shared = Uri.parse("content://com.example.components.files/note.txt");
+        String viaFd;
+        try (ParcelFileDescriptor fd = cr.openFileDescriptor(shared, "r")) {
+            viaFd = readLine(new FileInputStream(fd.getFileDescriptor())) + " size="
+                    + fd.getStatSize();
+        }
+        String viaStream = readLine(cr.openInputStream(shared));
+        String missing;
+        try {
+            cr.openInputStream(Uri.parse("content://nobody/x"));
+            missing = "opened";
+        } catch (FileNotFoundException e) {
+            missing = "FileNotFound";
+        }
+        Log.d(TAG, "streams file=" + viaFile + " res=" + viaRes + " fd=" + viaFd
+                + " provider=" + viaStream + " type=" + cr.getType(shared)
+                + " unknown=" + missing);
+    }
+
+    private static String readLine(InputStream in) throws IOException {
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(in, "UTF-8"))) {
+            return r.readLine();
+        }
+    }
+
+    private void packages() {
+        PackageManager pm = getPackageManager();
+        try {
+            PackageInfo info = pm.getPackageInfo(getPackageName(),
+                    PackageManager.GET_SERVICES | PackageManager.GET_PROVIDERS
+                            | PackageManager.GET_RECEIVERS);
+            ProviderInfo data = pm.getProviderInfo(
+                    new ComponentName(this, "com.example.components.Providers$Data"),
+                    PackageManager.GET_META_DATA);
+            Bundle m = data.metaData;
+            Log.d(TAG, "package version=" + info.versionName + "/" + info.getLongVersionCode()
+                    + " services=" + info.services.length + " providers="
+                    + info.providers.length + " receivers=" + info.receivers.length
+                    + " activities=" + info.activities
+                    + " resolve=" + pm.resolveContentProvider("com.example.components.data2", 0)
+                            .name
+                    + " meta greeting=" + m.getString("greeting") + " count=" + m.getInt("count")
+                    + " flag=" + m.getBoolean("flag") + " label=" + m.getString("label")
+                    + " res=" + (m.getInt("res") == R.string.label));
+        } catch (PackageManager.NameNotFoundException e) {
+            throw new RuntimeException(e);
+        }
+        String other;
+        try {
+            pm.getPackageInfo("com.example.other", 0);
+            other = "found";
+        } catch (PackageManager.NameNotFoundException e) {
+            other = "NameNotFound";
+        }
+        ComponentName ping = new ComponentName(this, Ping.class);
+        pm.setComponentEnabledSetting(ping, PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                PackageManager.DONT_KILL_APP);
+        int disabled = pm.queryBroadcastReceivers(
+                new Intent("com.example.components.PING"), 0).size();
+        pm.setComponentEnabledSetting(ping, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                PackageManager.DONT_KILL_APP);
+        Log.d(TAG, "package other=" + other + " receivers disabled=" + disabled + " default="
+                + pm.queryBroadcastReceivers(new Intent("com.example.components.PING"), 0)
+                        .size()
+                + " services=" + pm.queryIntentServices(
+                        new Intent("com.example.components.BIND"), 0).size());
+    }
+
+    private void activityManager() {
+        ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        ActivityManager.MemoryInfo mem = new ActivityManager.MemoryInfo();
+        am.getMemoryInfo(mem);
+        Log.d(TAG, "activity manager class>0=" + (am.getMemoryClass() > 0) + " large>=class="
+                + (am.getLargeMemoryClass() >= am.getMemoryClass()) + " lowRam="
+                + am.isLowRamDevice() + " mem=" + (mem.totalMem > 0 && mem.availMem > 0)
+                + " processes=" + am.getRunningAppProcesses().size()
+                + " monkey=" + ActivityManager.isUserAMonkey()
+                + " same=" + (getSystemService(ActivityManager.class) == am));
+    }
+
+    private void step(int step) {
+        switch (step) {
+            case 0:
+                ActivityManager.RunningAppProcessInfo me =
+                        new ActivityManager.RunningAppProcessInfo();
+                ActivityManager.getMyMemoryState(me);
+                Log.d(TAG, "importance resumed=" + me.importance);
+                startService(new Intent(this, Services.Started.class).putExtra("n", 1));
+                ComponentName started = startService(
+                        new Intent(this, Services.Started.class).putExtra("n", 2));
+                Log.d(TAG, "startService returned " + started.getShortClassName()
+                        + " missing=" + startService(new Intent("com.example.NONE")
+                                .setPackage(getPackageName())));
+                break;
+            case 1:
+                Intent bind = new Intent("com.example.components.BIND").setPackage(
+                        getPackageName());
+                boolean ok = bindService(bind, new ServiceConnection() {
+                    @Override
+                    public void onServiceConnected(ComponentName name, IBinder binder) {
+                        Services.Bound.Local local = (Services.Bound.Local) binder;
+                        Log.d(TAG, "bound connected " + name.getShortClassName() + " answer="
+                                + local.service().answer() + " main="
+                                + (Looper.myLooper() == Looper.getMainLooper()));
+                        unbindService(this);
+                    }
+
+                    @Override
+                    public void onServiceDisconnected(ComponentName name) {
+                        Log.d(TAG, "bound disconnected");
+                    }
+                }, Context.BIND_AUTO_CREATE);
+                Log.d(TAG, "bindService returned " + ok);
+                break;
+            case 2:
+                startService(new Intent(this, Services.Work.class).putExtra("item", "w1"));
+                break;
+            case 3:
+                sendBroadcast(new Intent("com.example.components.PING").putExtra("n", 3));
+                break;
+            case 4:
+                AlarmManager alarms = (AlarmManager) getSystemService(ALARM_SERVICE);
+                PendingIntent pi = PendingIntent.getBroadcast(this, 0,
+                        new Intent(this, Ping.class).setAction("com.example.components.ALARM")
+                                .putExtra("n", 4),
+                        PendingIntent.FLAG_IMMUTABLE);
+                Log.d(TAG, "alarm same=" + (pi == PendingIntent.getBroadcast(this, 0,
+                        new Intent(this, Ping.class).setAction("com.example.components.ALARM"),
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_NO_CREATE)));
+                alarms.setExact(AlarmManager.ELAPSED_REALTIME,
+                        SystemClock.elapsedRealtime() + 50, pi);
+                break;
+            case 5:
+                JobScheduler js = (JobScheduler) getSystemService(JOB_SCHEDULER_SERVICE);
+                js.schedule(new JobInfo.Builder(9,
+                        new ComponentName(this, Services.Job.class)).build());
+                break;
+            case 6:
+                final ConnectivityManager cm =
+                        (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+                NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
+                Log.d(TAG, "network internet=" + caps.hasCapability(
+                        NetworkCapabilities.NET_CAPABILITY_INTERNET) + " validated="
+                        + caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                        + " metered=" + cm.isActiveNetworkMetered()
+                        + " connected=" + cm.getActiveNetworkInfo().isConnected());
+                cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
+                    @Override
+                    public void onAvailable(Network network) {
+                        Log.d(TAG, "network onAvailable");
+                        cm.unregisterNetworkCallback(this);
+                        next();
+                    }
+                });
+                break;
+            default:
+                Log.d(TAG, "done");
+                finish();
+        }
+    }
+}

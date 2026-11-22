@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.components" android:versionCode="42" android:versionName="4.2">
+    <application android:name=".App" android:label="Components">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Created in initOrder: Early (10), then Data (5), then Files (0). -->
+        <provider android:name=".Providers$Files" android:exported="false"
+            android:grantUriPermissions="true"
+            android:authorities="com.example.components.files" />
+        <provider android:name=".Providers$Data" android:exported="false"
+            android:authorities="com.example.components.data;com.example.components.data2"
+            android:initOrder="5">
+            <meta-data android:name="greeting" android:value="hello" />
+            <meta-data android:name="count" android:value="3" />
+            <meta-data android:name="flag" android:value="true" />
+            <meta-data android:name="label" android:value="@string/label" />
+            <meta-data android:name="res" android:resource="@string/label" />
+        </provider>
+        <provider android:name=".Providers$Early" android:exported="false"
+            android:authorities="com.example.components.early" android:initOrder="10" />
+        <provider android:name=".Providers$Disabled" android:enabled="false"
+            android:authorities="com.example.components.disabled" />
+        <service android:name=".Services$Started" />
+        <service android:name=".Services$Bound" android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.components.BIND" />
+            </intent-filter>
+        </service>
+        <service android:name=".Services$Work" />
+        <service android:name=".Services$Job"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name=".Ping" android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.components.PING" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>
