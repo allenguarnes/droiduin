@@ -9,7 +9,7 @@ public class Application extends android.content.ContextWrapper implements andro
         super(null);
     }
     public static String getProcessName() {
-        throw new droiduin.NotImplemented("android.app.Application#getProcessName()");
+        return android.os.Process.myProcessName();
     }
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         for (Object c : collectComponentCallbacks()) {

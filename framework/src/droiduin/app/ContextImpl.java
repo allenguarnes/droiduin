@@ -131,6 +131,12 @@ public final class ContextImpl extends Context {
 
     @Override
     public boolean bindService(android.content.Intent p0, android.content.ServiceConnection p1, int p2) {
+    /** {@code <external storage>/Android/<kind>/<package>}, as on Android. */
+    private File externalAppDir(String kind) {
+        return new File(android.os.Environment.getExternalStorageDirectory(),
+                "Android/" + kind + "/" + mPackageName);
+    }
+
         throw new droiduin.NotImplemented("android.content.Context#bindService(android.content.Intent,android.content.ServiceConnection,int)");
     }
 
@@ -327,28 +333,29 @@ public final class ContextImpl extends Context {
 
     @Override
     public java.io.File getExternalCacheDir() {
-        throw new droiduin.NotImplemented("android.content.Context#getExternalCacheDir()");
+        return ensureDir(new File(externalAppDir("data"), "cache"));
     }
 
     @Override
     public java.io.File[] getExternalCacheDirs() {
-        throw new droiduin.NotImplemented("android.content.Context#getExternalCacheDirs()");
+        return new File[] {getExternalCacheDir()};
     }
 
     @Override
     public java.io.File getExternalFilesDir(String p0) {
-        throw new droiduin.NotImplemented("android.content.Context#getExternalFilesDir(java.lang.String)");
+        File files = new File(externalAppDir("data"), "files");
+        return ensureDir(p0 == null ? files : new File(files, p0));
     }
 
     @Override
     public java.io.File[] getExternalFilesDirs(String p0) {
-        throw new droiduin.NotImplemented("android.content.Context#getExternalFilesDirs(java.lang.String)");
+        return new File[] {getExternalFilesDir(p0)};
     }
 
     @Override
     @Deprecated
     public java.io.File[] getExternalMediaDirs() {
-        throw new droiduin.NotImplemented("android.content.Context#getExternalMediaDirs()");
+        return new File[] {ensureDir(externalAppDir("media"))};
     }
 
     @Override
@@ -373,12 +380,12 @@ public final class ContextImpl extends Context {
 
     @Override
     public java.io.File getObbDir() {
-        throw new droiduin.NotImplemented("android.content.Context#getObbDir()");
+        return ensureDir(externalAppDir("obb"));
     }
 
     @Override
     public java.io.File[] getObbDirs() {
-        throw new droiduin.NotImplemented("android.content.Context#getObbDirs()");
+        return new File[] {getObbDir()};
     }
 
     @Override

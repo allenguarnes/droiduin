@@ -39,9 +39,13 @@ public final class Launcher {
         }
         final long start = System.nanoTime();
         final String packageName = args[0];
+        android.os.Process.setProcessName(packageName);
         final String activityClass = args[1];
         final String apkPath = args[2];
         final File dataDir = new File(args[3]);
+        // dataDir is <prefix>/data/data/<package>.
+        android.os.Environment.setDataDirectory(dataDir.getAbsoluteFile().getParentFile()
+                .getParentFile());
         final String applicationClass = args[4].isEmpty() ? null : args[4];
         final int theme = Integer.decode(args[5]);
         final String label = args[6];
