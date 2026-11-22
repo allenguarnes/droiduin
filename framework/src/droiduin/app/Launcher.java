@@ -429,6 +429,24 @@ public final class Launcher {
         }
     }
 
+    /**
+     * Loads the default locale's CLDR data (number and date symbols, calendar data, the time
+     * zone) on a background thread. Apps format numbers or dates while creating their first
+     * activity, and the first use costs 5-30 ms of interpreted JDK code on the main thread.
+     * Results are the JDK's own caches, so formatting is unchanged.
+     */
+    private static void warmLocaleData() {
+        Thread t = new Thread(() -> {
+            java.util.Calendar.getInstance();
+            java.text.DecimalFormatSymbols.getInstance();
+            java.text.NumberFormat.getInstance();
+            java.text.DateFormatSymbols.getInstance();
+        }, "LocaleDataWarmup");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
+    }
+
     private static void start(String[] args, long start)
             throws ReflectiveOperationException, java.io.IOException {
         final String packageName = args[0];
@@ -453,6 +471,7 @@ public final class Launcher {
         Thread.currentThread().setContextClassLoader(loader);
 
         droiduin.settings.SystemSettings.init();
+        warmLocaleData();
         ContextImpl.SharedResources resources = new ContextImpl.SharedResources(apkPath,
                 System.getProperty("droiduin.framework_res"), defaultMetrics());
         android.content.res.Resources.setSystemLoader(
