@@ -74,7 +74,25 @@ public class Gles1Activity extends Activity {
                 Log.d(MainActivity.TAG, "es1 center " + pixel(gl, width / 2, height / 2)
                         + " corner " + pixel(gl, 2, 2) + " error 0x"
                         + Integer.toHexString(gl.glGetError()));
+                Log.i(MainActivity.TAG, "es1 GL10 calls/s " + callRate(gl));
             }
+        }
+
+        /** GL10 object calls per second (glColor4f, after a warm-up), best of 5 runs. */
+        static long callRate(GL10 gl) {
+            final int n = 200_000;
+            long best = Long.MAX_VALUE;
+            for (int run = 0; run < 6; run++) {
+                long t = System.nanoTime();
+                for (int i = 0; i < n; i++) {
+                    gl.glColor4f(1f, 0x98 / 255f, 0f, 1f);
+                }
+                t = System.nanoTime() - t;
+                if (run > 0) {
+                    best = Math.min(best, t);
+                }
+            }
+            return n * 1_000_000_000L / Math.max(best, 1);
         }
 
         static String pixel(GL10 gl, int x, int y) {

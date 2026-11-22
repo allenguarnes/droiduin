@@ -7,6 +7,9 @@
 # 1. Headless: the SurfaceView's surface is in memory (its last frame's center is probed
 #    through the SurfaceView self-test hook) and EGL runs on a surfaceless/device display,
 #    window surfaces being pbuffers; the logged pixels are checked.
+# 1a. Headless snapshot (-Ddroiduin.snapshot): both surfaces' last frames (the GL one read back
+#    on swap) are composited below the window at their views, through its holes; the PNG is
+#    probed.
 # 1b. Headless GLES 1.x (-Dgl.es1=1): a GLSurfaceView with the default context version draws
 #    through the renderer's GL10 object (clear, a fixed-function triangle from a client vertex
 #    array, glReadPixels) and checks the static GLES10 binding on the same context.
@@ -64,13 +67,45 @@ grep -q '^D/Gl: gl texture 1 uploaded, error 0x0$' "$headless" || fail "GLUtils 
 grep -q '^D/Gl: gl center #ff9800 corner #2e7d32 error 0x0$' "$headless" ||
     fail "headless GL pixels" "$headless"
 
+# ---- 1a. headless snapshot: SurfaceView content under the window's holes ----
+snap=$root/snapshot.png
+DROIDUIN_ROOT="$root/prefix" timeout 60 target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 "-J-Ddroiduin.snapshot=$PWD/$snap" "$apk" \
+    > "$root/snapshot.log" 2>&1 || fail "snapshot run" "$root/snapshot.log"
+[ -f "$snap" ] || fail "no snapshot" "$root/snapshot.log"
+# expect-pixel for a PNG: <x> <y> <#rrggbb> triples, each within 4 per channel.
+cat > "$root/Probe.java" <<'EOF'
+public class Probe {
+    public static void main(String[] a) throws Exception {
+        java.awt.image.BufferedImage img = javax.imageio.ImageIO.read(new java.io.File(a[0]));
+        int fails = 0;
+        for (int i = 1; i + 2 < a.length; i += 3) {
+            int x = Integer.parseInt(a[i]), y = Integer.parseInt(a[i + 1]);
+            int got = img.getRGB(x, y), want = Integer.parseInt(a[i + 2].substring(1), 16);
+            for (int s = 0; s < 24; s += 8) {
+                if (Math.abs((got >> s & 0xff) - (want >> s & 0xff)) > 4) {
+                    System.err.printf("FAIL: %s (%d,%d) is #%06x, want #%06x%n", a[0], x, y,
+                            got & 0xffffff, want);
+                    fails++;
+                    break;
+                }
+            }
+        }
+        System.exit(fails == 0 ? 0 : 1);
+    }
+}
+EOF
+java "$root/Probe.java" "$snap" 170 120 '#1565c0' 22 22 '#1565c0' 170 340 '#ff9800' \
+    24 436 '#2e7d32' 370 120 '#fafafa' 170 230 '#fafafa' ||
+    fail "snapshot lacks the SurfaceView content" "$root/snapshot.log"
+
 # ---- 1b. GLES 1.x, headless: the default context version, drawn through the GL10 object ----
 es1=$root/es1.log
 DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dgl.es1=1 "$apk" > "$es1" 2>&1 &
 pid=$!
 i=0
-while ! grep -q '^D/Gl: es1 center' "$es1"; do
+while ! grep -q '^I/Gl: es1 GL10 calls/s' "$es1"; do
     i=$((i + 1))
     if [ $i -gt 300 ] || ! kill -0 $pid 2> /dev/null; then
         kill $pid 2> /dev/null || true
@@ -113,7 +148,7 @@ STEPS
 target/debug/wl-inject --size 420x900 --log "$log" --script "$root/steps" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.density=1 "$apk" || fail "wl-inject failed" "$log"
-cat "$headless" "$es1" >> "$log"
+cat "$headless" "$root/snapshot.log" "$es1" >> "$log"
 
 # ---- 3. TextureView ----
 texture=$root/texture.log
@@ -171,5 +206,6 @@ fi
 renderer=$(sed -n 's/^D\/Gl: gl onSurfaceCreated: //p' "$root/app.log" | head -1)
 canvas=$(sed -n 's/^D\/Gl: canvas posted \(.*\)$/\1/p' "$root/app.log" | head -1)
 sed -n 's/^I\/Gl: \(texture 1080x1920.*\)$/  debug natives: \1/p' "$texture"
-echo "ok: gl (headless canvas + GL readback; GLES 1 fixed function; live subsurfaces in cage: $renderer; canvas" \
+sed -n 's/^I\/Gl: \(es1 GL10 calls.*\)$/  debug natives: \1/p' "$es1"
+echo "ok: gl (headless canvas + GL readback; snapshot composites surfaces; GLES 1 fixed function; live subsurfaces in cage: $renderer; canvas" \
     "$canvas; hide + move; TextureView GL + lockCanvas + transform, headless and live)"

@@ -20,7 +20,9 @@
 //! Sizes: producers draw at the buffer size (the view's size in px, or
 //! `SurfaceHolder.setFixedSize`); `wp_viewport` maps the buffer to the view's size in logical
 //! units, else the integer buffer scale is used. Headless subsurfaces have no protocol objects:
-//! software frames go to a heap buffer and EGL uses a pbuffer.
+//! software frames go to a heap buffer and EGL uses a pbuffer, each swap read back into it;
+//! their placement is kept ([`Subsurface::placement`]) so a window snapshot can composite
+//! them.
 //!
 //! A SurfaceTexture's surface ([`Subsurface::texture`]) is headless too, with a consumer: the
 //! TextureView drawing it. Its frames count up ([`Subsurface::frames`]), EGL swaps read the
@@ -84,6 +86,8 @@ pub struct Subsurface {
     texture: bool,
     /// Frames stored so far (texture surfaces).
     frames: AtomicU64,
+    /// Headless: where the view put it, until unmapped.
+    placed: Mutex<Option<SubPlacement>>,
     io: Mutex<Io>,
 }
 
@@ -227,6 +231,7 @@ impl Subsurface {
             z: AtomicU8::new(0),
             texture,
             frames: AtomicU64::new(0),
+            placed: Mutex::new(None),
             io: Mutex::new(Io {
                 queue: None,
                 events: Events::default(),
@@ -284,6 +289,24 @@ impl Subsurface {
     pub fn set_size(&self, width: u32, height: u32) {
         let v = (width.max(1) as u64) << 32 | height.max(1) as u64;
         self.size.store(v, Ordering::Release);
+    }
+
+    /// Places a headless surface: its buffer size, and where a snapshot draws it.
+    pub fn place_headless(&self, place: &SubPlacement) {
+        self.set_size(place.buffer.0, place.buffer.1);
+        *self.placed.lock().unwrap_or_else(|e| e.into_inner()) = Some(*place);
+    }
+
+    /// Unmaps a headless surface for good: producers draw nothing more, and it has no
+    /// placement.
+    pub fn unmap_headless(&self) {
+        self.dead.store(true, Ordering::Release);
+        *self.placed.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Where a headless surface is placed; `None` before placing and after unmapping.
+    pub fn placement(&self) -> Option<SubPlacement> {
+        *self.placed.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock(&self) -> MutexGuard<'_, Io> {
@@ -619,6 +642,7 @@ impl Display {
             z: AtomicU8::new(0),
             texture: false,
             frames: AtomicU64::new(0),
+            placed: Mutex::new(None),
             io: Mutex::new(Io {
                 queue: Some(queue),
                 events: Events::default(),

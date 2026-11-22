@@ -22,7 +22,8 @@
 //! on it is a pbuffer, and each swap reads the frame back into the surface's memory
 //! ([`read_back`]) and calls `SurfaceTexture.onNativeFrame` so the consumer redraws. The copy
 //! goes through the CPU: the UI renderer has its own GPU context (often Vulkan), and sharing
-//! the texture (dmabuf export/import) is not done.
+//! the texture (dmabuf export/import) is not done. A headless SurfaceView's pbuffer swaps are
+//! read back the same way (without the callback), for window snapshots.
 //!
 //! Native code's `libEGL` (the NDK shim, `crate::ndk`) reaches the same display, window
 //! surfaces, swap pacing and errors through the plain functions marked "for the NDK shim".
