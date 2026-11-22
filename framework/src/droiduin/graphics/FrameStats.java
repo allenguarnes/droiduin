@@ -1,5 +1,6 @@
 package droiduin.graphics;
 
+import android.os.Looper;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
@@ -8,11 +9,12 @@ import java.nio.file.Paths;
 
 /**
  * Per-frame main-thread timings for benchmarks, on when the {@code droiduin.framestats}
- * property names an output file (off: every hook is one static final check). Each frame that
- * drew records its start and end ({@code System.nanoTime}, CLOCK_MONOTONIC like the render
- * thread's own record), when it was first requested, the input dispatch time since the previous frame, its measure+layout,
- * view-tree record and submit (display-list gather, Skia picture, hand-off) times, and the
- * bytes the main thread allocated since the previous frame. Marks (the F12 key) bound the
+ * property names an output file (off: every hook is one static final check; other threads'
+ * frames are ignored). Each frame that drew records its start and end ({@code System.nanoTime},
+ * CLOCK_MONOTONIC like the render thread's own record), when it was first requested, the input
+ * dispatch time since the previous frame, its measure+layout, view-tree record and submit
+ * (display-list gather, Skia picture, hand-off) times, and the bytes the main thread allocated
+ * since the previous frame. Marks (the F12 key) bound the
  * measured window. The file is written at the marks and at JVM exit, with any JFR recording
  * next to it ({@code <file>.jfr}).
  */
@@ -42,6 +44,10 @@ public final class FrameStats {
     private FrameStats() {
     }
 
+    private static boolean onMain() {
+        return Looper.getMainLooper().isCurrentThread();
+    }
+
     static {
         if (ENABLED) {
             sData = new long[CAPACITY * FIELDS];
@@ -54,6 +60,9 @@ public final class FrameStats {
 
     /** A frame starts on the main thread (nested frames count as one). */
     public static void frameStart() {
+        if (!onMain()) {
+            return;
+        }
         if (sDepth++ == 0) {
             sStart = System.nanoTime();
             sDrew = false;
@@ -62,6 +71,9 @@ public final class FrameStats {
 
     /** The frame from {@link #frameStart} ends; it is kept if it drew. */
     public static void frameEnd() {
+        if (!onMain()) {
+            return;
+        }
         if (--sDepth != 0) {
             return;
         }
@@ -90,6 +102,9 @@ public final class FrameStats {
 
     /** A frame was requested (the first request since the last frame counts). */
     public static void requested() {
+        if (!onMain()) {
+            return;
+        }
         if (sRequested == 0) {
             sRequested = System.nanoTime();
         }
@@ -97,19 +112,31 @@ public final class FrameStats {
 
     /** Input dispatch of {@code nanos}, outside frames. */
     public static void input(long nanos) {
+        if (!onMain()) {
+            return;
+        }
         sInput += nanos;
     }
 
     public static void layout(long nanos) {
+        if (!onMain()) {
+            return;
+        }
         sLayout += nanos;
     }
 
     public static void record(long nanos) {
+        if (!onMain()) {
+            return;
+        }
         sRecord += nanos;
         sDrew = true;
     }
 
     public static void submit(long nanos) {
+        if (!onMain()) {
+            return;
+        }
         sSubmit += nanos;
     }
 

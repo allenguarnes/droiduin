@@ -512,25 +512,20 @@ public final class ViewRoot implements ViewParent {
         mAttachInfo.drawingTime = SystemClock.uptimeMillis();
         droiduin.graphics.ShadowLight.beginFrame(mView.getContext(), mWidth,
                 mAttachInfo.windowTop);
-        if (FrameStats.ENABLED) {
-            long start = System.nanoTime();
-            final Canvas canvas = sink.begin(mWidth, mHeight);
-            long mid;
-            try {
-                drawContent(canvas);
-            } finally {
-                mid = System.nanoTime();
-                sink.end(canvas);
-            }
-            FrameStats.record(mid - start);
-            FrameStats.submit(System.nanoTime() - mid);
-            return;
-        }
+        final long start = FrameStats.ENABLED ? System.nanoTime() : 0;
         final Canvas canvas = sink.begin(mWidth, mHeight);
+        long mid = 0;
         try {
             drawContent(canvas);
         } finally {
+            if (FrameStats.ENABLED) {
+                mid = System.nanoTime();
+            }
             sink.end(canvas);
+        }
+        if (FrameStats.ENABLED) {
+            FrameStats.record(mid - start);
+            FrameStats.submit(System.nanoTime() - mid);
         }
     }
 
@@ -596,22 +591,15 @@ public final class ViewRoot implements ViewParent {
         if (!mAdded || mFirst) {
             return false;
         }
-        if (FrameStats.ENABLED) {
-            long start = System.nanoTime();
-            try {
-                return dispatchTouchTimed(event);
-            } finally {
-                FrameStats.input(System.nanoTime() - start);
-            }
-        }
-        return dispatchTouchTimed(event);
-    }
-
-    private boolean dispatchTouchTimed(MotionEvent event) {
+        final long start = FrameStats.ENABLED ? System.nanoTime() : 0;
         if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
             ensureTouchMode(true);
         }
-        return mView.dispatchTouchEvent(event);
+        final boolean handled = mView.dispatchTouchEvent(event);
+        if (FrameStats.ENABLED) {
+            FrameStats.input(System.nanoTime() - start);
+        }
+        return handled;
     }
 
     /**
