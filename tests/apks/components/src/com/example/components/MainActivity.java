@@ -61,6 +61,7 @@ public class MainActivity extends Activity {
         }
         packages();
         activityManager();
+        systemServices();
         next();
     }
 
@@ -202,6 +203,46 @@ public class MainActivity extends Activity {
                 + " processes=" + am.getRunningAppProcesses().size()
                 + " monkey=" + ActivityManager.isUserAMonkey()
                 + " same=" + (getSystemService(ActivityManager.class) == am));
+    }
+
+    /**
+     * Every system service by name and by class, from the application context: present, of
+     * its class, the same instance both ways, and an unknown name is null.
+     */
+    private void systemServices() {
+        Object[] services = {
+            LAYOUT_INFLATER_SERVICE, android.view.LayoutInflater.class,
+            WINDOW_SERVICE, android.view.WindowManager.class,
+            ACCESSIBILITY_SERVICE, android.view.accessibility.AccessibilityManager.class,
+            CLIPBOARD_SERVICE, android.content.ClipboardManager.class,
+            JOB_SCHEDULER_SERVICE, JobScheduler.class,
+            WIFI_SERVICE, android.net.wifi.WifiManager.class,
+            SHORTCUT_SERVICE, android.content.pm.ShortcutManager.class,
+            ACTIVITY_SERVICE, ActivityManager.class,
+            ALARM_SERVICE, AlarmManager.class,
+            CONNECTIVITY_SERVICE, ConnectivityManager.class,
+            NOTIFICATION_SERVICE, android.app.NotificationManager.class,
+            AUDIO_SERVICE, android.media.AudioManager.class,
+            APPWIDGET_SERVICE, android.appwidget.AppWidgetManager.class,
+            TELEPHONY_SERVICE, android.telephony.TelephonyManager.class,
+            TELEPHONY_SUBSCRIPTION_SERVICE, android.telephony.SubscriptionManager.class,
+            TELECOM_SERVICE, android.telecom.TelecomManager.class,
+            DEVICE_POLICY_SERVICE, android.app.admin.DevicePolicyManager.class,
+            USER_SERVICE, android.os.UserManager.class,
+        };
+        Context app = getApplicationContext();
+        StringBuilder bad = new StringBuilder();
+        for (int i = 0; i < services.length; i += 2) {
+            String name = (String) services[i];
+            Class<?> type = (Class<?>) services[i + 1];
+            Object byName = app.getSystemService(name);
+            if (!type.isInstance(byName) || app.getSystemService(type) != byName
+                    || !name.equals(app.getSystemServiceName(type))) {
+                bad.append(' ').append(name);
+            }
+        }
+        Log.d(TAG, "system services n=" + services.length / 2 + " bad=[" + bad + " ] unknown="
+                + app.getSystemService("nope") + "/" + app.getSystemServiceName(String.class));
     }
 
     private void step(int step) {

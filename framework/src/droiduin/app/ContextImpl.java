@@ -8,10 +8,8 @@ import java.io.File;
 /**
  * The base {@link Context} of an app: package identity, data directories under the app's
  * data dir ({@code ~/.droiduin/data/data/<pkg>/}), main looper and class loader. System
- * services other than the {@code LayoutInflater}, {@code WindowManager}, the clipboard, the
- * (disabled) accessibility manager, the in-process job scheduler, an inert (disabled) Wi-Fi
- * manager, the activity manager, in-process alarms, an inert (always connected)
- * connectivity manager, an inert (unmanaged) device policy manager and desktop notifications are not available yet ({@link #getSystemService} returns null).
+ * services come from one table (see {@link #service}); names it lacks are not available yet
+ * ({@link #getSystemService} returns null).
  * Broadcasts and services stay in the process ({@link Broadcasts}, {@link Services}).
  * Resources load lazily on first use and are shared by every context of the app. Members
  * without a body here throw {@link droiduin.NotImplemented}.
@@ -28,18 +26,12 @@ public final class ContextImpl extends Context {
     private Context mApplication;
     private int mThemeResource;
     private android.content.res.Resources.Theme mTheme;
-    private android.view.LayoutInflater mInflater;
-    private android.view.WindowManager mWindowManager;
-    private android.content.ClipboardManager mClipboard;
     /** The in-process {@link android.content.ContentResolver}; made on first use. */
     private android.content.ContentResolver mContentResolver;
     /** Resources for an override configuration ({@link #createConfigurationContext}). */
     private android.content.res.Resources mResourcesOverride;
     /** Made by {@link #createDeviceProtectedStorageContext}; same data dir (no file encryption). */
     private boolean mDeviceProtected;
-    private android.app.job.JobScheduler mJobScheduler;
-    private android.net.wifi.WifiManager mWifiManager;
-    private android.app.ActivityManager mActivityManager;
 
     ContextImpl(String packageName, String apkPath, File dataDir, ClassLoader classLoader,
             Looper mainLooper, SharedResources resources) {
@@ -574,140 +566,91 @@ public final class ContextImpl extends Context {
         return SharedPreferencesImpl.get(getSharedPreferencesPath(name));
     }
 
+    /** A system service: the class {@link #getSystemServiceName} maps to it, and its maker. */
+    private record Service(Class<?> type, boolean perContext,
+            java.util.function.Function<ContextImpl, Object> factory) {
+    }
+
+    /** Service name to service, and service class to name; filled once by {@link #service}. */
+    private static final java.util.HashMap<String, Service> SERVICES = new java.util.HashMap<>();
+    private static final java.util.HashMap<Class<?>, String> SERVICE_NAMES =
+            new java.util.HashMap<>();
+
+    /**
+     * Registers a service. A per-context one is made once per context and kept; the others'
+     * factories return their process-wide instance.
+     */
+    private static void service(String name, Class<?> type, boolean perContext,
+            java.util.function.Function<ContextImpl, Object> factory) {
+        SERVICES.put(name, new Service(type, perContext, factory));
+        SERVICE_NAMES.put(type, name);
+    }
+
+    static {
+        service(LAYOUT_INFLATER_SERVICE, android.view.LayoutInflater.class, true,
+                droiduin.view.PhoneLayoutInflater::new);
+        service(WINDOW_SERVICE, android.view.WindowManager.class, true,
+                droiduin.view.WindowManagerImpl::new);
+        service(ACCESSIBILITY_SERVICE, android.view.accessibility.AccessibilityManager.class,
+                false, c -> android.view.accessibility.AccessibilityManager.getInstance());
+        service(CLIPBOARD_SERVICE, android.content.ClipboardManager.class, true,
+                android.content.ClipboardManager::new);
+        service(JOB_SCHEDULER_SERVICE, android.app.job.JobScheduler.class, true,
+                android.app.job.JobSchedulerImpl::create);
+        service(WIFI_SERVICE, android.net.wifi.WifiManager.class, true,
+                c -> android.net.wifi.WifiManager.create());
+        service(SHORTCUT_SERVICE, android.content.pm.ShortcutManager.class, false,
+                android.content.pm.ShortcutManager::get);
+        service(ACTIVITY_SERVICE, android.app.ActivityManager.class, true,
+                android.app.ActivityManager::create);
+        service(ALARM_SERVICE, android.app.AlarmManager.class, false,
+                android.app.AlarmManager::get);
+        service(CONNECTIVITY_SERVICE, android.net.ConnectivityManager.class, false,
+                c -> android.net.ConnectivityManager.get());
+        service(NOTIFICATION_SERVICE, android.app.NotificationManager.class, false,
+                android.app.NotificationManager::get);
+        service(AUDIO_SERVICE, android.media.AudioManager.class, false,
+                c -> android.media.AudioManager.get());
+        service(APPWIDGET_SERVICE, android.appwidget.AppWidgetManager.class, false,
+                android.appwidget.AppWidgetManager::getInstance);
+        service(TELEPHONY_SERVICE, android.telephony.TelephonyManager.class, false,
+                c -> android.telephony.TelephonyManager.get());
+        service(TELEPHONY_SUBSCRIPTION_SERVICE, android.telephony.SubscriptionManager.class,
+                false, c -> android.telephony.SubscriptionManager.get());
+        service(TELECOM_SERVICE, android.telecom.TelecomManager.class, false,
+                c -> android.telecom.TelecomManager.get());
+        service(DEVICE_POLICY_SERVICE, android.app.admin.DevicePolicyManager.class, false,
+                c -> android.app.admin.DevicePolicyManager.get());
+        service(USER_SERVICE, android.os.UserManager.class, false,
+                c -> android.os.UserManager.get());
+        service(AUTOFILL_SERVICE, android.view.autofill.AutofillManager.class, false,
+                c -> android.view.autofill.AutofillManager.get());
+    }
+
+    /** This context's per-context services, made on first use. */
+    private final java.util.HashMap<String, Object> mServices = new java.util.HashMap<>();
+
     @Override
     public Object getSystemService(String name) {
-        if (LAYOUT_INFLATER_SERVICE.equals(name)) {
-            if (mInflater == null) {
-                mInflater = new droiduin.view.PhoneLayoutInflater(this);
-            }
-            return mInflater;
+        final Service service = SERVICES.get(name);
+        if (service == null) {
+            return null;
         }
-        if (WINDOW_SERVICE.equals(name)) {
-            if (mWindowManager == null) {
-                mWindowManager = new droiduin.view.WindowManagerImpl(this);
-            }
-            return mWindowManager;
+        if (!service.perContext()) {
+            return service.factory().apply(this);
         }
-        if (ACCESSIBILITY_SERVICE.equals(name)) {
-            return android.view.accessibility.AccessibilityManager.getInstance();
+        // Not computeIfAbsent: a factory may ask this context for another service.
+        Object instance = mServices.get(name);
+        if (instance == null) {
+            instance = service.factory().apply(this);
+            mServices.put(name, instance);
         }
-        if (CLIPBOARD_SERVICE.equals(name)) {
-            if (mClipboard == null) {
-                mClipboard = new android.content.ClipboardManager(this);
-            }
-            return mClipboard;
-        }
-        if (JOB_SCHEDULER_SERVICE.equals(name)) {
-            if (mJobScheduler == null) {
-                mJobScheduler = android.app.job.JobSchedulerImpl.create(this);
-            }
-            return mJobScheduler;
-        }
-        if (WIFI_SERVICE.equals(name)) {
-            if (mWifiManager == null) {
-                mWifiManager = android.net.wifi.WifiManager.create();
-            }
-            return mWifiManager;
-        }
-        if (SHORTCUT_SERVICE.equals(name)) {
-            return android.content.pm.ShortcutManager.get(this);
-        }
-        if (ACTIVITY_SERVICE.equals(name)) {
-            if (mActivityManager == null) {
-                mActivityManager = android.app.ActivityManager.create(this);
-            }
-            return mActivityManager;
-        }
-        if (ALARM_SERVICE.equals(name)) {
-            return android.app.AlarmManager.get(this);
-        }
-        if (CONNECTIVITY_SERVICE.equals(name)) {
-            return android.net.ConnectivityManager.get();
-        }
-        if (NOTIFICATION_SERVICE.equals(name)) {
-            return android.app.NotificationManager.get(this);
-        }
-        if (AUDIO_SERVICE.equals(name)) {
-            return android.media.AudioManager.get();
-        }
-        if (APPWIDGET_SERVICE.equals(name)) {
-            return android.appwidget.AppWidgetManager.getInstance(this);
-        }
-        if (TELEPHONY_SERVICE.equals(name)) {
-            return android.telephony.TelephonyManager.get();
-        }
-        if (TELEPHONY_SUBSCRIPTION_SERVICE.equals(name)) {
-            return android.telephony.SubscriptionManager.get();
-        }
-        if (TELECOM_SERVICE.equals(name)) {
-            return android.telecom.TelecomManager.get();
-        }
-        if (DEVICE_POLICY_SERVICE.equals(name)) {
-            return android.app.admin.DevicePolicyManager.get();
-        }
-        if (AUTOFILL_SERVICE.equals(name)) {
-            return android.view.autofill.AutofillManager.get();
-        }
-        return USER_SERVICE.equals(name) ? android.os.UserManager.get() : null;
+        return instance;
     }
 
     @Override
     public String getSystemServiceName(Class<?> serviceClass) {
-        if (serviceClass == android.view.LayoutInflater.class) {
-            return LAYOUT_INFLATER_SERVICE;
-        }
-        if (serviceClass == android.view.WindowManager.class) {
-            return WINDOW_SERVICE;
-        }
-        if (serviceClass == android.view.accessibility.AccessibilityManager.class) {
-            return ACCESSIBILITY_SERVICE;
-        }
-        if (serviceClass == android.app.job.JobScheduler.class) {
-            return JOB_SCHEDULER_SERVICE;
-        }
-        if (serviceClass == android.net.wifi.WifiManager.class) {
-            return WIFI_SERVICE;
-        }
-        if (serviceClass == android.content.pm.ShortcutManager.class) {
-            return SHORTCUT_SERVICE;
-        }
-        if (serviceClass == android.app.ActivityManager.class) {
-            return ACTIVITY_SERVICE;
-        }
-        if (serviceClass == android.app.AlarmManager.class) {
-            return ALARM_SERVICE;
-        }
-        if (serviceClass == android.net.ConnectivityManager.class) {
-            return CONNECTIVITY_SERVICE;
-        }
-        if (serviceClass == android.os.UserManager.class) {
-            return USER_SERVICE;
-        }
-        if (serviceClass == android.app.NotificationManager.class) {
-            return NOTIFICATION_SERVICE;
-        }
-        if (serviceClass == android.media.AudioManager.class) {
-            return AUDIO_SERVICE;
-        }
-        if (serviceClass == android.appwidget.AppWidgetManager.class) {
-            return APPWIDGET_SERVICE;
-        }
-        if (serviceClass == android.telephony.TelephonyManager.class) {
-            return TELEPHONY_SERVICE;
-        }
-        if (serviceClass == android.telephony.SubscriptionManager.class) {
-            return TELEPHONY_SUBSCRIPTION_SERVICE;
-        }
-        if (serviceClass == android.telecom.TelecomManager.class) {
-            return TELECOM_SERVICE;
-        }
-        if (serviceClass == android.app.admin.DevicePolicyManager.class) {
-            return DEVICE_POLICY_SERVICE;
-        }
-        if (serviceClass == android.view.autofill.AutofillManager.class) {
-            return AUTOFILL_SERVICE;
-        }
-        return serviceClass == android.content.ClipboardManager.class ? CLIPBOARD_SERVICE : null;
+        return SERVICE_NAMES.get(serviceClass);
     }
 
     @Override
