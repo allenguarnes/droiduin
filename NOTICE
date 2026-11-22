@@ -125,6 +125,8 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/database/{Observable,DataSetObservable}.java  frameworks/base core/java/android/database/
   framework/src/com/android/internal/util/GrowingArrayUtils.java  frameworks/base core/java/com/android/internal/util/
   framework/src/android/graphics/drawable/{VectorDrawableNodes,VectorGradient}.java  split out of VectorDrawable.java (same AOSP sources; VectorGradient from content/res/GradientColor.java)
+  framework/src/android/media/{MediaMetadata,MediaDescription,Rating,PlaybackParams}.java  frameworks/base media/java/android/media/
+  framework/src/android/media/session/PlaybackState.java    frameworks/base media/java/android/media/session/PlaybackState.java
 
 Fonts fetched at build time by framework/fonts/build.sh (not committed) are AOSP's
 Roboto (Apache-2.0, external/roboto-fonts) and Droid Sans Mono (Apache-2.0,
