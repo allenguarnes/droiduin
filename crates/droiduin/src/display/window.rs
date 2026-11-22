@@ -6,8 +6,11 @@
 //! - **Popup:** an `xdg_popup` placed by an `xdg_positioner` relative to the parent's window
 //!   geometry ([`Placement`]), with constraint adjustment (slide, then resize) so it stays on
 //!   screen. A grabbing popup takes the seat's pointer and keyboard until dismissed
-//!   (`popup_done` becomes [`Event::Close`]); a popup without input (a toast) gets an empty
-//!   input region so the pointer goes through to the window below.
+//!   (`popup_done` becomes [`Event::Close`]). A popup with an elevation shadow has a surface
+//!   larger than its content by the framework's surface insets: its window geometry is the
+//!   content, so placement and constraints ignore the shadow, and so is its input region, so
+//!   the pointer goes through the shadow to the window below, as it does through a popup
+//!   without input (a toast, with an empty region).
 //!
 //! The parent's buffer scale is the popup's first guess; the compositor's own scale events
 //! then apply as for any window. Popup configures report the final position as
@@ -152,13 +155,15 @@ impl Display {
 
     /// Opens a popup of `parent` at `place`. `grab`: it takes the pointer and keyboard (it is
     /// dismissed by a click outside it, as [`Event::Close`]). `input`: false gives it an empty
-    /// input region.
+    /// input region. `insets` (px, left, top, right, bottom) surround the content (`place`'s
+    /// size) in the surface: room for a shadow, outside the window geometry and input region.
     pub fn create_popup(
         &mut self,
         parent: WindowId,
         place: &Placement,
         grab: bool,
         input: bool,
+        insets: [u32; 4],
     ) -> io::Result<WindowId> {
         let scale_120 = self.parent_scale(parent)?;
         let qh = self.queue.handle();
@@ -175,17 +180,28 @@ impl Display {
         if grab && let Some(seat) = s.seat.seats().next() {
             popup.xdg_popup().grab(&seat, s.input_serial);
         }
-        if !input {
-            let region = Region::new(&s.compositor).map_err(io::Error::other)?;
-            popup
-                .wl_surface()
-                .set_input_region(Some(region.wl_region()));
-        }
-        popup.wl_surface().commit();
-        let logical = (
+        let content = (
             px_to_logical(place.size.0, scale_120),
             px_to_logical(place.size.1, scale_120),
         );
+        let [l, t, r, b] = insets_logical(insets, scale_120);
+        let region = Region::new(&s.compositor).map_err(io::Error::other)?;
+        if input {
+            region.add(l as i32, t as i32, content.0 as i32, content.1 as i32);
+        }
+        popup
+            .wl_surface()
+            .set_input_region(Some(region.wl_region()));
+        if insets != [0; 4] {
+            popup.xdg_surface().set_window_geometry(
+                l as i32,
+                t as i32,
+                content.0 as i32,
+                content.1 as i32,
+            );
+        }
+        popup.wl_surface().commit();
+        let logical = (content.0 + l + r, content.1 + t + b);
         let id = self.add(
             Shell::Popup(popup),
             Some(parent),
@@ -194,6 +210,9 @@ impl Display {
             logical,
             scale_120,
         );
+        if let Some(w) = self.state.win_mut(id) {
+            w.insets = insets;
+        }
         Ok(id)
     }
 
@@ -311,6 +330,11 @@ impl State {
     }
 }
 
+/// Surface insets (px) in logical units, rounded up so they cover the px.
+fn insets_logical(insets: [u32; 4], scale_120: u32) -> [u32; 4] {
+    insets.map(|v| (v as u64 * SCALE_DENOM as u64).div_ceil(scale_120.max(1) as u64) as u32)
+}
+
 /// A px coordinate (which may be negative) in logical units, rounded toward zero.
 pub(super) fn px_to_logical_signed(px: i32, scale_120: u32) -> i32 {
     (px as i64 * SCALE_DENOM as i64 / scale_120.max(1) as i64) as i32
@@ -331,14 +355,25 @@ impl PopupHandler for State {
             return;
         };
         let s = w.size;
-        let logical = (
+        let [l, t, r, b] = insets_logical(w.insets, s.scale_120);
+        // The configure sizes the window geometry: the content, inside the insets.
+        let content = (
             u32::try_from(config.width)
-                .unwrap_or(s.width_logical)
+                .unwrap_or(s.width_logical.saturating_sub(l + r))
                 .max(1),
             u32::try_from(config.height)
-                .unwrap_or(s.height_logical)
+                .unwrap_or(s.height_logical.saturating_sub(t + b))
                 .max(1),
         );
+        if w.insets != [0; 4] {
+            popup.xdg_surface().set_window_geometry(
+                l as i32,
+                t as i32,
+                content.0 as i32,
+                content.1 as i32,
+            );
+        }
+        let logical = (content.0 + l + r, content.1 + t + b);
         w.configured = true;
         let (x, y) = config.position;
         self.events.push_back(Event::Position {
@@ -360,6 +395,13 @@ impl PopupHandler for State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn insets_cover_their_px() {
+        assert_eq!(insets_logical([32, 0, 32, 1], 120), [32, 0, 32, 1]);
+        assert_eq!(insets_logical([33, 0, 32, 1], 240), [17, 0, 16, 1]);
+        assert_eq!(insets_logical([32, 32, 32, 32], 180), [22, 22, 22, 22]);
+    }
 
     #[test]
     fn signed_px_round_toward_zero() {

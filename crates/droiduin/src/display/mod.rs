@@ -175,6 +175,8 @@ struct Win {
     output: Option<wl_output::WlOutput>,
     /// Keeps the screen awake while the surface is visible (`idle`).
     idle_inhibitor: Option<ZwpIdleInhibitorV1>,
+    /// A popup's surface insets around its content, px: left, top, right, bottom.
+    insets: [u32; 4],
 }
 
 /// User data for protocol objects whose events carry nothing we use.
@@ -348,6 +350,7 @@ impl Display {
             floating: false,
             output: None,
             idle_inhibitor: None,
+            insets: [0; 4],
         }));
         id
     }

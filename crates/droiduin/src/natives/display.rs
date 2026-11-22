@@ -450,7 +450,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             native(
                 "nCreatePopup",
-                "(IIIIIIIIIIII)I",
+                "(IIIIIIIIIIIIIIII)I",
                 create_popup as *mut c_void,
             ),
             native("nReposition", "(IIIIIIIIIII)Z", reposition as *mut c_void),
@@ -663,7 +663,8 @@ fn placement(
     }
 }
 
-/// `flags`: bit 0 grab, bit 1 no input.
+/// `flags`: bit 0 grab, bit 1 no input. Surface insets (px) around the content:
+/// `il, it, ir, ib`.
 #[allow(clippy::too_many_arguments)] // JNI: one parameter per Java argument
 extern "system" fn create_popup(
     _: JNIEnv,
@@ -680,10 +681,15 @@ extern "system" fn create_popup(
     width: jint,
     height: jint,
     flags: jint,
+    il: jint,
+    it: jint,
+    ir: jint,
+    ib: jint,
 ) -> jint {
     let place = placement(ax, ay, aw, ah, anchor, gravity, ox, oy, width, height);
+    let insets = [il, it, ir, ib].map(|v| v.max(0) as u32);
     with_display(|d| {
-        d.create_popup(parent as u32, &place, flags & 1 != 0, flags & 2 == 0)
+        d.create_popup(parent as u32, &place, flags & 1 != 0, flags & 2 == 0, insets)
             .map(|id| id as jint)
     })
     .unwrap_or(-1)

@@ -12,8 +12,10 @@
 #    long-press on a list row opens its context menu at the pointer, an item is picked
 #    (AdapterContextMenuInfo of the row), then another row's menu is dismissed by Escape; a
 #    right click on the Toast button opens its context menu (and doesn't click it); the
-#    Toast appears near the bottom and goes away after LENGTH_SHORT (2 s). Each step is
-#    checked in the app's log and in screenshots by pixel probes.
+#    Toast appears near the bottom and goes away after LENGTH_SHORT (2 s); a long-press on
+#    Popup opens an elevated (16 dp), non-focusable PopupWindow at the top: its shadow is
+#    drawn around it (surface insets), and a click on the shadow reaches the Menu button
+#    below. Each step is checked in the app's log and in screenshots by pixel probes.
 # 3. Live again with the dialog opened from onCreate: it must wait for the Activity window
 #    to be mapped (else the compositor sees no parent and maximizes it), then OK closes it.
 # 4. The framework action bar (-Dpopup.actionbar=1, Theme.Material.Light): headless, the
@@ -25,6 +27,8 @@ set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
 export DROIDUIN_HOST=none
+# Desktop entries of installs stay under target/, never in the user's app menu.
+export XDG_DATA_HOME="$PWD/target/framework-tests/xdg"
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
@@ -84,7 +88,8 @@ java "$root/Probe.java" "$root/dialog-headless.png" 60 380 "#ffffff" 4 51 393 "#
 # x 24, y 240; half-transparent green, #2e7d32 at alpha 0x80 over #fafafa, with 16 dp rounded
 # corners showing the Activity behind) opens below the Popup button. The list's rows Two and Three are at y 416 and 466; a
 # long-press opens the context menu at the pointer (header, then Edit at y 488 and Delete at
-# 536). The toast's text is centered near the bottom (y 830).
+# 536). The toast's text is centered near the bottom (y 830). The shadow popup (white, 200x80 dp)
+# is at x 24, y 20, over the Dialog button; the Menu button is visible from y 110.
 cat > "$root/steps" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000
 move 300 700
@@ -168,6 +173,24 @@ expect-pixel 156 830 #212121 40
 wait-log "^D/Popup: toast hidden" 4000
 wait 300
 expect-pixel 156 830 #fafafa 4
+down 124 212
+wait 900
+up
+wait-log "^D/Popup: shadow popup shown"
+wait 500
+screenshot $root/shadow.png
+expect-pixel 124 40 #ffffff 4
+# Its shadow, drawn in the surface insets around the content, below and left of it.
+expect-pixel 124 102 #e2e2e2 6
+expect-pixel 22 60 #e2e2e2 6
+# A click on the shadow goes through the popup's input region to the Menu button below.
+click 124 112
+wait-log "^D/Popup: menu shown"
+wait 300
+key Escape
+wait-log "^D/Popup: menu dismissed 3"
+click 124 60
+wait-log "^D/Popup: shadow popup dismissed"
 key Escape
 wait-exit 10000
 STEPS
