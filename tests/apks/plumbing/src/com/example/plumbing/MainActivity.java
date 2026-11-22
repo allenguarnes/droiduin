@@ -2,19 +2,25 @@ package com.example.plumbing;
 
 import android.app.Activity;
 import android.app.Application;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
+import android.content.res.XmlResourceParser;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
 import android.graphics.Region;
+import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
@@ -26,6 +32,7 @@ import android.transition.Fade;
 import android.transition.Slide;
 import android.transition.TransitionSet;
 import android.util.Log;
+import android.util.Xml;
 import android.view.ContextThemeWrapper;
 import android.view.Gravity;
 import android.view.Window;
@@ -34,6 +41,8 @@ import android.view.WindowManager;
 import java.io.File;
 import java.util.Arrays;
 import java.util.TreeSet;
+
+import org.xmlpull.v1.XmlPullParser;
 
 /** Exercises startup plumbing, one log line per area, then finishes. */
 public class MainActivity extends Activity {
@@ -96,7 +105,57 @@ public class MainActivity extends Activity {
         paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));
         Log.d(TAG, "graphics region=" + region.getBounds().toShortString()
                 + " xfermode=" + (paint.getXfermode() != null));
+        jobs();
+        services();
         broadcasts();
+    }
+
+    /** JobScheduler bookkeeping (a job far in the future, so it never runs here). */
+    private void jobs() {
+        JobScheduler js = (JobScheduler) getSystemService(JOB_SCHEDULER_SERVICE);
+        JobInfo job = new JobInfo.Builder(7, new ComponentName(this, "com.example.plumbing.Jobs"))
+                .setMinimumLatency(3_600_000L)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .build();
+        int result = js.schedule(job);
+        JobScheduler sync = js.forNamespace("sync");
+        sync.schedule(new JobInfo.Builder(7, job.getService()).setPeriodic(1).build());
+        String line = "jobs schedule=" + (result == JobScheduler.RESULT_SUCCESS)
+                + " pending=" + js.getPendingJob(7) + " all=" + js.getAllPendingJobs().size()
+                + " reason=" + js.getPendingJobReason(7)
+                + " period=" + sync.getPendingJob(7).getIntervalMillis()
+                + " same=" + (getSystemService(JobScheduler.class) == js);
+        js.cancel(7);
+        line += " cancelled=" + js.getPendingJob(7) + " sync=" + sync.getAllPendingJobs().size();
+        js.cancelInAllNamespaces();
+        Log.d(TAG, line + " all=" + sync.getAllPendingJobs().size());
+    }
+
+    /** Inert Wi-Fi, device-protected storage, PackageManager flags, Intent.parseIntent. */
+    private void services() {
+        WifiManager wifi = (WifiManager) getSystemService(WIFI_SERVICE);
+        Log.d(TAG, "wifi enabled=" + wifi.isWifiEnabled() + " state=" + wifi.getWifiState()
+                + " scans=" + wifi.getScanResults().size() + " scan=" + wifi.startScan()
+                + " ssid=" + wifi.getConnectionInfo().getSSID()
+                + " 5ghz=" + wifi.is5GHzBandSupported());
+        Context device = createDeviceProtectedStorageContext();
+        Log.d(TAG, "protected " + device.isDeviceProtectedStorage() + " base="
+                + isDeviceProtectedStorage() + " sameDir=" + device.getFilesDir().equals(getFilesDir())
+                + " flags=" + PackageManager.PackageInfoFlags.of(5).getValue()
+                + "," + PackageManager.ApplicationInfoFlags.of(3).getValue());
+        String intent;
+        try (XmlResourceParser p = getResources().getXml(R.xml.intent)) {
+            while (p.next() != XmlPullParser.START_TAG) {
+            }
+            Intent i = Intent.parseIntent(getResources(), p, Xml.asAttributeSet(p));
+            Bundle e = i.getExtras();
+            intent = i.getAction() + " " + i.getData() + " " + i.getCategories() + " "
+                    + i.getComponent().getShortClassName() + " s=" + e.getCharSequence("s")
+                    + " n=" + e.getInt("n") + " b=" + e.getBoolean("b");
+        } catch (Exception e) {
+            intent = e.toString();
+        }
+        Log.d(TAG, "intent " + intent);
     }
 
     private void preferences() {

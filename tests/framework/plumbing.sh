@@ -3,8 +3,10 @@
 # in a fresh prefix, and checks its log lines: default SharedPreferences and preference XML
 # defaults, array resources, external storage inside the prefix, process name, override
 # configurations, stored window transitions, the window service, Resources.getSystem(),
-# rectangular regions, IntentFilter matching, and in-process broadcasts (normal, ordered with
-# priorities, abort, result receivers, unregister).
+# rectangular regions, JobScheduler bookkeeping (schedule, namespaces, pending, cancel), the
+# inert Wi-Fi service, device-protected storage, PackageManager flags, Intent.parseIntent,
+# IntentFilter matching, and in-process broadcasts (normal, ordered with priorities, abort,
+# result receivers, unregister).
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -32,6 +34,10 @@ D/Plumbing: override wrapper=true base=false created=true again=IllegalState
 D/Plumbing: transitions feature=true return=Fade reenter=Slide auto=3 sequential
 D/Plumbing: display modes=1 system=OK systemHasApp=false
 D/Plumbing: graphics region=[5,5][10,10] xfermode=true
+D/Plumbing: jobs schedule=true pending=(job:7/com.example.plumbing/.Jobs) all=1 reason=9 period=900000 same=true cancelled=null sync=1 all=0
+D/Plumbing: wifi enabled=false state=1 scans=0 scan=false ssid=<unknown ssid> 5ghz=false
+D/Plumbing: protected true base=false sameDir=true flags=5,3
+D/Plumbing: intent android.intent.action.VIEW https://example.org/x [com.example.CAT] .MainActivity s=hi n=3 b=true
 D/Plumbing: filter text=true image=-1 action=-3
 D/Plumbing: sent
 D/Plumbing: recv r2 A ordered=false

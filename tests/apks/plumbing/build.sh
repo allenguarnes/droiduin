@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds build/plumbing.apk with SDK build-tools only (no Gradle): one Activity that
 # exercises app startup plumbing (default preferences, array resources, in-process
-# broadcasts, storage paths, override configurations, transitions) and logs the results.
+# broadcasts, storage paths, override configurations, transitions, job scheduling, system
+# services) and logs the results.
 # Unsigned.
 set -eu
 cd "$(dirname "$0")"

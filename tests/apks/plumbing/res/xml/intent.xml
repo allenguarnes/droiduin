@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An <intent> as preference XML carries it (Intent.parseIntent). -->
+<intent xmlns:android="http://schemas.android.com/apk/res/android"
+    android:action="android.intent.action.VIEW"
+    android:data="https://example.org/x"
+    android:targetPackage="com.example.plumbing"
+    android:targetClass="com.example.plumbing.MainActivity">
+    <categories android:name="com.example.CAT" />
+    <extra android:name="s" android:value="hi" />
+    <extra android:name="n" android:value="3" />
+    <extra android:name="b" android:value="true" />
+</intent>
