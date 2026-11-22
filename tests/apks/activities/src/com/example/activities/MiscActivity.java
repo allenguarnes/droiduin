@@ -7,7 +7,7 @@ import android.os.Bundle;
 /**
  * The misc phase's checks, one per resume: managed dialogs (showDialog creates once and
  * prepares on every show; a showing dialog comes back after recreate; removeDialog forgets
- * it), then Back.
+ * it), the Window.Callback panel defaults, then Back.
  */
 public class MiscActivity extends LoggingActivity {
     /** The phase's progress, across the recreated instances. */
@@ -51,11 +51,53 @@ public class MiscActivity extends LoggingActivity {
                 removeDialog(1);
                 log("removed showing=" + mDialogs.get(1).isShowing() + " dismiss="
                         + missingDialog(1));
+                panels();
                 pressBack();
                 break;
             default:
                 break;
         }
+    }
+
+    /** Calls the panel callbacks as the window does; the options menu has one item. */
+    private void panels() {
+        android.view.Menu menu = new android.widget.PopupMenu(this, getWindow().getDecorView())
+                .getMenu();
+        final int options = android.view.Window.FEATURE_OPTIONS_PANEL;
+        final int context = android.view.Window.FEATURE_CONTEXT_MENU;
+        java.util.List<android.view.KeyboardShortcutGroup> shortcuts = new java.util.ArrayList<>();
+        log("panels view=" + onCreatePanelView(options)
+                + " create=" + onCreatePanelMenu(options, menu) + "/" + onCreatePanelMenu(context, menu)
+                + " items=" + menu.size()
+                + " prepare=" + onPreparePanel(options, null, menu) + "/"
+                + onPreparePanel(context, null, menu)
+                + " opened=" + onMenuOpened(options, menu)
+                + " mode=" + onWindowStartingActionMode(null)
+                + " search=" + onSearchRequested());
+        onActionModeStarted(null);
+        onActionModeFinished(null);
+        onPointerCaptureChanged(true);
+        onProvideKeyboardShortcuts(shortcuts, menu, 0);
+        log("panels selected=" + onMenuItemSelected(options, menu.getItem(0))
+                + " shortcuts=" + shortcuts.size());
+        onPanelClosed(options, menu);
+    }
+
+    @Override
+    public boolean onCreateOptionsMenu(android.view.Menu menu) {
+        menu.add(0, 5, 0, "Five");
+        return true;
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(android.view.MenuItem item) {
+        log("onOptionsItemSelected " + item.getItemId());
+        return true;
+    }
+
+    @Override
+    public void onOptionsMenuClosed(android.view.Menu menu) {
+        log("onOptionsMenuClosed " + menu.size());
     }
 
     private String missingDialog(int id) {

@@ -240,7 +240,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#getRequestedOrientation()");
     }
     public final android.view.SearchEvent getSearchEvent() {
-        throw new droiduin.NotImplemented("android.app.Activity#getSearchEvent()");
+        return mSearchEvent;
     }
     public final android.window.SplashScreen getSplashScreen() {
         throw new droiduin.NotImplemented("android.app.Activity#getSplashScreen()");
@@ -334,11 +334,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     @Deprecated public boolean navigateUpToFromChild(android.app.Activity p0, android.content.Intent p1) {
         throw new droiduin.NotImplemented("android.app.Activity#navigateUpToFromChild(android.app.Activity,android.content.Intent)");
     }
-    public void onActionModeFinished(android.view.ActionMode p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onActionModeFinished(android.view.ActionMode)");
+    public void onActionModeFinished(android.view.ActionMode mode) {
     }
-    public void onActionModeStarted(android.view.ActionMode p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onActionModeStarted(android.view.ActionMode)");
+    public void onActionModeStarted(android.view.ActionMode mode) {
     }
     public void onActivityReenter(int p0, android.content.Intent p1) {
         throw new droiduin.NotImplemented("android.app.Activity#onActivityReenter(int,android.content.Intent)");
@@ -397,8 +395,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public boolean onCreatePanelMenu(int p0, android.view.Menu p1) {
         return p0 == android.view.Window.FEATURE_OPTIONS_PANEL && onCreateOptionsMenu(p1);
     }
-    public android.view.View onCreatePanelView(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onCreatePanelView(int)");
+    public android.view.View onCreatePanelView(int featureId) {
+        return null;
     }
     @Deprecated public boolean onCreateThumbnail(android.graphics.Bitmap p0, android.graphics.Canvas p1) {
         throw new droiduin.NotImplemented("android.app.Activity#onCreateThumbnail(android.graphics.Bitmap,android.graphics.Canvas)");
@@ -587,8 +585,33 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void onProvideAssistData(android.os.Bundle p0) {
         throw new droiduin.NotImplemented("android.app.Activity#onProvideAssistData(android.os.Bundle)");
     }
-    public void onProvideKeyboardShortcuts(java.util.List<android.view.KeyboardShortcutGroup> p0, android.view.Menu p1, int p2) {
-        throw new droiduin.NotImplemented("android.app.Activity#onProvideKeyboardShortcuts(java.util.List,android.view.Menu,int)");
+    /** AOSP: the menu's items with an alphabetic shortcut, as one group named for the app. */
+    public void onProvideKeyboardShortcuts(java.util.List<android.view.KeyboardShortcutGroup> data, android.view.Menu menu, int deviceId) {
+        if (menu == null) {
+            return;
+        }
+        android.view.KeyboardShortcutGroup group = null;
+        for (int i = 0; i < menu.size(); i++) {
+            final android.view.MenuItem item = menu.getItem(i);
+            final CharSequence title = item.getTitle();
+            final char alphaShortcut = item.getAlphabeticShortcut();
+            if (title != null && alphaShortcut != Character.MIN_VALUE) {
+                if (group == null) {
+                    final int resource = getApplicationInfo().labelRes;
+                    group = new android.view.KeyboardShortcutGroup(
+                            resource != 0 ? getString(resource) : null);
+                }
+                group.addItem(new android.view.KeyboardShortcutInfo(title, alphaShortcut,
+                        item.getAlphabeticModifiers()));
+            }
+        }
+        if (group != null) {
+            data.add(group);
+        }
+    }
+    /** AOSP leaves this to the Window.Callback default: nothing to do. */
+    @Override
+    public void onPointerCaptureChanged(boolean hasCapture) {
     }
     public android.net.Uri onProvideReferrer() {
         throw new droiduin.NotImplemented("android.app.Activity#onProvideReferrer()");
@@ -629,11 +652,18 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void onSaveInstanceState(android.os.Bundle p0, android.os.PersistableBundle p1) {
         onSaveInstanceState(p0);
     }
-    public boolean onSearchRequested(android.view.SearchEvent p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onSearchRequested(android.view.SearchEvent)");
+    public boolean onSearchRequested(android.view.SearchEvent searchEvent) {
+        mSearchEvent = searchEvent;
+        boolean result = onSearchRequested();
+        mSearchEvent = null;
+        return result;
     }
+    /**
+     * False: there is no search dialog (AOSP starts one through SearchManager and returns
+     * true), so the request is reported as not handled and the app can fall back.
+     */
     public boolean onSearchRequested() {
-        throw new droiduin.NotImplemented("android.app.Activity#onSearchRequested()");
+        return false;
     }
     protected void onStart() {
         dispatch(STARTED, null);
@@ -683,11 +713,15 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     }
     public void onWindowFocusChanged(boolean p0) {
     }
-    public android.view.ActionMode onWindowStartingActionMode(android.view.ActionMode.Callback p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onWindowStartingActionMode(android.view.ActionMode.Callback)");
+    /**
+     * Null: AOSP starts primary modes in the window decor's action bar, which has no action
+     * modes here, so the caller falls back to its own (AppCompat's, or a floating one).
+     */
+    public android.view.ActionMode onWindowStartingActionMode(android.view.ActionMode.Callback callback) {
+        return null;
     }
-    public android.view.ActionMode onWindowStartingActionMode(android.view.ActionMode.Callback p0, int p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onWindowStartingActionMode(android.view.ActionMode.Callback,int)");
+    public android.view.ActionMode onWindowStartingActionMode(android.view.ActionMode.Callback callback, int type) {
+        return onWindowStartingActionMode(callback);
     }
     public void openContextMenu(android.view.View p0) {
         p0.showContextMenu();
@@ -1125,6 +1159,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private droiduin.view.ViewRoot mViewRoot;
     private final FragmentManagerImpl mFragments = new FragmentManagerImpl(this);
     private CharSequence mTitle;
+    /** The event of the running {@link #onSearchRequested(android.view.SearchEvent)}. */
+    private android.view.SearchEvent mSearchEvent;
     private int mTitleColor;
     private int mResultCode = RESULT_CANCELED;
     private android.content.Intent mResultData;
