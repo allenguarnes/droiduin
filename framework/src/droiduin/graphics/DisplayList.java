@@ -70,14 +70,16 @@ public final class DisplayList {
      * Compose draw render nodes into it instead of their software fallbacks.
      */
     public static DisplayList forWindow() {
-        DisplayList list = new DisplayList(android.graphics.RecordingCanvas::create);
-        list.mBuf = ByteBuffer.allocateDirect(16 * 1024).order(ByteOrder.LITTLE_ENDIAN);
-        return list;
+        return new DisplayList(android.graphics.RecordingCanvas::create, 16 * 1024);
     }
 
     /** A list recording through the canvas {@code canvasFactory} makes for it (render nodes). */
     public DisplayList(Function<DisplayList, Canvas> canvasFactory) {
-        mBuf = ByteBuffer.allocateDirect(1024).order(ByteOrder.LITTLE_ENDIAN);
+        this(canvasFactory, 1024);
+    }
+
+    private DisplayList(Function<DisplayList, Canvas> canvasFactory, int capacity) {
+        mBuf = ByteBuffer.allocateDirect(capacity).order(ByteOrder.LITTLE_ENDIAN);
         mCanvas = canvasFactory.apply(this);
     }
 
