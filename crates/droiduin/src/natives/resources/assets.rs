@@ -1,6 +1,7 @@
 //! Native state behind one `android.content.res.AssetManager`: the loaded
-//! APKs (framework first, cookie 0), their combined [`ResourceTable`], and
-//! the caches every theme of that AssetManager shares.
+//! APKs (framework first, cookie 0), their combined [`ResourceTable`], the
+//! caches every theme of that AssetManager shares, and file access to the APKs
+//! (`assets/` listing, entries opened as streams or as file ranges).
 //!
 //! Ownership: each APK's `resources.arsc` is read once into a boxed slice
 //! that [`Assets`] owns for its whole life; the table borrows those slices.
@@ -14,10 +15,10 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
-use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard};
 
 use apk::{Config, ResolvedBag, ResourceTable};
-use zip::ZipArchive;
+use zip::{CompressionMethod, ZipArchive};
 
 use super::palette::{self, Overrides};
 
@@ -36,6 +37,18 @@ struct Apk {
     zip: Mutex<ZipArchive<File>>,
     /// Decompressed XML files by path, shared by every parser opened on them.
     xml: Mutex<HashMap<String, Arc<[u8]>>>,
+    /// Sorted names of the `assets/` entries without that prefix, built on the
+    /// first [`Assets::list`].
+    asset_names: OnceLock<Box<[Box<str>]>>,
+}
+
+/// Why an APK entry can't be opened.
+#[derive(Debug, PartialEq)]
+pub(crate) enum OpenError {
+    Missing,
+    /// The entry is compressed, so it has no file range (`openFd`).
+    Compressed,
+    Io(String),
 }
 
 /// The resource table under the current configuration, plus caches that a
@@ -73,6 +86,7 @@ impl Assets {
                 arsc,
                 zip: Mutex::new(zip),
                 xml: Mutex::new(HashMap::new()),
+                asset_names: OnceLock::new(),
             });
         }
         let arscs: Vec<&'static [u8]> = apks
@@ -156,9 +170,114 @@ impl Assets {
     pub fn apk_path(&self, cookie: usize) -> Result<&Arc<str>, String> {
         Ok(&self.apk(cookie)?.path)
     }
+
+    /// The APKs to search for an entry: `cookie`'s, or with `None` all of them
+    /// from the last loaded (the app) to the framework, as AOSP searches.
+    fn search(&self, cookie: Option<usize>) -> impl Iterator<Item = (usize, &Apk)> {
+        let range = match cookie {
+            Some(c) => c..(c + 1).min(self.apks.len()),
+            None => 0..self.apks.len(),
+        };
+        range.rev().map(|i| (i, &self.apks[i]))
+    }
+
+    /// Runs `f` on entry `path` (its uncompressed size and a reader), in the APK
+    /// with `cookie` or the first APK of [`search`](Self::search) that has it.
+    /// The APK's zip stays locked while `f` reads.
+    pub fn with_entry<R>(
+        &self,
+        cookie: Option<usize>,
+        path: &str,
+        f: impl FnOnce(u64, &mut dyn Read) -> R,
+    ) -> Result<R, OpenError> {
+        for (_, apk) in self.search(cookie) {
+            let mut zip = apk.zip.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(i) = zip.index_for_name(path) else {
+                continue;
+            };
+            let mut entry = zip.by_index(i).map_err(|e| OpenError::Io(e.to_string()))?;
+            return Ok(f(entry.size(), &mut entry));
+        }
+        Err(OpenError::Missing)
+    }
+
+    /// The APK path, data offset and length of uncompressed entry `path`
+    /// (searched as [`with_entry`](Self::with_entry)).
+    pub fn entry_range(
+        &self,
+        cookie: Option<usize>,
+        path: &str,
+    ) -> Result<(&Arc<str>, u64, u64), OpenError> {
+        for (_, apk) in self.search(cookie) {
+            let mut zip = apk.zip.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(i) = zip.index_for_name(path) else {
+                continue;
+            };
+            let entry = zip
+                .by_index_raw(i)
+                .map_err(|e| OpenError::Io(e.to_string()))?;
+            if entry.compression() != CompressionMethod::Stored {
+                return Err(OpenError::Compressed);
+            }
+            let start = entry
+                .data_start()
+                .ok_or_else(|| OpenError::Io(format!("{path}: no data offset")))?;
+            return Ok((&apk.path, start, entry.size()));
+        }
+        Err(OpenError::Missing)
+    }
+
+    /// The names in `assets/<dir>` of every APK (files and directories), sorted
+    /// and without duplicates; empty for a missing directory, as in AOSP.
+    pub fn list(&self, dir: &str) -> Vec<&str> {
+        let dir = dir.trim_matches('/');
+        let mut out = Vec::new();
+        for apk in &self.apks {
+            list_dir(apk.asset_names(), dir, &mut out);
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+/// Appends the direct children of `dir` ("" for the root) in sorted entry
+/// names `names` to `out`.
+fn list_dir<'a>(names: &'a [Box<str>], dir: &str, out: &mut Vec<&'a str>) {
+    let prefix_len = if dir.is_empty() { 0 } else { dir.len() + 1 };
+    let in_dir = |n: &str| {
+        dir.is_empty()
+            || (n.len() > dir.len() && n.starts_with(dir) && n.as_bytes()[dir.len()] == b'/')
+    };
+    let start = names.partition_point(|n| &**n < dir);
+    let mut last = "";
+    for n in names[start..].iter().take_while(|n| n.starts_with(dir)) {
+        if !in_dir(n) {
+            continue;
+        }
+        let rest = &n[prefix_len..];
+        let child = rest.split('/').next().unwrap_or(rest);
+        if !child.is_empty() && child != last {
+            out.push(child);
+            last = child;
+        }
+    }
 }
 
 impl Apk {
+    fn asset_names(&self) -> &[Box<str>] {
+        self.asset_names.get_or_init(|| {
+            let zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
+            let mut names: Vec<Box<str>> = zip
+                .file_names_raw()
+                .filter_map(|n| std::str::from_utf8(n.strip_prefix(b"assets/")?).ok())
+                .map(Into::into)
+                .collect();
+            names.sort_unstable();
+            names.into_boxed_slice()
+        })
+    }
+
     fn read(&self, path: &str) -> Result<Arc<[u8]>, String> {
         let mut zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
         let mut f = zip.by_name(path).map_err(|e| format!("{path}: {e}"))?;
@@ -193,5 +312,38 @@ impl Tables {
         let bag = self.table.resolved_bag(id).ok().flatten().map(Arc::new);
         bags.insert(id, bag.clone());
         bag
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::list_dir;
+
+    #[test]
+    fn lists_direct_children() {
+        let names: Vec<Box<str>> = [
+            "a-x/1",
+            "a.txt",
+            "a/",
+            "a/b",
+            "a/c/d",
+            "ab",
+            "fonts/r.ttf",
+            "top",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        let list = |dir| {
+            let mut out = Vec::new();
+            list_dir(&names, dir, &mut out);
+            out
+        };
+        assert_eq!(list(""), ["a-x", "a.txt", "a", "ab", "fonts", "top"]);
+        assert_eq!(list("a"), ["b", "c"]);
+        assert_eq!(list("a/c"), ["d"]);
+        assert_eq!(list("fonts"), ["r.ttf"]);
+        assert!(list("missing").is_empty());
+        assert!(list("top").is_empty());
     }
 }

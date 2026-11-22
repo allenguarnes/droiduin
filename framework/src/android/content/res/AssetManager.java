@@ -8,8 +8,9 @@ import java.util.Locale;
 /**
  * Droiduin's AssetManager: the loaded APKs (framework-res first) and their
  * resource tables, held in Rust ({@code crates/droiduin/src/natives/resources}).
- * Cookies are APK index + 1, as in AOSP. Theme and attribute resolution run
- * natively and fill {@link TypedArray}'s data layout directly.
+ * Cookies are APK index + 1, as in AOSP (0 searches every APK, app first). Files open as
+ * whole-content streams; uncompressed entries also as descriptors over the APK file. Theme and
+ * attribute resolution run natively and fill {@link TypedArray}'s data layout directly.
  */
 public final class AssetManager implements java.lang.AutoCloseable {
     public static final int ACCESS_BUFFER = 3;
@@ -230,24 +231,49 @@ public final class AssetManager implements java.lang.AutoCloseable {
     public String[] getLocales() {
         throw new droiduin.NotImplemented("android.content.res.AssetManager#getLocales()");
     }
+    /** The files and directories in {@code assets/<path>} of every APK; empty if none. */
     public String[] list(String p0) throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.content.res.AssetManager#list(java.lang.String)");
+        java.util.Objects.requireNonNull(p0, "path");
+        return nativeList(handle(), p0);
     }
     public java.io.InputStream open(String p0) throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.content.res.AssetManager#open(java.lang.String)");
+        return open(p0, ACCESS_STREAMING);
     }
+    /** Opens {@code assets/<p0>}, from the app APK first. The access mode is a hint only. */
     public java.io.InputStream open(String p0, int p1) throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.content.res.AssetManager#open(java.lang.String,int)");
+        java.util.Objects.requireNonNull(p0, "fileName");
+        return new AssetInputStream(nativeOpen(handle(), 0, "assets/" + p0));
     }
     public android.content.res.AssetFileDescriptor openFd(String p0) throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.content.res.AssetManager#openFd(java.lang.String)");
+        java.util.Objects.requireNonNull(p0, "fileName");
+        return openFd(0, "assets/" + p0);
     }
     public android.content.res.AssetFileDescriptor openNonAssetFd(String p0) throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.content.res.AssetManager#openNonAssetFd(java.lang.String)");
+        return openNonAssetFd(0, p0);
     }
     public android.content.res.AssetFileDescriptor openNonAssetFd(int p0, String p1) throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.content.res.AssetManager#openNonAssetFd(int,java.lang.String)");
+        java.util.Objects.requireNonNull(p1, "fileName");
+        return openFd(p0, p1);
     }
+
+    /**
+     * Opens APK file {@code fileName} of the APK with {@code cookie}, or with cookie 0 of the
+     * first APK that has it, app first (AOSP's hidden {@code openNonAsset}).
+     */
+    java.io.InputStream openNonAsset(int cookie, String fileName) throws java.io.IOException {
+        java.util.Objects.requireNonNull(fileName, "fileName");
+        return new AssetInputStream(nativeOpen(handle(), cookie, fileName));
+    }
+
+    /** A descriptor over the APK file at the data of uncompressed entry {@code path}. */
+    private AssetFileDescriptor openFd(int cookie, String path) throws java.io.IOException {
+        long[] range = new long[2];
+        String apk = nativeOpenFd(handle(), cookie, path, range);
+        android.os.ParcelFileDescriptor pfd = android.os.ParcelFileDescriptor.open(
+                new java.io.File(apk), android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+        return new AssetFileDescriptor(pfd, range[0], range[1]);
+    }
+
     /** Opens compiled XML {@code fileName} from the app APK (the last one loaded). */
     public android.content.res.XmlResourceParser openXmlResourceParser(String fileName) throws java.io.IOException {
         return openXmlResourceParser(mStrings.length - 1, fileName);
@@ -256,15 +282,60 @@ public final class AssetManager implements java.lang.AutoCloseable {
         return openXml(cookie, fileName, 0);
     }
 
+    /** An opened asset: its whole content, read once from the APK. */
     public final class AssetInputStream extends java.io.InputStream {
-        AssetInputStream() {
-            throw new droiduin.NotImplemented("android.content.res.AssetManager.AssetInputStream#<init>()");
+        private final byte[] mBytes;
+        private int mPos;
+        private int mMark;
+
+        AssetInputStream(byte[] bytes) {
+            mBytes = bytes;
         }
         public int read() throws java.io.IOException {
-            throw new droiduin.NotImplemented("android.content.res.AssetManager.AssetInputStream#read()");
+            return mPos < mBytes.length ? mBytes[mPos++] & 0xff : -1;
+        }
+        @Override
+        public int read(byte[] b, int off, int len) throws java.io.IOException {
+            java.util.Objects.checkFromIndexSize(off, len, b.length);
+            if (len == 0) {
+                return 0;
+            }
+            int n = Math.min(len, mBytes.length - mPos);
+            if (n <= 0) {
+                return -1;
+            }
+            System.arraycopy(mBytes, mPos, b, off, n);
+            mPos += n;
+            return n;
+        }
+        @Override
+        public long skip(long n) throws java.io.IOException {
+            long k = Math.max(0, Math.min(n, mBytes.length - mPos));
+            mPos += (int) k;
+            return k;
+        }
+        @Override
+        public int available() throws java.io.IOException {
+            return mBytes.length - mPos;
+        }
+        @Override
+        public boolean markSupported() {
+            return true;
+        }
+        @Override
+        public void mark(int readlimit) {
+            mMark = mPos;
+        }
+        @Override
+        public void reset() throws java.io.IOException {
+            mPos = mMark;
         }
     }
 
+    private static native byte[] nativeOpen(long ptr, int cookie, String path) throws IOException;
+    private static native String nativeOpenFd(long ptr, int cookie, String path, long[] outRange)
+            throws IOException;
+    private static native String[] nativeList(long ptr, String dir);
     private static native long nativeCreate(String[] apkPaths) throws IOException;
     private static native void nativeDestroy(long ptr);
     private static native void nativeSetConfiguration(long ptr, int mcc, int mnc, String locale,

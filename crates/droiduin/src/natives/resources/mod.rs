@@ -6,7 +6,8 @@
 //! `Box<XmlState>`. Values cross as int rows in `TypedArray`'s layout,
 //! written into caller-owned `int[]`s; strings cross as pool indices that Java
 //! decodes once and caches. Cookies on the Java side are APK index + 1, as in
-//! AOSP.
+//! AOSP; cookie 0 asks to search every APK, app first. An opened asset crosses
+//! as one `byte[]`, filled straight from the zip reader.
 
 mod assets;
 mod palette;
@@ -21,12 +22,12 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 
 use apk::{Config, PoolStr};
-use jni::objects::{JClass, JIntArray, JObjectArray, JString};
-use jni::sys::{jboolean, jint, jintArray, jlong, jsize, jstring};
+use jni::objects::{JClass, JIntArray, JLongArray, JObjectArray, JString};
+use jni::sys::{jboolean, jbyteArray, jint, jintArray, jlong, jobjectArray, jsize, jstring};
 use jni::{JNIEnv, NativeMethod};
 
 use super::graphics::bitmap;
-use assets::Assets;
+use assets::{Assets, OpenError};
 use style::{STYLE_NUM_ENTRIES, Scratch, Selected, Theme};
 use xml::XmlState;
 
@@ -98,6 +99,17 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             m!("nativeGetResourceArray", "(JI)[I", get_resource_array),
             m!("nativeOpenXml", "(JILjava/lang/String;I)J", open_xml),
+            m!("nativeOpen", "(JILjava/lang/String;)[B", open),
+            m!(
+                "nativeOpenFd",
+                "(JILjava/lang/String;[J)Ljava/lang/String;",
+                open_fd
+            ),
+            m!(
+                "nativeList",
+                "(JLjava/lang/String;)[Ljava/lang/String;",
+                list
+            ),
             m!(
                 "nativeDecodeImage",
                 "(JILjava/lang/String;II[I)J",
@@ -395,6 +407,125 @@ extern "system" fn open_xml(
             0
         }
     }
+}
+
+/// The APK index for Java cookie `cookie`: `None` (search all) for 0.
+fn search_cookie(cookie: jint) -> Option<usize> {
+    usize::try_from(cookie - 1).ok()
+}
+
+fn throw_open(env: &mut JNIEnv, path: &str, e: OpenError) {
+    let msg = match e {
+        OpenError::Missing => path.to_owned(),
+        OpenError::Compressed => {
+            "This file can not be opened as a file descriptor; it is probably compressed".into()
+        }
+        OpenError::Io(e) => format!("{path}: {e}"),
+    };
+    throw(env, "java/io/FileNotFoundException", &msg);
+}
+
+/// The bytes of APK entry `path` (cookie 0: the first APK that has it, app
+/// first) as a new `byte[]`, decompressed into it in chunks.
+extern "system" fn open(
+    mut env: JNIEnv,
+    _: JClass,
+    h: jlong,
+    cookie: jint,
+    path: JString,
+) -> jbyteArray {
+    let Ok(path) = env.get_string(&path).map(String::from) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: Java passes its live AssetManager handle.
+    let assets = unsafe { assets(h) };
+    let read = assets.with_entry(search_cookie(cookie), &path, |size, r| {
+        let len = jsize::try_from(size).map_err(|_| "too large".to_owned())?;
+        let arr = env.new_byte_array(len).map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 64 * 1024];
+        let mut off = 0;
+        while off < len {
+            let n = r.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("truncated entry".into());
+            }
+            let n = n.min((len - off) as usize);
+            // SAFETY: u8 and i8 (jbyte) have the same size and alignment.
+            let chunk = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<i8>(), n) };
+            env.set_byte_array_region(&arr, off, chunk)
+                .map_err(|e| e.to_string())?;
+            off += n as jsize;
+        }
+        Ok::<_, String>(arr)
+    });
+    match read {
+        Ok(Ok(arr)) => arr.into_raw(),
+        Ok(Err(e)) => {
+            throw_open(&mut env, &path, OpenError::Io(e));
+            ptr::null_mut()
+        }
+        Err(e) => {
+            throw_open(&mut env, &path, e);
+            ptr::null_mut()
+        }
+    }
+}
+
+/// The APK path holding uncompressed entry `path`, with `[offset, length]` of
+/// its data written to `out`; throws `FileNotFoundException` for a missing or
+/// compressed entry.
+extern "system" fn open_fd(
+    mut env: JNIEnv,
+    _: JClass,
+    h: jlong,
+    cookie: jint,
+    path: JString,
+    out: JLongArray,
+) -> jstring {
+    let Ok(path) = env.get_string(&path).map(String::from) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: Java passes its live AssetManager handle.
+    let assets = unsafe { assets(h) };
+    match assets.entry_range(search_cookie(cookie), &path) {
+        Ok((apk, start, len)) => {
+            if env
+                .set_long_array_region(&out, 0, &[start as jlong, len as jlong])
+                .is_err()
+            {
+                return ptr::null_mut();
+            }
+            env.new_string(&**apk)
+                .map_or(ptr::null_mut(), |s| s.into_raw())
+        }
+        Err(e) => {
+            throw_open(&mut env, &path, e);
+            ptr::null_mut()
+        }
+    }
+}
+
+/// The names in `assets/<dir>` of all APKs, sorted.
+extern "system" fn list(mut env: JNIEnv, _: JClass, h: jlong, dir: JString) -> jobjectArray {
+    let Ok(dir) = env.get_string(&dir).map(String::from) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: Java passes its live AssetManager handle.
+    let names = unsafe { assets(h) }.list(&dir);
+    let result = (|| {
+        let arr = env.new_object_array(
+            names.len() as jsize,
+            "java/lang/String",
+            jni::objects::JObject::null(),
+        )?;
+        for (i, n) in names.iter().enumerate() {
+            let s = env.new_string(n)?;
+            env.set_object_array_element(&arr, i as jsize, &s)?;
+            env.delete_local_ref(s)?;
+        }
+        Ok::<_, jni::errors::Error>(arr)
+    })();
+    result.map_or(ptr::null_mut(), |a| a.into_raw())
 }
 
 /// Decodes image file `path` of the APK with `cookie` through the process-wide
