@@ -14,6 +14,9 @@
 //! from it, transitively. `DRAW_RENDER_NODE` replays the node's property prologue (transform,
 //! clips, alpha layer: ordinary ops) in the drawing list's context, then the node's list with
 //! its own object table and paint slots, nested up to [`MAX_DEPTH`].
+//!
+//! `DRAW_SHADOW` is a view's elevation shadow: `SkShadowUtils::DrawShadow` with the light in
+//! device space, as hwui's `EndReorderBarrierDrawable::drawShadow`.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -21,10 +24,11 @@ use std::fmt;
 use skia_safe::canvas::{PointMode, SaveLayerRec, SrcRectConstraint, lattice::Lattice};
 use skia_safe::gradient::{Colors, Gradient, Interpolation, shaders};
 use skia_safe::image_filters;
+use skia_safe::utils::shadow_utils::{self, ShadowFlags};
 use skia_safe::{
     BlendMode, Canvas, ClipOp, Color, Color4f, ColorFilter, FilterMode, Font, Image, ImageFilter,
     M44, Matrix, MipmapMode, Paint, PaintCap, PaintJoin, PaintStyle, Path, PathBuilder,
-    PathFillType, Point, RRect, Rect, SamplingOptions, Shader, TileMode, color_filters,
+    PathFillType, Point, Point3, RRect, Rect, SamplingOptions, Shader, TileMode, color_filters,
 };
 
 use super::text::{self, FontKey, Style};
@@ -64,6 +68,7 @@ mod op {
     pub const DRAW_IMAGE_RECT: u8 = 26;
     pub const DRAW_IMAGE_LATTICE: u8 = 27;
     pub const DRAW_RENDER_NODE: u8 = 28;
+    pub const DRAW_SHADOW: u8 = 29;
 }
 
 /// `Paint.FILTER_BITMAP_FLAG`.
@@ -650,6 +655,7 @@ impl Replayer {
                 let target = pick(list.nodes, rd.i()?)?;
                 self.draw_node(frame, list, target, canvas, initial)?;
             }
+            op::DRAW_SHADOW => draw_shadow(rd, canvas)?,
             _ => return Err(Bad),
         }
         Ok(())
@@ -807,6 +813,42 @@ fn read_shadow(rd: &mut Reader) -> R<Option<ImageFilter>> {
         None,
         None,
     ))
+}
+
+/// `DRAW_SHADOW`: the ambient and spot shadow of an outline at height `z` under a light in
+/// device space, as hwui draws elevation shadows (`SkShadowUtils::DrawShadow`, analytic for
+/// round rects).
+fn draw_shadow(rd: &mut Reader, canvas: &Canvas) -> R<()> {
+    let light = Point3::new(rd.f()?, rd.f()?, rd.f()?);
+    let light_radius = rd.f()?;
+    let z = rd.f()?;
+    let ambient = Color::new(rd.i()? as u32);
+    let spot = Color::new(rd.i()? as u32);
+    let flags = if rd.bool()? {
+        ShadowFlags::TRANSPARENT_OCCLUDER
+    } else {
+        ShadowFlags::empty()
+    };
+    let path = match rd.i()? {
+        0 => {
+            let r = rd.rect()?;
+            let radius = rd.f()?;
+            Path::rrect(RRect::new_rect_xy(r, radius, radius), None)
+        }
+        1 => read_path(rd)?,
+        _ => return Err(Bad),
+    };
+    shadow_utils::draw_shadow(
+        canvas,
+        &path,
+        Point3::new(0.0, 0.0, z),
+        light,
+        light_radius,
+        ambient,
+        spot,
+        flags,
+    );
+    Ok(())
 }
 
 fn clip_op(rd: &mut Reader) -> R<ClipOp> {
@@ -1123,6 +1165,30 @@ mod tests {
     }
 
     #[test]
+    fn draws_shadows_away_from_the_light() {
+        let mut o = Ops::default();
+        o.op(op::DRAW_COLOR, 0).i(0xFFFFFFFFu32 as i32).i(3);
+        // Light above the canvas; a round rect at z 8 over y 16..40.
+        o.op(op::DRAW_SHADOW, 0)
+            .f(32.0)
+            .f(-64.0)
+            .f(200.0)
+            .f(100.0)
+            .f(8.0);
+        o.i(0x40000000).i(0x80000000u32 as i32).i(0).i(0);
+        o.f(16.0).f(16.0).f(48.0).f(40.0).f(4.0);
+        let (r, px) = render(&o.0);
+        assert_eq!(r, Ok(()));
+        let red = |x: usize, y: usize| px[y * 64 + x] >> 16 & 0xff;
+        let (above, below) = (red(32, 13), red(32, 43));
+        assert!(
+            below < above && above < 255,
+            "above {above:x} below {below:x}"
+        );
+        assert_eq!(red(32, 63), 0xff, "far below stays clear");
+    }
+
+    #[test]
     fn rejects_malformed() {
         let typeface = text::typeface_id("sans-serif", 400, false).unwrap();
         let cases: Vec<Vec<u8>> = vec![
@@ -1152,6 +1218,12 @@ mod tests {
                 .0
                 .clone(),
             Ops::default().op(op::PAINT, 16).0.clone(),
+            {
+                let mut o = Ops::default();
+                o.op(op::DRAW_SHADOW, 0).f(0.0).f(0.0).f(1.0).f(1.0).f(1.0);
+                o.i(0).i(0).i(0).i(2);
+                o.0
+            },
             {
                 let mut o = Ops::default();
                 o.op(op::PAINT, 0).i(0).i(0).i(3).f(0.0).f(4.0);

@@ -155,6 +155,12 @@ public class ColorDrawable extends Drawable {
     }
 
     @Override
+    public void getOutline(android.graphics.Outline outline) {
+        outline.setRect(getBounds());
+        outline.setAlpha(getAlpha() / 255.0f);
+    }
+
+    @Override
     public int getOpacity() {
         if (mTintFilter != null || mColorFilter != null) {
             return PixelFormat.TRANSLUCENT;

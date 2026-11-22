@@ -22,6 +22,7 @@ import android.content.Context;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.os.Handler;
@@ -441,6 +442,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         android.R.attr.nextFocusUp,
         android.R.attr.nextFocusDown,
         android.R.attr.nextFocusForward,
+        android.R.attr.elevation,
+        android.R.attr.translationZ,
+        android.R.attr.outlineProvider,
+        android.R.attr.outlineAmbientShadowColor,
+        android.R.attr.outlineSpotShadowColor,
     };
     private static final int A_ID = 0;
     private static final int A_TAG = 1;
@@ -478,6 +484,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int A_NEXT_FOCUS_UP = 33;
     private static final int A_NEXT_FOCUS_DOWN = 34;
     private static final int A_NEXT_FOCUS_FORWARD = 35;
+    private static final int A_ELEVATION = 36;
+    private static final int A_TRANSLATION_Z = 37;
+    private static final int A_OUTLINE_PROVIDER = 38;
+    private static final int A_OUTLINE_AMBIENT_SHADOW_COLOR = 39;
+    private static final int A_OUTLINE_SPOT_SHADOW_COLOR = 40;
 
     private static final java.util.concurrent.atomic.AtomicInteger sNextGeneratedId =
             new java.util.concurrent.atomic.AtomicInteger(1);
@@ -526,6 +537,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private int mScrollBarStyle = SCROLLBARS_INSIDE_OVERLAY;
     private android.animation.StateListAnimator mStateListAnimator = null;
     private boolean mClipToOutline = false;
+    /** Made on first use (elevation or clip to outline); rebuilt when {@link #mOutlineDirty}. */
+    private android.graphics.Outline mOutline;
+    private boolean mOutlineDirty = true;
+    /** Scratch for round-rect outline clips, made on first use. */
+    private android.graphics.Path mOutlineClipPath;
+    private int mAmbientShadowColor = Color.BLACK;
+    private int mSpotShadowColor = Color.BLACK;
     private String mTransitionName = null;
     private boolean mForceDarkAllowed = true;
     private int mLabelForId = NO_ID;
@@ -778,6 +796,21 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                     break;
                 case A_TEXT_ALIGNMENT:
                     mTextAlignment = a.getInt(attr, TEXT_ALIGNMENT_INHERIT);
+                    break;
+                case A_ELEVATION:
+                    mElevation = a.getDimension(attr, 0);
+                    break;
+                case A_TRANSLATION_Z:
+                    mTranslationZ = a.getDimension(attr, 0);
+                    break;
+                case A_OUTLINE_PROVIDER:
+                    setOutlineProviderFromAttribute(a.getInt(attr, 0));
+                    break;
+                case A_OUTLINE_AMBIENT_SHADOW_COLOR:
+                    mAmbientShadowColor = a.getColor(attr, Color.BLACK);
+                    break;
+                case A_OUTLINE_SPOT_SHADOW_COLOR:
+                    mSpotShadowColor = a.getColor(attr, Color.BLACK);
                     break;
                 default:
                     break;
@@ -1377,6 +1410,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             mBottom = bottom;
             mPrivateFlags |= PFLAG_HAS_BOUNDS;
             if (sizeChanged) {
+                mOutlineDirty = true;
                 onSizeChanged(newWidth, newHeight, oldWidth, oldHeight);
             }
         }
@@ -1759,11 +1793,20 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             canvas.translate(-px, -py);
         }
         if (alpha > 0f) {
+            final float z = mElevation + mTranslationZ;
+            final android.graphics.Outline outline = z > 0 || mClipToOutline
+                    ? outlineForDraw() : null;
+            if (outline != null && z > 0) {
+                drawShadow(canvas, outline, z, alpha, sx, sy);
+            }
             if (alpha < 1f) {
                 canvas.saveLayerAlpha(sx, sy, sx + w, sy + h, (int) (255 * alpha));
             }
             if (parent.getClipChildren()) {
                 canvas.clipRect(sx, sy, sx + w, sy + h);
+            }
+            if (outline != null && mClipToOutline) {
+                clipToOutline(canvas, outline, sx, sy);
             }
             if ((mViewFlags & F_WILL_NOT_DRAW) != 0 && mBackground == null
                     && (mBackgroundColor >>> 24) == 0 && mForeground == null) {
@@ -1777,6 +1820,111 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         if (a != null && !more) {
             parent.finishAnimatingView(this, a);
         }
+    }
+
+    /**
+     * The outline from the provider (AOSP {@code rebuildOutline}, done lazily: the outline is
+     * marked dirty by size, background and provider changes and by
+     * {@link #invalidateOutline}), or null when there is none or it is empty.
+     */
+    private android.graphics.Outline outlineForDraw() {
+        final ViewOutlineProvider provider = mOutlineProvider;
+        if (provider == null) {
+            return null;
+        }
+        android.graphics.Outline o = mOutline;
+        if (o == null) {
+            o = mOutline = new android.graphics.Outline();
+            mOutlineDirty = true;
+        }
+        if (mOutlineDirty) {
+            mOutlineDirty = false;
+            if (mBackground != null) {
+                // AOSP sets the background bounds before rebuilding the outline.
+                mBackground.setBounds(0, 0, mRight - mLeft, mBottom - mTop);
+            }
+            o.setEmpty();
+            o.setAlpha(1.0f);
+            provider.getOutline(this, o);
+        }
+        return o.isEmpty() ? null : o;
+    }
+
+    /**
+     * {@link ViewOutlineProvider#BACKGROUND} for a plain background color (kept without a
+     * Drawable): its outline as a ColorDrawable's. False if the view has no such color.
+     */
+    boolean getBackgroundColorOutline(android.graphics.Outline outline) {
+        if (mBackground != null || (mBackgroundColor >>> 24) == 0) {
+            return false;
+        }
+        outline.setRect(0, 0, mRight - mLeft, mBottom - mTop);
+        outline.setAlpha((mBackgroundColor >>> 24) / 255.0f);
+        return true;
+    }
+
+    /**
+     * The elevation shadow under this view (hwui {@code EndReorderBarrierDrawable::drawShadow}):
+     * drawn in the parent, in this view's transform, before its own clip and alpha layer.
+     */
+    private void drawShadow(Canvas canvas, android.graphics.Outline outline, float z,
+            float alpha, int sx, int sy) {
+        final float casterAlpha = alpha * outline.getAlpha();
+        if (casterAlpha <= 0f || mScaleX == 0 || mScaleY == 0) {
+            return;
+        }
+        final droiduin.graphics.ShadowLight light = droiduin.graphics.ShadowLight.of(mContext);
+        final float lightX;
+        final float lightY;
+        if (mAttachInfo != null) {
+            lightX = mAttachInfo.rootView.getWidth() / 2f;
+            lightY = light.y - mAttachInfo.windowTop;
+        } else {
+            lightX = canvas.getWidth() / 2f;
+            lightY = light.y;
+        }
+        final int ambient = scaleAlpha(mAmbientShadowColor, light.ambientAlpha * casterAlpha);
+        final int spot = scaleAlpha(mSpotShadowColor, light.spotAlpha * casterAlpha);
+        if ((sx | sy) != 0) {
+            canvas.translate(sx, sy);
+        }
+        canvas.drawShadow(outline, z, lightX, lightY, light.z, light.radius, ambient, spot,
+                casterAlpha < 1f);
+        if ((sx | sy) != 0) {
+            canvas.translate(-sx, -sy);
+        }
+    }
+
+    /** {@code color} with its alpha times {@code alpha255} / 255 (hwui multiplyAlpha). */
+    private static int scaleAlpha(int color, float alpha255) {
+        final int a = (int) ((color >>> 24) * alpha255 / 255f);
+        return (color & 0xffffff) | a << 24;
+    }
+
+    private void clipToOutline(Canvas canvas, android.graphics.Outline o, int sx, int sy) {
+        if (o.mMode == android.graphics.Outline.MODE_PATH) {
+            if ((sx | sy) != 0) {
+                canvas.translate(sx, sy);
+            }
+            canvas.clipPath(o.mPath);
+            if ((sx | sy) != 0) {
+                canvas.translate(-sx, -sy);
+            }
+            return;
+        }
+        final android.graphics.Rect r = o.mRect;
+        if (o.mRadius <= 0) {
+            canvas.clipRect(r.left + sx, r.top + sy, r.right + sx, r.bottom + sy);
+            return;
+        }
+        android.graphics.Path path = mOutlineClipPath;
+        if (path == null) {
+            path = mOutlineClipPath = new android.graphics.Path();
+        }
+        path.rewind();
+        path.addRoundRect(r.left + sx, r.top + sy, r.right + sx, r.bottom + sy, o.mRadius,
+                o.mRadius, android.graphics.Path.Direction.CW);
+        canvas.clipPath(path);
     }
 
     /**
@@ -1818,6 +1966,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
         if (mBackgroundColor != color) {
             mBackgroundColor = color;
+            mOutlineDirty = true;
             invalidate();
         }
     }
@@ -1842,6 +1991,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             unscheduleDrawable(old);
         }
         mBackgroundColor = 0;
+        mOutlineDirty = true;
         if (background != null) {
             final android.graphics.Rect padding = new android.graphics.Rect();
             if (background.getPadding(padding)) {
@@ -1964,6 +2114,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
     @Override
     public void invalidateDrawable(android.graphics.drawable.Drawable drawable) {
+        if (drawable == mBackground) {
+            mOutlineDirty = true; // AOSP rebuildOutline
+        }
         invalidate();
     }
 
@@ -3917,13 +4070,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mNextFocusUpId;
     }
     public int getOutlineAmbientShadowColor() {
-        throw new droiduin.NotImplemented("android.view.View#getOutlineAmbientShadowColor()");
+        return mAmbientShadowColor;
     }
     public android.view.ViewOutlineProvider getOutlineProvider() {
         return mOutlineProvider;
     }
     public int getOutlineSpotShadowColor() {
-        throw new droiduin.NotImplemented("android.view.View#getOutlineSpotShadowColor()");
+        return mSpotShadowColor;
     }
     public int getOverScrollMode() {
         return mOverScrollMode;
@@ -4114,8 +4267,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public boolean hasTransientState() {
         return mTransientStateCount > 0;
     }
+    /** Rebuilds the outline from the provider before the next draw. */
     public void invalidateOutline() {
-        // Outlines (shadows, outline clipping) are not drawn yet.
+        mOutlineDirty = true;
+        invalidate();
     }
     public boolean isAccessibilityDataSensitive() {
         return mAccessibilityDataSensitive == ACCESSIBILITY_DATA_SENSITIVE_YES;
@@ -4153,8 +4308,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public boolean isHapticFeedbackEnabled() {
         return mHapticFeedbackEnabled;
     }
+    /**
+     * True once attached: windows always render through Skia (GPU, or the same recorded path
+     * in software), with the hardware-only features (outlines, shadows, render nodes).
+     */
     public boolean isHardwareAccelerated() {
-        throw new droiduin.NotImplemented("android.view.View#isHardwareAccelerated()");
+        return mAttachInfo != null;
     }
     public boolean isHorizontalFadingEdgeEnabled() {
         throw new droiduin.NotImplemented("android.view.View#isHorizontalFadingEdgeEnabled()");
@@ -4646,8 +4805,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setClipBounds(android.graphics.Rect p0) {
         throw new droiduin.NotImplemented("android.view.View#setClipBounds(android.graphics.Rect)");
     }
-    public void setClipToOutline(boolean p0) {
-        mClipToOutline = p0;
+    public void setClipToOutline(boolean clipToOutline) {
+        if (mClipToOutline != clipToOutline) {
+            mClipToOutline = clipToOutline;
+            invalidate();
+        }
     }
     public void setContentCaptureSession(android.view.contentcapture.ContentCaptureSession p0) {
 
@@ -4668,7 +4830,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#setDrawingCacheQuality(int)");
     }
     public void setElevation(float p0) {
-        // Stored; shadows are not drawn yet.
         if (mElevation != p0) {
             mElevation = p0;
             invalidate();
@@ -4883,14 +5044,39 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     @Deprecated public void setOnSystemUiVisibilityChangeListener(android.view.View.OnSystemUiVisibilityChangeListener p0) {
         throw new droiduin.NotImplemented("android.view.View#setOnSystemUiVisibilityChangeListener(android.view.View.OnSystemUiVisibilityChangeListener)");
     }
-    public void setOutlineAmbientShadowColor(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setOutlineAmbientShadowColor(int)");
+    public void setOutlineAmbientShadowColor(int color) {
+        if (mAmbientShadowColor != color) {
+            mAmbientShadowColor = color;
+            invalidate();
+        }
     }
-    public void setOutlineProvider(android.view.ViewOutlineProvider p0) {
-        mOutlineProvider = p0;
+    public void setOutlineProvider(android.view.ViewOutlineProvider provider) {
+        mOutlineProvider = provider;
+        invalidateOutline();
     }
-    public void setOutlineSpotShadowColor(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setOutlineSpotShadowColor(int)");
+
+    /** AOSP: the {@code android:outlineProvider} enum. */
+    private void setOutlineProviderFromAttribute(int providerInt) {
+        switch (providerInt) {
+            case 0: // background
+                mOutlineProvider = ViewOutlineProvider.BACKGROUND;
+                break;
+            case 1: // none
+                mOutlineProvider = null;
+                break;
+            case 2: // bounds
+                mOutlineProvider = ViewOutlineProvider.BOUNDS;
+                break;
+            case 3: // paddedBounds
+                mOutlineProvider = ViewOutlineProvider.PADDED_BOUNDS;
+                break;
+        }
+    }
+    public void setOutlineSpotShadowColor(int color) {
+        if (mSpotShadowColor != color) {
+            mSpotShadowColor = color;
+            invalidate();
+        }
     }
     public void setOverScrollMode(int p0) {
         if (p0 != OVER_SCROLL_ALWAYS && p0 != OVER_SCROLL_IF_CONTENT_SCROLLS

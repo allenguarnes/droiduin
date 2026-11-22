@@ -32,6 +32,9 @@ package droiduin.graphics;
  *                     stretch pairs, as Skia's lattice); slot = paint slot + 1, 0 for none
  * DRAW_RENDER_NODE    i node: index into the list's node table; replays that node's current
  *                     recording after its property prologue (see {@link Frame})
+ * DRAW_SHADOW         f lightX lightY lightZ lightRadius (device px) z, i ambientArgb, i spotArgb,
+ *                     i transparentOccluder, i kind: 0 round rect (f l t r b radius), 1 path
+ *                     (path); Skia's ambient + spot shadow of that outline
  * PAINT               paint record, defines slot:
  *                     i argb, i flags (Paint flags), i style | cap << 2 | join << 4 | align << 6
  *                     | (blendMode + 1) << 8, f strokeWidth miter textSize textScaleX textSkewX
@@ -81,6 +84,7 @@ public final class Op {
     public static final int DRAW_IMAGE_RECT = 26;
     public static final int DRAW_IMAGE_LATTICE = 27;
     public static final int DRAW_RENDER_NODE = 28;
+    public static final int DRAW_SHADOW = 29;
 
     public static final int VERB_MOVE = 0;
     public static final int VERB_LINE = 1;

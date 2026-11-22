@@ -800,6 +800,57 @@ public class GradientDrawable extends Drawable {
     }
 
     @Override
+    public void getOutline(android.graphics.Outline outline) {
+        final GradientState st = mGradientState;
+        final Rect bounds = getBounds();
+        // only report non-zero alpha if shape being drawn has consistent opacity over shape.
+        // Must either not have a stroke, or have same stroke/fill opacity
+        boolean useFillOpacity = isOpaqueOverShape(st) && (st.mStrokeWidth <= 0
+                || mStrokePaint == null
+                || mStrokePaint.getAlpha() == mFillPaint.getAlpha());
+        outline.setAlpha(useFillOpacity ? modulateAlpha(mFillPaint.getAlpha()) / 255.0f : 0.0f);
+
+        switch (st.mShape) {
+            case RECTANGLE:
+                if (st.mRadiusArray != null) {
+                    buildPathIfDirty();
+                    outline.setPath(mPath);
+                    return;
+                }
+                float rad = 0;
+                if (st.mRadius > 0.0f) {
+                    // clamp the radius based on width & height, matching behavior in draw()
+                    rad = Math.min(st.mRadius, Math.min(bounds.width(), bounds.height()) * 0.5f);
+                }
+                outline.setRoundRect(bounds, rad);
+                return;
+            case OVAL:
+                outline.setOval(bounds);
+                return;
+            case LINE:
+                // Hairlines (0-width stroke) must have a non-empty outline for
+                // shadows to draw correctly, so we'll use a very small width.
+                final float halfStrokeWidth = mStrokePaint == null
+                        ? 0.0001f : mStrokePaint.getStrokeWidth() * 0.5f;
+                final float centerY = bounds.centerY();
+                final int top = (int) Math.floor(centerY - halfStrokeWidth);
+                final int bottom = (int) Math.ceil(centerY + halfStrokeWidth);
+                outline.setRect(bounds.left, top, bounds.right, bottom);
+                return;
+            default:
+                // TODO: support more complex shapes
+        }
+    }
+
+    /** AOSP {@code GradientState.mOpaqueOverShape}: filled, with only opaque colors. */
+    private static boolean isOpaqueOverShape(GradientState st) {
+        if (st.mGradientColors != null) {
+            return allOpaque(st.mGradientColors);
+        }
+        return st.mSolidColors != null && st.mSolidColors.isOpaque();
+    }
+
+    @Override
     public int getOpacity() {
         final GradientState st = mGradientState;
         boolean opaque = mAlpha == 255 && mColorFilter == null && mTintFilter == null

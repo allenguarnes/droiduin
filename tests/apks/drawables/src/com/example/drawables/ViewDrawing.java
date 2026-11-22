@@ -5,11 +5,14 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Outline;
+import android.graphics.drawable.GradientDrawable;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
 
 import droiduin.graphics.Debug;
@@ -18,7 +21,10 @@ import droiduin.graphics.DisplayList;
 /**
  * View trees laid out off-window, drawn into a recording canvas and replayed to a PNG: the
  * child drawing order (a group drawing its children reversed, and hit-testing a tap in the
- * same reversed order) and Z order (the elevated first child drawn over its sibling).
+ * same reversed order), Z order (the elevated first child drawn over its sibling), clipping
+ * to a round-rect outline, and elevation shadows (a white card: darker below than above, as
+ * the light is above the window; another with red shadow colors). Also times recording and
+ * replaying ten elevated cards.
  */
 final class ViewDrawing {
     private static final String TAG = MainActivity.TAG;
@@ -59,10 +65,84 @@ final class ViewDrawing {
         z.addView(yellow, new FrameLayout.LayoutParams(40, 40));
         root.addView(z, frame(40, 40, 60, 0));
 
-        Bitmap png = render(root, 120, 60, outBase + "-views.png");
+        // Clip to a round-rect outline (radius 15): the corners keep the white root.
+        View clipped = new View(context);
+        clipped.setBackgroundColor(Color.BLUE);
+        clipped.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), 15);
+            }
+        });
+        clipped.setClipToOutline(true);
+        root.addView(clipped, frame(40, 40, 120, 0));
+
+        // Elevated cards (outline from a ColorDrawable background), low in the canvas so the
+        // spot shadow falls visibly below them.
+        View card = new View(context);
+        card.setBackgroundColor(Color.WHITE);
+        card.setElevation(16);
+        root.addView(card, frame(40, 40, 180, 300));
+        View tinted = new View(context);
+        tinted.setBackgroundColor(Color.WHITE);
+        tinted.setElevation(16);
+        tinted.setOutlineAmbientShadowColor(Color.RED);
+        tinted.setOutlineSpotShadowColor(Color.RED);
+        root.addView(tinted, frame(40, 40, 240, 300));
+
+        Bitmap png = render(root, 300, 400, outBase + "-views.png");
         probe(png, "order reversed", 20, 20);
         probe(png, "order z", 80, 20);
         Log.d(TAG, "order tap reversed=" + tap(reversed, 20, 20) + " z=" + tap(z, 20, 20));
+        probe(png, "outline clip corner", 121, 1);
+        probe(png, "outline clip center", 140, 20);
+        // The card spans y 300..340; the light is at the top of the canvas.
+        int above = png.getPixel(200, 297);
+        int below = png.getPixel(200, 342); // both 2.5 px from the card
+        int far = png.getPixel(200, 398);
+        int redBelow = png.getPixel(260, 342);
+        Log.d(TAG, "shadow below darker=" + (Color.red(below) < Color.red(above) - 8)
+                + " above shaded=" + (Color.red(above) < 255) + " far clear="
+                + (far == Color.WHITE) + " card=" + String.format("%08x", png.getPixel(200, 320))
+                + " gray=" + (Color.red(below) == Color.green(below)));
+        Log.d(TAG, "shadow colored red=" + (Color.red(redBelow) > Color.green(redBelow) + 8));
+        Log.i(TAG, "shadow pixels above=" + String.format("%08x", above) + " below="
+                + String.format("%08x", below) + " red below=" + String.format("%08x", redBelow));
+        timeCards(context);
+    }
+
+    /** Record and raster replay cost of a 360x800 screen of ten elevated cards (I/ line). */
+    private static void timeCards(Context context) {
+        for (int elevation : new int[] {0, 8}) {
+            FrameLayout root = new FrameLayout(context);
+            root.setBackgroundColor(0xfff5f5f5);
+            for (int i = 0; i < 10; i++) {
+                View card = new View(context);
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(Color.WHITE);
+                bg.setCornerRadius(8);
+                card.setBackground(bg);
+                card.setElevation(elevation);
+                root.addView(card, frame(320, 64, 20, 10 + i * 78));
+            }
+            root.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
+            root.layout(0, 0, 360, 800);
+            DisplayList dl = new DisplayList();
+            long record = 0;
+            for (int k = 0; k < 400; k++) {
+                long t = System.nanoTime();
+                Canvas c = dl.beginRecording(360, 800);
+                root.draw(c);
+                dl.endRecording();
+                if (k >= 200) {
+                    record += (System.nanoTime() - t) / 200;
+                }
+            }
+            long replay = Debug.rasterReplayNanos(dl, 360, 800, 50);
+            Log.i(TAG, "10 cards elevation " + elevation + ": record " + record / 1000
+                    + " us, raster replay " + replay / 1000 + " us, " + dl.size() + " bytes");
+        }
     }
 
     private static View tile(Context context, int color, String name) {

@@ -263,6 +263,13 @@ public class DrawableContainer extends Drawable implements Drawable.Callback {
     }
 
     @Override
+    public void getOutline(android.graphics.Outline outline) {
+        if (mCurrDrawable != null) {
+            mCurrDrawable.getOutline(outline);
+        }
+    }
+
+    @Override
     public int getOpacity() {
         return mCurrDrawable == null || !mCurrDrawable.isVisible() ? PixelFormat.TRANSPARENT
                 : mDrawableContainerState.getOpacity();

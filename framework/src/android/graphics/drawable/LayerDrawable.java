@@ -660,6 +660,22 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
         mLayerState.mOpacityOverride = opacity;
     }
 
+    /** The first layer with a non-empty outline (AOSP). */
+    @Override
+    public void getOutline(android.graphics.Outline outline) {
+        final ChildDrawable[] array = mLayerState.mChildren;
+        final int n = mLayerState.mNumChildren;
+        for (int i = 0; i < n; i++) {
+            final Drawable dr = array[i].mDrawable;
+            if (dr != null) {
+                dr.getOutline(outline);
+                if (!outline.isEmpty()) {
+                    return;
+                }
+            }
+        }
+    }
+
     @Override
     public int getOpacity() {
         if (mLayerState.mOpacityOverride != PixelFormat.UNKNOWN) {

@@ -171,6 +171,20 @@ public class RippleDrawable extends LayerDrawable {
         return getNumberOfLayers() == 0;
     }
 
+    /** The first non-mask layer with a non-empty outline (AOSP). */
+    @Override
+    public void getOutline(android.graphics.Outline outline) {
+        final int n = getNumberOfLayers();
+        for (int i = 0; i < n; i++) {
+            if (getId(i) != android.R.id.mask) {
+                getDrawable(i).getOutline(outline);
+                if (!outline.isEmpty()) {
+                    return;
+                }
+            }
+        }
+    }
+
     @Override
     public int getOpacity() {
         return PixelFormat.TRANSLUCENT;

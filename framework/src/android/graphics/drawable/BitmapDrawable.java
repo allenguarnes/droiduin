@@ -486,6 +486,17 @@ public class BitmapDrawable extends Drawable {
     }
 
     @Override
+    public void getOutline(android.graphics.Outline outline) {
+        updateDstRectIfDirty();
+        outline.setRect(mDstRect);
+        // Only opaque Bitmaps can report a non-0 alpha,
+        // since only they are guaranteed to fill their bounds
+        boolean opaqueOverShape = mBitmapState.mBitmap != null
+                && !mBitmapState.mBitmap.hasAlpha();
+        outline.setAlpha(opaqueOverShape ? getAlpha() / 255.0f : 0.0f);
+    }
+
+    @Override
     public int getOpacity() {
         if (mBitmapState.mGravity != Gravity.FILL) {
             return PixelFormat.TRANSLUCENT;

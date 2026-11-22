@@ -1133,6 +1133,42 @@ public class Canvas {
         dl.i(dl.node(renderNode));
         drawn();
     }
+    /**
+     * Records the ambient and spot shadow {@code outline} casts at height {@code z} (a view's
+     * elevation shadow, hwui {@code EndReorderBarrierDrawable::drawShadow}): one
+     * {@link Op#DRAW_SHADOW}, replayed with Skia's shadow utils. The light is in device px;
+     * the colors are final (alpha already scaled).
+     */
+    @Internal
+    public void drawShadow(Outline outline, float z, float lightX, float lightY, float lightZ,
+            float lightRadius, int ambientColor, int spotColor, boolean transparentOccluder) {
+        synchronized (mLock) {
+            DisplayList dl = mList;
+            final boolean path = outline.mMode == Outline.MODE_PATH;
+            dl.op(Op.DRAW_SHADOW, 0, path ? 36 : 56);
+            dl.f(lightX);
+            dl.f(lightY);
+            dl.f(lightZ);
+            dl.f(lightRadius);
+            dl.f(z);
+            dl.i(ambientColor);
+            dl.i(spotColor);
+            dl.i(transparentOccluder ? 1 : 0);
+            dl.i(path ? 1 : 0);
+            if (path) {
+                outline.mPath.write(dl);
+            } else {
+                Rect r = outline.mRect;
+                dl.f(r.left);
+                dl.f(r.top);
+                dl.f(r.right);
+                dl.f(r.bottom);
+                dl.f(Math.max(outline.mRadius, 0));
+            }
+            drawn();
+        }
+    }
+
     public void drawTextOnPath(char[] p0, int p1, int p2, android.graphics.Path p3, float p4, float p5, android.graphics.Paint p6) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#drawTextOnPath(char[],int,int,android.graphics.Path,float,float,android.graphics.Paint)");
     }

@@ -222,6 +222,15 @@ public abstract class DrawableWrapper extends Drawable implements Drawable.Callb
     }
 
     @Override
+    public void getOutline(android.graphics.Outline outline) {
+        if (mDrawable != null) {
+            mDrawable.getOutline(outline);
+        } else {
+            super.getOutline(outline);
+        }
+    }
+
+    @Override
     public int getOpacity() {
         return mDrawable != null ? mDrawable.getOpacity() : PixelFormat.TRANSPARENT;
     }

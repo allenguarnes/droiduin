@@ -15,7 +15,9 @@
 # Canvases.java; drawable, resource and RenderNode checks in MainActivity. Prints the app's
 # decode, cache, bitmap replay and canvas batch timings.
 # offsets, then re-recorded alone, then discarded; view trees drawn the same way: custom child
-# drawing order and Z order (pixels and tap hit-testing). Prints the app's decode, cache and bitmap
+# drawing order and Z order (pixels and tap hit-testing), clip to a round-rect outline, and
+# elevation shadows (darker below the card than above it; shadow colors). Prints the cost of
+# ten elevated cards. Prints the app's decode, cache and bitmap
 # replay timings.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -99,7 +101,11 @@ D/Drawables: colors srgb=true red=0.2 argb=ff336699 p3=Display P3,false,true p3r
 D/Drawables: pathOp intersect=true[2.0,2.0][4.0,4.0] difference=[0.0,0.0][4.0,4.0] union=[0.0,0.0][6.0,6.0] empty=true xor=[0.0,0.0][6.0,6.0] pixels ff00ff00 0 ff00ff00'
 D/Drawables: probe order reversed = ffff0000
 D/Drawables: probe order z = ff00ff00
-D/Drawables: order tap reversed=red z=green'
+D/Drawables: order tap reversed=red z=green
+D/Drawables: probe outline clip corner = ffffffff
+D/Drawables: probe outline clip center = ff0000ff
+D/Drawables: shadow below darker=true above shaded=true far clear=true card=ffffffff gray=true
+D/Drawables: shadow colored red=true'
 if [ "$got" != "$want" ]; then
     echo "FAIL: app log differs" >&2
     printf '%s\n' "$want" > "$root/want.txt"

@@ -640,7 +640,12 @@ public abstract class Drawable {
     }
 
     // Not implemented yet.
-    public void getOutline(android.graphics.Outline p0) {
-        throw new droiduin.NotImplemented("android.graphics.drawable.Drawable#getOutline(android.graphics.Outline)");
+    /**
+     * The outline used for shadows and outline clipping (AOSP): the bounds, alpha 0 (so no
+     * shadow) unless a subclass knows it is opaque over its shape.
+     */
+    public void getOutline(android.graphics.Outline outline) {
+        outline.setRect(getBounds());
+        outline.setAlpha(0);
     }
 }
