@@ -10,7 +10,7 @@
 # A misc phase checks managed dialogs (created once, prepared per show, restored across
 # recreate, removed), the Window.Callback panel defaults, transition overrides and the requested
 # orientation (from the manifest, then stored), window modes (never multi-window), app start
-# records (none) and a notification's bubble metadata (stored).
+# records (none), a notification's bubble metadata (stored) and fragment lifecycle callbacks.
 # Then a live phase in a headless cage (wl-inject): a click on Main starts Second in the same
 # window (its color replaces Main's), Escape goes back to Main (its color again), and Escape
 # on Main ends the app.
@@ -193,6 +193,7 @@ panels selected=true shortcuts=0
 onOptionsMenuClosed 1
 transitions bad=IllegalArgument
 orientation manifest=0 requested=7
+fragments attached created resumed:headless
 modes multi=false pip=false starts=0 bubble=chat,300,true,false noTarget=NullPointer
 onPause
 onStop

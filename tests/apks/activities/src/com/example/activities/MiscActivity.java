@@ -79,7 +79,8 @@ public class MiscActivity extends LoggingActivity {
 
     /**
      * Window modes (never multi-window or picture-in-picture), app start records (none kept,
-     * listeners accepted) and a notification's bubble metadata (stored).
+     * listeners accepted), a notification's bubble metadata (stored) and fragment lifecycle
+     * callbacks.
      */
     private void modes() {
         android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
@@ -104,6 +105,33 @@ public class MiscActivity extends LoggingActivity {
         } catch (NullPointerException e) {
             noTarget = "NullPointer";
         }
+        final StringBuilder events = new StringBuilder();
+        android.app.FragmentManager.FragmentLifecycleCallbacks callbacks =
+                new android.app.FragmentManager.FragmentLifecycleCallbacks() {
+                    @Override
+                    public void onFragmentAttached(android.app.FragmentManager fm,
+                            android.app.Fragment f, android.content.Context context) {
+                        events.append(" attached");
+                    }
+
+                    @Override
+                    public void onFragmentCreated(android.app.FragmentManager fm,
+                            android.app.Fragment f, Bundle state) {
+                        events.append(" created");
+                    }
+
+                    @Override
+                    public void onFragmentResumed(android.app.FragmentManager fm,
+                            android.app.Fragment f) {
+                        events.append(" resumed:" + f.getTag());
+                    }
+                };
+        getFragmentManager().registerFragmentLifecycleCallbacks(callbacks, true);
+        getFragmentManager().beginTransaction().add(new android.app.Fragment(), "headless")
+                .commit();
+        getFragmentManager().executePendingTransactions();
+        getFragmentManager().unregisterFragmentLifecycleCallbacks(callbacks);
+        log("fragments" + events);
         log("modes multi=" + isInMultiWindowMode() + " pip=" + isInPictureInPictureMode()
                 + " starts=" + am.getHistoricalProcessStartReasons(5).size()
                 + " bubble=" + n.getBubbleMetadata().getShortcutId() + ","

@@ -355,26 +355,47 @@ package android.app;
 
     /** Runs the lifecycle callbacks between the current state and {@code state}. */
     void moveToState(int state) {
+        FragmentManagerImpl fm = (FragmentManagerImpl) mFragmentManager;
         while (mState < state) {
             switch (++mState) {
                 case FragmentManagerImpl.CREATED -> {
+                    fm.dispatchLifecycle(this, FragmentManagerImpl.Event.PRE_ATTACHED);
                     call("onAttach()", () -> onAttach((android.content.Context) mActivity));
+                    fm.dispatchLifecycle(this, FragmentManagerImpl.Event.ATTACHED);
+                    fm.dispatchLifecycle(this, FragmentManagerImpl.Event.PRE_CREATED);
                     call("onCreate()", () -> onCreate(null));
+                    fm.dispatchLifecycle(this, FragmentManagerImpl.Event.CREATED);
                 }
-                case FragmentManagerImpl.ACTIVITY_CREATED ->
-                        call("onActivityCreated()", () -> onActivityCreated(null));
-                case FragmentManagerImpl.STARTED -> call("onStart()", this::onStart);
-                case FragmentManagerImpl.RESUMED -> call("onResume()", this::onResume);
+                case FragmentManagerImpl.ACTIVITY_CREATED -> {
+                    call("onActivityCreated()", () -> onActivityCreated(null));
+                    fm.dispatchLifecycle(this, FragmentManagerImpl.Event.ACTIVITY_CREATED);
+                }
+                case FragmentManagerImpl.STARTED -> {
+                    call("onStart()", this::onStart);
+                    fm.dispatchLifecycle(this, FragmentManagerImpl.Event.STARTED);
+                }
+                case FragmentManagerImpl.RESUMED -> {
+                    call("onResume()", this::onResume);
+                    fm.dispatchLifecycle(this, FragmentManagerImpl.Event.RESUMED);
+                }
                 default -> { }
             }
         }
         while (mState > state) {
             switch (mState--) {
-                case FragmentManagerImpl.RESUMED -> call("onPause()", this::onPause);
-                case FragmentManagerImpl.STARTED -> call("onStop()", this::onStop);
+                case FragmentManagerImpl.RESUMED -> {
+                    call("onPause()", this::onPause);
+                    fm.dispatchLifecycle(this, FragmentManagerImpl.Event.PAUSED);
+                }
+                case FragmentManagerImpl.STARTED -> {
+                    call("onStop()", this::onStop);
+                    fm.dispatchLifecycle(this, FragmentManagerImpl.Event.STOPPED);
+                }
                 case FragmentManagerImpl.CREATED -> {
                     call("onDestroy()", this::onDestroy);
+                    fm.dispatchLifecycle(this, FragmentManagerImpl.Event.DESTROYED);
                     call("onDetach()", this::onDetach);
+                    fm.dispatchLifecycle(this, FragmentManagerImpl.Event.DETACHED);
                     mActivity = null;
                     mFragmentManager = null;
                 }
