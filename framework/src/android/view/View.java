@@ -3359,7 +3359,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void computeScroll() {
     }
     public android.view.WindowInsets computeSystemWindowInsets(android.view.WindowInsets p0, android.graphics.Rect p1) {
-        throw new droiduin.NotImplemented("android.view.View#computeSystemWindowInsets(android.view.WindowInsets,android.graphics.Rect)");
+        android.graphics.Insets sys = p0.getSystemWindowInsets();
+        p1.set(sys.left, sys.top, sys.right, sys.bottom);
+        return p0.consumeSystemWindowInsets();
     }
     protected int computeVerticalScrollExtent() {
         return getHeight();
@@ -3380,7 +3382,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#destroyDrawingCache()");
     }
     public android.view.WindowInsets dispatchApplyWindowInsets(android.view.WindowInsets p0) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchApplyWindowInsets(android.view.WindowInsets)");
+        if (mOnApplyWindowInsetsListener != null) {
+            return mOnApplyWindowInsetsListener.onApplyWindowInsets(this, p0);
+        }
+        return onApplyWindowInsets(p0);
     }
     public boolean dispatchCapturedPointerEvent(android.view.MotionEvent p0) {
         throw new droiduin.NotImplemented("android.view.View#dispatchCapturedPointerEvent(android.view.MotionEvent)");
@@ -3791,7 +3796,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getRootSurfaceControl()");
     }
     public android.view.WindowInsets getRootWindowInsets() {
-        throw new droiduin.NotImplemented("android.view.View#getRootWindowInsets()");
+        if (mAttachInfo == null) {
+            return null;
+        }
+        View root = getRootView();
+        return WindowInsets.forFrame(root.getWidth(), root.getHeight());
     }
     public float getRotationX() {
         return mRotationX;
@@ -4042,8 +4051,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     protected void onAnimationStart() {
         throw new droiduin.NotImplemented("android.view.View#onAnimationStart()");
     }
+    /**
+     * A view that fits system windows consumes the system window insets. ponytail: AOSP also
+     * replaces its padding with them; desktop insets are zero, so padding stays as inflated.
+     */
     public android.view.WindowInsets onApplyWindowInsets(android.view.WindowInsets p0) {
-        throw new droiduin.NotImplemented("android.view.View#onApplyWindowInsets(android.view.WindowInsets)");
+        return mFitsSystemWindows ? p0.consumeSystemWindowInsets() : p0;
     }
     public void onCancelPendingInputEvents() {
         throw new droiduin.NotImplemented("android.view.View#onCancelPendingInputEvents()");
@@ -4206,10 +4219,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#reportAppJankStats(android.app.jank.AppJankStats)");
     }
     public void requestApplyInsets() {
-        throw new droiduin.NotImplemented("android.view.View#requestApplyInsets()");
+        requestFitSystemWindows();
     }
     @Deprecated public void requestFitSystemWindows() {
-        throw new droiduin.NotImplemented("android.view.View#requestFitSystemWindows()");
+        if (mParent != null) {
+            mParent.requestFitSystemWindows();
+        }
     }
     public final boolean requestFocusFromTouch() {
         throw new droiduin.NotImplemented("android.view.View#requestFocusFromTouch()");
@@ -4475,7 +4490,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return null;
     }
     public void setOnApplyWindowInsetsListener(android.view.View.OnApplyWindowInsetsListener p0) {
-        // A desktop window has no system bars: insets are never dispatched.
         mOnApplyWindowInsetsListener = p0;
     }
     public void setOnCapturedPointerListener(android.view.View.OnCapturedPointerListener p0) {

@@ -53,6 +53,8 @@ public final class ViewRoot implements ViewParent {
     private int mHeight;
     private boolean mAdded;
     private boolean mFirst = true;
+    /** Insets go to the tree on the first traversal and after requestApplyInsets. */
+    private boolean mApplyInsetsRequested = true;
     private boolean mTraversalScheduled;
     private boolean mLayoutRequested;
     private boolean mDirty;
@@ -110,6 +112,7 @@ public final class ViewRoot implements ViewParent {
         if (width != mWidth || height != mHeight) {
             mWidth = width;
             mHeight = height;
+            mApplyInsetsRequested = true; // the insets carry the frame size
             mView.forceLayout();
             requestLayout();
         }
@@ -175,6 +178,13 @@ public final class ViewRoot implements ViewParent {
         if (first) {
             ViewAccess.get().dispatchAttachedToWindow(mView, mAttachInfo);
             ViewAccess.get().dispatchOnWindowAttachedChange(mAttachInfo.treeObserver, true);
+            mLayoutRequested = true;
+        }
+        if (mApplyInsetsRequested) {
+            // AOSP dispatchApplyInsets: a desktop window has no bars, so the insets are zero.
+            mApplyInsetsRequested = false;
+            mView.dispatchApplyWindowInsets(
+                    android.view.WindowInsets.forFrame(mWidth, mHeight));
             mLayoutRequested = true;
         }
         if (mLayoutRequested) {
@@ -683,6 +693,8 @@ public final class ViewRoot implements ViewParent {
 
     @Override
     public void requestFitSystemWindows() {
+        mApplyInsetsRequested = true;
+        scheduleTraversals();
     }
 
     @Override

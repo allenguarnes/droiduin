@@ -1810,6 +1810,19 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         return false;
     }
 
+    /** AOSP (targetSdk 30+): every child gets the insets unless this view consumed them. */
+    @Override
+    public android.view.WindowInsets dispatchApplyWindowInsets(android.view.WindowInsets insets) {
+        insets = super.dispatchApplyWindowInsets(insets);
+        if (insets.isConsumed()) {
+            return insets;
+        }
+        for (int i = 0; i < mChildrenCount; i++) {
+            mChildren[i].dispatchApplyWindowInsets(insets);
+        }
+        return insets;
+    }
+
     @Override
     public boolean dispatchKeyShortcutEvent(android.view.KeyEvent event) {
         if ((mPrivateFlags & (PFLAG_FOCUSED | PFLAG_HAS_BOUNDS))
