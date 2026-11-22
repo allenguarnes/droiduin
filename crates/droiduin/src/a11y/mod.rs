@@ -46,11 +46,14 @@ pub(crate) struct Perform<'a> {
     pub text: Option<&'a str>,
 }
 
+/// Fetches encoded snapshots of nodes (and optionally their children) from the UI thread.
+pub(crate) type SnapshotFn = Box<dyn Fn(&[u64], bool) -> Option<Vec<u8>> + Send>;
+
 /// The framework, as the bus thread calls it.
 pub(crate) struct Host {
     /// Encoded snapshots ([`node::decode`]) of nodes `ids`, and of their children when
     /// asked; `None` when the UI thread did not answer in time.
-    pub snapshot: Box<dyn Fn(&[u64], bool) -> Option<Vec<u8>> + Send>,
+    pub snapshot: SnapshotFn,
     /// Performs an action on the UI thread; whether the node handled it.
     pub perform: Box<dyn Fn(Perform) -> bool + Send>,
     /// Tells the framework whether assistive technologies listen to events, the

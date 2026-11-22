@@ -18,7 +18,7 @@ use jni::sys::{jlong, jobject};
 use jni::{JNIEnv, NativeMethod};
 use zip::{CompressionMethod, ZipArchive};
 
-use super::assets::{Mapped, Mapping};
+use super::mapping::{Mapped, Mapping};
 
 const CLASS_JAR: &str = "dalvik/system/ClassJar";
 

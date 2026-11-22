@@ -3,6 +3,7 @@
 
 mod a11y;
 mod audio;
+mod class_jar;
 mod clipboard;
 mod codec;
 mod dex_loader;
@@ -12,6 +13,7 @@ mod file_observer;
 mod geoclue;
 mod gl;
 mod graphics;
+mod mapping;
 mod message_queue;
 mod mpris;
 mod ndk;
@@ -44,6 +46,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     ndk::register(env)?;
     notifications::register(env)?;
     resources::register(env)?;
+    class_jar::register(env)?;
     settings::register(env)?;
     sqlite::register(env)?;
     surface::register(env)?;
