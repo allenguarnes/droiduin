@@ -77,6 +77,7 @@ public class MainActivity extends Activity {
                 autoSize();
                 viewStubs();
                 textAppearanceSpans();
+                bringIntoView();
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
             }
@@ -295,6 +296,42 @@ public class MainActivity extends Activity {
                 .append(Integer.toHexString(back.getTextColor().getDefaultColor())).append(',')
                 .append(back.getTextLocales()).append(',').append(back.getLetterSpacing())
                 .append(" type=").append(span.getSpanTypeId());
+        Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * TextView scrolling: a single line scrolls sideways to show its end and back to its
+     * start; a fixed-height multi-line view scrolls down to its last line; horizontal
+     * scrolling follows setSingleLine and setHorizontallyScrolling.
+     */
+    private void bringIntoView() {
+        StringBuilder sb = new StringBuilder("scroll");
+        TextView single = new TextView(this);
+        single.setSingleLine(true);
+        single.setText("The quick brown fox jumps over the lazy dog, twice over");
+        single.measure(View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(60, View.MeasureSpec.EXACTLY));
+        single.layout(0, 0, 100, 60);
+        boolean end = single.bringPointIntoView(single.length());
+        int endX = single.getScrollX();
+        boolean start = single.bringPointIntoView(0);
+        sb.append(" single end=").append(end).append(',').append(endX > 0)
+                .append(" start=").append(start).append(',').append(single.getScrollX())
+                .append(" again=").append(single.bringPointIntoView(0))
+                .append(" scrollable=").append(single.isHorizontallyScrollable());
+        TextView multi = new TextView(this);
+        multi.setText("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight");
+        multi.measure(View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(60, View.MeasureSpec.EXACTLY));
+        multi.layout(0, 0, 300, 60);
+        multi.bringPointIntoView(multi.length());
+        int lastBottom = multi.getLayout().getLineBottom(multi.getLineCount() - 1);
+        sb.append(" multi y=").append(multi.getScrollY() == lastBottom - 60)
+                .append(" scrollable=").append(multi.isHorizontallyScrollable());
+        multi.setHorizontallyScrolling(true);
+        sb.append(',').append(multi.isHorizontallyScrollable())
+                .append(" padding=").append(multi.getExtendedPaddingTop()).append(',')
+                .append(multi.getExtendedPaddingBottom());
         Log.d(TAG, sb.toString());
     }
 
