@@ -3,6 +3,7 @@ package com.example.plumbing;
 import android.app.Activity;
 import android.app.Application;
 import android.app.LoaderManager;
+import android.app.PendingIntent;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.BroadcastReceiver;
@@ -34,7 +35,11 @@ import android.graphics.fonts.Font;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.AsyncTask;
+import android.os.Binder;
 import android.os.Bundle;
+import android.os.Parcel;
+import android.os.UserHandle;
+import android.os.UserManager;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -171,6 +176,7 @@ public class MainActivity extends Activity {
         shortcuts();
         assets();
         permissions();
+        users();
         sax();
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
@@ -549,6 +555,35 @@ public class MainActivity extends Activity {
         boolean cancelled = task.cancel(false);
         release.countDown();
         Log.d(TAG, "async cancel=" + cancelled + " again=" + task.cancel(false));
+    }
+
+    // ---- users ----
+
+    private void users() {
+        UserHandle me = Process.myUserHandle();
+        String hidden;
+        try {
+            hidden = UserHandle.class.getMethod("myUserId").invoke(null) + ","
+                    + UserHandle.class.getMethod("getIdentifier").invoke(me);
+        } catch (ReflectiveOperationException e) {
+            hidden = e.toString();
+        }
+        Parcel parcel = Parcel.obtain();
+        me.writeToParcel(parcel, 0);
+        parcel.setDataPosition(0);
+        boolean parceled = me.equals(UserHandle.CREATOR.createFromParcel(parcel));
+        parcel.recycle();
+        PendingIntent pi = PendingIntent.getBroadcast(this, 0, new Intent("users"),
+                PendingIntent.FLAG_IMMUTABLE);
+        UserManager um = (UserManager) getSystemService(USER_SERVICE);
+        Log.d(TAG, "users me=" + me + " hidden=" + hidden + " parcel=" + parceled
+                + " forUid=" + me.equals(UserHandle.getUserHandleForUid(Process.myUid()))
+                + " binder=" + me.equals(Binder.getCallingUserHandle())
+                + " creator=" + me.equals(pi.getCreatorUserHandle())
+                + " service=" + (um == getSystemService(UserManager.class))
+                + " unlocked=" + um.isUserUnlocked() + " profiles=" + um.getUserProfiles()
+                + " managed=" + um.isManagedProfile() + " name=" + um.getUserName());
+        pi.cancel();
     }
 
     // ---- SAX through XmlPull ----

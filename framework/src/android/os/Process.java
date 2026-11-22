@@ -111,7 +111,7 @@ public class Process {
         return FIRST_APPLICATION_UID;
     }
     public static android.os.UserHandle myUserHandle() {
-        throw new droiduin.NotImplemented("android.os.Process#myUserHandle()");
+        return UserHandle.of(UserHandle.getUserId(myUid()));
     }
     public static final void sendSignal(int p0, int p1) {
         throw new droiduin.NotImplemented("android.os.Process#sendSignal(int,int)");

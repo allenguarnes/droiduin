@@ -595,7 +595,7 @@ public final class ContextImpl extends Context {
         if (CONNECTIVITY_SERVICE.equals(name)) {
             return android.net.ConnectivityManager.get();
         }
-        return null;
+        return USER_SERVICE.equals(name) ? android.os.UserManager.get() : null;
     }
 
     @Override
@@ -626,6 +626,9 @@ public final class ContextImpl extends Context {
         }
         if (serviceClass == android.net.ConnectivityManager.class) {
             return CONNECTIVITY_SERVICE;
+        }
+        if (serviceClass == android.os.UserManager.class) {
+            return USER_SERVICE;
         }
         return serviceClass == android.content.ClipboardManager.class ? CLIPBOARD_SERVICE : null;
     }
