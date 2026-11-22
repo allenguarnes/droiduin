@@ -258,11 +258,15 @@ impl Ctx {
         let mut wins: Vec<Win> = Vec::new();
         let mut damage: Vec<[i32; 4]> = Vec::with_capacity(8);
         let mut retired = Vec::new();
+        let mut trace = Trace::from_env();
         loop {
             let (id, picture, size) = {
                 let mut q = self.shared.lock();
                 loop {
                     if q.quit {
+                        if let Some(t) = trace.take() {
+                            t.write();
+                        }
                         return;
                     }
                     for slot in &q.windows[wins.len()..] {
@@ -295,6 +299,7 @@ impl Ctx {
                 continue;
             };
             let start = Instant::now();
+            let start_ns = trace.as_ref().map_or(0, |_| monotonic_ns());
             let win = &mut wins[id];
             while let Err(e) = self.draw(&mut *backend, win, id, &picture, size, &damage) {
                 if next == kinds.len() {
@@ -309,6 +314,9 @@ impl Ctx {
             // flushed by the main thread's next `Display::flush`.
             let _ = self.conn.flush();
             let took = start.elapsed();
+            if let Some(t) = &mut trace {
+                t.push(start_ns, took);
+            }
             let mut q = self.shared.lock();
             let s = &mut q.stats;
             s.frames += 1;
@@ -411,6 +419,53 @@ impl Ctx {
             win.applied = wanted;
         }
     }
+}
+
+/// Per-frame render-thread timings for benchmarks, on when `DROIDUIN_FRAMESTATS` names an
+/// output file: one `r <start ns> <duration ns>` line per frame (CLOCK_MONOTONIC, the clock of
+/// the framework's own frame record), written when the thread quits.
+struct Trace {
+    path: std::ffi::OsString,
+    frames: Vec<(u64, u64)>,
+}
+
+impl Trace {
+    const CAPACITY: usize = 1 << 15;
+
+    fn from_env() -> Option<Trace> {
+        let path = std::env::var_os("DROIDUIN_FRAMESTATS")?;
+        Some(Trace {
+            path,
+            frames: Vec::with_capacity(Self::CAPACITY),
+        })
+    }
+
+    fn push(&mut self, start_ns: u64, took: Duration) {
+        if self.frames.len() < Self::CAPACITY {
+            self.frames.push((start_ns, took.as_nanos() as u64));
+        }
+    }
+
+    fn write(self) {
+        use std::fmt::Write as _;
+        let mut out = String::with_capacity(self.frames.len() * 32);
+        for (start, took) in &self.frames {
+            let _ = writeln!(out, "r {start} {took}");
+        }
+        if let Err(e) = std::fs::write(&self.path, out) {
+            eprintln!("droiduin: framestats: {e}");
+        }
+    }
+}
+
+fn monotonic_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: a valid out pointer; CLOCK_MONOTONIC always exists on Linux.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 
 #[cfg(test)]
