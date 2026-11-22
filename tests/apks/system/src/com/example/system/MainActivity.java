@@ -100,6 +100,7 @@ public class MainActivity extends Activity {
         inputMethod();
         fileObserver();
         sensors();
+        battery();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
@@ -710,6 +711,23 @@ public class MainActivity extends Activity {
                 .append(" azimuth=").append(orientation[0])
                 .append(" remapped=").append(java.util.Arrays.toString(remapped));
         Log.d(TAG, sb.toString());
+    }
+
+    /** The battery service: values in range whatever the host has (or a full battery). */
+    private void battery() {
+        android.os.BatteryManager bm = (android.os.BatteryManager)
+                getSystemService(BATTERY_SERVICE);
+        int capacity = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        int status = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_STATUS);
+        Log.d(TAG, "battery same=" + (bm == getSystemService(android.os.BatteryManager.class))
+                + " capacity=" + (capacity >= 0 && capacity <= 100)
+                + " status=" + (status >= 1 && status <= 5)
+                + " charging=" + (bm.isCharging()
+                        == (status == android.os.BatteryManager.BATTERY_STATUS_CHARGING))
+                + " unsupported=" + bm.getIntProperty(
+                        android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+                + "," + bm.getStringProperty(0) + " remaining="
+                + bm.computeChargeTimeRemaining());
     }
 
     // ---- small util classes ----

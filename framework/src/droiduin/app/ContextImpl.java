@@ -643,6 +643,8 @@ public final class ContextImpl extends Context {
                 c -> android.os.storage.StorageManager.get());
         service(SENSOR_SERVICE, android.hardware.SensorManager.class, false,
                 c -> android.hardware.SensorManager.get());
+        service(BATTERY_SERVICE, android.os.BatteryManager.class, false,
+                c -> android.os.BatteryManager.get());
     }
 
     /** This context's per-context services, made on first use. */
