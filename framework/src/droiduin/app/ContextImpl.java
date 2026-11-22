@@ -725,6 +725,8 @@ public final class ContextImpl extends Context {
                 android.location.LocationManager::create);
         service(POWER_SERVICE, android.os.PowerManager.class, false,
                 c -> android.os.PowerManager.get());
+        service(UI_MODE_SERVICE, android.app.UiModeManager.class, false,
+                c -> android.app.UiModeManager.get());
     }
 
     /** This context's per-context services, made on first use. */

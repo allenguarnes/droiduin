@@ -1,17 +1,14 @@
 //! Method calls: `invoke-*` (with interface owners for statics, supers and interface
 //! privates, a direct owner for supers to indirect superinterfaces, and the receiver's class
 //! for `Object`'s protected methods), `invoke-polymorphic`'s receiver, `invoke-custom` to
-//! `invokedynamic`, and dex method handles as JVM `CONSTANT_MethodHandle`s.
-//!
-//! Native library loads (`System.loadLibrary`/`System.load`, `Runtime.loadLibrary`/
-//! `Runtime.load`) call `droiduin.runtime.NativeLoader` instead, which loads Android
-//! (bionic) libraries with the runtime's own ELF loader; HotSpot's would `dlopen` them.
+//! `invokedynamic`, and dex method handles as JVM `CONSTANT_MethodHandle`s. Some calls go
+//! to framework stand-ins instead ([`super::redirect`]).
 //!
 //! Spec references: JVMS §4.4.8 (method handles), §4.7.23 (bootstrap methods),
 //! §4.10.1.8 (protected access), §6.5 `invokedynamic`; dex `call_site_item` and
 //! `method_handle_item`.
 
-use super::{Gen, init};
+use super::{Gen, init, redirect};
 use crate::class::{BootstrapArg, Constant, HandleKind, JStr, MethodHandle as JHandle};
 use crate::desc::internal;
 use crate::dex::*;
@@ -77,9 +74,10 @@ impl Gen<'_, '_> {
             }
             desc = init::with_markers(&desc, markers);
         }
-        if let Some(desc) = native_loader_desc(kind, owner, &name, &desc) {
-            self.c.invokestatic(NATIVE_LOADER, &name, desc);
-            self.result(i, cat_of_desc(&d.type_desc(p.return_type)));
+        if let Some(r) = redirect::call(kind, owner, &name, &desc) {
+            self.c.invokestatic(r.owner, &name, r.desc);
+            // A stand-in's result where the call has none is popped.
+            self.result(i, cat_of_desc(r.return_desc()));
             return Ok(());
         }
         match (kind, iface) {
@@ -285,29 +283,6 @@ impl Translator<'_> {
             }
         }
         answer
-    }
-}
-
-/// The class that loads native libraries for apps (framework/src).
-const NATIVE_LOADER: &str = "droiduin/runtime/NativeLoader";
-
-/// The `NativeLoader` descriptor replacing a native library load, if the call is one: the
-/// same for `System`'s statics, with the receiver first for `Runtime`'s methods.
-fn native_loader_desc(
-    kind: InvokeKind,
-    owner: &str,
-    name: &str,
-    desc: &str,
-) -> Option<&'static str> {
-    if !matches!(name, "loadLibrary" | "load") || desc != "(Ljava/lang/String;)V" {
-        return None;
-    }
-    match (kind, owner) {
-        (InvokeKind::Static, "java/lang/System") => Some("(Ljava/lang/String;)V"),
-        (InvokeKind::Virtual, "java/lang/Runtime") => {
-            Some("(Ljava/lang/Runtime;Ljava/lang/String;)V")
-        }
-        _ => None,
     }
 }
 

@@ -14,9 +14,12 @@
 # defaults on a Dialog, FileObserver (inotify events in the data dir, a shared watch, one
 # watcher thread), the sensor service without sensors (and its rotation math), the battery
 # service (host sysfs, values only range-checked), app ops (install-time grant), RemoteCallbackList,
-# usage stats (none), UI contexts, the vibrator and camera services (none), storage stats (prefix volume, app dirs), the
-# VM system properties as ART reports them, android.system.Os and StatFs on Android paths,
-# text to speech without an engine, the sync framework without accounts, the wallpaper service, the default uncaught exception handler, then a framework
+# usage stats (none), ART's hidden VMRuntime by reflection (exemptions a no-op, raw
+# addresses refused), the uimode service (normal type, night mode from the store), UI
+# contexts, the vibrator and camera services (none), storage stats (prefix volume, app dirs),
+# the VM system properties as ART reports them, android.system.Os and StatFs on Android
+# paths, text to speech without an engine, the sync framework without accounts, the
+# wallpaper service, the default uncaught exception handler, then a framework
 # AsyncTaskLoader through the Activity's LoaderManager (loads off the main thread, delivers on
 # it; restart, destroy) and AsyncTask (pre-execute, progress and
 # result on the main thread in order; cancel while running). A second run crashes a thread
@@ -74,6 +77,8 @@ D/System: sensors same=true all=0 accel=null,null register=false flush=false dyn
 D/System: battery same=true capacity=true status=true charging=true unsupported=-2147483648,null remaining=-1
 D/System: appOps same=true usage=0 camera=0 contacts=1 alert=3 pip=0 other=1 started=0 active=true,false watch=+- op=android:camera,null unknown=IllegalArgument
 D/System: usageStats same=true events=false,false type=0 stats=0 bucket=10 inactive=false
+D/System: vmRuntime is64Bit=true vmInstructionSet=x86_64 vmVersion=2.1.0 getTargetSdkVersion=35 isJavaDebuggable=false exempt=ok same=true nonMovable=UnsupportedOperationException addressOf=UnsupportedOperationException
+D/System: uiMode same=true type=1 night=1 config=16 contrast=0.0
 D/System: callbacks replaced=true broadcast=2 cookies=[-, again] after=1 again=IllegalState killed=false,0
 D/System: uiContext activity=true wrapper=true config=true app=false window=true display=false device=0,0 listener=ok
 D/System: vibrator has=false amplitude=false same=true default=true ids=0 effects=[2] bad=IllegalArgument

@@ -1,0 +1,341 @@
+//! Call-site redirects: calls the host cannot run as written go to static stand-ins in the
+//! framework's `droiduin.runtime` package instead, with the same name.
+//!
+//! - **Native library loads** (`System.loadLibrary`/`load`, `Runtime.loadLibrary`/`load`)
+//!   call `NativeLoader`, which loads Android (bionic) libraries with the runtime's own ELF
+//!   loader; HotSpot's would `dlopen` them.
+//! - **Process starts** (`ProcessBuilder.start`, every `Runtime.exec`) call
+//!   `ProcessLauncher`, which runs a bionic executable from the app's native library
+//!   directory through `droiduin exec-native`, and anything else unchanged.
+//! - **Hidden-API bypass libraries** call `HiddenApiBypass`, which reports success and
+//!   reflects with the plain JDK: there are no hidden-API restrictions to lift, and the
+//!   libraries' own code writes ART object offsets through `sun.misc.Unsafe`, which on
+//!   HotSpot corrupts memory. Their classes also lose `<clinit>` ([`is_bypass_class`]), where
+//!   they look `Unsafe` up, so touching the class directly runs nothing of theirs.
+//!
+//! The `Runtime` methods get the receiver as first argument. A bypass call matches on its
+//! parameter types; its result may be unused, which R8 marks by making the library method
+//! `void`, and the stand-in's result is then popped.
+
+use crate::dex::InvokeKind;
+
+/// A static call replacing an invoke: `owner.name` (the invoke's own name) with `desc`.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Redirect {
+    pub owner: &'static str,
+    pub desc: &'static str,
+}
+
+impl Redirect {
+    /// The stand-in's return type descriptor.
+    pub fn return_desc(&self) -> &'static str {
+        self.desc.rsplit_once(')').map_or("V", |(_, r)| r)
+    }
+}
+
+/// The redirect for an invoke of `owner.name` with descriptor `desc`, if it has one.
+pub(super) fn call(kind: InvokeKind, owner: &str, name: &str, desc: &str) -> Option<Redirect> {
+    match kind {
+        InvokeKind::Static => {
+            native_load(owner, name, desc, false).or_else(|| bypass(owner, name, desc))
+        }
+        InvokeKind::Virtual => match owner {
+            "java/lang/Runtime" => native_load(owner, name, desc, true)
+                .or_else(|| table(PROCESS_LAUNCHER, RUNTIME_EXEC, name, desc)),
+            "java/lang/ProcessBuilder" => table(PROCESS_LAUNCHER, PROCESS_BUILDER, name, desc),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether the class named `internal_name` is a known hidden-API bypass library class, whose
+/// `<clinit>` is dropped.
+pub(crate) fn is_bypass_class(internal_name: &str) -> bool {
+    BYPASS_CLASSES
+        .iter()
+        .any(|(class, _)| *class == internal_name)
+}
+
+/// The class that loads native libraries for apps.
+const NATIVE_LOADER: &str = "droiduin/runtime/NativeLoader";
+/// The class that starts processes for apps.
+const PROCESS_LAUNCHER: &str = "droiduin/runtime/ProcessLauncher";
+/// The stand-in for hidden-API bypass libraries.
+const BYPASS: &str = "droiduin/runtime/HiddenApiBypass";
+
+/// `System.loadLibrary`/`load` (static) or `Runtime.loadLibrary`/`load` (`runtime`).
+fn native_load(owner: &str, name: &str, desc: &str, runtime: bool) -> Option<Redirect> {
+    if !matches!(name, "loadLibrary" | "load") || desc != "(Ljava/lang/String;)V" {
+        return None;
+    }
+    let desc = match (runtime, owner) {
+        (false, "java/lang/System") => "(Ljava/lang/String;)V",
+        (true, "java/lang/Runtime") => "(Ljava/lang/Runtime;Ljava/lang/String;)V",
+        _ => return None,
+    };
+    Some(Redirect {
+        owner: NATIVE_LOADER,
+        desc,
+    })
+}
+
+/// `(name, call-site descriptor, stand-in descriptor)` of redirected methods.
+type Table = &'static [(&'static str, &'static str, &'static str)];
+
+const PROCESS_BUILDER: Table = &[(
+    "start",
+    "()Ljava/lang/Process;",
+    "(Ljava/lang/ProcessBuilder;)Ljava/lang/Process;",
+)];
+
+const RUNTIME_EXEC: Table = &[
+    (
+        "exec",
+        "(Ljava/lang/String;)Ljava/lang/Process;",
+        "(Ljava/lang/Runtime;Ljava/lang/String;)Ljava/lang/Process;",
+    ),
+    (
+        "exec",
+        "(Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/Process;",
+        "(Ljava/lang/Runtime;Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/Process;",
+    ),
+    (
+        "exec",
+        "(Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;",
+        "(Ljava/lang/Runtime;Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;",
+    ),
+    (
+        "exec",
+        "([Ljava/lang/String;)Ljava/lang/Process;",
+        "(Ljava/lang/Runtime;[Ljava/lang/String;)Ljava/lang/Process;",
+    ),
+    (
+        "exec",
+        "([Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/Process;",
+        "(Ljava/lang/Runtime;[Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/Process;",
+    ),
+    (
+        "exec",
+        "([Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;",
+        "(Ljava/lang/Runtime;[Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;",
+    ),
+];
+
+fn table(owner: &'static str, t: Table, name: &str, desc: &str) -> Option<Redirect> {
+    t.iter()
+        .find(|(n, d, _)| *n == name && *d == desc)
+        .map(|&(_, _, desc)| Redirect { owner, desc })
+}
+
+/// Known hidden-API bypass library classes and their public API, as `(name, library
+/// descriptor, stand-in descriptor)`.
+const BYPASS_CLASSES: &[(&str, Table)] = &[
+    ("org/lsposed/hiddenapibypass/HiddenApiBypass", LSPOSED),
+    // The same library's fallback for older releases (Property-based reflection).
+    ("org/lsposed/hiddenapibypass/LSPass", LSPOSED),
+    ("me/weishu/reflection/Reflection", FREE_REFLECTION),
+    (
+        "org/chickenhook/restrictionbypass/RestrictionBypass",
+        RESTRICTION_BYPASS,
+    ),
+];
+
+/// org.lsposed.hiddenapibypass (LSPosed's AndroidHiddenApiBypass).
+const LSPOSED: Table = &[
+    (
+        "invoke",
+        "(Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;",
+        "(Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;",
+    ),
+    (
+        "newInstance",
+        "(Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;",
+        "(Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;",
+    ),
+    (
+        "getDeclaredMethods",
+        "(Ljava/lang/Class;)Ljava/util/List;",
+        "(Ljava/lang/Class;)Ljava/util/List;",
+    ),
+    (
+        "getDeclaredMethod",
+        "(Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;",
+        "(Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;",
+    ),
+    (
+        "getDeclaredConstructor",
+        "(Ljava/lang/Class;[Ljava/lang/Class;)Ljava/lang/reflect/Constructor;",
+        "(Ljava/lang/Class;[Ljava/lang/Class;)Ljava/lang/reflect/Constructor;",
+    ),
+    (
+        "getInstanceFields",
+        "(Ljava/lang/Class;)Ljava/util/List;",
+        "(Ljava/lang/Class;)Ljava/util/List;",
+    ),
+    (
+        "getStaticFields",
+        "(Ljava/lang/Class;)Ljava/util/List;",
+        "(Ljava/lang/Class;)Ljava/util/List;",
+    ),
+    (
+        "setHiddenApiExemptions",
+        "([Ljava/lang/String;)Z",
+        "([Ljava/lang/String;)Z",
+    ),
+    (
+        "addHiddenApiExemptions",
+        "([Ljava/lang/String;)Z",
+        "([Ljava/lang/String;)Z",
+    ),
+    ("clearHiddenApiExemptions", "()Z", "()Z"),
+];
+
+/// me.weishu.reflection (FreeReflection).
+const FREE_REFLECTION: Table = &[
+    (
+        "unseal",
+        "(Landroid/content/Context;)I",
+        "(Ljava/lang/Object;)I",
+    ),
+    ("exempt", "(Ljava/lang/String;)Z", "(Ljava/lang/String;)Z"),
+    ("exempt", "([Ljava/lang/String;)Z", "([Ljava/lang/String;)Z"),
+    ("exemptAll", "()Z", "()Z"),
+];
+
+/// org.chickenhook.restrictionbypass (ChickenHook's RestrictionBypass).
+const RESTRICTION_BYPASS: Table = &[
+    (
+        "getDeclaredMethod",
+        "(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;",
+        "(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;",
+    ),
+    (
+        "getMethod",
+        "(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;",
+        "(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;",
+    ),
+    (
+        "getDeclaredField",
+        "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;",
+        "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;",
+    ),
+];
+
+/// A static call of a bypass library method: same parameters, and the same return type or
+/// `void`.
+fn bypass(owner: &str, name: &str, desc: &str) -> Option<Redirect> {
+    let (_, api) = BYPASS_CLASSES.iter().find(|(class, _)| *class == owner)?;
+    let (params, ret) = desc.rsplit_once(')')?;
+    api.iter()
+        .find(|(n, d, _)| {
+            *n == name
+                && d.rsplit_once(')')
+                    .is_some_and(|(p, r)| p == params && (r == ret || ret == "V"))
+        })
+        .map(|&(_, _, desc)| Redirect {
+            owner: BYPASS,
+            desc,
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn to(owner: &'static str, desc: &'static str) -> Option<Redirect> {
+        Some(Redirect { owner, desc })
+    }
+
+    #[test]
+    fn native_loads_keep_their_shape() {
+        let s = InvokeKind::Static;
+        let v = InvokeKind::Virtual;
+        let d = "(Ljava/lang/String;)V";
+        assert_eq!(
+            call(s, "java/lang/System", "loadLibrary", d),
+            to(NATIVE_LOADER, d)
+        );
+        assert_eq!(
+            call(v, "java/lang/Runtime", "load", d),
+            to(NATIVE_LOADER, "(Ljava/lang/Runtime;Ljava/lang/String;)V")
+        );
+        assert_eq!(call(v, "java/lang/System", "load", d), None);
+        assert_eq!(call(s, "Foo", "load", d), None);
+    }
+
+    #[test]
+    fn process_starts_take_the_receiver_first() {
+        let v = InvokeKind::Virtual;
+        assert_eq!(
+            call(
+                v,
+                "java/lang/ProcessBuilder",
+                "start",
+                "()Ljava/lang/Process;"
+            ),
+            to(
+                PROCESS_LAUNCHER,
+                "(Ljava/lang/ProcessBuilder;)Ljava/lang/Process;"
+            )
+        );
+        let exec = call(
+            v,
+            "java/lang/Runtime",
+            "exec",
+            "([Ljava/lang/String;)Ljava/lang/Process;",
+        );
+        assert_eq!(
+            exec,
+            to(
+                PROCESS_LAUNCHER,
+                "(Ljava/lang/Runtime;[Ljava/lang/String;)Ljava/lang/Process;"
+            )
+        );
+        assert_eq!(exec.unwrap().return_desc(), "Ljava/lang/Process;");
+        // ProcessBuilder.command() and the like stay.
+        assert_eq!(
+            call(
+                v,
+                "java/lang/ProcessBuilder",
+                "command",
+                "()Ljava/util/List;"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn bypass_calls_match_parameters_and_allow_a_void_result() {
+        let s = InvokeKind::Static;
+        let lib = "org/lsposed/hiddenapibypass/HiddenApiBypass";
+        let r = call(s, lib, "setHiddenApiExemptions", "([Ljava/lang/String;)V").unwrap();
+        assert_eq!((r.owner, r.desc), (BYPASS, "([Ljava/lang/String;)Z"));
+        assert_eq!(r.return_desc(), "Z");
+        assert!(call(s, lib, "setHiddenApiExemptions", "([Ljava/lang/String;)Z").is_some());
+        // Another return type or other parameters: not the library's API.
+        assert_eq!(
+            call(s, lib, "setHiddenApiExemptions", "([Ljava/lang/String;)I"),
+            None
+        );
+        assert_eq!(
+            call(s, lib, "setHiddenApiExemptions", "(Ljava/lang/String;)Z"),
+            None
+        );
+        assert_eq!(
+            call(InvokeKind::Virtual, lib, "clearHiddenApiExemptions", "()Z"),
+            None
+        );
+        assert_eq!(
+            call(
+                s,
+                "me/weishu/reflection/Reflection",
+                "unseal",
+                "(Landroid/content/Context;)I"
+            ),
+            to(BYPASS, "(Ljava/lang/Object;)I")
+        );
+        assert!(is_bypass_class("org/lsposed/hiddenapibypass/LSPass"));
+        assert!(!is_bypass_class("org/lsposed/hiddenapibypass/Helper"));
+    }
+}

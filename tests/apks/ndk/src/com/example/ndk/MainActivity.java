@@ -9,6 +9,7 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.widget.LinearLayout;
+import java.io.ByteArrayOutputStream;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -75,6 +76,27 @@ public class MainActivity extends Activity {
 
     int pending = 2;
 
+    /**
+     * Runs libndkexec.so, a bionic executable in the native library directory, with
+     * ProcessBuilder (the runtime starts it through droiduin exec-native).
+     */
+    String process() {
+        try {
+            ProcessBuilder pb = new ProcessBuilder(
+                    getApplicationInfo().nativeLibraryDir + "/libndkexec.so", "pb", "args");
+            pb.environment().put("NDK_EXEC", "pb");
+            Process p = pb.redirectErrorStream(true).start();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[256];
+            for (int n; (n = p.getInputStream().read(buf)) > 0; ) {
+                out.write(buf, 0, n);
+            }
+            return out.toString().trim() + " status " + p.waitFor();
+        } catch (IOException | InterruptedException e) {
+            return e.toString();
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -104,6 +126,7 @@ public class MainActivity extends Activity {
         } catch (UnsatisfiedLinkError e) {
             Log.d(TAG, "missing " + e.getMessage().endsWith("couldn't find \"libdoesnotexist.so\""));
         }
+        Log.d(TAG, "process " + process());
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);

@@ -19,7 +19,9 @@
 #   -v, --verbose    show logs and diffs for SKIP cases as well as FAIL cases
 #   -h, --help       show this help
 #
-# For each case tests/translate/cases/<Name>.java (default package, own main):
+# For each case tests/translate/cases/<Name>.java (default package, own main; sources
+# under tests/translate/cases/<Name>/, such as a fake library in its own package, are
+# compiled with it):
 #   1. expected:   javac --release 8 -> classes -> java <Name>
 #                  (run twice; the outputs must match, so the case is
 #                  deterministic; it must exit 0 and print something)
@@ -36,6 +38,9 @@
 #       unverified, which runs them as ART does.
 #   //@classes2 <Class>...            these classes go to classes2.dex, the rest
 #       to classes.dex (calls across dex files).
+#   //@runtime <Class>...             framework/src/droiduin/runtime/<Class>.java (pure
+#       JDK stand-ins the translator redirects calls to) are compiled onto the translated
+#       half's class path; without it those calls end in NoClassDefFoundError.
 # Both halves run with -XX:-ShowCodeDetailsInExceptionMessages, since helpful
 # NPE messages name bytecodes and locals that differ after translation.
 #
@@ -155,8 +160,10 @@ run_case() {
     rm -rf "$dir" && mkdir -p "$dir/classes"
 
     # 1. expected half
+    local sources=("$cases_dir/$name.java")
+    [ -d "$cases_dir/$name" ] && mapfile -t -O 1 sources < <(find "$cases_dir/$name" -name '*.java' | sort)
     if ! "$javac" --release 8 -Xlint:-options -encoding UTF-8 -d "$dir/classes" \
-        "$cases_dir/$name.java" >"$dir/javac.log" 2>&1; then
+        "${sources[@]}" >"$dir/javac.log" 2>&1; then
         echo "FAIL $name javac failed"; show "$dir/javac.log"; return
     fi
     local expected_flags=() from to cls
@@ -216,7 +223,17 @@ run_case() {
     if [ "$rc_t" != 0 ] || [ ! -s "$dir/out.jar" ]; then
         echo "FAIL $name droiduin translate exited $rc_t"; show "$dir/translate.log"; return
     fi
-    rc=$(run_java "$dir/actual.out" "$dir/actual.err" "$dir/out.jar" "$name" \
+    local cp=$dir/out.jar runtime=()
+    for c in $(sed -n 's|^//@runtime ||p' "$cases_dir/$name.java"); do
+        runtime+=("$root/framework/src/droiduin/runtime/$c.java")
+    done
+    if [ ${#runtime[@]} -gt 0 ]; then
+        if ! "$javac" -encoding UTF-8 -d "$dir/runtime" "${runtime[@]}" >"$dir/runtime.log" 2>&1; then
+            echo "FAIL $name runtime stand-ins failed to compile"; show "$dir/runtime.log"; return
+        fi
+        cp=$cp:$dir/runtime
+    fi
+    rc=$(run_java "$dir/actual.out" "$dir/actual.err" "$cp" "$name" \
         -XX:+UnlockDiagnosticVMOptions -XX:+BytecodeVerificationLocal)
     echo "$rc" >"$dir/actual.rc"
 

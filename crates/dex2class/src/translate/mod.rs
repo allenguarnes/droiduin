@@ -134,7 +134,13 @@ impl<'a> Translator<'a> {
 
         let mut cf = meta::class_file(self, def).map_err(in_class)?;
         let mut frames = codegen::FrameBuf::default();
+        // A hidden-API bypass library's static initializer looks up `sun.misc.Unsafe`; the
+        // calls into the library are redirected, so it is never needed.
+        let bypass = codegen::is_bypass_class(&cf.this_class);
         for m in def.direct_methods.iter().chain(&def.virtual_methods) {
+            if bypass && dex.str(dex.methods[m.method as usize].name) == "<clinit>" {
+                continue;
+            }
             let mut method = meta::method(self, def, m).map_err(in_class)?;
             method.code =
                 codegen::method_code(self, def, m, &mut cf, &mut frames).map_err(in_class)?;
@@ -323,4 +329,41 @@ pub(crate) fn run_on_jvm(dexes: &[Dex], info: &dyn ClassInfo, name: &str, main: 
         String::from_utf8_lossy(&out.stderr)
     );
     stdout
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dex::{Code, DexBuilder, Method};
+
+    #[test]
+    fn bypass_library_classes_lose_their_static_initializer() {
+        let bypass = "Lorg/lsposed/hiddenapibypass/HiddenApiBypass;";
+        for (name, kept) in [(bypass, false), ("LOther;", true)] {
+            let mut b = DexBuilder::default();
+            let clinit = b.method(name, "<clinit>", &[], "V");
+            let (ty, obj) = (b.t(name), b.t("Ljava/lang/Object;"));
+            b.0.classes = vec![ClassDef {
+                ty,
+                access: access::PUBLIC,
+                superclass: Some(obj),
+                direct_methods: vec![Method {
+                    method: clinit,
+                    access: access::STATIC,
+                    code: Some(Code {
+                        registers: 0,
+                        ins: 0,
+                        outs: 0,
+                        insns: vec![0x000e], // return-void
+                        tries: Vec::new(),
+                    }),
+                    ..Method::default()
+                }],
+                ..ClassDef::default()
+            }];
+            let app = App::new(std::slice::from_ref(&b.0), &NoClassInfo);
+            let (_, bytes) = Translator::new(&app, 0).translate_class(0).unwrap();
+            assert_eq!(bytes.windows(8).any(|w| w == b"<clinit>"), kept, "{name}");
+        }
+    }
 }
