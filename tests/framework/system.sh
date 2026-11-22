@@ -16,7 +16,9 @@
 # service (host sysfs, values only range-checked), app ops (install-time grant), RemoteCallbackList,
 # usage stats (none), UI contexts, the vibrator and camera services (none), storage stats (prefix volume, app dirs), the
 # VM system properties as ART reports them, android.system.Os and StatFs on Android paths,
-# text to speech without an engine, the sync framework without accounts, the wallpaper service, the default uncaught exception handler, then a framework
+# text to speech without an engine, the sync framework without accounts, the wallpaper service,
+# a widget host without bound widgets (the app's own provider listed), the media scanner without
+# a service, the default uncaught exception handler, then a framework
 # AsyncTaskLoader through the Activity's LoaderManager (loads off the main thread, delivers on
 # it; restart, destroy) and AsyncTask (pre-execute, progress and
 # result on the main thread in order; cancel while running). A second run crashes a thread
@@ -55,7 +57,7 @@ D/System: accounts all=0 byType=0 authenticators=0 same=true updates=0
 D/System: trust chain=1,true same=true user=false rejected
 D/System: shortcuts [a:3d, b:1d, c:2d] pkg=true label=Label a action=android.intent.action.VIEW noAction=IllegalArgument afterRemove=2 cleared=0 max=15 pin=false same=true
 D/System: users me=UserHandle{0} hidden=0,0 parcel=true forUid=true binder=true creator=true service=true unlocked=true profiles=[UserHandle{0}] managed=false name=Owner
-D/System: audio music=5/15 set=9 clamped=15 focus=1,1,true,1 music=false ringer=2 devices=0 same=true stream=-2147483648,3 widgets ids=0 pin=false providers=0 same=true
+D/System: audio music=5/15 set=9 clamped=15 focus=1,1,true,1 music=false ringer=2 devices=0 same=true stream=-2147483648,3 widgets ids=0 pin=false providers=1 same=true
 D/System: telephony type=0 sim=1 operator=[] line1=null voice=false sms=false country=true sub=true same=true subs=0,0 defaults=-1,-1,-1,-1 from=true dialer=null inCall=false
 D/System: services2 admin same=true active=false admins=null camera=false encryption=5 owner=false,false quality=0 task L ff112233 ff445566 80000001 2 icon=null old=O translucent=A TaskDescription`s primary color should be opaque editorAction=3 title=System
 D/System: lru keys=[a, d] size=4 created=CX miss=null removed=33 keys=[] evict:b evict:a drop:d evict:cx LruCache[maxSize=1,hits=1,misses=2,hitRate=33%]
@@ -86,6 +88,8 @@ D/System: os pid=true uid=true tid=true page=4096 cpus=true uname=Linux,x86_64,t
 D/System: tts init=-1 lang=-2 set=-2 speak=-1 voices=null rate=0 engines=0 speaking=false recognition=false
 D/System: packages label=System instant=false
 D/System: sync master=true auto=false active=false current=0 badExtra=IllegalArgument wallpaper same=true colors=null supported=false
+D/System: widgetHost ids=1,true bound=false providers=1 provider=true min=110x40 period=1800000 resize=3 category=1 configure=.MainActivity label=Widget view=2,true,0 padding=8 forPackage=0 afterDelete=0
+D/System: mediaScanner notConnected=IllegalState finished=true connected=true,false connected main=false scanned /sdcard/a.png,null static /sdcard/b.mp3,null
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true
 D/System: loader 1 finished second@background onMain=true started=true

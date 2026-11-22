@@ -1,8 +1,10 @@
 package android.appwidget;
 
 /**
- * Inert widget service: there is no launcher to host widgets, so no widget ids exist, updates
- * go nowhere and pinning is unsupported.
+ * Inert widget service: no widget is ever bound (binding is never allowed), so no widget ids
+ * exist, updates go nowhere and pinning is unsupported. The installed providers are the app's
+ * own {@code <receiver>}s with {@code android.appwidget.provider} meta-data: other apps'
+ * widgets are not visible.
  */
 public class AppWidgetManager {
     private static final AppWidgetManager INSTANCE = new AppWidgetManager();
@@ -44,13 +46,13 @@ public class AppWidgetManager {
     AppWidgetManager() {
     }
     public boolean bindAppWidgetIdIfAllowed(int p0, android.content.ComponentName p1) {
-        throw new droiduin.NotImplemented("android.appwidget.AppWidgetManager#bindAppWidgetIdIfAllowed(int,android.content.ComponentName)");
+        return false;
     }
     public boolean bindAppWidgetIdIfAllowed(int p0, android.content.ComponentName p1, android.os.Bundle p2) {
-        throw new droiduin.NotImplemented("android.appwidget.AppWidgetManager#bindAppWidgetIdIfAllowed(int,android.content.ComponentName,android.os.Bundle)");
+        return false;
     }
     public boolean bindAppWidgetIdIfAllowed(int p0, android.os.UserHandle p1, android.content.ComponentName p2, android.os.Bundle p3) {
-        throw new droiduin.NotImplemented("android.appwidget.AppWidgetManager#bindAppWidgetIdIfAllowed(int,android.os.UserHandle,android.content.ComponentName,android.os.Bundle)");
+        return false;
     }
     public int[] getAppWidgetIds(android.content.ComponentName p0) {
         return new int[0];
@@ -62,13 +64,96 @@ public class AppWidgetManager {
         return new android.os.Bundle();
     }
     public java.util.List<android.appwidget.AppWidgetProviderInfo> getInstalledProviders() {
-        return java.util.Collections.emptyList();
+        return ownProviders();
     }
     public java.util.List<android.appwidget.AppWidgetProviderInfo> getInstalledProvidersForPackage(String p0, android.os.UserHandle p1) {
-        return java.util.Collections.emptyList();
+        android.content.Context app = droiduin.app.Services.application();
+        return p0 == null || p0.equals(app.getPackageName()) ? ownProviders()
+                : new java.util.ArrayList<>();
     }
     public java.util.List<android.appwidget.AppWidgetProviderInfo> getInstalledProvidersForProfile(android.os.UserHandle p0) {
-        return java.util.Collections.emptyList();
+        return ownProviders();
+    }
+
+    private static final int[] PROVIDER_ATTRS = {
+        android.R.attr.minWidth,
+        android.R.attr.minHeight,
+        android.R.attr.minResizeWidth,
+        android.R.attr.minResizeHeight,
+        android.R.attr.maxResizeWidth,
+        android.R.attr.maxResizeHeight,
+        android.R.attr.updatePeriodMillis,
+        android.R.attr.initialLayout,
+        android.R.attr.previewImage,
+        android.R.attr.previewLayout,
+        android.R.attr.configure,
+        android.R.attr.resizeMode,
+        android.R.attr.widgetCategory,
+        android.R.attr.targetCellWidth,
+        android.R.attr.targetCellHeight,
+        android.R.attr.description,
+    };
+
+    /** AOSP AppWidgetServiceImpl.parseProviderInfoXml, for the app's own receivers. */
+    @SuppressWarnings("deprecation")
+    private static java.util.List<AppWidgetProviderInfo> ownProviders() {
+        android.content.Context app = droiduin.app.Services.application();
+        android.content.pm.PackageManager pm = app.getPackageManager();
+        android.content.Intent update = new android.content.Intent(ACTION_APPWIDGET_UPDATE)
+                .setPackage(app.getPackageName());
+        java.util.ArrayList<AppWidgetProviderInfo> out = new java.util.ArrayList<>();
+        for (android.content.pm.ResolveInfo ri : pm.queryBroadcastReceivers(update,
+                android.content.pm.PackageManager.GET_META_DATA)) {
+            android.content.pm.ActivityInfo a = ri.activityInfo;
+            try (android.content.res.XmlResourceParser p =
+                    a.loadXmlMetaData(pm, META_DATA_APPWIDGET_PROVIDER)) {
+                if (p == null) {
+                    continue;
+                }
+                int type;
+                while ((type = p.next()) != org.xmlpull.v1.XmlPullParser.END_DOCUMENT
+                        && type != org.xmlpull.v1.XmlPullParser.START_TAG) {
+                    // skip to the root element
+                }
+                if (!"appwidget-provider".equals(p.getName())) {
+                    continue;
+                }
+                android.content.res.TypedArray t = app.getResources().obtainAttributes(p,
+                        PROVIDER_ATTRS);
+                AppWidgetProviderInfo info = new AppWidgetProviderInfo();
+                info.provider = new android.content.ComponentName(a.packageName, a.name);
+                info.providerInfo = a;
+                info.minWidth = t.getDimensionPixelSize(0, 0);
+                info.minHeight = t.getDimensionPixelSize(1, 0);
+                info.minResizeWidth = t.getDimensionPixelSize(2, info.minWidth);
+                info.minResizeHeight = t.getDimensionPixelSize(3, info.minHeight);
+                info.maxResizeWidth = t.getDimensionPixelSize(4, 0);
+                info.maxResizeHeight = t.getDimensionPixelSize(5, 0);
+                info.updatePeriodMillis = t.getInt(6, 0);
+                info.initialLayout = t.getResourceId(7, 0);
+                info.previewImage = t.getResourceId(8, 0);
+                info.previewLayout = t.getResourceId(9, 0);
+                String configure = t.getString(10);
+                if (configure != null) {
+                    info.configure = new android.content.ComponentName(a.packageName,
+                            configure.startsWith(".") ? a.packageName + configure : configure);
+                }
+                info.resizeMode = t.getInt(11, AppWidgetProviderInfo.RESIZE_NONE);
+                info.widgetCategory = t.getInt(12,
+                        AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN);
+                info.targetCellWidth = t.getInt(13, 0);
+                info.targetCellHeight = t.getInt(14, 0);
+                info.descriptionRes = t.getResourceId(15, 0);
+                t.recycle();
+                info.icon = a.getIconResource();
+                CharSequence label = a.loadLabel(pm);
+                info.label = label != null ? label.toString().trim() : null;
+                out.add(info);
+            } catch (org.xmlpull.v1.XmlPullParserException | java.io.IOException e) {
+                android.util.Log.w("AppWidgetManager", "bad widget provider " + a.name, e);
+            }
+        }
+        return out;
     }
     public static android.appwidget.AppWidgetManager getInstance(android.content.Context p0) {
         return INSTANCE;

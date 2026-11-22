@@ -388,7 +388,16 @@ public final class Launcher {
             // As on Android, the main thread's uncaught exceptions go through its handler
             // (the app's, or ours by default); it returns only when an app handler swallowed it.
             final Thread main = Thread.currentThread();
-            main.getUncaughtExceptionHandler().uncaughtException(main, t);
+            final Thread.UncaughtExceptionHandler handler = main.getUncaughtExceptionHandler();
+            // Without a handler of its own, the thread's group hands over to the default one.
+            final Thread.UncaughtExceptionHandler effective = handler instanceof ThreadGroup
+                    ? Thread.getDefaultUncaughtExceptionHandler() : handler;
+            if (!(effective instanceof KillApplicationHandler)) {
+                // App crash handlers often exit without logging: keep the cause visible.
+                Log.w("droiduin", "uncaught exception on the main thread, handed to "
+                        + (effective == null ? "no handler" : effective.getClass().getName()), t);
+            }
+            handler.uncaughtException(main, t);
             throw t;
         }
     }

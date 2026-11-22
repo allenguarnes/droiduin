@@ -117,6 +117,12 @@ public class MainActivity extends Activity {
         os();
         textToSpeech();
         syncAndWallpaper();
+        Widgets.host(this);
+        try {
+            Widgets.mediaScanner(this);
+        } catch (InterruptedException e) {
+            throw new RuntimeException(e);
+        }
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }

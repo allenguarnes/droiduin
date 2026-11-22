@@ -10,7 +10,8 @@ jar=$sdk/platforms/${PLATFORM:-android-37.0}/android.jar
 out=build
 
 rm -rf "$out" && mkdir -p "$out/classes"
-"$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml \
+"$bt/aapt2" compile --dir res -o "$out/res.zip"
+"$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml "$out/res.zip" \
     --min-sdk-version 21 --target-sdk-version 35 --version-code 1 --version-name 1.0 \
     -o "$out/system.apk"
 javac --release 8 -Xlint:-options -cp "$jar" -d "$out/classes" $(find src -name '*.java')

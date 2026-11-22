@@ -54,13 +54,17 @@ fetch() {
 
 # first_failure <log>: the root cause of the first uncaught exception (deepest "Caused by"),
 # with the first app frame that led to it. An uncaught exception (the JVM's "Exception in
-# thread" or the framework's "FATAL EXCEPTION" log) wins over exceptions that were only
-# logged before it; without one, the first exception-looking line counts.
+# thread", the framework's "FATAL EXCEPTION" log, or its note that the main thread's went to an
+# app's crash handler) wins over exceptions that were only logged before it; without one, the
+# first exception-looking line counts.
 first_failure() {
-    n=$(grep -n -m1 '^Exception in thread\|^E/AndroidRuntime: FATAL EXCEPTION: ' "$1" | cut -d: -f1)
+    n=$(grep -n -m1 -e '^Exception in thread\|^E/AndroidRuntime: FATAL EXCEPTION: ' \
+        -e '^W/droiduin: uncaught exception on the main thread' "$1" | cut -d: -f1)
     if [ -n "$n" ]; then
-        tail -n +"$n" "$1" | sed -e 's#^E/AndroidRuntime: ##' -e '/^Process: .*, PID: [0-9]*$/d' \
-            -e 's/^FATAL EXCEPTION: \(.*\)/Exception in thread "\1" /' |
+        tail -n +"$n" "$1" | sed -e 's#^E/AndroidRuntime: ##' -e 's#^W/droiduin: ##' \
+            -e '/^Process: .*, PID: [0-9]*$/d' \
+            -e 's/^FATAL EXCEPTION: \(.*\)/Exception in thread "\1" /' \
+            -e 's/^uncaught exception on the main thread, .*/Exception in thread "main" /' |
             sed '/^Exception in thread "[^"]*" $/{N;s/\n//}'
     else
         cat "$1"
