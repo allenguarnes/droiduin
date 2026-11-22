@@ -116,6 +116,7 @@ Apache License, Version 2.0:
   framework/src/android/view/autofill/{AutofillId,AutofillValue}.java, android/view/ViewOutlineProvider.java  frameworks/base core/java/android/view/
   framework/src/android/os/CountDownTimer.java, android/appwidget/{AppWidgetProvider,AppWidgetProviderInfo}.java, android/view/{ScaleGestureDetector,PointerIcon}.java  frameworks/base core/java/android/
   framework/src/android/app/Activity.java (managed dialogs, onProvideKeyboardShortcuts)  frameworks/base core/java/android/app/Activity.java
+  framework/src/android/widget/TextView.java (auto-size)  frameworks/base core/java/android/widget/TextView.java
   framework/src/android/view/MenuInflater.java  frameworks/base core/java/android/view/MenuInflater.java
   framework/src/android/widget/{AdapterView,ArrayAdapter,BaseAdapter,HeaderViewListAdapter,CheckedTextView,RelativeLayout,PopupWindow,ListPopupWindow,PopupMenu,DropDownListView,MenuPopupWindow,ForwardingListener,MenuItemHoverListener}.java  frameworks/base core/java/android/widget/
   framework/src/com/android/internal/app/AlertController.java  frameworks/base core/java/com/android/internal/app/AlertController.java
