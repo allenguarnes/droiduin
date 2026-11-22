@@ -7,7 +7,9 @@
 //! never opened a second time for `getResource`.
 //!
 //! Handles are `Box<ClassJar>` pointers. Translated jars are stored, not deflated; a
-//! deflated entry (an older jar) is inflated once and kept until the jar is closed.
+//! deflated entry (an older jar) is inflated once and kept until the jar is closed. Names
+//! are looked up raw (UTF-8, as the translator writes them): the zip crate's decoded lookup
+//! scans every entry on a miss, and class probes miss often.
 
 use std::ffi::c_void;
 use std::fs::File;
@@ -93,7 +95,7 @@ impl ClassJar {
     /// name (an entry of its own or the parent of one).
     fn has(&self, name: &str) -> bool {
         let zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
-        if zip.archive.index_for_name(name).is_some() {
+        if zip.archive.index_for_name_raw(name.as_bytes()).is_some() {
             return true;
         }
         // Directory lookups are rare (classpath scanners); a scan of the names is fine.
@@ -107,7 +109,7 @@ impl ClassJar {
     /// The bytes of entry `name`, borrowed from the mapping or the inflated entries.
     fn find(&self, name: &str) -> Option<(*const u8, usize)> {
         let mut zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
-        let i = zip.archive.index_for_name(name)?;
+        let i = zip.archive.index_for_name_raw(name.as_bytes())?;
         let stored = {
             let raw = zip.archive.by_index_raw(i).ok()?;
             match (raw.compression(), raw.data_start()) {
