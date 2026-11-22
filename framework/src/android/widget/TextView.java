@@ -1,3 +1,21 @@
+/*
+ * Copyright (C) 2006 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Derived from AOSP frameworks/base/core/java/android/widget/TextView.java @ android-15.0.0_r36 (auto-size only)
+
 package android.widget;
 
 import android.content.Context;
@@ -74,6 +92,11 @@ public class TextView extends android.view.View implements android.view.ViewTree
         android.R.attr.autoLink,
         android.R.attr.linksClickable,
         android.R.attr.textIsSelectable,
+        android.R.attr.autoSizeTextType,
+        android.R.attr.autoSizeStepGranularity,
+        android.R.attr.autoSizeMinTextSize,
+        android.R.attr.autoSizeMaxTextSize,
+        android.R.attr.autoSizePresetSizes,
     };
     private static final int A_TEXT_APPEARANCE = 0;
     private static final int A_TEXT_SIZE = 1;
@@ -107,6 +130,18 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private static final int A_AUTO_LINK = 29;
     private static final int A_LINKS_CLICKABLE = 30;
     private static final int A_TEXT_IS_SELECTABLE = 31;
+    private static final int A_AUTO_SIZE_TEXT_TYPE = 32;
+    private static final int A_AUTO_SIZE_STEP_GRANULARITY = 33;
+    private static final int A_AUTO_SIZE_MIN_TEXT_SIZE = 34;
+    private static final int A_AUTO_SIZE_MAX_TEXT_SIZE = 35;
+    private static final int A_AUTO_SIZE_PRESET_SIZES = 36;
+    // Auto-size defaults (AOSP).
+    private static final int DEFAULT_AUTO_SIZE_MIN_TEXT_SIZE_IN_SP = 12;
+    private static final int DEFAULT_AUTO_SIZE_MAX_TEXT_SIZE_IN_SP = 112;
+    private static final int DEFAULT_AUTO_SIZE_GRANULARITY_IN_PX = 1;
+    private static final float UNSET_AUTO_SIZE_UNIFORM_CONFIGURATION_VALUE = -1f;
+    /** Content width of a horizontally scrolling line when auto-sizing (AOSP). */
+    private static final int VERY_WIDE = 1024 * 1024;
     private static final android.text.InputFilter[] NO_FILTERS = new android.text.InputFilter[0];
     private static final int DEFAULT_HIGHLIGHT_COLOR = 0x6633B5E5;
     /** {@code android:ellipsize="end"}. */
@@ -166,6 +201,16 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private float mSpacingAdd;
     private boolean mIncludePad = true;
 
+    // Auto-size (AOSP): the type, the uniform configuration in px, and the sorted distinct
+    // sizes to pick from, either preset or stepped from min to max.
+    private int mAutoSizeTextType = AUTO_SIZE_TEXT_TYPE_NONE;
+    private boolean mNeedsAutoSizeText;
+    private float mAutoSizeStepGranularityInPx = UNSET_AUTO_SIZE_UNIFORM_CONFIGURATION_VALUE;
+    private float mAutoSizeMinTextSizeInPx = UNSET_AUTO_SIZE_UNIFORM_CONFIGURATION_VALUE;
+    private float mAutoSizeMaxTextSizeInPx = UNSET_AUTO_SIZE_UNIFORM_CONFIGURATION_VALUE;
+    private int[] mAutoSizeTextSizesInPx = new int[0];
+    private boolean mHasPresetAutoSizeValues;
+
     /** Created on first text measurement, so EXACTLY-sized views never need one to lay out. */
     private TextPaint mPaint;
     private boolean mPaintDirty = true;
@@ -207,6 +252,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
         int lines = -1;
         boolean singleLine = false;
         boolean selectable = false;
+        float autoSizeMinTextSizeInPx = UNSET_AUTO_SIZE_UNIFORM_CONFIGURATION_VALUE;
+        float autoSizeMaxTextSizeInPx = UNSET_AUTO_SIZE_UNIFORM_CONFIGURATION_VALUE;
+        float autoSizeStepGranularityInPx = UNSET_AUTO_SIZE_UNIFORM_CONFIGURATION_VALUE;
         final int n = a.getIndexCount();
         for (int i = 0; i < n; i++) {
             final int attr = a.getIndex(i);
@@ -303,6 +351,30 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 case A_TEXT_IS_SELECTABLE:
                     selectable = a.getBoolean(attr, false);
                     break;
+                case A_AUTO_SIZE_TEXT_TYPE:
+                    mAutoSizeTextType = a.getInt(attr, AUTO_SIZE_TEXT_TYPE_NONE);
+                    break;
+                case A_AUTO_SIZE_STEP_GRANULARITY:
+                    autoSizeStepGranularityInPx = a.getDimension(attr,
+                            UNSET_AUTO_SIZE_UNIFORM_CONFIGURATION_VALUE);
+                    break;
+                case A_AUTO_SIZE_MIN_TEXT_SIZE:
+                    autoSizeMinTextSizeInPx = a.getDimension(attr,
+                            UNSET_AUTO_SIZE_UNIFORM_CONFIGURATION_VALUE);
+                    break;
+                case A_AUTO_SIZE_MAX_TEXT_SIZE:
+                    autoSizeMaxTextSizeInPx = a.getDimension(attr,
+                            UNSET_AUTO_SIZE_UNIFORM_CONFIGURATION_VALUE);
+                    break;
+                case A_AUTO_SIZE_PRESET_SIZES: {
+                    final int id = a.getResourceId(attr, 0);
+                    if (id > 0) {
+                        final TypedArray sizes = a.getResources().obtainTypedArray(id);
+                        setupAutoSizeUniformPresetSizes(sizes);
+                        sizes.recycle();
+                    }
+                    break;
+                }
                 default:
                     break;
             }
@@ -327,6 +399,28 @@ public class TextView extends android.view.View implements android.view.ViewTree
         }
         if (mTextColor == null) {
             mTextColor = ColorStateList.valueOf(0xFF000000);
+        }
+        if (!isAutoSizeSupported()) {
+            mAutoSizeTextType = AUTO_SIZE_TEXT_TYPE_NONE;
+        } else if (mAutoSizeTextType == AUTO_SIZE_TEXT_TYPE_UNIFORM) {
+            // Unset uniform values take the defaults, unless preset sizes were given.
+            if (!mHasPresetAutoSizeValues) {
+                final android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+                if (autoSizeMinTextSizeInPx == UNSET_AUTO_SIZE_UNIFORM_CONFIGURATION_VALUE) {
+                    autoSizeMinTextSizeInPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
+                            DEFAULT_AUTO_SIZE_MIN_TEXT_SIZE_IN_SP, dm);
+                }
+                if (autoSizeMaxTextSizeInPx == UNSET_AUTO_SIZE_UNIFORM_CONFIGURATION_VALUE) {
+                    autoSizeMaxTextSizeInPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
+                            DEFAULT_AUTO_SIZE_MAX_TEXT_SIZE_IN_SP, dm);
+                }
+                if (autoSizeStepGranularityInPx == UNSET_AUTO_SIZE_UNIFORM_CONFIGURATION_VALUE) {
+                    autoSizeStepGranularityInPx = DEFAULT_AUTO_SIZE_GRANULARITY_IN_PX;
+                }
+                validateAndSetAutoSizeTextTypeUniformConfiguration(autoSizeMinTextSizeInPx,
+                        autoSizeMaxTextSizeInPx, autoSizeStepGranularityInPx);
+            }
+            setupAutoSizeText();
         }
         updateTextColors();
         if (inputType > 0) {
@@ -570,12 +664,18 @@ public class TextView extends android.view.View implements android.view.ViewTree
         setTextSize(TypedValue.COMPLEX_UNIT_SP, size);
     }
 
+    /** A no-op while auto-sizing, as on Android. */
     public void setTextSize(int unit, float size) {
+        if (isAutoSizeEnabled()) {
+            return;
+        }
         float px = TypedValue.applyDimension(unit, size,
                 getContext().getResources().getDisplayMetrics());
         if (px != mTextSize) {
             mTextSize = px;
             mPaintDirty = true;
+            // Do not auto-size right after setting the text size (AOSP).
+            mNeedsAutoSizeText = false;
             textChanged();
         }
     }
@@ -958,6 +1058,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
     }
 
     @Override
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        // Auto-size once the width and height are known.
+        autoSizeText();
+    }
+
+    @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         if (w - getCompoundPaddingLeft() - getCompoundPaddingRight() != mLayoutWidth) {
             mLayoutWidth = -1;
@@ -1313,19 +1420,19 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return mAutoLinkMask;
     }
     public int getAutoSizeMaxTextSize() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getAutoSizeMaxTextSize()");
+        return Math.round(mAutoSizeMaxTextSizeInPx);
     }
     public int getAutoSizeMinTextSize() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getAutoSizeMinTextSize()");
+        return Math.round(mAutoSizeMinTextSizeInPx);
     }
     public int getAutoSizeStepGranularity() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getAutoSizeStepGranularity()");
+        return Math.round(mAutoSizeStepGranularityInPx);
     }
     public int[] getAutoSizeTextAvailableSizes() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getAutoSizeTextAvailableSizes()");
+        return mAutoSizeTextSizesInPx;
     }
     public int getAutoSizeTextType() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getAutoSizeTextType()");
+        return mAutoSizeTextType;
     }
     public int getBreakStrategy() {
         throw new droiduin.NotImplemented("android.widget.TextView#getBreakStrategy()");
@@ -1516,7 +1623,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return layout.getOffsetForHorizontal(line, x);
     }
     public int getPaintFlags() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getPaintFlags()");
+        return paint().getFlags();
     }
     public String getPrivateImeOptions() {
         throw new droiduin.NotImplemented("android.widget.TextView#getPrivateImeOptions()");
@@ -1769,13 +1876,229 @@ public class TextView extends android.view.View implements android.view.ViewTree
         mAutoLinkMask = mask;
     }
     public void setAutoSizeTextTypeUniformWithConfiguration(int p0, int p1, int p2, int p3) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setAutoSizeTextTypeUniformWithConfiguration(int,int,int,int)");
+        if (!isAutoSizeSupported()) {
+            return;
+        }
+        final android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        validateAndSetAutoSizeTextTypeUniformConfiguration(TypedValue.applyDimension(p3, p0, dm),
+                TypedValue.applyDimension(p3, p1, dm), TypedValue.applyDimension(p3, p2, dm));
+        if (setupAutoSizeText()) {
+            autoSizeText();
+        }
     }
     public void setAutoSizeTextTypeUniformWithPresetSizes(int[] p0, int p1) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setAutoSizeTextTypeUniformWithPresetSizes(int[],int)");
+        if (!isAutoSizeSupported()) {
+            return;
+        }
+        if (p0.length > 0) {
+            int[] px;
+            if (p1 == TypedValue.COMPLEX_UNIT_PX) {
+                px = java.util.Arrays.copyOf(p0, p0.length);
+            } else {
+                final android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+                px = new int[p0.length];
+                for (int i = 0; i < p0.length; i++) {
+                    px[i] = Math.round(TypedValue.applyDimension(p1, p0[i], dm));
+                }
+            }
+            mAutoSizeTextSizesInPx = cleanupAutoSizePresetSizes(px);
+            if (!setupAutoSizeUniformPresetSizesConfiguration()) {
+                throw new IllegalArgumentException("None of the preset sizes is valid: "
+                        + java.util.Arrays.toString(p0));
+            }
+        } else {
+            mHasPresetAutoSizeValues = false;
+        }
+        if (setupAutoSizeText()) {
+            autoSizeText();
+        }
     }
     public void setAutoSizeTextTypeWithDefaults(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setAutoSizeTextTypeWithDefaults(int)");
+        if (!isAutoSizeSupported()) {
+            return;
+        }
+        switch (p0) {
+            case AUTO_SIZE_TEXT_TYPE_NONE:
+                clearAutoSizeConfiguration();
+                break;
+            case AUTO_SIZE_TEXT_TYPE_UNIFORM: {
+                final android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+                validateAndSetAutoSizeTextTypeUniformConfiguration(
+                        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
+                                DEFAULT_AUTO_SIZE_MIN_TEXT_SIZE_IN_SP, dm),
+                        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
+                                DEFAULT_AUTO_SIZE_MAX_TEXT_SIZE_IN_SP, dm),
+                        DEFAULT_AUTO_SIZE_GRANULARITY_IN_PX);
+                if (setupAutoSizeText()) {
+                    autoSizeText();
+                }
+                break;
+            }
+            default:
+                throw new IllegalArgumentException("Unknown auto-size text type: " + p0);
+        }
+    }
+
+    // ---- Auto-size, derived from AOSP core/java/android/widget/TextView.java ----
+
+    /** AOSP {@code supportsAutoSizeText}: editable text (EditText) does not auto-size. */
+    private boolean isAutoSizeSupported() {
+        return !getDefaultEditable();
+    }
+
+    private boolean isAutoSizeEnabled() {
+        return isAutoSizeSupported() && mAutoSizeTextType != AUTO_SIZE_TEXT_TYPE_NONE;
+    }
+
+    private void setupAutoSizeUniformPresetSizes(TypedArray textSizes) {
+        final int length = textSizes.length();
+        if (length > 0) {
+            final int[] parsed = new int[length];
+            for (int i = 0; i < length; i++) {
+                parsed[i] = textSizes.getDimensionPixelSize(i, -1);
+            }
+            mAutoSizeTextSizesInPx = cleanupAutoSizePresetSizes(parsed);
+            setupAutoSizeUniformPresetSizesConfiguration();
+        }
+    }
+
+    private boolean setupAutoSizeUniformPresetSizesConfiguration() {
+        final int length = mAutoSizeTextSizesInPx.length;
+        mHasPresetAutoSizeValues = length > 0;
+        if (mHasPresetAutoSizeValues) {
+            mAutoSizeTextType = AUTO_SIZE_TEXT_TYPE_UNIFORM;
+            mAutoSizeMinTextSizeInPx = mAutoSizeTextSizesInPx[0];
+            mAutoSizeMaxTextSizeInPx = mAutoSizeTextSizesInPx[length - 1];
+            mAutoSizeStepGranularityInPx = UNSET_AUTO_SIZE_UNIFORM_CONFIGURATION_VALUE;
+        }
+        return mHasPresetAutoSizeValues;
+    }
+
+    private void validateAndSetAutoSizeTextTypeUniformConfiguration(float minPx, float maxPx,
+            float stepPx) {
+        if (minPx <= 0) {
+            throw new IllegalArgumentException("Minimum auto-size text size (" + minPx
+                    + "px) is less or equal to (0px)");
+        }
+        if (maxPx <= minPx) {
+            throw new IllegalArgumentException("Maximum auto-size text size (" + maxPx
+                    + "px) is less or equal to minimum auto-size text size (" + minPx + "px)");
+        }
+        if (stepPx <= 0) {
+            throw new IllegalArgumentException("The auto-size step granularity (" + stepPx
+                    + "px) is less or equal to (0px)");
+        }
+        mAutoSizeTextType = AUTO_SIZE_TEXT_TYPE_UNIFORM;
+        mAutoSizeMinTextSizeInPx = minPx;
+        mAutoSizeMaxTextSizeInPx = maxPx;
+        mAutoSizeStepGranularityInPx = stepPx;
+        mHasPresetAutoSizeValues = false;
+    }
+
+    private void clearAutoSizeConfiguration() {
+        mAutoSizeTextType = AUTO_SIZE_TEXT_TYPE_NONE;
+        mAutoSizeMinTextSizeInPx = UNSET_AUTO_SIZE_UNIFORM_CONFIGURATION_VALUE;
+        mAutoSizeMaxTextSizeInPx = UNSET_AUTO_SIZE_UNIFORM_CONFIGURATION_VALUE;
+        mAutoSizeStepGranularityInPx = UNSET_AUTO_SIZE_UNIFORM_CONFIGURATION_VALUE;
+        mAutoSizeTextSizesInPx = new int[0];
+        mNeedsAutoSizeText = false;
+    }
+
+    /** Distinct sorted positive values. */
+    private static int[] cleanupAutoSizePresetSizes(int[] values) {
+        java.util.Arrays.sort(values);
+        return java.util.Arrays.stream(values).filter(v -> v > 0).distinct().toArray();
+    }
+
+    private boolean setupAutoSizeText() {
+        if (isAutoSizeEnabled()) {
+            // Step from min to max unless preset sizes were given.
+            if (!mHasPresetAutoSizeValues || mAutoSizeTextSizesInPx.length == 0) {
+                final int count = ((int) Math.floor((mAutoSizeMaxTextSizeInPx
+                        - mAutoSizeMinTextSizeInPx) / mAutoSizeStepGranularityInPx)) + 1;
+                final int[] sizes = new int[count];
+                for (int i = 0; i < count; i++) {
+                    sizes[i] = Math.round(mAutoSizeMinTextSizeInPx
+                            + (i * mAutoSizeStepGranularityInPx));
+                }
+                mAutoSizeTextSizesInPx = cleanupAutoSizePresetSizes(sizes);
+            }
+            mNeedsAutoSizeText = true;
+        } else {
+            mNeedsAutoSizeText = false;
+        }
+        return mNeedsAutoSizeText;
+    }
+
+    /** Picks the largest available size whose text fits the measured content box. */
+    private void autoSizeText() {
+        if (!isAutoSizeEnabled()) {
+            return;
+        }
+        if (mNeedsAutoSizeText) {
+            if (getMeasuredWidth() <= 0 || getMeasuredHeight() <= 0) {
+                return;
+            }
+            final boolean ellipsize = mEllipsize != null
+                    && mEllipsize != TextUtils.TruncateAt.MARQUEE;
+            final int availableWidth = mSingleLine && !ellipsize ? VERY_WIDE
+                    : getMeasuredWidth() - getCompoundPaddingLeft() - getCompoundPaddingRight();
+            final int availableHeight = getMeasuredHeight() - getCompoundPaddingTop()
+                    - getCompoundPaddingBottom();
+            if (availableWidth <= 0 || availableHeight <= 0) {
+                return;
+            }
+            final float optimal = findLargestTextSizeWhichFits(availableWidth, availableHeight);
+            if (optimal != mTextSize) {
+                mTextSize = optimal;
+                mPaintDirty = true;
+                mLayoutWidth = -1; // Laid out again when drawn or queried.
+                invalidate();
+            }
+        }
+        // Always auto-size on the next layout; callers that must not set this to false.
+        mNeedsAutoSizeText = true;
+    }
+
+    /** Binary search over the available sizes (AOSP's, including its index bookkeeping). */
+    private int findLargestTextSizeWhichFits(int width, int height) {
+        final int count = mAutoSizeTextSizesInPx.length;
+        if (count == 0) {
+            throw new IllegalStateException("No available text sizes to choose from.");
+        }
+        int best = 0;
+        int low = 1;
+        int high = count - 1;
+        TextPaint probe = new TextPaint(paint());
+        while (low <= high) {
+            final int mid = (low + high) / 2;
+            if (suggestedSizeFitsInSpace(probe, mAutoSizeTextSizesInPx[mid], width, height)) {
+                best = low;
+                low = mid + 1;
+            } else {
+                high = mid - 1;
+                best = high;
+            }
+        }
+        return mAutoSizeTextSizesInPx[best];
+    }
+
+    /**
+     * Whether the text at {@code sizePx} fits in lines and height. The probe layout is not
+     * capped at maxLines (ours stops breaking there, AOSP's keeps counting), so the line check
+     * sees an overflow.
+     */
+    private boolean suggestedSizeFitsInSpace(TextPaint probe, int sizePx, int width, int height) {
+        final CharSequence text = transformedText();
+        probe.setTextSize(sizePx);
+        final StaticLayout layout = StaticLayout.Builder.obtain(text, 0, text.length(), probe,
+                width)
+                .setAlignment(alignment())
+                .setLineSpacing(mSpacingAdd, mSpacingMult)
+                .setIncludePad(mIncludePad)
+                .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
+                .build();
+        return layout.getLineCount() <= mMaxLines && layout.getHeight() <= height;
     }
     public void setBreakStrategy(int p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setBreakStrategy(int)");
@@ -2095,7 +2418,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         mEditorActionListener = p0;
     }
     public void setPaintFlags(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setPaintFlags(int)");
+        if (paint().getFlags() != p0) {
+            mPaint.setFlags(p0);
+            textChanged();
+        }
     }
     public void setPrivateImeOptions(String p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setPrivateImeOptions(java.lang.String)");

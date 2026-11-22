@@ -71,6 +71,7 @@ public class MainActivity extends Activity {
                 progressBars();
                 scaleGestures();
                 pointerIcons();
+                autoSize();
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
             }
@@ -137,6 +138,73 @@ public class MainActivity extends Activity {
      * PointerIcon: system icons are shared per type, custom ones (bitmap or XML) keep their
      * hot spot; the window's views resolve the icon under a hover point topmost child first.
      */
+    /**
+     * TextView auto-size: XML configuration and getters, the largest step whose text fits a
+     * fixed box (the next step does not), setTextSize ignored while auto-sizing, presets,
+     * clearing; then paint flags.
+     */
+    private void autoSize() {
+        StringBuilder sb = new StringBuilder("autosize");
+        android.widget.TextView xml = (android.widget.TextView) getLayoutInflater()
+                .inflate(R.layout.autosize, null);
+        sb.append(" xml=").append(xml.getAutoSizeTextType()).append(',')
+                .append(xml.getAutoSizeMinTextSize()).append(',')
+                .append(xml.getAutoSizeMaxTextSize()).append(',')
+                .append(xml.getAutoSizeStepGranularity()).append(',')
+                .append(xml.getAutoSizeTextAvailableSizes().length);
+        android.widget.TextView tv = new android.widget.TextView(this);
+        tv.setText("The quick brown fox jumps over the lazy dog");
+        tv.setAutoSizeTextTypeUniformWithConfiguration(4, 200, 1,
+                android.util.TypedValue.COMPLEX_UNIT_PX);
+        tv.measure(View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(120, View.MeasureSpec.EXACTLY));
+        tv.layout(0, 0, 300, 120);
+        int size = (int) tv.getTextSize();
+        sb.append(" box size=").append(size).append(" fits=").append(fits(tv, size, 300, 120))
+                .append(" next=").append(fits(tv, size + 1, 300, 120));
+        tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 7);
+        sb.append(" ignored=").append(tv.getTextSize() == size);
+        tv.setText("Hi");
+        tv.requestLayout();
+        tv.measure(View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(120, View.MeasureSpec.EXACTLY));
+        tv.layout(0, 0, 300, 120);
+        sb.append(" short=").append(tv.getTextSize() > size);
+        tv.setAutoSizeTextTypeUniformWithPresetSizes(new int[] {30, 10, 20, 10, -1},
+                android.util.TypedValue.COMPLEX_UNIT_PX);
+        sb.append(" presets=").append(java.util.Arrays.toString(tv.getAutoSizeTextAvailableSizes()))
+                .append(" step=").append(tv.getAutoSizeStepGranularity());
+        tv.layout(0, 0, 300, 120);
+        sb.append(" picked=").append((int) tv.getTextSize());
+        tv.setAutoSizeTextTypeWithDefaults(android.widget.TextView.AUTO_SIZE_TEXT_TYPE_NONE);
+        tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 7);
+        sb.append(" none=").append(tv.getAutoSizeTextType()).append(',')
+                .append(tv.getAutoSizeMinTextSize()).append(',').append((int) tv.getTextSize());
+        try {
+            tv.setAutoSizeTextTypeUniformWithConfiguration(10, 5, 1,
+                    android.util.TypedValue.COMPLEX_UNIT_PX);
+            sb.append(" bad=ok");
+        } catch (IllegalArgumentException e) {
+            sb.append(" bad=IllegalArgument");
+        }
+        int flags = tv.getPaintFlags();
+        tv.setPaintFlags(flags | android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);
+        sb.append(" flags aa=").append((flags & android.graphics.Paint.ANTI_ALIAS_FLAG) != 0)
+                .append(" strike=").append((tv.getPaintFlags()
+                        & android.graphics.Paint.STRIKE_THRU_TEXT_FLAG) != 0)
+                .append(" paint=").append(tv.getPaint().isStrikeThruText());
+        Log.d(TAG, sb.toString());
+    }
+
+    /** Whether the TextView's text at {@code px} wraps within {@code w} x {@code h}. */
+    private static boolean fits(android.widget.TextView tv, int px, int w, int h) {
+        android.text.TextPaint p = new android.text.TextPaint(tv.getPaint());
+        p.setTextSize(px);
+        CharSequence t = tv.getText();
+        return android.text.StaticLayout.Builder.obtain(t, 0, t.length(), p, w).build()
+                .getHeight() <= h;
+    }
+
     private void pointerIcons() {
         PointerIcon hand = PointerIcon.getSystemIcon(this, PointerIcon.TYPE_HAND);
         findViewById(R.id.button).setPointerIcon(hand);

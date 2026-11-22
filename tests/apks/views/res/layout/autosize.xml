@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A TextView auto-sizing from XML: uniform, 10 to 40 sp in 2 sp steps. -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:autoSizeTextType="uniform"
+    android:autoSizeMinTextSize="10sp"
+    android:autoSizeMaxTextSize="40sp"
+    android:autoSizeStepGranularity="2sp"
+    android:text="Auto" />
