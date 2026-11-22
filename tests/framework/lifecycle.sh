@@ -4,8 +4,8 @@
 # lines: Application and Activity lifecycle in order, the window's system bar state (theme
 # colors and light bars, setters, insets controller appearance/behavior, legacy system UI
 # flags), a layout requested in a frame's animation phase (View.postOnAnimation, a frame
-# callback) done in that frame, a Handler.postDelayed that calls finish(), then teardown and a
-# clean exit.
+# callback) done in that frame, a Handler.postDelayed that calls finish(), then teardown, posts
+# to the quit main Looper refused with a single warning, and a clean exit.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -41,13 +41,22 @@ D/Lifecycle: postDelayed fired, finishing
 D/Lifecycle: finish() returned, isFinishing=true
 D/Lifecycle: onPause isFinishing=true
 D/Lifecycle: onStop
-D/Lifecycle: onDestroy isDestroyed=true'
+D/Lifecycle: onDestroy isDestroyed=true
+D/Lifecycle: late posts accepted=false,false'
 if [ "$got" != "$want" ]; then
     echo "FAIL: lifecycle log differs" >&2
     printf '%s\n' "$want" > "$root/want.txt"
     printf '%s\n' "$got" > "$root/got.txt"
     diff -u "$root/want.txt" "$root/got.txt" >&2 || true
     echo "full log:" >&2
+    echo "$log" >&2
+    exit 1
+fi
+# Posts to the quit main Looper are refused with one warning line, no stack trace.
+warnings=$(echo "$log" | grep -c 'dead thread' || true)
+traces=$(echo "$log" | grep -c 'IllegalStateException' || true)
+if [ "$warnings" != 1 ] || [ "$traces" != 0 ]; then
+    echo "FAIL: posts after quit: $warnings warnings (want 1), $traces traces (want 0)" >&2
     echo "$log" >&2
     exit 1
 fi

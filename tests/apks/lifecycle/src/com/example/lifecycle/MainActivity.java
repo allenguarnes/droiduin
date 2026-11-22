@@ -191,5 +191,19 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         Log.d(TAG, "onDestroy isDestroyed=" + isDestroyed());
+        // The main Looper quits after the last Activity is destroyed: a message already due
+        // still runs, and its own posts are refused (one warning, not one per post).
+        final Handler main = new Handler(Looper.getMainLooper());
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                Runnable nop = new Runnable() {
+                    @Override
+                    public void run() {
+                    }
+                };
+                Log.d(TAG, "late posts accepted=" + main.post(nop) + "," + main.post(nop));
+            }
+        });
     }
 }

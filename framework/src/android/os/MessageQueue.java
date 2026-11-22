@@ -51,6 +51,8 @@ public final class MessageQueue {
     private final ArrayList<IdleHandler> mIdleHandlers = new ArrayList<IdleHandler>();
     private IdleHandler[] mPendingIdleHandlers;
     private boolean mQuitting;
+    // Droiduin: posts to the quit queue were logged (once, see enqueueMessage).
+    private boolean mLoggedDeadThread;
 
     // Indicates whether next() is blocked waiting in pollOnce() with a non-zero timeout.
     private boolean mBlocked;
@@ -476,9 +478,15 @@ public final class MessageQueue {
             }
 
             if (mQuitting) {
-                IllegalStateException e = new IllegalStateException(
-                        msg.target + " sending message to a Handler on a dead thread");
-                Log.w(TAG, e.getMessage(), e);
+                // Droiduin: AOSP logs a stack trace per message, but its main looper never
+                // quits; ours does when the last Activity is gone, and an app's coroutines
+                // and background threads may keep posting to it until the process ends. One
+                // warning per queue, without the trace.
+                if (!mLoggedDeadThread) {
+                    mLoggedDeadThread = true;
+                    Log.w(TAG, msg.target + " sending message to a Handler on a dead thread"
+                            + " (further posts to this quit looper are dropped silently)");
+                }
                 msg.recycle();
                 return false;
             }
