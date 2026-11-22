@@ -53,6 +53,9 @@ public class ColorStateList implements android.os.Parcelable {
     private static final int DEFAULT_COLOR = 0xFFFF0000; // Color.RED
     private static final int MAGENTA = 0xFFFF00FF;
     private static final int[][] EMPTY = new int[][] { new int[0] };
+    /** Lists made by {@link #valueOf}, by color. */
+    private static final android.util.SparseArray<java.lang.ref.WeakReference<ColorStateList>>
+            sCache = new android.util.SparseArray<>();
 
     /** {@code R.styleable.ColorStateListItem}: color, alpha, lStar (sorted by id). */
     private static final int[] ITEM_ATTRS = {
@@ -76,8 +79,35 @@ public class ColorStateList implements android.os.Parcelable {
         onColorsChanged();
     }
 
+    /**
+     * A single-color list, one shared instance per color while it is referenced (as AOSP), so
+     * repeated {@code setTint(color)} calls pass drawables the same list and don't invalidate.
+     */
     public static ColorStateList valueOf(int color) {
-        return new ColorStateList(EMPTY, new int[] { color });
+        synchronized (sCache) {
+            final int index = sCache.indexOfKey(color);
+            if (index >= 0) {
+                final ColorStateList cached = sCache.valueAt(index).get();
+                if (cached != null) {
+                    return cached;
+                }
+
+                // Prune missing entry.
+                sCache.removeAt(index);
+            }
+
+            // Prune the cache before adding new items.
+            final int n = sCache.size();
+            for (int i = n - 1; i >= 0; i--) {
+                if (sCache.valueAt(i).refersTo(null)) {
+                    sCache.removeAt(i);
+                }
+            }
+
+            final ColorStateList csl = new ColorStateList(EMPTY, new int[] { color });
+            sCache.put(color, new java.lang.ref.WeakReference<>(csl));
+            return csl;
+        }
     }
 
     @Deprecated public static android.content.res.ColorStateList createFromXml(android.content.res.Resources r, org.xmlpull.v1.XmlPullParser parser) throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {

@@ -85,6 +85,7 @@ public class MainActivity extends Activity {
         Log.d(TAG, "icon " + icon.getClass().getSimpleName() + " " + icon.getIntrinsicWidth()
                 + "x" + icon.getIntrinsicHeight() + " alpha=" + icon.getAlpha()
                 + " stateful=" + icon.isStateful());
+        tintOnce();
         Drawable icon2 = getDrawable(R.drawable.icon);
         Log.d(TAG, "cache shared state=" + (icon2.getConstantState() == icon.getConstantState())
                 + " mutated distinct=" + (icon2.mutate().getConstantState()
@@ -236,6 +237,35 @@ public class MainActivity extends Activity {
         }
         Log.d(TAG, "probe " + name + " matches=" + ok + (ok ? "" : " (" + hex(got) + ", want "
                 + hex(expected) + ")"));
+    }
+
+    /**
+     * Tinting with the same color twice invalidates once: single-color lists are shared per
+     * color, so a view that re-tints from invalidate() (fossify clock) doesn't recurse.
+     */
+    private void tintOnce() {
+        Drawable d = getDrawable(R.drawable.icon).mutate();
+        final int[] invalidations = {0};
+        d.setCallback(new Drawable.Callback() {
+            @Override
+            public void invalidateDrawable(Drawable who) {
+                if (++invalidations[0] < 5) {
+                    who.setTint(0xff00ff00); // re-tint on every invalidation
+                }
+            }
+
+            @Override
+            public void scheduleDrawable(Drawable who, Runnable what, long when) {
+            }
+
+            @Override
+            public void unscheduleDrawable(Drawable who, Runnable what) {
+            }
+        });
+        d.setTint(0xff00ff00);
+        Log.d(TAG, "tint invalidations=" + invalidations[0] + " shared="
+                + (android.content.res.ColorStateList.valueOf(0xff123456)
+                        == android.content.res.ColorStateList.valueOf(0xff123456)));
     }
 
     /** Timings (I/ lines): path parsing, inflation, drawing, and memory. */
