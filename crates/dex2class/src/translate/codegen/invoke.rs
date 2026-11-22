@@ -1,5 +1,5 @@
 //! Method calls: `invoke-*` (with interface owners for statics, supers and
-//! interface privates), `invoke-polymorphic`'s receiver, `invoke-custom` to
+//! interface privates, and a direct owner for supers to indirect superinterfaces), `invoke-polymorphic`'s receiver, `invoke-custom` to
 //! `invokedynamic`, and dex method handles as JVM `CONSTANT_MethodHandle`s.
 //!
 //! Spec references: JVMS §4.4.8 (method handles), §4.7.23 (bootstrap methods),
@@ -9,8 +9,8 @@ use super::Gen;
 use crate::class::{BootstrapArg, Constant, HandleKind, JStr, MethodHandle as JHandle};
 use crate::desc::internal;
 use crate::dex::*;
-use crate::translate::meta;
 use crate::translate::types::{REF, RegType, cat_of_desc};
+use crate::translate::{Translator, meta};
 use crate::{Error, Result};
 
 impl Gen<'_, '_> {
@@ -39,19 +39,22 @@ impl Gen<'_, '_> {
         }
         let first = (kind != InvokeKind::Static) as usize;
         self.load_args(pre, &p.params, &args[first..]);
-        let owner = if init {
-            d.type_desc(self.init_owner(pre, args[0], m.class))
-        } else {
-            d.type_desc(m.class)
+        let (owner, iface) = match kind {
+            _ if init => (self.init_owner(pre, args[0], m.class), false),
+            InvokeKind::Super if self.t.is_interface(m.class) => {
+                self.t.interface_super_owner(self.def, m.class)
+            }
+            InvokeKind::Static => (m.class, self.t.is_interface(m.class)),
+            // Private methods of an interface are its own; `<init>` never is.
+            InvokeKind::Direct => (
+                m.class,
+                m.class == self.def.ty && self.t.is_interface(m.class),
+            ),
+            _ => (m.class, false),
         };
+        let owner = d.type_desc(owner);
         let (owner, name) = (internal(&owner), d.str(m.name));
         let desc = meta::method_descriptor(d, m.proto)?;
-        // Private methods of an interface are its own; `<init>` never is.
-        let iface = match kind {
-            InvokeKind::Static | InvokeKind::Super => self.t.is_interface(m.class),
-            InvokeKind::Direct => !init && m.class == self.def.ty && self.t.is_interface(m.class),
-            _ => false,
-        };
         match (kind, iface) {
             (InvokeKind::Virtual, _) => self.c.invokevirtual(owner, &name, &desc),
             (InvokeKind::Interface, _) => self.c.invokeinterface(owner, &name, &desc),
@@ -158,5 +161,136 @@ impl Gen<'_, '_> {
             EncodedValue::MethodHandle(h) => Ok(BootstrapArg::MethodHandle(self.handle(h)?)),
             _ => Err(Error(format!("unsupported call site argument {v:?}"))),
         }
+    }
+}
+
+impl Translator<'_> {
+    /// The JVM owner of an `invoke-super` to a method of interface `iface`, and whether it is
+    /// an interface. ART allows any superinterface of the class `def` and runs the default
+    /// method `iface` sees; `invokespecial` may name only a direct superinterface (JVMS
+    /// §4.9.2), or a superclass, whose resolution reaches superinterface defaults too (§5.4.3.3).
+    /// So the call names, in order: `iface` when direct; a direct superinterface that extends
+    /// it; the direct superclass when the superclass chain implements `iface` or may (classes
+    /// outside this dex are opaque: the usual case is a class extending `AbstractMap` whose
+    /// `super` call R8 rebound to `Map`); a direct superinterface outside this dex, which may
+    /// extend `iface`. The routes agree with ART unless a class or interface on the way
+    /// overrides the method, and R8 rebinds a call only to the method its original owner
+    /// resolved to. Anything else is not a superinterface: `iface` stays, as ART would fail too.
+    fn interface_super_owner(&self, def: &ClassDef, iface: u32) -> (u32, bool) {
+        if def.interfaces.contains(&iface) {
+            return (iface, true);
+        }
+        let mut opaque = None;
+        for &j in &def.interfaces {
+            match self.extends_interface(j, iface, 0) {
+                Some(true) => return (j, true),
+                None => _ = opaque.get_or_insert(j),
+                Some(false) => {}
+            }
+        }
+        if let Some(sup) = def.superclass {
+            let mut class = Some(sup);
+            while let Some(c) = class.filter(|&c| self.dex.type_desc(c) != "Ljava/lang/Object;") {
+                let Some(cdef) = self.def_of(c) else {
+                    return (sup, false);
+                };
+                if cdef
+                    .interfaces
+                    .iter()
+                    .any(|&j| self.extends_interface(j, iface, 0) != Some(false))
+                {
+                    return (sup, false);
+                }
+                class = cdef.superclass;
+            }
+        }
+        (opaque.unwrap_or(iface), true)
+    }
+
+    /// Whether interface `ty` is `iface` or extends it, as far as this dex tells: `None` when
+    /// an interface on the way is defined elsewhere.
+    fn extends_interface(&self, ty: u32, iface: u32, depth: u32) -> Option<bool> {
+        if ty == iface {
+            return Some(true);
+        }
+        // Dex forbids cycles; the bound only keeps a malformed one finite.
+        let def = self.def_of(ty).filter(|_| depth < 64)?;
+        let mut answer = Some(false);
+        for &j in &def.interfaces {
+            match self.extends_interface(j, iface, depth + 1) {
+                Some(true) => return Some(true),
+                None => answer = None,
+                Some(false) => {}
+            }
+        }
+        answer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::dex::{ClassDef, DexBuilder, access};
+    use crate::translate::{NoClassInfo, Translator};
+
+    fn def(b: &mut DexBuilder, desc: &str, sup: &str, ifaces: &[&str], flags: u32) -> ClassDef {
+        ClassDef {
+            ty: b.t(desc),
+            access: flags,
+            superclass: Some(b.t(sup)),
+            interfaces: ifaces.iter().map(|i| b.t(i)).collect(),
+            ..ClassDef::default()
+        }
+    }
+
+    #[test]
+    fn interface_super_calls_name_a_direct_superinterface_or_the_superclass() {
+        let mut b = DexBuilder::default();
+        let iface = access::INTERFACE | access::ABSTRACT;
+        let obj = "Ljava/lang/Object;";
+        let classes = vec![
+            def(&mut b, "LA;", obj, &[], iface),
+            def(&mut b, "LB;", obj, &["LA;"], iface),
+            def(&mut b, "LU;", obj, &[], iface),
+            def(&mut b, "LK;", obj, &["LB;"], iface),
+            def(&mut b, "LS;", obj, &["LA;"], 0),
+            def(&mut b, "LC1;", obj, &["LB;"], 0),
+            def(&mut b, "LC2;", "LS;", &["Ljava/io/Serializable;"], 0),
+            def(
+                &mut b,
+                "LC3;",
+                "Ljava/util/AbstractMap;",
+                &["Ljava/io/Serializable;"],
+                0,
+            ),
+            def(&mut b, "LC4;", obj, &["LU;", "Ljava/util/SortedMap;"], 0),
+            def(&mut b, "LC5;", obj, &["LB;"], 0),
+        ];
+        b.t("Ljava/util/Map;");
+        b.0.classes = classes;
+        let dex = b.0;
+        let t = Translator::new(&dex, &NoClassInfo);
+        let ty = |d: &str| dex.types.iter().position(|&s| dex.str(s) == d).unwrap() as u32;
+        let owner = |class: usize, iface: &str| {
+            let (o, i) = t.interface_super_owner(&dex.classes[class], ty(iface));
+            (dex.type_desc(o).into_owned(), i)
+        };
+        let named = |d: &str, i| (d.to_owned(), i);
+        // Direct: as named. Indirect through a direct superinterface: that one.
+        assert_eq!(owner(5, "LB;"), named("LB;", true));
+        assert_eq!(owner(5, "LA;"), named("LB;", true));
+        assert_eq!(owner(3, "LA;"), named("LB;", true));
+        // Through the superclass, known or not.
+        assert_eq!(owner(6, "LA;"), named("LS;", false));
+        assert_eq!(
+            owner(7, "Ljava/util/Map;"),
+            named("Ljava/util/AbstractMap;", false)
+        );
+        // Superclass chain rules it out: the direct superinterface defined elsewhere.
+        assert_eq!(
+            owner(8, "Ljava/util/Map;"),
+            named("Ljava/util/SortedMap;", true)
+        );
+        // Not a superinterface at all: unchanged.
+        assert_eq!(owner(9, "LU;"), named("LU;", true));
     }
 }
