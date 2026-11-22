@@ -3,13 +3,17 @@ package android.view;
 /**
  * A context wrapper with its own theme (AOSP semantics): the theme starts as a copy of the
  * base context's theme with this wrapper's theme resource applied on top, and the wrapper
- * hands out its own {@link LayoutInflater} so inflated views get this context. Override
- * configurations are not supported yet.
+ * hands out its own {@link LayoutInflater} so inflated views get this context. An override
+ * configuration ({@link #applyOverrideConfiguration}) gives the wrapper the resources of
+ * {@link #createConfigurationContext}; without one, resources come from the base context.
  */
 public class ContextThemeWrapper extends android.content.ContextWrapper {
     private int mThemeResource;
     private android.content.res.Resources.Theme mTheme;
     private LayoutInflater mInflater;
+    private android.content.res.Configuration mOverrideConfiguration;
+    /** Resources for {@link #mOverrideConfiguration}; also marks resources as handed out. */
+    private android.content.res.Resources mResources;
 
     public ContextThemeWrapper() {
         super(null);
@@ -26,7 +30,32 @@ public class ContextThemeWrapper extends android.content.ContextWrapper {
     }
 
     public void applyOverrideConfiguration(android.content.res.Configuration overrideConfiguration) {
-        throw new droiduin.NotImplemented("android.view.ContextThemeWrapper#applyOverrideConfiguration(android.content.res.Configuration)");
+        if (mResources != null) {
+            throw new IllegalStateException(
+                    "getResources() or getAssets() has already been called");
+        }
+        if (mOverrideConfiguration != null) {
+            throw new IllegalStateException("Override configuration has already been set");
+        }
+        mOverrideConfiguration = new android.content.res.Configuration(overrideConfiguration);
+    }
+
+    @Override
+    public android.content.res.AssetManager getAssets() {
+        return getResources().getAssets();
+    }
+
+    @Override
+    public android.content.res.Resources getResources() {
+        if (mResources == null) {
+            // Without an override the base's resources are not cached, so they follow
+            // configuration changes of the base.
+            if (mOverrideConfiguration == null) {
+                return super.getResources();
+            }
+            mResources = createConfigurationContext(mOverrideConfiguration).getResources();
+        }
+        return mResources;
     }
 
     @Override
