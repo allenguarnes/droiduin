@@ -6,6 +6,7 @@
 //! - [`ResourceTable`]: `resources.arsc` packages, lazily indexed, with lookup by
 //!   id under a device [`Config`] and by name.
 //! - [`Config`]: `ResTable_config`, including AOSP's best-match selection.
+//! - [`signing`]: the signer certificates of a signed APK (v3/v2 block, v1 PKCS#7).
 //!
 //! Format reference: AOSP `frameworks/base/libs/androidfw/include/androidfw/ResourceTypes.h`.
 //! Every parser borrows the caller's bytes and returns [`Error`] on malformed
@@ -13,6 +14,7 @@
 
 mod chunk;
 mod config;
+pub mod signing;
 mod string_pool;
 mod table;
 mod value;

@@ -97,3 +97,112 @@ pub fn framework_arsc() -> &'static [u8] {
     static ARSC: OnceLock<Vec<u8>> = OnceLock::new();
     ARSC.get_or_init(|| unzip(&android_jar(), "resources.arsc"))
 }
+
+/// Test APKs signed with `apksigner` under `target/`: [`SignedApks`].
+pub fn signed_apks() -> &'static SignedApks {
+    static APKS: OnceLock<SignedApks> = OnceLock::new();
+    APKS.get_or_init(SignedApks::build)
+}
+
+/// An unsigned one-file APK signed v1-only, v2-only, and v3 with a rotation from key `a`
+/// to key `b` (lineage a → b), with each key's certificate (DER) as `keytool` exports it.
+pub struct SignedApks {
+    pub v1: PathBuf,
+    pub v2: PathBuf,
+    pub v3: PathBuf,
+    pub cert_a: Vec<u8>,
+    pub cert_b: Vec<u8>,
+}
+
+impl SignedApks {
+    fn build() -> Self {
+        let dir = work_dir().join(format!("signed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut certs = Vec::new();
+        for k in ["a", "b"] {
+            let ks = dir.join(format!("{k}.p12"));
+            run(Command::new("keytool")
+                .args([
+                    "-genkeypair",
+                    "-storetype",
+                    "PKCS12",
+                    "-storepass",
+                    "droiduin",
+                ])
+                .args(["-alias", k, "-keyalg", "RSA", "-keysize", "2048"])
+                .args(["-validity", "10000", "-dname"])
+                .arg(format!("CN=Droiduin Test {k}"))
+                .arg("-keystore")
+                .arg(&ks));
+            let der = dir.join(format!("{k}.der"));
+            run(Command::new("keytool")
+                .args(["-exportcert", "-storepass", "droiduin", "-alias", k])
+                .arg("-keystore")
+                .arg(&ks)
+                .arg("-file")
+                .arg(&der));
+            certs.push(std::fs::read(der).unwrap());
+        }
+        let unsigned = dir.join("unsigned.apk");
+        std::fs::write(dir.join("x.txt"), "x\n").unwrap();
+        run(Command::new("zip")
+            .current_dir(&dir)
+            .args(["-q", "unsigned.apk", "x.txt"]));
+        let apksigner = sdk().join("build-tools/36.0.0/apksigner");
+        let ks = |k: &str| ["--ks".into(), dir.join(format!("{k}.p12")).into_os_string()];
+        let pass = ["--ks-pass", "pass:droiduin"];
+        let lineage = dir.join("lineage");
+        run(Command::new(&apksigner)
+            .args(["rotate", "--out"])
+            .arg(&lineage)
+            .arg("--old-signer")
+            .args(ks("a"))
+            .args(pass)
+            .arg("--new-signer")
+            .args(ks("b"))
+            .args(pass));
+        let sign = |name: &str, scheme: u32, extra: &[std::ffi::OsString]| {
+            let out = dir.join(name);
+            let on = |v| if v == scheme { "true" } else { "false" };
+            run(Command::new(&apksigner)
+                .arg("sign")
+                .args(ks("a"))
+                .args(pass)
+                .args(extra)
+                .args(["--min-sdk-version", if scheme == 1 { "21" } else { "28" }])
+                .args(["--v1-signing-enabled", on(1), "--v2-signing-enabled", on(2)])
+                .args([
+                    "--v3-signing-enabled",
+                    on(3),
+                    "--v4-signing-enabled",
+                    "false",
+                ])
+                .arg("--out")
+                .arg(&out)
+                .arg(&unsigned));
+            out
+        };
+        let mut next: Vec<std::ffi::OsString> = vec!["--next-signer".into()];
+        next.extend(ks("b"));
+        next.extend(pass.map(Into::into));
+        next.extend(["--lineage".into(), lineage.into_os_string()]);
+        let cert_b = certs.pop().unwrap();
+        SignedApks {
+            v1: sign("v1.apk", 1, &[]),
+            v2: sign("v2.apk", 2, &[]),
+            v3: sign("v3.apk", 3, &next),
+            cert_a: certs.pop().unwrap(),
+            cert_b,
+        }
+    }
+}
+
+/// Whether `apksigner` and `keytool` exist; tests print a notice and pass when not.
+pub fn have_apksigner() -> bool {
+    let ok = sdk().join("build-tools/36.0.0/apksigner").exists()
+        && Command::new("keytool").arg("-help").output().is_ok();
+    if !ok {
+        eprintln!("skipping: apksigner (build-tools 36.0.0) or keytool not found");
+    }
+    ok
+}

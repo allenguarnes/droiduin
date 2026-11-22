@@ -7,6 +7,8 @@
 //! to `data/app/<pkg>/lib/`, which `data/data/<pkg>/lib` links to (as on Android, where it
 //! is the app's `nativeLibraryDir`). Installing a package again upgrades it in place:
 //! its data dir is kept, and the translation and CDS archive are redone if the dex changed.
+//! The APK's signer certificates go to `data/app/<pkg>/signatures` ([`store_signers`]), where
+//! the framework's PackageManager reads them; signatures are parsed, never verified.
 
 use std::{
     env,
@@ -138,6 +140,7 @@ fn install_files(
         fs::copy(apk, &tmp)?;
         fs::rename(&tmp, &base)?;
     }
+    store_signers(&base, app_dir)?;
     let mut jar = AppJar::check(&base, app_dir)?;
     if !jar.current {
         let _ = fs::remove_file(app_dir.join("app.jsa"));
@@ -282,6 +285,73 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
         fs::rename(&tmp, dir.join(&file))?;
     }
     fs::write(&stamp_path, stamp)?;
+    Ok(())
+}
+
+/// Writes the signer certificates of `apk` to `app_dir/signatures`, one per line as
+/// `<kind> <hex DER>`: a `scheme <n>` line (1, 2 or 3), then `signer` lines (one per signer,
+/// its first certificate) and, for a v3 key rotation, `history` lines (original first). A
+/// v3.1/v3/v2 signing block wins over v1 (`META-INF/*.RSA|DSA|EC`). Nothing is verified:
+/// the installed APK is trusted. An unsigned APK gets no file.
+pub(crate) fn store_signers(apk: &Path, app_dir: &Path) -> Result<()> {
+    let path = app_dir.join("signatures");
+    let mut file = File::open(apk)?;
+    let signers = match apk::signing::find_signing_block(&mut file)? {
+        Some(block) => apk::signing::block_signers(&block)
+            .map_err(|e| format!("{}: APK signing block: {e}", apk.display()))?,
+        None => None,
+    };
+    let signers = match signers {
+        Some(s) => s,
+        None => {
+            let mut zip = ZipArchive::new(file)?;
+            let mut names = Vec::new();
+            for name in zip.file_names() {
+                let name = name?;
+                if name.strip_prefix("META-INF/").is_some_and(|f| {
+                    !f.contains('/') && [".RSA", ".DSA", ".EC"].iter().any(|e| f.ends_with(e))
+                }) {
+                    names.push(name.into_owned());
+                }
+            }
+            names.sort();
+            let mut certs = Vec::new();
+            for name in names {
+                let mut der = Vec::new();
+                zip.by_name(&name)?.read_to_end(&mut der)?;
+                let found = apk::signing::pkcs7_certificates(&der)
+                    .map_err(|e| format!("{}: {name}: {e}", apk.display()))?;
+                if let Some(cert) = found.first() {
+                    certs.push(cert.to_vec());
+                }
+            }
+            apk::signing::Signers {
+                scheme: 1,
+                certs,
+                history: Vec::new(),
+            }
+        }
+    };
+    if signers.certs.is_empty() {
+        eprintln!("W/droiduin: {}: unsigned APK", apk.display());
+        return match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        };
+    }
+    let mut out = format!("scheme {}\n", signers.scheme);
+    let lines = signers.certs.iter().map(|c| ("signer", c));
+    for (kind, der) in lines.chain(signers.history.iter().map(|c| ("history", c))) {
+        out.push_str(kind);
+        out.push(' ');
+        for b in der {
+            out.push_str(&format!("{b:02x}"));
+        }
+        out.push('\n');
+    }
+    let tmp = app_dir.join("signatures.tmp");
+    fs::write(&tmp, out)?;
+    fs::rename(&tmp, &path)?;
     Ok(())
 }
 

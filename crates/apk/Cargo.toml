@@ -1,6 +1,6 @@
 [package]
 name = "apk"
-description = "Android binary XML (AXML) and resource table (resources.arsc) parsers"
+description = "Android binary XML (AXML) and resource table (resources.arsc) parsers, and APK signer certificates"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -120,6 +120,7 @@ public class MainActivity extends Activity {
         parcels();
         labels();
         urlQuery();
+        Signatures.log(this);
     }
 
     /** ComponentName, Intent (extras through the Bundle) and ActivityInfo through a Parcel. */

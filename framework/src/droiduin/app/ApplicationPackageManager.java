@@ -8,7 +8,8 @@ package droiduin.app;
  * enabled states set at runtime last until the process exits. Droiduin keeps no package
  * database, so lookups of anything else by name answer {@link NameNotFoundException}, which
  * apps (AppCompat's manifest checks, for one) treat as "not declared". The app holds every
- * permission its manifest requests and no other ({@link #checkPermission}). Other queries
+ * permission its manifest requests and no other ({@link #checkPermission}). Its signer
+ * certificates come from the install ({@link PackageSigners}). Other queries
  * throw {@link droiduin.NotImplemented}.
  */
 final class ApplicationPackageManager extends android.content.pm.PackageManager {
@@ -26,6 +27,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     private final java.io.File mDataDir;
 
     private java.util.List<ManifestInfo.ComponentEntry> mProviders;
+    private PackageSigners mSigners;
     private java.util.List<ManifestInfo.ComponentEntry> mServices;
     private java.util.List<ManifestInfo.ComponentEntry> mReceivers;
     /** {@code setComponentEnabledSetting} states by class name. */
@@ -272,14 +274,38 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
                 ? PERMISSION_GRANTED : PERMISSION_DENIED;
     }
 
+    /** The app's stored signer certificates, read on first use. */
+    private synchronized PackageSigners signers() {
+        if (mSigners == null) {
+            mSigners = PackageSigners.read(mPackageName, app().sourceDir);
+        }
+        return mSigners;
+    }
+
+    /** Only this app is known: it matches itself (or is unsigned), other names are unknown. */
     @Override
     public int checkSignatures(String p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#checkSignatures(java.lang.String,java.lang.String)");
+        if (!mPackageName.equals(p0) || !mPackageName.equals(p1)) {
+            return SIGNATURE_UNKNOWN_PACKAGE;
+        }
+        return signers().signers.length == 0 ? SIGNATURE_NEITHER_SIGNED : SIGNATURE_MATCH;
     }
 
     @Override
     public int checkSignatures(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#checkSignatures(int,int)");
+        int me = android.os.Process.myUid();
+        return p0 == me && p1 == me ? checkSignatures(mPackageName, mPackageName)
+                : SIGNATURE_UNKNOWN_PACKAGE;
+    }
+
+    @Override
+    public boolean hasSigningCertificate(String p0, byte[] p1, int p2) {
+        return mPackageName.equals(p0) && signers().hasCertificate(p1, p2);
+    }
+
+    @Override
+    public boolean hasSigningCertificate(int p0, byte[] p1, int p2) {
+        return p0 == android.os.Process.myUid() && signers().hasCertificate(p1, p2);
     }
 
     @Override
@@ -502,6 +528,12 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
             throw new NameNotFoundException(p0);
         }
         android.content.pm.PackageInfo info = ManifestInfo.packageInfo(mResources.get(), app());
+        if ((p1 & GET_SIGNATURES) != 0) {
+            info.signatures = signers().signatures();
+        }
+        if ((p1 & GET_SIGNING_CERTIFICATES) != 0) {
+            info.signingInfo = signers().signingInfo();
+        }
         if ((p1 & GET_ACTIVITIES) != 0) {
             java.util.ArrayList<android.content.pm.ActivityInfo> list = new java.util.ArrayList<>();
             for (ManifestInfo.ActivityEntry e : mResources.activities(mPackageName, mDataDir)) {
