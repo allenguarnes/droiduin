@@ -3973,7 +3973,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getWindowId()");
     }
     public android.view.WindowInsetsController getWindowInsetsController() {
-        throw new droiduin.NotImplemented("android.view.View#getWindowInsetsController()");
+        // The decor view answers with its window's controller (AOSP asks the ViewRootImpl).
+        return mParent instanceof View parent ? parent.getWindowInsetsController() : null;
     }
     @Deprecated public int getWindowSystemUiVisibility() {
         // A desktop window has no system bars to hide.

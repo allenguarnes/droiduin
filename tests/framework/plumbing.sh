@@ -4,25 +4,19 @@
 # defaults, array resources, external storage inside the prefix, process name, override
 # configurations, HandlerThread, stored window transitions, the window service,
 # Resources.getSystem(), rectangular regions, Matrix math (SkMatrix results), JobScheduler
-# bookkeeping (schedule, namespaces, pending, cancel), the
-# inert Wi-Fi service, device-protected storage, PackageManager flags, Intent.parseIntent,
-# dynamic shortcuts (ShortcutManager), install-time permissions (manifest requests granted,
-# others denied; requestPermissions results posted on the main thread), a framework AsyncTaskLoader through the Activity's
-# LoaderManager (loads off the main thread, delivers on it; restart, destroy), AsyncTask
-# (pre-execute, progress and result on the main thread in order; cancel while running),
-# IntentFilter
+# bookkeeping (schedule, namespaces, pending, cancel), the inert Wi-Fi service,
+# device-protected storage, PackageManager flags, Intent.parseIntent, dynamic shortcuts
+# (ShortcutManager), install-time permissions (manifest requests granted, others denied;
+# requestPermissions results posted on the main thread), a framework AsyncTaskLoader through
+# the Activity's LoaderManager (loads off the main thread, delivers on it; restart, destroy),
+# AsyncTask (pre-execute, progress and result on the main thread in order; cancel while
+# running), the user (UserHandle, UserManager, calling/creator handles), Intent.fillIn flags,
+# SAX through org.xmlpull.v1.sax2.Driver (prefix mappings, entities, CDATA), IntentFilter
 # matching, assets (merged listing, streams, a pool thread, openFd on a stored entry and the
 # compressed-entry error), raw resources (openRawResource, android.resource URIs), a font
 # asset (createFromAsset measured in a TextView against Roboto, cached, styled, Font.Builder),
 # and in-process broadcasts (normal, ordered with priorities, abort, result receivers,
 # unregister).
-# dynamic shortcuts (ShortcutManager), a framework AsyncTaskLoader through the Activity's
-# LoaderManager (loads off the main thread, delivers on it; restart, destroy), the user
-# (UserHandle, UserManager, calling/creator handles), Intent.fillIn flags, SAX through
-# org.xmlpull.v1.sax2.Driver (prefix mappings, entities, CDATA), AsyncTask (pre-execute,
-# progress and result on the main thread in order; cancel while running), IntentFilter
-# matching, and in-process broadcasts (normal, ordered with priorities, abort, result
-# receivers, unregister).
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.

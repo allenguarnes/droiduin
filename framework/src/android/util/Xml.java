@@ -17,7 +17,14 @@ public class Xml {
         throw new droiduin.NotImplemented("android.util.Xml#findEncodingByName(java.lang.String)");
     }
     public static org.xmlpull.v1.XmlPullParser newPullParser() {
-        throw new droiduin.NotImplemented("android.util.Xml#newPullParser()");
+        try {
+            org.xmlpull.v1.XmlPullParserFactory factory =
+                    org.xmlpull.v1.XmlPullParserFactory.newInstance();
+            factory.setNamespaceAware(true);
+            return factory.newPullParser();
+        } catch (org.xmlpull.v1.XmlPullParserException e) {
+            throw new AssertionError(e);
+        }
     }
     public static org.xmlpull.v1.XmlSerializer newSerializer() {
         throw new droiduin.NotImplemented("android.util.Xml#newSerializer()");
