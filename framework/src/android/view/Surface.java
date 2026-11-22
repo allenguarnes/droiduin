@@ -36,6 +36,8 @@ public class Surface implements android.os.Parcelable {
     private final DisplayList mList = new DisplayList();
     private Canvas mLockedCanvas;
     private final Rect mDirty = new Rect();
+    /** The SurfaceTexture this surface produces for, else null; its buffer size wins. */
+    private android.graphics.SurfaceTexture mTexture;
 
     /** An invalid surface; its SurfaceView gives it a native surface when it is created. */
     Surface() {
@@ -44,8 +46,20 @@ public class Surface implements android.os.Parcelable {
     public Surface(android.view.SurfaceControl p0) {
         throw new droiduin.NotImplemented("android.view.Surface#<init>(android.view.SurfaceControl)");
     }
-    public Surface(android.graphics.SurfaceTexture p0) {
-        throw new droiduin.NotImplemented("android.view.Surface#<init>(android.graphics.SurfaceTexture)");
+    /**
+     * A producer for {@code surfaceTexture} (a TextureView's): software frames and EGL window
+     * surfaces go to its native surface, at its default buffer size.
+     */
+    public Surface(android.graphics.SurfaceTexture surfaceTexture) {
+        if (surfaceTexture == null) {
+            throw new IllegalArgumentException("surfaceTexture must not be null");
+        }
+        mTexture = surfaceTexture;
+        long handle = surfaceTexture.nativeHandle();
+        if (handle != 0) {
+            setNative(Subsurface.retain(handle), surfaceTexture.bufferWidth(),
+                    surfaceTexture.bufferHeight());
+        }
     }
 
     /**
@@ -104,6 +118,10 @@ public class Surface implements android.os.Parcelable {
             }
             if (mLockedCanvas != null) {
                 throw new IllegalArgumentException("Surface was already locked");
+            }
+            if (mTexture != null) {
+                mWidth = Math.max(1, mTexture.bufferWidth());
+                mHeight = Math.max(1, mTexture.bufferHeight());
             }
             Canvas c = mList.beginRecording(mWidth, mHeight);
             if (inOutDirty != null && !inOutDirty.isEmpty()

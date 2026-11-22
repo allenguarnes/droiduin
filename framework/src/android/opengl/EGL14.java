@@ -296,11 +296,20 @@ public static final int EGL_CORE_NATIVE_ENGINE             = 0x305B;
             sur = holder.getSurface();
         } else if (win instanceof Surface) {
             sur = (Surface) win;
+        } else if (win instanceof android.graphics.SurfaceTexture) {
+            // A TextureView's: the EGL surface keeps its own reference to the native surface.
+            Surface texture = new Surface((android.graphics.SurfaceTexture) win);
+            try {
+                return surface(nCreateWindowSurface(h(dpy), h(config), texture.nativeHandle(),
+                        attrib_list, offset));
+            } finally {
+                texture.release();
+            }
         }
         if (sur == null) {
             throw new java.lang.UnsupportedOperationException(
                 "eglCreateWindowSurface() can only be called with an instance of " +
-                "Surface, SurfaceView or SurfaceHolder");
+                "Surface, SurfaceView, SurfaceTexture or SurfaceHolder");
         }
         return surface(nCreateWindowSurface(h(dpy), h(config), sur.nativeHandle(),
                 attrib_list, offset));

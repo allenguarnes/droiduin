@@ -387,7 +387,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int PFLAG_SELECTED = 0x00000004;
     static final int PFLAG_IS_ROOT_NAMESPACE = 0x00000008;
     static final int PFLAG_HAS_BOUNDS = 0x00000010;
-    private static final int PFLAG_DRAWN = 0x00000020;
+    static final int PFLAG_DRAWN = 0x00000020;
     private static final int PFLAG_MEASURED_DIMENSION_SET = 0x00000800;
     private static final int PFLAG_FORCE_LAYOUT = 0x00001000;
     private static final int PFLAG_LAYOUT_REQUIRED = 0x00002000;

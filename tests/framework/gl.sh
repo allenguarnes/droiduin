@@ -12,6 +12,11 @@
 #    pixman (no dmabuf), so Mesa presents the GL surface through its wl_shm software path;
 #    the screenshot is probed at both views. Then Space hides the SurfaceView: its surface is
 #    destroyed, and the GLSurfaceView's subsurface and hole move up into its place.
+# 3. TextureViews (-Dgl.texture=1), headless then live in cage: one an EGL14 thread renders
+#    into through its SurfaceTexture (purple, top half yellow: the read back keeps the frame
+#    upright), one filled through lockCanvas and drawn with a transform squeezing it into its
+#    left half. Their getBitmap pixels and the view tree drawn into a Bitmap are logged and
+#    checked, and live, the screenshot. Prints the app's 1080x1920 frame read back timing.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -87,6 +92,54 @@ target/debug/wl-inject --size 420x900 --log "$log" --script "$root/steps" -- \
     -J-Ddroiduin.density=1 "$apk" || fail "wl-inject failed" "$log"
 cat "$headless" >> "$log"
 
+# ---- 3. TextureView ----
+texture=$root/texture.log
+DROIDUIN_ROOT="$root/prefix" timeout 60 target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dgl.texture=1 "$apk" > "$texture" 2>&1 &
+pid=$!
+i=0
+while ! grep -q '^D/Gl: texture done' "$texture"; do
+    i=$((i + 1))
+    if [ $i -gt 600 ] || ! kill -0 $pid 2> /dev/null; then
+        kill $pid 2> /dev/null || true
+        fail "headless TextureView run did not finish" "$texture"
+    fi
+    sleep 0.1
+done
+kill $pid 2> /dev/null || true
+wait $pid 2> /dev/null || true
+check_texture() {
+    grep -q '^D/Gl: texture gl swapped 30 frames, error 0x0$' "$1" || fail "texture GL" "$1"
+    grep -q '^D/Gl: texture gl bitmap 300x200 top #fdd835 bottom #6a1b9a$' "$1" ||
+        fail "texture GL getBitmap" "$1"
+    grep -q '^D/Gl: texture canvas bitmap center #00838f$' "$1" ||
+        fail "texture canvas getBitmap" "$1"
+    grep -q '^D/Gl: texture tree gl #fdd835 #6a1b9a canvas left #00838f right #fafafa$' "$1" ||
+        fail "texture views drawn in the tree" "$1"
+}
+check_texture "$texture"
+# Views at (20,20) and (20,240), 300x200; the canvas frame is squeezed into the left half.
+cat > "$root/steps-texture" <<STEPS
+wait-log "^I/Window: First frame on screen" 30000
+wait-log "^D/Gl: texture tree" 15000
+wait 500
+screenshot $root/texture.png
+expect-pixel 170 70 #fdd835 4
+expect-pixel 170 170 #6a1b9a 4
+expect-pixel 95 340 #00838f 4
+expect-pixel 245 340 #fafafa 4
+wait-log "^D/Gl: texture done" 30000
+key Escape
+wait-exit 10000
+STEPS
+live=$root/texture-live.log
+target/debug/wl-inject --size 420x900 --log "$live" --script "$root/steps-texture" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dgl.texture=1 "$apk" || fail "live TextureView" "$live"
+grep -q '^D/Gl: texture gl available 300x200$' "$live" || fail "texture listener" "$live"
+check_texture "$live"
+cat "$texture" "$live" >> "$log"
+
 if grep -q 'NotImplemented\|^Exception in thread' "$log"; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
     grep -B2 -A6 'NotImplemented\|^Exception in thread' "$log" >&2
@@ -94,5 +147,6 @@ if grep -q 'NotImplemented\|^Exception in thread' "$log"; then
 fi
 renderer=$(sed -n 's/^D\/Gl: gl onSurfaceCreated: //p' "$root/app.log" | head -1)
 canvas=$(sed -n 's/^D\/Gl: canvas posted \(.*\)$/\1/p' "$root/app.log" | head -1)
+sed -n 's/^I\/Gl: \(texture 1080x1920.*\)$/  debug natives: \1/p' "$texture"
 echo "ok: gl (headless canvas + GL readback; live subsurfaces in cage: $renderer; canvas" \
-    "$canvas; hide + move)"
+    "$canvas; hide + move; TextureView GL + lockCanvas + transform, headless and live)"

@@ -1,5 +1,6 @@
 //! `droiduin.display.Subsurface` natives: the [`Subsurface`] behind an `android.view.Surface`
-//! of a SurfaceView.
+//! of a SurfaceView, or of a SurfaceTexture (a headless texture surface whose frames a
+//! TextureView copies into a Bitmap, [`copy_frame`]).
 //!
 //! A handle is an `Arc<Subsurface>` pointer (`Arc::into_raw`); each `nCreate` or `nRetain`
 //! is one reference, dropped by `nRelease`. EGL window surfaces take their own
@@ -17,6 +18,7 @@ use jni::{
 use skia_safe::{IRect, Picture};
 
 use super::display::with_display;
+use super::graphics::bitmap::from_handle;
 use crate::display::{SubPlacement, Subsurface};
 
 const CLASS: &str = "droiduin/display/Subsurface";
@@ -42,6 +44,10 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nRelease", "(J)V", release as *mut c_void),
             native("nPost", "(JJIIII)Z", post as *mut c_void),
             native("nProbe", "(J)I", probe as *mut c_void),
+            native("nCreateTexture", "(II)J", create_texture as *mut c_void),
+            native("nFrames", "(J)J", frames as *mut c_void),
+            native("nFrameSize", "(J)J", frame_size as *mut c_void),
+            native("nCopyFrame", "(JJZ)J", copy_frame as *mut c_void),
         ],
     )
 }
@@ -172,6 +178,57 @@ extern "system" fn post(
             0
         }
     }
+}
+
+/// A SurfaceTexture's surface, `width` x `height` px until resized.
+extern "system" fn create_texture(_: JNIEnv, _: JClass, width: jint, height: jint) -> jlong {
+    Arc::into_raw(Subsurface::texture(
+        width.max(1) as u32,
+        height.max(1) as u32,
+    )) as jlong
+}
+
+/// Frames produced so far.
+extern "system" fn frames(_: JNIEnv, _: JClass, handle: jlong) -> jlong {
+    if handle == 0 {
+        return 0;
+    }
+    borrow(handle).frames() as jlong
+}
+
+/// The last frame's size, `width << 32 | height`, or 0 before the first frame.
+extern "system" fn frame_size(_: JNIEnv, _: JClass, handle: jlong) -> jlong {
+    if handle == 0 {
+        return 0;
+    }
+    borrow(handle)
+        .read_frame(|_, (w, h), _| (w as jlong) << 32 | h as jlong)
+        .unwrap_or(0)
+}
+
+/// Copies the last frame into the bitmap `bitmap` (its size), alpha forced to opaque when
+/// `opaque`; returns the frame's number, or -1 if there is none or the size differs.
+extern "system" fn copy_frame(
+    _: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    bitmap: jlong,
+    opaque: jboolean,
+) -> jlong {
+    if handle == 0 || bitmap == 0 {
+        return -1;
+    }
+    // SAFETY: the Java Bitmap holds its handle across this call.
+    let target = unsafe { from_handle(bitmap) };
+    borrow(handle)
+        .read_frame(|data, size, n| {
+            if target.write_frame(data, size, opaque != 0) {
+                n as jlong
+            } else {
+                -1
+            }
+        })
+        .unwrap_or(-1)
 }
 
 /// The center pixel (ARGB) of the last software frame, 0 if none.

@@ -10,6 +10,11 @@ import droiduin.view.ViewRoot;
  *
  * <p>{@link #create}, {@link #place} and {@link #destroy} run on the main thread (they use its
  * display connection); {@link #post} and {@link #probe} run on any thread.
+ *
+ * <p>A SurfaceTexture's surface ({@link #createTexture}) is headless with a consumer: its
+ * frames (software posts, or EGL swaps read back natively) count up, each one reported to
+ * {@code SurfaceTexture.onNativeFrame}, and {@link #copyFrame} copies the latest into a
+ * Bitmap.
  */
 public final class Subsurface {
     private Subsurface() {}
@@ -51,7 +56,39 @@ public final class Subsurface {
      */
     public static boolean post(long handle, long picture, int left, int top, int right,
             int bottom) {
-        return nPost(handle, picture, left, top, right, bottom);
+        boolean shown = nPost(handle, picture, left, top, right, bottom);
+        if (shown) {
+            android.graphics.SurfaceTexture.onNativeFrame(handle);
+        }
+        return shown;
+    }
+
+    /** A SurfaceTexture's surface, sized {@code width} x {@code height} px. Any thread. */
+    public static long createTexture(int width, int height) {
+        return nCreateTexture(width, height);
+    }
+
+    /** Resizes a headless or texture surface's buffers. Any thread. */
+    public static void resize(long handle, int width, int height) {
+        nPlace(handle, -1, 0, 0, width, height, width, height, false);
+    }
+
+    /** Frames produced into a texture surface so far. */
+    public static long frames(long handle) {
+        return nFrames(handle);
+    }
+
+    /** The last frame's size, {@code width << 32 | height}, 0 before the first frame. */
+    public static long frameSize(long handle) {
+        return nFrameSize(handle);
+    }
+
+    /**
+     * Copies the last frame into the native bitmap {@code bitmap} (an ARGB_8888 Bitmap of the
+     * frame's size), alpha forced to opaque if {@code opaque}; the frame's number, or -1.
+     */
+    public static long copyFrame(long handle, long bitmap, boolean opaque) {
+        return nCopyFrame(handle, bitmap, opaque);
     }
 
     /** The center pixel (ARGB) of the last software frame, for self-tests. */
@@ -68,4 +105,8 @@ public final class Subsurface {
     private static native boolean nPost(long handle, long picture, int left, int top,
             int right, int bottom);
     private static native int nProbe(long handle);
+    private static native long nCreateTexture(int width, int height);
+    private static native long nFrames(long handle);
+    private static native long nFrameSize(long handle);
+    private static native long nCopyFrame(long handle, long bitmap, boolean opaque);
 }

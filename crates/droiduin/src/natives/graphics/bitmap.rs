@@ -97,6 +97,40 @@ impl NativeBitmap {
     }
 }
 
+impl NativeBitmap {
+    /// Copies a `size` frame of BGRA premultiplied rows (`data`) into the pixels, as a
+    /// mutation, with alpha forced to opaque when `opaque`. False unless the bitmap is N32
+    /// (BGRA here) of exactly that size.
+    pub fn write_frame(&self, data: &[u8], size: (i32, i32), opaque: bool) -> bool {
+        let row = size.0 as usize * 4;
+        if data.len() < row * size.1 as usize {
+            return false;
+        }
+        let mut p = self.lock();
+        let b = &mut p.bitmap;
+        if (b.width(), b.height()) != size || b.color_type() != ColorType::BGRA8888 {
+            return false;
+        }
+        p.image = None;
+        let b = &mut p.bitmap;
+        let stride = b.row_bytes();
+        let base = b.pixels().cast::<u8>();
+        for (y, src) in data.chunks_exact(row).take(size.1 as usize).enumerate() {
+            // SAFETY: row `y` of the bitmap's own pixel memory, `row <= stride` bytes, which
+            // the bitmap's lock keeps from being used elsewhere.
+            let dst = unsafe { std::slice::from_raw_parts_mut(base.add(y * stride), row) };
+            dst.copy_from_slice(src);
+            if opaque {
+                for px in dst.as_chunks_mut::<4>().0 {
+                    px[3] = 0xff;
+                }
+            }
+        }
+        b.notify_pixels_changed();
+        true
+    }
+}
+
 /// A decode result: the header info Java needs, and the pixels unless only bounds were asked.
 pub(crate) struct Decoded {
     pub width: i32,

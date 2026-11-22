@@ -1,6 +1,7 @@
 package com.example.gl;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -28,7 +29,8 @@ import javax.microedition.khronos.opengles.GL10;
  * Bottom: a GLSurfaceView (GLES 2) that clears to green (#2e7d32) and draws a triangle
  * textured from an orange (#ff9800) Bitmap uploaded with GLUtils, then reads its center and
  * corner pixels back with glReadPixels and logs them. Space hides the SurfaceView (its
- * surface is destroyed) and the GLSurfaceView moves up into its place.
+ * surface is destroyed) and the GLSurfaceView moves up into its place. With -Dgl.texture=1 it
+ * opens {@link TextureActivity} instead.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Gl";
@@ -37,6 +39,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (System.getProperty("gl.texture") != null) {
+            startActivity(new Intent(this, TextureActivity.class));
+            finish();
+            return;
+        }
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(0xfffafafa);

@@ -22,6 +22,11 @@
 //! units, else the integer buffer scale is used. Headless subsurfaces have no protocol objects:
 //! software frames go to a heap buffer and EGL uses a pbuffer.
 //!
+//! A SurfaceTexture's surface ([`Subsurface::texture`]) is headless too, with a consumer: the
+//! TextureView drawing it. Its frames count up ([`Subsurface::frames`]), EGL swaps read the
+//! pbuffer back into the heap buffer ([`Subsurface::store_frame`]), and the consumer copies
+//! the latest frame out ([`Subsurface::read_frame`]).
+//!
 //! Spec: wayland.xml (`wl_subcompositor`, `wl_subsurface`, `wl_shm`), viewporter.xml.
 
 use std::{
@@ -75,6 +80,10 @@ pub struct Subsurface {
     dead: AtomicBool,
     /// Last stacking applied: 0 none, 1 above the parent, 2 below.
     z: AtomicU8,
+    /// A SurfaceTexture's surface: EGL frames are read back into the heap buffer.
+    texture: bool,
+    /// Frames stored so far (texture surfaces).
+    frames: AtomicU64,
     io: Mutex<Io>,
 }
 
@@ -202,11 +211,22 @@ impl ShmBuffers {
 impl Subsurface {
     /// A surface with nothing on screen: software frames go to memory and EGL uses pbuffers.
     pub fn headless(width: u32, height: u32) -> Arc<Subsurface> {
+        Self::offscreen(width, height, false)
+    }
+
+    /// A SurfaceTexture's surface: headless, its frames read by a consumer.
+    pub fn texture(width: u32, height: u32) -> Arc<Subsurface> {
+        Self::offscreen(width, height, true)
+    }
+
+    fn offscreen(width: u32, height: u32, texture: bool) -> Arc<Subsurface> {
         let s = Subsurface {
             wl: None,
             size: AtomicU64::new(0),
             dead: AtomicBool::new(false),
             z: AtomicU8::new(0),
+            texture,
+            frames: AtomicU64::new(0),
             io: Mutex::new(Io {
                 queue: None,
                 events: Events::default(),
@@ -220,6 +240,38 @@ impl Subsurface {
 
     pub fn is_headless(&self) -> bool {
         self.wl.is_none()
+    }
+
+    pub fn is_texture(&self) -> bool {
+        self.texture
+    }
+
+    /// Frames posted or stored so far.
+    pub fn frames(&self) -> u64 {
+        self.frames.load(Ordering::Acquire)
+    }
+
+    /// Stores a `width` x `height` frame into the heap buffer: `fill` writes it as BGRA
+    /// premultiplied rows, top first, and returns whether it did. Headless surfaces only.
+    pub fn store_frame(&self, width: i32, height: i32, fill: impl FnOnce(&mut [u8]) -> bool) {
+        if self.wl.is_some() || width <= 0 || height <= 0 {
+            return;
+        }
+        let mut io = self.lock();
+        let data = heap(&mut io.pixels, (width, height));
+        if fill(data) {
+            self.frames.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Runs `f` on the last frame of a headless surface (BGRA premultiplied rows, its size)
+    /// and the frame count; `None` before the first frame.
+    pub fn read_frame<R>(&self, f: impl FnOnce(&[u8], (i32, i32), u64) -> R) -> Option<R> {
+        let io = self.lock();
+        match &io.pixels {
+            Some(Pixels::Heap { data, size }) => Some(f(data, *size, self.frames())),
+            _ => None,
+        }
     }
 
     /// Buffer size producers draw at, px.
@@ -250,16 +302,8 @@ impl Subsurface {
         let mut io = self.lock();
         let io = &mut *io;
         let Some(wl) = &self.wl else {
-            let fresh = !matches!(&io.pixels, Some(Pixels::Heap { size: s, .. }) if *s == size);
-            if fresh {
-                io.pixels = Some(Pixels::Heap {
-                    data: vec![0; w as usize * h as usize * 4],
-                    size,
-                });
-            }
-            if let Some(Pixels::Heap { data, .. }) = &mut io.pixels {
-                draw(data, size, picture, dirty);
-            }
+            draw(heap(&mut io.pixels, size), size, picture, dirty);
+            self.frames.fetch_add(1, Ordering::AcqRel);
             return Ok(true);
         };
         let queue = io.queue.as_mut().expect("wl subsurface has a queue");
@@ -403,6 +447,21 @@ impl Drop for Subsurface {
             wl.surface.destroy();
             flush(&wl.conn);
         }
+    }
+}
+
+/// The heap buffer of a headless surface at `size`, made (cleared) when the size changes.
+fn heap(pixels: &mut Option<Pixels>, size: (i32, i32)) -> &mut [u8] {
+    let fresh = !matches!(pixels, Some(Pixels::Heap { size: s, .. }) if *s == size);
+    if fresh {
+        *pixels = Some(Pixels::Heap {
+            data: vec![0; size.0 as usize * size.1 as usize * 4],
+            size,
+        });
+    }
+    match pixels {
+        Some(Pixels::Heap { data, .. }) => data,
+        _ => unreachable!("heap pixels were just made"),
     }
 }
 
@@ -558,6 +617,8 @@ impl Display {
             size: AtomicU64::new(1 << 32 | 1),
             dead: AtomicBool::new(false),
             z: AtomicU8::new(0),
+            texture: false,
+            frames: AtomicU64::new(0),
             io: Mutex::new(Io {
                 queue: Some(queue),
                 events: Events::default(),
