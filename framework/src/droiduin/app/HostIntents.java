@@ -15,8 +15,20 @@ import android.util.Log;
  * (and {@code ACTION_SENDTO mailto:}, {@code ACTION_DIAL tel:}) opens it with
  * {@code xdg-open} (the {@code droiduin.xdg_open} property names another opener, for tests);
  * <li>{@code ACTION_SEND} and {@code ACTION_SEND_MULTIPLE} are logged and dropped;
- * <li>{@code ACTION_CHOOSER} stands for its {@code EXTRA_INTENT}.
+ * <li>{@code ACTION_CHOOSER} stands for its {@code EXTRA_INTENT};
+ * <li>{@code android.settings.*} ({@code Settings.ACTION_*}) intents open the matching page of
+ * the hub ({@code droiduin-hub --page apps|app:<package>|preferences|developer|about}) for
+ * what Droiduin owns (apps, their notifications and permissions, Android settings), the
+ * desktop's settings app at the matching module for what the desktop owns (Wi-Fi,
+ * Bluetooth, display, language, sound, keyboard, power, location: {@code systemsettings} on
+ * KDE, {@code gnome-control-center} on GNOME, when installed), and do nothing otherwise.
  * </ul>
+ * Programs start detached from the app, without the app's activation token, and never in
+ * headless runs ({@code droiduin.headless}). Tests replace
+ * them with properties: {@code droiduin.xdg_open} (the URI opener),
+ * {@code droiduin.hub} (the hub binary; default {@code <prefix>/bin/droiduin-hub}, else
+ * {@code droiduin-hub} on {@code PATH}) and {@code droiduin.desktop_settings} (the desktop's
+ * settings program, for the desktop {@code XDG_CURRENT_DESKTOP} names).
  * The package manager reports such intents as resolving to Android's chooser activity, so
  * apps that check {@code resolveActivity} before starting one keep the feature.
  */
@@ -54,18 +66,179 @@ final class HostIntents {
             Log.i(TAG, "Sharing is not supported on the host; dropped " + target);
             return true;
         }
+        if (action != null && action.startsWith(SETTINGS_PREFIX)) {
+            openSettings(target);
+            return true;
+        }
         String uri = target.getData().toString();
         String opener = System.getProperty("droiduin.xdg_open", "xdg-open");
         Log.i(TAG, "Opening " + uri + " with " + opener);
-        try {
-            new ProcessBuilder(opener, uri)
-                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                    .redirectError(ProcessBuilder.Redirect.INHERIT)
-                    .start();
-        } catch (java.io.IOException e) {
-            Log.w(TAG, "Cannot run " + opener + ": " + e);
-        }
+        run(opener, uri);
         return true;
+    }
+
+    private static final String SETTINGS_PREFIX = "android.settings.";
+
+    /** A settings intent: the hub page or desktop module it names, else nothing. */
+    private static void openSettings(Intent intent) {
+        String action = intent.getAction().substring(SETTINGS_PREFIX.length());
+        String page = hubPage(action, intent);
+        if (page != null) {
+            String hub = hub();
+            if (hub == null) {
+                Log.i(TAG, "No droiduin-hub for " + intent.getAction() + "; ignored");
+                return;
+            }
+            Log.i(TAG, "Opening hub page " + page + " with " + hub);
+            run(hub, "--page", page);
+            return;
+        }
+        String[] desktop = desktopSettings(action);
+        if (desktop == null) {
+            Log.i(TAG, "No settings page for " + intent.getAction() + " here; ignored");
+            return;
+        }
+        Log.i(TAG, "Opening desktop settings " + desktop[1] + " with " + desktop[0]);
+        run(desktop);
+    }
+
+    /** The hub page for a settings action (without its prefix), or null. */
+    private static String hubPage(String action, Intent intent) {
+        return switch (action) {
+            case "APPLICATION_DETAILS_SETTINGS", "APP_NOTIFICATION_SETTINGS",
+                    "CHANNEL_NOTIFICATION_SETTINGS", "APP_NOTIFICATION_BUBBLE_SETTINGS",
+                    "APP_LOCALE_SETTINGS", "APP_OPEN_BY_DEFAULT_SETTINGS",
+                    "action.MANAGE_OVERLAY_PERMISSION", "action.MANAGE_WRITE_SETTINGS",
+                    "MANAGE_APP_ALL_FILES_ACCESS_PERMISSION", "MANAGE_UNKNOWN_APP_SOURCES",
+                    "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", "REQUEST_SCHEDULE_EXACT_ALARM",
+                    "MANAGE_APP_USE_FULL_SCREEN_INTENT" -> {
+                String pkg = packageOf(intent);
+                yield pkg != null ? "app:" + pkg : "apps";
+            }
+            case "APPLICATION_SETTINGS", "MANAGE_APPLICATIONS_SETTINGS",
+                    "MANAGE_ALL_APPLICATIONS_SETTINGS", "MANAGE_DEFAULT_APPS_SETTINGS",
+                    "IGNORE_BATTERY_OPTIMIZATION_SETTINGS", "NOTIFICATION_SETTINGS",
+                    "MANAGE_ALL_FILES_ACCESS_PERMISSION" -> "apps";
+            case "SETTINGS" -> "preferences";
+            case "APPLICATION_DEVELOPMENT_SETTINGS" -> "developer";
+            case "DEVICE_INFO_SETTINGS" -> "about";
+            default -> null;
+        };
+    }
+
+    /** The package an app settings intent is about: {@code package:} data or the extra. */
+    private static String packageOf(Intent intent) {
+        Uri data = intent.getData();
+        if (data != null && "package".equals(data.getScheme())
+                && data.getSchemeSpecificPart() != null
+                && !data.getSchemeSpecificPart().isEmpty()) {
+            return data.getSchemeSpecificPart();
+        }
+        String pkg = intent.getStringExtra(android.provider.Settings.EXTRA_APP_PACKAGE);
+        return pkg != null && !pkg.isEmpty() ? pkg : null;
+    }
+
+    /**
+     * The desktop settings command (program, module) for a settings action the desktop owns,
+     * or null: an action it has no module for, an unknown desktop, or no settings program.
+     */
+    private static String[] desktopSettings(String action) {
+        // KDE Plasma module, GNOME panel.
+        String[] modules = switch (action) {
+            case "WIFI_SETTINGS", "WIRELESS_SETTINGS", "WIFI_IP_SETTINGS",
+                    "DATA_ROAMING_SETTINGS", "NETWORK_OPERATOR_SETTINGS", "AIRPLANE_MODE_SETTINGS", "VPN_SETTINGS",
+                    "panel.action.INTERNET_CONNECTIVITY", "panel.action.WIFI" ->
+                    new String[] {"kcm_networkmanagement", "wifi"};
+            case "BLUETOOTH_SETTINGS" -> new String[] {"kcm_bluetooth", "bluetooth"};
+            case "DISPLAY_SETTINGS", "NIGHT_DISPLAY_SETTINGS" ->
+                    new String[] {"kcm_kscreen", "display"};
+            case "LOCALE_SETTINGS" -> new String[] {"kcm_regionandlang", "region"};
+            case "SOUND_SETTINGS", "panel.action.VOLUME" ->
+                    new String[] {"kcm_pulseaudio", "sound"};
+            case "INPUT_METHOD_SETTINGS", "HARD_KEYBOARD_SETTINGS" ->
+                    new String[] {"kcm_keyboard", "keyboard"};
+            case "BATTERY_SAVER_SETTINGS" ->
+                    new String[] {"kcm_powerdevilprofilesconfig", "power"};
+            case "LOCATION_SOURCE_SETTINGS" -> new String[] {null, "location"};
+            default -> null;
+        };
+        if (modules == null) {
+            return null;
+        }
+        String desktops = System.getenv("XDG_CURRENT_DESKTOP");
+        int which = -1;
+        String program = null;
+        for (String d : (desktops != null ? desktops : "").split(":")) {
+            if (d.equals("KDE")) {
+                which = 0;
+                program = "systemsettings";
+                break;
+            }
+            if (d.equals("GNOME")) {
+                which = 1;
+                program = "gnome-control-center";
+                break;
+            }
+        }
+        if (which < 0 || modules[which] == null) {
+            return null;
+        }
+        String override = System.getProperty("droiduin.desktop_settings");
+        if (override != null) {
+            program = override;
+        } else if (onPath(program) == null) {
+            return null;
+        }
+        return new String[] {program, modules[which]};
+    }
+
+    /** The hub binary: the property, the prefix's, else one on {@code PATH}; null if none. */
+    private static String hub() {
+        String hub = System.getProperty("droiduin.hub");
+        if (hub != null) {
+            return hub;
+        }
+        java.io.File installed = new java.io.File(
+                android.os.Environment.getDataDirectory().getParentFile(), "bin/droiduin-hub");
+        if (installed.canExecute()) {
+            return installed.getPath();
+        }
+        return onPath("droiduin-hub");
+    }
+
+    /** {@code program}'s path in a {@code PATH} directory, or null. */
+    private static String onPath(String program) {
+        String path = System.getenv("PATH");
+        for (String dir : (path != null ? path : "").split(":")) {
+            java.io.File f = new java.io.File(dir.isEmpty() ? "." : dir, program);
+            if (f.isFile() && f.canExecute()) {
+                return f.getPath();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Starts {@code command} detached: output discarded, errors to ours, and without the
+     * app's launch activation token, which is spent (the child's window gets none).
+     * Headless runs ({@code droiduin.headless}: tests, the survey) start nothing.
+     */
+    private static void run(String... command) {
+        if ("1".equals(System.getProperty("droiduin.headless"))) {
+            Log.i(TAG, "Headless: not running " + String.join(" ", command));
+            return;
+        }
+        ProcessBuilder pb = new ProcessBuilder(command)
+                .redirectInput(ProcessBuilder.Redirect.from(new java.io.File("/dev/null")))
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.INHERIT);
+        pb.environment().remove("XDG_ACTIVATION_TOKEN");
+        pb.environment().remove("DESKTOP_STARTUP_ID");
+        try {
+            pb.start();
+        } catch (java.io.IOException e) {
+            Log.w(TAG, "Cannot run " + command[0] + ": " + e);
+        }
     }
 
     private static boolean handles(Intent intent) {
@@ -74,7 +247,8 @@ final class HostIntents {
             return false;
         }
         String action = target.getAction();
-        if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+        if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)
+                || (action != null && action.startsWith(SETTINGS_PREFIX))) {
             return true;
         }
         Uri data = target.getData();

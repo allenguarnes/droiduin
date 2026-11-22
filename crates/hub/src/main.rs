@@ -5,7 +5,9 @@
 //!
 //! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
 //! with "Install APK…" (for "open with" and headless tests, where the portal file chooser
-//! is unavailable).
+//! is unavailable). `--page apps|app:<package>|preferences|developer|about` opens that page
+//! (`app:<package>`: Apps, filtered to the package); apps' Android settings intents
+//! (`Settings.ACTION_*`) arrive this way.
 
 mod about;
 mod apps;
@@ -141,27 +143,53 @@ fn apply_theme(prefs: &Entity<Prefs>, base: BaseFontSizes, cx: &mut App) {
     }
 }
 
-const USAGE: &str = "usage: droiduin-hub [--install APK]";
+const USAGE: &str =
+    "usage: droiduin-hub [--install APK] [--page apps|app:<package>|preferences|developer|about]";
 
-/// The APK named by `--install`, if any.
-fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<PathBuf>, String> {
+/// What the command line asks for.
+#[derive(Debug, Default, PartialEq)]
+struct Args {
+    /// The APK named by `--install`.
+    install: Option<PathBuf>,
+    /// The page named by `--page`, and for `app:<package>` the package.
+    page: Option<(Page, Option<String>)>,
+}
+
+fn parse_page(name: &str) -> Result<(Page, Option<String>), String> {
+    Ok(match name {
+        "apps" => (Page::Apps, None),
+        "preferences" | "appearance" => (Page::Appearance, None),
+        "developer" => (Page::Developer, None),
+        "about" => (Page::About, None),
+        _ => match name.strip_prefix("app:") {
+            Some(package) if !package.is_empty() => (Page::Apps, Some(package.to_owned())),
+            _ => return Err(format!("unknown page {name}")),
+        },
+    })
+}
+
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
     let mut args = args.into_iter();
-    let mut install = None;
+    let mut out = Args::default();
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("--install") if install.is_none() => match args.next() {
-                Some(apk) => install = Some(PathBuf::from(apk)),
+            Some("--install") if out.install.is_none() => match args.next() {
+                Some(apk) => out.install = Some(PathBuf::from(apk)),
                 None => return Err("--install needs an APK".into()),
+            },
+            Some("--page") if out.page.is_none() => match args.next() {
+                Some(page) => out.page = Some(parse_page(&page.to_string_lossy())?),
+                None => return Err("--page needs a page".into()),
             },
             _ => return Err(format!("unexpected argument {}", arg.display())),
         }
     }
-    Ok(install)
+    Ok(out)
 }
 
 fn main() {
     let started = std::time::Instant::now();
-    let install = parse_args(std::env::args_os().skip(1)).unwrap_or_else(|e| {
+    let Args { install, page } = parse_args(std::env::args_os().skip(1)).unwrap_or_else(|e| {
         eprintln!("droiduin-hub: {e}\n{USAGE}");
         std::process::exit(2);
     });
@@ -193,8 +221,13 @@ fn main() {
             if let Some(apk) = &install {
                 apps.update(cx, |p, cx| p.install_apk(apk, cx));
             }
+            let (page, package) = page.clone().unwrap_or((Page::Apps, None));
+            if let Some(package) = package {
+                apps.update(cx, |p, cx| p.show_package(&package, window, cx));
+            }
+            eprintln!("hub: page {}", page.title());
             let hub = cx.new(|cx| Hub {
-                page: Page::Apps,
+                page,
                 apps,
                 appearance: cx.new(|cx| AppearancePage::new(prefs.clone(), window, cx)),
                 developer: cx.new(|cx| DeveloperPage::new(prefs.clone(), window, cx)),
@@ -219,19 +252,40 @@ fn main() {
 mod tests {
     use super::*;
 
-    fn parse(args: &[&str]) -> Result<Option<PathBuf>, String> {
+    fn parse(args: &[&str]) -> Result<Args, String> {
         parse_args(args.iter().map(OsString::from))
     }
 
     #[test]
     fn install_flag_names_one_apk() {
-        assert_eq!(parse(&[]), Ok(None));
+        assert_eq!(parse(&[]), Ok(Args::default()));
         assert_eq!(
-            parse(&["--install", "a b.apk"]),
+            parse(&["--install", "a b.apk"]).map(|a| a.install),
             Ok(Some(PathBuf::from("a b.apk")))
         );
         assert!(parse(&["--install"]).is_err());
         assert!(parse(&["--install", "a.apk", "--install", "b.apk"]).is_err());
         assert!(parse(&["a.apk"]).is_err());
+    }
+
+    #[test]
+    fn page_flag_names_a_page_or_an_app() {
+        let page = |args: &[&str]| parse(args).map(|a| a.page);
+        assert_eq!(page(&["--page", "apps"]), Ok(Some((Page::Apps, None))));
+        assert_eq!(
+            page(&["--page", "preferences"]),
+            Ok(Some((Page::Appearance, None)))
+        );
+        assert_eq!(page(&["--page", "about"]), Ok(Some((Page::About, None))));
+        assert_eq!(
+            page(&["--page", "app:com.example.calc"]),
+            Ok(Some((Page::Apps, Some("com.example.calc".into()))))
+        );
+        assert!(parse(&["--page", "app:"]).is_err());
+        assert!(parse(&["--page", "nope"]).is_err());
+        assert!(parse(&["--page"]).is_err());
+        let both = parse(&["--install", "a.apk", "--page", "developer"]).unwrap();
+        assert_eq!(both.install, Some(PathBuf::from("a.apk")));
+        assert_eq!(both.page, Some((Page::Developer, None)));
     }
 }

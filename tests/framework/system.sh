@@ -7,6 +7,8 @@
 # inert telephony, subscription and telecom services, the inert device policy service,
 # TaskDescription, a TextView editor action, the Activity title from its label, LruCache,
 # StrictMode policies (stored only), TextClock formats, a Toolbar and the decor action bar,
+# the display (Context.getDisplay, DisplayManager, window metrics), settings intents (hub
+# pages and desktop modules, logged with stand-in programs, nothing started headless),
 # the default uncaught exception handler, then a framework AsyncTaskLoader through the Activity's LoaderManager (loads off
 # the main thread, delivers on it; restart, destroy) and AsyncTask (pre-execute, progress and
 # result on the main thread in order; cancel while running). A second run crashes a thread
@@ -26,8 +28,9 @@ cargo build -q
 root=target/framework-tests/system
 apk=tests/apks/system/build/system.apk
 rm -rf "$root"
-log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
-    -J-Ddroiduin.headless=1 "$apk" 2>&1) || {
+log=$(XDG_CURRENT_DESKTOP=KDE DROIDUIN_ROOT=$root target/debug/droiduin run \
+    --framework target/framework -J-Ddroiduin.headless=1 -J-Ddroiduin.hub=hub \
+    -J-Ddroiduin.desktop_settings=settings "$apk" 2>&1) || {
     echo "FAIL: droiduin run exited nonzero:" >&2
     echo "$log" >&2
     exit 1
@@ -49,6 +52,8 @@ D/System: lru keys=[a, d] size=4 created=CX miss=null removed=33 keys=[] evict:b
 D/System: strict lax=true old=true relaxed=true back=true vm=true
 D/System: clock defaults=null,null default=true zone=UTC text=true
 D/System: toolbar T/S menu=2 setActionBar=IllegalState bar=System,true
+D/System: display id=0 default=true displays=1 presentation=0 rotation=0 rate=60.0 modes=1 mode=1,true,true real=true cutout=null hdr=false,0 current=true max=true
+D/System: settings started=7/7 resolve=true
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true
 D/System: loader 1 finished second@background onMain=true started=true
@@ -70,6 +75,29 @@ if [ "$got" != "$want" ]; then
     exit 1
 fi
 lines=$(echo "$got" | wc -l)
+
+# Settings intents: hub pages for what Droiduin owns, desktop modules (KDE here) for what the
+# desktop owns, nothing for the rest; headless, nothing is started.
+want='I/HostIntents: Opening hub page app:com.example.system with hub
+I/HostIntents: Headless: not running hub --page app:com.example.system
+I/HostIntents: Opening hub page app:com.example.system with hub
+I/HostIntents: Headless: not running hub --page app:com.example.system
+I/HostIntents: Opening hub page apps with hub
+I/HostIntents: Headless: not running hub --page apps
+I/HostIntents: Opening hub page preferences with hub
+I/HostIntents: Headless: not running hub --page preferences
+I/HostIntents: Opening desktop settings kcm_networkmanagement with settings
+I/HostIntents: Headless: not running settings kcm_networkmanagement
+I/HostIntents: No settings page for android.settings.LOCATION_SOURCE_SETTINGS here; ignored
+I/HostIntents: No settings page for android.settings.SOMETHING_NEW here; ignored'
+got=$(echo "$log" | grep '^I/HostIntents: ' || true)
+if [ "$got" != "$want" ]; then
+    echo "FAIL: settings intents differ" >&2
+    printf '%s\n' "$want" > "$root/want.txt"
+    printf '%s\n' "$got" > "$root/got.txt"
+    diff -u "$root/want.txt" "$root/got.txt" >&2 || true
+    exit 1
+fi
 
 # An uncaught exception on a background thread goes through the app's handler to the
 # framework's default one, which logs it as Android does and ends the process with 10.

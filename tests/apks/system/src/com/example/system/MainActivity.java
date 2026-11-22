@@ -15,6 +15,8 @@ import android.content.Loader;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
 import android.content.res.Configuration;
+import android.graphics.Point;
+import android.hardware.display.DisplayManager;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.net.wifi.WifiManager;
@@ -29,15 +31,19 @@ import android.os.Process;
 import android.os.StrictMode;
 import android.os.UserHandle;
 import android.os.UserManager;
+import android.provider.Settings;
 import android.transition.AutoTransition;
 import android.transition.Fade;
 import android.transition.Slide;
 import android.transition.TransitionSet;
+import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.LruCache;
 import android.view.ContextThemeWrapper;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.Window;
+import android.view.WindowMetrics;
 import android.widget.TextClock;
 import android.widget.Toolbar;
 
@@ -50,7 +56,8 @@ import java.util.concurrent.CountDownLatch;
 /**
  * Runtime and system-service plumbing, one log line per area: process, HandlerThread,
  * configuration, window, jobs, inert services (device policy too), task description, editor
- * action, title, shortcuts, users, small util classes. Then
+ * action, title, shortcuts, users, small util classes, the display (Context, DisplayManager,
+ * window metrics) and settings intents (handed to the host, never thrown). Then
  * framework loaders (load, restart, destroy), then AsyncTasks, then finishes. With
  * {@code -Dsystem.crash=1} it crashes a thread through the default handler instead.
  */
@@ -84,6 +91,8 @@ public class MainActivity extends Activity {
         strictMode();
         clock();
         toolbar();
+        display();
+        settingsIntents();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
@@ -452,6 +461,85 @@ public class MainActivity extends Activity {
         sb.append(" zone=").append(clock.getTimeZone()).append(" text=")
                 .append(clock.getText().toString().equals(expect));
         Log.d(TAG, sb.toString());
+    }
+
+    /** The window's display through the Context and DisplayManager, and window metrics. */
+    private void display() {
+        Display d = getDisplay();
+        DisplayManager dm = (DisplayManager) getSystemService(DISPLAY_SERVICE);
+        Display def = dm.getDisplay(Display.DEFAULT_DISPLAY);
+        DisplayMetrics metrics = getResources().getDisplayMetrics();
+        DisplayMetrics real = new DisplayMetrics();
+        d.getRealMetrics(real);
+        Point size = new Point();
+        d.getRealSize(size);
+        Display.Mode mode = d.getMode();
+        WindowMetrics current = getWindowManager().getCurrentWindowMetrics();
+        WindowMetrics max = getWindowManager().getMaximumWindowMetrics();
+        DisplayManager.DisplayListener listener = new DisplayManager.DisplayListener() {
+            @Override
+            public void onDisplayAdded(int id) {
+            }
+
+            @Override
+            public void onDisplayChanged(int id) {
+            }
+
+            @Override
+            public void onDisplayRemoved(int id) {
+            }
+        };
+        dm.registerDisplayListener(listener, null);
+        dm.unregisterDisplayListener(listener);
+        StringBuilder sb = new StringBuilder("display id=").append(d.getDisplayId())
+                .append(" default=").append(def.getDisplayId() == d.getDisplayId())
+                .append(" displays=").append(dm.getDisplays().length)
+                .append(" presentation=")
+                .append(dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).length)
+                .append(" rotation=").append(d.getRotation())
+                .append(" rate=").append(d.getRefreshRate())
+                .append(" modes=").append(d.getSupportedModes().length)
+                .append(" mode=").append(mode.getModeId()).append(',')
+                .append(mode.getPhysicalWidth() == size.x).append(',')
+                .append(mode.getPhysicalHeight() == size.y)
+                .append(" real=").append(real.widthPixels == metrics.widthPixels
+                        && real.heightPixels == metrics.heightPixels && size.x == real.widthPixels)
+                .append(" cutout=").append(d.getCutout())
+                .append(" hdr=").append(d.isHdr()).append(',')
+                .append(d.getHdrCapabilities().getSupportedHdrTypes().length)
+                .append(" current=").append(current.getBounds().width() == metrics.widthPixels
+                        && current.getBounds().height() == metrics.heightPixels
+                        && current.getDensity() == metrics.density)
+                .append(" max=").append(max.getBounds().width() >= current.getBounds().width()
+                        && max.getBounds().height() >= current.getBounds().height());
+        Log.d(TAG, sb.toString());
+    }
+
+    /** Settings intents go to the hub or the desktop, or nowhere, but never throw. */
+    private void settingsIntents() {
+        Intent[] intents = {
+            new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.parse("package:" + getPackageName())),
+            new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()),
+            new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS),
+            new Intent(Settings.ACTION_SETTINGS),
+            new Intent(Settings.ACTION_WIFI_SETTINGS),
+            new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS),
+            new Intent("android.settings.SOMETHING_NEW"),
+        };
+        int started = 0;
+        boolean resolve = true;
+        for (Intent intent : intents) {
+            resolve &= intent.resolveActivity(getPackageManager()) != null;
+            try {
+                startActivity(intent);
+                started++;
+            } catch (RuntimeException e) {
+                Log.d(TAG, "settings " + intent.getAction() + ": " + e);
+            }
+        }
+        Log.d(TAG, "settings started=" + started + "/" + intents.length + " resolve=" + resolve);
     }
 
     // ---- framework loaders ----

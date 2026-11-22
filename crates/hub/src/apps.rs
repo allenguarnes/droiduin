@@ -78,6 +78,13 @@ impl AppsPage {
         }
     }
 
+    /// Filters the list to `package` (`--page app:<package>`: an app's settings intent).
+    pub fn show_package(&mut self, package: &str, window: &mut Window, cx: &mut Context<Self>) {
+        eprintln!("hub: showing app {package}");
+        self.search
+            .update(cx, |s, cx| s.set_value(package.to_owned(), window, cx));
+    }
+
     fn set_packages(&mut self, packages: Vec<Package>, cx: &mut Context<Self>) {
         eprintln!("hub: packages.list reloaded ({} apps)", packages.len());
         self.packages = packages;
