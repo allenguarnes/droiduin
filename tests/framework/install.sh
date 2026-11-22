@@ -6,8 +6,11 @@
 #     in the app dir, the packages.list line, the .desktop entry (whose Exec has no
 #     --framework: the prefix's framework at launch time), and hicolor icons at
 #     48/96/192/512 (a monogram: calc has no icon); `list` shows it; `run com.example.calc`
-#     headless writes a snapshot and an AppCDS archive; reinstalling keeps the data dir and
-#     the cached translation.
+#     headless writes a snapshot and an app CDS archive and dumps the framework class list,
+#     the next run builds the shared framework base archive in the background, and the run
+#     after that maps the app archive on top of it. Touching framework.jar (a copy) makes
+#     the base stale: the next run falls back to the JDK base and a new base replaces the
+#     old one. Reinstalling keeps the data dir and the cached translation.
 #  2. two icon APKs built here from calc's resources and dex, installed concurrently (both
 #     recorded once in packages.list under its lock): an adaptive icon (color
 #     background, inset shape foreground) drawn through AdaptiveIconDrawable and masked, and
@@ -178,12 +181,42 @@ done
 "$droiduin" list | grep -q '^com.example.calc	1.0 (1)	Calculator$' ||
     fail "list: $("$droiduin" list)"
 
-log=$("$droiduin" run --framework "$fw" -J-Ddroiduin.headless=1 \
-    "-J-Ddroiduin.snapshot=$work/calc.png" com.example.calc 2>&1) ||
-    fail "run com.example.calc: $log"
-expect_file "$work/calc.png" "$app/app.jsa"
+# run_calc <expected JVM start summary>: a headless run with a snapshot.
+run_calc() {
+    log=$("$droiduin" run --framework "$fw" -J-Ddroiduin.headless=1 \
+        "-J-Ddroiduin.snapshot=$work/calc.png" com.example.calc 2>&1) ||
+        fail "run com.example.calc: $log"
+    echo "$log" | grep -q "JVM start [0-9]* ms ($1)" || fail "run: want CDS '$1': $log"
+}
+cache=$DROIDUIN_ROOT/data/dalvik-cache
+# wait_base: until the background build has finished (it holds the lock while it runs).
+wait_base() {
+    i=0
+    while [ -z "$(find "$cache" -name '*.jsa' -newer "$1")" ]; do
+        i=$((i + 1))
+        [ $i -lt 600 ] || fail "no base archive: $(cat "$cache"/*.log)"
+        sleep 0.1
+    done
+    flock "$cache"/*.lock true
+}
+run_calc 'capturing app on JDK base'
+expect_file "$work/calc.png" "$app/app.jsa" "$cache"/*.classlist
 echo "$log" | grep -q 'translate [0-9]* ms (cached)' || fail "run retranslated: $log"
 echo "$log" | grep -e '^I/droiduin: ' -e '^I/Launcher: ' | sed 's/^/  run: /'
+run_calc 'app on JDK base'
+echo "$log" | grep -q 'CDS: building the framework base archive' || fail "no base build: $log"
+wait_base "$cache"/*.classlist
+base=$(echo "$cache"/*.jsa)
+run_calc 'app on framework base'
+run_calc 'app on framework base'
+echo "$log" | grep -e '^I/droiduin: JVM' | sed 's/^/  run (warm): /'
+# A framework update makes the base stale; the build replaces it.
+touch "$fw/framework.jar"
+run_calc 'app on JDK base'
+wait_base "$fw/framework.jar"
+expect_gone "$base"
+[ "$(find "$cache" -name '*.jsa' | wc -l)" = 1 ] || fail "base archives: $(ls "$cache")"
+run_calc 'app on framework base'
 
 # Reinstall the same APK: data kept, translation and CDS archive still current.
 echo kept > "$DROIDUIN_ROOT/data/data/com.example.calc/marker"
@@ -357,4 +390,4 @@ out=$("$DROIDUIN_ROOT/bin/droiduin" install "$calc" 2>&1) || fail "install after
 [ "$("$DROIDUIN_ROOT/bin/droiduin" list)" = "com.example.calc	1.0 (1)	Calculator" ] ||
     fail "list after setup: $("$DROIDUIN_ROOT/bin/droiduin" list)"
 
-echo "ok: install (failed install, calc, concurrent installs, adaptive and vector icons, upgrade, uninstall, clear-data, setup)"
+echo "ok: install (failed install, calc, CDS archives, concurrent installs, adaptive and vector icons, upgrade, uninstall, clear-data, setup)"

@@ -7,6 +7,7 @@
 //! system/framework/      framework.jar, framework-res.apk, fonts/ (unless --framework names another dir)
 //! data/app/<pkg>/        base.apk (installed apps), classes.jar + its stamp, app.jsa (AppCDS)
 //! data/data/<pkg>/       the app's own files
+//! data/dalvik-cache/     the shared framework CDS archive and its class list (see droiduin `run`)
 //! data/system/packages.list   installed packages (see `packages`)
 //! ```
 
@@ -86,6 +87,11 @@ impl Prefix {
     /// `data/data/<pkg>`: the app's own files.
     pub fn data_dir(&self, package: &str) -> PathBuf {
         self.root.join("data/data").join(package)
+    }
+
+    /// `data/dalvik-cache`: archives shared by all apps (the framework CDS base archive).
+    pub fn dalvik_cache(&self) -> PathBuf {
+        self.root.join("data/dalvik-cache")
     }
 
     pub fn packages_list(&self) -> PathBuf {
