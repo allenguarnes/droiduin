@@ -245,7 +245,7 @@ public class MainActivity extends Activity {
 
     /**
      * The hidden ServiceManager by reflection, as Shizuku's SystemServiceHelper looks it up:
-     * no binder services, so lookups find nothing.
+     * no binder services, so lookups find nothing. Also the hidden Context.getThemeResId.
      */
     private void serviceManager() {
         StringBuilder sb = new StringBuilder("serviceManager");
@@ -257,6 +257,11 @@ public class MainActivity extends Activity {
                     .invoke(null, "package"));
             sb.append(" list=").append(((String[]) c.getMethod("listServices").invoke(null))
                     .length);
+            // Context.getThemeResId, hidden too: the Activity's theme, none on the app.
+            java.lang.reflect.Method themeResId =
+                    Context.class.getDeclaredMethod("getThemeResId");
+            sb.append(" themeResId=").append((int) themeResId.invoke(this) != 0).append(',')
+                    .append(themeResId.invoke(getApplicationContext()));
         } catch (ReflectiveOperationException e) {
             sb.append(' ').append(e);
         }

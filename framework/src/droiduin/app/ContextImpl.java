@@ -756,6 +756,11 @@ public final class ContextImpl extends Context {
     }
 
     @Override
+    public int getThemeResId() {
+        return mThemeResource;
+    }
+
+    @Override
     public android.content.res.Resources.Theme getTheme() {
         if (mTheme == null) {
             mTheme = getResources().newTheme();
