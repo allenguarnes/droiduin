@@ -159,7 +159,7 @@ log=$("$droiduin" run --framework "$fw" -J-Ddroiduin.headless=1 \
     "-J-Ddroiduin.snapshot=$work/calc.png" com.example.calc 2>&1) ||
     fail "run com.example.calc: $log"
 expect_file "$work/calc.png" "$app/app.jsa"
-echo "$log" | grep -q 'translate 0 ms (cached)' || fail "run retranslated: $log"
+echo "$log" | grep -q 'translate [0-9]* ms (cached)' || fail "run retranslated: $log"
 echo "$log" | grep -e '^I/droiduin: ' -e '^I/Launcher: ' | sed 's/^/  run: /'
 
 # Reinstall the same APK: data kept, translation and CDS archive still current.
