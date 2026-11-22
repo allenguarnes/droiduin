@@ -357,7 +357,7 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.res.AssetManager getAssets() {
-        throw new droiduin.NotImplemented("android.content.Context#getAssets()");
+        return getResources().getAssets();
     }
 
     @Override
