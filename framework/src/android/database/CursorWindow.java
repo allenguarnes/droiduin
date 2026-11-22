@@ -48,6 +48,11 @@ public class CursorWindow extends SQLiteClosable implements Parcelable {
     private static final int DEFAULT_WINDOW_SIZE_BYTES = 2048 * 1024;
     /** Bytes a cell counts against the window size besides heap bytes (as the fill native). */
     private static final int CELL_BYTES = 12;
+    /**
+     * Size of windows made without an explicit size (AOSP's hidden field of this name). Apps
+     * raise it by reflection to fit larger rows.
+     */
+    private static int sCursorWindowSize = DEFAULT_WINDOW_SIZE_BYTES;
 
     private int mStartPos;
     private final String mName;
@@ -69,7 +74,7 @@ public class CursorWindow extends SQLiteClosable implements Parcelable {
      * @param name The name of the cursor window, or null if none.
      */
     public CursorWindow(String name) {
-        this(name, DEFAULT_WINDOW_SIZE_BYTES);
+        this(name, sCursorWindowSize);
     }
 
     /**

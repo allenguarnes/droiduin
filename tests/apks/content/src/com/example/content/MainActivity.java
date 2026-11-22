@@ -120,6 +120,7 @@ public class MainActivity extends Activity {
         parcels();
         labels();
         urlQuery();
+        cursorWindowSize();
     }
 
     /** ComponentName, Intent (extras through the Bundle) and ActivityInfo through a Parcel. */
@@ -177,6 +178,39 @@ public class MainActivity extends Activity {
                 + " first=" + first.getValue("a") + " u=" + first.getValue("u")
                 + " reg=" + reg.getValue("k") + "," + reg.hasParameter("z")
                 + " unescape=" + q.unescape("a+b%2Fc%zz"));
+    }
+
+    /**
+     * CursorWindow's hidden sCursorWindowSize, raised by reflection as apps do: a 3 MB blob
+     * fits a default window only after the raise.
+     */
+    private void cursorWindowSize() {
+        byte[] blob = new byte[3 * 1024 * 1024];
+        String result;
+        try {
+            java.lang.reflect.Field f =
+                    android.database.CursorWindow.class.getDeclaredField("sCursorWindowSize");
+            f.setAccessible(true);
+            boolean before = fits(blob);
+            Object old = f.get(null);
+            f.set(null, 100 * 1024 * 1024);
+            boolean after = fits(blob);
+            f.set(null, old);
+            result = "before=" + before + " after=" + after;
+        } catch (ReflectiveOperationException e) {
+            result = e.toString();
+        }
+        Log.d(TAG, "cursorWindow " + result);
+    }
+
+    private static boolean fits(byte[] blob) {
+        android.database.CursorWindow w = new android.database.CursorWindow("t");
+        try {
+            w.setNumColumns(1);
+            return w.allocRow() && w.putBlob(blob, 0, 0);
+        } finally {
+            w.close();
+        }
     }
 
     private void labels() {

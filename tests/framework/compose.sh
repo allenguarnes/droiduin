@@ -57,7 +57,7 @@ gaps() {
 headless() {
     dir=$root/$1
     mkdir -p "$dir"
-    DROIDUIN_ROOT=$dir/prefix target/debug/droiduin install --framework target/framework "$2" \
+    DROIDUIN_ROOT=$dir/prefix XDG_DATA_HOME=$dir/xdg target/debug/droiduin install --framework target/framework "$2" \
         > "$dir/install.log" 2>&1 || fail "$1 install" "$dir/install.log"
     rm -f "$dir/snapshot.png"
     set +e

@@ -10,9 +10,11 @@ import android.graphics.RecordingCanvas;
 import android.graphics.RenderEffect;
 import android.graphics.RenderNode;
 import android.graphics.Shader;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -27,7 +29,7 @@ import droiduin.graphics.ShadowLight;
  * View trees laid out off-window, drawn into a recording canvas and replayed to a PNG: the
  * child drawing order (a group drawing its children reversed, and hit-testing a tap in the
  * same reversed order), Z order (the elevated first child drawn over its sibling), clipping
- * to a round-rect outline, and elevation shadows (a white card: darker below than above, as
+ * to a round-rect outline, foreground gravity (appcompat's content overlay), and elevation shadows (a white card: darker below than above, as
  * the light is above the window; another with red shadow colors), render node shadows in
  * and out of a reorder section, and a view blurred by a render effect. Also times recording
  * and replaying ten elevated cards.
@@ -83,6 +85,13 @@ final class ViewDrawing {
         clipped.setClipToOutline(true);
         root.addView(clipped, frame(40, 40, 120, 0));
 
+        // Foregrounds: a white color under appcompat's windowContentOverlay gravity
+        // (fill_horizontal|top) has no intrinsic height, so it draws nothing over the blue
+        // child; under the default fill gravity it covers it.
+        root.addView(foregrounded(context, Gravity.FILL_HORIZONTAL | Gravity.TOP),
+                frame(40, 40, 0, 60));
+        root.addView(foregrounded(context, -1), frame(40, 40, 60, 60));
+
         // Elevated cards (outline from a ColorDrawable background), low in the canvas so the
         // spot shadow falls visibly below them.
         View card = new View(context);
@@ -102,6 +111,8 @@ final class ViewDrawing {
         Log.d(TAG, "order tap reversed=" + tap(reversed, 20, 20) + " z=" + tap(z, 20, 20));
         probe(png, "outline clip corner", 121, 1);
         probe(png, "outline clip center", 140, 20);
+        probe(png, "foreground top gravity", 20, 80);
+        probe(png, "foreground fill", 80, 80);
         // The card spans y 300..340; the light is at the top of the canvas.
         int above = png.getPixel(200, 297);
         int below = png.getPixel(200, 342); // both 2.5 px from the card
@@ -200,6 +211,17 @@ final class ViewDrawing {
             Log.i(TAG, "10 cards elevation " + elevation + ": record " + record / 1000
                     + " us, raster replay " + replay / 1000 + " us, " + dl.size() + " bytes");
         }
+    }
+
+    /** A frame with a blue child under a white foreground, gravity {@code gravity} (-1: default). */
+    private static FrameLayout foregrounded(Context context, int gravity) {
+        FrameLayout f = new FrameLayout(context);
+        f.addView(tile(context, Color.BLUE, "fg"), new FrameLayout.LayoutParams(40, 40));
+        f.setForeground(new ColorDrawable(Color.WHITE));
+        if (gravity != -1) {
+            f.setForegroundGravity(gravity);
+        }
+        return f;
     }
 
     private static View tile(Context context, int color, String name) {

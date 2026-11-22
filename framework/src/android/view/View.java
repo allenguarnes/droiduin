@@ -447,6 +447,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         android.R.attr.outlineProvider,
         android.R.attr.outlineAmbientShadowColor,
         android.R.attr.outlineSpotShadowColor,
+        android.R.attr.foregroundGravity,
     };
     private static final int A_ID = 0;
     private static final int A_TAG = 1;
@@ -489,11 +490,14 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int A_OUTLINE_PROVIDER = 38;
     private static final int A_OUTLINE_AMBIENT_SHADOW_COLOR = 39;
     private static final int A_OUTLINE_SPOT_SHADOW_COLOR = 40;
+    private static final int A_FOREGROUND_GRAVITY = 41;
 
     private static final java.util.concurrent.atomic.AtomicInteger sNextGeneratedId =
             new java.util.concurrent.atomic.AtomicInteger(1);
     /** Background color paint, created on first draw; views draw on the main thread only. */
     private static Paint sBackgroundPaint;
+    /** Foreground placement scratch; views draw on the main thread only. */
+    private static final Rect sForegroundSelf = new Rect(), sForegroundBounds = new Rect();
 
     static {
         droiduin.view.ViewAccess.install(new Access());
@@ -632,6 +636,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private android.content.res.ColorStateList mBackgroundTint;
     private android.graphics.PorterDuff.Mode mBackgroundTintMode;
     private android.graphics.drawable.Drawable mForeground;
+    private int mForegroundGravity = Gravity.FILL;
+    /** {@link #setScrollBarSize}, or -1 for the system's. */
+    private int mScrollBarSize = -1;
     private CharSequence mContentDescription;
     private int[] mDrawableState;
 
@@ -801,6 +808,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                     break;
                 case A_FOREGROUND:
                     setForeground(a.getDrawable(attr));
+                    break;
+                case A_FOREGROUND_GRAVITY:
+                    setForegroundGravity(a.getInt(attr, Gravity.NO_GRAVITY));
                     break;
                 case A_BACKGROUND_TINT:
                     // backgroundTintMode is not read yet: the tint applies SRC_IN.
@@ -1749,12 +1759,21 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
     }
 
-    /** Draws the foreground Drawable over the whole view (scroll bars are not drawn). */
+    /**
+     * Draws the foreground Drawable placed by {@link #getForegroundGravity} in the view (scroll
+     * bars are not drawn). A drawable without intrinsic size under a non-fill gravity gets an
+     * empty frame on that axis and draws nothing there, as in AOSP (appcompat's
+     * {@code windowContentOverlay} foreground, {@code fill_horizontal|top}).
+     */
     public void onDrawForeground(android.graphics.Canvas canvas) {
         final android.graphics.drawable.Drawable foreground = mForeground;
         if (foreground != null) {
-            foreground.setBounds(mScrollX, mScrollY, mScrollX + mRight - mLeft,
-                    mScrollY + mBottom - mTop);
+            final Rect self = sForegroundSelf, bounds = sForegroundBounds;
+            self.set(0, 0, mRight - mLeft, mBottom - mTop);
+            Gravity.apply(mForegroundGravity, foreground.getIntrinsicWidth(),
+                    foreground.getIntrinsicHeight(), self, bounds, getLayoutDirection());
+            bounds.offset(mScrollX, mScrollY);
+            foreground.setBounds(bounds);
             foreground.draw(canvas);
         }
     }
@@ -4016,7 +4035,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return result;
     }
     public int getForegroundGravity() {
-        throw new droiduin.NotImplemented("android.view.View#getForegroundGravity()");
+        return mForegroundGravity;
     }
     public android.graphics.BlendMode getForegroundTintBlendMode() {
         throw new droiduin.NotImplemented("android.view.View#getForegroundTintBlendMode()");
@@ -4226,8 +4245,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public int getScrollBarFadeDuration() {
         throw new droiduin.NotImplemented("android.view.View#getScrollBarFadeDuration()");
     }
+    /** The scroll bar width (stored only: scroll bars are not drawn), by default the system's. */
     public int getScrollBarSize() {
-        throw new droiduin.NotImplemented("android.view.View#getScrollBarSize()");
+        return mScrollBarSize >= 0 ? mScrollBarSize
+                : ViewConfiguration.get(mContext).getScaledScrollBarSize();
     }
     public int getScrollBarStyle() {
         return mScrollBarStyle;
@@ -4990,8 +5011,17 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setForceDarkAllowed(boolean p0) {
         mForceDarkAllowed = p0;
     }
-    public void setForegroundGravity(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setForegroundGravity(int)");
+    public void setForegroundGravity(int gravity) {
+        if ((gravity & Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK) == 0) {
+            gravity |= Gravity.START;
+        }
+        if ((gravity & Gravity.VERTICAL_GRAVITY_MASK) == 0) {
+            gravity |= Gravity.TOP;
+        }
+        if (mForegroundGravity != gravity) {
+            mForegroundGravity = gravity;
+            requestLayout();
+        }
     }
     public void setForegroundTintBlendMode(android.graphics.BlendMode p0) {
         throw new droiduin.NotImplemented("android.view.View#setForegroundTintBlendMode(android.graphics.BlendMode)");
@@ -5311,8 +5341,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setScrollBarFadeDuration(int p0) {
         throw new droiduin.NotImplemented("android.view.View#setScrollBarFadeDuration(int)");
     }
-    public void setScrollBarSize(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setScrollBarSize(int)");
+    public void setScrollBarSize(int scrollBarSize) {
+        mScrollBarSize = scrollBarSize;
     }
     public void setScrollBarStyle(int p0) {
         mScrollBarStyle = p0;

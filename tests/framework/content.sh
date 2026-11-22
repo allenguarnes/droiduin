@@ -14,7 +14,8 @@
 # Intent.resolveType through the app's provider, Android's built-in providers (contract URIs;
 # empty cursors with the default or requested columns; contract MIME types; writes dropped;
 # files never found), DocumentsContract URI helpers, Parcel round trips (ComponentName, Intent
-# with extras, ActivityInfo), PackageItemInfo labels and icons, UrlQuerySanitizer, IntentFilter matching and in-process
+# with extras, ActivityInfo), PackageItemInfo labels and icons, UrlQuerySanitizer, CursorWindow's
+# hidden sCursorWindowSize raised by reflection, IntentFilter matching and in-process
 # broadcasts (normal, ordered with priorities, abort, result receivers, unregister).
 # Add checks here for: providers, resolvers, intents, permissions, resources, assets, files
 # and storage, broadcasts. Synchronous lines log from onCreate in order; the permission result
@@ -65,6 +66,7 @@ D/Content: documents doc=content://com.x.docs/document/root%3Aa%20b id=root:a b 
 D/Content: parcels cn=true null=null intent=true act.X x://y/z [cat.A] flags=10000000 extras=str,7,true selector=act.SEL activity=com.example.content.MainActivity,true,-1 left=0
 D/Content: labels app=Content activity=Content bare=com.example.content icon=true,true logo=null
 D/Content: urlQuery a=2 b=two_words c=_b_ skip=true set=[a, b, c, skip] first=1 u=___ reg=<x>,false unescape=a b/c%zz
+D/Content: cursorWindow before=false after=true
 D/Content: permissions result 42 [android.permission.CAMERA, android.permission.RECORD_AUDIO] [0, -1] onMain=true
 D/Content: filter text=true image=-1 action=-3
 D/Content: sent
