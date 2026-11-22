@@ -55,8 +55,8 @@ pub struct Translator<'a> {
     defs: Vec<u32>,
     /// `(class type index, proto index)` of every `<init>` method reference, sorted.
     inits: Vec<(u32, u32)>,
-    /// `(class type index, proto index)` of constructors R8 inlined away from new
-    /// instances, sorted: see `codegen::inlined_inits`.
+    /// `(class type index, proto index)` of constructors R8 inlined away that constructor
+    /// calls still name, sorted: see `codegen::inlined_inits`.
     inlined_inits: Vec<(u32, u32)>,
 }
 

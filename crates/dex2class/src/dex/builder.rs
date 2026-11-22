@@ -1,4 +1,4 @@
-//! Test-only: builds a small [`Dex`] by hand, interning strings and types on first use.
+//! Test-only: builds a small [`Dex`] by hand, interning strings, types and protos on first use.
 
 use super::{Dex, FieldRef, MethodRef, Proto};
 
@@ -34,10 +34,17 @@ impl DexBuilder {
             return_type: self.t(ret),
             params: params.iter().map(|p| self.t(p)).collect(),
         };
-        self.0.protos.push(p);
+        let protos = &mut self.0.protos;
+        let proto = match protos.iter().position(|x| *x == p) {
+            Some(i) => i as u32,
+            None => {
+                protos.push(p);
+                protos.len() as u32 - 1
+            }
+        };
         let r = MethodRef {
             class: self.t(class),
-            proto: self.0.protos.len() as u32 - 1,
+            proto,
             name: self.s(name),
         };
         self.0.methods.push(r);

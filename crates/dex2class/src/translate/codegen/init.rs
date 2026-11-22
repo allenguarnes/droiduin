@@ -9,7 +9,7 @@
 //! superclass) instead ([`init_owner`]), and the class gets forwarding constructors
 //! ([`Translator::forwarding_inits`]): a class without any constructor one per constructor
 //! the dex calls on its superclass chain, and any class one per constructor proto it lacks
-//! that a new instance of it is initialized with ([`inlined_inits`]).
+//! that a call names it with ([`inlined_inits`]).
 
 use super::{Gen, jtype_of_desc};
 use crate::class::{self, ClassFile, JType, Method as JMethod};
@@ -71,19 +71,44 @@ fn sorted_range(list: &[(u32, u32)], key: u32) -> impl Iterator<Item = u32> + '_
         .map(|&(_, v)| v)
 }
 
-/// `(class type, proto)` pairs, sorted and deduplicated, of constructors R8 inlined away:
-/// `new-instance C` initialized by `invoke-direct X.<init>` with `X != C`, or `this` in a
-/// constructor of `D` initialized by `X.<init>` beyond `D`'s superclass `C`. The JVM call
-/// names `C` ([`init_owner`]), so `C` needs a constructor with that proto, and so does each
-/// class between `C` and `X` that this dex defines (each forwards to its direct superclass).
-/// A linear scan per method: the receiver is the register the last `new-instance` into it
-/// wrote, or the constructor's `this` register, which is how d8 and R8 emit them.
+/// `(class type, proto)` pairs, sorted and deduplicated, of constructors R8 inlined away.
+/// A constructor call `X.<init>` names on the JVM ([`init_owner`]) the instantiated class
+/// `C` of a `new-instance`, or, on `this` in a constructor of `D`, `D` itself for a
+/// `this(...)` call and else `D`'s superclass `C`. When `C` is defined in this dex and lacks
+/// the proto (R8 removed it: `X` is an ancestor, or `X == C` and the call resolves only on an
+/// ancestor), `C` needs a constructor with it, and so does each class above `C` that this dex
+/// defines, up to `X` or the first one declaring it (each forwards to its direct superclass).
+/// A linear scan per method, without control flow: the receiver may be any `new-instance`
+/// into its register in the method, or the constructor's `this` register, which is how d8
+/// and R8 emit them; candidates whose class is not the called class or below it are
+/// skipped. Branches may initialize one new instance on several paths, or reuse its
+/// register for another one on a path that never reaches the call.
 pub(crate) fn inlined_inits<'d>(
     dex: &'d Dex,
     def_of: impl Fn(u32) -> Option<&'d ClassDef>,
 ) -> Vec<(u32, u32)> {
+    let declares = |def: &ClassDef, proto: u32| {
+        def.direct_methods.iter().any(|m| {
+            let m = dex.methods[m.method as usize];
+            m.proto == proto && dex.strings[m.name as usize] == b"<init>"
+        })
+    };
+    // Whether `ty` is `ancestor` or a subclass of it, as far as this dex tells.
+    let extends = |mut ty: u32, ancestor: u32| {
+        for _ in 0..=dex.classes.len() {
+            if ty == ancestor {
+                return true;
+            }
+            match def_of(ty).and_then(|d| d.superclass) {
+                Some(t) => ty = t,
+                None => return false,
+            }
+        }
+        false
+    };
     let mut out = Vec::new();
-    let mut news: Vec<(u16, u32)> = Vec::new();
+    // `(register, class, whether it is the constructor's this)`, deduplicated.
+    let mut news: Vec<(u16, u32, bool)> = Vec::new();
     for def in &dex.classes {
         for m in def.direct_methods.iter().chain(&def.virtual_methods) {
             let Some(code) = &m.code else { continue };
@@ -93,42 +118,49 @@ pub(crate) fn inlined_inits<'d>(
                 && dex.strings[name as usize] == b"<init>"
                 && let Some(sup) = def.superclass
             {
-                // A `this(...)` call names the class itself: skipped like `C.<init>`.
-                news.push((code.registers - code.ins, sup));
+                news.push((code.registers - code.ins, sup, true));
             }
             for u in insn_units(&code.insns) {
                 let (op, recv) = match u[0] & 0xff {
                     0x22 => {
-                        let reg = u[0] >> 8;
-                        news.retain(|&(r, _)| r != reg);
-                        news.push((reg, u[1] as u32));
+                        let new = (u[0] >> 8, u[1] as u32, false);
+                        if !news.contains(&new) {
+                            news.push(new);
+                        }
                         continue;
                     }
                     0x70 if u[0] >> 12 > 0 => (u[1], u[2] & 0xf),
                     0x76 if u[0] >> 8 > 0 => (u[1], u[2]),
                     _ => continue,
                 };
-                let Some(i) = news.iter().position(|&(r, _)| r == recv) else {
-                    continue;
-                };
-                let class = news.swap_remove(i).1;
                 let callee = dex.methods[op as usize];
-                if callee.class == class
-                    || callee.class == def.ty
-                    || dex.strings[callee.name as usize] != b"<init>"
-                {
+                if dex.strings[callee.name as usize] != b"<init>" {
                     continue;
                 }
-                out.push((class, callee.proto));
-                // Classes in between forward to their direct superclass too.
-                let mut ty = def_of(class).and_then(|d| d.superclass);
-                for _ in 0..dex.classes.len() {
-                    match ty {
-                        Some(t) if t != callee.class && def_of(t).is_some() => {
-                            out.push((t, callee.proto));
-                            ty = def_of(t).and_then(|d| d.superclass);
+                for &(_, class, this) in news.iter().filter(|n| n.0 == recv) {
+                    // A `this(...)` call names the class itself.
+                    let owner = if this && callee.class == def.ty {
+                        def.ty
+                    } else {
+                        class
+                    };
+                    let Some(owner_def) = def_of(owner) else {
+                        continue;
+                    };
+                    if !extends(owner, callee.class) || declares(owner_def, callee.proto) {
+                        continue;
+                    }
+                    out.push((owner, callee.proto));
+                    // Classes above forward to their direct superclass too.
+                    let mut ty = owner_def.superclass;
+                    for _ in 0..dex.classes.len() {
+                        match ty.filter(|&t| t != callee.class).and_then(&def_of) {
+                            Some(d) if !declares(d, callee.proto) => {
+                                out.push((d.ty, callee.proto));
+                                ty = d.superclass;
+                            }
+                            _ => break,
                         }
-                        _ => break,
                     }
                 }
             }
@@ -273,6 +305,93 @@ mod tests {
         // F's `this` call names G, which lacks ()V; F itself needs none.
         assert_eq!(t.forwarding_inits(&dex.classes[4]), [void]);
         assert_eq!(t.forwarding_inits(&dex.classes[5]), []);
+        for i in 0..dex.classes.len() {
+            t.translate_class(i).unwrap();
+        }
+    }
+
+    #[test]
+    fn calls_resolving_on_an_ancestor_get_forwarding_ones() {
+        let mut b = DexBuilder::default();
+        let p_void = b.method("LP;", "<init>", &[], "V");
+        let p_int = b.method("LP;", "<init>", &["I"], "V");
+        let int = b.0.methods[p_int as usize].proto;
+        let q_void = b.method("LQ;", "<init>", &[], "V");
+        let r_void = b.method("LR;", "<init>", &[], "V");
+        let r_int = b.method("LR;", "<init>", &["I"], "V");
+        let s_void = b.method("LS;", "<init>", &[], "V");
+        let s_int = b.method("LS;", "<init>", &["I"], "V");
+        let error_init = b.method("Ljava/lang/Error;", "<init>", &[], "V");
+        let main = b.method("LMain;", "m", &[], "V");
+        let (q, r, error) = (b.t("LQ;"), b.t("LR;"), b.t("Ljava/lang/Error;"));
+        let code = |registers, ins, insns| Code {
+            registers,
+            ins,
+            outs: 2,
+            insns,
+            tries: Vec::new(),
+        };
+        let insns = vec![
+            0x0022,
+            q as u16, // new-instance v0, Q
+            0x0112,   // const/4 v1, 0
+            0x0138,
+            6, // if-eqz v1, +6
+            0x1070,
+            q_void as u16,
+            0x0000, // invoke-direct {v0}, Q.<init>()V: its own
+            0x000e, // return-void
+            0x0222,
+            r as u16, // new-instance v2, R
+            0x2070,
+            r_int as u16,
+            0x0012, // invoke-direct {v2, v1}, R.<init>(I)V: R lacks it
+            0x0138,
+            8, // if-eqz v1, +8
+            0x0022,
+            error as u16, // new-instance v0, Error: reuses v0 on a path that throws
+            0x1070,
+            error_init as u16,
+            0x0000, // invoke-direct {v0}, Error.<init>()V
+            0x0027, // throw v0
+            0x2070,
+            p_int as u16,
+            0x0010, // invoke-direct {v0, v1}, P.<init>(I)V: on the Q, skipping Q
+            0x000e, // return-void
+        ];
+        let mut main_def = class(&mut b, "LMain;", "Ljava/lang/Object;", None);
+        main_def.direct_methods.push(Method {
+            method: main,
+            access: access::STATIC,
+            code: Some(code(3, 0, insns)),
+            ..Method::default()
+        });
+        let mut p_def = class(&mut b, "LP;", "Ljava/lang/Object;", Some(p_void));
+        p_def.direct_methods.push(Method {
+            method: p_int,
+            ..Method::default()
+        });
+        // S() { this(0); } though S lacks (I).
+        let s_insns = vec![0x0012, 0x2070, s_int as u16, 0x0001, 0x000e];
+        let mut s_def = class(&mut b, "LS;", "LP;", None);
+        s_def.direct_methods.push(Method {
+            method: s_void,
+            code: Some(code(2, 1, s_insns)),
+            ..Method::default()
+        });
+        b.0.classes = vec![
+            main_def,
+            p_def,
+            class(&mut b, "LQ;", "LP;", Some(q_void)),
+            class(&mut b, "LR;", "LQ;", Some(r_void)),
+            s_def,
+        ];
+        let dex = b.0;
+        let t = Translator::new(&dex, &NoClassInfo);
+        assert_eq!(t.forwarding_inits(&dex.classes[1]), [], "P");
+        for (i, name) in [(2, "Q"), (3, "R"), (4, "S")] {
+            assert_eq!(t.forwarding_inits(&dex.classes[i]), [int], "{name}");
+        }
         for i in 0..dex.classes.len() {
             t.translate_class(i).unwrap();
         }
