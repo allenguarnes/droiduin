@@ -1,0 +1,16 @@
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <boolean name="b" value="true" />
+    <set name="eset" />
+    <string name="s">plain</string>
+    <set name="set">
+        <string>x</string>
+        <string>y&amp;z</string>
+    </set>
+    <string name="mid&#10;line">a&#10;b</string>
+    <string name="esc&lt;&amp;&gt;&quot;'">a&lt;b&gt;&amp;c&quot;d'e&#9;f&#13;g&#1;h é 漢 😀</string>
+    <float name="f" value="1.5E-7" />
+    <int name="i" value="-42" />
+    <long name="l" value="1099511627776" />
+    <string name="empty"></string>
+</map>

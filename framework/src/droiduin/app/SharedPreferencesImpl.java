@@ -8,9 +8,6 @@ import android.util.Log;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStreamWriter;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -24,11 +21,6 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-
-import javax.xml.stream.XMLInputFactory;
-import javax.xml.stream.XMLStreamConstants;
-import javax.xml.stream.XMLStreamException;
-import javax.xml.stream.XMLStreamReader;
 
 /**
  * {@link SharedPreferences} backed by {@code <data>/shared_prefs/<name>.xml}, in the file
@@ -85,9 +77,9 @@ final class SharedPreferencesImpl implements SharedPreferences {
     private void load() {
         Map<String, Object> map = new HashMap<>();
         if (mFile.isFile()) {
-            try (InputStream in = Files.newInputStream(mFile.toPath())) {
-                map = readMap(in);
-            } catch (IOException | XMLStreamException | RuntimeException e) {
+            try {
+                map = readMap(Files.readString(mFile.toPath()));
+            } catch (IOException | RuntimeException e) {
                 Log.w(TAG, "Cannot read " + mFile + ": " + e);
             }
         }
@@ -344,10 +336,10 @@ final class SharedPreferencesImpl implements SharedPreferences {
         File tmp = new File(dir, mFile.getName() + ".tmp");
         try {
             Files.createDirectories(dir.toPath());
-            try (FileOutputStream out = new FileOutputStream(tmp);
-                    Writer w = new OutputStreamWriter(out, StandardCharsets.UTF_8)) {
-                writeMap(snapshot, w);
-                w.flush();
+            StringBuilder xml = new StringBuilder(256);
+            writeMap(snapshot, xml);
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(xml.toString().getBytes(StandardCharsets.UTF_8));
                 out.getFD().sync();
             }
             Files.move(tmp.toPath(), mFile.toPath(), StandardCopyOption.REPLACE_EXISTING,
@@ -392,20 +384,18 @@ final class SharedPreferencesImpl implements SharedPreferences {
 
     // --- XmlUtils map format ---
 
-    static Map<String, Object> readMap(InputStream in) throws XMLStreamException {
-        XMLInputFactory factory = XMLInputFactory.newFactory();
-        factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
-        XMLStreamReader r = factory.createXMLStreamReader(in, "UTF-8");
+    static Map<String, Object> readMap(String xml) {
+        MapReader r = new MapReader(xml);
         Map<String, Object> map = new HashMap<>();
-        while (r.hasNext()) {
-            if (r.next() != XMLStreamConstants.START_ELEMENT || r.getLocalName().equals("map")) {
+        int event;
+        while ((event = r.next()) != MapReader.EOF) {
+            if (event != MapReader.START || r.name.equals("map")) {
                 continue;
             }
-            String tag = r.getLocalName();
-            String name = r.getAttributeValue(null, "name");
-            String value = r.getAttributeValue(null, "value");
-            Object v = switch (tag) {
-                case "string" -> r.getElementText();
+            String name = r.attr("name");
+            String value = r.attr("value");
+            Object v = switch (r.name) {
+                case "string" -> r.text();
                 case "int" -> Integer.parseInt(value);
                 case "long" -> Long.parseLong(value);
                 case "float" -> Float.parseFloat(value);
@@ -420,66 +410,270 @@ final class SharedPreferencesImpl implements SharedPreferences {
         return map;
     }
 
-    private static Set<String> readSet(XMLStreamReader r) throws XMLStreamException {
+    private static Set<String> readSet(MapReader r) {
         Set<String> set = new HashSet<>();
-        while (r.hasNext()) {
-            int event = r.next();
-            if (event == XMLStreamConstants.START_ELEMENT && r.getLocalName().equals("string")) {
-                set.add(r.getElementText());
-            } else if (event == XMLStreamConstants.END_ELEMENT
-                    && r.getLocalName().equals("set")) {
+        if (r.selfClosing) {
+            return set;
+        }
+        int event;
+        while ((event = r.next()) != MapReader.EOF) {
+            if (event == MapReader.START && r.name.equals("string")) {
+                set.add(r.text());
+            } else if (event == MapReader.START && r.name.equals("null")) {
+                set.add(null);
+            } else if (event == MapReader.END && r.name.equals("set")) {
                 break;
             }
         }
         return set;
     }
 
-    static void writeMap(Map<String, Object> map, Writer w) throws IOException {
-        w.write("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n");
+    /**
+     * Writes {@code map} byte for byte as Android's {@code XmlUtils.writeMapXml} (its
+     * {@code FastXmlSerializer} with indentation) does, entries in map order. One difference:
+     * Android indents the end tag of a string ending in a newline, which adds spaces to the
+     * value when read back; this writes the value unchanged.
+     */
+    static void writeMap(Map<String, Object> map, StringBuilder b) {
+        b.append("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n");
+        if (map.isEmpty()) {
+            b.append("<map />\n");
+            return;
+        }
+        b.append("<map>\n");
         for (Map.Entry<String, Object> e : map.entrySet()) {
-            String name = escape(e.getKey());
             Object v = e.getValue();
+            String tag = v instanceof String ? "string" : v instanceof Set ? "set"
+                    : v instanceof Integer ? "int" : v instanceof Long ? "long"
+                    : v instanceof Float ? "float" : "boolean";
+            b.append("    <").append(tag).append(" name=\"");
+            escape(e.getKey(), b);
+            b.append('"');
             if (v instanceof String s) {
-                w.write("    <string name=\"" + name + "\">" + escape(s) + "</string>\n");
+                b.append('>');
+                escape(s, b);
+                b.append("</string>\n");
             } else if (v instanceof Set<?> set) {
-                w.write("    <set name=\"" + name + "\">\n");
-                for (Object s : set) {
-                    w.write("        <string>" + escape((String) s) + "</string>\n");
+                if (set.isEmpty()) {
+                    b.append(" />\n");
+                    continue;
                 }
-                w.write("    </set>\n");
+                b.append(">\n");
+                for (Object s : set) {
+                    if (s == null) {
+                        b.append("        <null />\n");
+                    } else {
+                        b.append("        <string>");
+                        escape((String) s, b);
+                        b.append("</string>\n");
+                    }
+                }
+                b.append("    </set>\n");
             } else {
-                String tag = v instanceof Integer ? "int" : v instanceof Long ? "long"
-                        : v instanceof Float ? "float" : "boolean";
-                w.write("    <" + tag + " name=\"" + name + "\" value=\"" + v + "\" />\n");
+                b.append(" value=\"").append(v).append("\" />\n");
             }
         }
-        w.write("</map>\n");
+        b.append("</map>\n");
     }
 
-    private static String escape(String s) {
-        StringBuilder b = null;
+    /** FastXmlSerializer's escapes: control characters as numeric references, and {@code "&<>}. */
+    private static void escape(String s, StringBuilder b) {
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            String rep = switch (c) {
-                case '&' -> "&amp;";
-                case '<' -> "&lt;";
-                case '>' -> "&gt;";
-                case '"' -> "&quot;";
-                case '\n' -> "&#10;";
-                case '\r' -> "&#13;";
-                default -> null;
-            };
-            if (rep != null && b == null) {
-                b = new StringBuilder(s.length() + 16).append(s, 0, i);
-            }
-            if (b != null) {
-                if (rep != null) {
-                    b.append(rep);
-                } else {
-                    b.append(c);
+            switch (c) {
+                case '"' -> b.append("&quot;");
+                case '&' -> b.append("&amp;");
+                case '<' -> b.append("&lt;");
+                case '>' -> b.append("&gt;");
+                default -> {
+                    if (c < 32) {
+                        b.append("&#").append((int) c).append(';');
+                    } else {
+                        b.append(c);
+                    }
                 }
             }
         }
-        return b == null ? s : b.toString();
+    }
+
+    /**
+     * A minimal XML reader, enough for preference files: elements, attributes, text, the five
+     * predefined entities, character references, CDATA; skips declarations, comments and
+     * processing instructions. The JDK's StAX parser costs ~10 ms of class loading at the
+     * first preference read. Malformed input throws {@link IllegalArgumentException}.
+     */
+    static final class MapReader {
+        static final int EOF = 0, START = 1, END = 2, TEXT = 3;
+
+        private final String mXml;
+        private int mPos;
+        private boolean mPendingEnd;
+        private final ArrayList<String> mAttrs = new ArrayList<>();
+        /** Element name of the last START or END, text of the last TEXT. */
+        String name;
+        String text;
+        /** Whether the last START was an empty-element tag; its END follows. */
+        boolean selfClosing;
+
+        MapReader(String xml) {
+            mXml = xml;
+        }
+
+        String attr(String key) {
+            for (int i = 0; i < mAttrs.size(); i += 2) {
+                if (mAttrs.get(i).equals(key)) {
+                    return mAttrs.get(i + 1);
+                }
+            }
+            return null;
+        }
+
+        /** After a START: the element's text content, through its END. */
+        String text() {
+            if (selfClosing) {
+                next();
+                return "";
+            }
+            String tag = name;
+            StringBuilder b = new StringBuilder();
+            int event;
+            while ((event = next()) != EOF && !(event == END && name.equals(tag))) {
+                if (event == TEXT) {
+                    b.append(text);
+                }
+            }
+            return b.toString();
+        }
+
+        int next() {
+            if (mPendingEnd) {
+                mPendingEnd = false;
+                selfClosing = false;
+                return END;
+            }
+            String x = mXml;
+            while (mPos < x.length()) {
+                if (x.charAt(mPos) != '<') {
+                    int end = x.indexOf('<', mPos);
+                    end = end < 0 ? x.length() : end;
+                    text = decode(mPos, end);
+                    mPos = end;
+                    return TEXT;
+                }
+                if (x.startsWith("<!--", mPos)) {
+                    mPos = find("-->", mPos) + 3;
+                } else if (x.startsWith("<![CDATA[", mPos)) {
+                    int end = find("]]>", mPos);
+                    text = x.substring(mPos + 9, end);
+                    mPos = end + 3;
+                    return TEXT;
+                } else if (x.startsWith("<?", mPos)) {
+                    mPos = find("?>", mPos) + 2;
+                } else if (x.startsWith("<!", mPos)) {
+                    mPos = find(">", mPos) + 1;
+                } else if (x.startsWith("</", mPos)) {
+                    int end = find(">", mPos);
+                    name = x.substring(mPos + 2, end).trim();
+                    mPos = end + 1;
+                    return END;
+                } else {
+                    return startTag();
+                }
+            }
+            return EOF;
+        }
+
+        private int startTag() {
+            String x = mXml;
+            int start = ++mPos;
+            while (mPos < x.length() && !isNameEnd(x.charAt(mPos))) {
+                mPos++;
+            }
+            name = x.substring(start, mPos);
+            mAttrs.clear();
+            while (true) {
+                while (mPos < x.length() && Character.isWhitespace(x.charAt(mPos))) {
+                    mPos++;
+                }
+                if (mPos >= x.length()) {
+                    throw new IllegalArgumentException("unterminated <" + name + ">");
+                }
+                char c = x.charAt(mPos);
+                if (c == '>' || x.startsWith("/>", mPos)) {
+                    selfClosing = c == '/';
+                    mPendingEnd = selfClosing;
+                    mPos += selfClosing ? 2 : 1;
+                    return START;
+                }
+                int keyStart = mPos;
+                while (mPos < x.length() && x.charAt(mPos) != '='
+                        && !isNameEnd(x.charAt(mPos))) {
+                    mPos++;
+                }
+                String key = x.substring(keyStart, mPos);
+                mPos = x.indexOf('=', mPos) + 1;
+                while (mPos > 0 && mPos < x.length() && Character.isWhitespace(x.charAt(mPos))) {
+                    mPos++;
+                }
+                if (mPos <= 0 || mPos >= x.length()) {
+                    throw new IllegalArgumentException("bad attribute in <" + name + ">");
+                }
+                char quote = x.charAt(mPos);
+                int end = find(String.valueOf(quote), mPos + 1);
+                mAttrs.add(key);
+                mAttrs.add(decode(mPos + 1, end));
+                mPos = end + 1;
+            }
+        }
+
+        private static boolean isNameEnd(char c) {
+            return c == '>' || c == '/' || Character.isWhitespace(c);
+        }
+
+        private int find(String s, int from) {
+            int i = mXml.indexOf(s, from);
+            if (i < 0) {
+                throw new IllegalArgumentException("missing " + s + " after " + from);
+            }
+            return i;
+        }
+
+        /** {@code mXml[start, end)} with entity and character references replaced. */
+        private String decode(int start, int end) {
+            String x = mXml;
+            int amp = x.indexOf('&', start);
+            if (amp < 0 || amp >= end) {
+                return x.substring(start, end);
+            }
+            StringBuilder b = new StringBuilder(end - start);
+            int i = start;
+            while (i < end) {
+                char c = x.charAt(i);
+                int semi;
+                if (c != '&' || (semi = x.indexOf(';', i)) < 0 || semi >= end) {
+                    b.append(c);
+                    i++;
+                    continue;
+                }
+                String ref = x.substring(i + 1, semi);
+                switch (ref) {
+                    case "amp" -> b.append('&');
+                    case "lt" -> b.append('<');
+                    case "gt" -> b.append('>');
+                    case "quot" -> b.append('"');
+                    case "apos" -> b.append('\'');
+                    default -> {
+                        if (!ref.startsWith("#")) {
+                            throw new IllegalArgumentException("unknown entity &" + ref + ";");
+                        }
+                        b.appendCodePoint(ref.startsWith("#x")
+                                ? Integer.parseInt(ref, 2, ref.length(), 16)
+                                : Integer.parseInt(ref, 1, ref.length(), 10));
+                    }
+                }
+                i = semi + 1;
+            }
+            return b.toString();
+        }
     }
 }
