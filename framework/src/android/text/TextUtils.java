@@ -34,7 +34,23 @@ public class TextUtils {
     public static final int CAP_MODE_CHARACTERS = 4096;
     public static final int CAP_MODE_SENTENCES = 16384;
     public static final int CAP_MODE_WORDS = 8192;
-    public static final android.os.Parcelable.Creator<java.lang.CharSequence> CHAR_SEQUENCE_CREATOR = null;
+    public static final android.os.Parcelable.Creator<java.lang.CharSequence> CHAR_SEQUENCE_CREATOR =
+            new android.os.Parcelable.Creator<CharSequence>() {
+                @Override
+                public CharSequence createFromParcel(android.os.Parcel p) {
+                    int kind = p.readInt();
+                    String string = p.readString();
+                    if (string == null || kind == 1) {
+                        return string;
+                    }
+                    throw new IllegalStateException("spanned CharSequence in parcel");
+                }
+
+                @Override
+                public CharSequence[] newArray(int size) {
+                    return new CharSequence[size];
+                }
+            };
     public static final int SAFE_STRING_FLAG_FIRST_LINE = 4;
     public static final int SAFE_STRING_FLAG_SINGLE_LINE = 2;
     public static final int SAFE_STRING_FLAG_TRIM = 1;
@@ -547,8 +563,14 @@ public class TextUtils {
 
         return ret;
     }
+    /**
+     * Flattens a CharSequence into a Parcel. ponytail: always the plain-string form (kind 1),
+     * spans are dropped; write ParcelableSpans (kind 0) when an app needs styled text to
+     * survive saved state.
+     */
     public static void writeToParcel(CharSequence p0, android.os.Parcel p1, int p2) {
-        throw new droiduin.NotImplemented("android.text.TextUtils#writeToParcel(java.lang.CharSequence,android.os.Parcel,int)");
+        p1.writeInt(1);
+        p1.writeString(p0 != null ? p0.toString() : null);
     }
     private static final Object sLock = new Object();
     private static char[] sTemp = null;
