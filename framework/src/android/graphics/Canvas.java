@@ -1275,12 +1275,14 @@ public class Canvas {
     public android.graphics.DrawFilter getDrawFilter() {
         return mDrawFilter;
     }
+    /** AOSP's software canvas limit (Skia's), for every canvas here. */
     public int getMaximumBitmapHeight() {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#getMaximumBitmapHeight()");
+        return MAXIMUM_BITMAP_SIZE;
     }
     public int getMaximumBitmapWidth() {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#getMaximumBitmapWidth()");
+        return MAXIMUM_BITMAP_SIZE;
     }
+    private static final int MAXIMUM_BITMAP_SIZE = 32766;
     /** Stored only: paint flag overrides of a draw filter are not applied. */
     public void setDrawFilter(android.graphics.DrawFilter p0) {
         mDrawFilter = p0;
