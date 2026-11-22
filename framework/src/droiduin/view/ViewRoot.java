@@ -383,6 +383,8 @@ public final class ViewRoot implements ViewParent {
             return;
         }
         mAttachInfo.drawingTime = SystemClock.uptimeMillis();
+        droiduin.graphics.ShadowLight.beginFrame(mView.getContext(), mWidth,
+                mAttachInfo.windowTop);
         final Canvas canvas = sink.begin(mWidth, mHeight);
         try {
             mView.draw(canvas);

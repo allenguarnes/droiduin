@@ -15,20 +15,24 @@
 //! clips, alpha layer: ordinary ops) in the drawing list's context, then the node's list with
 //! its own object table and paint slots, nested up to [`MAX_DEPTH`].
 //!
-//! `DRAW_SHADOW` is a view's elevation shadow: `SkShadowUtils::DrawShadow` with the light in
-//! device space, as hwui's `EndReorderBarrierDrawable::drawShadow`.
+//! `DRAW_SHADOW` is a view's or render node's elevation shadow: `SkShadowUtils::DrawShadow`
+//! with the light in device space, as hwui's `EndReorderBarrierDrawable::drawShadow`. A node's
+//! shadow (in its prologue) is drawn only when the node is drawn in a reorder section.
+//!
+//! `SAVE_LAYER_EFFECT` is a render effect or compositing-layer paint: a layer composited with
+//! an alpha, blend mode and color filter through an image filter tree (`RenderEffect`).
 
 use std::cell::RefCell;
 use std::fmt;
 
-use skia_safe::canvas::{PointMode, SaveLayerRec, SrcRectConstraint, lattice::Lattice};
-use skia_safe::gradient::{Colors, Gradient, Interpolation, shaders};
+use skia_safe::canvas::{lattice::Lattice, PointMode, SaveLayerRec, SrcRectConstraint};
+use skia_safe::gradient::{shaders, Colors, Gradient, Interpolation};
 use skia_safe::image_filters;
 use skia_safe::utils::shadow_utils::{self, ShadowFlags};
 use skia_safe::{
-    BlendMode, Canvas, ClipOp, Color, Color4f, ColorFilter, FilterMode, Font, Image, ImageFilter,
-    M44, Matrix, MipmapMode, Paint, PaintCap, PaintJoin, PaintStyle, Path, PathBuilder,
-    PathFillType, Point, Point3, RRect, Rect, SamplingOptions, Shader, TileMode, color_filters,
+    color_filters, BlendMode, Canvas, ClipOp, Color, Color4f, ColorFilter, FilterMode, Font, Image,
+    ImageFilter, Matrix, MipmapMode, Paint, PaintCap, PaintJoin, PaintStyle, Path, PathBuilder,
+    PathFillType, Point, Point3, RRect, Rect, SamplingOptions, Shader, TileMode, M44,
 };
 
 use super::text::{self, FontKey, Style};
@@ -69,7 +73,11 @@ mod op {
     pub const DRAW_IMAGE_LATTICE: u8 = 27;
     pub const DRAW_RENDER_NODE: u8 = 28;
     pub const DRAW_SHADOW: u8 = 29;
+    pub const SAVE_LAYER_EFFECT: u8 = 30;
 }
+
+/// Render effect nesting limit (`RenderEffect` chains); deeper records are malformed.
+const MAX_EFFECT_DEPTH: u32 = 16;
 
 /// `Paint.FILTER_BITMAP_FLAG`.
 const FILTER_BITMAP_FLAG: i32 = 2;
@@ -304,6 +312,8 @@ struct Replayer {
     /// The paint of image ops recorded without one.
     plain: Paint,
     units: Vec<u16>,
+    /// Whether the node whose prologue is being replayed is drawn in a reorder section.
+    z_section: bool,
 }
 
 impl Default for Replayer {
@@ -317,6 +327,7 @@ impl Default for Replayer {
             divs: Vec::new(),
             plain: Paint::default(),
             units: Vec::new(),
+            z_section: false,
         }
     }
 }
@@ -386,6 +397,7 @@ impl Replayer {
         frame: &[List],
         list: &List,
         target: i32,
+        z_section: bool,
         canvas: &Canvas,
         initial: &M44,
     ) -> R<()> {
@@ -405,9 +417,11 @@ impl Replayer {
             pos: 0,
         };
         let mut result = Ok(());
+        self.z_section = z_section;
         while result.is_ok() && rd.pos < node.prologue.len() {
             result = self.op(&mut rd, frame, list, canvas, save, initial);
         }
+        self.z_section = false;
         if result.is_ok() {
             self.depth += 1;
             if self.scopes.len() == self.depth {
@@ -653,9 +667,27 @@ impl Replayer {
             }
             op::DRAW_RENDER_NODE => {
                 let target = pick(list.nodes, rd.i()?)?;
-                self.draw_node(frame, list, target, canvas, initial)?;
+                self.draw_node(frame, list, target, arg == 1, canvas, initial)?;
             }
-            op::DRAW_SHADOW => draw_shadow(rd, canvas)?,
+            op::DRAW_SHADOW => draw_shadow(rd, canvas, arg == 0 || self.z_section)?,
+            op::SAVE_LAYER_EFFECT => {
+                let bounds = rd.rect()?;
+                let alpha = rd.i()?;
+                if !(0..=255).contains(&alpha) {
+                    return Err(Bad);
+                }
+                let mut paint = Paint::default();
+                paint.set_alpha(alpha as u8);
+                match rd.i()? {
+                    0 => {}
+                    b => {
+                        paint.set_blend_mode(pick(&BLEND_MODES, b - 1)?);
+                    }
+                }
+                paint.set_color_filter(read_color_filter(rd)?);
+                paint.set_image_filter(read_effect(rd, 0)?);
+                canvas.save_layer(&SaveLayerRec::default().bounds(&bounds).paint(&paint));
+            }
             _ => return Err(Bad),
         }
         Ok(())
@@ -818,7 +850,8 @@ fn read_shadow(rd: &mut Reader) -> R<Option<ImageFilter>> {
 /// `DRAW_SHADOW`: the ambient and spot shadow of an outline at height `z` under a light in
 /// device space, as hwui draws elevation shadows (`SkShadowUtils::DrawShadow`, analytic for
 /// round rects).
-fn draw_shadow(rd: &mut Reader, canvas: &Canvas) -> R<()> {
+/// Not drawn (read only) unless `draw`.
+fn draw_shadow(rd: &mut Reader, canvas: &Canvas, draw: bool) -> R<()> {
     let light = Point3::new(rd.f()?, rd.f()?, rd.f()?);
     let light_radius = rd.f()?;
     let z = rd.f()?;
@@ -838,6 +871,9 @@ fn draw_shadow(rd: &mut Reader, canvas: &Canvas) -> R<()> {
         1 => read_path(rd)?,
         _ => return Err(Bad),
     };
+    if !draw {
+        return Ok(());
+    }
     shadow_utils::draw_shadow(
         canvas,
         &path,
@@ -849,6 +885,63 @@ fn draw_shadow(rd: &mut Reader, canvas: &Canvas) -> R<()> {
         flags,
     );
     Ok(())
+}
+
+/// Decodes an effect record (`RenderEffect.write`) into an image filter; `None` is the layer's
+/// own content. Blur radii convert to sigma as hwui does.
+fn read_effect(rd: &mut Reader, depth: u32) -> R<Option<ImageFilter>> {
+    if depth > MAX_EFFECT_DEPTH {
+        return Err(Bad);
+    }
+    match rd.i()? {
+        0 => Ok(None),
+        1 => {
+            let (rx, ry) = (rd.f()?, rd.f()?);
+            let tile = pick(
+                &[
+                    TileMode::Clamp,
+                    TileMode::Repeat,
+                    TileMode::Mirror,
+                    TileMode::Decal,
+                ],
+                rd.i()?,
+            )?;
+            let input = read_effect(rd, depth + 1)?;
+            if !(rx >= 0.0 && ry >= 0.0 && rx.is_finite() && ry.is_finite()) {
+                return Err(Bad);
+            }
+            let sigma = |r: f32| if r > 0.0 { 0.57735 * r + 0.5 } else { 0.0 };
+            Ok(image_filters::blur(
+                (sigma(rx), sigma(ry)),
+                tile,
+                input,
+                None,
+            ))
+        }
+        2 => {
+            let offset = rd.point()?;
+            let input = read_effect(rd, depth + 1)?;
+            Ok(image_filters::offset(offset, input, None))
+        }
+        3 => {
+            let filter = read_color_filter(rd)?;
+            let input = read_effect(rd, depth + 1)?;
+            Ok(match filter {
+                Some(f) => image_filters::color_filter(f, input, None),
+                None => input,
+            })
+        }
+        4 => {
+            let outer = read_effect(rd, depth + 1)?;
+            let inner = read_effect(rd, depth + 1)?;
+            Ok(match (outer, inner) {
+                (Some(o), Some(i)) => image_filters::compose(o, i),
+                (o, i) => o.or(i),
+            })
+        }
+        5 => read_effect(rd, depth + 1),
+        _ => Err(Bad),
+    }
 }
 
 fn clip_op(rd: &mut Reader) -> R<ClipOp> {
@@ -1090,6 +1183,77 @@ mod tests {
     }
 
     /// Replays `frame` onto a 64x64 surface; returns the result and ARGB pixels.
+    #[test]
+    fn draws_node_shadows_only_in_reorder_sections() {
+        // Root: white; draws node 0 outside a reorder section at x 0, inside one at x 32.
+        let mut root = Ops::default();
+        root.op(op::DRAW_COLOR, 0).i(0xFFFFFFFFu32 as i32).i(3);
+        root.op(op::DRAW_RENDER_NODE, 0).i(0);
+        root.op(op::TRANSLATE, 0).f(32.0).f(0.0);
+        root.op(op::DRAW_RENDER_NODE, 1).i(0);
+        // Node: draws nothing; its prologue casts the shadow of a 16x16 square at z 8.
+        let node = Ops::default();
+        let mut prologue = Ops::default();
+        prologue.op(op::TRANSLATE, 0).f(8.0).f(16.0);
+        prologue
+            .op(op::DRAW_SHADOW, 1)
+            .f(32.0)
+            .f(-64.0)
+            .f(200.0)
+            .f(100.0)
+            .f(8.0);
+        prologue.i(0x40000000).i(0x80000000u32 as i32).i(1).i(0);
+        prologue.f(0.0).f(0.0).f(16.0).f(16.0).f(0.0);
+        let none = Ops::default();
+        let (root_refs, node_refs) = ([1], []);
+        let frame = [
+            list(&root, &root_refs, &none),
+            list(&node, &node_refs, &prologue),
+        ];
+        let (r, px) = render_frame(&frame);
+        assert_eq!(r, Ok(()));
+        let red = |x: usize, y: usize| px[y * 64 + x] >> 16 & 0xff;
+        assert_eq!(red(16, 34), 0xff, "no shadow outside a reorder section");
+        assert!(red(48, 34) < 0xff, "shadow in a reorder section");
+    }
+
+    #[test]
+    fn replays_effect_layers() {
+        // A red 8x8 square in a layer blurred by radius 4, offset by 16 and faded to half.
+        let mut o = Ops::default();
+        o.op(op::SAVE_LAYER_EFFECT, 0).f(0.0).f(0.0).f(64.0).f(64.0);
+        o.i(128).i(0).i(0);
+        o.i(4).i(2).f(16.0).f(0.0).i(0); // chain: outer offset (input: content) ...
+        o.i(1).f(4.0).f(4.0).i(3).i(0); // ... of an inner blur, decal edges
+        o.paint(0, 0xFFFF0000, None);
+        o.op(op::DRAW_RECT, 0).f(8.0).f(28.0).f(16.0).f(36.0);
+        o.op(op::RESTORE, 0);
+        let (r, px) = render(&o.0);
+        assert_eq!(r, Ok(()));
+        let at = |x: usize, y: usize| px[y * 64 + x];
+        assert_eq!(at(12, 32), 0, "moved right by the offset");
+        let center = at(28, 32);
+        assert!(
+            center >> 24 > 0 && center >> 24 < 0x80,
+            "blurred and faded: {center:08x}"
+        );
+        assert!(at(28, 25) >> 24 > 0, "blur spreads past the square");
+
+        // Effect chains nest at most MAX_EFFECT_DEPTH deep.
+        let mut deep = Ops::default();
+        deep.op(op::SAVE_LAYER_EFFECT, 0)
+            .f(0.0)
+            .f(0.0)
+            .f(8.0)
+            .f(8.0);
+        deep.i(255).i(0).i(0);
+        for _ in 0..=MAX_EFFECT_DEPTH + 1 {
+            deep.i(5);
+        }
+        deep.i(0);
+        assert!(render(&deep.0).0.is_err());
+    }
+
     fn render_frame(frame: &[List]) -> (Result<(), Malformed>, Vec<u32>) {
         let mut s = surfaces::raster_n32_premul((64, 64)).unwrap();
         let r = replay_frame(frame, s.canvas());

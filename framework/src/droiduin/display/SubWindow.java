@@ -52,7 +52,7 @@ public final class SubWindow extends Surface {
     private final int mKind;
     private final String mPackageName;
     private final Runnable mOnClose;
-    private final DisplayList mList = new DisplayList();
+    private final DisplayList mList = DisplayList.forWindow();
     private final Input mInput = new Input();
     private final Handler mHandler = new Handler(Looper.myLooper());
     /** Retries {@link #open} while the parent is not mapped yet. */

@@ -41,6 +41,8 @@ public class Canvas {
     /** Saved states: matrix (9) and clip (4) per level. */
     private float[] mStack = new float[13 * 8];
     private int mSaveCount;
+    private boolean mZEnabled;
+    private DrawFilter mDrawFilter;
     private final float[] mTmp = new float[9];
 
     /** Draws go to {@link #mBitmap} (or nowhere), not into a frame's list. */
@@ -1086,17 +1088,18 @@ public class Canvas {
     public void concat(android.graphics.Matrix44 p0) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#concat(android.graphics.Matrix44)");
     }
+    /** Ends a reorder section ({@link #enableZ}). */
     public void disableZ() {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#disableZ()");
+        mZEnabled = false;
     }
     public void drawBitmapMesh(android.graphics.Bitmap p0, int p1, int p2, float[] p3, int p4, int[] p5, int p6, android.graphics.Paint p7) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#drawBitmapMesh(android.graphics.Bitmap,int,int,float[],int,int[],int,android.graphics.Paint)");
     }
     public void drawColor(long p0) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawColor(long)");
+        drawColor(Color.toArgb(p0), BlendMode.SRC_OVER);
     }
     public void drawColor(long p0, android.graphics.BlendMode p1) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawColor(long,android.graphics.BlendMode)");
+        drawColor(Color.toArgb(p0), p1);
     }
     public void drawDoubleRoundRect(android.graphics.RectF p0, float p1, float p2, android.graphics.RectF p3, float p4, float p5, android.graphics.Paint p6) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#drawDoubleRoundRect(android.graphics.RectF,float,float,android.graphics.RectF,float,float,android.graphics.Paint)");
@@ -1129,10 +1132,49 @@ public class Canvas {
      */
     public void drawRenderNode(RenderNode renderNode) {
         DisplayList dl = mList;
-        dl.op(Op.DRAW_RENDER_NODE, 0, 4);
+        // Arg 1: drawn in a reorder section, so the node casts its shadow.
+        dl.op(Op.DRAW_RENDER_NODE, mZEnabled ? 1 : 0, 4);
         dl.i(dl.node(renderNode));
         drawn();
     }
+
+    /**
+     * Saves a layer over {@code [l, t, r, b]} drawn back through {@code effect} (a view's
+     * render effect): one {@link Op#SAVE_LAYER_EFFECT}.
+     */
+    @Internal
+    public int saveLayerForEffect(float l, float t, float r, float b, RenderEffect effect) {
+        synchronized (mLock) {
+            push();
+            writeEffectLayer(mList, l, t, r, b, null, effect);
+            return mSaveCount - 1;
+        }
+    }
+
+    /**
+     * Appends a {@link Op#SAVE_LAYER_EFFECT}: a layer over {@code [l, t, r, b]} composited
+     * with {@code paint}'s alpha, blend mode and color filter (null: plain) through
+     * {@code effect}'s image filter (null: none).
+     */
+    static void writeEffectLayer(DisplayList dl, float l, float t, float r, float b,
+            Paint paint, RenderEffect effect) {
+        dl.op(Op.SAVE_LAYER_EFFECT, 0, 40);
+        dl.f(l);
+        dl.f(t);
+        dl.f(r);
+        dl.f(b);
+        dl.i(paint != null ? paint.getAlpha() : 255);
+        BlendMode mode = paint != null ? paint.getBlendMode() : null;
+        dl.i(mode != null ? mode.ordinal() + 1 : 0);
+        ColorFilter filter = paint != null ? paint.getColorFilter() : null;
+        if (filter != null) {
+            filter.write(dl);
+        } else {
+            dl.i(0);
+        }
+        RenderEffect.write(effect, dl);
+    }
+
     /**
      * Records the ambient and spot shadow {@code outline} casts at height {@code z} (a view's
      * elevation shadow, hwui {@code EndReorderBarrierDrawable::drawShadow}): one
@@ -1181,11 +1223,16 @@ public class Canvas {
     public void drawVertices(android.graphics.Canvas.VertexMode p0, int p1, float[] p2, int p3, float[] p4, int p5, int[] p6, int p7, short[] p8, int p9, int p10, android.graphics.Paint p11) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#drawVertices(android.graphics.Canvas.VertexMode,int,float[],int,float[],int,int[],int,short[],int,int,android.graphics.Paint)");
     }
+    /**
+     * Starts a reorder section (hwui reorder barrier): render nodes drawn until
+     * {@link #disableZ} cast their elevation shadows. ponytail: they are drawn in call
+     * order, not sorted by Z.
+     */
     public void enableZ() {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#enableZ()");
+        mZEnabled = true;
     }
     public android.graphics.DrawFilter getDrawFilter() {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#getDrawFilter()");
+        return mDrawFilter;
     }
     public int getMaximumBitmapHeight() {
         throw new droiduin.NotImplemented("android.graphics.Canvas#getMaximumBitmapHeight()");
@@ -1193,8 +1240,9 @@ public class Canvas {
     public int getMaximumBitmapWidth() {
         throw new droiduin.NotImplemented("android.graphics.Canvas#getMaximumBitmapWidth()");
     }
+    /** Stored only: paint flag overrides of a draw filter are not applied. */
     public void setDrawFilter(android.graphics.DrawFilter p0) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#setDrawFilter(android.graphics.DrawFilter)");
+        mDrawFilter = p0;
     }
     public enum VertexMode {
         TRIANGLES, TRIANGLE_FAN, TRIANGLE_STRIP;
@@ -1214,13 +1262,13 @@ public class Canvas {
         throw new droiduin.NotImplemented("android.graphics.Canvas#drawPosText(java.lang.String,float[],android.graphics.Paint)");
     }
     @Deprecated public boolean quickReject(android.graphics.RectF p0, android.graphics.Canvas.EdgeType p1) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#quickReject(android.graphics.RectF,android.graphics.Canvas.EdgeType)");
+        return quickReject(p0);
     }
     @Deprecated public boolean quickReject(android.graphics.Path p0, android.graphics.Canvas.EdgeType p1) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#quickReject(android.graphics.Path,android.graphics.Canvas.EdgeType)");
+        return quickReject(p0);
     }
     @Deprecated public boolean quickReject(float p0, float p1, float p2, float p3, android.graphics.Canvas.EdgeType p4) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#quickReject(float,float,float,float,android.graphics.Canvas.EdgeType)");
+        return quickReject(p0, p1, p2, p3);
     }
     @Deprecated public enum EdgeType {
         @Deprecated AA, @Deprecated BW;

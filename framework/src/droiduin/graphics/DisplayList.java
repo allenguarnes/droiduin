@@ -65,6 +65,16 @@ public final class DisplayList {
         mCanvas = new Canvas(this);
     }
 
+    /**
+     * The list of a window's frames: its canvas reports hardware acceleration, so views and
+     * Compose draw render nodes into it instead of their software fallbacks.
+     */
+    public static DisplayList forWindow() {
+        DisplayList list = new DisplayList(android.graphics.RecordingCanvas::create);
+        list.mBuf = ByteBuffer.allocateDirect(16 * 1024).order(ByteOrder.LITTLE_ENDIAN);
+        return list;
+    }
+
     /** A list recording through the canvas {@code canvasFactory} makes for it (render nodes). */
     public DisplayList(Function<DisplayList, Canvas> canvasFactory) {
         mBuf = ByteBuffer.allocateDirect(1024).order(ByteOrder.LITTLE_ENDIAN);

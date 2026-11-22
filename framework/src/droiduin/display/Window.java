@@ -76,7 +76,7 @@ public final class Window extends Surface implements FrameSink {
     private final Resources mResources;
     private final String mSnapshot = System.getProperty("droiduin.snapshot");
     private final Handler mHandler = new Handler(Looper.myLooper());
-    private final DisplayList mList = new DisplayList();
+    private final DisplayList mList = DisplayList.forWindow();
     private final Input mInput = new Input();
     private ViewRoot mRoot;
     private Runnable mFinish;

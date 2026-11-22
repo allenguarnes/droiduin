@@ -3,6 +3,7 @@ package android.graphics;
 import droiduin.Internal;
 import droiduin.graphics.DisplayList;
 import droiduin.graphics.Op;
+import droiduin.graphics.ShadowLight;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
@@ -15,8 +16,9 @@ import java.util.function.Function;
  *
  * <p>At hand-off the properties become a short op prologue (translation to the node's position,
  * its transform, clips, an alpha layer) replayed before the node's ops; see
- * {@link droiduin.graphics.Frame}. Elevation shadows are not drawn, and render effects and
- * compositing-layer paints are stored only.
+ * {@link droiduin.graphics.Frame}. Elevation shadows are drawn when a reorder section
+ * ({@link Canvas#enableZ}) draws the node; render effects and compositing-layer paints
+ * (alpha, blend mode, color filter) draw the node through a layer.
  */
 public final class RenderNode {
     private static final AtomicLong sIds = new AtomicLong();
@@ -528,7 +530,7 @@ public final class RenderNode {
         return mSpotShadowColor;
     }
 
-    // ---- stored only ----
+    // ---- layers and effects ----
 
     public boolean setUseCompositingLayer(boolean forceToLayer, Paint paint) {
         boolean c = mCompositingLayer != forceToLayer || mLayerPaint != paint;
@@ -624,6 +626,9 @@ public final class RenderNode {
             p.op(Op.CONCAT, 0, 36);
             p.floats(m, 0, 9);
         }
+        if (hasShadow()) {
+            writeShadow(p);
+        }
         if (mClipToBounds) {
             clipRect(p, 0, 0, w, h);
         }
@@ -655,6 +660,45 @@ public final class RenderNode {
             p.f(h);
             p.i(1);
             p.i(Math.round(255 * mAlpha));
+        }
+        Paint layerPaint = mCompositingLayer ? mLayerPaint : null;
+        if (mRenderEffect != null || layerPaint != null) {
+            Canvas.writeEffectLayer(p, 0, 0, w, h, layerPaint, mRenderEffect);
+        }
+    }
+
+    /**
+     * The elevation shadow, drawn only when a reorder section draws the node (hwui
+     * {@code EndReorderBarrierDrawable}): in the node's transformed space, under the frame's
+     * light ({@link ShadowLight#beginFrame}), its alpha scaled by the node's and the outline's.
+     */
+    private void writeShadow(DisplayList p) {
+        ShadowLight light = ShadowLight.frameLight();
+        float casterAlpha = mAlpha * mOutline.getAlpha();
+        if (light == null || casterAlpha <= 0 || mScaleX == 0 || mScaleY == 0) {
+            return;
+        }
+        Outline o = mOutline;
+        boolean path = o.mMode == Outline.MODE_PATH;
+        p.op(Op.DRAW_SHADOW, 1, path ? 36 : 56);
+        p.f(ShadowLight.frameX());
+        p.f(ShadowLight.frameY());
+        p.f(light.z);
+        p.f(light.radius);
+        p.f(mElevation + mTranslationZ);
+        p.i(ShadowLight.scaleAlpha(mAmbientShadowColor, light.ambientAlpha * casterAlpha));
+        p.i(ShadowLight.scaleAlpha(mSpotShadowColor, light.spotAlpha * casterAlpha));
+        p.i(casterAlpha < 1 ? 1 : 0);
+        p.i(path ? 1 : 0);
+        if (path) {
+            o.mPath.write(p);
+        } else {
+            Rect r = o.mRect;
+            p.f(r.left);
+            p.f(r.top);
+            p.f(r.right);
+            p.f(r.bottom);
+            p.f(Math.max(o.mRadius, 0));
         }
     }
 

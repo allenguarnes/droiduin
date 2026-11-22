@@ -31,10 +31,15 @@ package droiduin.graphics;
  * DRAW_IMAGE_LATTICE  i object, i nx, i ny, f dst l t r b, i[nx] xDivs, i[ny] yDivs (nine-patch
  *                     stretch pairs, as Skia's lattice); slot = paint slot + 1, 0 for none
  * DRAW_RENDER_NODE    i node: index into the list's node table; replays that node's current
- *                     recording after its property prologue (see {@link Frame})
+ *                     recording after its property prologue (see {@link Frame}); slot 1 when
+ *                     drawn in a reorder section (Canvas.enableZ)
  * DRAW_SHADOW         f lightX lightY lightZ lightRadius (device px) z, i ambientArgb, i spotArgb,
  *                     i transparentOccluder, i kind: 0 round rect (f l t r b radius), 1 path
- *                     (path); Skia's ambient + spot shadow of that outline
+ *                     (path); Skia's ambient + spot shadow of that outline. Slot 1 (a render
+ *                     node's prologue): drawn only when the node is drawn in a reorder section
+ * SAVE_LAYER_EFFECT   f l t r b, i alpha, i blendMode + 1 (0 src-over), colorFilter, effect;
+ *                     a layer composited with that alpha, mode and filter through the
+ *                     effect's image filter
  * PAINT               paint record, defines slot:
  *                     i argb, i flags (Paint flags), i style | cap << 2 | join << 4 | align << 6
  *                     | (blendMode + 1) << 8, f strokeWidth miter textSize textScaleX textSkewX
@@ -45,6 +50,10 @@ package droiduin.graphics;
  *         i hasPos [f[n]]; for SHADER_IMAGE i object, i tileX, i tileY, i filter,
  *         i hasMatrix [f[9]]
  * colorFilter: i kind (0 none, 1 blend), then i argb, i blendMode
+ * effect: i kind (RenderEffect.write): 0 the layer's content; 1 blur f radiusX radiusY,
+ *         i tile (Shader.TileMode), effect input; 2 offset f dx dy, effect input; 3 color
+ *         filter colorFilter, effect input; 4 chain effect outer, effect inner; 5 not drawn,
+ *         effect input
  *
  * object: index into the list's object table (bitmaps), passed to replay as native handles;
  *         images are drawn with nearest sampling unless the paint has FILTER_BITMAP_FLAG.
@@ -85,6 +94,7 @@ public final class Op {
     public static final int DRAW_IMAGE_LATTICE = 27;
     public static final int DRAW_RENDER_NODE = 28;
     public static final int DRAW_SHADOW = 29;
+    public static final int SAVE_LAYER_EFFECT = 30;
 
     public static final int VERB_MOVE = 0;
     public static final int VERB_LINE = 1;
