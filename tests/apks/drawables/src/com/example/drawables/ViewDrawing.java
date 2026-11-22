@@ -130,7 +130,7 @@ final class ViewDrawing {
         // child, a plain view's overlay drawable over its yellow background, and a cleared one.
         FrameLayout group = new FrameLayout(context);
         group.addView(tile(context, Color.BLUE, "under"), new FrameLayout.LayoutParams(40, 40));
-        root.addView(group, frame(40, 40, 120, 60));
+        root.addView(group, frame(40, 40, 120, 120));
         ColorDrawable overDrawable = new ColorDrawable(Color.RED);
         overDrawable.setBounds(0, 0, 20, 40);
         ViewGroupOverlay overlay = group.getOverlay();
@@ -142,7 +142,7 @@ final class ViewDrawing {
         overView.layout(20, 0, 40, 40);
         Counting host = new Counting(context);
         host.setBackgroundColor(Color.YELLOW);
-        root.addView(host, frame(40, 40, 180, 60));
+        root.addView(host, frame(40, 40, 180, 120));
         ColorDrawable hostDrawable = new ColorDrawable(Color.RED);
         hostDrawable.setBounds(0, 0, 40, 20);
         host.getOverlay().add(hostDrawable);
@@ -150,7 +150,7 @@ final class ViewDrawing {
         hostDrawable.invalidateSelf();
         FrameLayout cleared = new FrameLayout(context);
         cleared.addView(tile(context, Color.BLUE, "kept"), new FrameLayout.LayoutParams(40, 40));
-        root.addView(cleared, frame(40, 40, 240, 60));
+        root.addView(cleared, frame(40, 40, 240, 120));
         ColorDrawable gone = new ColorDrawable(Color.RED);
         gone.setBounds(0, 0, 40, 40);
         cleared.getOverlay().add(gone);
@@ -185,11 +185,11 @@ final class ViewDrawing {
         probe(png, "foreground tint", 140, 80);
         probe(png, "foreground in padding false", 185, 65);
         probe(png, "foreground in padding true", 245, 65);
-        probe(png, "overlay drawable", 130, 80);
-        probe(png, "overlay view", 150, 80);
-        probe(png, "overlay on view", 190, 70);
-        probe(png, "overlay view content", 190, 90);
-        probe(png, "overlay cleared", 260, 80);
+        probe(png, "overlay drawable", 130, 140);
+        probe(png, "overlay view", 150, 140);
+        probe(png, "overlay on view", 190, 130);
+        probe(png, "overlay view content", 190, 150);
+        probe(png, "overlay cleared", 260, 140);
         // The card spans y 300..340; the light is at the top of the canvas.
         int above = png.getPixel(200, 297);
         int below = png.getPixel(200, 342); // both 2.5 px from the card
