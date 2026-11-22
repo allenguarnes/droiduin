@@ -4,10 +4,16 @@ package android.appwidget;
  * Inert widget service: no widget is ever bound (binding is never allowed), so no widget ids
  * exist, updates go nowhere and pinning is unsupported. The installed providers are the app's
  * own {@code <receiver>}s with {@code android.appwidget.provider} meta-data: other apps'
- * widgets are not visible.
+ * widgets are not visible. Generated previews ({@link #setWidgetPreview}) are kept in memory
+ * for this process, one per provider and category, and reported in the providers'
+ * {@code generatedPreviewCategories}.
  */
 public class AppWidgetManager {
     private static final AppWidgetManager INSTANCE = new AppWidgetManager();
+    /** Generated previews by provider, then by category bit; guarded by itself. */
+    private static final java.util.HashMap<android.content.ComponentName,
+            android.util.SparseArray<android.widget.RemoteViews>> PREVIEWS =
+            new java.util.HashMap<>();
     public static final String ACTION_APPWIDGET_BIND = "android.appwidget.action.APPWIDGET_BIND";
     public static final String ACTION_APPWIDGET_CONFIGURE = "android.appwidget.action.APPWIDGET_CONFIGURE";
     public static final String ACTION_APPWIDGET_DELETED = "android.appwidget.action.APPWIDGET_DELETED";
@@ -148,6 +154,7 @@ public class AppWidgetManager {
                 info.icon = a.getIconResource();
                 CharSequence label = a.loadLabel(pm);
                 info.label = label != null ? label.toString().trim() : null;
+                info.generatedPreviewCategories = previewCategories(info.provider);
                 out.add(info);
             } catch (org.xmlpull.v1.XmlPullParserException | java.io.IOException e) {
                 android.util.Log.w("AppWidgetManager", "bad widget provider " + a.name, e);
@@ -158,8 +165,36 @@ public class AppWidgetManager {
     public static android.appwidget.AppWidgetManager getInstance(android.content.Context p0) {
         return INSTANCE;
     }
-    public android.widget.RemoteViews getWidgetPreview(android.content.ComponentName p0, android.os.UserHandle p1, int p2) {
-        throw new droiduin.NotImplemented("android.appwidget.AppWidgetManager#getWidgetPreview(android.content.ComponentName,android.os.UserHandle,int)");
+    /** The preview stored for one of {@code widgetCategory}'s bits (lowest first), or null. */
+    public android.widget.RemoteViews getWidgetPreview(android.content.ComponentName provider,
+            android.os.UserHandle profile, int widgetCategory) {
+        synchronized (PREVIEWS) {
+            android.util.SparseArray<android.widget.RemoteViews> byCategory =
+                    PREVIEWS.get(provider);
+            if (byCategory == null) {
+                return null;
+            }
+            for (int bits = widgetCategory; bits != 0; bits &= bits - 1) {
+                android.widget.RemoteViews preview = byCategory.get(Integer.lowestOneBit(bits));
+                if (preview != null) {
+                    return preview;
+                }
+            }
+            return null;
+        }
+    }
+
+    /** The category bits with a stored preview for {@code provider}. */
+    private static int previewCategories(android.content.ComponentName provider) {
+        synchronized (PREVIEWS) {
+            android.util.SparseArray<android.widget.RemoteViews> byCategory =
+                    PREVIEWS.get(provider);
+            int mask = 0;
+            for (int i = 0; byCategory != null && i < byCategory.size(); i++) {
+                mask |= byCategory.keyAt(i);
+            }
+            return mask;
+        }
     }
     public boolean isRequestPinAppWidgetSupported() {
         return false;
@@ -176,14 +211,35 @@ public class AppWidgetManager {
     public void partiallyUpdateAppWidget(int p0, android.widget.RemoteViews p1) {
 
     }
-    public void removeWidgetPreview(android.content.ComponentName p0, int p1) {
-        throw new droiduin.NotImplemented("android.appwidget.AppWidgetManager#removeWidgetPreview(android.content.ComponentName,int)");
+    public void removeWidgetPreview(android.content.ComponentName provider, int widgetCategories) {
+        synchronized (PREVIEWS) {
+            android.util.SparseArray<android.widget.RemoteViews> byCategory =
+                    PREVIEWS.get(provider);
+            if (byCategory == null) {
+                return;
+            }
+            for (int bits = widgetCategories; bits != 0; bits &= bits - 1) {
+                byCategory.remove(Integer.lowestOneBit(bits));
+            }
+            if (byCategory.size() == 0) {
+                PREVIEWS.remove(provider);
+            }
+        }
     }
     public boolean requestPinAppWidget(android.content.ComponentName p0, android.os.Bundle p1, android.app.PendingIntent p2) {
         return false;
     }
-    public boolean setWidgetPreview(android.content.ComponentName p0, int p1, android.widget.RemoteViews p2) {
-        throw new droiduin.NotImplemented("android.appwidget.AppWidgetManager#setWidgetPreview(android.content.ComponentName,int,android.widget.RemoteViews)");
+    /** Stores {@code preview} for each of {@code widgetCategories}' bits; never rate-limited. */
+    public boolean setWidgetPreview(android.content.ComponentName provider, int widgetCategories,
+            android.widget.RemoteViews preview) {
+        synchronized (PREVIEWS) {
+            android.util.SparseArray<android.widget.RemoteViews> byCategory =
+                    PREVIEWS.computeIfAbsent(provider, k -> new android.util.SparseArray<>());
+            for (int bits = widgetCategories; bits != 0; bits &= bits - 1) {
+                byCategory.put(Integer.lowestOneBit(bits), preview);
+            }
+        }
+        return true;
     }
     public void updateAppWidget(int[] p0, android.widget.RemoteViews p1) {
 

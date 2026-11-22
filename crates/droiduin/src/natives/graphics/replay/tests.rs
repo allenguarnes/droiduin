@@ -20,6 +20,16 @@ impl Ops {
     }
     /// A plain fill paint with `color` in `slot`, optionally with a 2-stop linear gradient.
     fn paint(&mut self, slot: u32, color: u32, gradient: Option<[f32; 4]>) -> &mut Self {
+        self.paint_filtered(slot, color, gradient, None)
+    }
+    /// [`Ops::paint`] with an optional color matrix filter (`ColorMatrixColorFilter.write`).
+    fn paint_filtered(
+        &mut self,
+        slot: u32,
+        color: u32,
+        gradient: Option<[f32; 4]>,
+        matrix: Option<&[f32; 20]>,
+    ) -> &mut Self {
         let typeface = text::typeface_id("sans-serif", 400, false).unwrap();
         self.op(op::PAINT, slot)
             .i(color as i32)
@@ -41,7 +51,18 @@ impl Ops {
                     .i(0)
             }
         };
-        self.i(0).f(0.0).i(0)
+        match matrix {
+            None => {
+                self.i(0);
+            }
+            Some(m) => {
+                self.i(2);
+                for &v in m {
+                    self.f(v);
+                }
+            }
+        }
+        self.f(0.0).i(0)
     }
 }
 
@@ -194,6 +215,30 @@ fn draws_node_shadows_only_in_reorder_sections() {
     let red = |x: usize, y: usize| px[y * 64 + x] >> 16 & 0xff;
     assert_eq!(red(16, 34), 0xff, "no shadow outside a reorder section");
     assert!(red(48, 34) < 0xff, "shadow in a reorder section");
+}
+
+#[test]
+fn applies_color_matrix_filters() {
+    // Saturation 0 (ColorMatrix.setSaturation) turns red gray; an inverting matrix with
+    // translations in 0..255 turns red cyan.
+    let gray = [
+        0.213, 0.715, 0.072, 0.0, 0.0, 0.213, 0.715, 0.072, 0.0, 0.0, 0.213, 0.715, 0.072, 0.0,
+        0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+    ];
+    let invert = [
+        -1.0, 0.0, 0.0, 0.0, 255.0, 0.0, -1.0, 0.0, 0.0, 255.0, 0.0, 0.0, -1.0, 0.0, 255.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+    ];
+    for (m, want) in [(gray, 0xFF363636u32), (invert, 0xFF00FFFF)] {
+        let mut o = Ops::default();
+        o.paint_filtered(0, 0xFFFF0000, None, Some(&m));
+        o.op(op::DRAW_RECT, 0).f(0.0).f(0.0).f(64.0).f(64.0);
+        let (r, px) = render(&o.0);
+        assert_eq!(r, Ok(()));
+        let got = px[32 * 64 + 32];
+        let close = (0..4).all(|i| (got >> (i * 8) & 0xFF).abs_diff(want >> (i * 8) & 0xFF) <= 2);
+        assert!(close, "{got:08x} vs {want:08x}");
+    }
 }
 
 #[test]

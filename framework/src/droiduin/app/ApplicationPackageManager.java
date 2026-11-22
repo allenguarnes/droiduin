@@ -760,7 +760,11 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     public boolean hasSystemFeature(String p0, int p1) {
         // A desktop window: pointer input reported as touch (Configuration.touchscreen is
         // finger), both orientations by resizing. No telephony, camera, sensors or other
-        // hardware, and no versioned features.
+        // hardware, and no versioned features. WebView when its component is installed (apps
+        // that check it skip their WebView setup otherwise, e.g. Jellyfin's service binding).
+        if (p1 == 0 && FEATURE_WEBVIEW.equals(p0)) {
+            return android.webkit.WebView.getCurrentWebViewPackage() != null;
+        }
         return p1 == 0 && FEATURES.contains(p0);
     }
 

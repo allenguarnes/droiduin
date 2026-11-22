@@ -2,6 +2,8 @@ package com.example.drawables;
 
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -15,7 +17,7 @@ import android.util.Log;
 /**
  * Graphics primitives without resources, one log line per area: regions and xfermodes, Matrix
  * math (SkMatrix results), a Canvas drawing into a bitmap, batched bitmap canvases (one timing
- * I/ line), long colors and color spaces, Path.op.
+ * I/ line), long colors and color spaces, Path.op, ColorMatrix math and its color filter.
  */
 final class Canvases {
     private static final String TAG = MainActivity.TAG;
@@ -34,6 +36,7 @@ final class Canvases {
         canvasBatch();
         longColors();
         pathOp();
+        colorMatrix();
     }
 
     private static String values(Matrix m) {
@@ -318,6 +321,58 @@ final class Canvases {
         sb.append(" pixels ").append(Integer.toHexString(bm.getPixel(1, 1))).append(' ')
                 .append(Integer.toHexString(bm.getPixel(3, 3))).append(' ')
                 .append(Integer.toHexString(bm.getPixel(3, 1)));
+        Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * ColorMatrix math (concat order, rotate, YUV round trip) and its filter drawn into a
+     * bitmap: saturation 0 turns red gray, scale halves green, an inverting matrix (translation
+     * 255) turns red cyan.
+     */
+    private static void colorMatrix() {
+        StringBuilder sb = new StringBuilder("colorMatrix");
+        ColorMatrix scale = new ColorMatrix();
+        scale.setScale(2, 1, 1, 1);
+        ColorMatrix shift = new ColorMatrix(new float[] {
+                1, 0, 0, 0, 10, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0});
+        ColorMatrix post = new ColorMatrix(scale);
+        post.postConcat(shift); // scale, then shift: r*2 + 10
+        ColorMatrix pre = new ColorMatrix(scale);
+        pre.preConcat(shift); // shift, then scale: (r + 10)*2
+        sb.append(" post=").append(post.getArray()[0]).append(',').append(post.getArray()[4])
+                .append(" pre=").append(pre.getArray()[0]).append(',').append(pre.getArray()[4]);
+        ColorMatrix rot = new ColorMatrix();
+        rot.setRotate(2, 90);
+        sb.append(" rotate=").append(Math.round(rot.getArray()[1])).append(',')
+                .append(Math.round(rot.getArray()[5]));
+        ColorMatrix yuv = new ColorMatrix();
+        yuv.setRGB2YUV();
+        ColorMatrix rgb = new ColorMatrix();
+        rgb.setYUV2RGB();
+        rgb.preConcat(yuv);
+        sb.append(" yuvRoundTrip=").append(Math.abs(rgb.getArray()[0] - 1) < 1e-3
+                && Math.abs(rgb.getArray()[1]) < 1e-3);
+        sb.append(" equals=").append(new ColorMatrix().equals(new ColorMatrix(new ColorMatrix())));
+        ColorMatrix gray = new ColorMatrix();
+        gray.setSaturation(0);
+        ColorMatrix half = new ColorMatrix();
+        half.setScale(1, 0.5f, 1, 1);
+        float[] invert = {-1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0};
+        ColorMatrixColorFilter[] filters = {new ColorMatrixColorFilter(gray),
+                new ColorMatrixColorFilter(half), new ColorMatrixColorFilter(invert)};
+        int[] colors = {0xffff0000, 0xff00ff00, 0xffff0000};
+        sb.append(" pixels");
+        for (int i = 0; i < filters.length; i++) {
+            Bitmap bm = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
+            Paint p = new Paint();
+            p.setColor(colors[i]);
+            p.setColorFilter(filters[i]);
+            new Canvas(bm).drawRect(0, 0, 4, 4, p);
+            sb.append(' ').append(Integer.toHexString(bm.getPixel(2, 2)));
+        }
+        ColorMatrix back = new ColorMatrix();
+        filters[0].getColorMatrix(back);
+        sb.append(" get=").append(back.equals(gray));
         Log.d(TAG, sb.toString());
     }
 }

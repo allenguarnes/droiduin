@@ -18,6 +18,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewGroupOverlay;
 import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
 
@@ -30,7 +31,8 @@ import droiduin.graphics.ShadowLight;
  * child drawing order (a group drawing its children reversed, and hit-testing a tap in the
  * same reversed order), Z order (the elevated first child drawn over its sibling), clipping
  * to a round-rect outline, foreground gravity (appcompat's content overlay), tint and
- * foregroundInsidePadding, and elevation shadows (a white card: darker below than above, as
+ * foregroundInsidePadding, view overlays (drawables and a view drawn above a group's children,
+ * invalidation forwarded to the host, clear), and elevation shadows (a white card: darker below than above, as
  * the light is above the window; another with red shadow colors), render node shadows in
  * and out of a reorder section, and a view blurred by a render effect. Also times recording
  * and replaying ten elevated cards.
@@ -39,6 +41,22 @@ final class ViewDrawing {
     private static final String TAG = MainActivity.TAG;
 
     private ViewDrawing() {}
+
+    /** A view counting dirty-rect invalidations (an overlay forwards its own to its host). */
+    static final class Counting extends View {
+        int invalidations;
+
+        Counting(Context context) {
+            super(context);
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public void invalidate(android.graphics.Rect dirty) {
+            invalidations++;
+            super.invalidate(dirty);
+        }
+    }
 
     /** A frame that draws (and hit-tests) its children in reverse. */
     static final class ReversedFrame extends FrameLayout {
@@ -108,6 +126,41 @@ final class ViewDrawing {
         root.addView(padded(content), frame(40, 40, 180, 60));
         root.addView(padded(new FrameLayout(context)), frame(40, 40, 240, 60));
 
+        // Overlays draw above the content: a group's overlay drawable and view over its blue
+        // child, a plain view's overlay drawable over its yellow background, and a cleared one.
+        FrameLayout group = new FrameLayout(context);
+        group.addView(tile(context, Color.BLUE, "under"), new FrameLayout.LayoutParams(40, 40));
+        root.addView(group, frame(40, 40, 120, 60));
+        ColorDrawable overDrawable = new ColorDrawable(Color.RED);
+        overDrawable.setBounds(0, 0, 20, 40);
+        ViewGroupOverlay overlay = group.getOverlay();
+        overlay.add(overDrawable);
+        FrameLayout oldParent = new FrameLayout(context);
+        View overView = tile(context, Color.GREEN, "over");
+        oldParent.addView(overView);
+        overlay.add(overView);
+        overView.layout(20, 0, 40, 40);
+        Counting host = new Counting(context);
+        host.setBackgroundColor(Color.YELLOW);
+        root.addView(host, frame(40, 40, 180, 60));
+        ColorDrawable hostDrawable = new ColorDrawable(Color.RED);
+        hostDrawable.setBounds(0, 0, 40, 20);
+        host.getOverlay().add(hostDrawable);
+        host.getOverlay().add(hostDrawable); // a no-op
+        hostDrawable.invalidateSelf();
+        FrameLayout cleared = new FrameLayout(context);
+        cleared.addView(tile(context, Color.BLUE, "kept"), new FrameLayout.LayoutParams(40, 40));
+        root.addView(cleared, frame(40, 40, 240, 60));
+        ColorDrawable gone = new ColorDrawable(Color.RED);
+        gone.setBounds(0, 0, 40, 40);
+        cleared.getOverlay().add(gone);
+        cleared.getOverlay().add(tile(context, Color.GREEN, "gone"));
+        cleared.getOverlay().clear();
+        Log.d(TAG, "overlay same=" + (group.getOverlay() == overlay) + " moved="
+                + (oldParent.getChildCount() == 0 && overView.getParent() != oldParent)
+                + " invalidations=" + host.invalidations + " callback="
+                + (gone.getCallback() == null));
+
         // Elevated cards (outline from a ColorDrawable background), low in the canvas so the
         // spot shadow falls visibly below them.
         View card = new View(context);
@@ -132,6 +185,11 @@ final class ViewDrawing {
         probe(png, "foreground tint", 140, 80);
         probe(png, "foreground in padding false", 185, 65);
         probe(png, "foreground in padding true", 245, 65);
+        probe(png, "overlay drawable", 130, 80);
+        probe(png, "overlay view", 150, 80);
+        probe(png, "overlay on view", 190, 70);
+        probe(png, "overlay view content", 190, 90);
+        probe(png, "overlay cleared", 260, 80);
         // The card spans y 300..340; the light is at the top of the canvas.
         int above = png.getPixel(200, 297);
         int below = png.getPixel(200, 342); // both 2.5 px from the card

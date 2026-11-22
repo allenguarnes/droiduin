@@ -16,5 +16,6 @@
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget" />
         </receiver>
+        <service android:name=".Bindings$Bound" android:exported="false" />
     </application>
 </manifest>

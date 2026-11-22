@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * A widget host with no bound widgets (ids allocated and deleted, binding refused, the app's
- * own provider listed with its XML values, a host view) and the media scanner without a
+ * own provider listed with its XML values, a host view, generated previews) and the media scanner without a
  * service (connect, scanFile and the static scan call back off the main thread, with null
  * URIs).
  */
@@ -56,6 +56,26 @@ final class Widgets {
                 + " forPackage=" + manager.getInstalledProvidersForPackage("other.app", null)
                         .size()
                 + " afterDelete=" + host.getAppWidgetIds().length);
+        previews(context, manager, own);
+    }
+
+    /** Generated previews: stored per category, listed in the provider info, removed. */
+    private static void previews(Context context, AppWidgetManager manager, ComponentName own) {
+        android.widget.RemoteViews preview = new android.widget.RemoteViews(
+                context.getPackageName(), android.R.layout.simple_list_item_1);
+        int home = AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN;
+        int keyguard = AppWidgetProviderInfo.WIDGET_CATEGORY_KEYGUARD;
+        boolean set = manager.setWidgetPreview(own, home | keyguard, preview);
+        boolean both = manager.getWidgetPreview(own, null, home) == preview
+                && manager.getWidgetPreview(own, null, keyguard) == preview;
+        int listed = manager.getInstalledProviders().get(0).generatedPreviewCategories;
+        manager.removeWidgetPreview(own, home);
+        boolean afterRemove = manager.getWidgetPreview(own, null, home) == null
+                && manager.getWidgetPreview(own, null, home | keyguard) == preview;
+        manager.removeWidgetPreview(own, keyguard);
+        Log.d(MainActivity.TAG, "widgetPreview set=" + set + " both=" + both + " listed="
+                + listed + " afterRemove=" + afterRemove + " empty="
+                + manager.getInstalledProviders().get(0).generatedPreviewCategories);
     }
 
     static void mediaScanner(Context context) throws InterruptedException {

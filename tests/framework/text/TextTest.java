@@ -250,6 +250,25 @@ public class TextTest {
         check("offset for horizontal", l.getOffsetForHorizontal(0, 1) == 0
                 && l.getOffsetForHorizontal(0, p.measureText("aaa ") + 1) == 4
                 && l.getOffsetForHorizontal(1, 10000) == 11);
+        // Selection and cursor paths: one line's run, then a selection across the break
+        // (first line to the layout's width, second line from 0); an empty range is empty.
+        android.graphics.Path sel = new android.graphics.Path();
+        android.graphics.RectF b = new android.graphics.RectF();
+        l.getSelectionPath(5, 7, sel);
+        sel.computeBounds(b, true);
+        check("selection path one line " + b, Math.abs(b.left - p.measureText("aaa b")) < 0.01f
+                && Math.abs(b.right - p.measureText("aaa bbb")) < 0.01f && b.top == 0
+                && b.bottom == l.getLineBottom(0));
+        l.getSelectionPath(9, 5, sel);
+        sel.computeBounds(b, true);
+        check("selection path two lines " + b, Math.abs(b.left) < 0.01f && b.right == w
+                && b.top == 0 && b.bottom == l.getLineBottom(1));
+        l.getSelectionPath(4, 4, sel);
+        check("selection path empty", sel.isEmpty());
+        l.getCursorPath(4, sel, "");
+        sel.computeBounds(b, true);
+        check("cursor path " + b, Math.abs(b.left - (p.measureText("aaa ") - 0.5f)) < 0.01f
+                && b.width() == 0 && b.top == 0 && b.bottom == l.getLineBottom(0));
 
         // Spacing: multiplier 2 doubles every line but the last; no padding.
         StaticLayout sp = StaticLayout.Builder.obtain(t, 0, t.length(), p, w)

@@ -1463,6 +1463,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             mPrivateFlags |= PFLAG_HAS_BOUNDS;
             if (sizeChanged) {
                 mOutlineDirty = true;
+                if (mOverlay != null) {
+                    // The overlay covers the view (AOSP sizeChange).
+                    mOverlay.getOverlayView().setRight(newWidth);
+                    mOverlay.getOverlayView().setBottom(newHeight);
+                }
                 onSizeChanged(newWidth, newHeight, oldWidth, oldHeight);
             }
         }
@@ -1786,6 +1791,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         drawBackground(canvas);
         onDraw(canvas);
         dispatchDraw(canvas);
+        drawOverlay(canvas);
         if (mForeground != null) {
             onDrawForeground(canvas);
         }
@@ -1902,6 +1908,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                     && (mBackgroundColor >>> 24) == 0 && mForeground == null) {
                 mPrivateFlags |= PFLAG_DRAWN;
                 dispatchDraw(canvas);
+                drawOverlay(canvas);
             } else {
                 draw(canvas);
             }
@@ -2537,6 +2544,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
     void dispatchAttachedToWindow(AttachInfo info, int visibility) {
         mAttachInfo = info;
+        if (mOverlay != null) {
+            mOverlay.getOverlayView().dispatchAttachedToWindow(info, visibility);
+        }
         if (mFloatingTreeObserver != null) {
             info.treeObserver.merge(mFloatingTreeObserver);
             mFloatingTreeObserver = null;
@@ -2565,6 +2575,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             for (Object l : li.mOnAttachStateChangeListeners.toArray()) {
                 ((OnAttachStateChangeListener) l).onViewDetachedFromWindow(this);
             }
+        }
+        if (mOverlay != null) {
+            mOverlay.getOverlayView().dispatchDetachedFromWindow();
         }
         mAttachInfo = null;
     }
@@ -4313,8 +4326,22 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public int getOverScrollMode() {
         return mOverScrollMode;
     }
+    /** Created by {@link #getOverlay}; drawn after the content, under the foreground. */
+    ViewOverlay mOverlay;
+
     public android.view.ViewOverlay getOverlay() {
-        throw new droiduin.NotImplemented("android.view.View#getOverlay()");
+        if (mOverlay == null) {
+            mOverlay = new ViewOverlay(mContext, this);
+        }
+        return mOverlay;
+    }
+
+    /** Draws a non-empty overlay over the content (AOSP: after dispatchDraw, before the foreground). */
+    final void drawOverlay(Canvas canvas) {
+        final ViewOverlay overlay = mOverlay;
+        if (overlay != null && !overlay.isEmpty()) {
+            overlay.getOverlayView().dispatchDraw(canvas);
+        }
     }
     public android.view.ViewParent getParentForAccessibility() {
         return ViewAccessibility.parentForAccessibility(this);

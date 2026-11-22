@@ -11,7 +11,7 @@
 # (Canvases.java): regions, xfermodes, Matrix math (SkMatrix results), a Canvas drawing into a
 # bitmap (matrix and clip across flushes, immutable bitmap rejected, asShared; batched draws, exact clips
 # across reads, a worker thread), long colors and color spaces (a long paint color, a drawn
-# shadow layer), Path.op; level drawables from XML (<rotate>, <clip>, <scale>, <level-list>)
+# shadow layer), Path.op, ColorMatrix (concat order, rotate, YUV, its filter's pixels); level drawables from XML (<rotate>, <clip>, <scale>, <level-list>)
 # drawn at several levels and probed (Levels.java). New Canvas/Bitmap/Paint/Path/Matrix/Color checks go in
 # Canvases.java; drawable, resource and RenderNode checks in MainActivity. Prints the app's
 # decode, cache, bitmap replay and canvas batch timings.
@@ -19,7 +19,8 @@
 # drawing order and Z order (pixels and tap hit-testing), clip to a round-rect outline,
 # foreground gravity (a color without intrinsic height under fill_horizontal|top), foreground
 # tint and foregroundInsidePadding (framework screen_simple's content frame keeps its
-# foreground inside the padding), and
+# foreground inside the padding), view overlays (a drawable and a view above a group's
+# children, a plain view's drawable, clear), and
 # elevation shadows (darker below the card than above it; shadow colors), render node
 # shadows only inside Canvas.enableZ, and a view blurred by a RenderEffect. Prints the cost of
 # ten elevated cards. Prints the app's decode, cache and bitmap
@@ -106,10 +107,12 @@ D/Drawables: canvas empty=0x0 size=4x4 pixels ff0000ff ffff0000 ffff0000 ff0000f
 D/Drawables: canvas batch many=ff000000,ff0001f3 clip=ffffffff,ffffffff,ffff0000 inSave=ffffffff,ff0000ff after=ffffffff,ffffffff,ff00ff00 gen pending=true flushed=true worker=ff123456,ff123456 errors=0
 D/Drawables: colors srgb=true red=0.2 argb=ff336699 p3=Display P3,false,true p3red=ffff0000 valueOf=7 convert=Color(0.91748047, 0.20031738, 0.1385498, 1.0, Display P3) linear=0.2140 paint=ffff0000,true,true shadow=1.0,8.0,ff0000ff drawn=ffff0000,e80000ff,0 cleared=0.0
 D/Drawables: pathOp intersect=true[2.0,2.0][4.0,4.0] difference=[0.0,0.0][4.0,4.0] union=[0.0,0.0][6.0,6.0] empty=true xor=[0.0,0.0][6.0,6.0] pixels ff00ff00 0 ff00ff00
+D/Drawables: colorMatrix post=2.0,10.0 pre=2.0,20.0 rotate=1,-1 yuvRoundTrip=true equals=true pixels ff363636 ff008000 ff00ffff get=true
 D/Drawables: levels rotate from=0.0 to=180.0 pivot=0.5,0.5 rel=true,true 0=rb 5000=rb 10000=br
 D/Drawables: levels clip ClipDrawable 0=00 5000=g0 10000=gg
 D/Drawables: levels scale ScaleDrawable 0=00 5000=g0 10000=gg
 D/Drawables: levels list LevelListDrawable 0=r 3=g 7=0 15=b 21=0 built=rb0 current=true
+D/Drawables: overlay same=true moved=true invalidations=2 callback=true
 D/Drawables: probe order reversed = ffff0000
 D/Drawables: probe order z = ff00ff00
 D/Drawables: order tap reversed=red z=green
@@ -120,6 +123,11 @@ D/Drawables: probe foreground fill = ffffffff
 D/Drawables: probe foreground tint = ff00ff00
 D/Drawables: probe foreground in padding false = ffff0000
 D/Drawables: probe foreground in padding true = ffffffff
+D/Drawables: probe overlay drawable = ffff0000
+D/Drawables: probe overlay view = ff00ff00
+D/Drawables: probe overlay on view = ffff0000
+D/Drawables: probe overlay view content = ffffff00
+D/Drawables: probe overlay cleared = ff0000ff
 D/Drawables: shadow below darker=true above shaded=true far clear=true card=ffffffff gray=true
 D/Drawables: shadow colored red=true
 D/Drawables: node shadow accelerated=true outside z=ffffffff in z darker=true

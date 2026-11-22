@@ -9,6 +9,14 @@ final class JdkTimeZone extends TimeZone {
         mJdk = jdk;
     }
 
+    /** A JDK zone with {@code zone}'s rules: a copy of its own, or the JDK's zone of its ID. */
+    static java.util.TimeZone toJdk(TimeZone zone) {
+        if (zone instanceof JdkTimeZone z) {
+            return (java.util.TimeZone) z.mJdk.clone();
+        }
+        return java.util.TimeZone.getTimeZone(zone.getID());
+    }
+
     @Override
     public int getOffset(int era, int year, int month, int day, int dayOfWeek,
             int milliseconds) {
