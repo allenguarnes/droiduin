@@ -14,6 +14,8 @@ public abstract class LoggingActivity extends Activity {
     static final boolean LIVE = System.getProperty("droiduin.activities_live") != null;
     /** Set by activities.sh's up phase: Main builds a parent stack instead of its script. */
     static final boolean UP = System.getProperty("activities.up") != null;
+    /** Set by activities.sh's misc phase: Main starts MiscActivity's checks, then Back. */
+    static final boolean MISC = System.getProperty("activities.misc") != null;
     /** The up phase's progress, across Activity instances. */
     static int sUpStep;
     final Handler mHandler = new Handler(Looper.getMainLooper());

@@ -7,6 +7,8 @@
 # An up phase builds a TaskStackBuilder parent stack from the manifest's parentActivityName
 # (Back from its top creates the parent), navigates Up (a standard parent is created again),
 # and navigateUpTo an Activity not in the task (only the caller finishes).
+# A misc phase checks managed dialogs (created once, prepared per show, restored across
+# recreate, removed).
 # Then a live phase in a headless cage (wl-inject): a click on Main starts Second in the same
 # window (its color replaces Main's), Escape goes back to Main (its color again), and Escape
 # on Main ends the app.
@@ -157,6 +159,45 @@ if [ "$got_up" != "$want" ]; then
     exit 1
 fi
 
+misc=$(DROIDUIN_ROOT=$root timeout 60 target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Dactivities.misc=1 \
+    tests/apks/activities/build/activities.apk 2>&1) || {
+    echo "FAIL: misc phase: droiduin run exited nonzero:" >&2
+    echo "$misc" >&2
+    exit 1
+}
+got_misc=$(echo "$misc" | grep '^D/Acts: Misc\.' | sed 's/^D\/Acts: Misc\.//' || true)
+want='onCreate root=false caller=null cmp=.MiscActivity extra=null
+onStart
+onResume
+onCreateDialog 1 args=a
+onPrepareDialog 1 args=a owner=true
+onPrepareDialog 1 args=b owner=true
+onCreateDialog 2 args=null
+dialogs showing=true none=false missing=IllegalArgument
+onPause
+onStop
+onDestroy
+onCreate root=false caller=null cmp=.MiscActivity extra=null
+onStart
+onCreateDialog 1 args=b
+onPrepareDialog 1 args=b owner=true
+onResume
+restored showing=true
+removed showing=false dismiss=IllegalArgument
+onPause
+onStop
+onDestroy'
+if [ "$got_misc" != "$want" ]; then
+    echo "FAIL: misc phase log differs" >&2
+    printf '%s\n' "$want" > "$root/want-misc.txt"
+    printf '%s\n' "$got_misc" > "$root/got-misc.txt"
+    diff -u "$root/want-misc.txt" "$root/got-misc.txt" >&2 || true
+    echo "full log:" >&2
+    echo "$misc" >&2
+    exit 1
+fi
+
 live=$root/live
 mkdir -p "$live"
 cat > "$live/steps" <<'STEPS'
@@ -187,4 +228,4 @@ if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$live/app.lo
     grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$live/app.log" >&2
     exit 1
 fi
-echo "ok: activities ($(echo "$got" | wc -l) steps; up $(echo "$got_up" | wc -l) steps; live: one window, click, Escape twice)"
+echo "ok: activities ($(echo "$got" | wc -l) steps; up $(echo "$got_up" | wc -l) steps; misc $(echo "$got_misc" | wc -l) steps; live: one window, click, Escape twice)"

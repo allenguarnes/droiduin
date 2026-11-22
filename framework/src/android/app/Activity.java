@@ -39,8 +39,13 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public android.app.PendingIntent createPendingResult(int p0, android.content.Intent p1, int p2) {
         throw new droiduin.NotImplemented("android.app.Activity#createPendingResult(int,android.content.Intent,int)");
     }
-    @Deprecated public final void dismissDialog(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#dismissDialog(int)");
+    @Deprecated public final void dismissDialog(int id) {
+        final ManagedDialog md = mManagedDialogs != null ? mManagedDialogs.get(id) : null;
+        if (md == null) {
+            throw new IllegalArgumentException("no dialog with id " + id + " was ever "
+                    + "shown via Activity#showDialog");
+        }
+        md.mDialog.dismiss();
     }
     public final void dismissKeyboardShortcutsHelper() {
         throw new droiduin.NotImplemented("android.app.Activity#dismissKeyboardShortcutsHelper()");
@@ -377,11 +382,11 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public CharSequence onCreateDescription() {
         throw new droiduin.NotImplemented("android.app.Activity#onCreateDescription()");
     }
-    @Deprecated protected android.app.Dialog onCreateDialog(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onCreateDialog(int)");
+    @Deprecated protected android.app.Dialog onCreateDialog(int id) {
+        return null;
     }
-    @Deprecated protected android.app.Dialog onCreateDialog(int p0, android.os.Bundle p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onCreateDialog(int,android.os.Bundle)");
+    @Deprecated protected android.app.Dialog onCreateDialog(int id, android.os.Bundle args) {
+        return onCreateDialog(id);
     }
     public void onCreateNavigateUpTaskStack(android.app.TaskStackBuilder builder) {
         builder.addParentStack(this);
@@ -409,6 +414,15 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     }
     protected void onDestroy() {
         mCalled = true;
+        if (mManagedDialogs != null) {
+            for (int i = 0; i < mManagedDialogs.size(); i++) {
+                final Dialog d = mManagedDialogs.valueAt(i).mDialog;
+                if (d.isShowing()) {
+                    d.dismiss();
+                }
+            }
+            mManagedDialogs = null;
+        }
         dispatch(DESTROYED, null);
     }
     public void onDetachedFromWindow() {
@@ -553,11 +567,11 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     protected void onPostResume() {
         mCalled = true;
     }
-    @Deprecated protected void onPrepareDialog(int p0, android.app.Dialog p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onPrepareDialog(int,android.app.Dialog)");
+    @Deprecated protected void onPrepareDialog(int id, android.app.Dialog dialog) {
+        dialog.setOwnerActivity(this);
     }
-    @Deprecated protected void onPrepareDialog(int p0, android.app.Dialog p1, android.os.Bundle p2) {
-        throw new droiduin.NotImplemented("android.app.Activity#onPrepareDialog(int,android.app.Dialog,android.os.Bundle)");
+    @Deprecated protected void onPrepareDialog(int id, android.app.Dialog dialog, android.os.Bundle args) {
+        onPrepareDialog(id, dialog);
     }
     public void onPrepareNavigateUpTaskStack(android.app.TaskStackBuilder builder) {
     }
@@ -718,8 +732,12 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public boolean releaseInstance() {
         throw new droiduin.NotImplemented("android.app.Activity#releaseInstance()");
     }
-    @Deprecated public final void removeDialog(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#removeDialog(int)");
+    @Deprecated public final void removeDialog(int id) {
+        final ManagedDialog md = mManagedDialogs != null ? mManagedDialogs.get(id) : null;
+        if (md != null) {
+            md.mDialog.dismiss();
+            mManagedDialogs.remove(id);
+        }
     }
     public void reportFullyDrawn() {
         throw new droiduin.NotImplemented("android.app.Activity#reportFullyDrawn()");
@@ -945,11 +963,27 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public boolean showAssist(android.os.Bundle p0) {
         throw new droiduin.NotImplemented("android.app.Activity#showAssist(android.os.Bundle)");
     }
-    @Deprecated public final void showDialog(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#showDialog(int)");
+    @Deprecated public final void showDialog(int id) {
+        showDialog(id, null);
     }
-    @Deprecated public final boolean showDialog(int p0, android.os.Bundle p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#showDialog(int,android.os.Bundle)");
+    /** AOSP: creates the dialog once per id, prepares it on every show. */
+    @Deprecated public final boolean showDialog(int id, android.os.Bundle args) {
+        if (mManagedDialogs == null) {
+            mManagedDialogs = new android.util.SparseArray<>();
+        }
+        ManagedDialog md = mManagedDialogs.get(id);
+        if (md == null) {
+            md = new ManagedDialog();
+            md.mDialog = createDialog(id, null, args);
+            if (md.mDialog == null) {
+                return false;
+            }
+            mManagedDialogs.put(id, md);
+        }
+        md.mArgs = args;
+        onPrepareDialog(id, md.mDialog, args);
+        md.mDialog.show();
+        return true;
     }
     public void showLockTaskEscapeMessage() {
         throw new droiduin.NotImplemented("android.app.Activity#showLockTaskEscapeMessage()");
@@ -1113,6 +1147,70 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private boolean mChangingConfigurations;
     private int mConfigChangeFlags;
     private static final String WINDOW_HIERARCHY_TAG = "android:viewHierarchyState";
+    private static final String SAVED_DIALOG_IDS_KEY = "android:savedDialogIds";
+    private static final String SAVED_DIALOGS_TAG = "android:savedDialogs";
+    private static final String SAVED_DIALOG_KEY_PREFIX = "android:dialog_";
+    private static final String SAVED_DIALOG_ARGS_KEY_PREFIX = "android:dialog_args_";
+
+    /** A dialog of {@link #showDialog}: kept per id until {@link #removeDialog}. */
+    private static final class ManagedDialog {
+        Dialog mDialog;
+        android.os.Bundle mArgs;
+    }
+    private android.util.SparseArray<ManagedDialog> mManagedDialogs;
+
+    private Dialog createDialog(int id, android.os.Bundle state, android.os.Bundle args) {
+        final Dialog dialog = onCreateDialog(id, args);
+        if (dialog != null) {
+            dialog.dispatchOnCreate(state);
+        }
+        return dialog;
+    }
+
+    /** AOSP saveManagedDialogs: each dialog's state and args under its id. */
+    private void saveManagedDialogs(android.os.Bundle outState) {
+        if (mManagedDialogs == null || mManagedDialogs.size() == 0) {
+            return;
+        }
+        final android.os.Bundle dialogState = new android.os.Bundle();
+        final int[] ids = new int[mManagedDialogs.size()];
+        for (int i = 0; i < ids.length; i++) {
+            final int key = mManagedDialogs.keyAt(i);
+            ids[i] = key;
+            final ManagedDialog md = mManagedDialogs.valueAt(i);
+            dialogState.putBundle(SAVED_DIALOG_KEY_PREFIX + key, md.mDialog.onSaveInstanceState());
+            if (md.mArgs != null) {
+                dialogState.putBundle(SAVED_DIALOG_ARGS_KEY_PREFIX + key, md.mArgs);
+            }
+        }
+        dialogState.putIntArray(SAVED_DIALOG_IDS_KEY, ids);
+        outState.putBundle(SAVED_DIALOGS_TAG, dialogState);
+    }
+
+    /** AOSP restoreManagedDialogs: recreates, prepares and restores each saved dialog. */
+    private void restoreManagedDialogs(android.os.Bundle savedInstanceState) {
+        final android.os.Bundle b = savedInstanceState.getBundle(SAVED_DIALOGS_TAG);
+        if (b == null) {
+            return;
+        }
+        final int[] ids = b.getIntArray(SAVED_DIALOG_IDS_KEY);
+        mManagedDialogs = new android.util.SparseArray<>(ids.length);
+        for (int dialogId : ids) {
+            final android.os.Bundle dialogState = b.getBundle(SAVED_DIALOG_KEY_PREFIX + dialogId);
+            if (dialogState == null) {
+                continue;
+            }
+            // onRestoreInstanceState below runs dispatchOnCreate itself.
+            final ManagedDialog md = new ManagedDialog();
+            md.mArgs = b.getBundle(SAVED_DIALOG_ARGS_KEY_PREFIX + dialogId);
+            md.mDialog = createDialog(dialogId, dialogState, md.mArgs);
+            if (md.mDialog != null) {
+                mManagedDialogs.put(dialogId, md);
+                onPrepareDialog(dialogId, md.mDialog, md.mArgs);
+                md.mDialog.onRestoreInstanceState(dialogState);
+            }
+        }
+    }
 
     final void attach(android.content.Context base, Application application,
             android.content.Intent intent, android.content.ComponentName component,
@@ -1280,12 +1378,14 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         android.os.Bundle state = new android.os.Bundle();
         dispatch(PRE_SAVE_STATE, state);
         onSaveInstanceState(state);
+        saveManagedDialogs(state);
         dispatch(POST_SAVE_STATE, state);
         return state;
     }
 
     final void performRestoreInstanceState(android.os.Bundle state) {
         onRestoreInstanceState(state);
+        restoreManagedDialogs(state);
     }
 
     final void performConfigurationChanged(android.content.res.Configuration config) {

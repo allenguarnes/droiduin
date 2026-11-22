@@ -32,6 +32,14 @@ public class MainActivity extends LoggingActivity {
             up();
             return;
         }
+        if (MISC) {
+            if (step == 1) {
+                startActivity(new Intent(this, MiscActivity.class));
+            } else {
+                pressBack();
+            }
+            return;
+        }
         switch (step) {
             case 1:
                 startActivityForResult(new Intent(this, SecondActivity.class)

@@ -1,0 +1,87 @@
+package com.example.activities;
+
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.os.Bundle;
+
+/**
+ * The misc phase's checks, one per resume: managed dialogs (showDialog creates once and
+ * prepares on every show; a showing dialog comes back after recreate; removeDialog forgets
+ * it), then Back.
+ */
+public class MiscActivity extends LoggingActivity {
+    /** The phase's progress, across the recreated instances. */
+    static int sStep;
+    /** The dialogs this instance created, by id. */
+    final android.util.SparseArray<Dialog> mDialogs = new android.util.SparseArray<>();
+
+    @Override
+    int color() {
+        return 0xff30c060;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        later(new Runnable() {
+            @Override
+            public void run() {
+                next();
+            }
+        });
+    }
+
+    private void next() {
+        switch (sStep++) {
+            case 0: {
+                Bundle a = new Bundle();
+                a.putString("v", "a");
+                showDialog(1, a);
+                dismissDialog(1);
+                Bundle b = new Bundle();
+                b.putString("v", "b");
+                showDialog(1, b);
+                log("dialogs showing=" + mDialogs.get(1).isShowing() + " none="
+                        + showDialog(2, null) + " missing=" + missingDialog(9));
+                recreate();
+                break;
+            }
+            case 1:
+                log("restored showing=" + mDialogs.get(1).isShowing());
+                removeDialog(1);
+                log("removed showing=" + mDialogs.get(1).isShowing() + " dismiss="
+                        + missingDialog(1));
+                pressBack();
+                break;
+            default:
+                break;
+        }
+    }
+
+    private String missingDialog(int id) {
+        try {
+            dismissDialog(id);
+            return "ok";
+        } catch (IllegalArgumentException e) {
+            return "IllegalArgument";
+        }
+    }
+
+    @Override
+    protected Dialog onCreateDialog(int id, Bundle args) {
+        log("onCreateDialog " + id + " args=" + (args != null ? args.getString("v") : null));
+        if (id != 1) {
+            return super.onCreateDialog(id, args);
+        }
+        Dialog d = new AlertDialog.Builder(this).setTitle("Managed").setMessage("one").create();
+        mDialogs.put(id, d);
+        return d;
+    }
+
+    @Override
+    protected void onPrepareDialog(int id, Dialog dialog, Bundle args) {
+        super.onPrepareDialog(id, dialog, args);
+        log("onPrepareDialog " + id + " args=" + (args != null ? args.getString("v") : null)
+                + " owner=" + (dialog.getOwnerActivity() == this));
+    }
+}
