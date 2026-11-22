@@ -163,9 +163,7 @@ public class ViewAnimator extends FrameLayout {
             } else {
                 if (animate && mOutAnimation != null && child.getVisibility() == View.VISIBLE) {
                     child.startAnimation(mOutAnimation);
-                } else if (mInAnimation != null && child.getAnimation() == mInAnimation) {
-                    // AOSP compares even with no in animation; View animations are not
-                    // implemented yet, so only ask when one is set.
+                } else if (child.getAnimation() == mInAnimation) {
                     child.clearAnimation();
                 }
                 child.setVisibility(View.GONE);
