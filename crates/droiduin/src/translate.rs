@@ -16,18 +16,22 @@ use std::{
 
 use dex2class::{
     TRANSLATOR_VERSION,
-    dex::{Dex, access},
-    translate::{ClassInfo, Translator},
+    dex::{ClassDef, Dex, access},
+    translate::{ClassInfo, ClassKind, Supers, Translator},
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::{Result, USAGE, jvm::JvmClassInfo};
 
 pub fn run(args: &[String]) -> Result<()> {
+    let (classpath, args) = match args {
+        [flag, cp, rest @ ..] if flag == "--classpath" => (Some(Path::new(cp)), rest),
+        _ => (None, args),
+    };
     let [input, output] = args else {
         return Err(USAGE.into());
     };
-    let host = JvmClassInfo::new();
+    let host = JvmClassInfo::new(classpath);
     let result = translate(Path::new(input), Path::new(output), &host);
     host.save();
     result
@@ -135,33 +139,96 @@ pub(crate) fn translate_dexes(dexes: &[Dex], output: &Path, host: &JvmClassInfo)
 
 /// Answers for classes defined in any dex of the app first (a multidex app calls
 /// across its dex files), then asks the host JVM, which cannot see app classes (or, for
-/// dex loaded at runtime, the loader's parent).
+/// dex loaded at runtime, the loader's parent). An app class is missing when a class on
+/// its superclass or superinterface chain is.
 struct AppClassInfo<'a> {
-    app: HashMap<String, bool>,
+    app: HashMap<String, AppClass>,
     host: &'a JvmClassInfo,
+}
+
+struct AppClass {
+    kind: ClassKind,
+    supers: Supers,
 }
 
 impl<'a> AppClassInfo<'a> {
     fn new(dexes: &[Dex], host: &'a JvmClassInfo) -> Self {
-        let app = dexes
+        let name = |dex: &Dex, t: u32| {
+            let desc = dex.type_desc(t);
+            Some(desc.strip_prefix('L')?.strip_suffix(';')?.to_owned())
+        };
+        let supers = |dex: &Dex, def: &ClassDef| Supers {
+            superclass: def.superclass.and_then(|t| name(dex, t)),
+            interfaces: def
+                .interfaces
+                .iter()
+                .filter_map(|&t| name(dex, t))
+                .collect(),
+        };
+        let mut app: HashMap<String, AppClass> = dexes
             .iter()
             .flat_map(|dex| {
-                dex.classes.iter().filter_map(|def| {
-                    let desc = dex.type_desc(def.ty);
-                    let name = desc.strip_prefix('L')?.strip_suffix(';')?.to_owned();
-                    Some((name, def.access & access::INTERFACE != 0))
+                dex.classes.iter().filter_map(move |def| {
+                    let interface = def.access & access::INTERFACE != 0;
+                    let kind = match interface {
+                        true => ClassKind::Interface,
+                        false => ClassKind::Class,
+                    };
+                    let supers = supers(dex, def);
+                    Some((name(dex, def.ty)?, AppClass { kind, supers }))
                 })
             })
             .collect();
+        let mut missing: HashMap<String, bool> = HashMap::new();
+        let names: Vec<String> = app.keys().cloned().collect();
+        for n in &names {
+            if is_missing(n, &app, host, &mut missing, 0) {
+                app.get_mut(n).unwrap().kind = ClassKind::Missing;
+            }
+        }
         AppClassInfo { app, host }
     }
 }
 
+/// Whether class `name` cannot be loaded: it, or a class on its superclass or
+/// superinterface chain, is unknown to both `app` and `host`. Memoized in `memo`.
+fn is_missing(
+    name: &str,
+    app: &HashMap<String, AppClass>,
+    host: &JvmClassInfo,
+    memo: &mut HashMap<String, bool>,
+    depth: u32,
+) -> bool {
+    if let Some(&m) = memo.get(name) {
+        return m;
+    }
+    let m = match app.get(name) {
+        // Dex forbids cycles; the bound only keeps a malformed one finite.
+        Some(_) if depth > 64 => true,
+        Some(c) => c
+            .supers
+            .superclass
+            .iter()
+            .chain(&c.supers.interfaces)
+            .any(|s| is_missing(s, app, host, memo, depth + 1)),
+        None => host.kind(name) == ClassKind::Missing,
+    };
+    memo.insert(name.to_owned(), m);
+    m
+}
+
 impl ClassInfo for AppClassInfo<'_> {
-    fn is_interface(&self, internal_name: &str) -> bool {
+    fn kind(&self, internal_name: &str) -> ClassKind {
         match self.app.get(internal_name) {
-            Some(&interface) => interface,
-            None => self.host.is_interface(internal_name),
+            Some(c) => c.kind,
+            None => self.host.kind(internal_name),
+        }
+    }
+
+    fn supers(&self, internal_name: &str) -> Option<Supers> {
+        match self.app.get(internal_name) {
+            Some(c) => Some(c.supers.clone()),
+            None => self.host.supers(internal_name),
         }
     }
 }

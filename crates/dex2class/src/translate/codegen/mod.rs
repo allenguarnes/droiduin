@@ -22,6 +22,12 @@
 //! - **Frames** ([`frames`]) are registered after the whole method is emitted, at
 //!   every instruction the type checker needs one: branch and switch targets,
 //!   code after an unconditional transfer, handler instructions, trampolines.
+//! - **Missing classes:** HotSpot's verifier loads the classes an assignability check
+//!   needs (a value passed, stored, returned or thrown as a different class; a catch
+//!   type) and fails the whole class when one does not exist. ART fails only the code
+//!   that runs. So a method whose checks need a missing class becomes one that throws
+//!   `NoClassDefFoundError` naming it, and a catch of a missing type is dropped (ART
+//!   never matches it). Field types and signatures load nothing.
 
 mod exceptions;
 mod frames;
@@ -38,11 +44,14 @@ use crate::class::{ArithOp, ClassFile, Code, CodeBuilder, Cond, JStr, JType, Lab
 use crate::desc::{self, internal};
 use crate::dex::*;
 use crate::translate::types::{
-    DOUBLE, FLOAT, INT, LONG, MethodTypes, REF, RefType, RegType, WIDE, can_throw, cat_of_desc,
-    infer, kind_mask, method_name, num_cat, unary_cats,
+    DOUBLE, FLOAT, INT, LONG, MethodTypes, REF, RefType, RegType, TypeId, WIDE, can_throw,
+    cat_of_desc, infer, kind_mask, method_name, num_cat, unary_cats,
 };
-use crate::translate::{Translator, meta};
+use crate::translate::{ClassKind, Translator, meta};
 use crate::{Error, Result};
+
+/// Error prefix of an emission that needs a missing class, followed by its internal name.
+const MISSING: &str = "needs missing class ";
 
 /// The JVM `Code` for `method`, built with `cf.code()`. `None` for abstract and native methods.
 pub(crate) fn method_code(
@@ -55,6 +64,24 @@ pub(crate) fn method_code(
     let dex = t.dex;
     let Some(code) = &method.code else {
         return Ok(None);
+    };
+    // The verifier loads every catch type; ART skips one it cannot resolve.
+    let missing = |&(ty, _): &(u32, Addr)| t.kind(ty) == ClassKind::Missing;
+    let without_missing;
+    let (method, code) = if code.tries.iter().any(|tr| tr.catches.iter().any(missing)) {
+        let mut m = method.clone();
+        if let Some(c) = &mut m.code {
+            for tr in &mut c.tries {
+                tr.catches.retain(|c| !missing(c));
+            }
+        }
+        without_missing = m;
+        (
+            &without_missing,
+            without_missing.code.as_ref().unwrap_or(code),
+        )
+    } else {
+        (method, code)
     };
     let fail = |at: Option<Addr>, e: Error| {
         let at = at.map_or(String::new(), |a| format!(" @{a:#06x}"));
@@ -88,8 +115,32 @@ pub(crate) fn method_code(
         },
         r => r,
     }
+    .or_else(|(at, e)| match e.0.strip_prefix(MISSING) {
+        Some(class) => missing_class_code(dex, method, cf, class).map_err(|e| (None, e)),
+        None => Err((at, e)),
+    })
     .map(Some)
     .map_err(|(at, e)| fail(at, e))
+}
+
+/// Code for `method` that throws `NoClassDefFoundError(class)`: what ART does when a
+/// method whose verification needs the missing `class` runs.
+fn missing_class_code(dex: &Dex, method: &Method, cf: &mut ClassFile, class: &str) -> Result<Code> {
+    let proto = &dex.protos[dex.methods[method.method as usize].proto as usize];
+    let recv = (method.access & access::STATIC == 0) as u16;
+    let params: u16 = proto
+        .params
+        .iter()
+        .map(|&t| width(cat_of_desc(&dex.type_desc(t))))
+        .sum();
+    let error = "java/lang/NoClassDefFoundError";
+    let mut c = cf.code();
+    c.new_(error);
+    c.dup();
+    c.ldc_str(class);
+    c.invokespecial(error, "<init>", "(Ljava/lang/String;)V");
+    c.athrow();
+    c.finish(recv + params)
 }
 
 /// Everything one method's code generation reads.
@@ -151,6 +202,7 @@ impl Body<'_> {
             news: Vec::new(),
             ends: false,
             tramps: Vec::new(),
+            missing: None,
         };
 
         let range = match part {
@@ -193,6 +245,9 @@ impl Body<'_> {
             }
         }
         g.split = None;
+        if let Some(class) = g.missing.take() {
+            return Err((None, Error(format!("{MISSING}{class}"))));
+        }
         if let Some(next) = part.and_then(|p| p.next.as_ref()) {
             next.call(&mut g.c, g.ret);
         }
@@ -229,6 +284,8 @@ struct Gen<'a, 'c> {
     /// The current instruction ended in an unconditional transfer mid-way (`throw null`).
     ends: bool,
     tramps: Vec<Trampoline>,
+    /// The first class a verifier check of the code so far needs but cannot load.
+    missing: Option<String>,
 }
 
 impl Gen<'_, '_> {
@@ -253,12 +310,27 @@ impl Gen<'_, '_> {
     /// dex does not guarantee the cast would succeed).
     fn load_ref(&mut self, pre: &[RegType], r: Reg, ty: u32) {
         self.load(REF, r);
-        if Self::ref_type(pre, r) == RefType::Unknown {
-            let desc = self.dex.type_desc(ty);
-            if desc != "Ljava/lang/Object;" && !self.t.is_interface(ty) {
-                self.c.checkcast(internal(&desc));
+        let desc = self.dex.type_desc(ty);
+        match Self::ref_type(pre, r) {
+            RefType::Unknown => {
+                if desc != "Ljava/lang/Object;" && !self.t.is_interface(ty) {
+                    self.c.checkcast(internal(&desc));
+                }
             }
+            RefType::Known(from) => self.check_assign(from, &desc, Some(ty)),
+            _ => {}
         }
+    }
+
+    /// Records in `missing` a class that the verifier's check that a value of type `from`
+    /// is assignable to `to` (a descriptor, with its type index if any) cannot load.
+    fn check_assign(&mut self, from: TypeId, to: &str, to_ty: Option<u32>) {
+        if self.missing.is_some() || to_ty == Some(from.0) {
+            return;
+        }
+        let from_ty = (from.0 < self.dex.types.len() as u32).then_some(from.0);
+        let from = self.types.desc(self.dex, from);
+        self.missing = self.t.missing_in_assign(&from, from_ty, to, to_ty);
     }
 
     /// Loads array `r` for an access of `kind` (`None` for `arraylength`). An array
@@ -480,8 +552,10 @@ impl Gen<'_, '_> {
             } => self.fill_array_data(pre, *array, *element_width, data)?,
             Throw { reg } => {
                 self.load(REF, *reg);
-                if Self::ref_type(pre, *reg) == RefType::Unknown {
-                    self.c.checkcast("java/lang/Throwable");
+                match Self::ref_type(pre, *reg) {
+                    RefType::Unknown => self.c.checkcast("java/lang/Throwable"),
+                    RefType::Known(t) => self.check_assign(t, "Ljava/lang/Throwable;", None),
+                    _ => {}
                 }
                 self.c.athrow();
             }
@@ -852,5 +926,153 @@ fn lit_arith(op: LitOp) -> ArithOp {
         LitOp::Shl => ArithOp::Shl,
         LitOp::Shr => ArithOp::Shr,
         LitOp::Ushr => ArithOp::Ushr,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::dex::{ClassDef, Code, DexBuilder, Method, Try, access};
+    use crate::translate::{ClassInfo, ClassKind, run_on_jvm};
+
+    /// Classes whose name starts with `Missing` do not exist.
+    struct SomeMissing;
+
+    impl ClassInfo for SomeMissing {
+        fn kind(&self, name: &str) -> ClassKind {
+            match name.starts_with("Missing") {
+                true => ClassKind::Missing,
+                false => ClassKind::Class,
+            }
+        }
+    }
+
+    fn method(m: u32, registers: u16, ins: u16, insns: Vec<u16>, tries: Vec<Try>) -> Method {
+        Method {
+            method: m,
+            access: access::PUBLIC | access::STATIC,
+            code: Some(Code {
+                registers,
+                ins,
+                outs: 2,
+                insns,
+                tries,
+            }),
+            ..Method::default()
+        }
+    }
+
+    #[test]
+    fn method_needing_a_missing_class_throws_when_called() {
+        // HotSpot would fail all of Lib: `bad` passes a Missing as a Number, and `safe`
+        // catches MissingEx.
+        let mut b = DexBuilder::default();
+        let (obj, num) = ("Ljava/lang/Object;", "Ljava/lang/Number;");
+        let println = b.method("Ljava/io/PrintStream;", "println", &[obj], "V");
+        let out = b.field("Ljava/lang/System;", "Ljava/io/PrintStream;", "out");
+        let good = b.method("LLib;", "good", &[], "V");
+        let safe = b.method("LLib;", "safe", &[], "V");
+        let bad = b.method("LLib;", "bad", &["LMissing;"], "V");
+        let take = b.method("LLib;", "take", &[num], "V");
+        let main = b.method("LMain;", "main", &["[Ljava/lang/String;"], "V");
+        let (s_good, missing_ex) = (b.s("good"), b.t("LMissingEx;"));
+        let ncdfe = b.t("Ljava/lang/NoClassDefFoundError;");
+        let lib = ClassDef {
+            ty: b.t("LLib;"),
+            access: access::PUBLIC,
+            superclass: Some(b.t(obj)),
+            direct_methods: vec![
+                method(
+                    good,
+                    2,
+                    0,
+                    vec![
+                        0x0062,
+                        out as u16, // sget-object v0, System.out
+                        0x011a,
+                        s_good as u16, // const-string v1, "good"
+                        0x206e,
+                        println as u16,
+                        0x0010, // invoke-virtual {v0, v1}, println(Object)
+                        0x000e, // return-void
+                    ],
+                    vec![],
+                ),
+                method(
+                    safe,
+                    1,
+                    0,
+                    vec![
+                        0x0071,
+                        good as u16,
+                        0x0000, // invoke-static {}, good
+                        0x000e, // return-void
+                        0x000d, // move-exception v0
+                        0x000e, // return-void
+                    ],
+                    vec![Try {
+                        start: 0,
+                        end: 3,
+                        catches: vec![(missing_ex, 4)],
+                        catch_all: None,
+                    }],
+                ),
+                method(
+                    bad,
+                    1,
+                    1,
+                    vec![
+                        0x1071,
+                        take as u16,
+                        0x0000, // invoke-static {v0}, take(Number)
+                        0x000e, // return-void
+                    ],
+                    vec![],
+                ),
+                method(take, 1, 1, vec![0x000e], vec![]),
+            ],
+            ..ClassDef::default()
+        };
+        let main_def = ClassDef {
+            ty: b.t("LMain;"),
+            access: access::PUBLIC,
+            superclass: Some(b.t(obj)),
+            direct_methods: vec![method(
+                main,
+                3,
+                1,
+                vec![
+                    0x0071,
+                    good as u16,
+                    0x0000, // invoke-static {}, good
+                    0x0071,
+                    safe as u16,
+                    0x0000, // invoke-static {}, safe
+                    0x0012, // const/4 v0, 0
+                    0x1071,
+                    bad as u16,
+                    0x0000, // invoke-static {v0}, bad
+                    0x000e, // return-void
+                    0x000d, // move-exception v0
+                    0x0162,
+                    out as u16, // sget-object v1, System.out
+                    0x206e,
+                    println as u16,
+                    0x0001, // invoke-virtual {v1, v0}, println(Object)
+                    0x000e, // return-void
+                ],
+                vec![Try {
+                    start: 7,
+                    end: 10,
+                    catches: vec![(ncdfe, 11)],
+                    catch_all: None,
+                }],
+            )],
+            ..ClassDef::default()
+        };
+        b.0.classes = vec![lib, main_def];
+        assert_eq!(
+            run_on_jvm(&b.0, &SomeMissing, "missing_class", "Main"),
+            "good\ngood\njava.lang.NoClassDefFoundError: Missing\n"
+        );
     }
 }

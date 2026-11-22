@@ -217,53 +217,57 @@ impl Translator<'_> {
     /// §4.9.2), or a superclass, whose resolution reaches superinterface defaults too (§5.4.3.3).
     /// So the call names, in order: `iface` when direct; a direct superinterface that extends
     /// it; the direct superclass when the superclass chain implements `iface` or may (classes
-    /// outside this dex are opaque: the usual case is a class extending `AbstractMap` whose
-    /// `super` call R8 rebound to `Map`); a direct superinterface outside this dex, which may
-    /// extend `iface`. The routes agree with ART unless a class or interface on the way
-    /// overrides the method, and R8 rebinds a call only to the method its original owner
-    /// resolved to. Anything else is not a superinterface: `iface` stays, as ART would fail too.
+    /// neither this dex nor [`ClassInfo`] knows are opaque); a direct superinterface that is
+    /// opaque, which may extend `iface`. The routes agree with ART unless a class or interface
+    /// on the way overrides the method, and R8 rebinds a call only to the method its original
+    /// owner resolved to. Anything else is not a superinterface: `iface` stays, as ART would
+    /// fail too.
     fn interface_super_owner(&self, def: &ClassDef, iface: u32) -> (u32, bool) {
         if def.interfaces.contains(&iface) {
             return (iface, true);
         }
+        let name = |t: u32| internal(&self.dex.type_desc(t)).to_owned();
+        let target = name(iface);
         let mut opaque = None;
         for &j in &def.interfaces {
-            match self.extends_interface(j, iface, 0) {
+            match self.extends_interface(&name(j), &target, 0) {
                 Some(true) => return (j, true),
                 None => _ = opaque.get_or_insert(j),
                 Some(false) => {}
             }
         }
         if let Some(sup) = def.superclass {
-            let mut class = Some(sup);
-            while let Some(c) = class.filter(|&c| self.dex.type_desc(c) != "Ljava/lang/Object;") {
-                let Some(cdef) = self.def_of(c) else {
+            let mut class = Some(name(sup));
+            // Dex forbids cycles; the bound only keeps a malformed one finite.
+            for _ in 0..64 {
+                let Some(c) = class.filter(|c| c != "java/lang/Object") else {
+                    break;
+                };
+                let Some(s) = self.supers(&c) else {
                     return (sup, false);
                 };
-                if cdef
-                    .interfaces
+                if s.interfaces
                     .iter()
-                    .any(|&j| self.extends_interface(j, iface, 0) != Some(false))
+                    .any(|j| self.extends_interface(j, &target, 0) != Some(false))
                 {
                     return (sup, false);
                 }
-                class = cdef.superclass;
+                class = s.superclass;
             }
         }
         (opaque.unwrap_or(iface), true)
     }
 
-    /// Whether interface `ty` is `iface` or extends it, as far as this dex tells: `None` when
-    /// an interface on the way is defined elsewhere.
-    fn extends_interface(&self, ty: u32, iface: u32, depth: u32) -> Option<bool> {
-        if ty == iface {
+    /// Whether interface `name` is `target` or extends it, as far as this dex and
+    /// [`ClassInfo`] tell: `None` when an interface on the way is unknown.
+    fn extends_interface(&self, name: &str, target: &str, depth: u32) -> Option<bool> {
+        if name == target {
             return Some(true);
         }
-        // Dex forbids cycles; the bound only keeps a malformed one finite.
-        let def = self.def_of(ty).filter(|_| depth < 64)?;
+        let s = self.supers(name).filter(|_| depth < 64)?;
         let mut answer = Some(false);
-        for &j in &def.interfaces {
-            match self.extends_interface(j, iface, depth + 1) {
+        for j in &s.interfaces {
+            match self.extends_interface(j, target, depth + 1) {
                 Some(true) => return Some(true),
                 None => answer = None,
                 Some(false) => {}
@@ -299,7 +303,7 @@ fn native_loader_desc(
 #[cfg(test)]
 mod tests {
     use crate::dex::{ClassDef, Code, DexBuilder, Method, access};
-    use crate::translate::{NoClassInfo, Translator, run_on_jvm};
+    use crate::translate::{ClassInfo, ClassKind, NoClassInfo, Supers, Translator, run_on_jvm};
 
     fn def(b: &mut DexBuilder, desc: &str, sup: &str, ifaces: &[&str], flags: u32) -> ClassDef {
         ClassDef {
@@ -364,6 +368,53 @@ mod tests {
     }
 
     #[test]
+    fn interface_super_calls_use_outside_hierarchy() {
+        // Another dex (or the framework) defines x/*: Base implements nothing, Base2
+        // implements J, and J extends K.
+        struct Outside;
+        impl ClassInfo for Outside {
+            fn kind(&self, name: &str) -> ClassKind {
+                match name {
+                    "x/J" | "x/K" => ClassKind::Interface,
+                    _ => ClassKind::Class,
+                }
+            }
+            fn supers(&self, name: &str) -> Option<Supers> {
+                let s = |sup: Option<&str>, ifaces: &[&str]| Supers {
+                    superclass: sup.map(str::to_owned),
+                    interfaces: ifaces.iter().map(|&i| i.to_owned()).collect(),
+                };
+                Some(match name {
+                    "x/Base" => s(Some("java/lang/Object"), &[]),
+                    "x/Base2" => s(Some("x/Base"), &["x/J"]),
+                    "x/J" => s(None, &["x/K"]),
+                    "x/K" => s(None, &[]),
+                    _ => return None,
+                })
+            }
+        }
+        let mut b = DexBuilder::default();
+        let classes = vec![
+            def(&mut b, "LC6;", "Lx/Base;", &["Lx/J;"], 0),
+            def(&mut b, "LC7;", "Lx/Base2;", &[], 0),
+        ];
+        let k = b.t("Lx/K;");
+        b.0.classes = classes;
+        let dex = b.0;
+        let owner = |info: &dyn ClassInfo, class: usize| {
+            let t = Translator::new(&dex, info);
+            let (o, i) = t.interface_super_owner(&dex.classes[class], k);
+            (dex.type_desc(o).into_owned(), i)
+        };
+        // Unknown classes are opaque: the superclass may implement K.
+        assert_eq!(owner(&NoClassInfo, 0), ("Lx/Base;".to_owned(), false));
+        // Known: Base does not, J extends K.
+        assert_eq!(owner(&Outside, 0), ("Lx/J;".to_owned(), true));
+        // Known: Base2 implements J.
+        assert_eq!(owner(&Outside, 1), ("Lx/Base2;".to_owned(), false));
+    }
+
+    #[test]
     fn object_clone_names_the_receiver_class() {
         // R8 rebinds `set.clone()` to Object.clone; through Object the verifier would want
         // a receiver of class Main.
@@ -413,6 +464,9 @@ mod tests {
             ..Method::default()
         });
         b.0.classes = vec![main_def];
-        assert_eq!(run_on_jvm(&b.0, "object_clone", "Main"), "[a]\n");
+        assert_eq!(
+            run_on_jvm(&b.0, &NoClassInfo, "object_clone", "Main"),
+            "[a]\n"
+        );
     }
 }

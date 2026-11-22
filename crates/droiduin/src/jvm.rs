@@ -16,10 +16,10 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-use dex2class::translate::ClassInfo;
+use dex2class::translate::{ClassInfo, ClassKind, Supers};
 use jni::{
-    JavaVM,
-    objects::GlobalRef,
+    JNIEnv, JavaVM,
+    objects::{GlobalRef, JObject, JObjectArray, JString},
     sys::{self, JNI_OK, JNI_VERSION_1_6, JavaVMInitArgs, JavaVMOption, jint},
 };
 
@@ -98,33 +98,55 @@ pub fn create_vm(lib: &Path, opts: &[String]) -> Result<JavaVM> {
 /// [`JvmClassInfo::with_loader`] asks a given class loader instead, with no disk cache.
 ///
 /// The disk cache holds one file per JDK and class path, named by a hash of the JDK's
-/// identity (home path, `release` file, `lib/modules` mtime) and of the class path jars'
-/// (path, size, mtime), under
-/// `$XDG_CACHE_HOME/droiduin/` (default `~/.cache/droiduin/`). Each line is
-/// `I <name>` for an interface or `C <name>` for anything else, including
-/// classes the JDK does not have. Call [`JvmClassInfo::save`] to write new answers.
+/// identity (home path, `release` file, `lib/modules` mtime) and of the class path's
+/// (path, size, mtime), under `$XDG_CACHE_HOME/droiduin/` (default `~/.cache/droiduin/`).
+/// Each line is `M <name>` for a class the loader cannot load, else `C` (class) or `I`
+/// (interface), the name, the superclass (`-` for none) and the superinterfaces, separated
+/// by spaces. Call [`JvmClassInfo::save`] to write new answers.
 pub struct JvmClassInfo {
     vm: OnceLock<Option<JavaVM>>,
+    /// Options of the VM [`JvmClassInfo::new`] starts on demand.
+    vm_opts: Vec<String>,
     /// The loader to ask; `None` for the system class loader.
     loader: Option<GlobalRef>,
-    cache: Mutex<HashMap<String, bool>>,
+    /// Whether the loader sees every class translated code may use, so one it cannot load
+    /// is [`ClassKind::Missing`]; else such classes are assumed to exist.
+    complete: bool,
+    cache: Mutex<HashMap<String, Entry>>,
     /// Disk cache file for this JDK; `None` when no JDK or cache directory is found.
     path: Option<PathBuf>,
     /// Whether `cache` holds answers the disk cache lacks.
     dirty: AtomicBool,
 }
 
+/// One answer; `supers` is `None` for a missing class.
+#[derive(Clone)]
+struct Entry {
+    kind: ClassKind,
+    supers: Option<Supers>,
+}
+
 impl JvmClassInfo {
-    /// Lookups in a JDK-only VM started on demand; loads the disk cache for the host JDK.
-    pub fn new() -> Self {
-        Self::with_cache(cache_path(None), OnceLock::new())
+    /// Lookups in a VM started on demand with the host JDK and, if given, `classpath` (a
+    /// jar or directory); loads their disk cache. Without a class path, classes outside
+    /// the JDK are assumed to exist.
+    pub fn new(classpath: Option<&Path>) -> Self {
+        let mut info = Self::with_cache(cache_path(classpath), OnceLock::new());
+        info.vm_opts = classpath
+            .map(|cp| format!("-Djava.class.path={}", cp.display()))
+            .into_iter()
+            .collect();
+        info.complete = classpath.is_some();
+        info
     }
 
     /// Lookups in `vm`, a VM of the host JDK whose class path is `classpath` (one jar).
     pub fn with_vm(vm: &JavaVM, classpath: &Path) -> Self {
         // SAFETY: the pointer comes from a live VM, which is never destroyed (see `create_vm`).
         let vm = unsafe { JavaVM::from_raw(vm.get_java_vm_pointer()) }.ok();
-        Self::with_cache(cache_path(Some(classpath)), OnceLock::from(vm))
+        let mut info = Self::with_cache(cache_path(Some(classpath)), OnceLock::from(vm));
+        info.complete = true;
+        info
     }
 
     /// Lookups through `loader` (and so its parents) in the running `vm`. Answers are kept
@@ -132,6 +154,7 @@ impl JvmClassInfo {
     pub fn with_loader(vm: JavaVM, loader: GlobalRef) -> Self {
         let mut info = Self::with_cache(None, OnceLock::from(Some(vm)));
         info.loader = Some(loader);
+        info.complete = true;
         info
     }
 
@@ -139,19 +162,13 @@ impl JvmClassInfo {
         let cache = path
             .as_deref()
             .and_then(|p| fs::read_to_string(p).ok())
-            .map(|text| {
-                text.lines()
-                    .filter_map(|l| match l.split_at_checked(2)? {
-                        ("I ", name) => Some((name.to_owned(), true)),
-                        ("C ", name) => Some((name.to_owned(), false)),
-                        _ => None,
-                    })
-                    .collect()
-            })
+            .map(|text| text.lines().filter_map(parse_line).collect())
             .unwrap_or_default();
         JvmClassInfo {
             vm,
+            vm_opts: Vec::new(),
             loader: None,
+            complete: false,
             cache: Mutex::new(cache),
             path,
             dirty: AtomicBool::new(false),
@@ -165,8 +182,20 @@ impl JvmClassInfo {
             return;
         };
         let mut text = String::new();
-        for (name, &interface) in self.cache.lock().unwrap().iter() {
-            let _ = writeln!(text, "{} {name}", if interface { 'I' } else { 'C' });
+        for (name, e) in self.cache.lock().unwrap().iter() {
+            let tag = match e.kind {
+                ClassKind::Class => 'C',
+                ClassKind::Interface => 'I',
+                ClassKind::Missing => 'M',
+            };
+            let _ = write!(text, "{tag} {name}");
+            if let Some(s) = &e.supers {
+                let _ = write!(text, " {}", s.superclass.as_deref().unwrap_or("-"));
+                for i in &s.interfaces {
+                    let _ = write!(text, " {i}");
+                }
+            }
+            text.push('\n');
         }
         // Write then rename, so concurrent runs never read a partial file.
         let tmp = path.with_extension(format!("tmp{}", std::process::id()));
@@ -184,7 +213,7 @@ impl JvmClassInfo {
     fn vm(&self) -> Option<&JavaVM> {
         self.vm
             .get_or_init(
-                || match find_libjvm().and_then(|lib| create_vm(&lib, &[])) {
+                || match find_libjvm().and_then(|lib| create_vm(&lib, &self.vm_opts)) {
                     Ok(vm) => Some(vm),
                     Err(e) => {
                         eprintln!("droiduin: no JVM for class lookups, assuming classes: {e}");
@@ -195,14 +224,33 @@ impl JvmClassInfo {
             .as_ref()
     }
 
-    /// The JVM's answer; `None` when no JVM could be started. Classes the JVM
-    /// cannot find are not interfaces.
-    fn query(&self, internal_name: &str) -> Option<bool> {
+    /// The answer for `internal_name`, from the cache or else the JVM. Without a JVM,
+    /// a class with unknown supers.
+    fn entry(&self, internal_name: &str) -> Entry {
+        if let Some(e) = self.cache.lock().unwrap().get(internal_name) {
+            return e.clone();
+        }
+        let Some(e) = self.query(internal_name) else {
+            return Entry {
+                kind: ClassKind::Class,
+                supers: None,
+            };
+        };
+        self.cache
+            .lock()
+            .unwrap()
+            .insert(internal_name.to_owned(), e.clone());
+        self.dirty.store(true, Relaxed);
+        e
+    }
+
+    /// The JVM's answer; `None` when no JVM could be started.
+    fn query(&self, internal_name: &str) -> Option<Entry> {
         let mut env = self.vm()?.attach_current_thread_permanently().ok()?;
         // Class.forName(name, false, loader), not FindClass: HotSpot's FindClass runs
         // static initializers, here on a translation thread before the app's main Looper exists.
         // A local frame: this thread stays attached, so its local refs would pile up.
-        let answer = env.with_local_frame(4, |env| -> jni::errors::Result<bool> {
+        let answer = env.with_local_frame(8, |env| -> jni::errors::Result<Entry> {
             let loader = match &self.loader {
                 Some(l) => env.new_local_ref(l)?,
                 None => env
@@ -223,33 +271,91 @@ impl JvmClassInfo {
                     &[(&name).into(), false.into(), (&loader).into()],
                 )?
                 .l()?;
-            env.call_method(cls, "isInterface", "()Z", &[])?.z()
+            let interface = env.call_method(&cls, "isInterface", "()Z", &[])?.z()?;
+            let sup = env
+                .call_method(&cls, "getSuperclass", "()Ljava/lang/Class;", &[])?
+                .l()?;
+            let superclass = match sup.is_null() {
+                true => None,
+                false => Some(class_name(env, &sup)?),
+            };
+            let ifaces: JObjectArray = env
+                .call_method(&cls, "getInterfaces", "()[Ljava/lang/Class;", &[])?
+                .l()?
+                .into();
+            let n = env.get_array_length(&ifaces)?;
+            let mut interfaces = Vec::with_capacity(n as usize);
+            for i in 0..n {
+                let c = env.get_object_array_element(&ifaces, i)?;
+                interfaces.push(class_name(env, &c)?);
+                env.delete_local_ref(c)?;
+            }
+            Ok(Entry {
+                kind: match interface {
+                    true => ClassKind::Interface,
+                    false => ClassKind::Class,
+                },
+                supers: Some(Supers {
+                    superclass,
+                    interfaces,
+                }),
+            })
         });
         if answer.is_err() {
             let _ = env.exception_clear();
         }
-        Some(answer.unwrap_or(false))
+        Some(answer.unwrap_or(Entry {
+            kind: ClassKind::Missing,
+            supers: None,
+        }))
     }
+}
+
+/// Internal name of class object `cls`.
+fn class_name(env: &mut JNIEnv, cls: &JObject) -> jni::errors::Result<String> {
+    let name: JString = env
+        .call_method(cls, "getName", "()Ljava/lang/String;", &[])?
+        .l()?
+        .into();
+    let s: String = env.get_string(&name)?.into();
+    env.delete_local_ref(name)?;
+    Ok(s.replace('.', "/"))
+}
+
+/// A disk cache line: see [`JvmClassInfo`].
+fn parse_line(line: &str) -> Option<(String, Entry)> {
+    let mut words = line.split(' ');
+    let kind = match words.next()? {
+        "C" => ClassKind::Class,
+        "I" => ClassKind::Interface,
+        "M" => ClassKind::Missing,
+        _ => return None,
+    };
+    let name = words.next()?.to_owned();
+    let supers = match kind {
+        ClassKind::Missing => None,
+        _ => Some(Supers {
+            superclass: Some(words.next()?).filter(|&s| s != "-").map(str::to_owned),
+            interfaces: words.map(str::to_owned).collect(),
+        }),
+    };
+    Some((name, Entry { kind, supers }))
 }
 
 impl ClassInfo for JvmClassInfo {
-    fn is_interface(&self, internal_name: &str) -> bool {
-        if let Some(&known) = self.cache.lock().unwrap().get(internal_name) {
-            return known;
+    fn kind(&self, internal_name: &str) -> ClassKind {
+        match self.entry(internal_name).kind {
+            ClassKind::Missing if !self.complete => ClassKind::Class,
+            k => k,
         }
-        let Some(answer) = self.query(internal_name) else {
-            return false;
-        };
-        self.cache
-            .lock()
-            .unwrap()
-            .insert(internal_name.to_owned(), answer);
-        self.dirty.store(true, Relaxed);
-        answer
+    }
+
+    fn supers(&self, internal_name: &str) -> Option<Supers> {
+        self.entry(internal_name).supers
     }
 }
 
-/// The disk cache file for the host JDK and, if any, a class path jar.
+/// The disk cache file for the host JDK and, if any, a class path (jar or directory).
 fn cache_path(classpath: Option<&Path>) -> Option<PathBuf> {
     let home = find_java_home().ok()?.canonicalize().ok()?;
     let dir = match env::var_os("XDG_CACHE_HOME").filter(|d| !d.is_empty()) {
@@ -275,7 +381,7 @@ fn cache_path(classpath: Option<&Path>) -> Option<PathBuf> {
         id.extend_from_slice(&meta.len().to_le_bytes());
         id.extend_from_slice(&mtime.as_nanos().to_le_bytes());
     }
-    Some(dir.join(format!("droiduin/classinfo-{:016x}", fnv1a(&id))))
+    Some(dir.join(format!("droiduin/classinfo2-{:016x}", fnv1a(&id))))
 }
 
 /// 64-bit FNV-1a: a hash that stays stable across Rust releases, for file names.
@@ -283,4 +389,29 @@ pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
         (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_lines() {
+        let (name, e) = parse_line("I java/util/SortedMap - java/util/SequencedMap").unwrap();
+        assert_eq!(name, "java/util/SortedMap");
+        assert_eq!(e.kind, ClassKind::Interface);
+        let s = e.supers.unwrap();
+        assert_eq!(s.superclass, None);
+        assert_eq!(s.interfaces, ["java/util/SequencedMap"]);
+        let (_, e) = parse_line("C java/util/AbstractMap java/lang/Object java/util/Map").unwrap();
+        assert_eq!(
+            e.supers.unwrap().superclass.as_deref(),
+            Some("java/lang/Object")
+        );
+        let (_, e) = parse_line("C java/lang/Object -").unwrap();
+        assert_eq!(e.supers.unwrap(), Supers::default());
+        let (_, e) = parse_line("M a/Missing").unwrap();
+        assert_eq!((e.kind, e.supers), (ClassKind::Missing, None));
+        assert!(parse_line("C").is_none() && parse_line("X a").is_none());
+    }
 }

@@ -27,7 +27,7 @@ const USAGE: &str = "usage:
   droiduin list
   droiduin run [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <package|app.apk>
   droiduin setup [--framework <dir>]
-  droiduin translate <input.apk|.jar|.dex> <output.jar>
+  droiduin translate [--classpath <framework.jar>] <input.apk|.jar|.dex> <output.jar>
   droiduin uninstall [--keep-data] <package>
 
 The prefix is $DROIDUIN_ROOT (default ~/.droiduin); desktop entries and icons go to
