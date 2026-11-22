@@ -609,6 +609,8 @@ public final class ContextImpl extends Context {
                 android.content.pm.ShortcutManager::get);
         service(ACTIVITY_SERVICE, android.app.ActivityManager.class, true,
                 android.app.ActivityManager::create);
+        service(APP_OPS_SERVICE, android.app.AppOpsManager.class, true,
+                android.app.AppOpsManager::create);
         service(ALARM_SERVICE, android.app.AlarmManager.class, false,
                 android.app.AlarmManager::get);
         service(CONNECTIVITY_SERVICE, android.net.ConnectivityManager.class, false,
