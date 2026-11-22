@@ -101,6 +101,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
         android.R.attr.autoSizePresetSizes,
         android.R.attr.letterSpacing,
         android.R.attr.lineHeight,
+        android.R.attr.imeOptions,
+        android.R.attr.imeActionLabel,
+        android.R.attr.imeActionId,
     };
     private static final int A_TEXT_APPEARANCE = 0;
     private static final int A_TEXT_SIZE = 1;
@@ -141,6 +144,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private static final int A_AUTO_SIZE_PRESET_SIZES = 36;
     private static final int A_LETTER_SPACING = 37;
     private static final int A_LINE_HEIGHT = 38;
+    private static final int A_IME_OPTIONS = 39;
+    private static final int A_IME_ACTION_LABEL = 40;
+    private static final int A_IME_ACTION_ID = 41;
     /** Content width of a horizontally scrolling line when auto-sizing (AOSP). */
     private static final int VERY_WIDE = 1024 * 1024;
     private static final android.text.InputFilter[] NO_FILTERS = new android.text.InputFilter[0];
@@ -178,6 +184,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private java.util.Locale mTextLocale;
     private boolean mShowSoftInputOnFocus = true;
     private int mImeOptions;
+    /** {@link #setImeActionLabel}: the custom IME action reported in the EditorInfo. */
+    private CharSequence mImeActionLabel;
+    private int mImeActionId;
     /** Open {@link #beginBatchEdit}s; the input method hears of changes when they close. */
     private int mBatchEditNesting;
     private boolean mImeUpdatePending;
@@ -376,6 +385,15 @@ public class TextView extends android.view.View implements android.view.ViewTree
                     break;
                 case A_AUTO_SIZE_MAX_TEXT_SIZE:
                     autoSizeMaxTextSizeInPx = a.getDimension(attr, TextViewAutoSizer.UNSET);
+                    break;
+                case A_IME_OPTIONS:
+                    mImeOptions = a.getInt(attr, mImeOptions);
+                    break;
+                case A_IME_ACTION_LABEL:
+                    mImeActionLabel = a.getText(attr);
+                    break;
+                case A_IME_ACTION_ID:
+                    mImeActionId = a.getInt(attr, mImeActionId);
                     break;
                 case A_AUTO_SIZE_PRESET_SIZES: {
                     final int id = a.getResourceId(attr, 0);
@@ -689,7 +707,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
 
     /**
      * AOSP: the editor's attributes (input type, IME options with a default Next or Done
-     * action, hint, selection) and a connection editing its {@link android.text.Editable}.
+     * action, the custom action label and id, hint, selection) and a connection editing its {@link android.text.Editable}.
      */
     @Override
     public android.view.inputmethod.InputConnection onCreateInputConnection(
@@ -711,6 +729,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 | android.text.InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE)) != 0) {
             outAttrs.imeOptions |= android.view.inputmethod.EditorInfo.IME_FLAG_NO_ENTER_ACTION;
         }
+        outAttrs.actionLabel = mImeActionLabel;
+        outAttrs.actionId = mImeActionId;
         outAttrs.hintText = getHint();
         outAttrs.initialSelStart = getSelectionStart();
         outAttrs.initialSelEnd = getSelectionEnd();
@@ -1769,10 +1789,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return mHyphenationFrequency;
     }
     public int getImeActionId() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getImeActionId()");
+        return mImeActionId;
     }
     public CharSequence getImeActionLabel() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getImeActionLabel()");
+        return mImeActionLabel;
     }
     public android.os.LocaleList getImeHintLocales() {
         throw new droiduin.NotImplemented("android.widget.TextView#getImeHintLocales()");
@@ -2373,8 +2393,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
             textChanged();
         }
     }
-    public void setImeActionLabel(CharSequence p0, int p1) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setImeActionLabel(java.lang.CharSequence,int)");
+    public void setImeActionLabel(CharSequence label, int actionId) {
+        mImeActionLabel = label;
+        mImeActionId = actionId;
     }
     public void setImeHintLocales(android.os.LocaleList p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setImeHintLocales(android.os.LocaleList)");

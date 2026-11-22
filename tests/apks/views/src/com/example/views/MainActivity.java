@@ -260,7 +260,8 @@ public class MainActivity extends Activity {
 
     /**
      * TextView's stored members (marquee repeat limit, cursor drawable from the theme, set,
-     * cleared) and OrientationEventListener without sensors.
+     * cleared; the IME action label and id in the EditorInfo) and OrientationEventListener
+     * without sensors.
      */
     private void textMembers() {
         android.widget.EditText edit = new android.widget.EditText(this);
@@ -303,6 +304,14 @@ public class MainActivity extends Activity {
         Log.d(TAG, "textMembers lineHeight=" + px + "," + top + "," + dip + " letterSpacing="
                 + lines.getLetterSpacing() + ",+" + spaced + " break="
                 + lines.getBreakStrategy() + " hyphenation=" + lines.getHyphenationFrequency());
+        // A custom IME action (Tasks.org) is stored and reported in the EditorInfo.
+        edit.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        edit.setImeActionLabel("Add", 42);
+        android.view.inputmethod.EditorInfo info = new android.view.inputmethod.EditorInfo();
+        edit.onCreateInputConnection(info);
+        Log.d(TAG, "textMembers imeAction=" + edit.getImeActionLabel() + ","
+                + edit.getImeActionId() + " editorInfo=" + info.actionLabel + "," + info.actionId
+                + "," + (info.imeOptions & android.view.inputmethod.EditorInfo.IME_MASK_ACTION));
         Log.d(TAG, "textMembers marquee=" + limit + "," + edit.getMarqueeRepeatLimit()
                 + " cursor=" + themed + "," + set + "," + edit.getTextCursorDrawable()
                 + " orientation=" + orientation.canDetectOrientation());
