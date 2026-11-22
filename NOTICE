@@ -51,3 +51,10 @@ ship with any distribution that includes the fonts.
   framework/src/android/util/PathParser.java                frameworks/base core/java/android/util/PathParser.java (+ libs/hwui PathParser.cpp, VectorDrawableUtils.cpp)
   framework/src/android/graphics/drawable/VectorDrawable.java  frameworks/base graphics/.../VectorDrawable.java (+ libs/hwui VectorDrawable.cpp, GradientColor.java)
   framework/src/android/graphics/drawable/{AnimatedVectorDrawable,Animatable2}.java  frameworks/base graphics/java/android/graphics/drawable/
+  framework/src/android/animation/*.java                    frameworks/base core/java/android/animation/
+  framework/src/android/view/animation/*.java               frameworks/base core/java/android/view/animation/
+  framework/src/android/util/{Property,FloatProperty,IntProperty,ReflectiveProperty}.java  frameworks/base core/java/android/util/
+  framework/src/android/view/ViewPropertyAnimator.java      frameworks/base core/java/android/view/ViewPropertyAnimator.java
+  framework/src/android/graphics/PathMeasure.java           frameworks/base graphics/java/android/graphics/PathMeasure.java
+  framework/src/android/graphics/drawable/{AnimatedStateListDrawable,AnimationDrawable,TransitionDrawable}.java  frameworks/base graphics/java/android/graphics/drawable/
+  framework/src/android/graphics/drawable/RippleDrawable.java  also RippleForeground, RippleBackground, RippleComponent (same directory)
