@@ -128,7 +128,7 @@ D/Animation: view anim fillAfter kept=true ended=true events=[start, end] view=s
 D/Animation: view anim alpha mid near half red=true end=ffffffff cleared=true events=[start, end] view=start end
 D/Animation: view anim scale 0 ended=true events=[start, end] at 45 ffff0000
 D/Animation: view anim xml 4 children duration=300 fillAfter=true mid=1.500,32.500,-10.000 alpha=0.750 end=0.000,-1.000,0.000 ended=true
-D/Animation: view anim steady draw allocation under 96 bytes=true
+D/Animation: view anim steady draw allocation under 32 bytes=true
 D/Animation: steady frame allocation under 16 bytes=true
 D/Animation: idle frame requests=0 animators=0'
 if [ "$got" != "$want" ]; then

@@ -1057,9 +1057,8 @@ public class MainActivity extends Activity {
         }
         Log.i(TAG, "view animation (translate + alpha, 2 views): draw record " + nanos / 2000
                 + " ns, " + bytes / 2000 + " bytes allocated per frame");
-        // The animation step itself allocates nothing; Canvas.concat's DisplayList write
-        // allocates a FloatBuffer view (~56 bytes) per call.
-        log("view anim steady draw allocation under 96 bytes=" + (bytes / 2000 < 96));
+        // The animation step itself allocates nothing; the frame baseline is ~12-14 bytes.
+        log("view anim steady draw allocation under 32 bytes=" + (bytes / 2000 < 32));
         sq.clearAnimation();
         return ms + 100;
     }

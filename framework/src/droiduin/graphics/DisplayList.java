@@ -179,14 +179,19 @@ public final class DisplayList {
 
     /** Writes {@code n} floats of {@code a} from {@code off}. Room must be ensured. */
     public void floats(float[] a, int off, int n) {
-        mBuf.asFloatBuffer().put(a, off, n);
-        mBuf.position(mBuf.position() + n * 4);
+        // A loop, not asFloatBuffer(): that allocates a view per call (every Canvas.concat).
+        ByteBuffer b = mBuf;
+        for (int i = off, end = off + n; i < end; i++) {
+            b.putFloat(a[i]);
+        }
     }
 
     /** Writes {@code n} ints of {@code a}. Room must be ensured. */
     public void ints(int[] a, int n) {
-        mBuf.asIntBuffer().put(a, 0, n);
-        mBuf.position(mBuf.position() + n * 4);
+        ByteBuffer b = mBuf;
+        for (int i = 0; i < n; i++) {
+            b.putInt(a[i]);
+        }
     }
 
     /** Writes {@code n} bytes of {@code a}, padded to 4. Room must be ensured. */
