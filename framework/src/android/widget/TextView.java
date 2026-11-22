@@ -639,6 +639,19 @@ public class TextView extends android.view.View implements android.view.ViewTree
     }
 
     private Layout.Alignment alignment() {
+        // AOSP getLayoutAlignment: textAlignment, unless it defers to gravity.
+        switch (getTextAlignment()) {
+            case TEXT_ALIGNMENT_TEXT_START:
+            case TEXT_ALIGNMENT_VIEW_START:
+                return Layout.Alignment.ALIGN_NORMAL;
+            case TEXT_ALIGNMENT_TEXT_END:
+            case TEXT_ALIGNMENT_VIEW_END:
+                return Layout.Alignment.ALIGN_OPPOSITE;
+            case TEXT_ALIGNMENT_CENTER:
+                return Layout.Alignment.ALIGN_CENTER;
+            default:
+                break;
+        }
         int g = Gravity.getAbsoluteGravity(mGravity, getLayoutDirection())
                 & Gravity.HORIZONTAL_GRAVITY_MASK;
         boolean rtlView = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
@@ -884,8 +897,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
             return;
         }
         final int line = mLayout.getLineForOffset(offset);
-        final float x = mLayout.getPrimaryHorizontal(offset);
+        float x = mLayout.getPrimaryHorizontal(offset);
         final float width = Math.max(1f, 2f * getResources().getDisplayMetrics().density);
+        // AOSP Editor.clampHorizontalPosition: keep the cursor inside the text box.
+        x = Math.max(0, Math.min(x, mLayout.getWidth() - width));
         paint.setColor(mCurTextColor);
         canvas.drawRect(x, mLayout.getLineTop(line), x + width, mLayout.getLineBottom(line),
                 paint);
