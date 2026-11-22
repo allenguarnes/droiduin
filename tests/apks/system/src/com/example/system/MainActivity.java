@@ -363,7 +363,10 @@ public class MainActivity extends Activity {
                 java.util.Locale.US) + " set=" + tts.setLanguage(java.util.Locale.US)
                 + " speak=" + tts.speak("hi", android.speech.tts.TextToSpeech.QUEUE_FLUSH, null,
                         "u") + " voices=" + tts.getVoices() + " rate=" + tts.setSpeechRate(1.5f)
-                + " engines=" + tts.getEngines().size() + " speaking=" + tts.isSpeaking());
+                + " engines=" + tts.getEngines().size() + " speaking=" + tts.isSpeaking()
+                + " recognition=" + android.speech.SpeechRecognizer.isRecognitionAvailable(this));
+        Log.d(TAG, "packages label=" + getPackageManager().getApplicationLabel(
+                getApplicationInfo()) + " instant=" + getPackageManager().isInstantApp());
         tts.shutdown();
     }
 
