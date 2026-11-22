@@ -17,6 +17,8 @@ import java.io.File;
  * without a body here throw {@link droiduin.NotImplemented}.
  */
 public final class ContextImpl extends Context {
+    /** AOSP hidden {@code Context.AUTOFILL_MANAGER_SERVICE}. */
+    private static final String AUTOFILL_SERVICE = "autofill";
     private final String mPackageName;
     private final String mApkPath;
     private final File mDataDir;
@@ -643,6 +645,9 @@ public final class ContextImpl extends Context {
         if (DEVICE_POLICY_SERVICE.equals(name)) {
             return android.app.admin.DevicePolicyManager.get();
         }
+        if (AUTOFILL_SERVICE.equals(name)) {
+            return android.view.autofill.AutofillManager.get();
+        }
         return USER_SERVICE.equals(name) ? android.os.UserManager.get() : null;
     }
 
@@ -698,6 +703,9 @@ public final class ContextImpl extends Context {
         }
         if (serviceClass == android.app.admin.DevicePolicyManager.class) {
             return DEVICE_POLICY_SERVICE;
+        }
+        if (serviceClass == android.view.autofill.AutofillManager.class) {
+            return AUTOFILL_SERVICE;
         }
         return serviceClass == android.content.ClipboardManager.class ? CLIPBOARD_SERVICE : null;
     }

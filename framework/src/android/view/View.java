@@ -546,6 +546,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private boolean mRevealOnFocusHint = true;
     private boolean mWillNotCacheDrawing = false;
     private String[] mAutofillHints = null;
+    // Autofill is off (no autofill service), but ids are handed out as AOSP does.
+    private android.view.autofill.AutofillId mAutofillId;
+    private int mAutofillViewId = NO_ID;
+    private int mImportantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_AUTO;
+    private static int sLastAutofillId = Integer.MAX_VALUE / 2; // AOSP LAST_APP_AUTOFILL_ID
     private int mLayerType = LAYER_TYPE_NONE;
     private int mScrollIndicators;
     private ViewOutlineProvider mOutlineProvider = ViewOutlineProvider.BACKGROUND;
@@ -2438,6 +2443,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         OnGenericMotionListener mOnGenericMotionListener;
         OnHoverListener mOnHoverListener;
         OnContextClickListener mOnContextClickListener;
+        OnDragListener mOnDragListener;
         java.util.ArrayList<OnLayoutChangeListener> mOnLayoutChangeListeners;
         java.util.ArrayList<OnAttachStateChangeListener> mOnAttachStateChangeListeners;
     }
@@ -3383,11 +3389,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
         return mPropertyAnimator;
     }
-    public void autofill(android.view.autofill.AutofillValue p0) {
-        throw new droiduin.NotImplemented("android.view.View#autofill(android.view.autofill.AutofillValue)");
+    public void autofill(android.view.autofill.AutofillValue value) {
     }
-    public void autofill(android.util.SparseArray<android.view.autofill.AutofillValue> p0) {
-        throw new droiduin.NotImplemented("android.view.View#autofill(android.util.SparseArray)");
+    public void autofill(android.util.SparseArray<android.view.autofill.AutofillValue> values) {
     }
     protected boolean awakenScrollBars() {
         return false;
@@ -3570,11 +3574,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         onPopulateAccessibilityEvent(p0);
         return false;
     }
-    public void dispatchProvideAutofillStructure(android.view.ViewStructure p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchProvideAutofillStructure(android.view.ViewStructure,int)");
+    public void dispatchProvideAutofillStructure(android.view.ViewStructure structure,
+            int flags) {
+        // No autofill service asks for structures.
     }
     public void dispatchProvideStructure(android.view.ViewStructure p0) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchProvideStructure(android.view.ViewStructure)");
+        // No assist or content capture service asks for structures.
     }
     protected void dispatchRestoreInstanceState(android.util.SparseArray<android.os.Parcelable> p0) {
         if (mID != NO_ID) {
@@ -3713,13 +3718,29 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mAutofillHints;
     }
     public final android.view.autofill.AutofillId getAutofillId() {
-        throw new droiduin.NotImplemented("android.view.View#getAutofillId()");
+        if (mAutofillId == null) {
+            mAutofillId = new android.view.autofill.AutofillId(getAutofillViewId());
+        }
+        return mAutofillId;
+    }
+
+    /** AOSP hidden: this view's autofill id number, unique in the process. */
+    private int getAutofillViewId() {
+        if (mAutofillViewId == NO_ID) {
+            synchronized (View.class) {
+                if (sLastAutofillId == Integer.MAX_VALUE - 1) {
+                    sLastAutofillId = Integer.MAX_VALUE / 2;
+                }
+                mAutofillViewId = ++sLastAutofillId;
+            }
+        }
+        return mAutofillViewId;
     }
     public int getAutofillType() {
         return AUTOFILL_TYPE_NONE;
     }
     public android.view.autofill.AutofillValue getAutofillValue() {
-        throw new droiduin.NotImplemented("android.view.View#getAutofillValue()");
+        return null;
     }
     public android.graphics.BlendMode getBackgroundTintBlendMode() {
         throw new droiduin.NotImplemented("android.view.View#getBackgroundTintBlendMode()");
@@ -3743,7 +3764,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mClipToOutline;
     }
     public final android.view.contentcapture.ContentCaptureSession getContentCaptureSession() {
-        throw new droiduin.NotImplemented("android.view.View#getContentCaptureSession()");
+        return null; // content capture is off
     }
     public final int getContentSensitivity() {
         throw new droiduin.NotImplemented("android.view.View#getContentSensitivity()");
@@ -3844,7 +3865,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mImportantForAutofill;
     }
     public int getImportantForContentCapture() {
-        throw new droiduin.NotImplemented("android.view.View#getImportantForContentCapture()");
+        return mImportantForContentCapture;
     }
     public boolean getKeepScreenOn() {
         return mKeepScreenOn;
@@ -4149,7 +4170,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return false; // no autofill service
     }
     public final boolean isImportantForContentCapture() {
-        throw new droiduin.NotImplemented("android.view.View#isImportantForContentCapture()");
+        return false; // content capture is off
     }
     public boolean isInEditMode() {
         return false;
@@ -4208,8 +4229,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public boolean isVerticalScrollBarEnabled() {
         return mVerticalScrollBar;
     }
-    public boolean isVisibleToUserForAutofill(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#isVisibleToUserForAutofill(int)");
+    public boolean isVisibleToUserForAutofill(int virtualId) {
+        return isShown();
     }
     // ponytail: no cluster navigation yet (FocusFinder lacks it), so the search ends at the
     // top of the view tree with no cluster; walk the tree's clusters there when it lands.
@@ -4293,20 +4314,17 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             mAccessibilityDelegate.onPopulateAccessibilityEvent(this, p0);
         }
     }
-    public void onProvideAutofillStructure(android.view.ViewStructure p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.View#onProvideAutofillStructure(android.view.ViewStructure,int)");
+    public void onProvideAutofillStructure(android.view.ViewStructure structure, int flags) {
+        // No autofill service asks for structures.
     }
-    public void onProvideAutofillVirtualStructure(android.view.ViewStructure p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.View#onProvideAutofillVirtualStructure(android.view.ViewStructure,int)");
+    public void onProvideAutofillVirtualStructure(android.view.ViewStructure structure,
+            int flags) {
     }
     public void onProvideContentCaptureStructure(android.view.ViewStructure p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.View#onProvideContentCaptureStructure(android.view.ViewStructure,int)");
     }
     public void onProvideStructure(android.view.ViewStructure p0) {
-        throw new droiduin.NotImplemented("android.view.View#onProvideStructure(android.view.ViewStructure)");
     }
     public void onProvideVirtualStructure(android.view.ViewStructure p0) {
-        throw new droiduin.NotImplemented("android.view.View#onProvideVirtualStructure(android.view.ViewStructure)");
     }
     public android.view.ContentInfo onReceiveContent(android.view.ContentInfo p0) {
         throw new droiduin.NotImplemented("android.view.View#onReceiveContent(android.view.ContentInfo)");
@@ -4606,8 +4624,18 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setAutofillHints(java.lang.String... p0) {
         mAutofillHints = p0;
     }
-    public void setAutofillId(android.view.autofill.AutofillId p0) {
-        throw new droiduin.NotImplemented("android.view.View#setAutofillId(android.view.autofill.AutofillId)");
+    public void setAutofillId(android.view.autofill.AutofillId id) {
+        if (id != null && id.isVirtual()) {
+            throw new IllegalStateException("Cannot set autofill id assigned to virtual views");
+        }
+        if (id == null && mAutofillId == null) {
+            return;
+        }
+        if (isAttachedToWindow()) {
+            throw new IllegalStateException("Cannot set autofill id when view is attached");
+        }
+        mAutofillId = id;
+        mAutofillViewId = id != null ? id.getViewId() : NO_ID;
     }
     public void setBackgroundTintBlendMode(android.graphics.BlendMode p0) {
         throw new droiduin.NotImplemented("android.view.View#setBackgroundTintBlendMode(android.graphics.BlendMode)");
@@ -4742,8 +4770,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setImportantForAutofill(int p0) {
         mImportantForAutofill = p0;
     }
-    public void setImportantForContentCapture(int p0) {
-
+    public void setImportantForContentCapture(int mode) {
+        mImportantForContentCapture = mode;
     }
     public void setIsCredential(boolean p0) {
         throw new droiduin.NotImplemented("android.view.View#setIsCredential(boolean)");
@@ -4845,8 +4873,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
         getListenerInfo().mOnCreateContextMenuListener = l;
     }
-    public void setOnDragListener(android.view.View.OnDragListener p0) {
-        throw new droiduin.NotImplemented("android.view.View#setOnDragListener(android.view.View.OnDragListener)");
+    /** Kept for AOSP parity; no drag and drop source dispatches DragEvents yet. */
+    public void setOnDragListener(android.view.View.OnDragListener l) {
+        getListenerInfo().mOnDragListener = l;
     }
     public void setOnReceiveContentListener(String[] p0, android.view.OnReceiveContentListener p1) {
         mReceiveContentMimeTypes = p0;
