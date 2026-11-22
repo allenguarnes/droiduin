@@ -85,6 +85,7 @@ public class MainActivity extends Activity {
         jobs();
         wifi();
         accounts();
+        trust();
         shortcuts();
         users();
         audio();
@@ -269,6 +270,43 @@ public class MainActivity extends Activity {
                 + " authenticators=" + accounts.getAuthenticatorTypes().length
                 + " same=" + (accounts == AccountManager.get(getApplicationContext()))
                 + " updates=" + updates[0]);
+    }
+
+    /** X509TrustManagerExtensions over a host trust manager: trusted chain, rejection. */
+    private void trust() {
+        try {
+            javax.net.ssl.TrustManagerFactory factory = javax.net.ssl.TrustManagerFactory
+                    .getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+            factory.init((java.security.KeyStore) null);
+            final java.security.cert.X509Certificate root =
+                    ((javax.net.ssl.X509TrustManager) factory.getTrustManagers()[0]).getAcceptedIssuers()[0];
+            final boolean[] accept = {true};
+            javax.net.ssl.X509TrustManager tm = new javax.net.ssl.X509TrustManager() {
+                public void checkClientTrusted(java.security.cert.X509Certificate[] c, String a) {}
+                public void checkServerTrusted(java.security.cert.X509Certificate[] c, String a)
+                        throws java.security.cert.CertificateException {
+                    if (!accept[0]) throw new java.security.cert.CertificateException("rejected");
+                }
+                public java.security.cert.X509Certificate[] getAcceptedIssuers() {
+                    return new java.security.cert.X509Certificate[] {root};
+                }
+            };
+            android.net.http.X509TrustManagerExtensions ext = new android.net.http.X509TrustManagerExtensions(tm);
+            java.util.List<java.security.cert.X509Certificate> chain =
+                    ext.checkServerTrusted(new java.security.cert.X509Certificate[] {root}, "RSA", "example.com");
+            String line = "trust chain=" + chain.size() + "," + (chain.get(0) == root)
+                    + " same=" + ext.isSameTrustConfiguration("a.example", "b.example")
+                    + " user=" + ext.isUserAddedCertificate(root);
+            accept[0] = false;
+            try {
+                ext.checkServerTrusted(new java.security.cert.X509Certificate[] {root}, "RSA", "example.com");
+            } catch (java.security.cert.CertificateException e) {
+                line += " " + e.getMessage();
+            }
+            Log.d(TAG, line);
+        } catch (Exception e) {
+            Log.d(TAG, "trust " + e);
+        }
     }
 
     private static String wifiLocks(WifiManager wifi) {
