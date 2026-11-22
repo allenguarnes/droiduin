@@ -43,6 +43,11 @@ public final class Services {
 
     private Services() {}
 
+    /** The running app's Application; null before the bootstrap attached it. */
+    public static Application application() {
+        return sApp;
+    }
+
     /** Called once by the bootstrap, after the Application is attached. */
     static void init(Application app, ContextImpl appContext, ApplicationPackageManager pm) {
         sApp = app;

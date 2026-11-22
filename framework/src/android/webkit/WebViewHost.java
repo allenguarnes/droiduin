@@ -127,16 +127,11 @@ final class WebViewHost {
      * framework's bootstrap.
      */
     private static void attachRunningApp() {
-        try {
-            java.lang.reflect.Field app =
-                    Class.forName("droiduin.app.Services").getDeclaredField("sApp");
-            app.setAccessible(true);
-            Object context = app.get(null);
-            if (context instanceof Context) {
-                attach((Context) context);
-            }
-        } catch (ReflectiveOperationException | RuntimeException e) {
-            Log.w(TAG, "No application context: " + e);
+        Context app = droiduin.app.Services.application();
+        if (app != null) {
+            attach(app);
+        } else {
+            Log.w(TAG, "No application context yet");
         }
     }
 
