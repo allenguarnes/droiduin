@@ -16,7 +16,8 @@
 # decode, cache, bitmap replay and canvas batch timings.
 # offsets, then re-recorded alone, then discarded; view trees drawn the same way: custom child
 # drawing order and Z order (pixels and tap hit-testing), clip to a round-rect outline, and
-# elevation shadows (darker below the card than above it; shadow colors). Prints the cost of
+# elevation shadows (darker below the card than above it; shadow colors), render node
+# shadows only inside Canvas.enableZ, and a view blurred by a RenderEffect. Prints the cost of
 # ten elevated cards. Prints the app's decode, cache and bitmap
 # replay timings.
 set -eu
@@ -105,7 +106,9 @@ D/Drawables: order tap reversed=red z=green
 D/Drawables: probe outline clip corner = ffffffff
 D/Drawables: probe outline clip center = ff0000ff
 D/Drawables: shadow below darker=true above shaded=true far clear=true card=ffffffff gray=true
-D/Drawables: shadow colored red=true'
+D/Drawables: shadow colored red=true
+D/Drawables: node shadow accelerated=true outside z=ffffffff in z darker=true
+D/Drawables: effect blur spread=true far clear=true'
 if [ "$got" != "$want" ]; then
     echo "FAIL: app log differs" >&2
     printf '%s\n' "$want" > "$root/want.txt"

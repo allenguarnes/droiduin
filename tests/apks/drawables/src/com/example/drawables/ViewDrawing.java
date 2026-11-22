@@ -6,6 +6,10 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Outline;
+import android.graphics.RecordingCanvas;
+import android.graphics.RenderEffect;
+import android.graphics.RenderNode;
+import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
 import android.os.SystemClock;
 import android.util.Log;
@@ -17,14 +21,16 @@ import android.widget.FrameLayout;
 
 import droiduin.graphics.Debug;
 import droiduin.graphics.DisplayList;
+import droiduin.graphics.ShadowLight;
 
 /**
  * View trees laid out off-window, drawn into a recording canvas and replayed to a PNG: the
  * child drawing order (a group drawing its children reversed, and hit-testing a tap in the
  * same reversed order), Z order (the elevated first child drawn over its sibling), clipping
  * to a round-rect outline, and elevation shadows (a white card: darker below than above, as
- * the light is above the window; another with red shadow colors). Also times recording and
- * replaying ten elevated cards.
+ * the light is above the window; another with red shadow colors), render node shadows in
+ * and out of a reorder section, and a view blurred by a render effect. Also times recording
+ * and replaying ten elevated cards.
  */
 final class ViewDrawing {
     private static final String TAG = MainActivity.TAG;
@@ -106,9 +112,60 @@ final class ViewDrawing {
                 + (far == Color.WHITE) + " card=" + String.format("%08x", png.getPixel(200, 320))
                 + " gray=" + (Color.red(below) == Color.green(below)));
         Log.d(TAG, "shadow colored red=" + (Color.red(redBelow) > Color.green(redBelow) + 8));
+        checkNodeShadowsAndEffects(context, outBase);
         Log.i(TAG, "shadow pixels above=" + String.format("%08x", above) + " below="
                 + String.format("%08x", below) + " red below=" + String.format("%08x", redBelow));
         timeCards(context);
+    }
+
+    /**
+     * Render nodes and effects as Compose draws them: a window frame's canvas reports
+     * hardware acceleration; an elevated node casts its shadow only inside a reorder section
+     * (enableZ); a view blurred by a render effect spreads its red square past its edges.
+     */
+    private static void checkNodeShadowsAndEffects(Context context, String outBase) {
+        DisplayList dl = DisplayList.forWindow();
+        Canvas c = dl.beginRecording(200, 120);
+        boolean accelerated = c.isHardwareAccelerated();
+        c.drawColor(Color.WHITE);
+        RenderNode node = new RenderNode("card");
+        node.setPosition(0, 0, 40, 40);
+        Outline outline = new Outline();
+        outline.setRect(0, 0, 40, 40);
+        outline.setAlpha(1); // a new outline casts no shadow (alpha 0), as on Android
+        node.setOutline(outline);
+        node.setElevation(16);
+        RecordingCanvas rc = node.beginRecording();
+        rc.drawColor(Color.WHITE);
+        node.endRecording();
+        ShadowLight.beginFrame(context, 200, 0);
+        c.translate(20, 40);
+        c.drawRenderNode(node); // outside a reorder section: no shadow
+        c.translate(100, 0);
+        c.enableZ();
+        c.drawRenderNode(node);
+        c.disableZ();
+        dl.endRecording();
+        Debug.renderPng(dl, 200, 120, outBase + "-nodes.png");
+        Bitmap png = BitmapFactory.decodeFile(outBase + "-nodes.png");
+        // Both cards span y 40..80; 3 px below them.
+        int plain = png.getPixel(40, 83);
+        int inZ = png.getPixel(140, 83);
+        Log.d(TAG, "node shadow accelerated=" + accelerated + " outside z=" + String.format(
+                "%08x", plain) + " in z darker=" + (Color.red(inZ) < Color.red(plain) - 8));
+
+        FrameLayout root = new FrameLayout(context);
+        root.setBackgroundColor(Color.WHITE);
+        FrameLayout blurred = new FrameLayout(context);
+        View square = new View(context);
+        square.setBackgroundColor(Color.RED);
+        blurred.addView(square, frame(20, 20, 10, 10));
+        blurred.setRenderEffect(RenderEffect.createBlurEffect(6, 6, Shader.TileMode.DECAL));
+        root.addView(blurred, frame(40, 40, 0, 0));
+        png = render(root, 60, 60, outBase + "-effect.png");
+        int edge = png.getPixel(7, 20); // 3 px left of the square
+        Log.d(TAG, "effect blur spread=" + (Color.green(edge) < 250 && Color.red(edge) > 250)
+                + " far clear=" + (png.getPixel(55, 55) == Color.WHITE));
     }
 
     /** Record and raster replay cost of a 360x800 screen of ten elevated cards (I/ line). */

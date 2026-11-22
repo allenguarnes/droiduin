@@ -4,7 +4,8 @@
 # and checks the dumped hierarchy bounds (fixed dp sizes: FrameLayout and LinearLayout
 # gravity, weights, margins, padding, <include>, <merge>, RelativeLayout rules; the GONE
 # ViewSwitcher child is left out), then the app's log: ViewSwitcher switching, Scroller
-# (scroll, abort, fling distance against OverScroller's, clamping), compound drawable tint
+# (scroll, abort, fling distance against OverScroller's, clamping), insets animation callback
+# dispatch (continue on subtree, stop), compound drawable tint
 # from code and XML (pixel probes), Icon sources (resource, bitmap, data, file path) loaded
 # with their tint (pixel probes), Html.fromHtml spans (tags, entities, CSS colors, compact
 # mode, TagHandler), toHtml and escapeHtml, ProgressBar (determinate tints and clamping as
@@ -94,6 +95,7 @@ D/Views: scroller abort finished=true curr=200,0 more=false
 D/Views: scroller 0 ms more=true curr=30 finished=true
 D/Views: scroller fling final=1295 overscroller=1294 duration=924 velocity>0=true
 D/Views: scroller fling clamped final=0
+D/Views: insets animation pP cP sP pS cS sS pG cG sG pE cE sE  upper=300 inset=200 fraction=0.5 mode=0
 D/Views: tint code=ff0000ff mode=SRC_IN; xml=ff00ff00 mode=SRC_IN padding=8
 D/Views: probe tint code = ff0000ff xml = ff00ff00
 D/Views: icon types=2,1,3,4 res=com.example.views:true getResId=IllegalState probes res=ffff0000 bitmap=ff00ff00 data=ff0000ff file=ff000080 adaptive=true other=null

@@ -96,8 +96,39 @@ public class MainActivity extends Activity {
         ringtones();
         storage();
         keyboardShortcuts();
+        inputMethod();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
+    }
+
+    /**
+     * The input method service without an input method: soft input never shows, the focused
+     * editor is not served; cursor anchor and editor info values round-trip.
+     */
+    private void inputMethod() {
+        android.view.inputmethod.InputMethodManager imm =
+                getSystemService(android.view.inputmethod.InputMethodManager.class);
+        android.widget.EditText edit = new android.widget.EditText(this);
+        android.view.inputmethod.CursorAnchorInfo info =
+                new android.view.inputmethod.CursorAnchorInfo.Builder()
+                        .setSelectionRange(1, 3)
+                        .setInsertionMarkerLocation(10, 2, 12, 14,
+                                android.view.inputmethod.CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION)
+                        .addCharacterBounds(0, 1, 2, 3, 4, 1)
+                        .build();
+        android.view.inputmethod.EditorInfo ei = new android.view.inputmethod.EditorInfo();
+        ei.setInitialSurroundingText("hello world");
+        ei.initialSelStart = 6;
+        ei.initialSelEnd = 11;
+        Log.d(TAG, "ime same=" + (imm == getSystemService(INPUT_METHOD_SERVICE))
+                + " show=" + imm.showSoftInput(edit, 0) + " hide="
+                + imm.hideSoftInputFromWindow(null, 0) + " active=" + imm.isActive() + ","
+                + imm.isActive(edit) + " methods=" + imm.getInputMethodList().size()
+                + " anchor=" + info.getSelectionStart() + "-" + info.getSelectionEnd() + ","
+                + info.getInsertionMarkerBaseline() + "," + info.getCharacterBounds(0) + ","
+                + info.getCharacterBounds(1) + " editor=[" + ei.getInitialTextBeforeCursor(3, 0)
+                + "|" + ei.getInitialSelectedText(0) + "|" + ei.getInitialTextAfterCursor(3, 0)
+                + "]");
     }
 
     /** A HandlerThread runs posted work on its own looper and ends on quitSafely(). */

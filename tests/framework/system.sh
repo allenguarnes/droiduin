@@ -5,7 +5,7 @@
 # pending, cancel), the inert Wi-Fi service, dynamic shortcuts (ShortcutManager), the user
 # (UserHandle, UserManager, calling/creator handles), the inert audio and widget services, the
 # inert telephony, subscription and telecom services, the inert device policy service,
-# TaskDescription, a TextView editor action, the Activity title from its label, LruCache,
+# TaskDescription, a TextView editor action, the input method service (no input method), the Activity title from its label, LruCache,
 # StrictMode policies (stored only), TextClock formats, a Toolbar and the decor action bar,
 # the display (Context.getDisplay, DisplayManager, window metrics), settings intents (hub
 # pages and desktop modules, logged with stand-in programs, nothing started headless),
@@ -60,6 +60,7 @@ D/System: settings started=7/7 resolve=true
 D/System: ringtones default=content://settings/system/alarm_alert type=2 isDefault=true,false actual=true playing=true stopped=true missing=false title=sound silent=null
 D/System: storage same=true volumes=1 primary=true dir=true desc=Internal shared storage uuid=null flags=true,true,false state=mounted ofFile=true,null tree=android.intent.action.OPEN_DOCUMENT_TREE content://com.android.externalstorage.documents/root/primary pathUuid=true free=true quota=true alloc=false env=mounted,true,true
 D/System: keyboardShortcuts Edit Copy:31:-:4096 Find:0:f:4096 bad=IllegalArgument dialogDefaults=0
+D/System: ime same=true show=false hide=false active=false,false methods=0 anchor=1-3,12.0,RectF(1.0, 2.0, 3.0, 4.0),null editor=[lo |world|]
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true
 D/System: loader 1 finished second@background onMain=true started=true

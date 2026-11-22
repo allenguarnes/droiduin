@@ -17,6 +17,8 @@ import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.PointerIcon;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsAnimation;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.OverScroller;
@@ -65,6 +67,7 @@ public class MainActivity extends Activity {
             public void run() {
                 switchViews();
                 scrollers();
+                insetsAnimation();
                 compoundTint();
                 icons();
                 html();
@@ -257,6 +260,70 @@ public class MainActivity extends Activity {
                 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
         d.onTouchEvent(e);
         e.recycle();
+     * Insets animation callbacks: a parent's CONTINUE_ON_SUBTREE callback lets prepare, start,
+     * progress and end reach a child's callback; a STOP callback keeps them from its subtree.
+     */
+    private void insetsAnimation() {
+        final StringBuilder seen = new StringBuilder();
+        android.widget.FrameLayout parent = new android.widget.FrameLayout(this);
+        android.widget.FrameLayout stopper = new android.widget.FrameLayout(this);
+        View child = new View(this);
+        View hidden = new View(this);
+        parent.addView(child);
+        parent.addView(stopper);
+        stopper.addView(hidden);
+        parent.setWindowInsetsAnimationCallback(recorder(seen, "p",
+                WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE));
+        WindowInsetsAnimation.Callback childCallback = recorder(seen, "c",
+                WindowInsetsAnimation.Callback.DISPATCH_MODE_STOP);
+        child.setWindowInsetsAnimationCallback(childCallback);
+        stopper.setWindowInsetsAnimationCallback(recorder(seen, "s",
+                WindowInsetsAnimation.Callback.DISPATCH_MODE_STOP));
+        hidden.setWindowInsetsAnimationCallback(recorder(seen, "h",
+                WindowInsetsAnimation.Callback.DISPATCH_MODE_STOP));
+        WindowInsetsAnimation a = new WindowInsetsAnimation(WindowInsets.Type.ime(),
+                new android.view.animation.LinearInterpolator(), 200);
+        WindowInsetsAnimation.Bounds bounds = new WindowInsetsAnimation.Bounds(
+                android.graphics.Insets.NONE, android.graphics.Insets.of(0, 0, 0, 300));
+        parent.dispatchWindowInsetsAnimationPrepare(a);
+        WindowInsetsAnimation.Bounds started = parent.dispatchWindowInsetsAnimationStart(a, bounds);
+        a.setFraction(0.5f);
+        parent.dispatchWindowInsetsAnimationProgress(new WindowInsets.Builder().build(),
+                java.util.Collections.singletonList(a));
+        parent.dispatchWindowInsetsAnimationEnd(a);
+        Log.d(TAG, "insets animation " + seen + " upper=" + started.getUpperBound().bottom
+                + " inset=" + bounds.inset(android.graphics.Insets.of(0, 0, 0, 100))
+                        .getUpperBound().bottom + " fraction=" + a.getInterpolatedFraction()
+                + " mode=" + childCallback.getDispatchMode());
+    }
+
+    private static WindowInsetsAnimation.Callback recorder(StringBuilder seen, String name,
+            int mode) {
+        return new WindowInsetsAnimation.Callback(mode) {
+            @Override
+            public void onPrepare(WindowInsetsAnimation animation) {
+                seen.append(name).append("P ");
+            }
+
+            @Override
+            public WindowInsetsAnimation.Bounds onStart(WindowInsetsAnimation animation,
+                    WindowInsetsAnimation.Bounds bounds) {
+                seen.append(name).append("S ");
+                return bounds;
+            }
+
+            @Override
+            public WindowInsets onProgress(WindowInsets insets,
+                    java.util.List<WindowInsetsAnimation> running) {
+                seen.append(name).append("G ");
+                return insets;
+            }
+
+            @Override
+            public void onEnd(WindowInsetsAnimation animation) {
+                seen.append(name).append("E ");
+            }
+        };
     }
 
     /** Scroller: a scroll's bounds, abort, fling distance (as OverScroller's) and clamping. */
