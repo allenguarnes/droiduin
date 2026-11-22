@@ -1,7 +1,8 @@
 /* -*-             c-basic-offset: 4; indent-tabs-mode: nil; -*-  //------100-columns-wide------>|*/
 // for license please see accompanying LICENSE.txt file (available also at http://www.xmlpull.org/)
 // Derived from AOSP libcore/xml/src/main/java/org/xmlpull/v1/XmlPullParserFactory.java @ android-15.0.0_r36
-// (XmlPull API, public domain). Parsers are StaxXmlPullParser instead of kXML.
+// (XmlPull API, public domain). Parsers are StaxXmlPullParser and serializers
+// WriterXmlSerializer instead of kXML.
 
 package org.xmlpull.v1;
 
@@ -11,8 +12,7 @@ import java.util.Map;
 
 /**
  * Creates XmlPull parsers. Features set here are applied to each new parser (only those set
- * to true, as on Android). There is no serializer yet: {@link #newSerializer} throws
- * {@link droiduin.NotImplemented}.
+ * to true, as on Android). Serializers are WriterXmlSerializer.
  */
 public class XmlPullParserFactory {
     public static final String PROPERTY_NAME = "org.xmlpull.v1.XmlPullParserFactory";
@@ -61,7 +61,7 @@ public class XmlPullParserFactory {
     }
 
     public XmlSerializer newSerializer() throws XmlPullParserException {
-        throw new droiduin.NotImplemented("org.xmlpull.v1.XmlPullParserFactory#newSerializer()");
+        return new WriterXmlSerializer();
     }
 
     public static XmlPullParserFactory newInstance() throws XmlPullParserException {
