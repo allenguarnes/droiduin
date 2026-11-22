@@ -1,0 +1,56 @@
+package android.media;
+
+/**
+ * Natives behind MediaCodec, MediaCodecList and MediaExtractor (Rust {@code natives/codec.rs}
+ * over the system FFmpeg). Callers serialize calls per handle and free each handle once.
+ */
+final class NativeCodec {
+    private NativeCodec() {
+    }
+
+    /** {@link #nReceive} results. */
+    static final int FRAME = 0;
+    static final int FORMAT = 1;
+    static final int AGAIN = 2;
+    static final int END = 3;
+
+    /** {@code [short, mime, ...]} of the installed FFmpeg's decoders; empty without FFmpeg. */
+    static native String[] nCodecs();
+
+    /** A decoder; throws IllegalArgumentException. */
+    static native long nCreate(String mime, int rate, int channels, boolean floatPcm,
+            byte[][] csd);
+    /** Sends input from a direct buffer; false when the decoder is full. */
+    static native boolean nQueue(long codec, java.nio.ByteBuffer buf, int offset, int size,
+            long ptsUs, int flags);
+    /**
+     * The next output event: FRAME {pts, size}; FORMAT {rate, channels, 0} or {width,
+     * height, 1}, its frame following; AGAIN; END.
+     */
+    static native int nReceive(long codec, long[] out);
+    /** Writes the held frame into a direct buffer; returns its size. */
+    static native int nCopy(long codec, java.nio.ByteBuffer dst);
+    static native void nFlush(long codec);
+    static native void nFree(long codec);
+    /** An I420 frame to ARGB pixels. */
+    static native void nToArgb(java.nio.ByteBuffer i420, int width, int height, int[] argb);
+
+    /** Opens a {@code NativeAudio.nMedia} handle (consumed); throws IOException. */
+    static native long nExtractorOpen(long media) throws java.io.IOException;
+    static native int nTrackCount(long extractor);
+    /**
+     * Track MIME type; out = {video, durationUs or -1, rate, channels, width, height, bitrate,
+     * fps x 1000}.
+     */
+    static native String nTrackFormat(long extractor, int track, long[] out);
+    static native byte[][] nTrackCsd(long extractor, int track);
+    static native String nTrackLanguage(long extractor, int track);
+    static native void nSelect(long extractor, int track, boolean selected);
+    /** The current sample: out = {track, timeUs, flags, size}; false at the end. */
+    static native boolean nSample(long extractor, long[] out);
+    static native int nReadSample(long extractor, java.nio.ByteBuffer direct, int offset);
+    static native int nReadSampleArray(long extractor, byte[] array, int offset);
+    static native boolean nAdvance(long extractor);
+    static native void nSeek(long extractor, long timeUs, int mode);
+    static native void nExtractorFree(long extractor);
+}
