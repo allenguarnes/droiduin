@@ -28,8 +28,9 @@
 //! [`synthetic_inits`] plans every such constructor for the whole app before translation
 //! (a call in one dex may need one on a class of another dex), from a linear scan of each
 //! method's code units: the receiver of a constructor call may be any `new-instance` into
-//! its register in the method, or the constructor's `this` register, which is how d8 and
-//! R8 emit them. Candidates whose class is not the called class or below it are skipped.
+//! its register in the method, the constructor's `this` register, or a `move-object` copy
+//! of one (R8 copies `this` into the range of an `invoke-direct/range`). Candidates whose
+//! class is not the called class or below it are skipped.
 
 use super::{Gen, jtype_of_desc};
 use crate::class::{self, ClassFile, JType, Method as JMethod};
@@ -168,6 +169,21 @@ pub(crate) fn synthetic_inits(app: &App) -> Vec<SyntheticInit> {
                             let new = (u[0] >> 8, u[1] as u32, false);
                             if !news.contains(&new) {
                                 news.push(new);
+                            }
+                            continue;
+                        }
+                        // move-object, /from16, /16: the copy may be the receiver too.
+                        0x07..=0x09 => {
+                            let (dst, src) = match u[0] & 0xff {
+                                0x07 => ((u[0] >> 8) & 0xf, u[0] >> 12),
+                                0x08 => (u[0] >> 8, u[1]),
+                                _ => (u[1], u[2]),
+                            };
+                            for i in 0..news.len() {
+                                let copy = (dst, news[i].1, news[i].2);
+                                if news[i].0 == src && !news.contains(&copy) {
+                                    news.push(copy);
+                                }
                             }
                             continue;
                         }
@@ -352,17 +368,19 @@ mod tests {
             }),
             ..Method::default()
         });
-        // F extends G; F's constructor initializes `this` with Object.<init>()V, skipping G.
+        // F extends G; F's constructor initializes a copy of `this` with Object.<init>()V,
+        // skipping G.
         let g_init = b.method("LG;", "<init>", &["I"], "V");
         let f_init = b.method("LF;", "<init>", &["I"], "V");
         let mut f_def = class(&mut b, "LF;", "LG;", None);
         f_def.direct_methods.push(Method {
             method: f_init,
             code: Some(Code {
-                registers: 2,
+                registers: 3,
                 ins: 2,
                 outs: 1,
                 insns: vec![
+                    0x1007, // move-object v0, v1 (this)
                     0x1070,
                     object_init as u16,
                     0x0000, // invoke-direct {v0}, Object.<init>()V
