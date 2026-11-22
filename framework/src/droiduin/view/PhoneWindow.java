@@ -11,11 +11,16 @@ import android.view.Window;
 import android.widget.FrameLayout;
 
 /**
- * An Activity's window (AOSP {@code PhoneWindow}): a {@link DecorView} whose background is
- * the theme's {@code windowBackground} color and whose only child is the content
- * {@code FrameLayout} ({@code android.R.id.content}). Phase 1 has no action bar, title or
- * system bar decorations; drawable window backgrounds are not loaded yet. Members without a
- * body here throw {@link droiduin.NotImplemented}.
+ * An Activity's or dialog's window (AOSP {@code PhoneWindow}): a {@link DecorView} whose
+ * background is the theme's {@code windowBackground} and whose content goes in a
+ * {@code FrameLayout} ({@code android.R.id.content}). Activity windows have no action bar,
+ * title or system bar decorations, and only color window backgrounds. Floating windows
+ * (themes with {@code windowIsFloating}, i.e. dialogs) wrap their content, honor
+ * {@code windowMinWidthMajor}/{@code Minor} and {@code windowCloseOnTouchOutside}, load
+ * drawable backgrounds, and show the title above the content ({@code dialog_title_material})
+ * unless {@code FEATURE_NO_TITLE} or {@code windowNoTitle}. The options panel opens as a
+ * popup menu at the window's top end. Members without a body here throw
+ * {@link droiduin.NotImplemented}.
  */
 public final class PhoneWindow extends Window {
     private static final String VIEWS_TAG = "android:views";
@@ -25,6 +30,13 @@ public final class PhoneWindow extends Window {
     private ViewGroup mContentParent;
     private int mVolumeControlStream = -1;
     private final BackDispatcher mBackDispatcher = new BackDispatcher();
+    private boolean mIsFloating;
+    /** Floating windows: minimum width in portrait (minor) and landscape (major). */
+    final TypedValue mMinWidthMinor = new TypedValue();
+    final TypedValue mMinWidthMajor = new TypedValue();
+    private android.widget.TextView mTitleView;
+    private CharSequence mTitle;
+    private com.android.internal.view.menu.MenuPopupHelper mOptionsPanel;
 
     public PhoneWindow(Context context) {
         super(context);
@@ -39,22 +51,46 @@ public final class PhoneWindow extends Window {
             return;
         }
         final Context context = getContext();
+        final android.content.res.Resources.Theme theme = context.getTheme();
         DecorView decor = new DecorView(context, this);
+        TypedValue tv = new TypedValue();
+        mIsFloating = theme.resolveAttribute(android.R.attr.windowIsFloating, tv, true)
+                && tv.data != 0;
+        if (mIsFloating) {
+            setLayout(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            theme.resolveAttribute(android.R.attr.windowMinWidthMinor, mMinWidthMinor, true);
+            theme.resolveAttribute(android.R.attr.windowMinWidthMajor, mMinWidthMajor, true);
+            if (theme.resolveAttribute(android.R.attr.windowNoTitle, tv, true) && tv.data != 0) {
+                requestFeature(FEATURE_NO_TITLE);
+            }
+        }
+        if (theme.resolveAttribute(android.R.attr.windowCloseOnTouchOutside, tv, true)) {
+            setCloseOnTouchOutsideIfNotSet(tv.data != 0);
+        }
         TypedValue background = new TypedValue();
-        if (context.getTheme().resolveAttribute(android.R.attr.windowBackground, background,
-                true)) {
+        if (theme.resolveAttribute(android.R.attr.windowBackground, background, true)) {
             if (background.type >= TypedValue.TYPE_FIRST_COLOR_INT
                     && background.type <= TypedValue.TYPE_LAST_COLOR_INT) {
                 decor.setBackgroundColor(background.data);
+            } else if (mIsFloating && background.resourceId != 0) {
+                decor.setBackground(context.getDrawable(background.resourceId));
             } else if (background.type != TypedValue.TYPE_NULL) {
                 ViewRoot.logUnsupportedOnce("drawable window backgrounds", background.string);
             }
         }
-        FrameLayout content = new FrameLayout(context);
-        content.setId(android.R.id.content);
-        decor.addView(content, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-        mContentParent = content;
+        if (mIsFloating && !hasFeature(FEATURE_NO_TITLE)) {
+            mLayoutInflater.inflate(PrivateRes.id(context.getResources(), "layout",
+                    "dialog_title_material"), decor);
+            mContentParent = decor.findViewById(android.R.id.content);
+            mTitleView = decor.findViewById(android.R.id.title);
+            setTitle(mTitle);
+        } else {
+            FrameLayout content = new FrameLayout(context);
+            content.setId(android.R.id.content);
+            decor.addView(content, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mContentParent = content;
+        }
         mDecor = decor;
     }
 
@@ -147,12 +183,18 @@ public final class PhoneWindow extends Window {
 
     @Override
     public boolean isFloating() {
-        return false;
+        return mIsFloating;
     }
 
     @Override
     public void setTitle(CharSequence title) {
-        // No title bar.
+        mTitle = title;
+        getAttributes().setTitle(title);
+        if (mTitleView != null) {
+            mTitleView.setText(title);
+            mTitleView.setVisibility(title == null || title.length() == 0 ? View.GONE
+                    : View.VISIBLE);
+        }
     }
 
     @Override
@@ -190,14 +232,17 @@ public final class PhoneWindow extends Window {
 
     @Override
     public void closeAllPanels() {
+        closePanel(FEATURE_OPTIONS_PANEL);
     }
 
     @Override
     public void invalidatePanelMenu(int featureId) {
     }
     @Override
-    public void closePanel(int p0) {
-        throw new droiduin.NotImplemented("droiduin.view.PhoneWindow#closePanel(int)");
+    public void closePanel(int featureId) {
+        if (featureId == FEATURE_OPTIONS_PANEL && mOptionsPanel != null) {
+            mOptionsPanel.dismiss();
+        }
     }
 
     @Override
@@ -217,9 +262,48 @@ public final class PhoneWindow extends Window {
         throw new droiduin.NotImplemented("droiduin.view.PhoneWindow#isShortcutKey(int,android.view.KeyEvent)");
     }
 
+    /**
+     * Opens the options menu (the only panel) as a popup menu at the window's top end: the
+     * callback creates and prepares it, picks items and is told when it closes.
+     */
     @Override
-    public void openPanel(int p0, android.view.KeyEvent p1) {
-        throw new droiduin.NotImplemented("droiduin.view.PhoneWindow#openPanel(int,android.view.KeyEvent)");
+    public void openPanel(int featureId, android.view.KeyEvent event) {
+        final Callback cb = getCallback();
+        if (featureId != FEATURE_OPTIONS_PANEL || cb == null || mDecor == null
+                || (mOptionsPanel != null && mOptionsPanel.isShowing())) {
+            return;
+        }
+        final com.android.internal.view.menu.MenuBuilder menu =
+                new com.android.internal.view.menu.MenuBuilder(getContext());
+        if (!cb.onCreatePanelMenu(featureId, menu) || !cb.onPreparePanel(featureId, null, menu)
+                || !menu.hasVisibleItems()) {
+            return;
+        }
+        menu.setCallback(new com.android.internal.view.menu.MenuBuilder.Callback() {
+            @Override
+            public boolean onMenuItemSelected(com.android.internal.view.menu.MenuBuilder m,
+                    android.view.MenuItem item) {
+                return cb.onMenuItemSelected(featureId, item);
+            }
+
+            @Override
+            public void onMenuModeChange(com.android.internal.view.menu.MenuBuilder m) {
+            }
+        });
+        final com.android.internal.view.menu.MenuPopupHelper helper =
+                new com.android.internal.view.menu.MenuPopupHelper(getContext(), menu, mDecor);
+        helper.setGravity(android.view.Gravity.END);
+        helper.setOnDismissListener(new android.widget.PopupWindow.OnDismissListener() {
+            @Override
+            public void onDismiss() {
+                mOptionsPanel = null;
+                cb.onPanelClosed(featureId, menu);
+            }
+        });
+        mOptionsPanel = helper;
+        // A drop-down from the decor's bottom, moved up to the window's top.
+        helper.show(0, -mDecor.getHeight());
+        cb.onMenuOpened(featureId, menu);
     }
 
     @Override

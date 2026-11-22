@@ -10,7 +10,9 @@ import android.widget.FrameLayout;
  * The root view of an Activity window (AOSP {@code DecorView}). Touch, generic motion and
  * key events go first to the window callback (the Activity), which hands them back to the
  * tree through {@link PhoneWindow}'s {@code superDispatch*} methods. Attach and focus changes are reported to the
- * callback too. There is no action bar or system bar area: the content view fills it.
+ * callback too. There is no action bar or system bar area: the content view fills it. A
+ * floating window measured {@code AT_MOST} (a wrapped dialog) is at least the theme's
+ * minimum width for the display's orientation (AOSP {@code DecorView.onMeasure}).
  */
 public final class DecorView extends FrameLayout {
     private final PhoneWindow mWindow;
@@ -18,6 +20,32 @@ public final class DecorView extends FrameLayout {
     DecorView(Context context, PhoneWindow window) {
         super(context);
         mWindow = window;
+    }
+
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+        if (!mWindow.isFloating()
+                || MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.AT_MOST) {
+            return;
+        }
+        final android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
+        final boolean portrait = metrics.widthPixels < metrics.heightPixels;
+        final android.util.TypedValue tv = portrait ? mWindow.mMinWidthMinor
+                : mWindow.mMinWidthMajor;
+        final int min;
+        if (tv.type == android.util.TypedValue.TYPE_DIMENSION) {
+            min = (int) tv.getDimension(metrics);
+        } else if (tv.type == android.util.TypedValue.TYPE_FRACTION) {
+            min = (int) tv.getFraction(metrics.widthPixels, metrics.widthPixels);
+        } else {
+            return;
+        }
+        if (getMeasuredWidth() < min) {
+            super.onMeasure(MeasureSpec.makeMeasureSpec(
+                    Math.min(min, MeasureSpec.getSize(widthMeasureSpec)), MeasureSpec.EXACTLY),
+                    heightMeasureSpec);
+        }
     }
 
     @Override
