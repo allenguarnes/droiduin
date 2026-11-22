@@ -1,6 +1,7 @@
 //! droiduin: run Android apps natively on Linux/Wayland.
 
 mod audio;
+mod cds;
 mod desktop;
 mod display;
 mod exec;
@@ -50,7 +51,7 @@ fn main() {
             Ok(())
         }
         // Internal: `run` starts it in the background.
-        Some("cds-base") => run::build_base(&args[1..]),
+        Some("cds-base") => cds::build_base(&args[1..]),
         Some("clear-data") => install::clear_data(&args[1..]),
         Some("demo-window") => display::demo::run(&args[1..]),
         Some("exec") => exec::run(&args[1..]),

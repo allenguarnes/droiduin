@@ -113,7 +113,9 @@ fn translate(input: &Path, output: &Path, host: &JvmClassInfo) -> Result<()> {
 /// for classes they do not define.
 pub(crate) fn translate_dexes(dexes: &[Dex], output: &Path, host: &JvmClassInfo) -> Result<()> {
     let mut jar = ZipWriter::new(File::create(output)?);
-    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    // Stored, not deflated: the app class loader then skips inflating every class at
+    // start (~5 ms on a mid-size app, measured), for ~2-3x the jar size on disk.
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let info = AppClassInfo::new(dexes, host);
     let app = App::new(dexes, &info);
     let mut failed = 0usize;
