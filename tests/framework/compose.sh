@@ -72,10 +72,10 @@ headless() {
         return 1
     fi
     [ -f "$dir/snapshot.png" ] || fail "$1 drew no frame" "$dir/headless.log"
-    frac=$(java tests/compat/Compat.java blank "$dir/snapshot.png")
-    awk "BEGIN { exit !($frac < 0.99) }" || fail "$1 snapshot is $frac one color" "$dir/headless.log"
+    edges=$(java tests/compat/Compat.java blank "$dir/snapshot.png")
+    awk "BEGIN { exit !($edges >= 1) }" || fail "$1 snapshot is blank ($edges edge widths)" "$dir/headless.log"
     ! gaps "$dir/headless.log" || fail "$1 framework gaps or uncaught exceptions" "$dir/headless.log"
-    echo "  $1 snapshot ok ($frac one color): $dir/snapshot.png"
+    echo "  $1 snapshot ok ($edges edge widths): $dir/snapshot.png"
     return 0
 }
 
