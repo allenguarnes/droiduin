@@ -66,6 +66,7 @@ public class MainActivity extends Activity {
                 scrollers();
                 compoundTint();
                 icons();
+                html();
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
             }
@@ -187,6 +188,82 @@ public class MainActivity extends Activity {
                 + (Icon.createWithAdaptiveBitmap(bits).loadDrawable(this)
                         instanceof android.graphics.drawable.AdaptiveIconDrawable)
                 + " other=" + other.loadDrawable(this));
+    }
+
+    /** Html.fromHtml spans (one log line per input), a TagHandler, toHtml and escapeHtml. */
+    private void html() {
+        String[] inputs = {
+            "<b>bold</b> <i>it</i> <u>u</u> <s>s</s> <sup>2</sup><sub>i</sub> <tt>m</tt>",
+            "<p>One &amp; <big>two</big></p><p>three &lt;4&gt; &#169;&copy;&nbsp;x</p>",
+            "<font color=\"#ff0000\" face=\"serif\">red</font> <a href=\"https://x.org\">l</a>"
+                    + " <span style=\"color:#00ff00; background-color:blue\">g</span>",
+            "<h1>Head</h1><ul><li>a<li>b</ul><blockquote>q</blockquote>tail<br>end",
+            "<div style=\"text-align:center\">c</div><small>s</small> <img src=\"pic\"> x",
+            "unclosed <b>bold <i>both</b> after &bogus; 1 < 2",
+        };
+        for (String in : inputs) {
+            Log.d(TAG, "html " + describe(android.text.Html.fromHtml(in,
+                    android.text.Html.FROM_HTML_MODE_LEGACY)));
+        }
+        Log.d(TAG, "html compact " + describe(android.text.Html.fromHtml(
+                "<p>a</p><p>b</p><ul><li>c</li></ul>", android.text.Html.FROM_HTML_MODE_COMPACT)));
+        final StringBuilder tags = new StringBuilder();
+        android.text.Spanned custom = android.text.Html.fromHtml("x<custom>y</custom>z",
+                android.text.Html.FROM_HTML_MODE_LEGACY, new android.text.Html.ImageGetter() {
+                    @Override
+                    public Drawable getDrawable(String source) {
+                        return null;
+                    }
+                }, new android.text.Html.TagHandler() {
+                    @Override
+                    public void handleTag(boolean opening, String tag,
+                            android.text.Editable output, org.xml.sax.XMLReader reader) {
+                        tags.append(opening ? "+" : "-").append(tag).append('@')
+                                .append(output.length()).append(' ');
+                        if (!opening && tag.equals("custom")) {
+                            output.setSpan(new android.text.style.UnderlineSpan(), 1, 2, 0);
+                        }
+                    }
+                });
+        Log.d(TAG, "html tags " + tags.toString().trim() + " -> " + describe(custom));
+        android.text.SpannableStringBuilder b = new android.text.SpannableStringBuilder(
+                "plain bold <&> link");
+        b.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 6, 10, 0);
+        b.setSpan(new android.text.style.URLSpan("https://x.org"), 15, 19, 0);
+        b.setSpan(new android.text.style.ForegroundColorSpan(0xff112233), 0, 5, 0);
+        Log.d(TAG, "html toHtml " + android.text.Html.toHtml(b,
+                android.text.Html.TO_HTML_PARAGRAPH_LINES_CONSECUTIVE).trim()
+                + " escape=" + android.text.Html.escapeHtml("a<b>&\"c\" \u00e9  d"));
+    }
+
+    /** Text (newlines as |) and each span as Name[start,end]. */
+    private static String describe(android.text.Spanned s) {
+        StringBuilder b = new StringBuilder(s.toString().replace('\n', '|'));
+        for (Object span : s.getSpans(0, s.length(), Object.class)) {
+            b.append(' ').append(span.getClass().getSimpleName());
+            if (span instanceof android.text.style.StyleSpan) {
+                b.append(((android.text.style.StyleSpan) span).getStyle());
+            } else if (span instanceof android.text.style.ForegroundColorSpan) {
+                b.append(Integer.toHexString(
+                        ((android.text.style.ForegroundColorSpan) span).getForegroundColor()));
+            } else if (span instanceof android.text.style.BackgroundColorSpan) {
+                b.append(Integer.toHexString(
+                        ((android.text.style.BackgroundColorSpan) span).getBackgroundColor()));
+            } else if (span instanceof android.text.style.RelativeSizeSpan) {
+                b.append(((android.text.style.RelativeSizeSpan) span).getSizeChange());
+            } else if (span instanceof android.text.style.TypefaceSpan) {
+                b.append(((android.text.style.TypefaceSpan) span).getFamily());
+            } else if (span instanceof android.text.style.URLSpan) {
+                b.append(((android.text.style.URLSpan) span).getURL());
+            } else if (span instanceof android.text.style.AlignmentSpan) {
+                b.append(((android.text.style.AlignmentSpan) span).getAlignment());
+            } else if (span instanceof android.text.style.ImageSpan) {
+                b.append(((android.text.style.ImageSpan) span).getSource());
+            }
+            b.append('[').append(s.getSpanStart(span)).append(',').append(s.getSpanEnd(span))
+                    .append(']');
+        }
+        return b.toString();
     }
 
     /** ViewSwitcher: the inflated one shows its next child; a factory-made one gets two. */

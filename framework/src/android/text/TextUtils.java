@@ -31,6 +31,24 @@ import libcore.util.EmptyArray;
  * parceling and presentation helpers stay {@link droiduin.NotImplemented}.
  */
 public class TextUtils {
+    // Parcelable span type ids (AOSP TextUtils, hidden there).
+    @droiduin.Internal public static final int ALIGNMENT_SPAN = 1;
+    @droiduin.Internal public static final int FOREGROUND_COLOR_SPAN = 2;
+    @droiduin.Internal public static final int RELATIVE_SIZE_SPAN = 3;
+    @droiduin.Internal public static final int SCALE_X_SPAN = 4;
+    @droiduin.Internal public static final int STRIKETHROUGH_SPAN = 5;
+    @droiduin.Internal public static final int UNDERLINE_SPAN = 6;
+    @droiduin.Internal public static final int STYLE_SPAN = 7;
+    @droiduin.Internal public static final int BULLET_SPAN = 8;
+    @droiduin.Internal public static final int QUOTE_SPAN = 9;
+    @droiduin.Internal public static final int LEADING_MARGIN_SPAN = 10;
+    @droiduin.Internal public static final int URL_SPAN = 11;
+    @droiduin.Internal public static final int BACKGROUND_COLOR_SPAN = 12;
+    @droiduin.Internal public static final int TYPEFACE_SPAN = 13;
+    @droiduin.Internal public static final int SUPERSCRIPT_SPAN = 14;
+    @droiduin.Internal public static final int SUBSCRIPT_SPAN = 15;
+    @droiduin.Internal public static final int ABSOLUTE_SIZE_SPAN = 16;
+
     public static final int CAP_MODE_CHARACTERS = 4096;
     public static final int CAP_MODE_SENTENCES = 16384;
     public static final int CAP_MODE_WORDS = 8192;

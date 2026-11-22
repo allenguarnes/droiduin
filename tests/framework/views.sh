@@ -6,7 +6,8 @@
 # ViewSwitcher child is left out), then the app's log: ViewSwitcher switching, Scroller
 # (scroll, abort, fling distance against OverScroller's, clamping), compound drawable tint
 # from code and XML (pixel probes), Icon sources (resource, bitmap, data, file path) loaded
-# with their tint (pixel probes), a synthetic
+# with their tint (pixel probes), Html.fromHtml spans (tags, entities, CSS colors, compact
+# mode, TagHandler), toHtml and escapeHtml, a synthetic
 # tap on a plain view (not handled) and on the Button (click), window focus, Tab and Enter
 # through the window root (focus, click), and Back finishing the Activity. Prints the app's
 # inflate and measure/layout timings.
@@ -91,6 +92,15 @@ D/Views: scroller fling clamped final=0
 D/Views: tint code=ff0000ff mode=SRC_IN; xml=ff00ff00 mode=SRC_IN padding=8
 D/Views: probe tint code = ff0000ff xml = ff00ff00
 D/Views: icon types=2,1,3,4 res=com.example.views:true getResId=IllegalState probes res=ffff0000 bitmap=ff00ff00 data=ff0000ff file=ff000080 adaptive=true other=null
+D/Views: html bold it u s 2i m StyleSpan1[0,4] StyleSpan2[5,7] UnderlineSpan[8,9] StrikethroughSpan[10,11] SuperscriptSpan[12,13] SubscriptSpan[13,14] TypefaceSpanmonospace[15,16]
+D/Views: html One & two||three <4> ©© x|| RelativeSizeSpan1.25[6,9]
+D/Views: html red l g TypefaceSpanserif[0,3] ForegroundColorSpanffff0000[0,3] URLSpanhttps://x.org[4,5] BackgroundColorSpanff0000ff[6,7] ForegroundColorSpanff00ff00[6,7]
+D/Views: html Head||a||b||q||tail|end RelativeSizeSpan1.5[0,4] StyleSpan1[0,4] BulletSpan[6,8] BulletSpan[9,11] QuoteSpan[12,14]
+D/Views: html c||s ￼ x StandardALIGN_CENTER[0,2] RelativeSizeSpan0.8[3,4] ImageSpanpic[5,6]
+D/Views: html unclosed bold both after &bogus; 1 < 2 StyleSpan2[14,18] StyleSpan1[9,18]
+D/Views: html compact a|b|c| BulletSpan[4,6]
+D/Views: html tags +html@0 +body@0 +custom@1 -custom@2 -body@3 -html@3 -> xyz UnderlineSpan[1,2]
+D/Views: html toHtml <p dir="ltr"><span style="color:#112233;">plain</span> <b>bold</b> &lt;&amp;&gt; <a href="https://x.org">link</a></p> escape=a&lt;b&gt;&amp;"c" &#233;&nbsp; d
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true
 D/Views: onWindowFocusChanged true
