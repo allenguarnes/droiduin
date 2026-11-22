@@ -147,6 +147,9 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/content/pm/{Signature,SigningInfo}.java  frameworks/base core/java/android/content/pm/
   framework/src/android/graphics/drawable/{RotateDrawable,LevelListDrawable}.java  frameworks/base graphics/java/android/graphics/drawable/
   framework/src/android/view/WindowManager.java (LayoutParams.setSurfaceInsets)  frameworks/base core/java/android/view/WindowManager.java
+  framework/src/android/view/{ViewOverlay,ViewGroupOverlay}.java  frameworks/base core/java/android/view/
+  framework/src/android/graphics/ColorMatrix.java           frameworks/base libs/hwui/apex/java/android/graphics/ColorMatrix.java
+  framework/src/android/graphics/ColorMatrixColorFilter.java  frameworks/base graphics/java/android/graphics/ColorMatrixColorFilter.java
 
 Fonts fetched at build time by framework/fonts/build.sh (not committed) are AOSP's
 Roboto (Apache-2.0, external/roboto-fonts) and Droid Sans Mono (Apache-2.0,
