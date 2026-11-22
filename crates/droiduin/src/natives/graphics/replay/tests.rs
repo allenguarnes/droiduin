@@ -1,0 +1,475 @@
+use super::paint::MAX_EFFECT_DEPTH;
+use super::*;
+use skia_safe::surfaces;
+
+/// Builds op buffers the way `DisplayList` does.
+#[derive(Default)]
+struct Ops(Vec<u8>);
+
+impl Ops {
+    fn op(&mut self, code: u8, arg: u32) -> &mut Self {
+        self.i((code as u32 | arg << 8) as i32)
+    }
+    fn i(&mut self, v: i32) -> &mut Self {
+        self.0.extend(v.to_le_bytes());
+        self
+    }
+    fn f(&mut self, v: f32) -> &mut Self {
+        self.0.extend(v.to_le_bytes());
+        self
+    }
+    /// A plain fill paint with `color` in `slot`, optionally with a 2-stop linear gradient.
+    fn paint(&mut self, slot: u32, color: u32, gradient: Option<[f32; 4]>) -> &mut Self {
+        let typeface = text::typeface_id("sans-serif", 400, false).unwrap();
+        self.op(op::PAINT, slot)
+            .i(color as i32)
+            .i(1)
+            .i(0)
+            .f(0.0)
+            .f(4.0);
+        self.f(20.0).f(1.0).f(0.0).f(0.0).i(typeface).i(0);
+        match gradient {
+            None => self.i(0),
+            Some(g) => {
+                self.i(1).i(0).i(2);
+                for v in g {
+                    self.f(v);
+                }
+                self.i(0)
+                    .i(0xFFFF0000u32 as i32)
+                    .i(0xFF0000FFu32 as i32)
+                    .i(0)
+            }
+        };
+        self.i(0).f(0.0).i(0)
+    }
+}
+
+/// Replays `ops` onto a 64x64 surface; returns the result and ARGB pixels.
+fn render(ops: &[u8]) -> (Result<(), Malformed>, Vec<u32>) {
+    render_with(ops, &[])
+}
+
+fn render_with(ops: &[u8], images: &[Option<Image>]) -> (Result<(), Malformed>, Vec<u32>) {
+    let mut s = surfaces::raster_n32_premul((64, 64)).unwrap();
+    let r = replay(ops, images, s.canvas());
+    assert_eq!(s.canvas().save_count(), 1, "replay must restore the canvas");
+    let pm = s.peek_pixels().unwrap();
+    let px = (0..64 * 64)
+        .map(|i| {
+            let c = pm.get_color((i % 64, i / 64));
+            u32::from(c.a()) << 24
+                | u32::from(c.r()) << 16
+                | u32::from(c.g()) << 8
+                | u32::from(c.b())
+        })
+        .collect();
+    (r, px)
+}
+
+fn sample() -> Ops {
+    let mut o = Ops::default();
+    o.op(op::DRAW_COLOR, 0).i(0xFFFFFFFFu32 as i32).i(3);
+    o.paint(0, 0xFF00FF00, None);
+    o.op(op::SAVE, 0);
+    o.op(op::CLIP_RECT, 0).f(0.0).f(0.0).f(32.0).f(64.0).i(1);
+    o.op(op::DRAW_RECT, 0).f(0.0).f(0.0).f(64.0).f(32.0);
+    o.op(op::RESTORE, 0);
+    o.op(op::TRANSLATE, 0).f(32.0).f(32.0);
+    // A triangle path: move, line, line, close.
+    o.paint(1, 0xFF0000FF, None);
+    o.op(op::DRAW_PATH, 1).i(0).i(4).i(6);
+    o.0.extend([0, 1, 1, 5]);
+    for v in [0.0, 0.0, 32.0, 0.0, 0.0, 32.0] {
+        o.f(v);
+    }
+    o.paint(2, 0xFF000000, Some([-32.0, 0.0, 0.0, 0.0]));
+    o.op(op::DRAW_RECT, 2).f(-32.0).f(16.0).f(0.0).f(32.0);
+    o.op(op::DRAW_TEXT, 1).f(-30.0).f(-20.0).i(2).i(1).i(0x41);
+    o
+}
+
+#[test]
+fn round_trip() {
+    let (r, pixels) = render(&sample().0);
+    assert_eq!(r, Ok(()));
+    let px = |x: usize, y: usize| pixels[y * 64 + x];
+    assert_eq!(px(10, 10), 0xFF00FF00, "clipped green rect, inside");
+    assert_eq!(
+        px(50, 10),
+        0xFFFFFFFF,
+        "clipped green rect, outside the clip"
+    );
+    assert_eq!(px(36, 36), 0xFF0000FF, "translated path");
+    assert_eq!(px(60, 60), 0xFFFFFFFF, "outside the path");
+    let left = px(1, 56);
+    let right = px(30, 56);
+    assert!(
+        left >> 16 & 0xFF > 0xC0 && right & 0xFF > 0xC0,
+        "{left:08x} {right:08x}"
+    );
+}
+
+/// A 4x4 image: left half red, right half blue.
+fn halves() -> Image {
+    let mut s = surfaces::raster_n32_premul((4, 4)).unwrap();
+    s.canvas().clear(Color::RED);
+    let mut p = Paint::default();
+    p.set_color(Color::BLUE);
+    s.canvas().draw_rect(Rect::new(2.0, 0.0, 4.0, 4.0), &p);
+    s.image_snapshot()
+}
+
+#[test]
+fn draws_images_from_the_object_table() {
+    let mut o = Ops::default();
+    // Nearest-sampled 8x scale-up into the top-left quadrant.
+    o.op(op::DRAW_IMAGE_RECT, 0).i(0);
+    for v in [0.0, 0.0, 4.0, 4.0, 0.0, 0.0, 32.0, 32.0] {
+        o.f(v);
+    }
+    // A lattice with one stretchable column and row, 1 px fixed borders.
+    o.op(op::DRAW_IMAGE_LATTICE, 0).i(0).i(2).i(2);
+    o.f(32.0).f(32.0).f(64.0).f(64.0).i(1).i(3).i(1).i(3);
+    // A recycled bitmap draws nothing.
+    o.op(op::DRAW_IMAGE_RECT, 0).i(1);
+    for v in [0.0, 0.0, 4.0, 4.0, 0.0, 32.0, 32.0, 64.0] {
+        o.f(v);
+    }
+    let (red, blue) = (0xFFFF0000, 0xFF0000FF);
+    let (r, px) = render_with(&o.0, &[Some(halves()), None]);
+    assert_eq!(r, Ok(()));
+    let at = |x: usize, y: usize| px[y * 64 + x];
+    assert_eq!((at(4, 4), at(28, 28)), (red, blue));
+    assert_eq!(
+        (at(32, 32), at(63, 63)),
+        (red, blue),
+        "fixed lattice corners"
+    );
+    assert_eq!(
+        (at(40, 48), at(56, 48)),
+        (red, blue),
+        "stretched middle column halves"
+    );
+    assert_eq!(at(10, 40), 0, "recycled bitmap skipped");
+
+    let mut bad = Ops::default();
+    bad.op(op::DRAW_IMAGE_RECT, 0).i(2);
+    for _ in 0..8 {
+        bad.f(0.0);
+    }
+    assert_eq!(render_with(&bad.0, &[None]).0, Err(Malformed { offset: 0 }));
+}
+
+/// Replays `frame` onto a 64x64 surface; returns the result and ARGB pixels.
+#[test]
+fn draws_node_shadows_only_in_reorder_sections() {
+    // Root: white; draws node 0 outside a reorder section at x 0, inside one at x 32.
+    let mut root = Ops::default();
+    root.op(op::DRAW_COLOR, 0).i(0xFFFFFFFFu32 as i32).i(3);
+    root.op(op::DRAW_RENDER_NODE, 0).i(0);
+    root.op(op::TRANSLATE, 0).f(32.0).f(0.0);
+    root.op(op::DRAW_RENDER_NODE, 1).i(0);
+    // Node: draws nothing; its prologue casts the shadow of a 16x16 square at z 8.
+    let node = Ops::default();
+    let mut prologue = Ops::default();
+    prologue.op(op::TRANSLATE, 0).f(8.0).f(16.0);
+    prologue
+        .op(op::DRAW_SHADOW, 1)
+        .f(32.0)
+        .f(-64.0)
+        .f(200.0)
+        .f(100.0)
+        .f(8.0);
+    prologue.i(0x40000000).i(0x80000000u32 as i32).i(1).i(0);
+    prologue.f(0.0).f(0.0).f(16.0).f(16.0).f(0.0);
+    let none = Ops::default();
+    let (root_refs, node_refs) = ([1], []);
+    let frame = [
+        list(&root, &root_refs, &none),
+        list(&node, &node_refs, &prologue),
+    ];
+    let (r, px) = render_frame(&frame);
+    assert_eq!(r, Ok(()));
+    let red = |x: usize, y: usize| px[y * 64 + x] >> 16 & 0xff;
+    assert_eq!(red(16, 34), 0xff, "no shadow outside a reorder section");
+    assert!(red(48, 34) < 0xff, "shadow in a reorder section");
+}
+
+#[test]
+fn replays_effect_layers() {
+    // A red 8x8 square in a layer blurred by radius 4, offset by 16 and faded to half.
+    let mut o = Ops::default();
+    o.op(op::SAVE_LAYER_EFFECT, 0).f(0.0).f(0.0).f(64.0).f(64.0);
+    o.i(128).i(0).i(0);
+    o.i(4).i(2).f(16.0).f(0.0).i(0); // chain: outer offset (input: content) ...
+    o.i(1).f(4.0).f(4.0).i(3).i(0); // ... of an inner blur, decal edges
+    o.paint(0, 0xFFFF0000, None);
+    o.op(op::DRAW_RECT, 0).f(8.0).f(28.0).f(16.0).f(36.0);
+    o.op(op::RESTORE, 0);
+    let (r, px) = render(&o.0);
+    assert_eq!(r, Ok(()));
+    let at = |x: usize, y: usize| px[y * 64 + x];
+    assert_eq!(at(12, 32), 0, "moved right by the offset");
+    let center = at(28, 32);
+    assert!(
+        center >> 24 > 0 && center >> 24 < 0x80,
+        "blurred and faded: {center:08x}"
+    );
+    assert!(at(28, 25) >> 24 > 0, "blur spreads past the square");
+
+    // Effect chains nest at most MAX_EFFECT_DEPTH deep.
+    let mut deep = Ops::default();
+    deep.op(op::SAVE_LAYER_EFFECT, 0)
+        .f(0.0)
+        .f(0.0)
+        .f(8.0)
+        .f(8.0);
+    deep.i(255).i(0).i(0);
+    for _ in 0..=MAX_EFFECT_DEPTH + 1 {
+        deep.i(5);
+    }
+    deep.i(0);
+    assert!(render(&deep.0).0.is_err());
+}
+
+fn render_frame(frame: &[List]) -> (Result<(), Malformed>, Vec<u32>) {
+    let mut s = surfaces::raster_n32_premul((64, 64)).unwrap();
+    let r = replay_frame(frame, s.canvas());
+    assert_eq!(s.canvas().save_count(), 1, "replay must restore the canvas");
+    let pm = s.peek_pixels().unwrap();
+    let px = (0..64 * 64)
+        .map(|i| {
+            let c = pm.get_color((i % 64, i / 64));
+            u32::from(c.a()) << 24
+                | u32::from(c.r()) << 16
+                | u32::from(c.g()) << 8
+                | u32::from(c.b())
+        })
+        .collect();
+    (r, px)
+}
+
+fn list<'a>(ops: &'a Ops, nodes: &'a [i32], prologue: &'a Ops) -> List<'a> {
+    List {
+        ops: &ops.0,
+        images: &[],
+        nodes,
+        prologue: &prologue.0,
+        z: 0.0,
+    }
+}
+
+#[test]
+fn sorts_reorder_sections_by_z() {
+    // Root: a section drawing nodes of Z +1 (red), 0 (green) and -1 (blue) in that order,
+    // overlapping, then (after the section) a node of Z +1 in order. Each node fills the
+    // canvas from its recorded matrix: the green one recorded under a translation of 32.
+    let mut root = Ops::default();
+    root.op(op::REORDER_BEGIN, 0);
+    let patch = root.0.len();
+    root.i(-1);
+    root.op(op::DRAW_RENDER_NODE, 1).i(0);
+    root.op(op::TRANSLATE, 0).f(32.0).f(0.0);
+    root.op(op::DRAW_RENDER_NODE, 1).i(1);
+    root.op(op::TRANSLATE, 0).f(-32.0).f(0.0);
+    root.op(op::DRAW_RENDER_NODE, 1).i(2);
+    let end = root.0.len() as i32;
+    root.op(op::REORDER_END, 0).i(3);
+    for (node, dx) in [(0, 0.0), (1, 32.0), (2, 0.0)] {
+        root.i(node)
+            .f(1.0)
+            .f(0.0)
+            .f(dx)
+            .f(0.0)
+            .f(1.0)
+            .f(0.0)
+            .f(0.0)
+            .f(0.0)
+            .f(1.0);
+    }
+    root.0[patch..patch + 4].copy_from_slice(&end.to_le_bytes());
+    let node = |color: u32| {
+        let mut n = Ops::default();
+        n.paint(0, color, None);
+        n.op(op::DRAW_RECT, 0).f(0.0).f(0.0).f(64.0).f(64.0);
+        n
+    };
+    let (red, green, blue) = (node(0xFFFF0000), node(0xFF00FF00), node(0xFF0000FF));
+    let none = Ops::default();
+    let refs = [1, 2, 3];
+    let leaf: [i32; 0] = [];
+    let mut frame = [
+        list(&root, &refs, &none),
+        list(&red, &leaf, &none),
+        list(&green, &leaf, &none),
+        list(&blue, &leaf, &none),
+    ];
+    frame[1].z = 1.0;
+    frame[3].z = -1.0;
+    let (r, px) = render_frame(&frame);
+    assert_eq!(r, Ok(()));
+    // Blue first, green in order (from x 32), red last on top everywhere.
+    assert_eq!(
+        (px[10 * 64 + 8], px[10 * 64 + 40]),
+        (0xFFFF0000, 0xFFFF0000)
+    );
+
+    // Red on the plane draws in order (first); blue still under it, green over it.
+    frame[1].z = 0.0;
+    let (r, px) = render_frame(&frame);
+    assert_eq!(r, Ok(()));
+    assert_eq!(
+        (px[10 * 64 + 8], px[10 * 64 + 40]),
+        (0xFFFF0000, 0xFF00FF00)
+    );
+
+    // A section never ended draws in order: blue last, on top.
+    let mut open = Ops::default();
+    open.op(op::REORDER_BEGIN, 0).i(-1);
+    open.op(op::DRAW_RENDER_NODE, 1).i(0);
+    open.op(op::DRAW_RENDER_NODE, 1).i(2);
+    frame[0] = list(&open, &refs, &none);
+    frame[1].z = 1.0;
+    let (r, px) = render_frame(&frame);
+    assert_eq!(r, Ok(()));
+    assert_eq!(px[10 * 64 + 8], 0xFF0000FF);
+}
+
+#[test]
+fn replays_render_nodes() {
+    // Root: slot 0 green; draws node 0 (frame list 1), moves right, draws it again, then
+    // a green rect with its own slot 0, which the node's slot 0 must not have replaced.
+    let mut root = Ops::default();
+    root.paint(0, 0xFF00FF00, None);
+    root.op(op::DRAW_RENDER_NODE, 0).i(0);
+    root.op(op::TRANSLATE, 0).f(32.0).f(0.0);
+    root.op(op::DRAW_RENDER_NODE, 0).i(0);
+    root.op(op::DRAW_RENDER_NODE, 0).i(1);
+    root.op(op::DRAW_RECT, 0).f(0.0).f(48.0).f(8.0).f(56.0);
+    // Node: a red 16x16 square in its own slot 0, at (8, 8) by its prologue and clipped to
+    // 8x8 there; it also draws itself (cut off by the nesting limit).
+    let mut node = Ops::default();
+    node.paint(0, 0xFFFF0000, None);
+    node.op(op::DRAW_RECT, 0).f(0.0).f(0.0).f(16.0).f(16.0);
+    node.op(op::DRAW_RENDER_NODE, 0).i(0);
+    let mut prologue = Ops::default();
+    prologue.op(op::TRANSLATE, 0).f(8.0).f(8.0);
+    prologue
+        .op(op::CLIP_RECT, 0)
+        .f(0.0)
+        .f(0.0)
+        .f(8.0)
+        .f(8.0)
+        .i(1);
+    let none = Ops::default();
+    let (root_refs, node_refs) = ([1, 0], [1]);
+    let frame = [
+        list(&root, &root_refs, &none),
+        list(&node, &node_refs, &prologue),
+    ];
+    let (r, px) = render_frame(&frame);
+    assert_eq!(r, Ok(()));
+    let at = |x: usize, y: usize| px[y * 64 + x];
+    let red = 0xFFFF0000;
+    assert_eq!((at(10, 10), at(42, 10)), (red, red), "node drawn twice");
+    assert_eq!((at(18, 18), at(4, 4)), (0, 0), "node clip and position");
+    assert_eq!(at(36, 50), 0xFF00FF00, "root slot 0 kept across the node");
+
+    // A node reference past the frame fails the op that draws it.
+    let mut bad = Ops::default();
+    bad.op(op::DRAW_RENDER_NODE, 0).i(0);
+    let bad_refs = [5];
+    let frame = [list(&bad, &bad_refs, &none)];
+    assert_eq!(render_frame(&frame).0, Err(Malformed { offset: 0 }));
+}
+
+#[test]
+fn draws_shadows_away_from_the_light() {
+    let mut o = Ops::default();
+    o.op(op::DRAW_COLOR, 0).i(0xFFFFFFFFu32 as i32).i(3);
+    // Light above the canvas; a round rect at z 8 over y 16..40.
+    o.op(op::DRAW_SHADOW, 0)
+        .f(32.0)
+        .f(-64.0)
+        .f(200.0)
+        .f(100.0)
+        .f(8.0);
+    o.i(0x40000000).i(0x80000000u32 as i32).i(0).i(0);
+    o.f(16.0).f(16.0).f(48.0).f(40.0).f(4.0);
+    let (r, px) = render(&o.0);
+    assert_eq!(r, Ok(()));
+    let red = |x: usize, y: usize| px[y * 64 + x] >> 16 & 0xff;
+    let (above, below) = (red(32, 13), red(32, 43));
+    assert!(
+        below < above && above < 255,
+        "above {above:x} below {below:x}"
+    );
+    assert_eq!(red(32, 63), 0xff, "far below stays clear");
+}
+
+#[test]
+fn rejects_malformed() {
+    let typeface = text::typeface_id("sans-serif", 400, false).unwrap();
+    let cases: Vec<Vec<u8>> = vec![
+        Ops::default().op(99, 0).0.clone(),
+        Ops::default()
+            .op(op::DRAW_RECT, 3)
+            .f(0.0)
+            .f(0.0)
+            .f(1.0)
+            .f(1.0)
+            .0
+            .clone(),
+        Ops::default().op(op::DRAW_COLOR, 0).i(0).i(29).0.clone(),
+        Ops::default()
+            .op(op::DRAW_POINTS, 0)
+            .i(0)
+            .i(i32::MAX)
+            .0
+            .clone(),
+        Ops::default()
+            .op(op::CLIP_PATH, 0)
+            .i(1)
+            .i(0)
+            .i(1)
+            .i(0)
+            .i(9)
+            .0
+            .clone(),
+        Ops::default().op(op::PAINT, 16).0.clone(),
+        {
+            let mut o = Ops::default();
+            o.op(op::DRAW_SHADOW, 0).f(0.0).f(0.0).f(1.0).f(1.0).f(1.0);
+            o.i(0).i(0).i(0).i(2);
+            o.0
+        },
+        {
+            let mut o = Ops::default();
+            o.op(op::PAINT, 0).i(0).i(0).i(3).f(0.0).f(4.0);
+            o.f(12.0).f(1.0).f(0.0).f(0.0).i(typeface).i(0).i(0).i(0);
+            o.0
+        },
+    ];
+    for (k, c) in cases.iter().enumerate() {
+        assert_eq!(render(c).0, Err(Malformed { offset: 0 }), "case {k}");
+    }
+}
+
+#[test]
+fn truncation_and_noise_never_panic() {
+    let ops = sample().0;
+    for n in 0..ops.len() {
+        let _ = render(&ops[..n]);
+    }
+    let mut x = 0x2545F491u32;
+    let mut noisy = ops.clone();
+    for _ in 0..500 {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        let i = x as usize % noisy.len();
+        noisy[i] = (x >> 8) as u8;
+        let _ = render(&noisy);
+    }
+}

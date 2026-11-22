@@ -1,0 +1,552 @@
+//! Replays a `droiduin.graphics.DisplayList` op buffer into a Skia canvas.
+//!
+//! The format is defined in `framework/src/droiduin/graphics/Op.java` (op layouts) and
+//! `Paint.write` / `Shader.writeGradient` / `BitmapShader.write` / `Path.write` (records).
+//! Every read is bounds- and range-checked, so a malformed buffer yields [`Malformed`] and never
+//! a panic. Replay allocates nothing besides Skia objects (paths, shaders); paint slots and
+//! scratch buffers are reused.
+//!
+//! Bitmaps come from the list's object table: ops name an index into `images`, which the JNI
+//! entry fills from the bitmap handles once per replay (an image refcount each, no pixel copy).
+//! `None` is a bitmap recycled after recording; its draws are skipped.
+//!
+//! A frame (`droiduin.graphics.Frame`) is a root list plus the lists of the render nodes drawn
+//! from it, transitively. `DRAW_RENDER_NODE` replays the node's property prologue (transform,
+//! clips, alpha layer: ordinary ops) in the drawing list's context, then the node's list with
+//! its own object table and paint slots, nested up to [`MAX_DEPTH`].
+//!
+//! `DRAW_SHADOW` is a view's or render node's elevation shadow: `SkShadowUtils::DrawShadow`
+//! with the light in device space, as hwui's `EndReorderBarrierDrawable::drawShadow`. A node's
+//! shadow (in its prologue) is drawn only when the node is drawn in a reorder section.
+//!
+//! `REORDER_BEGIN` / `REORDER_END` bound a reorder section (`Canvas.enableZ`), drawn as hwui's
+//! reorder barriers: the end op lists the section's nodes with their recorded matrices; nodes
+//! of negative Z draw at the begin op sorted by Z, those of non-zero Z are skipped in order,
+//! and those of positive Z draw at the end op sorted by Z (ties in recording order).
+//!
+//! `SAVE_LAYER_EFFECT` is a render effect or compositing-layer paint: a layer composited with
+//! an alpha, blend mode and color filter through an image filter tree (`RenderEffect`).
+//!
+//! Modules: `reader` (the record format), `paint` (paint, shader, filter and effect records),
+//! `nodes` (render nodes, reorder sections and shadows); the op dispatch is here.
+
+mod nodes;
+mod paint;
+mod reader;
+#[cfg(test)]
+mod tests;
+
+use std::cell::RefCell;
+use std::fmt;
+
+use skia_safe::canvas::{PointMode, SaveLayerRec, SrcRectConstraint, lattice::Lattice};
+use skia_safe::{
+    Canvas, ClipOp, Color, Color4f, FilterMode, Font, Image, M44, Paint, PaintStyle, Point, RRect,
+    Rect,
+};
+
+use super::text::{self, Style};
+use nodes::{Reordered, Z_EPSILON, draw_shadow, node_z};
+use paint::{
+    BLEND_MODES, STRIKE_THRU_TEXT_FLAG, Slot, UNDERLINE_TEXT_FLAG, read_color_filter, read_effect,
+    sampling,
+};
+pub(super) use reader::read_two_paths;
+use reader::{Bad, R, Reader, pick, read_path};
+
+/// Paint slots a list may use (`DisplayList.PAINT_SLOTS`).
+const SLOTS: usize = 16;
+
+/// Render node nesting limit; deeper node draws (a node drawing itself) are skipped.
+const MAX_DEPTH: usize = 64;
+
+mod op {
+    pub const SAVE: u8 = 1;
+    pub const SAVE_LAYER: u8 = 2;
+    pub const SAVE_LAYER_ALPHA: u8 = 3;
+    pub const RESTORE: u8 = 4;
+    pub const RESTORE_TO_COUNT: u8 = 5;
+    pub const TRANSLATE: u8 = 6;
+    pub const SCALE: u8 = 7;
+    pub const ROTATE: u8 = 8;
+    pub const SKEW: u8 = 9;
+    pub const CONCAT: u8 = 10;
+    pub const SET_MATRIX: u8 = 11;
+    pub const CLIP_RECT: u8 = 12;
+    pub const CLIP_PATH: u8 = 13;
+    pub const DRAW_COLOR: u8 = 14;
+    pub const DRAW_PAINT: u8 = 15;
+    pub const DRAW_RECT: u8 = 16;
+    pub const DRAW_RRECT: u8 = 17;
+    pub const DRAW_OVAL: u8 = 18;
+    pub const DRAW_CIRCLE: u8 = 19;
+    pub const DRAW_ARC: u8 = 20;
+    pub const DRAW_LINE: u8 = 21;
+    pub const DRAW_POINTS: u8 = 22;
+    pub const DRAW_PATH: u8 = 23;
+    pub const DRAW_TEXT: u8 = 24;
+    pub const PAINT: u8 = 25;
+    pub const DRAW_IMAGE_RECT: u8 = 26;
+    pub const DRAW_IMAGE_LATTICE: u8 = 27;
+    pub const DRAW_RENDER_NODE: u8 = 28;
+    pub const DRAW_SHADOW: u8 = 29;
+    pub const SAVE_LAYER_EFFECT: u8 = 30;
+    pub const REORDER_BEGIN: u8 = 31;
+    pub const REORDER_END: u8 = 32;
+}
+
+/// A malformed op buffer: the byte offset of the op that failed to decode.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Malformed {
+    pub offset: usize,
+}
+
+impl fmt::Display for Malformed {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "malformed display list at byte {}", self.offset)
+    }
+}
+
+/// One list of a frame.
+#[derive(Clone, Copy)]
+pub(crate) struct List<'a> {
+    pub ops: &'a [u8],
+    /// The list's object table.
+    pub images: &'a [Option<Image>],
+    /// The frame list of each node table entry; 0 (the root, never a node) draws nothing.
+    pub nodes: &'a [i32],
+    /// For a node's list, the ops applying the node's properties.
+    pub prologue: &'a [u8],
+    /// For a node's list, the node's Z (elevation + translationZ).
+    pub z: f32,
+}
+
+/// The paint slots of one list being replayed.
+struct Scope {
+    slots: [Slot; SLOTS],
+    defined: u16,
+    /// The open reorder section's nodes sorted by Z, while `in_section`.
+    section: Vec<Reordered>,
+    in_section: bool,
+}
+
+impl Default for Scope {
+    fn default() -> Self {
+        Scope {
+            slots: std::array::from_fn(|_| Slot::default()),
+            defined: 0,
+            section: Vec::new(),
+            in_section: false,
+        }
+    }
+}
+
+/// Paint slots and scratch buffers, reused across replays on a thread.
+struct Replayer {
+    /// Paint slots per render node nesting level; `depth` is the list being replayed.
+    scopes: Vec<Scope>,
+    depth: usize,
+    colors: Vec<Color4f>,
+    floats: Vec<f32>,
+    points: Vec<Point>,
+    divs: Vec<i32>,
+    /// The paint of image ops recorded without one.
+    plain: Paint,
+    units: Vec<u16>,
+    /// Whether the node whose prologue is being replayed is drawn in a reorder section.
+    z_section: bool,
+}
+
+impl Default for Replayer {
+    fn default() -> Self {
+        Replayer {
+            scopes: vec![Scope::default()],
+            depth: 0,
+            colors: Vec::new(),
+            floats: Vec::new(),
+            points: Vec::new(),
+            divs: Vec::new(),
+            plain: Paint::default(),
+            units: Vec::new(),
+            z_section: false,
+        }
+    }
+}
+
+thread_local! {
+    static REPLAYER: RefCell<Replayer> = RefCell::default();
+}
+
+/// Replays `ops` into `canvas`, with `images` as the list's object table: a frame of one list
+/// that draws no render nodes.
+pub(crate) fn replay(
+    ops: &[u8],
+    images: &[Option<Image>],
+    canvas: &Canvas,
+) -> Result<(), Malformed> {
+    let list = List {
+        ops,
+        images,
+        nodes: &[],
+        prologue: &[],
+        z: 0.0,
+    };
+    replay_frame(&[list], canvas)
+}
+
+/// Replays the root list of `frame` (and the nodes it draws) into `canvas`. The list's save
+/// count 1 and identity matrix map to the canvas state on entry, which is restored on return,
+/// success or not. A malformed nested list fails the root op that draws it.
+pub(crate) fn replay_frame(frame: &[List], canvas: &Canvas) -> Result<(), Malformed> {
+    let Some(root) = frame.first() else {
+        return Ok(());
+    };
+    REPLAYER.with_borrow_mut(|r| {
+        r.depth = 0;
+        r.scopes[0].defined = 0;
+        r.run(frame, root, canvas)
+            .map_err(|offset| Malformed { offset })
+    })
+}
+
+impl Replayer {
+    /// Replays `list` at the current depth (fresh paint slots); `Err` is the failing op's offset.
+    fn run(&mut self, frame: &[List], list: &List, canvas: &Canvas) -> Result<(), usize> {
+        self.scopes[self.depth].in_section = false;
+        let base = canvas.save();
+        let initial = canvas.local_to_device();
+        let mut rd = Reader {
+            buf: list.ops,
+            pos: 0,
+        };
+        let mut result = Ok(());
+        while rd.pos < list.ops.len() {
+            let at = rd.pos;
+            if self
+                .op(&mut rd, frame, list, canvas, base, &initial)
+                .is_err()
+            {
+                result = Err(at);
+                break;
+            }
+        }
+        canvas.restore_to_count(base);
+        result
+    }
+
+    fn slot(&self, s: usize) -> R<&Slot> {
+        let scope = &self.scopes[self.depth];
+        if s < SLOTS && scope.defined & (1 << s) != 0 {
+            Ok(&scope.slots[s])
+        } else {
+            Err(Bad)
+        }
+    }
+
+    /// The paint of an image op's `slot + 1` header arg (0: none).
+    fn image_paint(&self, arg: usize) -> R<Option<&Slot>> {
+        if arg == 0 {
+            Ok(None)
+        } else {
+            self.slot(arg - 1).map(Some)
+        }
+    }
+
+    fn op(
+        &mut self,
+        rd: &mut Reader,
+        frame: &[List],
+        list: &List,
+        canvas: &Canvas,
+        base: usize,
+        initial: &M44,
+    ) -> R<()> {
+        let images = list.images;
+        let header = rd.i()? as u32;
+        let code = header as u8;
+        let arg = (header >> 8) as usize;
+        match code {
+            op::SAVE => {
+                canvas.save();
+            }
+            op::SAVE_LAYER => {
+                let bounds = rd.rect()?;
+                let has_bounds = rd.bool()?;
+                let mut rec = SaveLayerRec::default();
+                if has_bounds {
+                    rec = rec.bounds(&bounds);
+                }
+                if arg > 0 {
+                    rec = rec.paint(&self.slot(arg - 1)?.paint);
+                }
+                canvas.save_layer(&rec);
+            }
+            op::SAVE_LAYER_ALPHA => {
+                let bounds = rd.rect()?;
+                let has_bounds = rd.bool()?;
+                let alpha = rd.i()?;
+                if !(0..=255).contains(&alpha) {
+                    return Err(Bad);
+                }
+                canvas.save_layer_alpha(has_bounds.then_some(bounds), alpha as u32);
+            }
+            op::RESTORE => {
+                if canvas.save_count() > base + 1 {
+                    canvas.restore();
+                }
+            }
+            op::RESTORE_TO_COUNT => {
+                let n = usize::try_from(rd.i()?).map_err(|_| Bad)?;
+                canvas.restore_to_count(base + n.max(1));
+            }
+            op::TRANSLATE => {
+                canvas.translate(rd.point()?);
+            }
+            op::SCALE => {
+                let (sx, sy) = (rd.f()?, rd.f()?);
+                canvas.scale((sx, sy));
+            }
+            op::ROTATE => {
+                canvas.rotate(rd.f()?, None);
+            }
+            op::SKEW => {
+                let (sx, sy) = (rd.f()?, rd.f()?);
+                canvas.skew((sx, sy));
+            }
+            op::CONCAT => {
+                canvas.concat(&rd.matrix()?);
+            }
+            op::SET_MATRIX => {
+                let m = M44::from(rd.matrix()?);
+                canvas.set_matrix(&M44::concat(initial, &m));
+            }
+            op::CLIP_RECT => {
+                let r = rd.rect()?;
+                let op = clip_op(rd)?;
+                canvas.clip_rect(r, op, false);
+            }
+            op::CLIP_PATH => {
+                let op = clip_op(rd)?;
+                canvas.clip_path(&read_path(rd)?, op, true);
+            }
+            op::DRAW_COLOR => {
+                let color = Color::new(rd.i()? as u32);
+                let mode = pick(&BLEND_MODES, rd.i()?)?;
+                canvas.draw_color(color, mode);
+            }
+            op::DRAW_PAINT => {
+                canvas.draw_paint(&self.slot(arg)?.paint);
+            }
+            op::DRAW_RECT => {
+                let r = rd.rect()?;
+                canvas.draw_rect(r, &self.slot(arg)?.paint);
+            }
+            op::DRAW_OVAL => {
+                let r = rd.rect()?;
+                canvas.draw_oval(r, &self.slot(arg)?.paint);
+            }
+            op::DRAW_RRECT => {
+                let r = rd.rect()?;
+                let (rx, ry) = (rd.f()?, rd.f()?);
+                canvas.draw_rrect(RRect::new_rect_xy(r, rx, ry), &self.slot(arg)?.paint);
+            }
+            op::DRAW_CIRCLE => {
+                let c = rd.point()?;
+                let radius = rd.f()?;
+                canvas.draw_circle(c, radius, &self.slot(arg)?.paint);
+            }
+            op::DRAW_ARC => {
+                let r = rd.rect()?;
+                let (start, sweep) = (rd.f()?, rd.f()?);
+                let center = rd.bool()?;
+                canvas.draw_arc(r, start, sweep, center, &self.slot(arg)?.paint);
+            }
+            op::DRAW_LINE => {
+                let (a, b) = (rd.point()?, rd.point()?);
+                canvas.draw_line(a, b, &self.slot(arg)?.paint);
+            }
+            op::DRAW_POINTS => {
+                let mode = pick(&[PointMode::Points, PointMode::Lines], rd.i()?)?;
+                let n = rd.count(4)?;
+                if n % 2 != 0 {
+                    return Err(Bad);
+                }
+                self.points.clear();
+                for _ in 0..n / 2 {
+                    self.points.push(rd.point()?);
+                }
+                canvas.draw_points(mode, &self.points, &self.slot(arg)?.paint);
+            }
+            op::DRAW_PATH => {
+                let path = read_path(rd)?;
+                canvas.draw_path(&path, &self.slot(arg)?.paint);
+            }
+            op::DRAW_TEXT => {
+                let origin = rd.point()?;
+                let bidi = rd.i()?;
+                let n = rd.count(2)?;
+                let units = rd.bytes(2 * n)?;
+                self.units.clear();
+                self.units.extend(
+                    units
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| u16::from_le_bytes([c[0], c[1]])),
+                );
+                if !(0..=5).contains(&bidi) {
+                    return Err(Bad);
+                }
+                let slot = self.slot(arg)?;
+                let Some(font) = &slot.font else {
+                    return Err(Bad);
+                };
+                let style = Style { bidi, ..slot.text };
+                let shaped = text::shape(&self.units, &style).ok_or(Bad)?;
+                let dx = match slot.align {
+                    1 => -shaped.advance / 2.0,
+                    2 => -shaped.advance,
+                    _ => 0.0,
+                };
+                let at = origin + Point::new(dx, 0.0);
+                if let Some(blob) = shaped.blob() {
+                    canvas.draw_text_blob(blob, at, &slot.paint);
+                }
+                if slot.decorations != 0 {
+                    draw_decorations(canvas, slot, font, at, shaped.advance);
+                }
+            }
+            op::DRAW_IMAGE_RECT => {
+                let image = object(images, rd.i()?)?;
+                let (src, dst) = (rd.rect()?, rd.rect()?);
+                let slot = self.image_paint(arg)?;
+                if let Some(image) = image {
+                    canvas.draw_image_rect_with_sampling_options(
+                        image,
+                        Some((&src, SrcRectConstraint::Fast)),
+                        dst,
+                        sampling(slot.is_some_and(|s| s.filter)),
+                        slot.map_or(&self.plain, |s| &s.paint),
+                    );
+                }
+            }
+            op::DRAW_IMAGE_LATTICE => {
+                let image = object(images, rd.i()?)?;
+                let nx = rd.count(4)?;
+                let ny = rd.count(4)?;
+                let dst = rd.rect()?;
+                self.divs.clear();
+                for _ in 0..nx + ny {
+                    self.divs.push(rd.i()?);
+                }
+                let slot = self.image_paint(arg)?;
+                if let Some(image) = image {
+                    let (x_divs, y_divs) = self.divs.split_at(nx);
+                    let lattice = Lattice {
+                        x_divs,
+                        y_divs,
+                        rect_types: None,
+                        bounds: None,
+                        colors: None,
+                    };
+                    let filter = if slot.is_some_and(|s| s.filter) {
+                        FilterMode::Linear
+                    } else {
+                        FilterMode::Nearest
+                    };
+                    canvas.draw_image_lattice(image, &lattice, dst, filter, slot.map(|s| &s.paint));
+                }
+            }
+            op::PAINT => {
+                if arg >= SLOTS {
+                    return Err(Bad);
+                }
+                self.read_paint(rd, images, arg)?;
+                self.scopes[self.depth].defined |= 1 << arg;
+            }
+            op::DRAW_RENDER_NODE => {
+                let target = pick(list.nodes, rd.i()?)?;
+                // In a reorder section, a node off the Z plane draws at a barrier instead.
+                if !(arg == 1
+                    && self.scopes[self.depth].in_section
+                    && node_z(frame, target).abs() > Z_EPSILON)
+                {
+                    self.draw_node(frame, list, target, arg == 1, canvas, initial)?;
+                }
+            }
+            op::REORDER_BEGIN => self.reorder_begin(rd, frame, list, canvas, initial)?,
+            op::REORDER_END => {
+                let n = rd.count(40)?;
+                rd.pos += 40 * n;
+                let scope = &mut self.scopes[self.depth];
+                if scope.in_section {
+                    scope.in_section = false;
+                    let section = std::mem::take(&mut scope.section);
+                    let result = self.draw_reordered(
+                        &section,
+                        |z| z > Z_EPSILON,
+                        true,
+                        frame,
+                        list,
+                        canvas,
+                        initial,
+                    );
+                    self.scopes[self.depth].section = section;
+                    result?;
+                }
+            }
+            op::DRAW_SHADOW => draw_shadow(rd, canvas, arg == 0 || self.z_section)?,
+            op::SAVE_LAYER_EFFECT => {
+                let bounds = rd.rect()?;
+                let alpha = rd.i()?;
+                if !(0..=255).contains(&alpha) {
+                    return Err(Bad);
+                }
+                let mut paint = Paint::default();
+                paint.set_alpha(alpha as u8);
+                match rd.i()? {
+                    0 => {}
+                    b => {
+                        paint.set_blend_mode(pick(&BLEND_MODES, b - 1)?);
+                    }
+                }
+                paint.set_color_filter(read_color_filter(rd)?);
+                paint.set_image_filter(read_effect(rd, 0)?);
+                canvas.save_layer(&SaveLayerRec::default().bounds(&bounds).paint(&paint));
+            }
+            _ => return Err(Bad),
+        }
+        Ok(())
+    }
+}
+
+/// Entry `i` of the object table; `Ok(None)` for a recycled bitmap.
+fn object(images: &[Option<Image>], i: i32) -> R<Option<&Image>> {
+    usize::try_from(i)
+        .ok()
+        .and_then(|i| images.get(i))
+        .map(Option::as_ref)
+        .ok_or(Bad)
+}
+
+fn clip_op(rd: &mut Reader) -> R<ClipOp> {
+    pick(&[ClipOp::Difference, ClipOp::Intersect], rd.i()?)
+}
+
+/// Underline and strike-through of a text run `advance` px wide drawn at `at`, as filled
+/// rects in the text's paint (hwui `drawTextDecorations`).
+fn draw_decorations(canvas: &Canvas, slot: &Slot, font: &Font, at: Point, advance: f32) {
+    let [under_pos, under_thick, strike_pos, strike_thick] = text::decorations(font);
+    let mut paint = slot.paint.clone();
+    paint.set_style(PaintStyle::Fill);
+    let line = |pos: f32, thick: f32| {
+        let top = at.y + pos;
+        canvas.draw_rect(Rect::new(at.x, top, at.x + advance, top + thick), &paint);
+    };
+    if slot.decorations & UNDERLINE_TEXT_FLAG != 0 {
+        line(under_pos, under_thick);
+    }
+    if slot.decorations & STRIKE_THRU_TEXT_FLAG != 0 {
+        line(strike_pos, strike_thick);
+    }
+}
