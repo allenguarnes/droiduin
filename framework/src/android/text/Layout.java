@@ -20,7 +20,9 @@ package android.text;
 
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Rect;
+import android.text.method.TextKeyListener;
 import android.text.style.AlignmentSpan;
 import android.text.style.LeadingMarginSpan;
 import android.text.style.LineBackgroundSpan;
@@ -518,7 +520,11 @@ public abstract class Layout {
 
     /** The x position of the cursor before the character at {@code offset}. */
     public float getPrimaryHorizontal(int offset) {
-        int line = getLineForOffset(offset);
+        return horizontal(getLineForOffset(offset), offset);
+    }
+
+    /** The x position of {@code offset} on {@code line} (its visible end past the line). */
+    private float horizontal(int line, int offset) {
         int start = getLineStart(line);
         int end = getLineVisibleEnd(line);
         float x = getLineLeft(line);
@@ -1143,15 +1149,176 @@ public abstract class Layout {
         }
     }
 
+    // ---- cursor and selection paths (AOSP) ----
+
+    /**
+     * Fills in the specified Path with a representation of a cursor
+     * at the specified offset.  This will often be a vertical line
+     * but can be multiple discontinuous lines in text with multiple
+     * directionalities.
+     */
+    public void getCursorPath(final int point, final Path dest, final CharSequence editingBuffer) {
+        dest.reset();
+
+        int line = getLineForOffset(point);
+        int top = getLineTop(line);
+        int bottom = getLineBottom(line, /* includeLineSpacing= */ false);
+
+        float h1 = getPrimaryHorizontal(point) - 0.5f;
+
+        int caps = TextKeyListener.getMetaState(editingBuffer, TextKeyListener.META_SHIFT_ON)
+                | TextKeyListener.getMetaState(editingBuffer, TextKeyListener.META_SELECTING);
+        int fn = TextKeyListener.getMetaState(editingBuffer, TextKeyListener.META_ALT_ON);
+        int dist = 0;
+
+        if (caps != 0 || fn != 0) {
+            dist = (bottom - top) >> 2;
+
+            if (fn != 0)
+                top += dist;
+            if (caps != 0)
+                bottom -= dist;
+        }
+
+        if (h1 < 0.5f)
+            h1 = 0.5f;
+
+        dest.moveTo(h1, top);
+        dest.lineTo(h1, bottom);
+
+        if (caps == 2) {
+            dest.moveTo(h1, bottom);
+            dest.lineTo(h1 - dist, bottom + dist);
+            dest.lineTo(h1, bottom);
+            dest.lineTo(h1 + dist, bottom + dist);
+        } else if (caps == 1) {
+            dest.moveTo(h1, bottom);
+            dest.lineTo(h1 - dist, bottom + dist);
+
+            dest.moveTo(h1 - dist, bottom + dist - 0.5f);
+            dest.lineTo(h1 + dist, bottom + dist - 0.5f);
+
+            dest.moveTo(h1 + dist, bottom + dist);
+            dest.lineTo(h1, bottom);
+        }
+
+        if (fn == 2) {
+            dest.moveTo(h1, top);
+            dest.lineTo(h1 - dist, top - dist);
+            dest.lineTo(h1, top);
+            dest.lineTo(h1 + dist, top - dist);
+        } else if (fn == 1) {
+            dest.moveTo(h1, top);
+            dest.lineTo(h1 - dist, top - dist);
+
+            dest.moveTo(h1 - dist, top - dist + 0.5f);
+            dest.lineTo(h1 + dist, top - dist + 0.5f);
+
+            dest.moveTo(h1 + dist, top - dist);
+            dest.lineTo(h1, top);
+        }
+    }
+
+    /** Adds the rectangles of {@code [start, end)} on {@code line}, one per bidi run. */
+    private void addSelection(int line, int start, int end, int top, int bottom, Path dest) {
+        int linestart = getLineStart(line);
+        int lineend = getLineEnd(line);
+        Directions dirs = getLineDirections(line);
+
+        if (lineend > linestart && mText.charAt(lineend - 1) == '\n') {
+            lineend--;
+        }
+
+        for (int i = 0; i < dirs.mDirections.length; i += 2) {
+            int here = linestart + dirs.mDirections[i];
+            int there = here + (dirs.mDirections[i + 1] & RUN_LENGTH_MASK);
+
+            if (there > lineend) {
+                there = lineend;
+            }
+
+            if (start <= there && end >= here) {
+                int st = Math.max(start, here);
+                int en = Math.min(end, there);
+
+                if (st != en) {
+                    float h1 = horizontal(line, st);
+                    float h2 = horizontal(line, en);
+
+                    float left = Math.min(h1, h2);
+                    float right = Math.max(h1, h2);
+
+                    dest.addRect(left, top, right, bottom, Path.Direction.CW);
+                }
+            }
+        }
+    }
+
+    /**
+     * Fills in the specified Path with a representation of a highlight
+     * between the specified offsets.  This will often be a rectangle
+     * or a potentially discontinuous set of rectangles.  If the start
+     * and end are the same, the returned path is empty.
+     */
+    public void getSelectionPath(int start, int end, Path dest) {
+        dest.reset();
+        if (start == end) {
+            return;
+        }
+
+        if (end < start) {
+            int temp = end;
+            end = start;
+            start = temp;
+        }
+
+        final int startline = getLineForOffset(start);
+        final int endline = getLineForOffset(end);
+
+        int top = getLineTop(startline);
+        int bottom = getLineBottom(endline, /* includeLineSpacing= */ false);
+
+        if (startline == endline) {
+            addSelection(startline, start, end, top, bottom, dest);
+        } else {
+            final float width = mWidth;
+
+            addSelection(startline, start, getLineEnd(startline),
+                    top, getLineBottom(startline), dest);
+
+            if (getParagraphDirection(startline) == DIR_RIGHT_TO_LEFT) {
+                dest.addRect(getLineLeft(startline), top, 0, getLineBottom(startline),
+                        Path.Direction.CW);
+            } else {
+                dest.addRect(getLineRight(startline), top, width, getLineBottom(startline),
+                        Path.Direction.CW);
+            }
+
+            for (int i = startline + 1; i < endline; i++) {
+                top = getLineTop(i);
+                bottom = getLineBottom(i);
+                dest.addRect(0, top, width, bottom, Path.Direction.CW);
+            }
+
+            top = getLineTop(endline);
+            bottom = getLineBottom(endline, /* includeLineSpacing= */ false);
+
+            addSelection(endline, getLineStart(endline), end, top, bottom, dest);
+
+            if (getParagraphDirection(endline) == DIR_RIGHT_TO_LEFT) {
+                dest.addRect(width, top, getLineRight(endline), bottom, Path.Direction.CW);
+            } else {
+                dest.addRect(0, top, getLineLeft(endline), bottom, Path.Direction.CW);
+            }
+        }
+    }
+
     // Not implemented yet.
     public android.graphics.RectF computeDrawingBoundingBox() {
         throw new droiduin.NotImplemented("android.text.Layout#computeDrawingBoundingBox()");
     }
     public void fillCharacterBounds(int p0, int p1, float[] p2, int p3) {
         throw new droiduin.NotImplemented("android.text.Layout#fillCharacterBounds(int,int,float[],int)");
-    }
-    public void getCursorPath(int p0, android.graphics.Path p1, CharSequence p2) {
-        throw new droiduin.NotImplemented("android.text.Layout#getCursorPath(int,android.graphics.Path,java.lang.CharSequence)");
     }
     public android.graphics.text.LineBreakConfig getLineBreakConfig() {
         throw new droiduin.NotImplemented("android.text.Layout#getLineBreakConfig()");
@@ -1164,9 +1331,6 @@ public abstract class Layout {
     }
     public int[] getRangeForRect(android.graphics.RectF p0, android.text.SegmentFinder p1, android.text.Layout.TextInclusionStrategy p2) {
         throw new droiduin.NotImplemented("android.text.Layout#getRangeForRect(android.graphics.RectF,android.text.SegmentFinder,android.text.Layout.TextInclusionStrategy)");
-    }
-    public void getSelectionPath(int p0, int p1, android.graphics.Path p2) {
-        throw new droiduin.NotImplemented("android.text.Layout#getSelectionPath(int,int,android.graphics.Path)");
     }
 
     // ---- natives (ICU through Skia's prebuilt) ----
