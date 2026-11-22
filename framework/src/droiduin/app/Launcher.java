@@ -380,6 +380,7 @@ public final class Launcher {
         final long start = System.nanoTime();
         final String packageName = args[0];
         android.os.Process.setProcessName(packageName);
+        VmProperties.install();
         Thread.setDefaultUncaughtExceptionHandler(new KillApplicationHandler());
         try {
             start(args, start);

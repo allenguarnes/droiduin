@@ -110,6 +110,13 @@ public class MainActivity extends Activity {
         usageStats();
         callbackList();
         uiContexts();
+        vibrator();
+        camera();
+        storageStats();
+        vmProperties();
+        os();
+        textToSpeech();
+        syncAndWallpaper();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
@@ -213,6 +220,233 @@ public class MainActivity extends Activity {
         registerDeviceIdChangeListener(Runnable::run, listener);
         unregisterDeviceIdChangeListener(listener);
         return " listener=ok";
+    }
+
+    /** No vibrator: requests are accepted and dropped. */
+    private void vibrator() {
+        android.os.Vibrator v = getSystemService(android.os.Vibrator.class);
+        android.os.VibratorManager vm = getSystemService(android.os.VibratorManager.class);
+        v.vibrate(android.os.VibrationEffect.createOneShot(50,
+                android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+        v.vibrate(new long[] {0, 10, 20}, -1);
+        v.cancel();
+        String bad;
+        try {
+            android.os.VibrationEffect.createOneShot(0, 1);
+            bad = "accepted";
+        } catch (IllegalArgumentException e) {
+            bad = "IllegalArgument";
+        }
+        Log.d(TAG, "vibrator has=" + v.hasVibrator() + " amplitude=" + v.hasAmplitudeControl()
+                + " same=" + (v == getSystemService(Context.VIBRATOR_SERVICE))
+                + " default=" + (vm.getDefaultVibrator() == v) + " ids=" + vm.getVibratorIds().length
+                + " effects=" + java.util.Arrays.toString(v.areEffectsSupported(
+                        android.os.VibrationEffect.EFFECT_CLICK))
+                + " bad=" + bad);
+    }
+
+    /** The VM as ART reports it; the JDK underneath keeps working (a TLS context). */
+    private void vmProperties() {
+        String jdk;
+        try {
+            javax.net.ssl.SSLContext.getInstance("TLS").init(null, null, null);
+            jdk = "ok";
+        } catch (Exception e) {
+            jdk = e.toString();
+        }
+        android.util.CloseGuard guard = new android.util.CloseGuard();
+        guard.open("close");
+        guard.close();
+        guard.warnIfOpen();
+        Log.d(TAG, "vm " + System.getProperty("java.vm.name") + " "
+                + System.getProperty("java.vm.version") + " " + System.getProperty("java.vendor")
+                + " spec=" + System.getProperty("java.specification.version")
+                + " runtime=" + System.getProperty("java.runtime.name")
+                + " arch=" + System.getProperty("os.arch")
+                + " agent=" + System.getProperty("http.agent") + " jdk=" + jdk
+                + " cleartext=" + android.security.NetworkSecurityPolicy.getInstance()
+                        .isCleartextTrafficPermitted("example.com"));
+    }
+
+    /** No cameras: no ids, callbacks accepted, any id unknown. */
+    private void camera() {
+        android.hardware.camera2.CameraManager cameras =
+                getSystemService(android.hardware.camera2.CameraManager.class);
+        android.hardware.camera2.CameraManager.TorchCallback torch =
+                new android.hardware.camera2.CameraManager.TorchCallback() {
+                };
+        cameras.registerTorchCallback(torch, null);
+        cameras.unregisterTorchCallback(torch);
+        String unknown;
+        try {
+            Log.d(TAG, "camera ids=" + cameras.getCameraIdList().length);
+            cameras.getCameraCharacteristics("0");
+            unknown = "found";
+        } catch (IllegalArgumentException e) {
+            unknown = "IllegalArgument";
+        } catch (android.hardware.camera2.CameraAccessException e) {
+            unknown = e.toString();
+        }
+        Log.d(TAG, "camera same=" + (cameras == getSystemService(Context.CAMERA_SERVICE))
+                + " unknown=" + unknown);
+    }
+
+    /** System calls on the prefix (Android paths map to it), the environment, the process. */
+    private void os() {
+        try {
+            String dir = getFilesDir().getPath();
+            android.system.Os.setenv("SYSTEM_TEST", "1", true);
+            android.system.Os.setenv("SYSTEM_TEST", "2", false);
+            String env = android.system.Os.getenv("SYSTEM_TEST");
+            boolean listed = java.util.Arrays.asList(android.system.Os.environ())
+                    .contains("SYSTEM_TEST=1");
+            android.system.Os.unsetenv("SYSTEM_TEST");
+            java.io.File file = new java.io.File(dir, "os.txt");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
+                out.write(new byte[5]);
+            }
+            android.system.Os.mkdir(dir + "/osdir", 0700);
+            android.system.Os.symlink("os.txt", dir + "/os.link");
+            android.system.Os.rename(dir + "/os.link", dir + "/os.link2");
+            android.system.StructStat st = android.system.Os.stat(dir + "/os.link2");
+            android.system.StructStat lst = android.system.Os.lstat(dir + "/os.link2");
+            android.system.StructStat d = android.system.Os.stat(dir + "/osdir");
+            String link = android.system.Os.readlink(dir + "/os.link2");
+            android.system.Os.remove(dir + "/os.link2");
+            android.system.Os.remove(dir + "/osdir");
+            String missing;
+            try {
+                android.system.Os.stat(dir + "/missing");
+                missing = "found";
+            } catch (android.system.ErrnoException e) {
+                missing = e.errno + " " + e.getMessage();
+            }
+            android.system.StructUtsname uts = android.system.Os.uname();
+            Log.d(TAG, "os env=" + env + "," + listed + "," + android.system.Os.getenv("SYSTEM_TEST")
+                    + " path=" + (android.system.Os.getenv("PATH") != null)
+                    + " stat=" + st.st_size + "," + android.system.OsConstants.S_ISREG(st.st_mode)
+                    + "," + (st.st_uid == Process.myUid()) + "," + (st.st_mtime > 0)
+                    + " lstat=" + android.system.OsConstants.S_ISLNK(lst.st_mode)
+                    + " dir=" + android.system.OsConstants.S_ISDIR(d.st_mode) + ","
+                    + Integer.toOctalString(d.st_mode & 0777) + " link=" + link
+                    + " access=" + android.system.Os.access(file.getPath(),
+                            android.system.OsConstants.R_OK | android.system.OsConstants.W_OK)
+                    + " missing=" + missing);
+            Log.d(TAG, "os pid=" + (android.system.Os.getpid() == Process.myPid())
+                    + " uid=" + (android.system.Os.getuid() == Process.myUid())
+                    + " tid=" + (android.system.Os.gettid() == Process.myTid())
+                    + " page=" + android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE)
+                    + " cpus=" + (android.system.Os.sysconf(
+                            android.system.OsConstants._SC_NPROCESSORS_ONLN) > 0)
+                    + " uname=" + uts.sysname + "," + uts.machine + "," + !uts.release.isEmpty()
+                    + " errno=" + android.system.OsConstants.errnoName(
+                            android.system.OsConstants.EAGAIN)
+                    + " statfs=" + (new android.os.StatFs("/data").getTotalBytes() > 0) + ","
+                    + (new android.os.StatFs("/storage/emulated/0").getAvailableBytes() > 0)
+                    + " statvfs=" + (android.system.Os.statvfs("/data").f_bsize > 0));
+            file.delete();
+        } catch (Exception e) {
+            Log.d(TAG, "os " + e);
+        }
+    }
+
+    /** No accounts or sync adapters; no wallpaper (the desktop's is not the app's). */
+    private void syncAndWallpaper() {
+        Object sync = android.content.ContentResolver.addStatusChangeListener(
+                android.content.ContentResolver.SYNC_OBSERVER_TYPE_ACTIVE,
+                new android.content.SyncStatusObserver() {
+                    @Override
+                    public void onStatusChanged(int which) {
+                        Log.d(TAG, "sync status " + which);
+                    }
+                });
+        android.content.ContentResolver.removeStatusChangeListener(sync);
+        android.accounts.Account account = null; // no accounts exist
+        android.content.ContentResolver.requestSync(account, "com.example.system",
+                new Bundle());
+        String badExtra;
+        try {
+            Bundle extras = new Bundle();
+            extras.putIntArray("x", new int[1]);
+            android.content.ContentResolver.requestSync(account, "com.example.system", extras);
+            badExtra = "accepted";
+        } catch (IllegalArgumentException e) {
+            badExtra = "IllegalArgument";
+        }
+        android.app.WallpaperManager wallpaper = android.app.WallpaperManager.getInstance(this);
+        Log.d(TAG, "sync master=" + android.content.ContentResolver.getMasterSyncAutomatically()
+                + " auto=" + android.content.ContentResolver.getSyncAutomatically(account,
+                        "com.example.system")
+                + " active=" + android.content.ContentResolver.isSyncActive(account,
+                        "com.example.system")
+                + " current=" + android.content.ContentResolver.getCurrentSyncs().size()
+                + " badExtra=" + badExtra + " wallpaper same="
+                + (wallpaper == getSystemService(Context.WALLPAPER_SERVICE)) + " colors="
+                + wallpaper.getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM)
+                + " supported=" + wallpaper.isWallpaperSupported());
+    }
+
+    /** No speech engine: init reports ERROR before the constructor returns; speaking fails. */
+    private void textToSpeech() {
+        final int[] status = {1};
+        android.speech.tts.TextToSpeech tts = new android.speech.tts.TextToSpeech(this,
+                new android.speech.tts.TextToSpeech.OnInitListener() {
+                    @Override
+                    public void onInit(int s) {
+                        status[0] = s;
+                    }
+                });
+        Log.d(TAG, "tts init=" + status[0] + " lang=" + tts.isLanguageAvailable(
+                java.util.Locale.US) + " set=" + tts.setLanguage(java.util.Locale.US)
+                + " speak=" + tts.speak("hi", android.speech.tts.TextToSpeech.QUEUE_FLUSH, null,
+                        "u") + " voices=" + tts.getVoices() + " rate=" + tts.setSpeechRate(1.5f)
+                + " engines=" + tts.getEngines().size() + " speaking=" + tts.isSpeaking()
+                + " recognition=" + android.speech.SpeechRecognizer.isRecognitionAvailable(this));
+        Log.d(TAG, "packages label=" + getPackageManager().getApplicationLabel(
+                getApplicationInfo()) + " instant=" + getPackageManager().isInstantApp());
+        tts.shutdown();
+    }
+
+    /** Storage stats: the prefix's volume, this app's APK and data directories. */
+    private void storageStats() {
+        android.app.usage.StorageStatsManager stats =
+                getSystemService(android.app.usage.StorageStatsManager.class);
+        java.util.UUID uuid = android.os.storage.StorageManager.UUID_DEFAULT;
+        try {
+            java.io.File file = new java.io.File(getCacheDir(), "stats.bin");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
+                out.write(new byte[1000]);
+            }
+            android.app.usage.StorageStats own = stats.queryStatsForPackage(uuid,
+                    getPackageName(), Process.myUserHandle());
+            String other;
+            try {
+                stats.queryStatsForPackage(uuid, "com.example.missing", Process.myUserHandle());
+                other = "found";
+            } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+                other = "NameNotFound";
+            }
+            String badUuid;
+            try {
+                stats.getTotalBytes(java.util.UUID.randomUUID());
+                badUuid = "found";
+            } catch (java.io.IOException e) {
+                badUuid = "IOException";
+            }
+            long total = stats.getTotalBytes(uuid);
+            long free = stats.getFreeBytes(uuid);
+            Log.d(TAG, "storageStats total=" + (total > 0) + " free=" + (free > 0 && free <= total)
+                    + " app=" + (own.getAppBytes() == new java.io.File(
+                            getApplicationInfo().sourceDir).length())
+                    + " cache=" + (own.getCacheBytes() >= 1000)
+                    + " data=" + (own.getDataBytes() >= own.getCacheBytes())
+                    + " uid=" + (stats.queryStatsForUid(uuid, Process.myUid()).getAppBytes()
+                            == own.getAppBytes())
+                    + " other=" + other + " uuid=" + badUuid);
+            file.delete();
+        } catch (Exception e) {
+            Log.d(TAG, "storageStats " + e);
+        }
     }
 
     /** UI contexts: the Activity, its wrappers and window contexts; not the Application. */

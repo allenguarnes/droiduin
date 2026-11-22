@@ -298,10 +298,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#isImmersive()");
     }
     public boolean isInMultiWindowMode() {
-        throw new droiduin.NotImplemented("android.app.Activity#isInMultiWindowMode()");
+        return false; // one window per Activity, never split
     }
     public boolean isInPictureInPictureMode() {
-        throw new droiduin.NotImplemented("android.app.Activity#isInPictureInPictureMode()");
+        return false;
     }
     public boolean isLaunchedFromBubble() {
         throw new droiduin.NotImplemented("android.app.Activity#isLaunchedFromBubble()");
@@ -492,10 +492,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return true;
     }
     public void onMultiWindowModeChanged(boolean p0, android.content.res.Configuration p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onMultiWindowModeChanged(boolean,android.content.res.Configuration)");
+        onMultiWindowModeChanged(p0);
     }
     @Deprecated public void onMultiWindowModeChanged(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onMultiWindowModeChanged(boolean)");
     }
     /** AOSP: up to the manifest parent, rebuilding the task if its affinity differs. */
     public boolean onNavigateUp() {
@@ -549,10 +548,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#onPerformDirectAction(java.lang.String,android.os.Bundle,android.os.CancellationSignal,java.util.function.Consumer)");
     }
     public void onPictureInPictureModeChanged(boolean p0, android.content.res.Configuration p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onPictureInPictureModeChanged(boolean,android.content.res.Configuration)");
+        onPictureInPictureModeChanged(p0);
     }
     @Deprecated public void onPictureInPictureModeChanged(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onPictureInPictureModeChanged(boolean)");
     }
     public boolean onPictureInPictureRequested() {
         throw new droiduin.NotImplemented("android.app.Activity#onPictureInPictureRequested()");
@@ -1072,10 +1070,19 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#startActivityFromFragment(android.app.Fragment,android.content.Intent,int,android.os.Bundle)");
     }
     public boolean startActivityIfNeeded(android.content.Intent p0, int p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#startActivityIfNeeded(android.content.Intent,int)");
+        return startActivityIfNeeded(p0, p1, null);
     }
     public boolean startActivityIfNeeded(android.content.Intent p0, int p1, android.os.Bundle p2) {
-        throw new droiduin.NotImplemented("android.app.Activity#startActivityIfNeeded(android.content.Intent,int,android.os.Bundle)");
+        // As AOSP: not started when the intent resolves to this Activity.
+        android.content.pm.ResolveInfo target = getPackageManager().resolveActivity(p0,
+                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+        if (target != null && target.activityInfo != null
+                && target.activityInfo.packageName.equals(getPackageName())
+                && target.activityInfo.name.equals(getComponentName().getClassName())) {
+            return false;
+        }
+        startActivityForResult(p0, p1, p2);
+        return true;
     }
     public void startIntentSenderForResult(android.content.IntentSender p0, int p1, android.content.Intent p2, int p3, int p4, int p5) throws android.content.IntentSender.SendIntentException {
         throw new droiduin.NotImplemented("android.app.Activity#startIntentSenderForResult(android.content.IntentSender,int,android.content.Intent,int,int,int)");

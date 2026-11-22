@@ -7,7 +7,7 @@
 # lookups, the activity service, started/bound/intent services, a manifest receiver, an
 # alarm's PendingIntent, a JobService run, the connectivity service, every system service by
 # name and class, a CountDownTimer, an AppWidgetProvider's APPWIDGET_* broadcasts,
-# the inert launcher-apps service and media routers.
+# the inert launcher-apps service and media routers. A <queries> <provider> is not installed.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.

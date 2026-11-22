@@ -1710,8 +1710,11 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public final boolean getLinksClickable() {
         return mLinksClickable;
     }
+    /** Stored only: marquee scrolling is not drawn. AOSP's default: three times. */
+    private int mMarqueeRepeatLimit = 3;
+
     public int getMarqueeRepeatLimit() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getMarqueeRepeatLimit()");
+        return mMarqueeRepeatLimit;
     }
     public int getMaxEms() {
         throw new droiduin.NotImplemented("android.widget.TextView#getMaxEms()");
@@ -1786,8 +1789,22 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public android.view.textclassifier.TextClassifier getTextClassifier() {
         throw new droiduin.NotImplemented("android.widget.TextView#getTextClassifier()");
     }
+    /** The cursor drawable; stored only (the cursor is drawn as a line). */
+    private android.graphics.drawable.Drawable mCursorDrawable;
+    /** Whether the app set the cursor drawable, so the theme's no longer applies. */
+    private boolean mCursorDrawableSet;
+
+    /** The app's cursor drawable, else the theme's {@code textCursorDrawable}, loaded once. */
     public android.graphics.drawable.Drawable getTextCursorDrawable() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTextCursorDrawable()");
+        if (mCursorDrawable == null && !mCursorDrawableSet) {
+            mCursorDrawableSet = true;
+            android.util.TypedValue value = new android.util.TypedValue();
+            if (getContext().getTheme().resolveAttribute(android.R.attr.textCursorDrawable,
+                    value, true) && value.resourceId != 0) {
+                mCursorDrawable = getContext().getDrawable(value.resourceId);
+            }
+        }
+        return mCursorDrawable;
     }
     public android.text.TextDirectionHeuristic getTextDirectionHeuristic() {
         // ponytail: LTR only, like the rest of this TextView; resolve textDirection for RTL.
@@ -2336,7 +2353,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setLocalePreferredLineHeightForMinimumUsed(boolean)");
     }
     public void setMarqueeRepeatLimit(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setMarqueeRepeatLimit(int)");
+        mMarqueeRepeatLimit = p0;
     }
     public void setMaxEms(int p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setMaxEms(int)");
@@ -2443,10 +2460,11 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setTextClassifier(android.view.textclassifier.TextClassifier)");
     }
     public void setTextCursorDrawable(android.graphics.drawable.Drawable p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextCursorDrawable(android.graphics.drawable.Drawable)");
+        mCursorDrawable = p0;
+        mCursorDrawableSet = true;
     }
     public void setTextCursorDrawable(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextCursorDrawable(int)");
+        setTextCursorDrawable(p0 != 0 ? getContext().getDrawable(p0) : null);
     }
     /** AOSP: selectable text is focusable and uses arrow-key movement over spannable text. */
     public void setTextIsSelectable(boolean selectable) {

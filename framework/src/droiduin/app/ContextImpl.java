@@ -711,6 +711,16 @@ public final class ContextImpl extends Context {
                 c -> android.hardware.SensorManager.get());
         service(BATTERY_SERVICE, android.os.BatteryManager.class, false,
                 c -> android.os.BatteryManager.get());
+        service(VIBRATOR_SERVICE, android.os.Vibrator.class, false,
+                c -> android.os.VibratorManager.defaultVibrator());
+        service(VIBRATOR_MANAGER_SERVICE, android.os.VibratorManager.class, false,
+                c -> android.os.VibratorManager.get());
+        service(CAMERA_SERVICE, android.hardware.camera2.CameraManager.class, false,
+                c -> android.hardware.camera2.CameraManager.get());
+        service(WALLPAPER_SERVICE, android.app.WallpaperManager.class, false,
+                android.app.WallpaperManager::getInstance);
+        service(STORAGE_STATS_SERVICE, android.app.usage.StorageStatsManager.class, true,
+                android.app.usage.StorageStatsManager::create);
     }
 
     /** This context's per-context services, made on first use. */

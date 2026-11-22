@@ -8,7 +8,9 @@ package android.content;
  * throws FileNotFoundException). {@code file://} and {@code android.resource://} open
  * directly. Observers registered on a URI hear {@link #notifyChange} for that URI, its
  * ancestors' changes, and (with {@code notifyForDescendants}) its descendants';
- * {@code android.provider.Settings} notifies {@code content://settings/<ns>/<key>}.
+ * {@code android.provider.Settings} notifies {@code content://settings/<ns>/<key>}. There
+ * are no accounts or sync adapters: sync requests are checked and dropped, nothing is ever
+ * syncing, and status listeners never hear a change.
  */
 public abstract class ContentResolver {
     /** Registered observers of every resolver in the process. */
@@ -92,7 +94,7 @@ public abstract class ContentResolver {
         throw new droiduin.NotImplemented("android.content.ContentResolver#addPeriodicSync(android.accounts.Account,java.lang.String,android.os.Bundle,long)");
     }
     public static Object addStatusChangeListener(int p0, android.content.SyncStatusObserver p1) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#addStatusChangeListener(int,android.content.SyncStatusObserver)");
+        return new Object(); // a handle; sync status never changes
     }
     public android.content.ContentProviderResult[] applyBatch(String p0, java.util.ArrayList<android.content.ContentProviderOperation> p1) throws android.content.OperationApplicationException, android.os.RemoteException {
         throw new droiduin.NotImplemented("android.content.ContentResolver#applyBatch(java.lang.String,java.util.ArrayList)");
@@ -135,13 +137,13 @@ public abstract class ContentResolver {
         throw new droiduin.NotImplemented("android.content.ContentResolver#getCurrentSync()");
     }
     public static java.util.List<android.content.SyncInfo> getCurrentSyncs() {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#getCurrentSyncs()");
+        return new java.util.ArrayList<>();
     }
     public static int getIsSyncable(android.accounts.Account p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#getIsSyncable(android.accounts.Account,java.lang.String)");
+        return 0;
     }
     public static boolean getMasterSyncAutomatically() {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#getMasterSyncAutomatically()");
+        return true;
     }
     /** Empty: URI grants are not tracked (see {@link #takePersistableUriPermission}). */
     public java.util.List<android.content.UriPermission> getOutgoingPersistedUriPermissions() {
@@ -162,7 +164,7 @@ public abstract class ContentResolver {
         throw new droiduin.NotImplemented("android.content.ContentResolver#getSyncAdapterTypes()");
     }
     public static boolean getSyncAutomatically(android.accounts.Account p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#getSyncAutomatically(android.accounts.Account,java.lang.String)");
+        return false;
     }
     public final String getType(android.net.Uri p0) {
         java.util.Objects.requireNonNull(p0, "url");
@@ -182,10 +184,10 @@ public abstract class ContentResolver {
         return provider(p0).insert(p0, p1, p2);
     }
     public static boolean isSyncActive(android.accounts.Account p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#isSyncActive(android.accounts.Account,java.lang.String)");
+        return false;
     }
     public static boolean isSyncPending(android.accounts.Account p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#isSyncPending(android.accounts.Account,java.lang.String)");
+        return false;
     }
     public android.graphics.Bitmap loadThumbnail(android.net.Uri p0, android.util.Size p1, android.os.CancellationSignal p2) throws java.io.IOException {
         throw new droiduin.NotImplemented("android.content.ContentResolver#loadThumbnail(android.net.Uri,android.util.Size,android.os.CancellationSignal)");
@@ -321,10 +323,10 @@ public abstract class ContentResolver {
         throw new droiduin.NotImplemented("android.content.ContentResolver#removePeriodicSync(android.accounts.Account,java.lang.String,android.os.Bundle)");
     }
     public static void removeStatusChangeListener(Object p0) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#removeStatusChangeListener(java.lang.Object)");
+        java.util.Objects.requireNonNull(p0);
     }
     public static void requestSync(android.accounts.Account p0, String p1, android.os.Bundle p2) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#requestSync(android.accounts.Account,java.lang.String,android.os.Bundle)");
+        validateSyncExtrasBundle(p2);
     }
     public static void requestSync(android.content.SyncRequest p0) {
         throw new droiduin.NotImplemented("android.content.ContentResolver#requestSync(android.content.SyncRequest)");
@@ -367,7 +369,16 @@ public abstract class ContentResolver {
         return provider(p0).update(p0, p1, p2);
     }
     public static void validateSyncExtrasBundle(android.os.Bundle p0) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#validateSyncExtrasBundle(android.os.Bundle)");
+        for (String key : p0.keySet()) {
+            Object value = p0.get(key);
+            if (value != null && !(value instanceof Long || value instanceof Integer
+                    || value instanceof Boolean || value instanceof Float
+                    || value instanceof Double || value instanceof String
+                    || value instanceof android.accounts.Account)) {
+                throw new IllegalArgumentException("unexpected value type: "
+                        + value.getClass().getName());
+            }
+        }
     }
     public static android.content.ContentResolver wrap(android.content.ContentProvider p0) {
         throw new droiduin.NotImplemented("android.content.ContentResolver#wrap(android.content.ContentProvider)");

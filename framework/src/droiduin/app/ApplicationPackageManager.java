@@ -379,7 +379,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public CharSequence getApplicationLabel(android.content.pm.ApplicationInfo p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getApplicationLabel(android.content.pm.ApplicationInfo)");
+        return p0.loadLabel(this);
     }
 
     @Override
@@ -734,12 +734,12 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public boolean isInstantApp() {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#isInstantApp()");
+        return false; // apps are installed, never instant
     }
 
     @Override
     public boolean isInstantApp(String p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#isInstantApp(java.lang.String)");
+        return false;
     }
 
     @Override

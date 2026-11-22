@@ -77,6 +77,7 @@ public class MainActivity extends Activity {
                 autoSize();
                 viewStubs();
                 textAppearanceSpans();
+                textMembers();
                 bringIntoView();
                 searchView();
                 dialogDim();
@@ -254,6 +255,34 @@ public class MainActivity extends Activity {
             sb.append(" detached=IllegalState");
         }
         Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * TextView's stored members (marquee repeat limit, cursor drawable from the theme, set,
+     * cleared) and OrientationEventListener without sensors.
+     */
+    private void textMembers() {
+        android.widget.EditText edit = new android.widget.EditText(this);
+        int limit = edit.getMarqueeRepeatLimit();
+        edit.setMarqueeRepeatLimit(-1);
+        boolean themed = edit.getTextCursorDrawable() != null;
+        android.graphics.drawable.ColorDrawable cursor =
+                new android.graphics.drawable.ColorDrawable(0xff00ff00);
+        edit.setTextCursorDrawable(cursor);
+        boolean set = edit.getTextCursorDrawable() == cursor;
+        edit.setTextCursorDrawable(0);
+        android.view.OrientationEventListener orientation =
+                new android.view.OrientationEventListener(this) {
+                    @Override
+                    public void onOrientationChanged(int degrees) {
+                        Log.d(TAG, "orientation " + degrees);
+                    }
+                };
+        orientation.enable();
+        orientation.disable();
+        Log.d(TAG, "textMembers marquee=" + limit + "," + edit.getMarqueeRepeatLimit()
+                + " cursor=" + themed + "," + set + "," + edit.getTextCursorDrawable()
+                + " orientation=" + orientation.canDetectOrientation());
     }
 
     /**

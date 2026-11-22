@@ -5,7 +5,7 @@ import java.util.ArrayList;
 /**
  * The Activity's framework {@link FragmentManager}, for headless fragments only: fragments
  * added by tag without a container (as Jetpack Lifecycle's {@code ReportFragment} is). They
- * follow the Activity's lifecycle state. Containers, the back stack, state saving and child
+ * follow the Activity's lifecycle state and are reported to lifecycle callbacks. Containers, the back stack, state saving and child
  * managers are not implemented.
  */
 final class FragmentManagerImpl extends FragmentManager {
@@ -18,6 +18,7 @@ final class FragmentManagerImpl extends FragmentManager {
     private final Activity mActivity;
     private final ArrayList<Fragment> mAdded = new ArrayList<>();
     private final ArrayList<Transaction> mPending = new ArrayList<>();
+    private final ArrayList<FragmentLifecycleCallbacks> mLifecycleCallbacks = new ArrayList<>();
     private int mState = INITIALIZING;
     private boolean mDestroyed;
     private boolean mExecutePosted;
@@ -32,6 +33,32 @@ final class FragmentManagerImpl extends FragmentManager {
         execPending();
         for (Fragment f : new ArrayList<>(mAdded)) {
             f.moveToState(state);
+        }
+    }
+
+    /** A fragment lifecycle event, for {@link #dispatchLifecycle}. */
+    enum Event {
+        PRE_ATTACHED, ATTACHED, PRE_CREATED, CREATED, ACTIVITY_CREATED, STARTED, RESUMED, PAUSED,
+        STOPPED, DESTROYED, DETACHED
+    }
+
+    /** Tells the registered lifecycle callbacks that {@code f} reached {@code event}. */
+    @SuppressWarnings("deprecation")
+    void dispatchLifecycle(Fragment f, Event event) {
+        for (FragmentLifecycleCallbacks c : new ArrayList<>(mLifecycleCallbacks)) {
+            switch (event) {
+                case PRE_ATTACHED -> c.onFragmentPreAttached(this, f, mActivity);
+                case ATTACHED -> c.onFragmentAttached(this, f, mActivity);
+                case PRE_CREATED -> c.onFragmentPreCreated(this, f, null);
+                case CREATED -> c.onFragmentCreated(this, f, null);
+                case ACTIVITY_CREATED -> c.onFragmentActivityCreated(this, f, null);
+                case STARTED -> c.onFragmentStarted(this, f);
+                case RESUMED -> c.onFragmentResumed(this, f);
+                case PAUSED -> c.onFragmentPaused(this, f);
+                case STOPPED -> c.onFragmentStopped(this, f);
+                case DESTROYED -> c.onFragmentDestroyed(this, f);
+                case DETACHED -> c.onFragmentDetached(this, f);
+            }
         }
     }
 
@@ -170,7 +197,8 @@ final class FragmentManagerImpl extends FragmentManager {
 
     @Override
     public void registerFragmentLifecycleCallbacks(android.app.FragmentManager.FragmentLifecycleCallbacks p0, boolean p1) {
-        throw new droiduin.NotImplemented("android.app.FragmentManager#registerFragmentLifecycleCallbacks(android.app.FragmentManager.FragmentLifecycleCallbacks,boolean)");
+        // No child managers, so recursive registrations see only these fragments.
+        mLifecycleCallbacks.add(p0);
     }
 
     @Override
@@ -185,7 +213,7 @@ final class FragmentManagerImpl extends FragmentManager {
 
     @Override
     public void unregisterFragmentLifecycleCallbacks(android.app.FragmentManager.FragmentLifecycleCallbacks p0) {
-        throw new droiduin.NotImplemented("android.app.FragmentManager#unregisterFragmentLifecycleCallbacks(android.app.FragmentManager.FragmentLifecycleCallbacks)");
+        mLifecycleCallbacks.remove(p0);
     }
 
 

@@ -14,7 +14,9 @@
 # defaults on a Dialog, FileObserver (inotify events in the data dir, a shared watch, one
 # watcher thread), the sensor service without sensors (and its rotation math), the battery
 # service (host sysfs, values only range-checked), app ops (install-time grant), RemoteCallbackList,
-# usage stats (none), UI contexts, the default uncaught exception handler, then a framework
+# usage stats (none), UI contexts, the vibrator and camera services (none), storage stats (prefix volume, app dirs), the
+# VM system properties as ART reports them, android.system.Os and StatFs on Android paths,
+# text to speech without an engine, the sync framework without accounts, the wallpaper service, the default uncaught exception handler, then a framework
 # AsyncTaskLoader through the Activity's LoaderManager (loads off the main thread, delivers on
 # it; restart, destroy) and AsyncTask (pre-execute, progress and
 # result on the main thread in order; cancel while running). A second run crashes a thread
@@ -74,6 +76,16 @@ D/System: appOps same=true usage=0 camera=0 contacts=1 alert=3 pip=0 other=1 sta
 D/System: usageStats same=true events=false,false type=0 stats=0 bucket=10 inactive=false
 D/System: callbacks replaced=true broadcast=2 cookies=[-, again] after=1 again=IllegalState killed=false,0
 D/System: uiContext activity=true wrapper=true config=true app=false window=true display=false device=0,0 listener=ok
+D/System: vibrator has=false amplitude=false same=true default=true ids=0 effects=[2] bad=IllegalArgument
+D/System: camera ids=0
+D/System: camera same=true unknown=IllegalArgument
+D/System: storageStats total=true free=true app=true cache=true data=true uid=true other=NameNotFound uuid=IOException
+D/System: vm Dalvik 2.1.0 The Android Project spec=0.9 runtime=Android Runtime arch=x86_64 agent=Dalvik/2.1.0 (Linux; U; Android 15; Droiduin Build/AP4A) jdk=ok cleartext=true
+D/System: os env=1,true,null path=true stat=5,true,true,true lstat=true dir=true,700 link=os.txt access=true missing=2 stat failed: ENOENT (No such file or directory)
+D/System: os pid=true uid=true tid=true page=4096 cpus=true uname=Linux,x86_64,true errno=EAGAIN statfs=true,true statvfs=true
+D/System: tts init=-1 lang=-2 set=-2 speak=-1 voices=null rate=0 engines=0 speaking=false recognition=false
+D/System: packages label=System instant=false
+D/System: sync master=true auto=false active=false current=0 badExtra=IllegalArgument wallpaper same=true colors=null supported=false
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true
 D/System: loader 1 finished second@background onMain=true started=true

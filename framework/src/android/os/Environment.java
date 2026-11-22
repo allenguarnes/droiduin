@@ -59,6 +59,40 @@ public class Environment {
     }
 
     /** {@code path} with {@code ..}/{@code .} removed, for containment checks. */
+    /** Android path prefixes and the prefix directories they map to ({@link #hostPath}). */
+    private static final String[] ANDROID_ROOTS = {
+        "/storage/emulated/0", "/storage/self/primary", "/sdcard", "/mnt/sdcard", "/data",
+        "/system",
+    };
+
+    /**
+     * The host file for an absolute Android path: {@code /data} is the prefix's data
+     * directory, the primary external storage ({@code /storage/emulated/0}, {@code /sdcard})
+     * the prefix's {@code data/media/0} and {@code /system} its system directory. Other paths,
+     * and paths already inside the prefix, are returned as they are.
+     */
+    @droiduin.Internal
+    public static File hostPath(String path) {
+        File file = new File(path);
+        File root = data().getParentFile();
+        if (!file.isAbsolute() || isUnder(file, root)) {
+            return file;
+        }
+        String norm = file.toPath().normalize().toString();
+        for (String android : ANDROID_ROOTS) {
+            if (norm.equals(android) || norm.startsWith(android + "/")) {
+                File dir = switch (android) {
+                    case "/data" -> data();
+                    case "/system" -> getRootDirectory();
+                    default -> getExternalStorageDirectory();
+                };
+                String rest = norm.substring(android.length());
+                return rest.isEmpty() ? dir : new File(dir, rest.substring(1));
+            }
+        }
+        return file;
+    }
+
     private static boolean isUnder(File path, File dir) {
         return path.getAbsoluteFile().toPath().normalize().startsWith(dir.toPath());
     }

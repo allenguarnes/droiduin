@@ -3,12 +3,12 @@ package android.os;
 import java.io.IOException;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
-import java.nio.file.Path;
 
 /**
  * Space on the file system holding a path, from the host's statvfs (through the JDK's
- * {@link FileStore}). Free blocks count all free space; available ones only what an
- * unprivileged user may use.
+ * {@link FileStore}). Android paths ({@code /data}, {@code /storage/emulated/0}) are the
+ * prefix's directories ({@link Environment#hostPath}). Free blocks count all free space;
+ * available ones only what an unprivileged user may use.
  */
 public class StatFs {
     private long mBlockSize;
@@ -23,7 +23,7 @@ public class StatFs {
 
     public void restat(String path) {
         try {
-            final FileStore store = Files.getFileStore(Path.of(path));
+            final FileStore store = Files.getFileStore(Environment.hostPath(path).toPath());
             final long blockSize = store.getBlockSize();
             mBlockSize = blockSize > 0 ? blockSize : 4096;
             mTotalBytes = store.getTotalSpace();

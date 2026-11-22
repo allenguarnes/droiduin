@@ -121,16 +121,19 @@ impl<'a> StringPool<'a> {
         bytes.ok_or(self.err("string past pool end", off))
     }
 
-    /// String `index`. Errors when the index or the encoded string is out of bounds.
+    /// String `index`. Errors when the index or the encoded string is out of bounds; UTF-8
+    /// that is not valid decodes leniently (see [`PoolStr::Mutf8`]).
     pub fn get(&self, index: u32) -> Result<PoolStr<'a>> {
         let bytes = self.raw(index)?;
         if !self.utf8 {
             return Ok(PoolStr::Utf16(bytes));
         }
-        match std::str::from_utf8(bytes) {
-            Ok(s) => Ok(PoolStr::Utf8(s)),
-            Err(_) => Err(self.err("invalid UTF-8 string", 0)),
-        }
+        // Older aapt wrote supplementary characters as two 3-byte surrogates (CESU-8),
+        // which only the lenient decoder reads.
+        Ok(match std::str::from_utf8(bytes) {
+            Ok(s) => PoolStr::Utf8(s),
+            Err(_) => PoolStr::Mutf8(bytes),
+        })
     }
 
     /// Index of the first string equal to `s` (linear scan, no allocation).
@@ -233,6 +236,10 @@ pub enum PoolStr<'a> {
     Utf8(&'a str),
     /// Little-endian UTF-16 code units, possibly with unpaired surrogates.
     Utf16(&'a [u8]),
+    /// UTF-8 bytes that are not valid UTF-8, decoded as AOSP's `utf8_to_utf16` does:
+    /// surrogates encoded as 3-byte sequences (CESU-8) pass through as UTF-16 units, and
+    /// malformed bytes become U+FFFD.
+    Mutf8(&'a [u8]),
 }
 
 impl<'a> PoolStr<'a> {
@@ -240,22 +247,28 @@ impl<'a> PoolStr<'a> {
     pub fn as_str(&self) -> Option<&'a str> {
         match *self {
             PoolStr::Utf8(s) => Some(s),
-            PoolStr::Utf16(_) => None,
+            PoolStr::Utf16(_) | PoolStr::Mutf8(_) => None,
         }
     }
 
     /// UTF-16 code units, in either encoding.
     pub fn utf16(&self) -> impl Iterator<Item = u16> + 'a {
-        let (s, w) = match *self {
-            PoolStr::Utf8(s) => (s, &[][..]),
-            PoolStr::Utf16(w) => ("", w),
+        let (s, w, m) = match *self {
+            PoolStr::Utf8(s) => (s, &[][..], &[][..]),
+            PoolStr::Utf16(w) => ("", w, &[][..]),
+            PoolStr::Mutf8(m) => ("", &[][..], m),
         };
-        s.encode_utf16().chain(
-            w.as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| u16::from_le_bytes([c[0], c[1]])),
-        )
+        s.encode_utf16()
+            .chain(
+                w.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes([c[0], c[1]])),
+            )
+            .chain(Mutf8Units {
+                bytes: m,
+                low: None,
+            })
     }
 
     /// Characters; unpaired surrogates become U+FFFD.
@@ -266,7 +279,7 @@ impl<'a> PoolStr<'a> {
     pub fn is_empty(&self) -> bool {
         match *self {
             PoolStr::Utf8(s) => s.is_empty(),
-            PoolStr::Utf16(w) => w.is_empty(),
+            PoolStr::Utf16(w) | PoolStr::Mutf8(w) => w.is_empty(),
         }
     }
 }
@@ -278,6 +291,7 @@ impl PartialEq<str> for PoolStr<'_> {
             PoolStr::Utf16(w) => {
                 w.len() <= other.len() * 2 && self.utf16().eq(other.encode_utf16())
             }
+            PoolStr::Mutf8(_) => self.utf16().eq(other.encode_utf16()),
         }
     }
 }
@@ -292,8 +306,54 @@ impl fmt::Display for PoolStr<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             PoolStr::Utf8(s) => f.write_str(s),
-            PoolStr::Utf16(_) => self.chars().try_for_each(|c| fmt::Write::write_char(f, c)),
+            PoolStr::Utf16(_) | PoolStr::Mutf8(_) => {
+                self.chars().try_for_each(|c| fmt::Write::write_char(f, c))
+            }
         }
+    }
+}
+
+/// UTF-16 units of [`PoolStr::Mutf8`] bytes.
+struct Mutf8Units<'a> {
+    bytes: &'a [u8],
+    /// The low surrogate of a 4-byte sequence, due next.
+    low: Option<u16>,
+}
+
+impl Iterator for Mutf8Units<'_> {
+    type Item = u16;
+
+    fn next(&mut self) -> Option<u16> {
+        if let Some(low) = self.low.take() {
+            return Some(low);
+        }
+        let b = self.bytes;
+        let lead = *b.first()?;
+        let len = match lead {
+            0x00..=0x7f => 1,
+            0xc0..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf7 => 4,
+            _ => 0,
+        };
+        let cont = b
+            .get(1..len)
+            .filter(|c| c.iter().all(|&c| c & 0xc0 == 0x80));
+        let Some(cont) = cont.filter(|_| len > 0) else {
+            self.bytes = &b[1..];
+            return Some(0xfffd);
+        };
+        self.bytes = &b[len..];
+        let mut cp = u32::from(lead) & if len == 1 { 0x7f } else { 0x7f >> len };
+        for &c in cont {
+            cp = cp << 6 | u32::from(c & 0x3f);
+        }
+        if cp > 0xffff {
+            let cp = cp - 0x10000;
+            self.low = Some(0xdc00 | (cp & 0x3ff) as u16);
+            return Some(0xd800 | (cp >> 10) as u16);
+        }
+        Some(cp as u16)
     }
 }
 
@@ -391,6 +451,19 @@ pub(crate) mod tests {
             assert_eq!(p.find("nope"), None);
             assert!(p.get(5).is_err());
         }
+    }
+
+    #[test]
+    fn cesu8_strings_decode() {
+        // "A™ 👋" with the emoji as two 3-byte surrogates (old aapt), then a stray byte.
+        let s = PoolStr::Mutf8(b"A\xe2\x84\xa2 \xed\xa0\xbd\xed\xb1\x8b\xff");
+        assert_eq!(s.to_string(), "A\u{2122} \u{1f44b}\u{fffd}");
+        assert!(s == "A\u{2122} \u{1f44b}\u{fffd}");
+        // A 4-byte sequence mixed in still decodes to its surrogate pair.
+        assert_eq!(
+            PoolStr::Mutf8(b"\xf0\x9f\x91\x8b\xc0").to_string(),
+            "\u{1f44b}\u{fffd}"
+        );
     }
 
     #[test]
