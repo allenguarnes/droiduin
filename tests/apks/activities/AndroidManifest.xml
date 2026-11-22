@@ -9,6 +9,9 @@
             </intent-filter>
         </activity>
         <activity android:name=".SecondActivity" />
+        <activity android:name=".UpParentActivity" android:parentActivityName=".MainActivity" />
+        <activity android:name=".UpChildActivity"
+            android:parentActivityName=".UpParentActivity" />
         <activity android:name=".ThirdActivity" android:launchMode="singleTop"
             android:exported="true">
             <intent-filter>

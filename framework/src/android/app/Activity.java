@@ -205,8 +205,25 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     @Deprecated public final android.app.Activity getParent() {
         return null;
     }
+    /** AOSP: the manifest's {@code parentActivityName}; a parent with no parent gets MAIN. */
     public android.content.Intent getParentActivityIntent() {
-        throw new droiduin.NotImplemented("android.app.Activity#getParentActivityIntent()");
+        final String parentName = mActivityInfo != null ? mActivityInfo.parentActivityName : null;
+        if (android.text.TextUtils.isEmpty(parentName)) {
+            return null;
+        }
+        final android.content.ComponentName target =
+                new android.content.ComponentName(this, parentName);
+        try {
+            final android.content.pm.ActivityInfo parentInfo =
+                    getPackageManager().getActivityInfo(target, 0);
+            return parentInfo.parentActivityName == null
+                    ? android.content.Intent.makeMainActivity(target)
+                    : new android.content.Intent().setComponent(target);
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            android.util.Log.e("Activity", "getParentActivityIntent: bad parentActivityName '"
+                    + parentName + "' in manifest");
+            return null;
+        }
     }
     public android.content.SharedPreferences getPreferences(int p0) {
         throw new droiduin.NotImplemented("android.app.Activity#getPreferences(int)");
@@ -298,8 +315,16 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public boolean moveTaskToBack(boolean p0) {
         throw new droiduin.NotImplemented("android.app.Activity#moveTaskToBack(boolean)");
     }
-    public boolean navigateUpTo(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#navigateUpTo(android.content.Intent)");
+    public boolean navigateUpTo(android.content.Intent upIntent) {
+        if (upIntent.getComponent() == null) {
+            final android.content.ComponentName dest =
+                    upIntent.resolveActivity(getPackageManager());
+            if (dest == null) {
+                return false;
+            }
+            upIntent = new android.content.Intent(upIntent).setComponent(dest);
+        }
+        return droiduin.app.ActivityTask.navigateUpTo(this, upIntent);
     }
     @Deprecated public boolean navigateUpToFromChild(android.app.Activity p0, android.content.Intent p1) {
         throw new droiduin.NotImplemented("android.app.Activity#navigateUpToFromChild(android.app.Activity,android.content.Intent)");
@@ -358,8 +383,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     @Deprecated protected android.app.Dialog onCreateDialog(int p0, android.os.Bundle p1) {
         throw new droiduin.NotImplemented("android.app.Activity#onCreateDialog(int,android.os.Bundle)");
     }
-    public void onCreateNavigateUpTaskStack(android.app.TaskStackBuilder p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onCreateNavigateUpTaskStack(android.app.TaskStackBuilder)");
+    public void onCreateNavigateUpTaskStack(android.app.TaskStackBuilder builder) {
+        builder.addParentStack(this);
     }
     public boolean onCreateOptionsMenu(android.view.Menu p0) {
         return true;
@@ -431,8 +456,16 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     }
     public boolean onMenuItemSelected(int p0, android.view.MenuItem p1) {
         switch (p0) {
-            case android.view.Window.FEATURE_OPTIONS_PANEL:
-                return onOptionsItemSelected(p1);
+            case android.view.Window.FEATURE_OPTIONS_PANEL: {
+                if (onOptionsItemSelected(p1)) {
+                    return true;
+                }
+                // AOSP: an unhandled Home with DISPLAY_HOME_AS_UP navigates up.
+                final android.app.ActionBar bar = getActionBar();
+                return p1.getItemId() == android.R.id.home && bar != null
+                        && (bar.getDisplayOptions() & android.app.ActionBar.DISPLAY_HOME_AS_UP) != 0
+                        && onNavigateUp();
+            }
             case android.view.Window.FEATURE_CONTEXT_MENU:
                 return onContextItemSelected(p1);
             default:
@@ -448,8 +481,29 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     @Deprecated public void onMultiWindowModeChanged(boolean p0) {
         throw new droiduin.NotImplemented("android.app.Activity#onMultiWindowModeChanged(boolean)");
     }
+    /** AOSP: up to the manifest parent, rebuilding the task if its affinity differs. */
     public boolean onNavigateUp() {
-        throw new droiduin.NotImplemented("android.app.Activity#onNavigateUp()");
+        final android.content.Intent upIntent = getParentActivityIntent();
+        if (upIntent == null) {
+            return false;
+        }
+        if (mActivityInfo.taskAffinity == null) {
+            finish();
+        } else if (shouldUpRecreateTask(upIntent)) {
+            TaskStackBuilder b = TaskStackBuilder.create(this);
+            onCreateNavigateUpTaskStack(b);
+            onPrepareNavigateUpTaskStack(b);
+            b.startActivities();
+            if (mCallingActivity != null) {
+                // We can't finishAffinity if we have a result.
+                finish();
+            } else {
+                finishAffinity();
+            }
+        } else {
+            navigateUpTo(upIntent);
+        }
+        return true;
     }
     @Deprecated public boolean onNavigateUpFromChild(android.app.Activity p0) {
         throw new droiduin.NotImplemented("android.app.Activity#onNavigateUpFromChild(android.app.Activity)");
@@ -505,8 +559,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     @Deprecated protected void onPrepareDialog(int p0, android.app.Dialog p1, android.os.Bundle p2) {
         throw new droiduin.NotImplemented("android.app.Activity#onPrepareDialog(int,android.app.Dialog,android.os.Bundle)");
     }
-    public void onPrepareNavigateUpTaskStack(android.app.TaskStackBuilder p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onPrepareNavigateUpTaskStack(android.app.TaskStackBuilder)");
+    public void onPrepareNavigateUpTaskStack(android.app.TaskStackBuilder builder) {
     }
     public boolean onPrepareOptionsMenu(android.view.Menu p0) {
         return true;
@@ -871,8 +924,22 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public boolean shouldShowRequestPermissionRationale(String permission, int deviceId) {
         return false;
     }
-    public boolean shouldUpRecreateTask(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#shouldUpRecreateTask(android.content.Intent)");
+    /** AOSP: whether the target's task affinity differs from this (one) task's. */
+    public boolean shouldUpRecreateTask(android.content.Intent targetIntent) {
+        try {
+            final android.content.pm.PackageManager pm = getPackageManager();
+            android.content.ComponentName cn = targetIntent.getComponent();
+            if (cn == null) {
+                cn = targetIntent.resolveActivity(pm);
+            }
+            final android.content.pm.ActivityInfo info = pm.getActivityInfo(cn, 0);
+            if (info.taskAffinity == null) {
+                return false;
+            }
+            return !info.taskAffinity.equals(droiduin.app.ActivityTask.taskAffinity());
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return false;
+        }
     }
     public boolean showAssist(android.os.Bundle p0) {
         throw new droiduin.NotImplemented("android.app.Activity#showAssist(android.os.Bundle)");
@@ -1008,6 +1075,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private Application mApplication;
     private android.content.Intent mIntent;
     private android.content.ComponentName mComponent;
+    /** This Activity's manifest entry; null if the manifest lacks it. */
+    private android.content.pm.ActivityInfo mActivityInfo;
     private Runnable mFinishRequest;
     private Thread mUiThread;
     private int mVolumeControlStream = android.media.AudioManager.USE_DEFAULT_STREAM_TYPE;
@@ -1049,6 +1118,11 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mApplication = application;
         mIntent = intent;
         mComponent = component;
+        try {
+            mActivityInfo = getPackageManager().getActivityInfo(component, 0);
+        } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException e) {
+            mActivityInfo = null;
+        }
         mFinishRequest = finishRequest;
         mUiThread = Thread.currentThread();
         mHandler = new android.os.Handler(android.os.Looper.getMainLooper());

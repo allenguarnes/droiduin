@@ -28,6 +28,10 @@ public class MainActivity extends LoggingActivity {
     }
 
     private void next(int step) {
+        if (UP) {
+            up();
+            return;
+        }
         switch (step) {
             case 1:
                 startActivityForResult(new Intent(this, SecondActivity.class)
@@ -52,6 +56,30 @@ public class MainActivity extends LoggingActivity {
                 break;
             default:
                 break;
+        }
+    }
+
+    /** Up phase: a synthetic stack Main, UpParent, UpChild; last, Back ends the app. */
+    private void up() {
+        if (sUpStep == 0) {
+            sUpStep = 1;
+            android.app.TaskStackBuilder b = android.app.TaskStackBuilder.create(this)
+                    .addNextIntentWithParentStack(new Intent(this, UpChildActivity.class)
+                            .putExtra("q", "stack"));
+            StringBuilder sb = new StringBuilder("stack ").append(b.getIntentCount());
+            for (Intent i : b.getIntents()) {
+                sb.append(' ').append(i.getComponent().getShortClassName());
+            }
+            sb.append(" main=").append(Intent.ACTION_MAIN.equals(b.editIntentAt(0).getAction()))
+                    .append(" flags=").append(Integer.toHexString(b.getIntents()[0].getFlags()))
+                    .append(" pending=").append(b.getPendingIntent(0,
+                            android.app.PendingIntent.FLAG_IMMUTABLE) != null)
+                    .append(" mainParent=").append(getParentActivityIntent());
+            log(sb.toString());
+            b.startActivities();
+        } else if (sUpStep == 5) {
+            sUpStep = 6;
+            pressBack();
         }
     }
 

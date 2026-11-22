@@ -12,6 +12,10 @@ import android.view.KeyEvent;
 public abstract class LoggingActivity extends Activity {
     /** Set by activities.sh's live phase: no script; real clicks and Escape drive it. */
     static final boolean LIVE = System.getProperty("droiduin.activities_live") != null;
+    /** Set by activities.sh's up phase: Main builds a parent stack instead of its script. */
+    static final boolean UP = System.getProperty("activities.up") != null;
+    /** The up phase's progress, across Activity instances. */
+    static int sUpStep;
     final Handler mHandler = new Handler(Looper.getMainLooper());
     int mResumes;
 

@@ -4,6 +4,9 @@
 # Back) and logs each lifecycle step; the log must show Android's order. Also checks Java
 # resources and ServiceLoader from the APK, and that the started-Activity count seen by
 # ActivityLifecycleCallbacks (as ProcessLifecycleOwner counts) never drops to zero midway.
+# An up phase builds a TaskStackBuilder parent stack from the manifest's parentActivityName
+# (Back from its top creates the parent), navigates Up (a standard parent is created again),
+# and navigateUpTo an Activity not in the task (only the caller finishes).
 # Then a live phase in a headless cage (wl-inject): a click on Main starts Second in the same
 # window (its color replaces Main's), Escape goes back to Main (its color again), and Escape
 # on Main ends the app.
@@ -94,6 +97,66 @@ if [ "$got" != "$want" ]; then
     exit 1
 fi
 
+up=$(DROIDUIN_ROOT=$root timeout 60 target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Dactivities.up=1 \
+    tests/apks/activities/build/activities.apk 2>&1) || {
+    echo "FAIL: up phase: droiduin run exited nonzero:" >&2
+    echo "$up" >&2
+    exit 1
+}
+got_up=$(echo "$up" | grep '^D/Acts: ' | sed 's/^D\/Acts: //' | grep -v '^resources ' || true)
+want='Main.onCreate root=true caller=null cmp=.MainActivity extra=null
+process started
+Main.onStart
+Main.onResume
+Main.stack 3 .MainActivity .UpParentActivity .UpChildActivity main=true flags=1000c000 pending=true mainParent=null
+Main.onPause
+UpChild.onCreate root=false caller=null cmp=.UpChildActivity extra=stack
+UpChild.onStart
+UpChild.onResume
+Main.onStop
+Main.onDestroy
+UpChild.parent .UpParentActivity recreate=false
+UpChild.onPause
+UpParent.onCreate root=false caller=null cmp=.UpParentActivity extra=null
+UpParent.onStart
+UpParent.onResume
+UpChild.onStop
+UpChild.onDestroy
+UpParent.onPause
+UpChild.onCreate root=false caller=null cmp=.UpChildActivity extra=up
+UpChild.onStart
+UpChild.onResume
+UpParent.onStop
+UpChild.navigateUp true
+UpChild.onPause
+UpParent.onCreate root=false caller=null cmp=.UpParentActivity extra=null
+UpParent.onStart
+UpParent.onResume
+UpChild.onStop
+UpChild.onDestroy
+UpParent.onDestroy
+UpParent.navigateUpTo missing=false
+UpParent.onPause
+Main.onCreate root=true caller=null cmp=.MainActivity extra=null
+Main.onStart
+Main.onResume
+UpParent.onStop
+UpParent.onDestroy
+Main.onPause
+process stopped
+Main.onStop
+Main.onDestroy'
+if [ "$got_up" != "$want" ]; then
+    echo "FAIL: up phase log differs" >&2
+    printf '%s\n' "$want" > "$root/want-up.txt"
+    printf '%s\n' "$got_up" > "$root/got-up.txt"
+    diff -u "$root/want-up.txt" "$root/got-up.txt" >&2 || true
+    echo "full log:" >&2
+    echo "$up" >&2
+    exit 1
+fi
+
 live=$root/live
 mkdir -p "$live"
 cat > "$live/steps" <<'STEPS'
@@ -124,4 +187,4 @@ if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$live/app.lo
     grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$live/app.log" >&2
     exit 1
 fi
-echo "ok: activities ($(echo "$got" | wc -l) steps; live: one window, click, Escape twice)"
+echo "ok: activities ($(echo "$got" | wc -l) steps; up $(echo "$got_up" | wc -l) steps; live: one window, click, Escape twice)"

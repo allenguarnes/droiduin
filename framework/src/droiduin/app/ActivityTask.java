@@ -181,6 +181,36 @@ public final class ActivityTask {
         });
     }
 
+    /**
+     * {@code Activity.navigateUpTo}, as Android's {@code Task.navigateUpTo}: if an Activity of
+     * {@code upIntent}'s class is below {@code activity}, the Activities above it finish and it
+     * gets the intent as a {@code FLAG_ACTIVITY_CLEAR_TOP} start (a {@code standard} one is
+     * created again); otherwise only {@code activity} finishes. Returns whether it was found.
+     */
+    public static boolean navigateUpTo(Activity activity, Intent upIntent) {
+        final ActivityTask task = sCurrent;
+        final ComponentName dest = upIntent.getComponent();
+        boolean found = false;
+        if (task != null && dest != null && task.mPackageName.equals(dest.getPackageName())) {
+            for (int i = task.indexOf(activity) - 1; i >= 0 && !found; i--) {
+                found = task.mStack.get(i).mInfo.name.equals(dest.getClassName());
+            }
+        }
+        if (!found) {
+            activity.finish();
+            return false;
+        }
+        task.start(activity,
+                new Intent[] {new Intent(upIntent).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)}, -1);
+        return true;
+    }
+
+    /** The task's affinity: its root Activity's, or null without one. */
+    public static String taskAffinity() {
+        final ActivityTask task = sCurrent;
+        return task == null || task.mStack.isEmpty() ? null : task.mStack.get(0).mInfo.taskAffinity;
+    }
+
     // ---- starting ----
 
     private void start(final Activity caller, Intent[] intents, final int requestCode) {
