@@ -5,12 +5,16 @@
 #    positions; setSelection and smoothScrollToPosition move it and reuse recycled views;
 #    scrolling to both ends creates no new views; a GridView lays out 3 columns; a dropdown
 #    Spinner shows its selected item; a SimpleCursorAdapter binds an in-memory SQLite cursor;
-#    an AutoCompleteTextView filters its adapter and completes from the dropdown by arrow keys
-#    and Enter; a held press long-clicks an item and a tap clicks one. Prints the scroll step
+#    an AutoCompleteTextView filters its adapter (on Filter's HandlerThread) and completes from
+#    the dropdown by arrow keys and Enter; a MultiAutoCompleteTextView completes its second
+#    comma-separated token; an ExpandableListView draws collapsed group indicators, a tap
+#    expands a group (scrolling its children into view, indicator in the expanded state),
+#    packed/flat positions map both ways, and a tap on a child fires OnChildClick; a held press long-clicks an item and a tap clicks one. Prints the scroll step
 #    timing.
 # 2. Live, inside a headless cage through tools/wl-inject (420x900 output), with real
 #    pointer input: a click on the third row fires OnItemClick for position 2, the
-#    Spinner dropdown opens and picking Cherry selects it, and the mouse wheel scrolls the
+#    Spinner dropdown opens and picking Cherry selects it, a click expands an
+#    ExpandableListView group, and the mouse wheel scrolls the
 #    list down and back up. Prints the app's frame timings.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -42,6 +46,13 @@ D/Lists: cursor children=3 first=row 0 third=row 2 id2=3
 D/Lists: spinner selected 1 Banana
 D/Lists: auto popup=true suggestions=2 first=Apple
 D/Lists: auto completed text=Apricot popup=false
+D/Lists: multi popup=true suggestions=1 first=Cherry
+D/Lists: multi completed text=[Banana, Cherry, ] popup=false
+D/Lists: expandable children=2 count=2 indicator [3,0][34,40]- [3,40][34,80]-
+D/Lists: group click 0 Fruit
+D/Lists: group expand 0
+D/Lists: expanded=true children=4 count=5 row2=Banana packed2=1,0,1 flat(0,2)=3 flat(group 1)=4 indicator [3,-40][34,0]+
+D/Lists: child click 0/1 Banana id=1
 D/Lists: setSelection(50) first=50 child0=Item 50 getView=10 recycled=10
 D/Lists: smoothScrollToPosition(70) last=70 bottom=400
 D/Lists: scrolled top and bottom: first=89 last=99 new views=0
@@ -73,6 +84,12 @@ click 200 544
 wait 500
 click 100 640
 wait-log "^D/Lists: spinner selected 2 Cherry$"
+# The ExpandableListView ([0,734][420,854]) with the theme's group indicator: a click on
+# group Fruit expands it.
+click 200 754
+wait-log "^D/Lists: group expand 0$"
+wait 300
+screenshot target/framework-tests/lists/expanded.png
 scroll 200 200 0 3
 wait-log "^D/Lists: first [1-9]"
 EOF
@@ -89,4 +106,4 @@ target/debug/wl-inject --size 420x900 --log "$live" --script "$root/steps" -- \
     exit 1
 }
 grep -e 'main thread avg' -e '^D/Lists: first' "$live" | sed 's/^/  /'
-echo "ok: lists (headless 13 steps, live click, dropdown and wheel)"
+echo "ok: lists (headless 19 steps, live click, dropdown, expand and wheel)"

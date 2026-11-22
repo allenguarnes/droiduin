@@ -992,7 +992,7 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
             return;
         }
         final int last = mFirstPosition + getChildCount() - 1;
-        if (position > last) {
+        if (position > last && getChildCount() > 0) {
             while (mFirstPosition + getChildCount() - 1 < position
                     && !trackMotionScroll(-Math.max(1, getChildAt(getChildCount() - 1).getHeight()))) {
                 // keep scrolling down

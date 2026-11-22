@@ -3,9 +3,14 @@ package com.example.lists;
 import android.app.Activity;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.Choreographer;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -15,16 +20,24 @@ import android.widget.AbsListView;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.AutoCompleteTextView;
+import android.widget.ExpandableListView;
 import android.widget.GridView;
 import android.widget.ListView;
+import android.widget.MultiAutoCompleteTextView;
+import android.widget.SimpleExpandableListAdapter;
 import android.widget.SimpleCursorAdapter;
 import android.widget.Spinner;
 import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 
 /**
  * A ListView of 100 items (ArrayAdapter counting getView calls and recycled convert views), a
  * 3-column GridView, a dropdown Spinner and a ListView bound to an in-memory SQLite cursor
- * through SimpleCursorAdapter, and an AutoCompleteTextView. Logs one line per check under
+ * through SimpleCursorAdapter, an AutoCompleteTextView, a MultiAutoCompleteTextView and an
+ * ExpandableListView (SimpleExpandableListAdapter) whose group indicator records its draws. Logs one line per check under
  * {@link #TAG}.
  *
  * <p>By default, after the first layout it checks the layout, scrolls the list
@@ -40,6 +53,53 @@ public class MainActivity extends Activity {
     private int mGetViews;
     private int mRecycled;
     private int mLastFirst = -1;
+    private ExpandableListView mExpandable;
+    /** What the group indicator drew since the last {@link #indicatorDraws()}. */
+    private final StringBuilder mIndicatorDraws = new StringBuilder();
+
+    /** A group indicator that records the bounds and expanded state of each draw. */
+    private final class RecordingIndicator extends Drawable {
+        private boolean mExpanded;
+
+        @Override
+        public void draw(Canvas canvas) {
+            mIndicatorDraws.append(' ').append(getBounds().toShortString())
+                    .append(mExpanded ? "+" : "-");
+        }
+
+        @Override
+        public boolean isStateful() {
+            return true;
+        }
+
+        @Override
+        protected boolean onStateChange(int[] state) {
+            boolean expanded = false;
+            for (int s : state) {
+                expanded |= s == android.R.attr.state_expanded;
+            }
+            mExpanded = expanded;
+            return true;
+        }
+
+        @Override
+        public int getIntrinsicWidth() {
+            return 24;
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter cf) {
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -128,6 +188,15 @@ public class MainActivity extends Activity {
                 android.R.layout.simple_dropdown_item_1line,
                 new String[] {"Apple", "Apricot", "Banana", "Blueberry", "Cherry"}));
 
+        final MultiAutoCompleteTextView multi =
+                (MultiAutoCompleteTextView) findViewById(R.id.multi);
+        multi.setAdapter(new ArrayAdapter<String>(this,
+                android.R.layout.simple_dropdown_item_1line,
+                new String[] {"Apple", "Apricot", "Banana", "Blueberry", "Cherry"}));
+        multi.setTokenizer(new MultiAutoCompleteTextView.CommaTokenizer());
+
+        setUpExpandable();
+
         if (!LIVE) {
             // Runs once the window is attached, after its first traversal.
             getWindow().getDecorView().post(new Runnable() {
@@ -137,6 +206,72 @@ public class MainActivity extends Activity {
                 }
             });
         }
+    }
+
+    private static Map<String, String> entry(String name) {
+        return Collections.singletonMap("name", name);
+    }
+
+    /** Groups Fruit (Apple, Banana, Cherry) and Veg (Kale, Leek), 40 px rows. */
+    private void setUpExpandable() {
+        List<Map<String, String>> groups = new ArrayList<>();
+        List<List<Map<String, String>>> children = new ArrayList<>();
+        String[][] data = {{"Fruit", "Apple", "Banana", "Cherry"}, {"Veg", "Kale", "Leek"}};
+        for (String[] group : data) {
+            groups.add(entry(group[0]));
+            List<Map<String, String>> kids = new ArrayList<>();
+            for (int i = 1; i < group.length; i++) {
+                kids.add(entry(group[i]));
+            }
+            children.add(kids);
+        }
+        String[] from = {"name"};
+        int[] to = {android.R.id.text1};
+        mExpandable = (ExpandableListView) findViewById(R.id.expandable);
+        mExpandable.setAdapter(new SimpleExpandableListAdapter(this, groups, R.layout.row, from,
+                to, children, R.layout.row, from, to));
+        if (!LIVE) {
+            mExpandable.setGroupIndicator(new RecordingIndicator());
+        }
+        mExpandable.setOnGroupClickListener(new ExpandableListView.OnGroupClickListener() {
+            @Override
+            public boolean onGroupClick(ExpandableListView parent, View v, int group, long id) {
+                Log.d(TAG, "group click " + group + " " + text(v));
+                return false;
+            }
+        });
+        mExpandable.setOnGroupExpandListener(new ExpandableListView.OnGroupExpandListener() {
+            @Override
+            public void onGroupExpand(int group) {
+                Log.d(TAG, "group expand " + group);
+            }
+        });
+        mExpandable.setOnChildClickListener(new ExpandableListView.OnChildClickListener() {
+            @Override
+            public boolean onChildClick(ExpandableListView parent, View v, int group,
+                    int child, long id) {
+                Log.d(TAG, "child click " + group + "/" + child + " " + text(v) + " id=" + id);
+                return true;
+            }
+        });
+    }
+
+    /** Draws the expandable list offscreen (headless runs draw nothing) and returns the
+     * group indicator draws. */
+    private String indicatorDraws() {
+        try {
+            Object list = Class.forName("droiduin.graphics.DisplayList").getConstructor()
+                    .newInstance();
+            Canvas c = (Canvas) list.getClass().getMethod("beginRecording", int.class, int.class)
+                    .invoke(list, mExpandable.getWidth(), mExpandable.getHeight());
+            mExpandable.draw(c);
+            list.getClass().getMethod("endRecording").invoke(list);
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException(e);
+        }
+        String draws = mIndicatorDraws.toString();
+        mIndicatorDraws.setLength(0);
+        return draws;
     }
 
     private static String bounds(View v) {
@@ -190,6 +325,16 @@ public class MainActivity extends Activity {
             }, 20);
             return;
         }
+        if (waited >= 0) {
+            // The dropdown lays out on the next frame; keys go to it after that.
+            afterFrame(new Runnable() {
+                @Override
+                public void run() {
+                    checkAutoComplete(-1);
+                }
+            });
+            return;
+        }
         Log.d(TAG, "auto popup=" + auto.isPopupShowing() + " suggestions="
                 + auto.getAdapter().getCount() + " first=" + auto.getAdapter().getItem(0));
         // Arrow keys move through the dropdown (out of touch mode), Enter completes.
@@ -197,8 +342,112 @@ public class MainActivity extends Activity {
         sendKey(KeyEvent.KEYCODE_DPAD_DOWN);
         sendKey(KeyEvent.KEYCODE_ENTER);
         Log.d(TAG, "auto completed text=" + auto.getText() + " popup=" + auto.isPopupShowing());
+        checkMultiAutoComplete(0);
+    }
+
+    /** The second comma-separated token "Ch" completes to "Cherry, ". */
+    private void checkMultiAutoComplete(final int waited) {
+        final MultiAutoCompleteTextView multi =
+                (MultiAutoCompleteTextView) findViewById(R.id.multi);
+        if (waited == 0) {
+            multi.requestFocus();
+            multi.setText("Banana, C");
+            multi.setSelection(multi.length());
+            // Typed, so the filter sees the token at the cursor.
+            sendKey(KeyEvent.KEYCODE_H);
+        }
+        if (!multi.isPopupShowing() && waited < 3000) {
+            multi.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    checkMultiAutoComplete(waited + 20);
+                }
+            }, 20);
+            return;
+        }
+        if (waited >= 0) {
+            afterFrame(new Runnable() {
+                @Override
+                public void run() {
+                    checkMultiAutoComplete(-1);
+                }
+            });
+            return;
+        }
+        Log.d(TAG, "multi popup=" + multi.isPopupShowing() + " suggestions="
+                + multi.getAdapter().getCount() + " first=" + multi.getAdapter().getItem(0));
+        sendKey(KeyEvent.KEYCODE_DPAD_DOWN);
+        sendKey(KeyEvent.KEYCODE_ENTER);
+        Log.d(TAG, "multi completed text=[" + multi.getText() + "] popup="
+                + multi.isPopupShowing());
         mList.requestFocus();
-        scrollList();
+        afterLayout(new Runnable() {
+            @Override
+            public void run() {
+                checkExpandable();
+            }
+        });
+        mExpandable.invalidate();
+        mExpandable.requestLayout();
+    }
+
+    /** Taps group Fruit open, then taps its first child (Apple). */
+    private void checkExpandable() {
+        final ExpandableListView elv = mExpandable;
+        Log.d(TAG, "expandable children=" + elv.getChildCount() + " count=" + elv.getCount()
+                + " indicator" + indicatorDraws());
+        tap(elv, 20, new Runnable() {
+            @Override
+            public void run() {
+                afterFrame(new Runnable() {
+                    @Override
+                    public void run() {
+                        checkExpanded();
+                    }
+                });
+            }
+        });
+    }
+
+    private void checkExpanded() {
+        final ExpandableListView elv = mExpandable;
+        long packed = elv.getExpandableListPosition(2);
+        Log.d(TAG, "expanded=" + elv.isGroupExpanded(0) + " children=" + elv.getChildCount()
+                + " count=" + elv.getCount() + " row2=" + text(elv.getChildAt(2))
+                + " packed2=" + ExpandableListView.getPackedPositionType(packed) + ","
+                + ExpandableListView.getPackedPositionGroup(packed) + ","
+                + ExpandableListView.getPackedPositionChild(packed)
+                + " flat(0,2)=" + elv.getFlatListPosition(
+                        ExpandableListView.getPackedPositionForChild(0, 2))
+                + " flat(group 1)=" + elv.getFlatListPosition(
+                        ExpandableListView.getPackedPositionForGroup(1))
+                + " indicator" + indicatorDraws());
+        tap(elv, 60, new Runnable() {
+            @Override
+            public void run() {
+                scrollList();
+            }
+        });
+    }
+
+    /** A synthetic tap on {@code list} at height {@code y}, then {@code next}. */
+    private void tap(final AbsListView list, final float y, final Runnable next) {
+        final float x = list.getWidth() / 2f;
+        final long down = SystemClock.uptimeMillis();
+        MotionEvent ev = MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, y, 0);
+        list.dispatchTouchEvent(ev);
+        ev.recycle();
+        list.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                MotionEvent up = MotionEvent.obtain(down, SystemClock.uptimeMillis(),
+                        MotionEvent.ACTION_UP, x, y, 0);
+                list.dispatchTouchEvent(up);
+                up.recycle();
+                // The click lands after the pressed-state duration (64 ms).
+                list.postDelayed(next, 200);
+            }
+        }, 50);
     }
 
     private void scrollList() {
@@ -264,6 +513,16 @@ public class MainActivity extends Activity {
         } catch (ReflectiveOperationException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    /** Runs {@code r} after the next frame's traversals (sub-windows included). */
+    private void afterFrame(final Runnable r) {
+        Choreographer.getInstance().postFrameCallback(new Choreographer.FrameCallback() {
+            @Override
+            public void doFrame(long frameTimeNanos) {
+                mList.post(r);
+            }
+        });
     }
 
     /** Runs {@code r} after the next layout pass. */

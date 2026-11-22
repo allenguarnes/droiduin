@@ -2,6 +2,7 @@ package android.widget;
 
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
+import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.util.SparseBooleanArray;
 import android.view.View;
@@ -36,6 +37,7 @@ public class ListView extends android.widget.AbsListView {
     private AdapterDataSetObserver mDataSetObserver;
     private int mWidthMeasureSpec;
     private final boolean[] mIsScrap = new boolean[1];
+    private final Rect mTempRect = new Rect();
 
     public ListView(android.content.Context p0) {
         this(p0, null);
@@ -502,11 +504,18 @@ public class ListView extends android.widget.AbsListView {
                     continue;
                 }
                 final int bottom = getChildAt(i).getBottom();
-                divider.setBounds(left, bottom, right, bottom + mDividerHeight);
-                divider.draw(canvas);
+                mTempRect.set(left, bottom, right, bottom + mDividerHeight);
+                drawDivider(canvas, mTempRect, i);
             }
         }
         super.dispatchDraw(canvas);
+    }
+
+    /** Draws the divider below child {@code childIndex} (ExpandableListView overrides it). */
+    void drawDivider(Canvas canvas, Rect bounds, int childIndex) {
+        final Drawable divider = mDivider;
+        divider.setBounds(bounds);
+        divider.draw(canvas);
     }
 
     public android.graphics.drawable.Drawable getDivider() {

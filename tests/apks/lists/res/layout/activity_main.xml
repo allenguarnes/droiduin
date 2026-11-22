@@ -30,9 +30,29 @@
         android:layout_height="120dp"
         android:divider="@null" />
 
-    <AutoCompleteTextView
-        android:id="@+id/auto"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:completionThreshold="1" />
+        android:orientation="horizontal">
+
+        <AutoCompleteTextView
+            android:id="@+id/auto"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:completionThreshold="1" />
+
+        <MultiAutoCompleteTextView
+            android:id="@+id/multi"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:completionThreshold="1" />
+    </LinearLayout>
+
+    <ExpandableListView
+        android:id="@+id/expandable"
+        android:layout_width="match_parent"
+        android:layout_height="120dp"
+        android:divider="@null" />
 </LinearLayout>
