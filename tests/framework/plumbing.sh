@@ -2,8 +2,9 @@
 # End-to-end startup plumbing test: builds the plumbing test APK, runs it with `droiduin run`
 # in a fresh prefix, and checks its log lines: default SharedPreferences and preference XML
 # defaults, array resources, external storage inside the prefix, process name, override
-# configurations, HandlerThread, stored window transitions, the window service, Resources.getSystem(),
-# rectangular regions, JobScheduler bookkeeping (schedule, namespaces, pending, cancel), the
+# configurations, HandlerThread, stored window transitions, the window service,
+# Resources.getSystem(), rectangular regions, Matrix math (SkMatrix results), JobScheduler
+# bookkeeping (schedule, namespaces, pending, cancel), the
 # inert Wi-Fi service, device-protected storage, PackageManager flags, Intent.parseIntent,
 # dynamic shortcuts (ShortcutManager), a framework AsyncTaskLoader through the Activity's
 # LoaderManager (loads off the main thread, delivers on it; restart, destroy), IntentFilter
@@ -40,6 +41,7 @@ D/Plumbing: override wrapper=true base=false created=true again=IllegalState
 D/Plumbing: transitions feature=true return=Fade reenter=Slide auto=3 sequential
 D/Plumbing: display modes=1 system=OK systemHasApp=false
 D/Plumbing: graphics region=[5,5][10,10] xfermode=true
+D/Plumbing: matrix FILL=[2,0,0,0,4,0,0,0,1] START=[2,0,0,0,2,0,0,0,1] CENTER=[2,0,0,0,2,50,0,0,1] END=[2,0,0,0,2,100,0,0,1] empty=falsetrue poly2=[0,-2,0,2,0,0,0,0,1] poly3=[2,1,1,0,3,1,0,0,1] poly4=truetruefalse poly5=IllegalArgument inv=true[0.5,0,-5,0,0.25,-5,0,0,1] mapRect=true[-20.0,0.0][0.0,10.0] skew=false[0.0,0.0][20.0,10.0] sincos=[0,-1,10,1,0,0,0,0,1] vec=1.0,0.0 eq=truetrue stays=false
 D/Plumbing: jobs schedule=true pending=(job:7/com.example.plumbing/.Jobs) all=1 reason=9 period=900000 same=true cancelled=null sync=1 all=0
 D/Plumbing: wifi enabled=false state=1 scans=0 scan=false ssid=<unknown ssid> 5ghz=false
 D/Plumbing: protected true base=false sameDir=true flags=5,3

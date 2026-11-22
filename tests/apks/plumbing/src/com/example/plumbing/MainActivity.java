@@ -22,10 +22,12 @@ import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
 import android.content.res.XmlResourceParser;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Region;
 import android.graphics.Typeface;
 import android.graphics.fonts.Font;
@@ -156,11 +158,83 @@ public class MainActivity extends Activity {
         paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));
         Log.d(TAG, "graphics region=" + region.getBounds().toShortString()
                 + " xfermode=" + (paint.getXfermode() != null));
+        matrix();
         jobs();
         services();
         shortcuts();
         assets();
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
+    }
+
+    // ---- matrix ----
+
+    private static String values(Matrix m) {
+        float[] v = new float[9];
+        m.getValues(v);
+        StringBuilder b = new StringBuilder("[");
+        for (int i = 0; i < 9; i++) {
+            float r = Math.round(v[i] * 1000) / 1000f;
+            b.append(i == 0 ? "" : ",").append(r == 0 ? "0" : Float.toString(r).replace(".0", ""));
+        }
+        return b.append("]").toString();
+    }
+
+    /** SkMatrix results: rect-to-rect fits, poly-to-poly, inverse, mapped rects and vectors. */
+    private void matrix() {
+        RectF src = new RectF(0, 0, 100, 50);
+        RectF dst = new RectF(0, 0, 200, 200);
+        Matrix m = new Matrix();
+        StringBuilder line = new StringBuilder("matrix");
+        for (Matrix.ScaleToFit stf : Matrix.ScaleToFit.values()) {
+            m.setRectToRect(src, dst, stf);
+            line.append(' ').append(stf).append('=').append(values(m));
+        }
+        boolean empty = m.setRectToRect(new RectF(), dst, Matrix.ScaleToFit.FILL);
+        line.append(" empty=").append(empty).append(m.isIdentity());
+        m.setPolyToPoly(new float[] {0, 0, 1, 0}, 0, new float[] {0, 0, 0, 2}, 0, 2);
+        line.append(" poly2=").append(values(m));
+        m.setPolyToPoly(new float[] {0, 0, 1, 0, 0, 1}, 0, new float[] {1, 1, 3, 1, 2, 4}, 0, 3);
+        line.append(" poly3=").append(values(m));
+        float[] quad = {0, 0, 10, 0, 8, 10, 2, 10};
+        boolean ok4 = m.setPolyToPoly(new float[] {0, 0, 10, 0, 10, 10, 0, 10}, 0, quad, 0, 4);
+        float[] pts = {0, 0, 10, 0, 10, 10, 0, 10};
+        m.mapPoints(pts);
+        boolean hit = true;
+        for (int i = 0; i < 8; i++) {
+            hit &= Math.abs(pts[i] - quad[i]) < 1e-3f;
+        }
+        line.append(" poly4=").append(ok4).append(hit).append(m.isAffine())
+                .append(" poly5=");
+        try {
+            m.setPolyToPoly(new float[10], 0, new float[10], 0, 5);
+            line.append("accepted");
+        } catch (IllegalArgumentException e) {
+            line.append("IllegalArgument");
+        }
+        Matrix a = new Matrix();
+        a.setScale(2, 4);
+        a.postTranslate(10, 20);
+        Matrix inv = new Matrix();
+        line.append(" inv=").append(a.invert(inv)).append(values(inv));
+        a.setRotate(90);
+        RectF r = new RectF(0, 0, 10, 20);
+        line.append(" mapRect=").append(a.mapRect(r)).append(r.toShortString());
+        a.setSkew(1, 0);
+        r.set(0, 0, 10, 10);
+        line.append(" skew=").append(a.mapRect(r)).append(r.toShortString());
+        a.setSinCos(1, 0, 5, 5);
+        line.append(" sincos=").append(values(a));
+        float[] vec = {1, 0};
+        a.setTranslate(5, 5);
+        a.mapVectors(vec);
+        Matrix z = new Matrix();
+        z.setValues(new float[] {-0f, 0, 0, 0, 1, 0, 0, 0, 1});
+        Matrix zero = new Matrix();
+        zero.setScale(0, 1);
+        line.append(" vec=").append(vec[0]).append(',').append(vec[1])
+                .append(" eq=").append(z.equals(zero)).append(z.hashCode() == zero.hashCode())
+                .append(" stays=").append(zero.rectStaysRect());
+        Log.d(TAG, line.toString());
     }
 
     // ---- framework loaders ----

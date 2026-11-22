@@ -1,7 +1,5 @@
 package android.graphics;
 
-import java.util.Arrays;
-
 /** A 3x3 transform in pure Java (row-major, Android's {@code MSCALE_X..MPERSP_2} order). */
 public class Matrix {
     public static final int MSCALE_X = 0;
@@ -78,7 +76,7 @@ public class Matrix {
 
     public void setRotate(float degrees, float px, float py) {
         double r = Math.toRadians(degrees);
-        setSinCos((float) Math.sin(r), (float) Math.cos(r), px, py);
+        setSinCos(snapToZero((float) Math.sin(r)), snapToZero((float) Math.cos(r)), px, py);
     }
 
     public void setRotate(float degrees) {
@@ -229,9 +227,19 @@ public class Matrix {
         mapPoints(pts, 0, pts, 0, pts.length >> 1);
     }
 
-    // ponytail: vectors ignore perspective; Skia subtracts the mapped origin.
     public void mapVectors(float[] dst, int dstIndex, float[] src, int srcIndex, int vectorCount) {
         float[] v = mValues;
+        if (!isAffine()) {
+            // Skia: map each vector as a point and subtract the mapped origin.
+            float iw0 = v[8] == 0 ? 0 : 1 / v[8];
+            float ox = v[2] * iw0, oy = v[5] * iw0;
+            mapPoints(dst, dstIndex, src, srcIndex, vectorCount);
+            for (int k = 0; k < vectorCount; k++) {
+                dst[dstIndex + 2 * k] -= ox;
+                dst[dstIndex + 2 * k + 1] -= oy;
+            }
+            return;
+        }
         for (int k = 0; k < vectorCount; k++) {
             float x = src[srcIndex + 2 * k], y = src[srcIndex + 2 * k + 1];
             dst[dstIndex + 2 * k] = v[0] * x + v[1] * y;
@@ -266,9 +274,10 @@ public class Matrix {
     }
 
     public float mapRadius(float radius) {
-        float[] v = mValues;
-        double d0 = Math.hypot(v[0] * radius, v[3] * radius);
-        double d1 = Math.hypot(v[1] * radius, v[4] * radius);
+        float[] vec = {radius, 0, 0, radius};
+        mapVectors(vec);
+        double d0 = Math.hypot(vec[0], vec[1]);
+        double d1 = Math.hypot(vec[2], vec[3]);
         return (float) Math.sqrt(d0 * d1);
     }
 
@@ -289,17 +298,32 @@ public class Matrix {
         return "Matrix{" + toShortString() + "}";
     }
 
+    /** Element-wise float comparison, as SkMatrix's {@code ==} (so 0 equals -0). */
     @Override
     public boolean equals(Object o) {
-        return o instanceof Matrix m && Arrays.equals(mValues, m.mValues);
+        if (!(o instanceof Matrix m)) {
+            return false;
+        }
+        for (int i = 0; i < 9; i++) {
+            if (mValues[i] != m.mValues[i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
+    /** Constant, as AOSP: {@link #equals} treats 0 and -0 alike. */
     @Override
     public int hashCode() {
-        return Arrays.hashCode(mValues);
+        return 44;
     }
 
     // ---- internals ----
+
+    /** Skia's {@code SkScalarSinSnapToZero}: exact 0 for right angles. */
+    private static float snapToZero(float v) {
+        return Math.abs(v) <= 1f / (1 << 12) ? 0 : v;
+    }
 
     private void load(float a, float b, float c, float d, float e, float f) {
         float[] v = mValues;
@@ -348,11 +372,145 @@ public class Matrix {
         FILL, START, CENTER, END
     }
 
-    // Not implemented yet.
-    public boolean setPolyToPoly(float[] p0, int p1, float[] p2, int p3, int p4) {
-        throw new droiduin.NotImplemented("android.graphics.Matrix#setPolyToPoly(float[],int,float[],int,int)");
+    /**
+     * Skia's {@code setRectToRect}: an empty source resets and returns false, an empty
+     * destination yields a zero scale.
+     */
+    public boolean setRectToRect(RectF src, RectF dst, ScaleToFit stf) {
+        if (dst == null || src == null) {
+            throw new NullPointerException();
+        }
+        if (src.isEmpty()) {
+            reset();
+            return false;
+        }
+        if (dst.isEmpty()) {
+            load(0, 0, 0, 0, 0, 0);
+            return true;
+        }
+        float sx = dst.width() / src.width();
+        float sy = dst.height() / src.height();
+        boolean xLarger = false;
+        if (stf != ScaleToFit.FILL) {
+            if (sx > sy) {
+                xLarger = true;
+                sx = sy;
+            } else {
+                sy = sx;
+            }
+        }
+        float tx = dst.left - src.left * sx;
+        float ty = dst.top - src.top * sy;
+        if (stf == ScaleToFit.CENTER || stf == ScaleToFit.END) {
+            float diff = xLarger ? dst.width() - src.width() * sy
+                    : dst.height() - src.height() * sy;
+            if (stf == ScaleToFit.CENTER) {
+                diff = diff / 2;
+            }
+            if (xLarger) {
+                tx += diff;
+            } else {
+                ty += diff;
+            }
+        }
+        load(sx, 0, tx, 0, sy, ty);
+        return true;
     }
-    public boolean setRectToRect(android.graphics.RectF p0, android.graphics.RectF p1, android.graphics.Matrix.ScaleToFit p2) {
-        throw new droiduin.NotImplemented("android.graphics.Matrix#setRectToRect(android.graphics.RectF,android.graphics.RectF,android.graphics.Matrix.ScaleToFit)");
+
+    /** Skia's {@code setPolyToPoly} for 0 to 4 points; on failure the matrix is unchanged. */
+    public boolean setPolyToPoly(float[] src, int srcIndex, float[] dst, int dstIndex,
+            int pointCount) {
+        if (pointCount > 4) {
+            throw new IllegalArgumentException();
+        }
+        if ((srcIndex | dstIndex | pointCount) < 0 || srcIndex + pointCount * 2 > src.length
+                || dstIndex + pointCount * 2 > dst.length) {
+            throw new ArrayIndexOutOfBoundsException();
+        }
+        if (pointCount == 0) {
+            reset();
+            return true;
+        }
+        if (pointCount == 1) {
+            setTranslate(dst[dstIndex] - src[srcIndex], dst[dstIndex + 1] - src[srcIndex + 1]);
+            return true;
+        }
+        float[] from = new float[9];
+        float[] to = new float[9];
+        if (!polyProc(src, srcIndex, pointCount, from)) {
+            return false;
+        }
+        Matrix inverse = new Matrix();
+        System.arraycopy(from, 0, inverse.mValues, 0, 9);
+        if (!inverse.invert(inverse) || !polyProc(dst, dstIndex, pointCount, to)) {
+            return false;
+        }
+        multiply(to, inverse.mValues, mValues);
+        return true;
+    }
+
+    /** The map from the unit square (or triangle, or segment) to {@code count} points. */
+    private static boolean polyProc(float[] p, int i, int count, float[] m) {
+        float x0p = p[i], y0p = p[i + 1], x1p = p[i + 2], y1p = p[i + 3];
+        m[MTRANS_X] = x0p;
+        m[MTRANS_Y] = y0p;
+        m[MPERSP_2] = 1;
+        if (count == 2) {
+            m[MSCALE_X] = y1p - y0p;
+            m[MSKEW_Y] = x0p - x1p;
+            m[MSKEW_X] = x1p - x0p;
+            m[MSCALE_Y] = y1p - y0p;
+            m[MPERSP_0] = 0;
+            m[MPERSP_1] = 0;
+            return true;
+        }
+        float x2p = p[i + 4], y2p = p[i + 5];
+        if (count == 3) {
+            m[MSCALE_X] = x2p - x0p;
+            m[MSKEW_Y] = y2p - y0p;
+            m[MSKEW_X] = x1p - x0p;
+            m[MSCALE_Y] = y1p - y0p;
+            m[MPERSP_0] = 0;
+            m[MPERSP_1] = 0;
+            return true;
+        }
+        float x3p = p[i + 6], y3p = p[i + 7];
+        float x0 = x2p - x0p, y0 = y2p - y0p;
+        float x1 = x2p - x1p, y1 = y2p - y1p;
+        float x2 = x2p - x3p, y2 = y2p - y3p;
+        float a1, a2;
+        if (x2 > 0 ? y2 > 0 ? x2 > y2 : x2 > -y2 : y2 > 0 ? -x2 > y2 : x2 < y2) {
+            float denom = x1 * y2 / x2 - y1;
+            if (denom * denom == 0) {
+                return false;
+            }
+            a1 = (((x0 - x1) * y2 / x2) - y0 + y1) / denom;
+        } else {
+            float denom = x1 - y1 * x2 / y2;
+            if (denom * denom == 0) {
+                return false;
+            }
+            a1 = (x0 - x1 - (y0 - y1) * x2 / y2) / denom;
+        }
+        if (x1 > 0 ? y1 > 0 ? x1 > y1 : x1 > -y1 : y1 > 0 ? -x1 > y1 : x1 < y1) {
+            float denom = y2 - x2 * y1 / x1;
+            if (denom * denom == 0) {
+                return false;
+            }
+            a2 = (y0 - y2 - (x0 - x2) * y1 / x1) / denom;
+        } else {
+            float denom = y2 * x1 / y1 - x2;
+            if (denom * denom == 0) {
+                return false;
+            }
+            a2 = ((y0 - y2) * x1 / y1 - x0 + x2) / denom;
+        }
+        m[MSCALE_X] = a2 * x3p + x3p - x0p;
+        m[MSKEW_Y] = a2 * y3p + y3p - y0p;
+        m[MPERSP_0] = a2;
+        m[MSKEW_X] = a1 * x1p + x1p - x0p;
+        m[MSCALE_Y] = a1 * y1p + y1p - y0p;
+        m[MPERSP_1] = a1;
+        return true;
     }
 }
