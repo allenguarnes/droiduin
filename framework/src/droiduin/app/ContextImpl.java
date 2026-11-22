@@ -504,22 +504,24 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.Intent registerReceiver(android.content.BroadcastReceiver p0, android.content.IntentFilter p1) {
-        throw new droiduin.NotImplemented("android.content.Context#registerReceiver(android.content.BroadcastReceiver,android.content.IntentFilter)");
+        return registerReceiver(p0, p1, null, null, 0);
     }
 
     @Override
     public android.content.Intent registerReceiver(android.content.BroadcastReceiver p0, android.content.IntentFilter p1, int p2) {
-        throw new droiduin.NotImplemented("android.content.Context#registerReceiver(android.content.BroadcastReceiver,android.content.IntentFilter,int)");
+        return registerReceiver(p0, p1, null, null, p2);
     }
 
     @Override
     public android.content.Intent registerReceiver(android.content.BroadcastReceiver p0, android.content.IntentFilter p1, String p2, android.os.Handler p3) {
-        throw new droiduin.NotImplemented("android.content.Context#registerReceiver(android.content.BroadcastReceiver,android.content.IntentFilter,java.lang.String,android.os.Handler)");
+        return registerReceiver(p0, p1, p2, p3, 0);
     }
 
     @Override
     public android.content.Intent registerReceiver(android.content.BroadcastReceiver p0, android.content.IntentFilter p1, String p2, android.os.Handler p3, int p4) {
-        throw new droiduin.NotImplemented("android.content.Context#registerReceiver(android.content.BroadcastReceiver,android.content.IntentFilter,java.lang.String,android.os.Handler,int)");
+        // Permissions and export flags do not apply: only this app sends broadcasts.
+        Broadcasts.register(this, p0, p1, p3);
+        return null;
     }
 
     @Override
@@ -546,12 +548,12 @@ public final class ContextImpl extends Context {
 
     @Override
     public void sendBroadcast(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.content.Context#sendBroadcast(android.content.Intent)");
+        Broadcasts.send(p0);
     }
 
     @Override
     public void sendBroadcast(android.content.Intent p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.Context#sendBroadcast(android.content.Intent,java.lang.String)");
+        Broadcasts.send(p0);
     }
 
     @Override
@@ -566,12 +568,12 @@ public final class ContextImpl extends Context {
 
     @Override
     public void sendOrderedBroadcast(android.content.Intent p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.Context#sendOrderedBroadcast(android.content.Intent,java.lang.String)");
+        Broadcasts.sendOrdered(this, p0, null, null, 0, null, null);
     }
 
     @Override
     public void sendOrderedBroadcast(android.content.Intent p0, String p1, android.content.BroadcastReceiver p2, android.os.Handler p3, int p4, String p5, android.os.Bundle p6) {
-        throw new droiduin.NotImplemented("android.content.Context#sendOrderedBroadcast(android.content.Intent,java.lang.String,android.content.BroadcastReceiver,android.os.Handler,int,java.lang.String,android.os.Bundle)");
+        Broadcasts.sendOrdered(this, p0, p2, p3, p4, p5, p6);
     }
 
     @Override
@@ -680,6 +682,6 @@ public final class ContextImpl extends Context {
 
     @Override
     public void unregisterReceiver(android.content.BroadcastReceiver p0) {
-        throw new droiduin.NotImplemented("android.content.Context#unregisterReceiver(android.content.BroadcastReceiver)");
+        Broadcasts.unregister(p0);
     }
 }

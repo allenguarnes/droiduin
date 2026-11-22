@@ -525,7 +525,7 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         throw new droiduin.NotImplemented("android.content.Intent#getParcelableExtra(java.lang.String,java.lang.Class)");
     }
     public String getScheme() {
-        throw new droiduin.NotImplemented("android.content.Intent#getScheme()");
+        return mData != null ? mData.getScheme() : null;
     }
     public android.content.Intent getSelector() {
         throw new droiduin.NotImplemented("android.content.Intent#getSelector()");
@@ -710,10 +710,16 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         throw new droiduin.NotImplemented("android.content.Intent#resolveActivityInfo(android.content.pm.PackageManager,int)");
     }
     public String resolveType(android.content.Context p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#resolveType(android.content.Context)");
+        return mType != null || mData == null ? mType : resolveType(p0.getContentResolver());
     }
     public String resolveType(android.content.ContentResolver p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#resolveType(android.content.ContentResolver)");
+        if (mType != null) {
+            return mType;
+        }
+        if (mData != null && "content".equals(mData.getScheme())) {
+            return p0.getType(mData);
+        }
+        return null;
     }
     public String resolveTypeIfNeeded(android.content.ContentResolver p0) {
         throw new droiduin.NotImplemented("android.content.Intent#resolveTypeIfNeeded(android.content.ContentResolver)");
