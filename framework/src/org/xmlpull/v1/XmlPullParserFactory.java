@@ -1,7 +1,7 @@
 /* -*-             c-basic-offset: 4; indent-tabs-mode: nil; -*-  //------100-columns-wide------>|*/
 // for license please see accompanying LICENSE.txt file (available also at http://www.xmlpull.org/)
 // Derived from AOSP libcore/xml/src/main/java/org/xmlpull/v1/XmlPullParserFactory.java @ android-15.0.0_r36
-// (XmlPull API, public domain). Parsers are StaxXmlPullParser and serializers
+// (XmlPull API, public domain). Parsers are TextXmlPullParser and serializers
 // WriterXmlSerializer instead of kXML.
 
 package org.xmlpull.v1;
@@ -50,7 +50,7 @@ public class XmlPullParserFactory {
     }
 
     public XmlPullParser newPullParser() throws XmlPullParserException {
-        final XmlPullParser pp = new StaxXmlPullParser();
+        final XmlPullParser pp = new TextXmlPullParser();
         for (Map.Entry<String, Boolean> entry : features.entrySet()) {
             // Only features set to true reach the parser (Android's compatibility rule).
             if (entry.getValue()) {

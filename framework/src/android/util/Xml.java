@@ -4,7 +4,7 @@ package android.util;
  * XML helpers: pull parsers, serializers, SAX parsing, and attribute sets over pull parsers.
  */
 public class Xml {
-    public static String FEATURE_RELAXED;
+    public static String FEATURE_RELAXED = "http://xmlpull.org/v1/doc/features.html#relaxed";
     Xml() {
     }
     public static android.util.AttributeSet asAttributeSet(org.xmlpull.v1.XmlPullParser p0) {

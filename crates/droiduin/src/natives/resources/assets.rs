@@ -368,8 +368,8 @@ enum Arsc {
     Read(Box<[u8]>),
 }
 
-/// A read-only private mapping of a whole file.
-struct Mapping {
+/// A read-only private mapping of a whole file (an APK, or a jar of classes).
+pub(super) struct Mapping {
     base: *mut libc::c_void,
     len: usize,
 }
@@ -382,14 +382,14 @@ unsafe impl Sync for Mapping {}
 
 impl Mapping {
     /// Maps all of `file`; the mapping outlives the descriptor.
-    fn new(file: &File) -> std::io::Result<Mapping> {
+    pub(super) fn new(file: &File) -> std::io::Result<Mapping> {
         let len = usize::try_from(file.metadata()?.len()).map_err(std::io::Error::other)?;
         if len == 0 {
             return Err(std::io::Error::other("empty file"));
         }
         // SAFETY: a fresh private read-only mapping at an address the kernel
-        // picks; nothing else refers to it. APKs are replaced by rename on
-        // (re)install, never rewritten in place, so the bytes don't change
+        // picks; nothing else refers to it. APKs and translated jars are replaced
+        // by rename, never rewritten in place, so the bytes don't change
         // under the mapping (the old inode stays alive while mapped).
         let base = unsafe {
             libc::mmap(
@@ -417,7 +417,7 @@ impl Drop for Mapping {
 
 /// A shared [`Mapping`], as `Cursor` reads it.
 #[derive(Clone)]
-struct Mapped(Arc<Mapping>);
+pub(super) struct Mapped(pub(super) Arc<Mapping>);
 
 impl AsRef<[u8]> for Mapped {
     fn as_ref(&self) -> &[u8] {

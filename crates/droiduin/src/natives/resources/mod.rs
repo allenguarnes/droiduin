@@ -1,5 +1,6 @@
 //! Natives of `android.content.res.AssetManager` (resource table, themes,
-//! attribute resolution) and `XmlBlock.Parser` (in [`xml`]).
+//! attribute resolution), `XmlBlock.Parser` (in [`xml`]) and `dalvik.system.ClassJar`
+//! (in [`class_jar`]: a class loader's jar, mapped like an APK).
 //!
 //! Handles: an AssetManager is an `Arc<Assets>` (`Arc::into_raw`), a theme a
 //! `Box<ThemeHandle>` that keeps its AssetManager alive, an XML parser a
@@ -10,6 +11,7 @@
 //! as one `byte[]`, filled straight from the zip reader.
 
 mod assets;
+mod class_jar;
 mod palette;
 mod style;
 mod xml;
@@ -62,6 +64,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         Err(jni::errors::Error::JavaException) => return env.exception_clear(),
         Err(e) => return Err(e),
     }
+    class_jar::register(env)?;
     macro_rules! m {
         ($name:literal, $sig:literal, $f:expr) => {
             NativeMethod {

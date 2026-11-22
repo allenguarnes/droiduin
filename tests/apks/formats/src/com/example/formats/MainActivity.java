@@ -6,6 +6,7 @@ import android.text.format.Formatter;
 import android.util.Log;
 import android.util.Xml;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.StringReader;
 import java.io.StringWriter;
@@ -17,6 +18,8 @@ import org.json.JSONStringer;
 import org.xml.sax.Attributes;
 import org.xml.sax.InputSource;
 import org.xml.sax.helpers.DefaultHandler;
+import org.xmlpull.v1.XmlPullParser;
+import org.xmlpull.v1.XmlPullParserException;
 import org.xmlpull.v1.XmlPullParserFactory;
 import org.xmlpull.v1.XmlSerializer;
 import org.xmlpull.v1.sax2.Driver;
@@ -32,6 +35,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         sax();
+        pull();
         json();
         xml();
         formatter();
@@ -181,6 +185,122 @@ public class MainActivity extends Activity {
             events.append(' ').append(e);
         }
         Log.d(TAG, "sax" + events);
+    }
+
+    // ---- XmlPullParser edge cases ----
+
+    private static final String PULL_DOC = "<?xml version='1.0' standalone='yes'?>\r\n"
+            + "<!DOCTYPE r [<!ENTITY e \"E\">]>\n"
+            + "<r xmlns='urn:d' xmlns:p='urn:p' p:a='1&#x41;' b='x\ny\tz'><!--c--><?pi d?>"
+            + "t&e;<![CDATA[<c>]]>&lt;<p:i/><j></j><k> s </k></r>";
+
+    private void pull() {
+        StringBuilder sb = new StringBuilder("pull");
+        try {
+            // nextToken: every token, namespaces off.
+            XmlPullParser p = XmlPullParserFactory.newInstance().newPullParser();
+            p.setInput(new StringReader(PULL_DOC));
+            sb.append(" tokens=");
+            for (int t; (t = p.nextToken()) != XmlPullParser.END_DOCUMENT; ) {
+                sb.append(XmlPullParser.TYPES[t], 0, 3);
+                if (t == XmlPullParser.START_TAG || t == XmlPullParser.END_TAG
+                        || t == XmlPullParser.ENTITY_REF) {
+                    sb.append('(').append(p.getName()).append(')');
+                } else {
+                    sb.append('[').append(p.getText().replace("\n", "|")).append(']');
+                }
+                if (t == XmlPullParser.START_TAG && p.getName().equals("r")) {
+                    sb.append(p.getAttributeCount()).append('@').append(p.getLineNumber())
+                            .append(':').append(p.getColumnNumber());
+                }
+            }
+            sb.append(" ver=").append(p.getProperty(
+                    "http://xmlpull.org/v1/doc/properties.html#xmldecl-version"));
+            // next: merged text, namespaces on.
+            p = Xml.newPullParser();
+            p.setInput(new StringReader(PULL_DOC));
+            sb.append(" next=");
+            for (int t; (t = p.next()) != XmlPullParser.END_DOCUMENT; ) {
+                if (t == XmlPullParser.START_TAG) {
+                    sb.append('<').append(p.getNamespace()).append('|').append(p.getPrefix())
+                            .append(':').append(p.getName()).append(" d").append(p.getDepth())
+                            .append(" ns").append(p.getNamespaceCount(p.getDepth()))
+                            .append(p.isEmptyElementTag() ? " empty" : "");
+                    for (int i = 0; i < p.getAttributeCount(); i++) {
+                        sb.append(' ').append(p.getAttributeNamespace(i)).append('|')
+                                .append(p.getAttributeName(i)).append('=')
+                                .append(p.getAttributeValue(i).replace("\t", "\\t"));
+                    }
+                    sb.append('>');
+                    if (p.getName().equals("k")) {
+                        sb.append("nextText[").append(p.nextText()).append(']');
+                    }
+                } else if (t == XmlPullParser.END_TAG) {
+                    sb.append("</").append(p.getName()).append('>');
+                } else {
+                    sb.append('[').append(p.getText()).append(']');
+                }
+            }
+            sb.append(" a=").append(attr(PULL_DOC, "urn:p", "a")).append(',')
+                    .append(attr(PULL_DOC, null, "b").replace("\t", "\\t"));
+        } catch (Exception e) {
+            sb.append(' ').append(e);
+        }
+        try {
+            // Encodings: UTF-16LE with a byte order mark, ISO-8859-1 from the declaration.
+            XmlPullParser p = Xml.newPullParser();
+            p.setInput(new ByteArrayInputStream("\ufeff<r>\u00e9\u4e2d</r>".getBytes("UTF-16LE")),
+                    null);
+            p.next();
+            sb.append(" enc=").append(p.getInputEncoding()).append(':').append(p.nextText());
+            p.setInput(new ByteArrayInputStream(
+                    "<?xml version='1.0' encoding='ISO-8859-1'?><r>\u00e9</r>".getBytes("ISO-8859-1")),
+                    null);
+            p.next();
+            sb.append(',').append(p.getInputEncoding()).append(':').append(p.nextText());
+            p.setInput(new ByteArrayInputStream("<r>\u00e9</r>".getBytes("UTF-8")), "UTF-8");
+            p.nextTag();
+            sb.append(',').append(p.getInputEncoding()).append(':').append(p.nextText());
+        } catch (Exception e) {
+            sb.append(' ').append(e);
+        }
+        // Errors, then relaxed mode.
+        sb.append(" err=").append(error("<r><a></b></r>")).append(',').append(error("<r>&x;</r>"))
+                .append(',').append(error("<r a=1/>")).append(',').append(error("<r><p:x/></r>"))
+                .append(',').append(error("<r></r>x"));
+        try {
+            XmlPullParser p = Xml.newPullParser();
+            p.setFeature(Xml.FEATURE_RELAXED, true);
+            p.setInput(new StringReader("<r a=v>&x; &amp;</r>"));
+            p.next();
+            sb.append(" relaxed=").append(p.getAttributeValue(null, "a")).append(':')
+                    .append(p.nextText());
+        } catch (Exception e) {
+            sb.append(' ').append(e);
+        }
+        Log.d(TAG, sb.toString());
+    }
+
+    private static String attr(String doc, String ns, String name) throws Exception {
+        XmlPullParser p = Xml.newPullParser();
+        p.setInput(new StringReader(doc));
+        p.nextTag();
+        return p.getAttributeValue(ns, name);
+    }
+
+    /** Where parsing {@code doc} fails (line:column), or "none". */
+    private static String error(String doc) {
+        try {
+            XmlPullParser p = Xml.newPullParser();
+            p.setInput(new StringReader(doc));
+            while (p.next() != XmlPullParser.END_DOCUMENT) {
+            }
+            return "none";
+        } catch (XmlPullParserException e) {
+            return e.getLineNumber() + ":" + e.getColumnNumber();
+        } catch (Exception e) {
+            return e.toString();
+        }
     }
 
     // ---- org.json ----
