@@ -594,13 +594,23 @@ unsafe extern "C" fn on_dev_tools_method_result(
 ) {
     release!(browser);
     let v = view(this);
+    let text = if result.is_null() {
+        &[][..]
+    } else {
+        // SAFETY: CEF passes `size` bytes of UTF-8 JSON.
+        unsafe { std::slice::from_raw_parts(result.cast::<u8>(), size) }
+    };
+    let text = String::from_utf8_lossy(text);
     let Some(id) = v.evaluations.lock().unwrap().remove(&message_id) else {
+        // The other methods (settings, cache, history, freezing) are experimental or
+        // version-specific: a Chromium update may drop or change them, so say so.
+        if success == 0 {
+            eprintln!("webview: DevTools call {message_id} failed: {text}");
+        }
         return;
     };
-    let json = if success != 0 && !result.is_null() {
-        // SAFETY: CEF passes `size` bytes of UTF-8 JSON.
-        let text = unsafe { std::slice::from_raw_parts(result.cast::<u8>(), size) };
-        devtools::evaluated_value(&String::from_utf8_lossy(text))
+    let json = if success != 0 {
+        devtools::evaluated_value(&text)
     } else {
         "null".into()
     };
