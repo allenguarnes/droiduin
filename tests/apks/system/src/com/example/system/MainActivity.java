@@ -94,6 +94,7 @@ public class MainActivity extends Activity {
         display();
         settingsIntents();
         ringtones();
+        storage();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
@@ -420,6 +421,44 @@ public class MainActivity extends Activity {
                 android.media.RingtoneManager.TYPE_RINGTONE, null);
         sb.append(" silent=").append(android.media.RingtoneManager.getActualDefaultRingtoneUri(
                 this, android.media.RingtoneManager.TYPE_RINGTONE));
+        Log.d(TAG, sb.toString());
+    }
+
+    /** One primary volume: the emulated external storage, always mounted. */
+    private void storage() {
+        StringBuilder sb = new StringBuilder("storage");
+        android.os.storage.StorageManager sm = (android.os.storage.StorageManager)
+                getSystemService(STORAGE_SERVICE);
+        java.util.List<android.os.storage.StorageVolume> volumes = sm.getStorageVolumes();
+        android.os.storage.StorageVolume v = sm.getPrimaryStorageVolume();
+        java.io.File ext = android.os.Environment.getExternalStorageDirectory();
+        sb.append(" same=").append(sm == getSystemService(android.os.storage.StorageManager.class))
+                .append(" volumes=").append(volumes.size())
+                .append(" primary=").append(volumes.get(0).equals(v))
+                .append(" dir=").append(v.getDirectory().equals(ext))
+                .append(" desc=").append(v.getDescription(this))
+                .append(" uuid=").append(v.getUuid())
+                .append(" flags=").append(v.isPrimary()).append(',').append(v.isEmulated())
+                .append(',').append(v.isRemovable())
+                .append(" state=").append(v.getState())
+                .append(" ofFile=").append(v.equals(sm.getStorageVolume(new java.io.File(ext, "a/b"))))
+                .append(',').append(sm.getStorageVolume(getFilesDir()));
+        android.content.Intent tree = v.createOpenDocumentTreeIntent();
+        sb.append(" tree=").append(tree.getAction()).append(' ')
+                .append((Object) tree.getParcelableExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI));
+        try {
+            java.util.UUID uuid = sm.getUuidForPath(getFilesDir());
+            long free = sm.getAllocatableBytes(uuid);
+            sb.append(" pathUuid=").append(uuid.equals(android.os.storage.StorageManager.UUID_DEFAULT))
+                    .append(" free=").append(free > 0)
+                    .append(" quota=").append(sm.getCacheQuotaBytes(uuid) > 0)
+                    .append(" alloc=").append(sm.isAllocationSupported(new java.io.FileDescriptor()));
+        } catch (java.io.IOException e) {
+            sb.append(" io=").append(e);
+        }
+        sb.append(" env=").append(android.os.Environment.getStorageState(ext)).append(',')
+                .append(android.os.Environment.isExternalStorageManager()).append(',')
+                .append(android.os.Environment.isExternalStorageEmulated());
         Log.d(TAG, sb.toString());
     }
 

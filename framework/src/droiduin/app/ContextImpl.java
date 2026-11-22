@@ -637,6 +637,8 @@ public final class ContextImpl extends Context {
                 android.content.pm.LauncherApps::new);
         service(DISPLAY_SERVICE, android.hardware.display.DisplayManager.class, true,
                 android.hardware.display.DisplayManager::new);
+        service(STORAGE_SERVICE, android.os.storage.StorageManager.class, false,
+                c -> android.os.storage.StorageManager.get());
     }
 
     /** This context's per-context services, made on first use. */
