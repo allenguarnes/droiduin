@@ -56,6 +56,8 @@ pub enum Event {
     },
     /// Keyboard focus changed (Android `onWindowFocusChanged`).
     Focus { window: WindowId, focused: bool },
+    /// Another client set the selection (clipboard); read it through a `Selection`.
+    Selection,
     /// Key repeat settings of the seat (`wl_keyboard.repeat_info`); the framework synthesizes
     /// repeats. `rate` 0 disables repeat.
     RepeatInfo { rate: u32, delay_ms: u32 },

@@ -280,6 +280,7 @@ impl SeatHandler for State {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        self.clipboard.add_seat(qh, &seat);
         // A failed capability bind leaves that input absent; the window still works.
         match capability {
             Capability::Keyboard if self.keyboard.is_none() => {

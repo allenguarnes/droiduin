@@ -12,6 +12,9 @@
 //! window here: it has its own id, size, scale, frame callbacks and render-thread state, and
 //! input is reported surface-local.
 //!
+//! The seat's clipboard (`wl_data_device` selection) is in `clipboard`: set on the main
+//! thread, read from any thread through a [`Selection`] handle.
+//!
 //! The caller owns the event loop: register [`Display::fd`] with epoll, call [`Display::flush`]
 //! before sleeping and [`Display::dispatch`] when the fd is readable, then drain
 //! [`Display::next_event`]. Nothing here blocks.
@@ -23,6 +26,7 @@
 //! names a surface's scale once it is mapped, so the first configure assumes the largest output
 //! scale (`metrics::initial_scale_120`). See `metrics` for the density formula.
 
+mod clipboard;
 pub mod demo;
 mod event;
 mod input;
@@ -39,6 +43,7 @@ use std::{
 use skia_safe::{Canvas, Picture, PictureRecorder, Rect};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
+    data_device_manager::DataDeviceManagerState,
     delegate_dispatch2, delegate_registry,
     dispatch2::Dispatch2,
     output::{OutputHandler, OutputState},
@@ -68,6 +73,7 @@ use wayland_client::{
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_surface::WlSurface, wl_touch},
 };
 
+pub use clipboard::{Selection, SelectionState};
 pub use event::{Event, PointerKind, TouchKind, WindowId};
 pub use metrics::WindowSize;
 use metrics::{SCALE_DENOM, dp_to_logical, initial_scale_120, user_factor};
@@ -106,8 +112,10 @@ struct State {
     modifiers: Modifiers,
     /// Active touch points: id, window, last position in px.
     touches: Vec<(i32, WindowId, f32, f32)>,
-    /// Serial of the latest button, key or touch press: popup grabs need one.
+    /// Serial of the latest button, key or touch press: popup grabs and the selection need
+    /// one.
     input_serial: u32,
+    clipboard: clipboard::Clipboard,
 }
 
 struct Win {
@@ -148,6 +156,7 @@ impl Display {
             list.iter()
                 .any(|g| g.interface == "zwp_linux_dmabuf_v1" || g.interface == "wl_drm")
         });
+        let data_devices = DataDeviceManagerState::bind(&globals, &qh).ok();
         let state = State {
             registry: RegistryState::new(&globals),
             seat: SeatState::new(&globals, &qh),
@@ -166,6 +175,7 @@ impl Display {
             modifiers: Modifiers::default(),
             touches: Vec::with_capacity(10),
             input_serial: 0,
+            clipboard: clipboard::Clipboard::new(data_devices, &conn),
         };
         let renderer = Renderer::spawn(&conn, state.shm.wl_shm(), &qh, gpu_buffers);
         Ok(Display {
@@ -335,6 +345,25 @@ impl Display {
             ms(s.max),
             s.first_frame.map_or(f64::NAN, ms)
         );
+    }
+
+    /// A handle for reading the selection from any thread.
+    pub fn selection(&self) -> Selection {
+        self.state.clipboard.selection()
+    }
+
+    /// Makes `text` (and `html`) the selection, as of the latest input press. Fails without
+    /// a seat or `wl_data_device_manager`.
+    pub fn set_selection(&mut self, text: String, html: Option<String>) -> io::Result<()> {
+        let qh = self.queue.handle();
+        let s = &mut self.state;
+        s.clipboard.set(&qh, s.input_serial, text, html)
+    }
+
+    /// Withdraws the selection if this process owns it.
+    pub fn clear_selection(&mut self) {
+        let s = &mut self.state;
+        s.clipboard.clear(s.input_serial);
     }
 
     /// Hands the frame from [`Self::begin_frame`] to the render thread with `damage` (px rects

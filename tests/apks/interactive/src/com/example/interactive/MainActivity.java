@@ -1,13 +1,24 @@
 package com.example.interactive;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.os.Bundle;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
+import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** Manual input check: the Button counts clicks; key presses are echoed. */
+/**
+ * Manual input check: the Button counts clicks; key presses are echoed. With the system
+ * property {@code interactive.clipboard} set, a focused EditText is added and clipboard
+ * changes and the EditText's text are logged (tag {@code Clip}).
+ */
 public class MainActivity extends Activity {
     private TextView status;
     private int clicks;
@@ -26,6 +37,38 @@ public class MainActivity extends Activity {
                 Log.d("Input", "click " + clicks);
             }
         });
+        if (System.getProperty("interactive.clipboard") != null) {
+            addClipboardCheck();
+        }
+    }
+
+    private void addClipboardCheck() {
+        final ClipboardManager cm =
+                (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        cm.addPrimaryClipChangedListener(new ClipboardManager.OnPrimaryClipChangedListener() {
+            @Override
+            public void onPrimaryClipChanged() {
+                ClipData clip = cm.getPrimaryClip();
+                Log.d("Clip", "changed " + (clip == null ? "(none)"
+                        : clip.getItemAt(0).coerceToText(MainActivity.this)));
+            }
+        });
+        EditText edit = new EditText(this);
+        edit.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                Log.d("Clip", "text " + s);
+            }
+        });
+        ((LinearLayout) status.getParent()).addView(edit, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        edit.requestFocus();
     }
 
     @Override

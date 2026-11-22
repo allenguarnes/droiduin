@@ -60,6 +60,10 @@ pub enum Step {
         rgb: [u8; 3],
         tol: u8,
     },
+    /// Sets cage's selection (clipboard) to the text, as another client.
+    ClipboardSet(String),
+    /// Waits up to the ms for cage's selection to be the text.
+    ExpectClipboard(String, u64),
 }
 
 /// A parsed step and the 1-based line it came from (for error messages).
@@ -150,6 +154,19 @@ fn parse_step(w: &[String]) -> Result<Step, String> {
             Step::Type(args.first().cloned().ok_or("missing text")?),
         ),
         "wait" => (1, 1, Step::Wait(ms(0, None)?)),
+        "clipboard-set" => (
+            1,
+            1,
+            Step::ClipboardSet(args.first().cloned().ok_or("missing text")?),
+        ),
+        "expect-clipboard" => (
+            1,
+            2,
+            Step::ExpectClipboard(
+                args.first().cloned().ok_or("missing text")?,
+                ms(1, Some(5_000))?,
+            ),
+        ),
         "resize" => (2, 2, Step::Resize(n(0)?, n(1)?)),
         "scale" => (
             1,
@@ -279,9 +296,11 @@ mod tests {
             wait-exit
             screenshot out/a.png
             expect-pixel 640 360 #1a2B3c 4
+            clipboard-set "from host"
+            expect-clipboard copied 2000
         "##;
         let lines = parse(src).unwrap();
-        assert_eq!(lines.len(), 18);
+        assert_eq!(lines.len(), 20);
         assert_eq!(lines[0].number, 3);
         assert!(matches!(lines[2].step, Step::Click(3, 4, Button::Right)));
         assert!(matches!(lines[5].step, Step::Drag { ms: 200, .. }));
@@ -300,12 +319,18 @@ mod tests {
                 ..
             }
         ));
+        assert!(matches!(&lines[18].step, Step::ClipboardSet(t) if t == "from host"));
+        assert!(matches!(&lines[19].step, Step::ExpectClipboard(t, 2000) if t == "copied"));
     }
 
     #[test]
     fn defaults() {
         assert!(matches!(one("click 1 2"), Step::Click(1, 2, Button::Left)));
         assert!(matches!(one("wait-log x"), Step::WaitLog(_, 10_000)));
+        assert!(matches!(
+            one("expect-clipboard x"),
+            Step::ExpectClipboard(_, 5_000)
+        ));
         assert!(matches!(
             one("expect-pixel 1 2 #ffffff"),
             Step::ExpectPixel { tol: 0, .. }
@@ -329,6 +354,8 @@ mod tests {
             "wait-log \"(\"",
             "expect-pixel 1 2 fff",
             "expect-pixel 1 2 #ffffff 300",
+            "clipboard-set",
+            "expect-clipboard x y",
         ] {
             assert!(parse(bad).is_err(), "accepted: {bad}");
         }

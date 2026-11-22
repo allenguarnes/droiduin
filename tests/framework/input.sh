@@ -4,6 +4,7 @@
 # and checks the app's log: two Button clicks, three gap-free taps, typed keys, BackSpace, key
 # repeat from a held key, the Button background (resting and hovered) in screenshots, and Escape
 # (BACK) finishing the Activity so the app and cage exit 0 with no message sent to the quit Looper.
+# A second run checks the clipboard against cage's Wayland selection (see the phase below).
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -89,4 +90,43 @@ if grep -q 'dead thread' "$log"; then
 fi
 
 repeats=$(grep -c '^D/Input: key KEYCODE_A repeat=[1-9]' "$log")
-echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit)"
+
+# Clipboard through cage's Wayland selection: the app (with a focused EditText) copies with
+# Ctrl+A, Ctrl+C and wl-inject, as a second client, reads it; then wl-inject sets the
+# selection, the app's change listener sees it (getPrimaryClip reads it from wl-inject) and
+# Ctrl+V pastes it.
+clog=$root/clipboard.log
+cat > "$root/clip-steps" <<'EOF'
+wait-log "^I/Window: First frame on screen" 30000
+type "copy me"
+wait-log "^D/Clip: text copy me$"
+keydown Control_L
+key a
+key c
+keyup Control_L
+wait-log "^D/Clip: changed copy me$"
+expect-clipboard "copy me"
+clipboard-set "from host"
+wait-log "^D/Clip: changed from host$"
+keydown Control_L
+key a
+key v
+keyup Control_L
+wait-log "^D/Clip: text from host$"
+key Escape
+wait-exit 10000
+EOF
+target/debug/wl-inject --log "$clog" --script "$root/clip-steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dinteractive.clipboard=1 \
+    tests/apks/interactive/build/interactive.apk || {
+    echo "FAIL: clipboard phase failed; app log:" >&2
+    grep -v '\[INFO\]' "$clog" >&2 || true
+    exit 1
+}
+if grep -q 'dead thread' "$clog"; then
+    echo "FAIL: a message was sent to the quit main Looper; app log:" >&2
+    grep -v '\[INFO\]' "$clog" >&2
+    exit 1
+fi
+echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways)"

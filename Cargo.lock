@@ -8224,6 +8224,7 @@ dependencies = [
  "regex",
  "rustix",
  "wayland-client",
+ "wayland-protocols",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
  "xkbcommon",

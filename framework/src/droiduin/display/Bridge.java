@@ -240,6 +240,11 @@ final class Bridge {
         sRepeatDelayMs = delayMs;
     }
 
+    /** Another client set the selection (clipboard). */
+    private static void onSelection() {
+        Clipboard.hostChanged();
+    }
+
     private static native boolean nConnect(android.os.MessageQueue queue);
 
     private static native void nDisconnect();

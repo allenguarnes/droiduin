@@ -9,7 +9,8 @@
 //! Frames arrive as `Box<Picture>` handles from `DisplayList.recordPicture` (`nSubmit`).
 //! Sub-windows (dialogs, popups) are opened, moved and destroyed through `nCreateDialog`,
 //! `nCreatePopup`, `nReposition`, `nResize` and `nDestroy`; their events use the same upcalls,
-//! plus `onPosition` for where the compositor placed a popup.
+//! plus `onPosition` for where the compositor placed a popup, and `onSelection` when another
+//! client set the clipboard.
 
 use std::{cell::RefCell, ffi::c_void, os::fd::AsRawFd};
 
@@ -21,7 +22,7 @@ use jni::{
 };
 use skia_safe::Picture;
 
-use super::message_queue::event_loop;
+use super::{clipboard, message_queue::event_loop};
 use crate::display::{Display, Event, Placement, PointerKind, TouchKind};
 
 const BRIDGE: &str = "droiduin/display/Bridge";
@@ -64,6 +65,7 @@ struct Upcalls {
     touch: JStaticMethodID,
     key: JStaticMethodID,
     repeat: JStaticMethodID,
+    selection: JStaticMethodID,
 }
 
 fn i(v: impl TryInto<i32>) -> jvalue {
@@ -92,6 +94,7 @@ impl Upcalls {
             touch: id("onTouch", "(IIIFF)V")?,
             key: id("onKey", "(IZIIII)V")?,
             repeat: id("onRepeatInfo", "(II)V")?,
+            selection: id("onSelection", "()V")?,
             class: env.new_global_ref(class)?,
         })
     }
@@ -217,6 +220,7 @@ impl Upcalls {
             Event::RepeatInfo { rate, delay_ms } => {
                 self.call(env, self.repeat, &[i(rate), i(delay_ms)])
             }
+            Event::Selection => self.call(env, self.selection, &[]),
         }
     }
 }
@@ -338,6 +342,7 @@ fn pump(env: &mut JNIEnv, read: bool) {
         eprintln!("E/droiduin: Wayland connection lost: {e}");
         if let Some(c) = CONN.take() {
             c.unwatch();
+            clipboard::attach(None);
         }
         // Window -1: every window is gone.
         up.call(env, up.close, &[i(-1)]);
@@ -434,6 +439,7 @@ extern "system" fn connect(mut env: JNIEnv, class: JClass, queue: JObject) -> jb
     // leaves our events queued until the next wake. Wake the Looper from the render thread
     // if frames ever stall.
     lp.set_before_wait(Some(Box::new(|env, _| pump(env, false))));
+    clipboard::attach(Some(display.selection()));
     CONN.set(Some(Conn {
         display,
         up,
@@ -446,6 +452,7 @@ extern "system" fn connect(mut env: JNIEnv, class: JClass, queue: JObject) -> jb
 extern "system" fn disconnect(_: JNIEnv, _: JClass) {
     if let Some(c) = CONN.take() {
         c.unwatch();
+        clipboard::attach(None);
         c.display.log_render_stats();
     }
 }
@@ -592,8 +599,9 @@ extern "system" fn destroy(_: JNIEnv, _: JClass, id: jint) {
     });
 }
 
-/// Runs `f` on the connected display; `None` (logged) when there is none or `f` fails.
-fn with_display<T>(f: impl FnOnce(&mut Display) -> std::io::Result<T>) -> Option<T> {
+/// Runs `f` on the calling (main) thread's display; `None` (logged) when there is none or
+/// `f` fails.
+pub(super) fn with_display<T>(f: impl FnOnce(&mut Display) -> std::io::Result<T>) -> Option<T> {
     CONN.with_borrow_mut(|c| {
         let c = c.as_mut()?;
         f(&mut c.display)

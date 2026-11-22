@@ -1,7 +1,9 @@
 //! The Wayland client side: binds cage's globals, configures the output,
 //! waits for the app's toplevel, and injects input through
 //! `zwlr_virtual_pointer_v1` / `zwp_virtual_keyboard_v1`. Screenshots use
-//! `zwlr_screencopy_v1` into a `wl_shm` buffer.
+//! `zwlr_screencopy_v1` into a `wl_shm` buffer. Clipboard steps are in `clipboard`.
+
+mod clipboard;
 
 use std::fs::File;
 use std::io::Write;
@@ -82,6 +84,8 @@ pub struct Session {
     keymap: Keymap,
     start: Instant,
     output_manager: ZwlrOutputManagerV1,
+    /// The clipboard globals, or why cage lacks them (reported when a step needs them).
+    clip: Result<clipboard::Clip, String>,
 }
 
 #[derive(Default)]
@@ -93,6 +97,7 @@ struct State {
     output_serial: Option<u32>,
     config_ok: Option<bool>,
     frame: FrameState,
+    clip: clipboard::ClipState,
 }
 
 #[derive(Default)]
@@ -146,6 +151,7 @@ impl Session {
         let keyboard = keyboards.create_virtual_keyboard(&seat, &qh, ());
         let keymap = Keymap::us()?;
         upload_keymap(&keyboard, &keymap)?;
+        let clip = clipboard::Clip::bind(&globals, &qh, &seat);
 
         let mut s = Session {
             cage,
@@ -160,6 +166,7 @@ impl Session {
             keymap,
             start: Instant::now(),
             output_manager,
+            clip,
         };
         s.queue.roundtrip(&mut s.state).map_err(wl_err)?;
         if size.is_some() || scale.is_some() {

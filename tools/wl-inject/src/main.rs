@@ -1,6 +1,6 @@
 //! wl-inject: a development tool (never shipped) that runs an app inside a
 //! headless `cage` compositor and drives it with real Wayland pointer and
-//! keyboard input and screenshots, for end-to-end input tests.
+//! keyboard input, screenshots and clipboard access, for end-to-end input tests.
 //!
 //! It only ever talks to the cage it spawned; see `cage.rs`.
 //!
@@ -193,6 +193,8 @@ fn run_step(s: &mut Session, step: &Step, log: Option<&Path>) -> Result<(), Stri
             let img = s.capture()?;
             write_png(path, &img).map_err(|e| format!("{}: {e}", path.display()))?;
         }
+        Step::ClipboardSet(text) => s.clipboard_set(text)?,
+        Step::ExpectClipboard(text, ms) => s.expect_clipboard(text, *ms)?,
         Step::ExpectPixel { x, y, rgb, tol } => {
             let img = s.capture()?;
             let got = img.pixel(*x, *y).ok_or("pixel outside the output")?;
