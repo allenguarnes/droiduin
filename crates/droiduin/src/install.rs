@@ -1,4 +1,4 @@
-//! `droiduin install|uninstall|list`: installed apps in the prefix and on the desktop.
+//! `droiduin install|uninstall|list|clear-data`: installed apps in the prefix and on the desktop.
 //!
 //! Installing copies the APK to `data/app/<pkg>/base.apk`, translates it there (in the one
 //! JVM of the process, which then also renders the icons through the framework), creates
@@ -85,13 +85,7 @@ pub fn install(args: &[String]) -> Result<()> {
     let mut env = vm.get_env()?;
     let (label, icon_source) = export_icons(&mut env, &manifest, &base, &legacy, &icons)?;
 
-    let mut exec = Vec::new();
-    if let Some(root) = env::var_os("DROIDUIN_ROOT").filter(|r| !r.is_empty()) {
-        exec.push("env".to_owned());
-        let root = std::path::absolute(root)?;
-        exec.push(format!("DROIDUIN_ROOT={}", root.display()));
-    }
-    exec.push(env::current_exe()?.display().to_string());
+    let mut exec = desktop::launcher(&env::current_exe()?)?;
     exec.push("run".to_owned());
     if vm_args.framework.is_some() {
         exec.push("--framework".to_owned());
@@ -155,6 +149,25 @@ pub fn uninstall(args: &[String]) -> Result<()> {
         remove_dir(&prefix.data_dir(package))?;
     }
     println!("Uninstalled {package}");
+    Ok(())
+}
+
+pub fn clear_data(args: &[String]) -> Result<()> {
+    let [package] = args else {
+        return Err(USAGE.into());
+    };
+    if !manifest::is_valid_package(package) {
+        return Err(format!("invalid package name {package:?}").into());
+    }
+    let prefix = Prefix::from_env()?;
+    if !packages::read(&prefix.packages_list())?
+        .iter()
+        .any(|p| &p.name == package)
+    {
+        return Err(format!("{package}: not installed").into());
+    }
+    prefix.clear_data(package)?;
+    println!("Cleared data of {package}");
     Ok(())
 }
 

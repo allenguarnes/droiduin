@@ -1,0 +1,151 @@
+//! `droiduin setup`: installs Droiduin itself into the prefix. This binary goes to
+//! `bin/droiduin`; framework.jar, framework-res.apk and fonts/ go to `system/framework/`,
+//! where `run` and `install` look when no `--framework` is given. When a `droiduin-hub`
+//! binary sits next to this one, it goes to `bin/droiduin-hub` with a desktop entry.
+//!
+//! The framework comes from `--framework <dir>`, else `../framework` beside this binary
+//! (`target/framework` for a cargo build). Every file is written under a temporary name and
+//! renamed, so running setup again replaces an install in place.
+
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+};
+
+use prefix::Prefix;
+
+use crate::{Result, USAGE, desktop};
+
+const HUB_ENTRY: &str = include_str!("../../hub/droiduin-hub.desktop");
+
+pub fn run(args: &[String]) -> Result<()> {
+    let exe = env::current_exe()?;
+    let exe_dir = exe.parent().ok_or("the droiduin binary has no directory")?;
+    let source = std::path::absolute(match args {
+        [] => exe_dir.join("../framework"),
+        [flag, dir] if flag == "--framework" => PathBuf::from(dir),
+        _ => return Err(USAGE.into()),
+    })?;
+    for name in ["framework.jar", "framework-res.apk"] {
+        if !source.join(name).is_file() {
+            return Err(format!(
+                "{} not found: build the framework (framework/build.sh, framework/res/build.sh) \
+                 or pass --framework <dir>",
+                source.join(name).display()
+            )
+            .into());
+        }
+    }
+
+    let prefix = Prefix::from_env()?;
+    let (bin, framework) = (prefix.bin_dir(), prefix.system_framework());
+    fs::create_dir_all(&bin)?;
+    fs::create_dir_all(&framework)?;
+    let mut installed = vec![copy_file(&exe, &bin.join("droiduin"))?];
+    for name in ["framework.jar", "framework-res.apk"] {
+        installed.push(copy_file(&source.join(name), &framework.join(name))?);
+    }
+    let fonts = source.join("fonts");
+    if fonts.is_dir() {
+        installed.push(copy_dir(&fonts, &framework.join("fonts"))?);
+    } else {
+        eprintln!(
+            "droiduin: {} not found (framework/fonts/build.sh): apps use the system fonts",
+            fonts.display()
+        );
+    }
+
+    let hub = exe_dir.join("droiduin-hub");
+    if hub.is_file() {
+        let installed_hub = copy_file(&hub, &bin.join("droiduin-hub"))?;
+        let data_home = desktop::data_home()?;
+        let entry = data_home.join("applications/droiduin-hub.desktop");
+        desktop::write_entry(&entry, &hub_entry(&desktop::launcher(&installed_hub)?))?;
+        desktop::refresh(&data_home);
+        installed.extend([installed_hub, entry]);
+    }
+
+    for path in &installed {
+        println!("Installed {}", path.display());
+    }
+    let on_path = env::var_os("PATH").is_some_and(|p| env::split_paths(&p).any(|d| d == bin));
+    if !on_path {
+        println!(
+            "Add {} to PATH to run droiduin from a shell.",
+            bin.display()
+        );
+    }
+    Ok(())
+}
+
+/// The hub's desktop entry with `Exec` set to `exec` (the installed binary, so the entry works
+/// whether or not `bin/` is on `PATH`).
+fn hub_entry(exec: &[String]) -> String {
+    let mut out = String::with_capacity(HUB_ENTRY.len() + 64);
+    for line in HUB_ENTRY.lines() {
+        if line.starts_with("Exec=") {
+            out.push_str("Exec=");
+            desktop::exec_value(exec, &mut out);
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Copies `src` to `dst` through `<dst>.tmp` (permissions included). Returns `dst`.
+fn copy_file(src: &Path, dst: &Path) -> Result<PathBuf> {
+    let tmp = tmp_path(dst);
+    fs::copy(src, &tmp).map_err(|e| format!("{}: {e}", src.display()))?;
+    fs::rename(&tmp, dst)?;
+    Ok(dst.to_owned())
+}
+
+/// Replaces the directory `dst` with a copy of the files directly in `src` (built in
+/// `<dst>.tmp`, then swapped in). Returns `dst`.
+fn copy_dir(src: &Path, dst: &Path) -> Result<PathBuf> {
+    let tmp = tmp_path(dst);
+    remove_dir(&tmp)?;
+    fs::create_dir(&tmp)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        // ponytail: flat directories only (fonts/ is); recurse if one ever nests.
+        if entry.file_type()?.is_file() {
+            fs::copy(entry.path(), tmp.join(entry.file_name()))?;
+        }
+    }
+    remove_dir(dst)?;
+    fs::rename(&tmp, dst)?;
+    Ok(dst.to_owned())
+}
+
+fn tmp_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".tmp");
+    path.with_file_name(name)
+}
+
+fn remove_dir(dir: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hub_entry_runs_the_installed_binary() {
+        let entry = hub_entry(&["/p q/bin/droiduin-hub".to_owned()]);
+        assert!(entry.starts_with("[Desktop Entry]\n"), "{entry}");
+        assert!(
+            entry.contains("\nExec=\"/p q/bin/droiduin-hub\"\n"),
+            "{entry}"
+        );
+        assert_eq!(entry.matches("Exec=").count(), 1, "{entry}");
+        assert!(entry.contains("\nIcon=droiduin-hub\n"), "{entry}");
+    }
+}

@@ -1,6 +1,6 @@
-//! Desktop integration of installed apps: a freedesktop `.desktop` entry in
-//! `$XDG_DATA_HOME/applications/` and hicolor theme icons in `$XDG_DATA_HOME/icons/`
-//! (default `~/.local/share`).
+//! Desktop integration of installed apps (and of the hub, see `setup`): a freedesktop
+//! `.desktop` entry in `$XDG_DATA_HOME/applications/` and hicolor theme icons in
+//! `$XDG_DATA_HOME/icons/` (default `~/.local/share`).
 //!
 //! Specs: Desktop Entry Specification 1.5 (value escaping, the `Exec` quoting rules) and the
 //! Icon Theme Specification (`hicolor/<size>x<size>/apps/<name>.png`).
@@ -62,8 +62,7 @@ impl Entry<'_> {
         out.push_str("Name=");
         escape_value(self.label, &mut out);
         out.push_str("\nExec=");
-        let exec: Vec<String> = self.exec.iter().map(|a| quote_arg(a)).collect();
-        escape_value(&exec.join(" "), &mut out);
+        exec_value(self.exec, &mut out);
         out.push_str(&format!(
             "\nIcon={id}\nStartupWMClass={pkg}\nTerminal=false\n",
             id = app_id(self.package),
@@ -106,6 +105,27 @@ fn escape_value(s: &str, out: &mut String) {
     }
 }
 
+/// The start of a launcher command line: `env DROIDUIN_ROOT=<root>` when the prefix is
+/// overridden (desktops do not launch with the shell's environment), then `program`.
+pub fn launcher(program: &Path) -> Result<Vec<String>> {
+    let mut exec = Vec::new();
+    if let Some(root) = env::var_os("DROIDUIN_ROOT").filter(|r| !r.is_empty()) {
+        exec.push("env".to_owned());
+        exec.push(format!(
+            "DROIDUIN_ROOT={}",
+            std::path::absolute(root)?.display()
+        ));
+    }
+    exec.push(program.display().to_string());
+    Ok(exec)
+}
+
+/// The value of an `Exec` key for a command line (program, then arguments, unquoted).
+pub fn exec_value(exec: &[String], out: &mut String) {
+    let exec: Vec<String> = exec.iter().map(|a| quote_arg(a)).collect();
+    escape_value(&exec.join(" "), out);
+}
+
 /// One `Exec` argument: double-quoted if it has reserved characters, with `"`, `` ` ``, `$`
 /// and `\` escaped inside the quotes; `%` doubled either way (field codes).
 fn quote_arg(arg: &str) -> String {
@@ -131,12 +151,17 @@ fn quote_arg(arg: &str) -> String {
 
 /// Writes the entry, then refreshes the desktop database if the tool is installed.
 pub fn install_entry(data_home: &Path, entry: &Entry) -> Result<()> {
-    let path = entry_path(data_home, entry.package);
+    write_entry(&entry_path(data_home, entry.package), &entry.format())?;
+    refresh(data_home);
+    Ok(())
+}
+
+/// Writes `text` to the `.desktop` file `path` (write then rename).
+pub fn write_entry(path: &Path, text: &str) -> Result<()> {
     fs::create_dir_all(path.parent().unwrap())?;
     let tmp = path.with_extension("desktop.tmp");
-    fs::write(&tmp, entry.format())?;
-    fs::rename(&tmp, &path)?;
-    refresh(data_home);
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, path)?;
     Ok(())
 }
 

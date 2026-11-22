@@ -12,6 +12,11 @@
 #     retranslated, the stale CDS archive dropped.
 #  3. uninstall removes the app dir, desktop entry and icons, and the data dir unless
 #     --keep-data.
+#  4. --version; clear-data empties an installed app's data dir; setup (run from a copy of
+#     the binary with a fake droiduin-hub beside it and the framework at ../framework)
+#     installs both binaries, the framework and the hub's desktop entry into a fresh prefix,
+#     twice (then once more from itself, framework in place), and that prefix's droiduin
+#     installs an app without --framework.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -278,4 +283,49 @@ expect_file "$DROIDUIN_ROOT/data/data/com.example.icons/marker"
 [ "$("$droiduin" list)" = "com.example.vectoricon	1.0 (1)	Icon Test" ] ||
     fail "list after uninstall: $("$droiduin" list)"
 
-echo "ok: install (calc, adaptive and vector icons, upgrade, uninstall)"
+# --- 4. --version, clear-data, setup ---------------------------------------------------
+"$droiduin" --version | grep -Eqx 'droiduin [0-9]+\.[0-9]+\.[0-9]+' ||
+    fail "--version: $("$droiduin" --version)"
+[ "$("$droiduin" -V)" = "$("$droiduin" --version)" ] || fail "-V differs from --version"
+
+vdata=$DROIDUIN_ROOT/data/data/com.example.vectoricon
+mkdir -p "$vdata/shared_prefs" && echo x > "$vdata/shared_prefs/p.xml" && echo x > "$vdata/f"
+"$droiduin" clear-data com.example.vectoricon > /dev/null || fail "clear-data"
+[ -d "$vdata" ] && [ -z "$(ls -A "$vdata")" ] || fail "clear-data left: $(ls -A "$vdata")"
+"$droiduin" clear-data com.example.calc > /dev/null 2>&1 && fail "cleared an uninstalled app"
+
+dist=$work/dist
+mkdir -p "$dist/bin"
+cp "$droiduin" "$dist/bin/droiduin"
+printf '#!/bin/sh\necho hub\n' > "$dist/bin/droiduin-hub" && chmod +x "$dist/bin/droiduin-hub"
+ln -s "$PWD/$fw" "$dist/framework"
+DROIDUIN_ROOT=$work/setup
+sfw=$DROIDUIN_ROOT/system/framework
+hub_entry=$XDG_DATA_HOME/applications/droiduin-hub.desktop
+for i in 1 2; do
+    out=$(PATH=/usr/bin:/bin "$dist/bin/droiduin" setup 2>&1) || fail "setup $i: $out"
+    cmp -s "$droiduin" "$DROIDUIN_ROOT/bin/droiduin" || fail "setup $i: bin/droiduin differs"
+    cmp -s "$dist/bin/droiduin-hub" "$DROIDUIN_ROOT/bin/droiduin-hub" || fail "setup $i: hub"
+    [ -x "$DROIDUIN_ROOT/bin/droiduin-hub" ] || fail "setup $i: hub not executable"
+    cmp -s "$fw/framework.jar" "$sfw/framework.jar" || fail "setup $i: framework.jar"
+    cmp -s "$fw/framework-res.apk" "$sfw/framework-res.apk" || fail "setup $i: framework-res.apk"
+    if [ -d "$fw/fonts" ]; then
+        diff -r "$fw/fonts" "$sfw/fonts" > /dev/null || fail "setup $i: fonts"
+    fi
+    grep -qx "Exec=env DROIDUIN_ROOT=$DROIDUIN_ROOT $DROIDUIN_ROOT/bin/droiduin-hub" \
+        "$hub_entry" || fail "setup $i: hub entry: $(cat "$hub_entry")"
+    echo "$out" | grep -q "^Add $DROIDUIN_ROOT/bin to PATH" || fail "setup $i: no PATH hint: $out"
+    [ -z "$(find "$DROIDUIN_ROOT" "$XDG_DATA_HOME/applications" -name '*.tmp')" ] ||
+        fail "setup $i left temporary files"
+done
+if command -v desktop-file-validate > /dev/null; then
+    desktop-file-validate "$hub_entry" || fail "desktop-file-validate hub entry"
+fi
+out=$(PATH="$DROIDUIN_ROOT/bin:/usr/bin:/bin" \
+    "$DROIDUIN_ROOT/bin/droiduin" setup --framework "$sfw" 2>&1) || fail "setup on PATH: $out"
+echo "$out" | grep -q 'to PATH' && fail "PATH hint although bin is on PATH: $out"
+out=$("$DROIDUIN_ROOT/bin/droiduin" install "$calc" 2>&1) || fail "install after setup: $out"
+[ "$("$DROIDUIN_ROOT/bin/droiduin" list)" = "com.example.calc	1.0 (1)	Calculator" ] ||
+    fail "list after setup: $("$DROIDUIN_ROOT/bin/droiduin" list)"
+
+echo "ok: install (calc, adaptive and vector icons, upgrade, uninstall, clear-data, setup)"
