@@ -184,6 +184,27 @@ public final class ContextImpl extends Context {
                 "Android/" + kind + "/" + mPackageName);
     }
 
+    /** {@code base/name}; names with a path separator are rejected, as on Android. */
+    private static File makeFilename(File base, String name) {
+        if (name.indexOf(File.separatorChar) >= 0) {
+            throw new IllegalArgumentException("File " + name + " contains a path separator");
+        }
+        return new File(base, name);
+    }
+
+    /** World-readable/writeable modes throw for apps targeting API 24+, as on Android. */
+    private void checkMode(int mode) {
+        if (getApplicationInfo().targetSdkVersion < android.os.Build.VERSION_CODES.N) {
+            return;
+        }
+        if ((mode & MODE_WORLD_READABLE) != 0) {
+            throw new SecurityException("MODE_WORLD_READABLE no longer supported");
+        }
+        if ((mode & MODE_WORLD_WRITEABLE) != 0) {
+            throw new SecurityException("MODE_WORLD_WRITEABLE no longer supported");
+        }
+    }
+
     /** {@code dir}, created if missing (as Android creates app directories on first use). */
     private static File ensureDir(File dir) {
         if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
@@ -334,8 +355,8 @@ public final class ContextImpl extends Context {
     }
 
     @Override
-    public boolean deleteFile(String p0) {
-        throw new droiduin.NotImplemented("android.content.Context#deleteFile(java.lang.String)");
+    public boolean deleteFile(String name) {
+        return makeFilename(getFilesDir(), name).delete();
     }
 
     @Override
@@ -380,7 +401,8 @@ public final class ContextImpl extends Context {
 
     @Override
     public String[] fileList() {
-        throw new droiduin.NotImplemented("android.content.Context#fileList()");
+        String[] names = getFilesDir().list();
+        return names != null ? names : new String[0];
     }
 
     @Override
@@ -454,8 +476,13 @@ public final class ContextImpl extends Context {
     }
 
     @Override
-    public java.io.File getDir(String p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.Context#getDir(java.lang.String,int)");
+    public java.io.File getDir(String name, int mode) {
+        checkMode(mode);
+        File dir = makeFilename(mDataDir, "app_" + name);
+        if (!dir.exists()) {
+            dir.mkdir();
+        }
+        return dir;
     }
 
     @Override
@@ -486,8 +513,8 @@ public final class ContextImpl extends Context {
     }
 
     @Override
-    public java.io.File getFileStreamPath(String p0) {
-        throw new droiduin.NotImplemented("android.content.Context#getFileStreamPath(java.lang.String)");
+    public java.io.File getFileStreamPath(String name) {
+        return makeFilename(getFilesDir(), name);
     }
 
     @Override
@@ -733,13 +760,16 @@ public final class ContextImpl extends Context {
     }
 
     @Override
-    public java.io.FileInputStream openFileInput(String p0) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.content.Context#openFileInput(java.lang.String)");
+    public java.io.FileInputStream openFileInput(String name) throws java.io.FileNotFoundException {
+        return new java.io.FileInputStream(makeFilename(getFilesDir(), name));
     }
 
+    /** Permission bits from the mode are ignored: the data dir belongs to the user. */
     @Override
-    public java.io.FileOutputStream openFileOutput(String p0, int p1) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.content.Context#openFileOutput(java.lang.String,int)");
+    public java.io.FileOutputStream openFileOutput(String name, int mode) throws java.io.FileNotFoundException {
+        checkMode(mode);
+        return new java.io.FileOutputStream(makeFilename(getFilesDir(), name),
+                (mode & MODE_APPEND) != 0);
     }
 
     @Override

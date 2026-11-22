@@ -213,6 +213,7 @@ public class MainActivity extends Activity {
         canvasBatch();
         longColors();
         telephony();
+        files();
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
 
@@ -1248,6 +1249,67 @@ public class MainActivity extends Activity {
                 + android.telephony.SubscriptionManager.getDefaultDataSubscriptionId()
                 + " from=" + (android.telephony.SubscriptionManager.from(this) == sm)
                 + " dialer=" + tc.getDefaultDialerPackage() + " inCall=" + tc.isInCall());
+    // ---- app private files ----
+
+    private void files() {
+        StringBuilder sb = new StringBuilder("files");
+        try {
+            for (String name : fileList()) {
+                deleteFile(name);
+            }
+            try (java.io.FileOutputStream out = openFileOutput("a.txt", MODE_PRIVATE)) {
+                out.write("one".getBytes());
+            }
+            try (java.io.FileOutputStream out = openFileOutput("a.txt", MODE_APPEND)) {
+                out.write("+two".getBytes());
+            }
+            byte[] buf = new byte[32];
+            int n;
+            try (java.io.FileInputStream in = openFileInput("a.txt")) {
+                n = in.read(buf);
+            }
+            sb.append(" read=").append(new String(buf, 0, n));
+            sb.append(" list=").append(java.util.Arrays.toString(fileList()));
+            sb.append(" path=").append(getFileStreamPath("a.txt")
+                    .equals(new java.io.File(getFilesDir(), "a.txt")));
+            try {
+                openFileOutput("w.txt", MODE_WORLD_READABLE);
+                sb.append(" world=ok");
+            } catch (SecurityException e) {
+                sb.append(" world=").append(e.getMessage());
+            }
+            try {
+                openFileInput("x/y");
+            } catch (IllegalArgumentException e) {
+                sb.append(" sep=IllegalArgument");
+            }
+            try {
+                openFileInput("missing.txt");
+            } catch (java.io.FileNotFoundException e) {
+                sb.append(" missing=FileNotFound");
+            }
+            sb.append(" deleted=").append(deleteFile("a.txt")).append(deleteFile("a.txt"));
+            String data = getDataDir().getPath();
+            java.io.File dir = getDir("blobs", MODE_PRIVATE);
+            sb.append(" dir=").append(dir.getPath().replace(data, "<data>"))
+                    .append(',').append(dir.isDirectory());
+            sb.append(" noBackup=")
+                    .append(getNoBackupFilesDir().getPath().replace(data, "<data>"));
+            sb.append(" dirs=").append(getExternalFilesDirs(null)[0]
+                    .equals(getExternalFilesDir(null))).append(',')
+                    .append(getExternalCacheDirs()[0].equals(getExternalCacheDir())).append(',')
+                    .append(getObbDirs()[0].equals(getObbDir())).append(',')
+                    .append(getExternalMediaDirs()[0].getPath()
+                            .endsWith("data/media/0/Android/media/com.example.plumbing"));
+            openOrCreateDatabase("f.db", MODE_PRIVATE, null).close();
+            sb.append(" db=").append(java.util.Arrays.asList(databaseList()).contains("f.db"))
+                    .append(',').append(getDatabasePath("f.db").getPath()
+                            .replace(data, "<data>"))
+                    .append(',').append(deleteDatabase("f.db"));
+        } catch (java.io.IOException e) {
+            sb.append(" error=").append(e);
+        }
+        Log.d(TAG, sb.toString());
     }
 
     // ---- shortcuts ----
