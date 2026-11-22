@@ -3,13 +3,17 @@
 //!
 //! A lookup asks the translated functions first (libc: [`bionic`], [`stdio`], [`signal`],
 //! [`netdb`], [`sem`], [`pattern`], [`dl`]; [`log`]; libandroid and friends: [`android`],
-//! [`bitmap`], [`window`]; [`egl`]; [`opensles`]), refuses the names whose bionic ABI differs from glibc's and that have no
-//! translation yet ([`UNSUPPORTED`]), then forwards to the host library with the same ABI
-//! (`dlsym` on its own handle, never `RTLD_DEFAULT`, so nothing else in the process, such
-//! as libjvm or Skia, answers). See the parent module for which ABIs match and why.
+//! [`configuration`], [`bitmap`], [`window`], [`activity`], [`looper`], [`input`],
+//! [`choreographer`], [`sensor`]; [`egl`]; [`vulkan`]; [`opensles`]), refuses the names
+//! whose bionic ABI differs from glibc's and that have no translation yet
+//! ([`UNSUPPORTED`]), then forwards to the host library with the same ABI (`dlsym` on its
+//! own handle, never `RTLD_DEFAULT`, so nothing else in the process, such as libjvm or
+//! Skia, answers). See the parent module for which ABIs match and why.
 //!
-//! The pieces over the framework (bitmaps, SurfaceView surfaces, the app's EGL display)
-//! reach the natives through [`Platform`], which `natives/ndk.rs` installs at startup.
+//! The pieces over the framework (bitmaps, SurfaceView surfaces, the app's EGL display,
+//! the main thread's message loop) reach the natives through [`Platform`], which
+//! `natives/ndk.rs` installs at startup; the framework classes the native glue calls into
+//! (`NativeActivity`, `droiduin.ndk.*`) get their natives from [`register`].
 
 mod android;
 mod bionic;
@@ -17,6 +21,7 @@ mod bitmap;
 mod dl;
 mod egl;
 mod log;
+mod looper;
 mod netdb;
 mod opensles;
 mod pattern;
@@ -150,6 +155,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| android::lookup(name))
         .or_else(|| bitmap::lookup(name))
         .or_else(|| window::lookup(name))
+        .or_else(|| looper::lookup(name))
         .or_else(|| egl::lookup(name))
         .or_else(|| opensles::lookup(name))
     {
