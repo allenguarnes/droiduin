@@ -49,7 +49,11 @@ import android.view.animation.OvershootInterpolator;
 import android.view.animation.PathInterpolator;
 import android.view.animation.Transformation;
 import android.view.animation.TranslateAnimation;
+import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.FrameLayout;
+import android.widget.RadioButton;
+import android.widget.Switch;
 
 import droiduin.graphics.Debug;
 import droiduin.graphics.DisplayList;
@@ -81,6 +85,12 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        if (System.getProperty("animation.live") != null) {
+            setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+            super.onCreate(savedInstanceState);
+            live();
+            return;
+        }
         super.onCreate(savedInstanceState);
         mView = new View(this);
         setContentView(mView);
@@ -103,6 +113,70 @@ public class MainActivity extends Activity {
                     Log.e(TAG, "failed", e);
                     finish();
                 }
+            }
+        });
+    }
+
+    /**
+     * The live check (animation.sh under cage): an unchecked framework CheckBox to click and a
+     * twin checked from the start, with animations 10 times slower. Logs both positions, the
+     * click, and the frames drawn while the checkbox transition ran.
+     */
+    private void live() {
+        try {
+            setDurationScale(10f);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.WHITE);
+        final CheckBox box = new CheckBox(this);
+        final CheckBox twin = new CheckBox(this);
+        twin.setChecked(true);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = 200;
+        lp.topMargin = 200;
+        root.addView(box, lp);
+        lp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = 400;
+        lp.topMargin = 200;
+        root.addView(twin, lp);
+        setContentView(root);
+        // As in widgets(): AOSP's attach would jump the twin to its checked state.
+        twin.jumpDrawablesToCurrentState();
+        box.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton b, boolean checked) {
+                log("live checked=" + checked);
+            }
+        });
+        final int[] frames = new int[1];
+        root.getViewTreeObserver().addOnDrawListener(
+                new android.view.ViewTreeObserver.OnDrawListener() {
+                    @Override
+                    public void onDraw() {
+                        Drawable d = box.getButtonDrawable().getCurrent();
+                        boolean running = d instanceof Animatable2
+                                && ((Animatable2) d).isRunning();
+                        if (running) {
+                            frames[0]++;
+                        } else if (frames[0] > 0) {
+                            log("live animated frames=" + frames[0]);
+                            frames[0] = -1_000_000;
+                        }
+                    }
+                });
+        root.post(new Runnable() {
+            @Override
+            public void run() {
+                int[] a = new int[2];
+                int[] b = new int[2];
+                box.getLocationInWindow(a);
+                twin.getLocationInWindow(b);
+                log("live box " + a[0] + " " + a[1] + " " + box.getWidth() + " "
+                        + box.getHeight() + " twin " + b[0] + " " + b[1]);
             }
         });
     }
@@ -189,6 +263,7 @@ public class MainActivity extends Activity {
         t = vectorProperties(t + 1000);
         t = ripple(t + 1000);
         t = selectors(t + 1000);
+        t = widgets(t + 1000);
         t = frameAnimations(t + 1000);
         t = viewAnimate(t + 1000);
         t = viewAnimations(t + 1000);
@@ -928,6 +1003,87 @@ public class MainActivity extends Activity {
         log("probe checkbox end filled=" + (Color.alpha(endBox) > 200) + " matches settled="
                 + near(endBox, settledBox));
         return t + 2600;
+    }
+
+    // ---- framework compound buttons ----
+
+    /**
+     * Framework CheckBox, RadioButton and Switch attached to the window, laid out by hand: one
+     * unchecked button is checked (a click) and drawn at the start, mid-animation and the end;
+     * a twin checked before attaching (no animation) is the reference end state.
+     */
+    private long widgets(long t) {
+        CompoundButton[] buttons = {new CheckBox(this), new RadioButton(this), new Switch(this)};
+        CompoundButton[] twins = {new CheckBox(this), new RadioButton(this), new Switch(this)};
+        String[] names = {"checkbox", "radio", "switch"};
+        FrameLayout host = new FrameLayout(this);
+        host.setBackgroundColor(Color.WHITE);
+        for (int i = 0; i < 3; i++) {
+            twins[i].setChecked(true);
+            host.addView(buttons[i], new FrameLayout.LayoutParams(120, 64));
+            host.addView(twins[i], new FrameLayout.LayoutParams(120, 64));
+        }
+        addContentView(host, new FrameLayout.LayoutParams(W, H));
+        // AOSP's View.onAttachedToWindow jumps drawables to their state; ours does not yet,
+        // so the twins (checked before attaching) would play their transition.
+        for (CompoundButton b : twins) {
+            b.jumpDrawablesToCurrentState();
+        }
+        host.measure(View.MeasureSpec.makeMeasureSpec(W, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(H, View.MeasureSpec.EXACTLY));
+        host.layout(0, 0, W, H);
+        for (int i = 0; i < 3; i++) {
+            buttons[i].layout(0, i * 64, 120, i * 64 + 64);
+            twins[i].layout(200, i * 64, 320, i * 64 + 64);
+        }
+        frame(t);
+        Bitmap start = drawAt(t + 16, host, "widgets-start");
+        inFrame(t + 32, new Runnable() {
+            @Override
+            public void run() {
+                for (CompoundButton b : buttons) {
+                    b.performClick();
+                }
+            }
+        });
+        frame(t + 48);
+        Bitmap mid = drawAt(t + 32 + 120, host, "widgets-mid");
+        for (long ms = 200; ms <= 1500; ms += 16) {
+            frame(t + ms);
+        }
+        Bitmap end = drawAt(t + 1516, host, "widgets-end");
+        for (int i = 0; i < 3; i++) {
+            int y = i * 64;
+            log("widget " + names[i] + " checked=" + buttons[i].isChecked() + " mid differs"
+                    + " start=" + !sameRegion(mid, start, 0, y, 120, 64) + " end="
+                    + !sameRegion(mid, end, 0, y, 120, 64) + "; end exact="
+                    + sameRegionAt(end, 0, 200, y, 120, 64));
+        }
+        ((android.view.ViewGroup) host.getParent()).removeView(host);
+        return t + 1600;
+    }
+
+    private static boolean sameRegion(Bitmap a, Bitmap b, int x, int y, int w, int h) {
+        for (int j = y; j < y + h; j++) {
+            for (int i = x; i < x + w; i++) {
+                if (a.getPixel(i, j) != b.getPixel(i, j)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Whether the region at {@code x0} equals the one at {@code x1} in the same bitmap. */
+    private static boolean sameRegionAt(Bitmap a, int x0, int x1, int y, int w, int h) {
+        for (int j = y; j < y + h; j++) {
+            for (int i = 0; i < w; i++) {
+                if (a.getPixel(x0 + i, j) != a.getPixel(x1 + i, j)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     // ---- frame animations, transitions ----
