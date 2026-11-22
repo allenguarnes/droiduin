@@ -8,8 +8,8 @@ import android.view.ViewTreeObserver;
 /**
  * Window state shared by every view attached to one {@link ViewRoot} (AOSP
  * {@code View.AttachInfo}): the main-thread Handler that {@code View.post} uses, the root
- * view, the window's {@link ViewTreeObserver}, window focus and touch mode, and the key
- * dispatcher state.
+ * view, the window's {@link ViewTreeObserver} and display, window focus and touch mode, and
+ * the key dispatcher state.
  */
 public final class AttachInfo {
     public final ViewRoot root;
@@ -17,6 +17,8 @@ public final class AttachInfo {
     public final View rootView;
     public final ViewTreeObserver treeObserver = ViewAccess.get().newTreeObserver();
     public final KeyEvent.DispatcherState keyDispatchState = new KeyEvent.DispatcherState();
+    /** The window's display: its size and density follow the window's metrics. */
+    public final android.view.Display display;
     public boolean hasWindowFocus;
     public boolean inTouchMode = true;
     /** {@code SystemClock.uptimeMillis()} at the start of the current draw. */
@@ -28,5 +30,7 @@ public final class AttachInfo {
         this.root = root;
         this.handler = handler;
         this.rootView = rootView;
+        this.display = android.view.Display.forWindow(
+                rootView.getResources().getDisplayMetrics());
     }
 }
