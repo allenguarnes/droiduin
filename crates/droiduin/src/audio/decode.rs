@@ -3,8 +3,9 @@
 //!
 //! Output is interleaved `f32` with at most two channels (more are folded to stereo). Inputs
 //! are any [`Media`]: a file window (paths, fds, asset fds) or a Java `InputStream` (HTTP), the
-//! latter not seekable, so it decodes forward only. AAC (ADTS, MP4/M4A) and Opus are
-//! recognized and rejected with [`Error::Unsupported`].
+//! latter not seekable, so it decodes forward only. Other formats (AAC in ADTS or MP4/M4A,
+//! Opus, ...) go to the system FFmpeg (`crate::ffmpeg::audio`) when it is installed, and are
+//! rejected with [`Error::Unsupported`] when it is not.
 
 use std::{
     fmt,
@@ -14,6 +15,7 @@ use std::{
 };
 
 use super::mixer::Sample;
+use crate::ffmpeg::{self, audio::AudioFile};
 
 /// A byte source for a decoder.
 pub(crate) trait Media: Read + Seek + Send {
@@ -134,6 +136,12 @@ impl Read for Input {
     }
 }
 
+impl Media for Input {
+    fn seekable(&self) -> bool {
+        self.inner.seekable()
+    }
+}
+
 impl Seek for Input {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
         if to == SeekFrom::Current(0) {
@@ -226,6 +234,7 @@ enum Codec {
     Mp3(Box<nanomp3::Reader<Src, f32>>),
     Mp3Stream(Box<Mp3Stream>),
     Flac(Option<claxon::FlacReader<Src>>, Vec<i32>),
+    Ffmpeg(Box<AudioFile>),
 }
 
 /// MP3 from a non-seekable stream: the frame decoder over a read-ahead buffer.
@@ -318,7 +327,11 @@ impl Decoder {
                 after = Some(probe[..n].to_vec());
             }
         }
-        let kind = sniff(&head, after.as_deref())?;
+        let kind = match sniff(&head, after.as_deref()) {
+            Ok(kind) => Some(kind),
+            Err(Error::Unsupported(_)) if ffmpeg::api::api().is_some() => None,
+            Err(e) => return Err(e),
+        };
         let title = id3.and_then(|_| id3_title(&head));
         let mut input = Input {
             inner: media,
@@ -330,7 +343,21 @@ impl Decoder {
             input.head_pos = input.head.len();
             input.inner.seek(SeekFrom::Start(0))?;
         }
-        Self::with_kind(kind, input, title)
+        match kind {
+            Some(kind) => Self::with_kind(kind, input, title),
+            None => {
+                let file = AudioFile::open(Box::new(input)).map_err(Error::Malformed)?;
+                let (ch, rate, duration) = (file.channels, file.rate, file.duration);
+                let title = file.title.clone().or(title);
+                Ok(Self::new(
+                    Codec::Ffmpeg(Box::new(file)),
+                    ch,
+                    rate,
+                    duration,
+                    title,
+                ))
+            }
+        }
     }
 
     fn with_kind(kind: Kind, mut input: Input, title: Option<String>) -> Result<Self, Error> {
@@ -532,6 +559,9 @@ impl Decoder {
                     *buffer = block.into_buffer();
                 }
             }
+            Codec::Ffmpeg(file) => {
+                file.next(&mut self.raw).map_err(Error::Malformed)?;
+            }
         }
         if self.raw.is_empty() {
             return Ok(false);
@@ -587,6 +617,7 @@ impl Decoder {
                 }
             }
             Codec::Mp3(reader) => reader.seek(frame).map_err(malformed)?,
+            Codec::Ffmpeg(file) => file.seek(frame).map_err(Error::Malformed)?,
             Codec::Mp3Stream(_) => {
                 return Err(Error::Io(io::Error::new(
                     io::ErrorKind::Unsupported,
@@ -892,20 +923,22 @@ mod tests {
     }
 
     #[test]
-    fn aac_and_opus_are_rejected() {
-        let err = Decoder::open(Mem::boxed(fixture("sine.aac"), true))
-            .err()
-            .unwrap();
-        assert_eq!(err.to_string(), "AAC not supported");
+    fn aac_decodes_through_ffmpeg() {
+        if ffmpeg::api::api().is_none() {
+            eprintln!("skipped: no FFmpeg (libavcodec.so.61-63) installed");
+            return;
+        }
+        for seekable in [true, false] {
+            let mut d = Decoder::open(Mem::boxed(fixture("sine.aac"), seekable)).unwrap();
+            assert_eq!((d.rate, d.channels), (22_050, 1));
+            let all = read_all(&mut d);
+            check_sine(&all, 1, 22_050);
+            let ms = all.len() as u64 * 1000 / 22_050;
+            assert!((450..=600).contains(&ms), "{ms} ms");
+        }
         let mut m4a = vec![0, 0, 0, 0x20];
         m4a.extend_from_slice(b"ftypM4A \0\0\0\0");
-        let err = Decoder::open(Mem::boxed(m4a, false)).err().unwrap();
-        assert_eq!(err.to_string(), "AAC not supported");
-        let mut opus = b"OggS".to_vec();
-        opus.resize(28, 0);
-        opus.extend_from_slice(b"OpusHead");
-        let err = Decoder::open(Mem::boxed(opus, true)).err().unwrap();
-        assert_eq!(err.to_string(), "Opus not supported");
+        assert!(Decoder::open(Mem::boxed(m4a, false)).is_err());
         assert!(Decoder::open(Mem::boxed(b"hello world".to_vec(), true)).is_err());
     }
 

@@ -34,8 +34,9 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
     public static final int VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING = 2;
     // Droiduin: audio-only player. A data source is opened when it is set (files, descriptors,
     // content streams) or at prepare (http(s), via HttpURLConnection on the preparing thread).
-    // Each prepared source is a Session: a native decoder (WAV, Ogg Vorbis, MP3, FLAC; AAC and
-    // Opus fail with MEDIA_ERROR_UNSUPPORTED) feeding a native output stream from a worker
+    // Each prepared source is a Session: a native decoder (WAV, Ogg Vorbis, MP3, FLAC in Rust,
+    // anything else through the system FFmpeg; without it AAC and Opus fail with
+    // MEDIA_ERROR_UNSUPPORTED) feeding a native output stream from a worker
     // thread, which also prepares asynchronously, seeks and drains at the end. Video is not
     // decoded: setDisplay/setSurface are accepted and ignored.
     private static final String TAG = "MediaPlayer";
@@ -128,16 +129,7 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
             if (url == null) {
                 throw new java.io.IOException("No data source");
             }
-            java.net.HttpURLConnection c =
-                    (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
-            c.setInstanceFollowRedirects(true);
-            c.setConnectTimeout(15000);
-            c.setReadTimeout(30000);
-            if (headers != null) {
-                for (java.util.Map.Entry<String, String> e : headers.entrySet()) {
-                    c.setRequestProperty(e.getKey(), e.getValue());
-                }
-            }
+            java.net.HttpURLConnection c = MediaHttp.request(url, headers);
             synchronized (mLock) {
                 connection = c;
                 if (quit) {
@@ -145,19 +137,7 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
                     throw new java.io.IOException("released");
                 }
             }
-            int code = c.getResponseCode();
-            if (code >= 400) {
-                throw new java.io.IOException("HTTP " + code + " for " + url);
-            }
-            String type = c.getContentType();
-            if (type != null) {
-                String t = type.toLowerCase(java.util.Locale.ROOT);
-                if (t.contains("aac") || t.contains("mp4") || t.contains("m4a")) {
-                    c.disconnect();
-                    throw new java.io.IOException("AAC not supported");
-                }
-            }
-            return NativeAudio.nMedia(null, null, 0, -1, c.getInputStream());
+            return MediaHttp.open(c);
         }
 
         long positionMs() {
@@ -473,12 +453,11 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
         if (path == null) {
             throw new IllegalArgumentException("null path");
         }
-        String lower = path.toLowerCase(java.util.Locale.ROOT);
-        if (lower.startsWith("http://") || lower.startsWith("https://")) {
+        if (MediaHttp.isHttp(path)) {
             setSource(0, path, headers);
             return;
         }
-        if (lower.startsWith("file://")) {
+        if (path.toLowerCase(java.util.Locale.ROOT).startsWith("file://")) {
             path = android.net.Uri.parse(path).getPath();
         }
         synchronized (mLock) {
