@@ -48,3 +48,6 @@ Fonts fetched at build time by framework/fonts/build.sh (not committed) are AOSP
 Roboto (Apache-2.0, external/roboto-fonts) and Droid Sans Mono (Apache-2.0,
 frameworks/base/data/fonts); their NOTICE files are fetched alongside them and must
 ship with any distribution that includes the fonts.
+  framework/src/android/util/PathParser.java                frameworks/base core/java/android/util/PathParser.java (+ libs/hwui PathParser.cpp, VectorDrawableUtils.cpp)
+  framework/src/android/graphics/drawable/VectorDrawable.java  frameworks/base graphics/.../VectorDrawable.java (+ libs/hwui VectorDrawable.cpp, GradientColor.java)
+  framework/src/android/graphics/drawable/{AnimatedVectorDrawable,Animatable2}.java  frameworks/base graphics/java/android/graphics/drawable/

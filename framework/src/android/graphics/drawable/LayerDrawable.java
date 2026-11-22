@@ -792,14 +792,14 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
     private static int resolveGravity(int gravity, int width, int height, int intrinsicWidth,
             int intrinsicHeight) {
         if ((gravity & Gravity.HORIZONTAL_GRAVITY_MASK) == 0) {
-            if (width < 0 && intrinsicWidth < 0) {
+            if (width < 0) {
                 gravity |= Gravity.FILL_HORIZONTAL;
             } else {
                 gravity |= Gravity.LEFT;
             }
         }
         if ((gravity & Gravity.VERTICAL_GRAVITY_MASK) == 0) {
-            if (height < 0 && intrinsicHeight < 0) {
+            if (height < 0) {
                 gravity |= Gravity.FILL_VERTICAL;
             } else {
                 gravity |= Gravity.TOP;
