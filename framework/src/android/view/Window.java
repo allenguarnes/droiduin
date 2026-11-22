@@ -173,6 +173,14 @@ public abstract class Window {
         return mForcedWindowFlags;
     }
 
+    /** AOSP: whether {@link #setDimAmount} set the amount (the theme's then does not). */
+    @droiduin.Internal
+    protected final boolean haveDimAmount() {
+        return mHaveDimAmount;
+    }
+
+    private boolean mHaveDimAmount;
+
     public void setSoftInputMode(int mode) {
         // No input method yet.
     }
@@ -369,8 +377,8 @@ public abstract class Window {
         throw new droiduin.NotImplemented("android.view.Window#setDesiredHdrHeadroom(float)");
     }
     public void setDimAmount(float p0) {
-        // No dim layer behind dialogs; the amount is only recorded.
         mWindowAttributes.dimAmount = p0;
+        mHaveDimAmount = true;
         dispatchWindowAttributesChanged(mWindowAttributes);
     }
     public void setElevation(float p0) {

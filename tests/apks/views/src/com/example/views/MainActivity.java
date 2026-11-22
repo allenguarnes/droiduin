@@ -79,6 +79,7 @@ public class MainActivity extends Activity {
                 textAppearanceSpans();
                 bringIntoView();
                 searchView();
+                dialogDim();
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
             }
@@ -783,6 +784,54 @@ public class MainActivity extends Activity {
                 + " hint=" + sv.getQueryHint() + " textHint=" + (text.getHint() != null)
                 + " query=" + query + " events=" + ev + "after=" + sv.isIconified()
                 + " searchButton=" + (searchButton.getVisibility() == View.VISIBLE));
+    }
+
+    /**
+     * Dialog dim: a dialog's theme sets FLAG_DIM_BEHIND and its dim amount, and the Activity
+     * window below draws a black scrim of that amount over its frame (a pixel probe of the
+     * window root's content) until the dialog goes; setDimAmount changes it, and a dialog
+     * without the flag dims nothing. The dialogs are not focusable, so window focus stays.
+     */
+    private void dialogDim() {
+        StringBuilder sb = new StringBuilder("dim");
+        sb.append(" before=").append(probeWindow());
+        android.app.Dialog dialog = new android.app.Dialog(this);
+        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        dialog.setContentView(new View(this), new android.view.ViewGroup.LayoutParams(40, 40));
+        dialog.show();
+        android.view.WindowManager.LayoutParams attrs = dialog.getWindow().getAttributes();
+        sb.append(" flag=").append((attrs.flags
+                & android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0)
+                .append(" amount=").append(attrs.dimAmount)
+                .append(" dimmed=").append(probeWindow());
+        dialog.getWindow().setDimAmount(0.25f);
+        sb.append(" quarter=").append(probeWindow());
+        dialog.dismiss();
+        sb.append(" after=").append(probeWindow());
+        android.app.Dialog plain = new android.app.Dialog(this);
+        plain.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        plain.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        plain.setContentView(new View(this), new android.view.ViewGroup.LayoutParams(40, 40));
+        plain.show();
+        sb.append(" cleared=").append(probeWindow());
+        plain.dismiss();
+        Log.d(TAG, sb.toString());
+    }
+
+    /** The Activity window's frame (view tree and scrim) at 4,4, as hex. */
+    private String probeWindow() {
+        Object root = getWindow().getDecorView().getParent();
+        DisplayList dl = new DisplayList();
+        Canvas c = dl.beginRecording(8, 8);
+        try {
+            root.getClass().getMethod("drawContent", Canvas.class).invoke(root, c);
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException(e);
+        }
+        dl.endRecording();
+        String out = getCacheDir() + "/window.png";
+        Debug.renderPng(dl, 8, 8, out);
+        return Integer.toHexString(BitmapFactory.decodeFile(out).getPixel(4, 4));
     }
 
     private void tap(View target) {

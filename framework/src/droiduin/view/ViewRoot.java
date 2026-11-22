@@ -70,6 +70,8 @@ public final class ViewRoot implements ViewParent {
     private boolean mDirty;
     private boolean mInLayout;
     private boolean mWindowFocusReported;
+    /** The dim of a window above this one ({@code FLAG_DIM_BEHIND}), drawn over the frame. */
+    private float mDimAmount;
     /** The compositor's keyboard focus is on this window's surface. */
     private boolean mSurfaceFocused;
     /** Sub-window attributes and the window it is on top of; null for an Activity window. */
@@ -118,6 +120,22 @@ public final class ViewRoot implements ViewParent {
         ViewAccess.get().assignParent(mView, null);
         mAdded = false;
         WindowManagerGlobal.getInstance().doRemoveView(this);
+    }
+
+    /** Draws the view tree, then the dim scrim when a window above dims this one. */
+    public void drawContent(Canvas canvas) {
+        mView.draw(canvas);
+        if (mDimAmount > 0) {
+            canvas.drawColor(Math.round(Math.min(mDimAmount, 1f) * 255) << 24);
+        }
+    }
+
+    /** Dims this window's frame by {@code amount} (0 for none), for a dimming window above. */
+    public void setDimAmount(float amount) {
+        if (amount != mDimAmount) {
+            mDimAmount = amount;
+            invalidate();
+        }
     }
 
     public View getView() {
@@ -391,7 +409,7 @@ public final class ViewRoot implements ViewParent {
                 mAttachInfo.windowTop);
         final Canvas canvas = sink.begin(mWidth, mHeight);
         try {
-            mView.draw(canvas);
+            drawContent(canvas);
         } finally {
             sink.end(canvas);
         }

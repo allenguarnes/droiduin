@@ -9,6 +9,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 
 /**
@@ -97,6 +98,20 @@ public final class PhoneWindow extends Window {
                         && tv.data != 0) {
                     requestFeature(FEATURE_ACTION_BAR_OVERLAY);
                 }
+            }
+        }
+        // AOSP generateLayout: floating windows dim what is behind them unless the theme
+        // says otherwise.
+        final boolean dim = theme.resolveAttribute(android.R.attr.backgroundDimEnabled, tv, true)
+                ? tv.data != 0 : mIsFloating;
+        if (dim) {
+            final WindowManager.LayoutParams params = getAttributes();
+            if ((getForcedWindowFlags() & WindowManager.LayoutParams.FLAG_DIM_BEHIND) == 0) {
+                params.flags |= WindowManager.LayoutParams.FLAG_DIM_BEHIND;
+            }
+            if (!haveDimAmount()) {
+                params.dimAmount = theme.resolveAttribute(android.R.attr.backgroundDimAmount, tv,
+                        true) && tv.type == TypedValue.TYPE_FLOAT ? tv.getFloat() : 0.5f;
             }
         }
         if (theme.resolveAttribute(android.R.attr.windowCloseOnTouchOutside, tv, true)) {

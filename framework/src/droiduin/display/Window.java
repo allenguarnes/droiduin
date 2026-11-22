@@ -162,7 +162,7 @@ public final class Window extends Surface implements FrameSink {
             }
             mSnapshotWritten = true;
             Canvas canvas = mList.beginRecording(mFrameWidth, mFrameHeight);
-            mRoot.getView().draw(canvas);
+            mRoot.drawContent(canvas);
             SubWindow.drawAll(canvas);
             mList.endRecording();
             Debug.renderPng(mList, mFrameWidth, mFrameHeight, mSnapshot);
