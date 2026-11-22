@@ -108,6 +108,8 @@ public class MainActivity extends Activity {
         battery();
         appOps();
         usageStats();
+        vmRuntime();
+        uiMode();
         callbackList();
         uiContexts();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
@@ -205,6 +207,55 @@ public class MainActivity extends Activity {
                         android.app.usage.UsageStatsManager.INTERVAL_DAILY, 0, now).size()
                 + " bucket=" + usage.getAppStandbyBucket()
                 + " inactive=" + usage.isAppInactive(getPackageName()));
+    }
+
+    /**
+     * ART's hidden VMRuntime, reached by reflection as apps and hidden-API libraries do;
+     * the raw-address calls throw.
+     */
+    private void vmRuntime() {
+        StringBuilder sb = new StringBuilder("vmRuntime");
+        try {
+            Class<?> c = Class.forName("dalvik.system.VMRuntime");
+            Object rt = c.getMethod("getRuntime").invoke(null);
+            for (String name : new String[] {"is64Bit", "vmInstructionSet", "vmVersion",
+                    "getTargetSdkVersion", "isJavaDebuggable"}) {
+                sb.append(' ').append(name).append('=').append(c.getMethod(name).invoke(rt));
+            }
+            c.getMethod("setHiddenApiExemptions", String[].class)
+                    .invoke(rt, (Object) new String[] {"L"});
+            sb.append(" exempt=ok same=").append(rt == c.getMethod("getRuntime").invoke(null));
+            sb.append(" nonMovable=").append(cause(() -> c.getMethod("newNonMovableArray",
+                    Class.class, int.class).invoke(rt, byte.class, 8)));
+            sb.append(" addressOf=").append(cause(() -> c.getMethod("addressOf", Object.class)
+                    .invoke(rt, new byte[8])));
+        } catch (ReflectiveOperationException e) {
+            sb.append(' ').append(e);
+        }
+        Log.d(TAG, sb.toString());
+    }
+
+    /** The simple name of what {@code call} throws, unwrapping reflection. */
+    private static String cause(java.util.concurrent.Callable<?> call) {
+        try {
+            return "returned " + call.call();
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            return e.getCause().getClass().getSimpleName();
+        } catch (Exception e) {
+            return e.getClass().getSimpleName();
+        }
+    }
+
+    /** The uimode service: a normal (desktop) mode type, night mode from the settings store. */
+    private void uiMode() {
+        android.app.UiModeManager ui = getSystemService(android.app.UiModeManager.class);
+        ui.setApplicationNightMode(android.app.UiModeManager.MODE_NIGHT_YES);
+        ui.setNightMode(android.app.UiModeManager.MODE_NIGHT_YES);
+        Log.d(TAG, "uiMode same=" + (ui == getSystemService(Context.UI_MODE_SERVICE))
+                + " type=" + ui.getCurrentModeType() + " night=" + ui.getNightMode()
+                + " config=" + (getResources().getConfiguration().uiMode
+                        & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                + " contrast=" + ui.getContrast());
     }
 
     /** A device id listener: accepted and removed (the device never changes). */
