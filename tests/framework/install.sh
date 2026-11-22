@@ -1,11 +1,15 @@
 #!/bin/sh
 # End-to-end install test with a temporary prefix and XDG data home under target/ (never the
 # user's ~/.droiduin or ~/.local/share):
-#  1. install calc.apk: base.apk + classes.jar in the app dir, the packages.list line, the
-#     .desktop entry, and hicolor icons at 48/96/192/512 (a monogram: calc has no icon);
-#     `list` shows it; `run com.example.calc` headless writes a snapshot and an AppCDS
-#     archive; reinstalling keeps the data dir and the cached translation.
-#  2. two icon APKs built here from calc's resources and dex: an adaptive icon (color
+#  1. a calc.apk whose classes.dex is garbage fails to install and leaves no app dir, data
+#     dir, staging dir or packages.list line. Then install calc.apk: base.apk + classes.jar
+#     in the app dir, the packages.list line, the .desktop entry (whose Exec has no
+#     --framework: the prefix's framework at launch time), and hicolor icons at
+#     48/96/192/512 (a monogram: calc has no icon); `list` shows it; `run com.example.calc`
+#     headless writes a snapshot and an AppCDS archive; reinstalling keeps the data dir and
+#     the cached translation.
+#  2. two icon APKs built here from calc's resources and dex, installed concurrently (both
+#     recorded once in packages.list under its lock): an adaptive icon (color
 #     background, inset shape foreground) drawn through AdaptiveIconDrawable and masked, and
 #     one whose adaptive icons use a <vector> foreground, drawn the same way (not its legacy
 #     PNG). The adaptive one is then upgraded to version 2 with another dex: data kept,
@@ -30,6 +34,8 @@ fw=target/framework
 sh tests/apks/calc/build.sh > /dev/null
 sh tests/apks/hello/build.sh > /dev/null
 cargo build -q
+# The audio backend never touches the desktop's sound server.
+export DROIDUIN_AUDIO=null
 
 work=$PWD/target/framework-tests/install
 rm -rf "$work" && mkdir -p "$work"
@@ -117,6 +123,23 @@ icon() {
 
 # --- 1. calc ---------------------------------------------------------------------------
 calc=tests/apks/calc/build/calc.apk
+# A copy of the framework, so touching framework.jar leaves target/framework alone.
+mkdir "$work/fw"
+cp "$fw/framework.jar" "$work/fw/"
+ln -s "$PWD/$fw/framework-res.apk" "$work/fw/framework-res.apk"
+[ ! -d "$fw/fonts" ] || ln -s "$PWD/$fw/fonts" "$work/fw/fonts"
+fw=$work/fw
+
+mkdir "$work/corrupt" && cp "$calc" "$work/corrupt/calc.apk"
+printf 'not a dex file' > "$work/corrupt/classes.dex"
+(cd "$work/corrupt" && zip -q calc.apk classes.dex)
+"$droiduin" install --framework "$fw" "$work/corrupt/calc.apk" > /dev/null 2>&1 &&
+    fail "installed an APK with a corrupt classes.dex"
+expect_gone "$DROIDUIN_ROOT/data/app/com.example.calc" "$DROIDUIN_ROOT/data/data/com.example.calc"
+[ -z "$(ls -A "$DROIDUIN_ROOT/data/app")" ] || fail "failed install left $(ls -A "$DROIDUIN_ROOT/data/app")"
+! grep -qs com.example.calc "$DROIDUIN_ROOT/data/system/packages.list" ||
+    fail "failed install recorded in packages.list"
+
 out=$("$droiduin" install --framework "$fw" "$calc" 2>&1) || fail "install calc: $out"
 echo "$out" | grep -q '^Installed com.example.calc 1.0 (Calculator), icon: monogram$' ||
     fail "install calc output: $out"
@@ -132,7 +155,7 @@ want="[Desktop Entry]
 Type=Application
 Version=1.5
 Name=Calculator
-Exec=env DROIDUIN_ROOT=$DROIDUIN_ROOT $droiduin run --framework $PWD/$fw com.example.calc
+Exec=env DROIDUIN_ROOT=$DROIDUIN_ROOT $droiduin run com.example.calc
 Icon=droiduin-com.example.calc
 StartupWMClass=droiduin-com.example.calc
 Terminal=false"
@@ -231,10 +254,20 @@ build_icon_apk adaptive com.example.icons 1 tests/apks/calc/build "$adaptive"
 build_icon_apk adaptive2 com.example.icons 2 tests/apks/hello/build "$adaptive"
 build_icon_apk vector com.example.vectoricon 1 tests/apks/calc/build "$vector"
 
-out=$("$droiduin" install --framework "$fw" "$work/adaptive/app.apk" 2>&1) ||
-    fail "install adaptive: $out"
-echo "$out" | grep -q '^Installed com.example.icons 1.0 (Icon Test), icon: icon$' ||
-    fail "install adaptive output: $out"
+# Concurrently: packages.list gets both under its lock.
+"$droiduin" install --framework "$fw" "$work/adaptive/app.apk" > "$work/adaptive.out" 2>&1 &
+p1=$!
+"$droiduin" install --framework "$fw" "$work/vector/app.apk" > "$work/vector.out" 2>&1 &
+p2=$!
+wait $p1 || fail "install adaptive: $(cat "$work/adaptive.out")"
+wait $p2 || fail "install vector: $(cat "$work/vector.out")"
+grep -q '^Installed com.example.icons 1.0 (Icon Test), icon: icon$' "$work/adaptive.out" ||
+    fail "install adaptive output: $(cat "$work/adaptive.out")"
+grep -q '^Installed com.example.vectoricon 1.0 (Icon Test), icon: icon$' "$work/vector.out" ||
+    fail "install vector output: $(cat "$work/vector.out")"
+[ "$(cut -f1 "$DROIDUIN_ROOT/data/system/packages.list")" = "com.example.calc
+com.example.icons
+com.example.vectoricon" ] || fail "packages.list: $(cat "$DROIDUIN_ROOT/data/system/packages.list")"
 grep -qx 'Categories=Office;' "$XDG_DATA_HOME/applications/droiduin-com.example.icons.desktop" ||
     fail "no Office category"
 for size in 48 96 192 512; do
@@ -246,10 +279,6 @@ for size in 48 96 192 512; do
         foreground $((size / 2)) $((size / 2)) '#ffffc107'
 done
 
-out=$("$droiduin" install --framework "$fw" "$work/vector/app.apk" 2>&1) ||
-    fail "install vector: $out"
-echo "$out" | grep -q '^Installed com.example.vectoricon 1.0 (Icon Test), icon: icon$' ||
-    fail "install vector output: $out"
 for size in 48 96 192 512; do
     # As the adaptive icon, with the vector's white square (36..72 of 108) in the middle.
     m=$((size / 12))
@@ -298,7 +327,7 @@ dist=$work/dist
 mkdir -p "$dist/bin"
 cp "$droiduin" "$dist/bin/droiduin"
 printf '#!/bin/sh\necho hub\n' > "$dist/bin/droiduin-hub" && chmod +x "$dist/bin/droiduin-hub"
-ln -s "$PWD/$fw" "$dist/framework"
+ln -s "$fw" "$dist/framework"
 DROIDUIN_ROOT=$work/setup
 sfw=$DROIDUIN_ROOT/system/framework
 hub_entry=$XDG_DATA_HOME/applications/droiduin-hub.desktop
@@ -328,4 +357,4 @@ out=$("$DROIDUIN_ROOT/bin/droiduin" install "$calc" 2>&1) || fail "install after
 [ "$("$DROIDUIN_ROOT/bin/droiduin" list)" = "com.example.calc	1.0 (1)	Calculator" ] ||
     fail "list after setup: $("$DROIDUIN_ROOT/bin/droiduin" list)"
 
-echo "ok: install (calc, adaptive and vector icons, upgrade, uninstall, clear-data, setup)"
+echo "ok: install (failed install, calc, concurrent installs, adaptive and vector icons, upgrade, uninstall, clear-data, setup)"

@@ -38,7 +38,7 @@ pub fn find_libjvm() -> Result<PathBuf> {
 }
 
 /// `$JAVA_HOME`, else the JDK that `java` on `PATH` belongs to.
-fn find_java_home() -> Result<PathBuf> {
+pub(crate) fn find_java_home() -> Result<PathBuf> {
     Ok(match env::var_os("JAVA_HOME") {
         Some(home) => PathBuf::from(home),
         None => {
@@ -97,9 +97,11 @@ pub fn create_vm(lib: &Path, opts: &[String]) -> Result<JavaVM> {
 /// ([`JvmClassInfo::new`]), so translations whose answers are all cached never start it.
 /// [`JvmClassInfo::with_loader`] asks a given class loader instead, with no disk cache.
 ///
-/// The disk cache holds one file per JDK and class path, named by a hash of the JDK's
-/// identity (home path, `release` file, `lib/modules` mtime) and of the class path's
-/// path and content, under `$XDG_CACHE_HOME/droiduin/` (default `~/.cache/droiduin/`).
+/// The disk cache holds one file per JDK and class path under `$XDG_CACHE_HOME/droiduin/`
+/// (default `~/.cache/droiduin/`), named `classinfo3-<path>-<id>`: hashes of the class
+/// path's path, and of the JDK's identity ([`jdk_id`]) plus the class path's content.
+/// Writing a new file deletes the others of the same class path (stale: an older
+/// framework.jar or JDK) and those of the old `classinfo2-` naming.
 /// Each line is `M <name>` for a class the loader cannot load, else `C` (class) or `I`
 /// (interface), the name, the superclass (`-` for none) and the superinterfaces, separated
 /// by spaces. Call [`JvmClassInfo::save`] to write new answers.
@@ -198,6 +200,7 @@ impl JvmClassInfo {
             text.push('\n');
         }
         // Write then rename, so concurrent runs never read a partial file.
+        let new = !path.exists();
         let tmp = path.with_extension(format!("tmp{}", std::process::id()));
         let result = path
             .parent()
@@ -207,6 +210,8 @@ impl JvmClassInfo {
         if let Err(e) = result {
             let _ = fs::remove_file(&tmp);
             eprintln!("droiduin: cannot write {}: {e}", path.display());
+        } else if new {
+            prune_stale(path, "classinfo2-");
         }
     }
 
@@ -357,11 +362,27 @@ impl ClassInfo for JvmClassInfo {
 
 /// The disk cache file for the host JDK and, if any, a class path (jar or directory).
 fn cache_path(classpath: Option<&Path>) -> Option<PathBuf> {
-    let home = find_java_home().ok()?.canonicalize().ok()?;
     let dir = match env::var_os("XDG_CACHE_HOME").filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
         None => PathBuf::from(env::var_os("HOME")?).join(".cache"),
     };
+    let mut id = jdk_id()?;
+    let cp = classpath.map_or(&[][..], |c| c.as_os_str().as_encoded_bytes());
+    if let Some(classpath) = classpath {
+        id.push(0);
+        content_id(classpath, &mut id).ok()?;
+    }
+    Some(dir.join(format!(
+        "droiduin/classinfo3-{:016x}-{:016x}",
+        fnv1a(cp),
+        fnv1a(&id)
+    )))
+}
+
+/// What identifies the host JDK: its home, `release` file and `lib/modules` mtime. `None`
+/// when no JDK is found.
+pub(crate) fn jdk_id() -> Option<Vec<u8>> {
+    let home = find_java_home().ok()?.canonicalize().ok()?;
     let modules = fs::metadata(home.join("lib/modules"))
         .and_then(|m| m.modified())
         .ok()?
@@ -373,19 +394,39 @@ fn cache_path(classpath: Option<&Path>) -> Option<PathBuf> {
     id.push(0);
     id.extend_from_slice(&release);
     id.extend_from_slice(&modules.to_le_bytes());
-    if let Some(classpath) = classpath {
-        id.push(0);
-        id.extend_from_slice(classpath.as_os_str().as_encoded_bytes());
-        content_id(classpath, &mut id).ok()?;
+    Some(id)
+}
+
+/// Deletes the files beside `keep` named like it up to its last `-` (the same group with
+/// another id), and those starting with `legacy` (a retired naming; empty for none).
+pub(crate) fn prune_stale(keep: &Path, legacy: &str) {
+    let (Some(dir), Some(name)) = (keep.parent(), keep.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    let Some(group) = name.rfind('-').map(|i| &name[..=i]) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let other = e.file_name();
+        let Some(other) = other.to_str() else {
+            continue;
+        };
+        if other != name
+            && (other.starts_with(group) || (!legacy.is_empty() && other.starts_with(legacy)))
+        {
+            let _ = fs::remove_file(e.path());
+        }
     }
-    Some(dir.join(format!("droiduin/classinfo2-{:016x}", fnv1a(&id))))
 }
 
 /// Appends what identifies the content of class path entry `path` to `id`: for a
 /// directory, the names and content of all files below it, so a class rewritten in place
 /// counts (it leaves the directory's mtime alone); for a jar, its size and mtime (a jar is
 /// rewritten whole, and reading its zip directory would cost every app start).
-fn content_id(path: &Path, id: &mut Vec<u8>) -> std::io::Result<()> {
+pub(crate) fn content_id(path: &Path, id: &mut Vec<u8>) -> std::io::Result<()> {
     let meta = fs::metadata(path)?;
     if meta.is_dir() {
         let mut entries: Vec<_> = fs::read_dir(path)?.collect::<std::io::Result<_>>()?;
@@ -441,6 +482,32 @@ mod tests {
         let (_, e) = parse_line("M a/Missing").unwrap();
         assert_eq!((e.kind, e.supers), (ClassKind::Missing, None));
         assert!(parse_line("C").is_none() && parse_line("X a").is_none());
+    }
+
+    #[test]
+    fn prune_keeps_the_current_file_and_other_groups() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/droiduin-tests/prune-stale");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let names = [
+            "classinfo3-aa-01",
+            "classinfo3-aa-02",
+            "classinfo3-bb-01",
+            "classinfo2-0123",
+            "other",
+        ];
+        for n in names {
+            fs::write(dir.join(n), "x").unwrap();
+        }
+        prune_stale(&dir.join("classinfo3-aa-02"), "classinfo2-");
+        let mut left: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["classinfo3-aa-02", "classinfo3-bb-01", "other"]);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

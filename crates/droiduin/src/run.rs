@@ -88,7 +88,8 @@ pub fn run(args: &[String]) -> Result<()> {
         let _ = fs::remove_file(&archive);
     }
     fs::create_dir_all(&app_dir)?;
-    install::extract_native_libs(&apk, &app_dir, &data_dir)?;
+    install::extract_native_libs(&apk, &app_dir)?;
+    install::link_lib_dir(&app_dir.join("lib"), &data_dir)?;
 
     let t0 = Instant::now();
     let mut opts = vec![
