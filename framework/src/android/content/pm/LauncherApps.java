@@ -59,8 +59,10 @@ public class LauncherApps {
         }
         return mContext.getPackageManager().getApplicationInfo(p0, p1);
     }
+    /** The current user (the full system user, serial 0); null for other users. */
     public final android.content.pm.LauncherUserInfo getLauncherUserInfo(android.os.UserHandle p0) {
-        throw new droiduin.NotImplemented("android.content.pm.LauncherApps#getLauncherUserInfo(android.os.UserHandle)");
+        return isOwnUser(p0) ? new LauncherUserInfo("android.os.usertype.full.SYSTEM", 0)
+                : null;
     }
     public android.content.pm.LauncherApps.PinItemRequest getPinItemRequest(android.content.Intent p0) {
         throw new droiduin.NotImplemented("android.content.pm.LauncherApps#getPinItemRequest(android.content.Intent)");
