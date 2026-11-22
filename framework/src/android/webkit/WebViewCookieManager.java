@@ -1,0 +1,105 @@
+package android.webkit;
+
+/**
+ * {@link CookieManager} over Chromium's cookie store in the {@code droiduin-webview} helper
+ * (basic): set, get, remove all and flush go to the helper (started on first use when the
+ * component is installed; without it there are no cookies). Session cookies and expiry are
+ * Chromium's own; removing only session cookies is not supported and removes nothing.
+ */
+final class WebViewCookieManager extends CookieManager {
+    static final WebViewCookieManager INSTANCE = new WebViewCookieManager();
+
+    private boolean mAccept = true;
+    private boolean mAcceptThirdParty;
+
+    private WebViewCookieManager() {}
+
+    @Override
+    public synchronized boolean acceptCookie() {
+        return mAccept;
+    }
+
+    @Override
+    public synchronized void setAcceptCookie(boolean accept) {
+        mAccept = accept;
+    }
+
+    @Override
+    public synchronized boolean acceptThirdPartyCookies(WebView webview) {
+        return mAcceptThirdParty;
+    }
+
+    @Override
+    public synchronized void setAcceptThirdPartyCookies(WebView webview, boolean accept) {
+        mAcceptThirdParty = accept;
+    }
+
+    @Override
+    public void flush() {
+        if (WebViewHost.start()) {
+            WebViewHost.nFlushCookies();
+        }
+    }
+
+    @Override
+    public String getCookie(String url) {
+        if (url == null || !WebViewHost.start()) {
+            return null;
+        }
+        String cookies = WebViewHost.nGetCookies(url);
+        return cookies == null || cookies.isEmpty() ? null : cookies;
+    }
+
+    @Override
+    public boolean hasCookies() {
+        return false;
+    }
+
+    @Override
+    public void removeAllCookie() {
+        removeAllCookies(null);
+    }
+
+    @Override
+    public void removeAllCookies(ValueCallback<Boolean> callback) {
+        boolean running = WebViewHost.start();
+        if (running) {
+            WebViewHost.nRemoveAllCookies();
+        }
+        if (callback != null) {
+            WebViewHost.post(() -> callback.onReceiveValue(running));
+        }
+    }
+
+    @Override
+    public void removeExpiredCookie() {}
+
+    @Override
+    public void removeSessionCookie() {
+        removeSessionCookies(null);
+    }
+
+    @Override
+    public void removeSessionCookies(ValueCallback<Boolean> callback) {
+        if (callback != null) {
+            WebViewHost.post(() -> callback.onReceiveValue(false));
+        }
+    }
+
+    @Override
+    public void setCookie(String url, String value) {
+        setCookie(url, value, null);
+    }
+
+    @Override
+    public void setCookie(String url, String value, ValueCallback<Boolean> callback) {
+        boolean set = acceptCookie() && url != null && value != null
+                && WebViewHost.start();
+        if (set) {
+            WebViewHost.nSetCookie(url, value);
+        }
+        if (callback != null) {
+            WebViewHost.post(() -> callback.onReceiveValue(set));
+        }
+    }
+}
