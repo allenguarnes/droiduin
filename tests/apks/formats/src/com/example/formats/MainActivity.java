@@ -36,6 +36,7 @@ public class MainActivity extends Activity {
         xml();
         formatter();
         dateFormat();
+        dateUtils();
         finish();
     }
 
@@ -242,6 +243,32 @@ public class MainActivity extends Activity {
                         android.text.format.DateFormat.getMediumDateFormat(this)).toPattern())
                 .append(" long=").append(((java.text.SimpleDateFormat)
                         android.text.format.DateFormat.getLongDateFormat(this)).toPattern());
+        Log.d(TAG, sb.toString());
+    }
+
+    // ---- android.text.format.DateUtils ----
+
+    private void dateUtils() {
+        long t = java.time.Instant.parse("2024-03-05T19:08:09Z").toEpochMilli();
+        int utc = android.text.format.DateUtils.FORMAT_UTC;
+        int[] flags = {
+            android.text.format.DateUtils.FORMAT_SHOW_DATE,
+            android.text.format.DateUtils.FORMAT_SHOW_TIME,
+            android.text.format.DateUtils.FORMAT_SHOW_DATE
+                    | android.text.format.DateUtils.FORMAT_SHOW_WEEKDAY
+                    | android.text.format.DateUtils.FORMAT_ABBREV_ALL,
+            android.text.format.DateUtils.FORMAT_NUMERIC_DATE,
+            android.text.format.DateUtils.FORMAT_SHOW_TIME
+                    | android.text.format.DateUtils.FORMAT_24HOUR,
+            android.text.format.DateUtils.FORMAT_SHOW_DATE
+                    | android.text.format.DateUtils.FORMAT_NO_YEAR,
+            android.text.format.DateUtils.FORMAT_NO_MONTH_DAY,
+        };
+        StringBuilder sb = new StringBuilder("dateUtils");
+        for (int f : flags) {
+            sb.append(" [").append(android.text.format.DateUtils.formatDateTime(this, t, f | utc))
+                    .append(']');
+        }
         Log.d(TAG, sb.toString());
     }
 }
