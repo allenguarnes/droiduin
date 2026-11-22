@@ -576,6 +576,17 @@ public class MainActivity extends Activity {
                 + seat.isVirtual() + " x=" + seat.getMotionRange(android.view.MotionEvent.AXIS_X,
                         android.view.InputDevice.SOURCE_MOUSE).getMin() + " synthesized="
                 + key.getDevice().isVirtual() + " none=" + android.view.InputDevice.getDevice(7));
+        // Per-device fling limits: the usual ones for a reported axis, else no fling.
+        android.view.ViewConfiguration vc = android.view.ViewConfiguration.get(this);
+        int mouse = android.view.InputDevice.SOURCE_MOUSE;
+        Log.d(TAG, "fling x=" + (vc.getScaledMinimumFlingVelocity(0,
+                android.view.MotionEvent.AXIS_X, mouse) == vc.getScaledMinimumFlingVelocity())
+                + "," + (vc.getScaledMaximumFlingVelocity(0, android.view.MotionEvent.AXIS_X,
+                        mouse) == vc.getScaledMaximumFlingVelocity())
+                + " rotary=" + vc.getScaledMinimumFlingVelocity(0,
+                        android.view.MotionEvent.AXIS_SCROLL,
+                        android.view.InputDevice.SOURCE_ROTARY_ENCODER) + ","
+                + vc.getScaledMaximumFlingVelocity(7, android.view.MotionEvent.AXIS_X, mouse));
     }
 
     /** A HandlerThread runs posted work on its own looper and ends on quitSafely(). */

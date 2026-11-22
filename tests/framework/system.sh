@@ -5,7 +5,7 @@
 # pending, cancel), the inert Wi-Fi service, dynamic shortcuts (ShortcutManager), the user
 # (UserHandle, UserManager, calling/creator handles), the inert audio and widget services, the
 # inert telephony, subscription and telecom services, the inert device policy service,
-# TaskDescription, a TextView editor action, the input method service (no input method), input devices, the Activity title from its label, LruCache,
+# TaskDescription, a TextView editor action, the input method service (no input method), input devices (per-device fling limits), the Activity title from its label, LruCache,
 # StrictMode policies (stored only), TextClock formats, a Toolbar and the decor action bar,
 # the display (Context.getDisplay, DisplayManager, window metrics), settings intents (hub
 # pages and desktop modules, logged with stand-in programs, nothing started headless),
@@ -72,6 +72,7 @@ D/System: storage same=true volumes=1 primary=true dir=true desc=Internal shared
 D/System: keyboardShortcuts Edit Copy:31:-:4096 Find:0:f:4096 bad=IllegalArgument dialogDefaults=0
 D/System: ime same=true show=false hide=false active=false,false methods=0 anchor=1-3,12.0,RectF(1.0, 2.0, 3.0, 4.0),null editor=[lo |world|]
 D/System: input devices=[-1, 0] seat keyboard=true mouse=true virtual=false x=0.0 synthesized=true none=null
+D/System: fling x=true,true rotary=2147483647,-2147483648
 D/System: fileObserver dir=C:a.txt,W:a.txt,D:a.txt deleteOnly=D:a.txt after=C:b.txt,W:b.txt,D:b.txt self=M:null stopped= threads=1
 D/System: sensors same=true all=0 accel=null,null register=false flush=false dynamic=false,0 trigger=IllegalArgument rotation=true [1.0, -0.0, 0.0, 0.0, 1.0, -0.0, 0.0, 0.0, 1.0] azimuth=-0.0 remapped=[1.0, -0.0, -0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0]
 D/System: battery same=true capacity=true status=true charging=true unsupported=-2147483648,null remaining=-1
