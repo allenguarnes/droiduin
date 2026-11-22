@@ -2,13 +2,15 @@
 //! live in it, shared by the `droiduin` CLI and the hub:
 //!
 //! ```text
-//! bin/                   droiduin, droiduin-hub (written by `droiduin setup`)
+//! bin/                   droiduin, droiduin-hub, droiduin-webview (written by `droiduin setup`)
+//! components/<name>/     hub-managed components, e.g. cef/ (see `components`)
 //! system/framework/      framework.jar, framework-res.apk, fonts/ (unless --framework names another dir)
 //! data/app/<pkg>/        base.apk (installed apps), classes.jar + its stamp, app.jsa (AppCDS)
 //! data/data/<pkg>/       the app's own files
 //! data/system/packages.list   installed packages (see `packages`)
 //! ```
 
+pub mod components;
 pub mod packages;
 
 use std::{
@@ -41,9 +43,14 @@ impl Prefix {
         })
     }
 
-    /// `bin/`: the installed `droiduin` and `droiduin-hub`.
+    /// `bin/`: the installed `droiduin`, `droiduin-hub` and `droiduin-webview`.
     pub fn bin_dir(&self) -> PathBuf {
         self.root.join("bin")
+    }
+
+    /// The CEF (Chromium) component behind `android.webkit.WebView`.
+    pub fn cef(&self) -> components::Component {
+        components::Component::new(self.root.join("components/cef"))
     }
 
     /// The prefix's own framework directory: framework.jar, framework-res.apk and fonts/.
