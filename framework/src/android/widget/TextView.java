@@ -2959,4 +2959,32 @@ public class TextView extends android.view.View implements android.view.ViewTree
                     }
                 };
     }
+
+    /**
+     * AOSP: under a mouse, the hand over a clickable span (links), the I-beam over selectable
+     * or editable text.
+     */
+    @Override
+    public android.view.PointerIcon onResolvePointerIcon(android.view.MotionEvent event,
+            int pointerIndex) {
+        if (event.isFromSource(android.view.InputDevice.SOURCE_MOUSE)) {
+            final CharSequence text = getText();
+            if (text instanceof android.text.Spanned spanned && getLinksClickable()) {
+                final int offset = getOffsetForPosition(event.getX(pointerIndex),
+                        event.getY(pointerIndex));
+                if (spanned.getSpans(offset, offset,
+                        android.text.style.ClickableSpan.class).length > 0) {
+                    return android.view.PointerIcon.getSystemIcon(getContext(),
+                            android.view.PointerIcon.TYPE_HAND);
+                }
+            }
+            if (isTextSelectable()
+                    || (text instanceof android.text.Editable && onCheckIsTextEditor()
+                            && isEnabled())) {
+                return android.view.PointerIcon.getSystemIcon(getContext(),
+                        android.view.PointerIcon.TYPE_TEXT);
+            }
+        }
+        return super.onResolvePointerIcon(event, pointerIndex);
+    }
 }
