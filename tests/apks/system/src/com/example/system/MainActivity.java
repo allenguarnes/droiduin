@@ -109,6 +109,7 @@ public class MainActivity extends Activity {
         appOps();
         usageStats();
         vmRuntime();
+        serviceManager();
         uiMode();
         callbackList();
         uiContexts();
@@ -236,6 +237,26 @@ public class MainActivity extends Activity {
                     Class.class, int.class).invoke(rt, byte.class, 8)));
             sb.append(" addressOf=").append(cause(() -> c.getMethod("addressOf", Object.class)
                     .invoke(rt, new byte[8])));
+        } catch (ReflectiveOperationException e) {
+            sb.append(' ').append(e);
+        }
+        Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * The hidden ServiceManager by reflection, as Shizuku's SystemServiceHelper looks it up:
+     * no binder services, so lookups find nothing.
+     */
+    private void serviceManager() {
+        StringBuilder sb = new StringBuilder("serviceManager");
+        try {
+            Class<?> c = Class.forName("android.os.ServiceManager");
+            sb.append(" get=").append(c.getMethod("getService", String.class)
+                    .invoke(null, "activity"));
+            sb.append(" check=").append(c.getMethod("checkService", String.class)
+                    .invoke(null, "package"));
+            sb.append(" list=").append(((String[]) c.getMethod("listServices").invoke(null))
+                    .length);
         } catch (ReflectiveOperationException e) {
             sb.append(' ').append(e);
         }
