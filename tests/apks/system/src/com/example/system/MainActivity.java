@@ -111,6 +111,7 @@ public class MainActivity extends Activity {
         callbackList();
         uiContexts();
         vibrator();
+        camera();
         storageStats();
         vmProperties();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
@@ -262,6 +263,29 @@ public class MainActivity extends Activity {
                 + " agent=" + System.getProperty("http.agent") + " jdk=" + jdk
                 + " cleartext=" + android.security.NetworkSecurityPolicy.getInstance()
                         .isCleartextTrafficPermitted("example.com"));
+    }
+
+    /** No cameras: no ids, callbacks accepted, any id unknown. */
+    private void camera() {
+        android.hardware.camera2.CameraManager cameras =
+                getSystemService(android.hardware.camera2.CameraManager.class);
+        android.hardware.camera2.CameraManager.TorchCallback torch =
+                new android.hardware.camera2.CameraManager.TorchCallback() {
+                };
+        cameras.registerTorchCallback(torch, null);
+        cameras.unregisterTorchCallback(torch);
+        String unknown;
+        try {
+            Log.d(TAG, "camera ids=" + cameras.getCameraIdList().length);
+            cameras.getCameraCharacteristics("0");
+            unknown = "found";
+        } catch (IllegalArgumentException e) {
+            unknown = "IllegalArgument";
+        } catch (android.hardware.camera2.CameraAccessException e) {
+            unknown = e.toString();
+        }
+        Log.d(TAG, "camera same=" + (cameras == getSystemService(Context.CAMERA_SERVICE))
+                + " unknown=" + unknown);
     }
 
     /** Storage stats: the prefix's volume, this app's APK and data directories. */
