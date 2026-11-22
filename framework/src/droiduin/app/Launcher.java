@@ -16,9 +16,11 @@ import java.io.File;
  * Activity finishes. There is no ActivityThread or system server: this class is both.
  *
  * <p>Called by {@code droiduin run} with the arguments {@code <package> <activity-class>
- * <apk-path> <data-dir> <application-class> <theme> <label>}: class names fully qualified, the
- * application class empty when the manifest names none, the theme a style resource id (0 for
- * none), the label {@code @<id>} for a string resource, else literal text (empty for none).
+ * <apk-path> <data-dir> <application-class> <theme> <label> <classes-jar>}: class names fully
+ * qualified, the application class empty when the manifest names none, the theme a style
+ * resource id (0 for none), the label {@code @<id>} for a string resource, else literal text
+ * (empty for none), and the app's translated classes, which load through an
+ * {@link AppClassLoader}.
  *
  * <p>The Activity gets a Wayland window ({@link droiduin.display.Window}) unless
  * {@code -Ddroiduin.headless=1} is set or there is no {@code WAYLAND_DISPLAY}; then nothing is
@@ -29,10 +31,11 @@ public final class Launcher {
 
     private Launcher() {}
 
-    public static void main(String[] args) throws ReflectiveOperationException {
-        if (args.length != 7) {
+    public static void main(String[] args)
+            throws ReflectiveOperationException, java.io.IOException {
+        if (args.length != 8) {
             throw new IllegalArgumentException("usage: Launcher <package> <activity> <apk> "
-                    + "<data-dir> <application-class|''> <theme> <label>");
+                    + "<data-dir> <application-class|''> <theme> <label> <classes-jar>");
         }
         final long start = System.nanoTime();
         final String packageName = args[0];
@@ -49,7 +52,9 @@ public final class Launcher {
         Looper.setMainLooperForTest(Looper.myLooper());
         final Looper mainLooper = Looper.myLooper();
         final AppAccess access = AppAccess.get();
-        final ClassLoader loader = Launcher.class.getClassLoader();
+        final ClassLoader loader = new AppClassLoader(packageName, new File(args[7]),
+                Launcher.class.getClassLoader());
+        Thread.currentThread().setContextClassLoader(loader);
 
         ContextImpl.SharedResources resources = new ContextImpl.SharedResources(apkPath,
                 System.getProperty("droiduin.framework_res"), defaultMetrics());
@@ -134,9 +139,19 @@ public final class Launcher {
     /** The window title: the label (resolving {@code @<id>}), else the package name. */
     private static String title(String label, String packageName,
             ContextImpl.SharedResources resources) {
+        return label.startsWith("@") ? resolveLabel(label, packageName, resources.get())
+                : label.isEmpty() ? packageName : label;
+    }
+
+    /**
+     * {@code label} as {@link #main} takes it, resolved through {@code res}: the string
+     * resource's text for {@code @<id>}, else the literal text, else the package name.
+     */
+    static String resolveLabel(String label, String packageName,
+            android.content.res.Resources res) {
         if (label.startsWith("@")) {
             try {
-                return resources.get().getText(Integer.decode(label.substring(1))).toString();
+                return res.getText(Integer.decode(label.substring(1))).toString();
             } catch (RuntimeException e) {
                 Log.w(TAG, "Cannot resolve the label " + label + ": " + e);
                 return packageName;

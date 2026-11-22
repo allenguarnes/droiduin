@@ -1,0 +1,276 @@
+#!/bin/sh
+# End-to-end install test with a temporary prefix and XDG data home under target/ (never the
+# user's ~/.droiduin or ~/.local/share):
+#  1. install calc.apk: base.apk + classes.jar in the app dir, the packages.list line, the
+#     .desktop entry, and hicolor icons at 48/96/192/512 (a monogram: calc has no icon);
+#     `list` shows it; `run com.example.calc` headless writes a snapshot and an AppCDS
+#     archive; reinstalling keeps the data dir and the cached translation.
+#  2. two icon APKs built here from calc's resources and dex: an adaptive icon (color
+#     background, inset shape foreground) drawn through AdaptiveIconDrawable and masked, and
+#     one whose adaptive icons use a vector foreground (unsupported), which falls back to its
+#     highest-density legacy PNG. The adaptive one is then upgraded to version 2 with another
+#     dex: data kept, retranslated, the stale CDS archive dropped.
+#  3. uninstall removes the app dir, desktop entry and icons, and the data dir unless
+#     --keep-data.
+set -eu
+cd "$(dirname "$0")/../.."
+sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
+bt=$sdk/build-tools/${BUILD_TOOLS:-36.0.0}
+android_jar=$sdk/platforms/${PLATFORM:-android-37.0}/android.jar
+fw=target/framework
+[ -f "$fw/framework.jar" ] || sh framework/build.sh
+[ -f "$fw/framework-res.apk" ] || sh framework/res/build.sh > /dev/null
+sh tests/apks/calc/build.sh > /dev/null
+sh tests/apks/hello/build.sh > /dev/null
+cargo build -q
+
+work=$PWD/target/framework-tests/install
+rm -rf "$work" && mkdir -p "$work"
+DROIDUIN_ROOT=$work/prefix
+XDG_DATA_HOME=$work/xdg
+export DROIDUIN_ROOT XDG_DATA_HOME
+droiduin=$PWD/target/debug/droiduin
+
+fail() {
+    echo "FAIL: $*" >&2
+    exit 1
+}
+# expect_file <path>... / expect_gone <path>...
+expect_file() {
+    for f; do [ -s "$f" ] || fail "missing $f"; done
+}
+expect_gone() {
+    for f; do [ ! -e "$f" ] || fail "still there: $f"; done
+}
+
+cat > "$work/IconProbe.java" <<'EOF'
+import java.awt.image.BufferedImage;
+import java.io.File;
+import javax.imageio.ImageIO;
+
+/**
+ * IconProbe make <png> <size> <#argb>: writes a solid square PNG.
+ * IconProbe check <png> <size> (<name> <x> <y> <#argb>)...: the PNG is size x size, has
+ * opaque pixels, and each point is within 12 per channel of its color.
+ */
+public class IconProbe {
+    public static void main(String[] a) throws Exception {
+        int size = Integer.parseInt(a[2]);
+        if (a[0].equals("make")) {
+            BufferedImage img = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
+            int argb = (int) Long.parseLong(a[3].substring(1), 16);
+            for (int y = 0; y < size; y++) {
+                for (int x = 0; x < size; x++) {
+                    img.setRGB(x, y, argb);
+                }
+            }
+            ImageIO.write(img, "png", new File(a[1]));
+            return;
+        }
+        BufferedImage img = ImageIO.read(new File(a[1]));
+        int fails = 0;
+        if (img.getWidth() != size || img.getHeight() != size) {
+            System.err.printf("FAIL: %s is %dx%d, want %dx%d%n", a[1], img.getWidth(),
+                    img.getHeight(), size, size);
+            System.exit(1);
+        }
+        int opaque = 0;
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                opaque += (img.getRGB(x, y) >>> 24) == 0xff ? 1 : 0;
+            }
+        }
+        if (opaque < size * size / 4) {
+            System.err.printf("FAIL: %s has only %d opaque pixels%n", a[1], opaque);
+            fails++;
+        }
+        for (int i = 3; i + 3 < a.length; i += 4) {
+            int x = Integer.parseInt(a[i + 1]), y = Integer.parseInt(a[i + 2]);
+            int want = (int) Long.parseLong(a[i + 3].substring(1), 16);
+            int got = img.getRGB(x, y);
+            for (int shift = 0; shift < 32; shift += 8) {
+                if (Math.abs((got >>> shift & 0xff) - (want >>> shift & 0xff)) > 12) {
+                    System.err.printf("FAIL: %s %s (%d,%d) is #%08x, want #%08x%n", a[1], a[i],
+                            x, y, got, want);
+                    fails++;
+                    break;
+                }
+            }
+        }
+        System.exit(fails == 0 ? 0 : 1);
+    }
+}
+EOF
+probe() {
+    java "$work/IconProbe.java" "$@" || fail "icon probe: $*"
+}
+icon() {
+    echo "$XDG_DATA_HOME/icons/hicolor/$2x$2/apps/droiduin-$1.png"
+}
+
+# --- 1. calc ---------------------------------------------------------------------------
+calc=tests/apks/calc/build/calc.apk
+out=$("$droiduin" install --framework "$fw" "$calc" 2>&1) || fail "install calc: $out"
+echo "$out" | grep -q '^Installed com.example.calc 1.0 (Calculator), icon: monogram$' ||
+    fail "install calc output: $out"
+app=$DROIDUIN_ROOT/data/app/com.example.calc
+expect_file "$app/base.apk" "$app/classes.jar" "$app/classes.jar.stamp"
+cmp -s "$calc" "$app/base.apk" || fail "base.apk differs from calc.apk"
+[ -d "$DROIDUIN_ROOT/data/data/com.example.calc" ] || fail "no data dir"
+grep -q "^com.example.calc	1	1.0	Calculator	$app/base.apk	[0-9]*$" \
+    "$DROIDUIN_ROOT/data/system/packages.list" || fail "packages.list: $(cat "$DROIDUIN_ROOT/data/system/packages.list")"
+
+entry=$XDG_DATA_HOME/applications/droiduin-com.example.calc.desktop
+want="[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Calculator
+Exec=env DROIDUIN_ROOT=$DROIDUIN_ROOT $droiduin run --framework $PWD/$fw com.example.calc
+Icon=droiduin-com.example.calc
+StartupWMClass=com.example.calc
+Terminal=false"
+[ "$(cat "$entry")" = "$want" ] || {
+    printf '%s\n' "$want" > "$work/want.desktop"
+    diff -u "$work/want.desktop" "$entry" >&2 || true
+    fail "desktop entry differs"
+}
+if command -v desktop-file-validate > /dev/null; then
+    desktop-file-validate "$entry" || fail "desktop-file-validate"
+fi
+for size in 48 96 192 512; do
+    # The monogram: a rounded square (transparent corner, colored edge middle) with a white
+    # letter crossing the center row.
+    m=$((size / 12 + 1))
+    probe check "$(icon com.example.calc $size)" "$size" corner 0 0 '#00000000' \
+        edge "$m" $((size / 2)) '#ff7cb342'
+done
+
+"$droiduin" list | grep -q '^com.example.calc	1.0 (1)	Calculator$' ||
+    fail "list: $("$droiduin" list)"
+
+log=$("$droiduin" run --framework "$fw" -J-Ddroiduin.headless=1 \
+    "-J-Ddroiduin.snapshot=$work/calc.png" com.example.calc 2>&1) ||
+    fail "run com.example.calc: $log"
+expect_file "$work/calc.png" "$app/app.jsa"
+echo "$log" | grep -q 'translate 0 ms (cached)' || fail "run retranslated: $log"
+echo "$log" | grep -e '^I/droiduin: ' -e '^I/Launcher: ' | sed 's/^/  run: /'
+
+# Reinstall the same APK: data kept, translation and CDS archive still current.
+echo kept > "$DROIDUIN_ROOT/data/data/com.example.calc/marker"
+stamp=$(cat "$app/classes.jar.stamp")
+"$droiduin" install --framework "$fw" "$calc" > /dev/null 2>&1 || fail "reinstall calc"
+expect_file "$DROIDUIN_ROOT/data/data/com.example.calc/marker" "$app/app.jsa"
+[ "$(cat "$app/classes.jar.stamp")" = "$stamp" ] || fail "reinstall changed the stamp"
+[ "$(grep -c '^com.example.calc	' "$DROIDUIN_ROOT/data/system/packages.list")" = 1 ] ||
+    fail "reinstall duplicated the packages.list line"
+
+# --- 2. icon APKs ----------------------------------------------------------------------
+# build_icon_apk <dir> <package> <version> <dex dir> <icon xml> [round icon xml]
+build_icon_apk() {
+    d=$work/$1
+    mkdir -p "$d/res/values" "$d/res/mipmap-anydpi-v26" "$d/res/drawable" \
+        "$d/res/mipmap-mdpi" "$d/res/mipmap-xxxhdpi"
+    cat > "$d/AndroidManifest.xml" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$2">
+    <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round" android:appCategory="productivity">
+        <activity android:name="com.example.calc.MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+EOF
+    cat > "$d/res/values/values.xml" <<'EOF'
+<resources>
+    <string name="app_name">Icon Test</string>
+    <color name="icon_bg">#ff1565c0</color>
+</resources>
+EOF
+    cat > "$d/res/drawable/vector_fg.xml" <<'EOF'
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp"
+    android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#ffffffff" android:pathData="M36,36h36v36h-36z" />
+</vector>
+EOF
+    printf '%s\n' "$5" > "$d/res/mipmap-anydpi-v26/ic_launcher.xml"
+    printf '%s\n' "${6:-$5}" > "$d/res/mipmap-anydpi-v26/ic_launcher_round.xml"
+    # Legacy icons: the highest density is the one to fall back to.
+    probe make "$d/res/mipmap-mdpi/ic_launcher.png" 48 '#fff44336'
+    probe make "$d/res/mipmap-xxxhdpi/ic_launcher.png" 192 '#ff4caf50'
+    probe make "$d/res/mipmap-mdpi/ic_launcher_round.png" 48 '#fff44336'
+    "$bt/aapt2" compile --dir "$d/res" -o "$d/res.zip"
+    "$bt/aapt2" link -I "$android_jar" --manifest "$d/AndroidManifest.xml" \
+        --min-sdk-version 21 --target-sdk-version 35 --version-code "$3" \
+        --version-name "$3.0" -o "$d/app.apk" "$d/res.zip"
+    (cd "$4" && zip -q "$d/app.apk" classes.dex)
+}
+adaptive='<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/icon_bg" />
+    <foreground>
+        <inset android:inset="33.3%">
+            <shape><solid android:color="#ffffc107" /></shape>
+        </inset>
+    </foreground>
+</adaptive-icon>'
+vector='<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/icon_bg" />
+    <foreground android:drawable="@drawable/vector_fg" />
+</adaptive-icon>'
+build_icon_apk adaptive com.example.icons 1 tests/apks/calc/build "$adaptive"
+build_icon_apk adaptive2 com.example.icons 2 tests/apks/hello/build "$adaptive"
+build_icon_apk vector com.example.vectoricon 1 tests/apks/calc/build "$vector"
+
+out=$("$droiduin" install --framework "$fw" "$work/adaptive/app.apk" 2>&1) ||
+    fail "install adaptive: $out"
+echo "$out" | grep -q '^Installed com.example.icons 1.0 (Icon Test), icon: icon$' ||
+    fail "install adaptive output: $out"
+grep -qx 'Categories=Office;' "$XDG_DATA_HOME/applications/droiduin-com.example.icons.desktop" ||
+    fail "no Office category"
+for size in 48 96 192 512; do
+    # Icon area: [m, size-m] with m = size/12. The foreground square covers the central
+    # 36/72 of it; outside is the background; the corner is masked away.
+    m=$((size / 12))
+    probe check "$(icon com.example.icons $size)" "$size" corner "$m" "$m" '#00000000' \
+        background $((size / 2)) $((m + size / 16 + 1)) '#ff1565c0' \
+        foreground $((size / 2)) $((size / 2)) '#ffffc107'
+done
+
+out=$("$droiduin" install --framework "$fw" "$work/vector/app.apk" 2>&1) ||
+    fail "install vector: $out"
+echo "$out" | grep -q '^Installed com.example.vectoricon 1.0 (Icon Test), icon: legacy (icon: .*; roundIcon: .*)$' ||
+    fail "install vector output: $out"
+for size in 48 96 192 512; do
+    probe check "$(icon com.example.vectoricon $size)" "$size" \
+        center $((size / 2)) $((size / 2)) '#ff4caf50' corner 0 0 '#ff4caf50'
+done
+
+# Upgrade to version 2 with another dex: data kept, retranslated, the CDS archive dropped.
+icons_app=$DROIDUIN_ROOT/data/app/com.example.icons
+echo kept > "$DROIDUIN_ROOT/data/data/com.example.icons/marker"
+stamp=$(cat "$icons_app/classes.jar.stamp")
+: > "$icons_app/app.jsa"
+"$droiduin" install --framework "$fw" "$work/adaptive2/app.apk" > /dev/null 2>&1 ||
+    fail "upgrade icons"
+expect_file "$DROIDUIN_ROOT/data/data/com.example.icons/marker"
+expect_gone "$icons_app/app.jsa"
+[ "$(cat "$icons_app/classes.jar.stamp")" != "$stamp" ] || fail "upgrade kept the old translation"
+"$droiduin" list | grep -q '^com.example.icons	2.0 (2)	Icon Test$' ||
+    fail "list after upgrade: $("$droiduin" list)"
+
+# --- 3. uninstall ----------------------------------------------------------------------
+"$droiduin" uninstall com.example.calc > /dev/null || fail "uninstall calc"
+expect_gone "$app" "$DROIDUIN_ROOT/data/data/com.example.calc" "$entry"
+for size in 48 96 192 512; do expect_gone "$(icon com.example.calc $size)"; done
+"$droiduin" uninstall --keep-data com.example.icons > /dev/null || fail "uninstall icons"
+expect_gone "$icons_app" "$XDG_DATA_HOME/applications/droiduin-com.example.icons.desktop"
+expect_file "$DROIDUIN_ROOT/data/data/com.example.icons/marker"
+"$droiduin" uninstall com.example.calc > /dev/null 2>&1 && fail "uninstalled twice"
+"$droiduin" uninstall ../x > /dev/null 2>&1 && fail "accepted a bad package name"
+[ "$("$droiduin" list)" = "com.example.vectoricon	1.0 (1)	Icon Test" ] ||
+    fail "list after uninstall: $("$droiduin" list)"
+
+echo "ok: install (calc, adaptive and vector-fallback icons, upgrade, uninstall)"

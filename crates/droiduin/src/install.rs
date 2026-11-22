@@ -1,0 +1,285 @@
+//! `droiduin install|uninstall|list`: installed apps in the prefix and on the desktop.
+//!
+//! Installing copies the APK to `data/app/<pkg>/base.apk`, translates it there (in the one
+//! JVM of the process, which then also renders the icons through the framework), creates
+//! `data/data/<pkg>/`, records the package in `data/system/packages.list`, and writes the
+//! desktop entry and icons (see `desktop`). Installing a package again upgrades it in place:
+//! its data dir is kept, and the translation and CDS archive are redone if the dex changed.
+
+use std::{
+    env,
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use apk::{ResourceTable, Typed};
+use jni::{
+    JNIEnv,
+    objects::{JObject, JObjectArray, JString, JValue},
+    sys::jsize,
+};
+use zip::ZipArchive;
+
+use crate::{
+    Result, USAGE, desktop,
+    jvm::JvmClassInfo,
+    manifest::{self, Manifest},
+    natives,
+    packages::{self, Package},
+    prefix::Prefix,
+    run::{VmArgs, app_vm},
+    translate::AppJar,
+};
+
+const ICON_CLASS: &str = "droiduin/app/AppIcon";
+
+pub fn install(args: &[String]) -> Result<()> {
+    let (vm_args, rest) = VmArgs::parse(args)?;
+    let [apk] = rest else {
+        return Err(USAGE.into());
+    };
+    let apk = Path::new(apk);
+    let prefix = Prefix::from_env()?;
+    let framework = prefix.framework_dir(vm_args.framework.as_deref())?;
+    let data_home = desktop::data_home()?;
+    let manifest = Manifest::read(apk)?;
+    let package = &manifest.package;
+
+    let app_dir = prefix.app_dir(package);
+    fs::create_dir_all(&app_dir)?;
+    let base = app_dir.join("base.apk");
+    if apk.canonicalize()? != base.canonicalize().unwrap_or_default() {
+        let tmp = app_dir.join("base.apk.tmp");
+        fs::copy(apk, &tmp)?;
+        fs::rename(&tmp, &base)?;
+    }
+    let mut jar = AppJar::check(&base, &app_dir)?;
+    if !jar.current {
+        let _ = fs::remove_file(app_dir.join("app.jsa"));
+    }
+    fs::create_dir_all(prefix.data_dir(package))?;
+
+    let vm = app_vm(&framework, vm_args.lib.as_deref(), vm_args.opts)?;
+    jar.update(
+        &base,
+        &JvmClassInfo::with_vm(&vm, &framework.join("framework.jar")),
+    )?;
+
+    let icons: Vec<PathBuf> = desktop::ICON_SIZES
+        .iter()
+        .map(|&s| desktop::icon_path(&data_home, package, s))
+        .collect();
+    for icon in &icons {
+        fs::create_dir_all(icon.parent().unwrap())?;
+    }
+    let legacy = legacy_icon(&base, &[manifest.icon, manifest.round_icon])
+        .unwrap_or_else(|e| {
+            eprintln!("droiduin: {}: no legacy icon: {e}", base.display());
+            None
+        })
+        .unwrap_or_default();
+    let mut env = vm.get_env()?;
+    let (label, icon_source) = export_icons(&mut env, &manifest, &base, &legacy, &icons)?;
+
+    let mut exec = Vec::new();
+    if let Some(root) = env::var_os("DROIDUIN_ROOT").filter(|r| !r.is_empty()) {
+        exec.push("env".to_owned());
+        let root = std::path::absolute(root)?;
+        exec.push(format!("DROIDUIN_ROOT={}", root.display()));
+    }
+    exec.push(env::current_exe()?.display().to_string());
+    exec.push("run".to_owned());
+    if vm_args.framework.is_some() {
+        exec.push("--framework".to_owned());
+        exec.push(framework.display().to_string());
+    }
+    exec.push(package.clone());
+    desktop::install_entry(
+        &data_home,
+        &desktop::Entry {
+            package,
+            label: &label,
+            exec: &exec,
+            category: manifest.category,
+        },
+    )?;
+
+    let list = prefix.packages_list();
+    let mut installed = packages::read(&list)?;
+    installed.retain(|p| &p.name != package);
+    installed.push(Package {
+        name: package.clone(),
+        version_code: manifest.version_code,
+        version_name: manifest.version_name.clone(),
+        label: label.clone(),
+        apk: base.display().to_string(),
+        install_time_ms: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64),
+    });
+    installed.sort_by(|a, b| a.name.cmp(&b.name));
+    packages::write(&list, &installed)?;
+    println!(
+        "Installed {package} {} ({label}), icon: {icon_source}",
+        manifest.version_name
+    );
+    Ok(())
+}
+
+pub fn uninstall(args: &[String]) -> Result<()> {
+    let (keep_data, package) = match args {
+        [p] => (false, p),
+        [flag, p] | [p, flag] if flag == "--keep-data" => (true, p),
+        _ => return Err(USAGE.into()),
+    };
+    if !manifest::is_valid_package(package) {
+        return Err(format!("invalid package name {package:?}").into());
+    }
+    let prefix = Prefix::from_env()?;
+    let list = prefix.packages_list();
+    let mut installed = packages::read(&list)?;
+    let before = installed.len();
+    installed.retain(|p| &p.name != package);
+    let app_dir = prefix.app_dir(package);
+    if installed.len() == before && !app_dir.exists() {
+        return Err(format!("{package}: not installed").into());
+    }
+    packages::write(&list, &installed)?;
+    desktop::uninstall(&desktop::data_home()?, package)?;
+    remove_dir(&app_dir)?;
+    if !keep_data {
+        remove_dir(&prefix.data_dir(package))?;
+    }
+    println!("Uninstalled {package}");
+    Ok(())
+}
+
+pub fn list(args: &[String]) -> Result<()> {
+    if !args.is_empty() {
+        return Err(USAGE.into());
+    }
+    for p in packages::read(&Prefix::from_env()?.packages_list())? {
+        println!(
+            "{}\t{} ({})\t{}",
+            p.name, p.version_name, p.version_code, p.label
+        );
+    }
+    Ok(())
+}
+
+fn remove_dir(dir: &Path) -> Result<()> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {e}", dir.display()).into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Calls `droiduin.app.AppIcon.export`, which writes the icon PNGs to `icons` (one per
+/// [`desktop::ICON_SIZES`] entry). Returns the resolved label and which icon it drew.
+fn export_icons(
+    env: &mut JNIEnv,
+    manifest: &Manifest,
+    apk: &Path,
+    legacy: &[u8],
+    icons: &[PathBuf],
+) -> Result<(String, String)> {
+    let result = (|| -> jni::errors::Result<(String, String)> {
+        natives::register(env)?;
+        let package = JObject::from(env.new_string(&manifest.package)?);
+        let apk = JObject::from(env.new_string(apk.display().to_string())?);
+        let label = JObject::from(env.new_string(&manifest.label)?);
+        let legacy = JObject::from(env.byte_array_from_slice(legacy)?);
+        let sizes = env.new_int_array(icons.len() as jsize)?;
+        let sizes_vec: Vec<i32> = desktop::ICON_SIZES.iter().map(|&s| s as i32).collect();
+        env.set_int_array_region(&sizes, 0, &sizes_vec)?;
+        let paths =
+            env.new_object_array(icons.len() as jsize, "java/lang/String", JObject::null())?;
+        for (i, path) in icons.iter().enumerate() {
+            let s = env.new_string(path.display().to_string())?;
+            env.set_object_array_element(&paths, i as jsize, s)?;
+        }
+        let out = env
+            .call_static_method(
+                ICON_CLASS,
+                "export",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;II[B[I[Ljava/lang/String;)\
+                 [Ljava/lang/String;",
+                &[
+                    JValue::Object(&package),
+                    JValue::Object(&apk),
+                    JValue::Object(&label),
+                    JValue::Int(manifest.icon as i32),
+                    JValue::Int(manifest.round_icon as i32),
+                    JValue::Object(&legacy),
+                    JValue::Object(&sizes),
+                    JValue::Object(&paths),
+                ],
+            )?
+            .l()?;
+        let out = JObjectArray::from(out);
+        let mut get = |i| -> jni::errors::Result<String> {
+            let s = JString::from(env.get_object_array_element(&out, i)?);
+            Ok(env.get_string(&s)?.into())
+        };
+        Ok((get(0)?, get(1)?))
+    })();
+    if env.exception_check()? {
+        env.exception_describe()?;
+        return Err("rendering the icons failed".into());
+    }
+    Ok(result?)
+}
+
+/// The highest-density bitmap (PNG, WebP or JPEG) variant of the first of `ids` that has one:
+/// the pre-adaptive launcher icon, used when the current one cannot be drawn.
+fn legacy_icon(apk: &Path, ids: &[u32]) -> Result<Option<Vec<u8>>> {
+    let mut zip = ZipArchive::new(File::open(apk)?)?;
+    let mut arsc = Vec::new();
+    match zip.by_name("resources.arsc") {
+        Ok(mut e) => e.read_to_end(&mut arsc)?,
+        Err(_) => return Ok(None),
+    };
+    let table = ResourceTable::new(&[&arsc])?;
+    for &id in ids.iter().filter(|&&id| id != 0) {
+        let mut best: Option<(u32, String)> = None;
+        for entry in table.candidates(id) {
+            let entry = entry?;
+            let Some(value) = entry.value() else { continue };
+            if !matches!(value.typed(), Typed::String(_)) {
+                continue;
+            }
+            let Some(file) = entry
+                .string(value)?
+                .and_then(|s| s.as_str().map(str::to_owned))
+            else {
+                continue;
+            };
+            let lower = file.to_ascii_lowercase();
+            if ![".png", ".webp", ".jpg", ".jpeg"]
+                .iter()
+                .any(|ext| lower.ends_with(ext))
+            {
+                continue;
+            }
+            // Unset density counts as mdpi; nodpi (0xffff) and anydpi rank lowest.
+            let density = match entry.config().density {
+                0 => 160,
+                0xfffe | 0xffff => 1,
+                d => d as u32,
+            };
+            if best.as_ref().is_none_or(|(d, _)| density > *d) {
+                best = Some((density, file));
+            }
+        }
+        if let Some((_, file)) = best {
+            let mut bytes = Vec::new();
+            zip.by_name(&file)?.read_to_end(&mut bytes)?;
+            return Ok(Some(bytes));
+        }
+    }
+    Ok(None)
+}

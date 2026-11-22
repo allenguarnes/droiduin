@@ -521,6 +521,9 @@ public abstract class Drawable {
             case "color":
                 drawable = new ColorDrawable();
                 break;
+            case "adaptive-icon":
+                drawable = new AdaptiveIconDrawable();
+                break;
             default:
                 throw new XmlPullParserException(parser.getPositionDescription()
                         + ": invalid drawable tag " + name);

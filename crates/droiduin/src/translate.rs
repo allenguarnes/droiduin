@@ -1,17 +1,21 @@
-//! `droiduin translate`: dex (bare, or `classes*.dex` inside an APK/jar) to a jar of JVM classes.
+//! Dex (bare, or `classes*.dex` inside an APK/jar) to a jar of JVM classes: the
+//! `droiduin translate` command, and the cached translation of an app's APK that `run`
+//! and `install` use.
 //!
 //! Classes translate in parallel. A class that fails is reported and skipped;
-//! the jar is still written, and the command exits nonzero.
+//! the jar is still written, and the translation reports an error.
 
 use std::{
     collections::HashMap,
-    fs::File,
+    fmt::Write as _,
+    fs::{self, File},
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     thread,
 };
 
 use dex2class::{
+    TRANSLATOR_VERSION,
     dex::{Dex, access},
     translate::{ClassInfo, Translator},
 };
@@ -19,20 +23,85 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::{Result, USAGE, jvm::JvmClassInfo};
 
-/// Version of the translator's output. Bump it when translated classes change, so
-/// cached translations (`droiduin run`) are redone.
-pub(crate) const VERSION: u32 = 1;
-
 pub fn run(args: &[String]) -> Result<()> {
     let [input, output] = args else {
         return Err(USAGE.into());
     };
-    let dexes = read_dexes(Path::new(input))?;
+    let host = JvmClassInfo::new();
+    let result = translate(Path::new(input), Path::new(output), &host);
+    host.save();
+    result
+}
 
+/// An app's translated `classes.jar` in its app dir, and whether it is current: its stamp
+/// (translator version plus the size and CRC-32 of every `classes*.dex`, read from the zip
+/// directory) matches the APK.
+pub(crate) struct AppJar {
+    pub path: PathBuf,
+    pub current: bool,
+    stamp: String,
+}
+
+impl AppJar {
+    pub fn check(apk: &Path, app_dir: &Path) -> Result<AppJar> {
+        let path = app_dir.join("classes.jar");
+        let stamp = stamp(apk)?;
+        let current = path.is_file()
+            && fs::read_to_string(path.with_extension("jar.stamp")).is_ok_and(|s| s == stamp);
+        Ok(AppJar {
+            path,
+            current,
+            stamp,
+        })
+    }
+
+    /// Translates `apk` unless the jar is current, with `host` answering for non-app classes.
+    pub fn update(&mut self, apk: &Path, host: &JvmClassInfo) -> Result<()> {
+        if self.current {
+            return Ok(());
+        }
+        let stamp_path = self.path.with_extension("jar.stamp");
+        if let Some(dir) = self.path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        // Write under a temporary name so an interrupted run never leaves a jar
+        // that looks complete; the stamp is written last.
+        let _ = fs::remove_file(&stamp_path);
+        let tmp = self.path.with_extension("jar.tmp");
+        let result = translate(apk, &tmp, host);
+        host.save();
+        result.map_err(|e| format!("translating {}: {e}", apk.display()))?;
+        fs::rename(&tmp, &self.path)?;
+        fs::write(&stamp_path, &self.stamp)?;
+        self.current = true;
+        Ok(())
+    }
+}
+
+/// The cache stamp of `apk`'s translation.
+fn stamp(apk: &Path) -> Result<String> {
+    let mut zip = ZipArchive::new(File::open(apk)?)?;
+    let mut stamp = format!("translator={TRANSLATOR_VERSION}\n");
+    for name in dex_names(&zip) {
+        // Raw: the directory's size and CRC, without decompressing.
+        let i = zip.index_for_name(&name).ok_or("dex entry vanished")?;
+        let entry = zip.by_index_raw(i)?;
+        let _ = writeln!(
+            stamp,
+            "{name} size={} crc32={:08x}",
+            entry.size(),
+            entry.crc32()
+        );
+    }
+    Ok(stamp)
+}
+
+/// Translates `input` to the jar `output` with `host` answering for non-app classes.
+fn translate(input: &Path, output: &Path, host: &JvmClassInfo) -> Result<()> {
+    let dexes = read_dexes(input)?;
     let mut jar = ZipWriter::new(File::create(output)?);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let host = JvmClassInfo::new();
-    let info = AppClassInfo::new(&dexes, &host);
+    let info = AppClassInfo::new(&dexes, host);
     let mut failed = 0usize;
     for dex in &dexes {
         for result in translate_all(&Translator::new(dex, &info), dex.classes.len()) {
@@ -49,7 +118,6 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
     jar.finish()?;
-    host.save();
     match failed {
         0 => Ok(()),
         n => Err(format!("translate: {n} class(es) failed").into()),
@@ -98,14 +166,7 @@ fn read_dexes(path: &Path) -> Result<Vec<Dex>> {
     }
 
     let mut zip = ZipArchive::new(File::open(path)?)?;
-    let mut names: Vec<String> = zip
-        .file_names()
-        .filter_map(|n| n.ok())
-        .filter(|n| n.starts_with("classes") && n.ends_with(".dex") && !n.contains('/'))
-        .map(|n| n.into_owned())
-        .collect();
-    // classes.dex, classes2.dex, ..., classes10.dex in numeric order.
-    names.sort_by_key(|n| n["classes".len()..n.len() - 4].parse::<u32>().unwrap_or(1));
+    let names = dex_names(&zip);
     if names.is_empty() {
         return Err(format!("{}: no classes*.dex found", path.display()).into());
     }
@@ -118,6 +179,18 @@ fn read_dexes(path: &Path) -> Result<Vec<Dex>> {
             Ok(Dex::parse(&data).map_err(|e| format!("{name}: {e}"))?)
         })
         .collect()
+}
+
+/// `classes.dex`, `classes2.dex`, ..., `classes10.dex` of `zip`, in numeric order.
+fn dex_names(zip: &ZipArchive<File>) -> Vec<String> {
+    let mut names: Vec<String> = zip
+        .file_names()
+        .filter_map(|n| n.ok())
+        .filter(|n| n.starts_with("classes") && n.ends_with(".dex") && !n.contains('/'))
+        .map(|n| n.into_owned())
+        .collect();
+    names.sort_by_key(|n| n["classes".len()..n.len() - 4].parse::<u32>().unwrap_or(1));
+    names
 }
 
 /// Translates all `n` classes of `translator`'s dex across all cores, in class order.

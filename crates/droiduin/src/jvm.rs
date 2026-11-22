@@ -90,12 +90,14 @@ pub fn create_vm(lib: &Path, opts: &[String]) -> Result<JavaVM> {
     Ok(unsafe { JavaVM::from_raw(vm)? })
 }
 
-/// [`ClassInfo`] answered by the host JVM's system class loader. The VM starts on
-/// the first question not answered from the on-disk cache, so translations whose
-/// answers are all cached never start it.
+/// [`ClassInfo`] answered by a JVM's system class loader: either a VM this process
+/// already runs ([`JvmClassInfo::with_vm`], whose class path the answers then include),
+/// or one started on the first question not answered from the on-disk cache
+/// ([`JvmClassInfo::new`]), so translations whose answers are all cached never start it.
 ///
-/// The disk cache holds one file per JDK, named by a hash of the JDK's identity
-/// (home path, `release` file, `lib/modules` mtime), under
+/// The disk cache holds one file per JDK and class path, named by a hash of the JDK's
+/// identity (home path, `release` file, `lib/modules` mtime) and of the class path jars'
+/// (path, size, mtime), under
 /// `$XDG_CACHE_HOME/droiduin/` (default `~/.cache/droiduin/`). Each line is
 /// `I <name>` for an interface or `C <name>` for anything else, including
 /// classes the JDK does not have. Call [`JvmClassInfo::save`] to write new answers.
@@ -109,9 +111,19 @@ pub struct JvmClassInfo {
 }
 
 impl JvmClassInfo {
-    /// Loads the disk cache for the host JDK, if any.
+    /// Lookups in a JDK-only VM started on demand; loads the disk cache for the host JDK.
     pub fn new() -> Self {
-        let path = cache_path();
+        Self::with_cache(cache_path(None), OnceLock::new())
+    }
+
+    /// Lookups in `vm`, a VM of the host JDK whose class path is `classpath` (one jar).
+    pub fn with_vm(vm: &JavaVM, classpath: &Path) -> Self {
+        // SAFETY: the pointer comes from a live VM, which is never destroyed (see `create_vm`).
+        let vm = unsafe { JavaVM::from_raw(vm.get_java_vm_pointer()) }.ok();
+        Self::with_cache(cache_path(Some(classpath)), OnceLock::from(vm))
+    }
+
+    fn with_cache(path: Option<PathBuf>, vm: OnceLock<Option<JavaVM>>) -> Self {
         let cache = path
             .as_deref()
             .and_then(|p| fs::read_to_string(p).ok())
@@ -126,7 +138,7 @@ impl JvmClassInfo {
             })
             .unwrap_or_default();
         JvmClassInfo {
-            vm: OnceLock::new(),
+            vm,
             cache: Mutex::new(cache),
             path,
             dirty: AtomicBool::new(false),
@@ -202,8 +214,8 @@ impl ClassInfo for JvmClassInfo {
     }
 }
 
-/// The disk cache file for the host JDK.
-fn cache_path() -> Option<PathBuf> {
+/// The disk cache file for the host JDK and, if any, a class path jar.
+fn cache_path(classpath: Option<&Path>) -> Option<PathBuf> {
     let home = find_java_home().ok()?.canonicalize().ok()?;
     let dir = match env::var_os("XDG_CACHE_HOME").filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
@@ -220,6 +232,14 @@ fn cache_path() -> Option<PathBuf> {
     id.push(0);
     id.extend_from_slice(&release);
     id.extend_from_slice(&modules.to_le_bytes());
+    if let Some(jar) = classpath {
+        let meta = fs::metadata(jar).ok()?;
+        let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        id.push(0);
+        id.extend_from_slice(jar.as_os_str().as_encoded_bytes());
+        id.extend_from_slice(&meta.len().to_le_bytes());
+        id.extend_from_slice(&mtime.as_nanos().to_le_bytes());
+    }
     Some(dir.join(format!("droiduin/classinfo-{:016x}", fnv1a(&id))))
 }
 

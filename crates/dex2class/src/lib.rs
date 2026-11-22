@@ -9,6 +9,10 @@ mod desc;
 pub mod dex;
 pub mod translate;
 
+/// Version of the translator's output: bump it when translated classes change, so cached
+/// translations are redone.
+pub const TRANSLATOR_VERSION: u32 = 1;
+
 use std::fmt;
 
 /// Error for malformed input or unsupported constructs. The message names what and where.
