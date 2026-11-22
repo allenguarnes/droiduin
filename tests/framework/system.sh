@@ -9,13 +9,11 @@
 # StrictMode policies (stored only), TextClock formats, a Toolbar and the decor action bar,
 # the display (Context.getDisplay, DisplayManager, window metrics), settings intents (hub
 # pages and desktop modules, logged with stand-in programs, nothing started headless),
-# default sounds (RingtoneManager,
-# Ringtone on the null sink),
-# default sounds (RingtoneManager,
-# Ringtone on the null sink), storage volumes (StorageManager, Environment),
-# keyboard shortcut data (KeyboardShortcutGroup/Info) and Window.Callback defaults on a Dialog,
-# the default uncaught exception handler, then a framework AsyncTaskLoader through the Activity's LoaderManager (loads off
-# the main thread, delivers on it; restart, destroy) and AsyncTask (pre-execute, progress and
+# default sounds (RingtoneManager, Ringtone on the null sink), storage volumes (StorageManager,
+# Environment), keyboard shortcut data (KeyboardShortcutGroup/Info) and Window.Callback
+# defaults on a Dialog, the default uncaught exception handler, then a framework
+# AsyncTaskLoader through the Activity's LoaderManager (loads off the main thread, delivers on
+# it; restart, destroy) and AsyncTask (pre-execute, progress and
 # result on the main thread in order; cancel while running). A second run crashes a thread
 # through the app's handler into the framework's default one.
 # Add checks here for: system services, jobs, alarms, users, telephony, threads, loaders,
