@@ -204,6 +204,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private float mSpacingAdd;
     /** Paint letter spacing in ems. */
     private float mLetterSpacing;
+    private int mBreakStrategy = Layout.BREAK_STRATEGY_HIGH_QUALITY;
+    private int mHyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE;
     private boolean mIncludePad = true;
     /** AOSP: on for apps targeting API 28 and later; line heights cover fallback fonts. */
     private boolean mUseFallbackLineSpacing;
@@ -989,7 +991,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 .setLineSpacing(mSpacingAdd, mSpacingMult)
                 .setIncludePad(mIncludePad)
                 .setUseLineSpacingFromFallbacks(mUseFallbackLineSpacing)
-                .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
+                .setBreakStrategy(mBreakStrategy)
+                .setHyphenationFrequency(mHyphenationFrequency)
                 .setMaxLines(mMaxLines);
         if (ellipsize) {
             b.setEllipsize(mEllipsize).setEllipsizedWidth(width);
@@ -1550,7 +1553,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return mAutoSizer.type();
     }
     public int getBreakStrategy() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getBreakStrategy()");
+        return mBreakStrategy;
     }
     public int getCompoundDrawablePadding() {
         return mDrawablePadding;
@@ -1679,7 +1682,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getHintTextColors()");
     }
     public int getHyphenationFrequency() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getHyphenationFrequency()");
+        return mHyphenationFrequency;
     }
     public int getImeActionId() {
         throw new droiduin.NotImplemented("android.widget.TextView#getImeActionId()");
@@ -2097,12 +2100,16 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 .setLineSpacing(mSpacingAdd, mSpacingMult)
                 .setIncludePad(mIncludePad)
                 .setUseLineSpacingFromFallbacks(mUseFallbackLineSpacing)
-                .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
+                .setBreakStrategy(mBreakStrategy)
+                .setHyphenationFrequency(mHyphenationFrequency)
                 .build();
         return layout.getLineCount() <= mMaxLines && layout.getHeight() <= height;
     }
     public void setBreakStrategy(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setBreakStrategy(int)");
+        if (mBreakStrategy != p0) {
+            mBreakStrategy = p0;
+            textChanged();
+        }
     }
     public void setCompoundDrawablePadding(int p0) {
         if (mDrawablePadding != p0) {
@@ -2277,7 +2284,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         }
     }
     public void setHyphenationFrequency(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setHyphenationFrequency(int)");
+        if (mHyphenationFrequency != p0) {
+            mHyphenationFrequency = p0;
+            textChanged();
+        }
     }
     public void setImeActionLabel(CharSequence p0, int p1) {
         throw new droiduin.NotImplemented("android.widget.TextView#setImeActionLabel(java.lang.CharSequence,int)");

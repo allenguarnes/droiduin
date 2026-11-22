@@ -297,8 +297,11 @@ public class MainActivity extends Activity {
         float plain = lines.getPaint().measureText("abc");
         lines.setLetterSpacing(0.5f);
         long spaced = Math.round(lines.getPaint().measureText("abc") - plain);
+        lines.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
+        lines.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NORMAL);
         Log.d(TAG, "textMembers lineHeight=" + px + "," + top + "," + dip + " letterSpacing="
-                + lines.getLetterSpacing() + ",+" + spaced);
+                + lines.getLetterSpacing() + ",+" + spaced + " break="
+                + lines.getBreakStrategy() + " hyphenation=" + lines.getHyphenationFrequency());
         Log.d(TAG, "textMembers marquee=" + limit + "," + edit.getMarqueeRepeatLimit()
                 + " cursor=" + themed + "," + set + "," + edit.getTextCursorDrawable()
                 + " orientation=" + orientation.canDetectOrientation());
