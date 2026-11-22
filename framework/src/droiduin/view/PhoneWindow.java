@@ -22,6 +22,7 @@ public final class PhoneWindow extends Window {
     private DecorView mDecor;
     private ViewGroup mContentParent;
     private int mVolumeControlStream = -1;
+    private final BackDispatcher mBackDispatcher = new BackDispatcher();
 
     public PhoneWindow(Context context) {
         super(context);
@@ -97,6 +98,11 @@ public final class PhoneWindow extends Window {
     @Override
     public View peekDecorView() {
         return mDecor;
+    }
+
+    @Override
+    public android.window.OnBackInvokedDispatcher getOnBackInvokedDispatcher() {
+        return mBackDispatcher;
     }
 
     @Override
