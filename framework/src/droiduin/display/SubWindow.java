@@ -29,6 +29,17 @@ import java.util.ArrayList;
  * mapped before its children, so a surface opens only once its parent has a frame on screen
  * (a dialog shown in {@code onCreate} waits for the Activity's first frame).
  *
+ * <p>Popups and toasts get AOSP's surface insets
+ * ({@code WindowManager.LayoutParams.surfaceInsets}): the root's Z, twice, on every side
+ * (ViewRootImpl.setView), or what the window set itself (PopupWindow: its background's
+ * elevation). The surface is that much larger than the content, which is drawn offset by the
+ * insets so an elevation shadow around it is not cut off. The content is the popup's window
+ * geometry, so it is placed (and kept on screen) as without insets, and its input region, so
+ * the pointer goes through the shadow to the window below; input is surface-local minus the
+ * insets. No opaque region is set (the content may have rounded or translucent edges).
+ * Dialogs are toplevels with server-side decorations: the compositor draws their frame and
+ * shadow, so they get no insets.
+ *
  * <p>The compositor closing the surface (popup_done, or a dialog's close button) runs the
  * close action the window manager supplies (an outside touch, or Back).
  */
@@ -81,6 +92,8 @@ public final class SubWindow extends Surface {
     /** Placement in the parent, px: computed, then as the compositor reports it. */
     private final Rect mFrame = new Rect();
     private final int[] mPlace = new int[8];
+    /** Surface insets around the content, px; empty for dialogs. */
+    private final Rect mInsets = new Rect();
 
     /**
      * A surface for {@code root}, on top of {@code parent}; {@code onClose} runs when the
@@ -98,6 +111,13 @@ public final class SubWindow extends Surface {
 
     /** Makes this the root's frame sink; the surface opens after its first measure. */
     public void attach() {
+        if (mKind != DIALOG) {
+            // AOSP ViewRootImpl.setView: insets for the root's Z unless set by the window.
+            if (!mParams.hasManualSurfaceInsets) {
+                mParams.setSurfaceInsets(mRoot.getView(), false, true);
+            }
+            mInsets.set(mParams.surfaceInsets);
+        }
         sOpen.add(this);
         mRoot.setFrameSink(this);
     }
@@ -105,6 +125,11 @@ public final class SubWindow extends Surface {
     /** New attributes from {@code updateViewLayout}: moves the popup if its place changed. */
     public void setParams(WindowManager.LayoutParams params) {
         mParams = params;
+        // ponytail: new insets apply only before the surface opens (they would need a new
+        // input region); AOSP changes them only for manual insets (PhoneWindow.setElevation).
+        if (mKind != DIALOG && mId < 0 && !params.preservePreviousSurfaceInsets) {
+            mInsets.set(params.surfaceInsets);
+        }
         if (mWidth > 0) {
             place();
         }
@@ -139,7 +164,9 @@ public final class SubWindow extends Surface {
             }
             int save = canvas.save();
             canvas.translate(w.absoluteLeft(), w.absoluteTop());
-            canvas.clipRect(0, 0, w.mRoot.getWidth(), w.mRoot.getHeight());
+            final Rect in = w.mInsets;
+            canvas.clipRect(-in.left, -in.top, w.mRoot.getWidth() + in.right,
+                    w.mRoot.getHeight() + in.bottom);
             w.mRoot.drawContent(canvas);
             canvas.restoreToCount(save);
         }
@@ -230,7 +257,7 @@ public final class SubWindow extends Surface {
                             | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)) == 0;
             final boolean input = mKind != TOAST && touchable;
             mId = Bridge.createPopup(this, parentId, mPlace, mWidth, mHeight,
-                    (grab ? 1 : 0) | (input ? 0 : 2));
+                    (grab ? 1 : 0) | (input ? 0 : 2), mInsets);
         }
         updateIdleInhibit();
         if (mId < 0) {
@@ -294,7 +321,8 @@ public final class SubWindow extends Surface {
     @Override
     void onConfigure(int width, int height, float density) {
         mConfigured = true;
-        mRoot.setWindowSize(width, height);
+        mRoot.setWindowSize(Math.max(1, width - mInsets.left - mInsets.right),
+                Math.max(1, height - mInsets.top - mInsets.bottom));
         if (mDrawnUnconfigured) {
             mDrawnUnconfigured = false;
             mRoot.invalidate();
@@ -356,7 +384,21 @@ public final class SubWindow extends Surface {
 
     @Override
     public Canvas begin(int width, int height) {
-        return mList.beginRecording(width, height);
+        final Rect in = mInsets;
+        final Canvas canvas = mList.beginRecording(width + in.left + in.right,
+                height + in.top + in.bottom);
+        canvas.translate(in.left, in.top);
+        return canvas;
+    }
+
+    @Override
+    int insetLeft() {
+        return mInsets.left;
+    }
+
+    @Override
+    int insetTop() {
+        return mInsets.top;
     }
 
     @Override

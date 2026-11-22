@@ -85,14 +85,30 @@ final class Bridge {
     }
 
     /**
-     * Opens a popup of window {@code parent}. {@code place} is the positioner: anchor rect
-     * x, y, width, height, anchor, gravity (xdg_positioner enum values), offset x, y, all px.
-     * {@code flags}: 1 grab, 2 no input. Returns its id, or -1.
+     * Opens a popup of window {@code parent} with {@code width} x {@code height} px of content
+     * and {@code insets} (px) of surface around it. {@code place} is the positioner: anchor
+     * rect x, y, width, height, anchor, gravity (xdg_positioner enum values), offset x, y, all
+     * px. {@code flags}: 1 grab, 2 no input. Returns its id, or -1.
      */
     static int createPopup(SubWindow window, int parent, int[] place, int width, int height,
-            int flags) {
+            int flags, android.graphics.Rect insets) {
         return register(nCreatePopup(parent, place[0], place[1], place[2], place[3], place[4],
-                place[5], place[6], place[7], width, height, flags), window);
+                place[5], place[6], place[7], width, height, flags, insets.left, insets.top,
+                insets.right, insets.bottom), window);
+    }
+
+    /** Shows {@code PointerIcon} type {@code type} as the cursor. */
+    static void setCursor(int type) {
+        nSetCursor(type);
+    }
+
+    /**
+     * Shows a {@code width} x {@code height} ARGB image in window {@code window}'s px as the
+     * cursor, with its hot spot at {@code hotX}, {@code hotY}.
+     */
+    static void setCursorImage(int window, int[] argb, int width, int height, int hotX,
+            int hotY) {
+        nSetCursorImage(window, argb, width, height, hotX, hotY);
     }
 
     /** Moves or resizes a popup; {@code place} as for {@link #createPopup}. */
@@ -237,7 +253,7 @@ final class Bridge {
     private static void onPointer(int id, int kind, float x, float y, int button) {
         Surface w = window(id);
         if (w != null && !blocked(w, kind == 3, kind == 4, kind == 2)) {
-            w.input().pointer(w.root(), kind, x, y, button);
+            w.input().pointer(w.root(), kind, x - w.insetLeft(), y - w.insetTop(), button);
         }
     }
 
@@ -249,7 +265,8 @@ final class Bridge {
             int stepsY) {
         Surface w = window(id);
         if (w != null && !WindowManagerGlobal.getInstance().isTouchBlocked(w.root())) {
-            w.input().scroll(w.root(), x, y, dx, dy, stepsX, stepsY);
+            w.input().scroll(w.root(), x - w.insetLeft(), y - w.insetTop(), dx, dy, stepsX,
+                    stepsY);
         }
     }
 
@@ -257,7 +274,7 @@ final class Bridge {
     private static void onTouch(int id, int kind, int pointer, float x, float y) {
         Surface w = window(id);
         if (w != null && !blocked(w, kind == 0, kind == 2 || kind == 3, kind == 1)) {
-            w.input().touch(w.root(), kind, pointer, x, y);
+            w.input().touch(w.root(), kind, pointer, x - w.insetLeft(), y - w.insetTop());
         }
     }
 
@@ -340,7 +357,13 @@ final class Bridge {
 
     private static native int nCreatePopup(int parent, int anchorX, int anchorY,
             int anchorWidth, int anchorHeight, int anchor, int gravity, int offsetX, int offsetY,
-            int width, int height, int flags);
+            int width, int height, int flags, int insetLeft, int insetTop, int insetRight,
+            int insetBottom);
+
+    private static native void nSetCursor(int type);
+
+    private static native void nSetCursorImage(int window, int[] argb, int width, int height,
+            int hotX, int hotY);
 
     private static native boolean nReposition(int id, int anchorX, int anchorY,
             int anchorWidth, int anchorHeight, int anchor, int gravity, int offsetX, int offsetY,

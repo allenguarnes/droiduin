@@ -37,7 +37,8 @@ import android.widget.TextView;
  * keep-screen-on (tag {@code Awake}, see {@link #awakeStep}). With {@code interactive.ime}, a
  * focused EditText is fed input method edits through the input method manager's display
  * entry, as the compositor's text-input events would be (tag {@code Ime}, see
- * {@link #driveIme}).
+ * {@link #driveIme}). With {@code interactive.cursor}, rows of views with pointer icons fill
+ * the top of the window ({@link #showPointerIcons}).
  */
 public class MainActivity extends Activity {
     private TextView status;
@@ -79,6 +80,36 @@ public class MainActivity extends Activity {
         if (System.getProperty("interactive.ime") != null) {
             addImeCheck();
         }
+        if (System.getProperty("interactive.cursor") != null) {
+            showPointerIcons();
+        }
+    }
+
+    /**
+     * Rows of 100 px from the top, each with its own pointer icon: a Button with the hand, a
+     * view with a 16x16 magenta bitmap icon (hot spot at its top-left), and a view that hides
+     * the pointer; the space below has none (the arrow).
+     */
+    private void showPointerIcons() {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        android.widget.Button hand = new android.widget.Button(this);
+        hand.setText("Hand");
+        hand.setPointerIcon(android.view.PointerIcon.getSystemIcon(this,
+                android.view.PointerIcon.TYPE_HAND));
+        View custom = new View(this);
+        android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(16, 16,
+                android.graphics.Bitmap.Config.ARGB_8888);
+        bitmap.eraseColor(0xffff00ff);
+        custom.setPointerIcon(android.view.PointerIcon.create(bitmap, 0, 0));
+        View hidden = new View(this);
+        hidden.setPointerIcon(android.view.PointerIcon.getSystemIcon(this,
+                android.view.PointerIcon.TYPE_NULL));
+        for (View row : new View[] {hand, custom, hidden}) {
+            rows.addView(row, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 100));
+        }
+        setContentView(rows);
     }
 
     /** A focused EditText that, once the input method manager serves it, gets {@link #driveIme}. */

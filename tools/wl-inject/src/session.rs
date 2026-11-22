@@ -94,6 +94,8 @@ pub struct Session {
     clip: Result<clipboard::Clip, String>,
     seat: wl_seat::WlSeat,
     idle: Option<ExtIdleNotifierV1>,
+    /// Captures include the cursor (screencopy `overlay_cursor`).
+    pub overlay_cursor: bool,
 }
 
 #[derive(Default)]
@@ -180,6 +182,7 @@ impl Session {
             clip,
             seat,
             idle,
+            overlay_cursor: false,
         };
         s.queue.roundtrip(&mut s.state).map_err(wl_err)?;
         if size.is_some() || scale.is_some() {
@@ -444,7 +447,7 @@ impl Session {
         self.state.frame = FrameState::default();
         let frame = self
             .screencopy
-            .capture_output(0, &self.output, &self.qh, ());
+            .capture_output(self.overlay_cursor.into(), &self.output, &self.qh, ());
         let v3 = frame.version() >= 3;
         let result = self.copy_frame(&frame, v3);
         frame.destroy();

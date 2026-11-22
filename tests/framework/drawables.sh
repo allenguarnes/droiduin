@@ -17,7 +17,9 @@
 # decode, cache, bitmap replay and canvas batch timings.
 # offsets, then re-recorded alone, then discarded; view trees drawn the same way: custom child
 # drawing order and Z order (pixels and tap hit-testing), clip to a round-rect outline,
-# foreground gravity (a color without intrinsic height under fill_horizontal|top), and
+# foreground gravity (a color without intrinsic height under fill_horizontal|top), foreground
+# tint and foregroundInsidePadding (framework screen_simple's content frame keeps its
+# foreground inside the padding), and
 # elevation shadows (darker below the card than above it; shadow colors), render node
 # shadows only inside Canvas.enableZ, and a view blurred by a RenderEffect. Prints the cost of
 # ten elevated cards. Prints the app's decode, cache and bitmap
@@ -26,6 +28,8 @@ set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
 export DROIDUIN_HOST=none
+# Desktop entries of installs stay under target/, never in the user's app menu.
+export XDG_DATA_HOME="$PWD/target/framework-tests/xdg"
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/drawables/build.sh > /dev/null
@@ -113,6 +117,9 @@ D/Drawables: probe outline clip corner = ffffffff
 D/Drawables: probe outline clip center = ff0000ff
 D/Drawables: probe foreground top gravity = ff0000ff
 D/Drawables: probe foreground fill = ffffffff
+D/Drawables: probe foreground tint = ff00ff00
+D/Drawables: probe foreground in padding false = ffff0000
+D/Drawables: probe foreground in padding true = ffffffff
 D/Drawables: shadow below darker=true above shaded=true far clear=true card=ffffffff gray=true
 D/Drawables: shadow colored red=true
 D/Drawables: node shadow accelerated=true outside z=ffffffff in z darker=true

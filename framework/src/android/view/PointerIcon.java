@@ -169,6 +169,24 @@ public final class PointerIcon implements android.os.Parcelable {
         return mType;
     }
 
+    /** AOSP's hidden getBitmap: the image of a bitmap icon, null for a system one. */
+    @droiduin.Internal
+    public android.graphics.Bitmap getBitmap() {
+        return mBitmap;
+    }
+
+    /** AOSP's hidden getHotSpotX, px in the bitmap. */
+    @droiduin.Internal
+    public float getHotSpotX() {
+        return mHotSpotX;
+    }
+
+    /** AOSP's hidden getHotSpotY, px in the bitmap. */
+    @droiduin.Internal
+    public float getHotSpotY() {
+        return mHotSpotY;
+    }
+
     public void writeToParcel(android.os.Parcel p0, int p1) {
         throw new droiduin.NotImplemented("android.view.PointerIcon#writeToParcel(android.os.Parcel,int)");
     }

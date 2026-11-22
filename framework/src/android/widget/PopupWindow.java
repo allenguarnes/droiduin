@@ -1434,6 +1434,9 @@ public class PopupWindow {
         // The background owner should be elevated so that it casts a shadow.
         mBackgroundView.setElevation(mElevation);
 
+        // We may wrap that in another view, so we'll need to manually specify
+        // the surface insets.
+        p.setSurfaceInsets(mBackgroundView, true /*manual*/, true /*preservePrevious*/);
 
         mPopupViewInitialLayoutDirectionInherited =
                 true;

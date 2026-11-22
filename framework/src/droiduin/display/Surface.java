@@ -53,6 +53,15 @@ abstract class Surface implements FrameSink {
     void onPosition(int x, int y) {
     }
 
+    /** Where the content starts in the surface, px: input is offset by it. */
+    int insetLeft() {
+        return 0;
+    }
+
+    int insetTop() {
+        return 0;
+    }
+
     /** The surface's frame callback fired. */
     abstract void onFrame();
 

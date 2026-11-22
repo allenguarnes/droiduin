@@ -223,6 +223,15 @@ public interface WindowManager extends android.view.ViewManager {
         public android.os.IBinder token;
         public int type;
         public float verticalMargin;
+        /** AOSP's hidden surfaceInsets: positive insets between the surface and the content. */
+        @droiduin.Internal
+        public final android.graphics.Rect surfaceInsets = new android.graphics.Rect();
+        /** AOSP's hidden hasManualSurfaceInsets: the window set {@link #surfaceInsets}. */
+        @droiduin.Internal
+        public boolean hasManualSurfaceInsets;
+        /** AOSP's hidden preservePreviousSurfaceInsets: updates keep the current insets. */
+        @droiduin.Internal
+        public boolean preservePreviousSurfaceInsets = true;
         public float verticalWeight;
         public int windowAnimations;
         public int x;
@@ -364,7 +373,30 @@ public interface WindowManager extends android.view.ViewManager {
             mFitInsetsIgnoringVisibility = p0.mFitInsetsIgnoringVisibility;
             mBlurBehindRadius = p0.mBlurBehindRadius;
             mColorMode = p0.mColorMode;
+            surfaceInsets.set(p0.surfaceInsets);
+            hasManualSurfaceInsets = p0.hasManualSurfaceInsets;
+            preservePreviousSurfaceInsets = p0.preservePreviousSurfaceInsets;
             return changes;
+        }
+
+        /**
+         * AOSP's hidden setSurfaceInsets: insets of twice {@code view}'s Z on every side, room
+         * for its elevation shadow. Insets never shrink while non-zero (AOSP b/28318973).
+         */
+        @droiduin.Internal
+        public final void setSurfaceInsets(View view, boolean manual, boolean preservePrevious) {
+            final int surfaceInset = (int) Math.ceil(view.getZ() * 2);
+            if (surfaceInset == 0) {
+                surfaceInsets.set(0, 0, 0, 0);
+            } else {
+                surfaceInsets.set(
+                        Math.max(surfaceInset, surfaceInsets.left),
+                        Math.max(surfaceInset, surfaceInsets.top),
+                        Math.max(surfaceInset, surfaceInsets.right),
+                        Math.max(surfaceInset, surfaceInsets.bottom));
+            }
+            hasManualSurfaceInsets = manual;
+            preservePreviousSurfaceInsets = preservePrevious;
         }
         public String debug(String p0) {
             return p0 + "Contents of " + this + ":";

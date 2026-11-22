@@ -25,7 +25,8 @@ import android.widget.Toast;
  * Sub-window test app: the buttons open an AlertDialog, a PopupMenu, a PopupWindow and a
  * Toast, and a list's rows and the Toast button have a context menu (long-press, or a right
  * click); every outcome is logged with tag
- * "Popup" (dismissals numbered, the toast's time on screen in ms). With -Dpopup.dialog=1 the dialog opens from onCreate (for headless
+ * "Popup" (dismissals numbered, the toast's time on screen in ms). A long-press on the Popup
+ * button opens an elevated, non-focusable PopupWindow whose shadow lies over the Menu button. With -Dpopup.dialog=1 the dialog opens from onCreate (for headless
  * snapshots). With -Dpopup.actionbar=1 the Activity runs on Theme.Material.Light, whose window
  * decor has the framework action bar: the label as title, a subtitle, the up button and an
  * options menu with one action item and two overflow items.
@@ -66,6 +67,13 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 showPopup(v);
+            }
+        });
+        findViewById(R.id.popup).setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                showShadowPopup(v);
+                return true;
             }
         });
         findViewById(R.id.toast).setOnClickListener(new View.OnClickListener() {
@@ -220,6 +228,34 @@ public class MainActivity extends Activity {
         });
         popup.showAsDropDown(anchor);
         Log.d(TAG, "popup shown");
+    }
+
+    /**
+     * A white, elevated (16 dp), non-focusable PopupWindow over the top of the window: its
+     * shadow falls on the Menu button, which a click there must reach. A click on it
+     * dismisses it.
+     */
+    private void showShadowPopup(View anchor) {
+        float density = getResources().getDisplayMetrics().density;
+        TextView content = new TextView(this);
+        content.setText("Shadow");
+        content.setGravity(Gravity.CENTER);
+        final PopupWindow popup = new PopupWindow(content, Math.round(200 * density),
+                Math.round(80 * density), false);
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(Color.WHITE);
+        popup.setBackgroundDrawable(background);
+        popup.setElevation(16 * density);
+        content.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                popup.dismiss();
+                Log.d(TAG, "shadow popup dismissed");
+            }
+        });
+        popup.showAtLocation(anchor, Gravity.TOP | Gravity.LEFT, Math.round(24 * density),
+                Math.round(20 * density));
+        Log.d(TAG, "shadow popup shown");
     }
 
     private void showToast() {
