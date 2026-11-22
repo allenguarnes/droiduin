@@ -66,3 +66,9 @@ ship with any distribution that includes the fonts.
   framework/src/android/database/{Observable,DataSetObservable}.java  frameworks/base core/java/android/database/
   framework/src/com/android/internal/util/GrowingArrayUtils.java  frameworks/base core/java/com/android/internal/util/
   framework/src/android/graphics/drawable/{VectorDrawableNodes,VectorGradient}.java  split out of VectorDrawable.java (same AOSP sources; VectorGradient from content/res/GradientColor.java)
+
+This product includes software derived from Material Color Utilities
+(https://github.com/material-foundation/material-color-utilities), licensed under the
+Apache License, Version 2.0:
+
+  crates/settings/src/palette/{hct,solver,mod}.rs   (mod.rs also follows AOSP frameworks/libs/systemui monet ColorScheme/TonalPalette)
