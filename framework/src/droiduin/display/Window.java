@@ -30,14 +30,23 @@ import droiduin.view.ViewRoot;
  * <p>Configure events update the Resources' {@code DisplayMetrics} and {@code Configuration},
  * let the launcher handle the configuration change (it may relaunch the Activity), then
  * resize the root; close finishes the task. With {@code -Ddroiduin.snapshot=<png>},
- * the first drawn frame is also rasterized to that file, with the sub-windows open by then
- * drawn on top at their places, and the Activity finishes (this works headless too).
+ * the window is rasterized to that file once the app has settled, with the sub-windows open by
+ * then drawn on top at their places, and the Activity finishes (this works headless too).
+ * Settled means: after the first drawn frame, no frame drawn and no main-thread message due
+ * for {@code droiduin.snapshot_settle_ms} (default 300), or at the latest
+ * {@code droiduin.snapshot_max_ms} (default 3000) after that frame, so content an app loads
+ * on a background thread and posts back is in the picture. An app that finishes first is
+ * snapshotted at its last frame.
  */
 public final class Window extends Surface implements FrameSink {
     private static final String TAG = "Window";
     /** Initial window size in dp: a phone-sized portrait window. */
     public static final int DEFAULT_WIDTH_DP = 420;
     public static final int DEFAULT_HEIGHT_DP = 900;
+    private static final long SNAPSHOT_SETTLE_MS = Long.getLong("droiduin.snapshot_settle_ms",
+            300);
+    private static final long SNAPSHOT_MAX_MS = Long.getLong("droiduin.snapshot_max_ms", 3000);
+    private static final long SNAPSHOT_POLL_MS = 25;
     /** How long startup waits for the compositor's first configure. */
     private static final int CONFIGURE_TIMEOUT_MS = 2000;
     /** Minimum spacing of frames run without a frame callback (after frames that drew nothing). */
@@ -72,6 +81,11 @@ public final class Window extends Surface implements FrameSink {
     private static Window sDriver;
     private static int sSubCallbacks;
     private boolean mSnapshotPosted;
+    private boolean mSnapshotWritten;
+    /** Snapshot settling: when the first frame was drawn, and the last sign of activity. */
+    private long mSnapshotStartMs;
+    private long mLastBusyMs;
+    private long mLastDrawMs;
 
     // Stats: first frame on screen, per-frame main-thread time.
     private boolean mFirstSubmitted;
@@ -96,9 +110,30 @@ public final class Window extends Surface implements FrameSink {
         }
     };
 
+    /** Polls until the app has settled, then writes the snapshot. */
+    private final Runnable mSettleSnapshot = new Runnable() {
+        @Override
+        public void run() {
+            long now = SystemClock.uptimeMillis();
+            if (!Looper.myQueue().isIdle() || mLastDrawMs > mLastBusyMs) {
+                mLastBusyMs = now;
+            }
+            if (now - mLastBusyMs >= SNAPSHOT_SETTLE_MS
+                    || now - mSnapshotStartMs >= SNAPSHOT_MAX_MS) {
+                mWriteSnapshot.run();
+            } else {
+                mHandler.postDelayed(this, SNAPSHOT_POLL_MS);
+            }
+        }
+    };
+
     private final Runnable mWriteSnapshot = new Runnable() {
         @Override
         public void run() {
+            if (mFinish == null || mSnapshotWritten) {
+                return;
+            }
+            mSnapshotWritten = true;
             Canvas canvas = mList.beginRecording(mFrameWidth, mFrameHeight);
             mRoot.getView().draw(canvas);
             SubWindow.drawAll(canvas);
@@ -193,6 +228,14 @@ public final class Window extends Surface implements FrameSink {
     /** Destroys the window and closes the display connection; before the Looper quits. */
     public void close() {
         mInput.reset();
+        if (mSnapshotPosted && !mSnapshotWritten) {
+            // The app finished before it settled: its last frame is the snapshot.
+            mSnapshotWritten = true;
+            mHandler.removeCallbacks(mSettleSnapshot);
+            Debug.renderPng(mList, mFrameWidth, mFrameHeight, mSnapshot);
+            Log.i(TAG, "Snapshot " + mFrameWidth + "x" + mFrameHeight + " written to "
+                    + mSnapshot + " (last frame: the app finished before settling)");
+        }
         if (mId >= 0) {
             sDriver = null;
             // The Looper quits next: a frame still posted would run after that and post again
@@ -238,10 +281,16 @@ public final class Window extends Surface implements FrameSink {
                 mFirstSubmitted = true;
             }
         }
-        if (mSnapshot != null && mFinish != null && !mSnapshotPosted) {
-            // After this frame, when sub-windows shown by now have drawn too.
-            mSnapshotPosted = true;
-            mHandler.post(mWriteSnapshot);
+        if (mSnapshot != null) {
+            long now = SystemClock.uptimeMillis();
+            mLastDrawMs = now;
+            if (mFinish != null && !mSnapshotPosted) {
+                // Once the app settles after this frame (sub-windows shown by then drawn too).
+                mSnapshotPosted = true;
+                mSnapshotStartMs = now;
+                mLastBusyMs = now;
+                mHandler.postDelayed(mSettleSnapshot, SNAPSHOT_POLL_MS);
+            }
         }
     }
 
