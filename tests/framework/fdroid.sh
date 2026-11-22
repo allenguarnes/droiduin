@@ -78,7 +78,7 @@ click 876 16
 wait 1500
 screenshot $root/menu.png
 expect-pixel 800 140 #eef0ff 6
-expect-pixel 721 60 #1d1b20 40
+expect-pixel 722 64 #1d1b20 40
 click 766 61
 wait 1000
 expect-pixel 800 140 #dce2f9 6
