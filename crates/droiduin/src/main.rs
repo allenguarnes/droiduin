@@ -49,6 +49,8 @@ fn main() {
             println!("droiduin {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        // Internal: `run` starts it in the background.
+        Some("cds-base") => run::build_base(&args[1..]),
         Some("clear-data") => install::clear_data(&args[1..]),
         Some("demo-window") => display::demo::run(&args[1..]),
         Some("exec") => exec::run(&args[1..]),

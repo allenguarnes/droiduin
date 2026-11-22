@@ -52,29 +52,107 @@ pub fn install(args: &[String]) -> Result<()> {
     let package = &manifest.package;
 
     let app_dir = prefix.app_dir(package);
-    fs::create_dir_all(&app_dir)?;
+    // A first install builds the app dir under a temporary name and renames it into place
+    // at the end, so a failure (say, a dex that does not translate) leaves nothing behind.
+    // An upgrade works in place: its translation and CDS archive may still be current.
+    let stage = (!app_dir.exists())
+        .then(|| app_dir.with_file_name(format!(".{package}.staging-{}", std::process::id())));
+    let work_dir = stage.as_deref().unwrap_or(&app_dir);
+    let staged = install_files(&prefix, &framework, &vm_args, &manifest, apk, work_dir);
+    let (label, icon_source) = match (staged, &stage) {
+        (Ok(done), Some(stage)) => {
+            fs::rename(stage, &app_dir)?;
+            done
+        }
+        (Ok(done), None) => done,
+        (Err(e), stage) => {
+            if let Some(stage) = stage {
+                let _ = fs::remove_dir_all(stage);
+            }
+            return Err(e);
+        }
+    };
+    let data_dir = prefix.data_dir(package);
+    fs::create_dir_all(&data_dir)?;
+    link_lib_dir(&app_dir.join("lib"), &data_dir)?;
+
+    // The entry runs whatever framework the prefix has at launch time (`droiduin setup`
+    // updates it), never the --framework dir this install happened to use.
+    let mut exec = desktop::launcher(&env::current_exe()?)?;
+    exec.extend(["run".to_owned(), package.clone()]);
+    if vm_args.framework.is_some() && prefix.framework_dir(None).is_err() {
+        eprintln!(
+            "W/droiduin: {} has no framework yet: the menu entry needs `droiduin setup`",
+            prefix.root.display()
+        );
+    }
+    desktop::install_entry(
+        &data_home,
+        &desktop::Entry {
+            package,
+            label: &label,
+            exec: &exec,
+            category: manifest.category,
+        },
+    )?;
+
+    let base = app_dir.join("base.apk");
+    packages::update(&prefix.packages_list(), |installed| {
+        installed.retain(|p| &p.name != package);
+        installed.push(Package {
+            name: package.clone(),
+            version_code: manifest.version_code,
+            version_name: manifest.version_name.clone(),
+            label: label.clone(),
+            apk: base.display().to_string(),
+            install_time_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64),
+        });
+        installed.sort_by(|a, b| a.name.cmp(&b.name));
+    })?;
+    println!(
+        "Installed {package} {} ({label}), icon: {icon_source}",
+        manifest.version_name
+    );
+    Ok(())
+}
+
+/// Fills `app_dir` (the final one, or a staging dir on a first install): `base.apk`, its
+/// translation, the native libraries; then renders the icons. Returns the label and which
+/// icon was drawn.
+fn install_files(
+    prefix: &Prefix,
+    framework: &Path,
+    vm_args: &VmArgs,
+    manifest: &Manifest,
+    apk: &Path,
+    app_dir: &Path,
+) -> Result<(String, String)> {
+    let package = &manifest.package;
+    fs::create_dir_all(app_dir)?;
     let base = app_dir.join("base.apk");
     if apk.canonicalize()? != base.canonicalize().unwrap_or_default() {
         let tmp = app_dir.join("base.apk.tmp");
         fs::copy(apk, &tmp)?;
         fs::rename(&tmp, &base)?;
     }
-    let mut jar = AppJar::check(&base, &app_dir)?;
+    let mut jar = AppJar::check(&base, app_dir)?;
     if !jar.current {
         let _ = fs::remove_file(app_dir.join("app.jsa"));
         // Runtime-loaded dex was translated against the old app classes (which of them
         // are interfaces): translate it again.
         remove_dir(&prefix.data_dir(package).join("code_cache/dex2class"))?;
     }
-    fs::create_dir_all(prefix.data_dir(package))?;
-    extract_native_libs(&base, &app_dir, &prefix.data_dir(package))?;
+    extract_native_libs(&base, app_dir)?;
 
-    let vm = app_vm(&framework, vm_args.lib.as_deref(), vm_args.opts)?;
+    let vm = app_vm(framework, vm_args.lib.as_deref(), vm_args.opts.clone())?;
     jar.update(
         &base,
         &JvmClassInfo::with_vm(&vm, &framework.join("framework.jar")),
     )?;
 
+    let data_home = desktop::data_home()?;
     let icons: Vec<PathBuf> = desktop::ICON_SIZES
         .iter()
         .map(|&s| desktop::icon_path(&data_home, package, s))
@@ -89,45 +167,7 @@ pub fn install(args: &[String]) -> Result<()> {
         })
         .unwrap_or_default();
     let mut env = vm.get_env()?;
-    let (label, icon_source) = export_icons(&mut env, &manifest, &base, &legacy, &icons)?;
-
-    let mut exec = desktop::launcher(&env::current_exe()?)?;
-    exec.push("run".to_owned());
-    if vm_args.framework.is_some() {
-        exec.push("--framework".to_owned());
-        exec.push(framework.display().to_string());
-    }
-    exec.push(package.clone());
-    desktop::install_entry(
-        &data_home,
-        &desktop::Entry {
-            package,
-            label: &label,
-            exec: &exec,
-            category: manifest.category,
-        },
-    )?;
-
-    let list = prefix.packages_list();
-    let mut installed = packages::read(&list)?;
-    installed.retain(|p| &p.name != package);
-    installed.push(Package {
-        name: package.clone(),
-        version_code: manifest.version_code,
-        version_name: manifest.version_name.clone(),
-        label: label.clone(),
-        apk: base.display().to_string(),
-        install_time_ms: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64),
-    });
-    installed.sort_by(|a, b| a.name.cmp(&b.name));
-    packages::write(&list, &installed)?;
-    println!(
-        "Installed {package} {} ({label}), icon: {icon_source}",
-        manifest.version_name
-    );
-    Ok(())
+    export_icons(&mut env, manifest, &base, &legacy, &icons)
 }
 
 pub fn uninstall(args: &[String]) -> Result<()> {
@@ -140,15 +180,15 @@ pub fn uninstall(args: &[String]) -> Result<()> {
         return Err(format!("invalid package name {package:?}").into());
     }
     let prefix = Prefix::from_env()?;
-    let list = prefix.packages_list();
-    let mut installed = packages::read(&list)?;
-    let before = installed.len();
-    installed.retain(|p| &p.name != package);
     let app_dir = prefix.app_dir(package);
-    if installed.len() == before && !app_dir.exists() {
+    let listed = packages::update(&prefix.packages_list(), |installed| {
+        let before = installed.len();
+        installed.retain(|p| &p.name != package);
+        installed.len() != before
+    })?;
+    if !listed && !app_dir.exists() {
         return Err(format!("{package}: not installed").into());
     }
-    packages::write(&list, &installed)?;
     desktop::uninstall(&desktop::data_home()?, package)?;
     remove_dir(&app_dir)?;
     if !keep_data {
@@ -194,8 +234,8 @@ pub fn list(args: &[String]) -> Result<()> {
 const LIB_DIR: &str = "lib/x86_64/";
 
 /// Extracts the APK's `lib/x86_64/*.so` to `app_dir/lib/` unless they are current (a
-/// `.stamp` of their names, sizes and CRCs), and links `data_dir/lib` to it.
-pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path, data_dir: &Path) -> Result<()> {
+/// `.stamp` of their names, sizes and CRCs). [`link_lib_dir`] links the data dir to them.
+pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
     let mut zip = ZipArchive::new(File::open(apk)?)?;
     let mut stamp = String::new();
     let mut names = Vec::new();
@@ -221,7 +261,7 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path, data_dir: &Path) -
     let dir = app_dir.join("lib");
     let stamp_path = dir.join(".stamp");
     if fs::read_to_string(&stamp_path).is_ok_and(|s| s == stamp) {
-        return link_lib_dir(&dir, data_dir);
+        return Ok(());
     }
     remove_dir(&dir)?;
     if names.is_empty() {
@@ -234,11 +274,11 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path, data_dir: &Path) -
         fs::rename(&tmp, dir.join(&file))?;
     }
     fs::write(&stamp_path, stamp)?;
-    link_lib_dir(&dir, data_dir)
+    Ok(())
 }
 
 /// Makes `data_dir/lib` a symlink to `lib`, unless something is there already.
-fn link_lib_dir(lib: &Path, data_dir: &Path) -> Result<()> {
+pub(crate) fn link_lib_dir(lib: &Path, data_dir: &Path) -> Result<()> {
     let link = data_dir.join("lib");
     if lib.is_dir() && fs::symlink_metadata(&link).is_err() {
         fs::create_dir_all(data_dir)?;

@@ -9,8 +9,16 @@
 //!
 //! Tabs, newlines and backslashes in fields are written as `\t`, `\n` and `\\`. Lines that do
 //! not parse are skipped on read and dropped on the next write.
+//!
+//! Writers go through [`update`], which holds an exclusive `flock` on `packages.list.lock`
+//! for the read-modify-write, so concurrent installs and uninstalls never lose each other's
+//! line. Readers need no lock: the file is replaced by rename, never written in place.
 
-use std::{fs, io, path::Path};
+use std::{
+    fs::{self, File},
+    io,
+    path::Path,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Package {
@@ -32,11 +40,24 @@ pub fn read(path: &Path) -> io::Result<Vec<Package>> {
     }
 }
 
-/// Writes `packages` to `path` (write then rename, so readers never see a partial file).
-pub fn write(path: &Path, packages: &[Package]) -> io::Result<()> {
+/// Reads `path`, lets `change` edit the packages, and writes them back, all under the
+/// registry's lock (`<path>.lock`, held until the new file is in place). Returns what
+/// `change` returns.
+pub fn update<R>(path: &Path, change: impl FnOnce(&mut Vec<Package>) -> R) -> io::Result<R> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
+    let lock = File::create(path.with_extension("list.lock"))?;
+    // flock(LOCK_EX): released when `lock` closes, or when the process dies.
+    lock.lock()?;
+    let mut packages = read(path)?;
+    let out = change(&mut packages);
+    write(path, &packages)?;
+    Ok(out)
+}
+
+/// Writes `packages` to `path` (write then rename, so readers never see a partial file).
+fn write(path: &Path, packages: &[Package]) -> io::Result<()> {
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
     fs::write(&tmp, format(packages))?;
     fs::rename(&tmp, path)?;
@@ -150,6 +171,49 @@ mod tests {
             format(&[calc()]),
             "com.example.calc\t1\t1.0\tCalc\t/p/data/app/com.example.calc/base.apk\t1700000000000\n"
         );
+    }
+
+    #[test]
+    fn concurrent_updates_keep_every_package() {
+        // Under target/, never /tmp. flock locks belong to the open file, so threads with
+        // their own File contend like processes do.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/prefix-tests/update-{}",
+            std::process::id()
+        ));
+        let list = dir.join("packages.list");
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let list = &list;
+                s.spawn(move || {
+                    for j in 0..10 {
+                        update(list, |all| {
+                            let name = format!("p{i}");
+                            all.retain(|p| p.name != name);
+                            all.push(Package {
+                                name,
+                                version_code: j,
+                                ..calc()
+                            });
+                        })
+                        .unwrap();
+                    }
+                });
+            }
+        });
+        let mut names: Vec<_> = read(&list)
+            .unwrap()
+            .into_iter()
+            .map(|p| format!("{}={}", p.name, p.version_code))
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "p0=9", "p1=9", "p2=9", "p3=9", "p4=9", "p5=9", "p6=9", "p7=9"
+            ]
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
