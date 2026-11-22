@@ -1,5 +1,6 @@
-//! D-Bus message encoding (little-endian only) for the few messages the portal client sends,
-//! and signature-driven decoding of any reply body.
+//! D-Bus message encoding (little-endian only) of method calls, replies and signals whose
+//! arguments are basic types, string and byte arrays, structs and `a{sv}` dicts, and
+//! signature-driven decoding of any message body.
 //!
 //! Spec: <https://dbus.freedesktop.org/doc/dbus-specification.html#message-protocol-marshaling>.
 //! Unix fd passing is not supported (`h` decodes as its index).
@@ -43,19 +44,43 @@ const MEMBER: u8 = 3;
 const ERROR_NAME: u8 = 4;
 const REPLY_SERIAL: u8 = 5;
 const DESTINATION: u8 = 6;
+const SENDER: u8 = 7;
 const SIGNATURE: u8 = 8;
 
-/// An argument of an outgoing method call.
+/// An argument of an outgoing message.
+#[derive(Debug, Clone)]
 pub enum Arg<'a> {
+    Byte(u8),
+    Bool(bool),
+    I32(i32),
+    U32(u32),
     Str(&'a str),
     StrArray(&'a [&'a str]),
+    /// `ay`.
+    Bytes(&'a [u8]),
+    Struct(Vec<Arg<'a>>),
+    /// `a{sv}`: each value is sent in a variant.
+    Dict(Vec<(&'a str, Arg<'a>)>),
 }
 
 impl Arg<'_> {
-    fn signature(&self) -> &'static str {
+    fn signature(&self, out: &mut String) {
         match self {
-            Arg::Str(_) => "s",
-            Arg::StrArray(_) => "as",
+            Arg::Byte(_) => out.push('y'),
+            Arg::Bool(_) => out.push('b'),
+            Arg::I32(_) => out.push('i'),
+            Arg::U32(_) => out.push('u'),
+            Arg::Str(_) => out.push('s'),
+            Arg::StrArray(_) => out.push_str("as"),
+            Arg::Bytes(_) => out.push_str("ay"),
+            Arg::Struct(fields) => {
+                out.push('(');
+                for f in fields {
+                    f.signature(out);
+                }
+                out.push(')');
+            }
+            Arg::Dict(_) => out.push_str("a{sv}"),
         }
     }
 }
@@ -64,11 +89,26 @@ impl Arg<'_> {
 #[derive(Debug)]
 pub(crate) struct Message {
     pub kind: u8,
+    pub serial: u32,
     pub reply_serial: Option<u32>,
+    pub path: Option<String>,
     pub interface: Option<String>,
     pub member: Option<String>,
     pub error_name: Option<String>,
+    pub sender: Option<String>,
     pub body: Vec<Value>,
+}
+
+/// The header of an outgoing message; `None` fields are left out.
+#[derive(Default)]
+pub(crate) struct Header<'a> {
+    pub kind: u8,
+    pub serial: u32,
+    pub path: Option<&'a str>,
+    pub interface: Option<&'a str>,
+    pub member: Option<&'a str>,
+    pub destination: Option<&'a str>,
+    pub reply_serial: Option<u32>,
 }
 
 struct Writer {
@@ -99,19 +139,41 @@ impl Writer {
         self.buf.push(0);
     }
 
+    /// An array: the length, padding to the element alignment (not counted), the elements.
+    fn array(&mut self, align: usize, elements: impl FnOnce(&mut Writer)) {
+        self.u32(0);
+        let len_at = self.buf.len() - 4;
+        self.pad(align);
+        let start = self.buf.len();
+        elements(self);
+        let len = (self.buf.len() - start) as u32;
+        self.buf[len_at..len_at + 4].copy_from_slice(&len.to_le_bytes());
+    }
+
     fn arg(&mut self, arg: &Arg) {
         match arg {
+            Arg::Byte(b) => self.buf.push(*b),
+            Arg::Bool(b) => self.u32(*b as u32),
+            Arg::I32(i) => self.u32(*i as u32),
+            Arg::U32(u) => self.u32(*u),
             Arg::Str(s) => self.str(s),
-            Arg::StrArray(items) => {
-                self.u32(0);
-                let len_at = self.buf.len() - 4;
-                let start = self.buf.len(); // strings align to 4, already aligned
-                for s in *items {
-                    self.str(s);
-                }
-                let len = (self.buf.len() - start) as u32;
-                self.buf[len_at..len_at + 4].copy_from_slice(&len.to_le_bytes());
+            Arg::StrArray(items) => self.array(4, |w| items.iter().for_each(|s| w.str(s))),
+            Arg::Bytes(bytes) => self.array(1, |w| w.buf.extend_from_slice(bytes)),
+            Arg::Struct(fields) => {
+                self.pad(8);
+                fields.iter().for_each(|f| self.arg(f));
             }
+            Arg::Dict(entries) => self.array(8, |w| {
+                let mut sig = String::new();
+                for (key, value) in entries {
+                    w.pad(8);
+                    w.str(key);
+                    sig.clear();
+                    value.signature(&mut sig);
+                    w.sig(&sig);
+                    w.arg(value);
+                }
+            }),
         }
     }
 
@@ -128,33 +190,40 @@ impl Writer {
     }
 }
 
-/// Encodes a method call.
-pub(crate) fn method_call(
-    serial: u32,
-    destination: &str,
-    path: &str,
-    interface: &str,
-    member: &str,
-    args: &[Arg],
-) -> Vec<u8> {
+/// Encodes a message.
+pub(crate) fn encode(header: &Header, args: &[Arg]) -> Vec<u8> {
     let mut body = Writer { buf: Vec::new() };
+    let mut signature = String::new();
     for arg in args {
         body.arg(arg);
+        arg.signature(&mut signature);
     }
-    let signature: String = args.iter().map(Arg::signature).collect();
 
     let mut w = Writer {
         buf: Vec::with_capacity(128 + body.buf.len()),
     };
-    w.buf.extend_from_slice(&[b'l', METHOD_CALL, 0, 1]);
+    w.buf.extend_from_slice(&[b'l', header.kind, 0, 1]);
     w.u32(body.buf.len() as u32);
-    w.u32(serial);
+    w.u32(header.serial);
     w.u32(0); // header fields array length, patched below
     let fields_start = w.buf.len();
-    w.field(PATH, "o", path);
-    w.field(DESTINATION, "s", destination);
-    w.field(INTERFACE, "s", interface);
-    w.field(MEMBER, "s", member);
+    let strings = [
+        (PATH, "o", header.path),
+        (DESTINATION, "s", header.destination),
+        (INTERFACE, "s", header.interface),
+        (MEMBER, "s", header.member),
+    ];
+    for (code, sig, value) in strings {
+        if let Some(value) = value {
+            w.field(code, sig, value);
+        }
+    }
+    if let Some(serial) = header.reply_serial {
+        w.pad(8);
+        w.buf.push(REPLY_SERIAL);
+        w.sig("u");
+        w.u32(serial);
+    }
     if !signature.is_empty() {
         w.field(SIGNATURE, "g", &signature);
     }
@@ -200,14 +269,19 @@ pub(crate) fn decode(buf: &[u8]) -> io::Result<Message> {
     };
     r.pos = 1;
     let kind = r.byte()?;
+    r.pos = 8;
+    let serial = r.u32()?;
     r.pos = 12;
     let fields = r.value_of_sig("a(yv)")?;
     let mut msg = Message {
         kind,
+        serial,
         reply_serial: None,
+        path: None,
         interface: None,
         member: None,
         error_name: None,
+        sender: None,
         body: Vec::new(),
     };
     let mut signature = String::new();
@@ -219,7 +293,9 @@ pub(crate) fn decode(buf: &[u8]) -> io::Result<Message> {
             };
             match (*code as u8, value.inner()) {
                 (REPLY_SERIAL, Value::Uint(s)) => msg.reply_serial = Some(*s as u32),
+                (PATH, Value::Str(s)) => msg.path = Some(s.clone()),
                 (INTERFACE, Value::Str(s)) => msg.interface = Some(s.clone()),
+                (SENDER, Value::Str(s)) => msg.sender = Some(s.clone()),
                 (MEMBER, Value::Str(s)) => msg.member = Some(s.clone()),
                 (ERROR_NAME, Value::Str(s)) => msg.error_name = Some(s.clone()),
                 (SIGNATURE, Value::Str(s)) => signature = s.clone(),
@@ -387,20 +463,33 @@ fn alignment(code: u8) -> usize {
 mod tests {
     use super::*;
 
+    fn call(args: &[Arg]) -> Vec<u8> {
+        encode(
+            &Header {
+                kind: METHOD_CALL,
+                serial: 7,
+                path: Some("/org/freedesktop/Notifications"),
+                interface: Some("org.freedesktop.Notifications"),
+                member: Some("Notify"),
+                destination: Some("org.freedesktop.Notifications"),
+                ..Header::default()
+            },
+            args,
+        )
+    }
+
     #[test]
     fn method_call_round_trips() {
-        let msg = method_call(
-            7,
-            "org.freedesktop.portal.Desktop",
-            "/org/freedesktop/portal/desktop",
-            "org.freedesktop.portal.Settings",
-            "ReadAll",
-            &[Arg::StrArray(&["org.freedesktop.appearance", "x"])],
-        );
+        let msg = call(&[Arg::StrArray(&["org.freedesktop.appearance", "x"])]);
         assert_eq!(message_len(&msg).unwrap(), Some(msg.len()));
         let decoded = decode(&msg).unwrap();
         assert_eq!(decoded.kind, METHOD_CALL);
-        assert_eq!(decoded.member.as_deref(), Some("ReadAll"));
+        assert_eq!(decoded.serial, 7);
+        assert_eq!(decoded.member.as_deref(), Some("Notify"));
+        assert_eq!(
+            decoded.path.as_deref(),
+            Some("/org/freedesktop/Notifications")
+        );
         assert_eq!(
             decoded.body,
             [Value::Array(vec![
@@ -408,6 +497,97 @@ mod tests {
                 Value::Str("x".into())
             ])]
         );
+    }
+
+    #[test]
+    fn notify_arguments_round_trip() {
+        // `Notify`'s signature `susssasa{sv}i`, with every hint type it uses: a byte, a
+        // bool, an int, a string and the `(iiibiiay)` image struct (2x1 RGBA pixels).
+        let pixels = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        let image = Arg::Struct(vec![
+            Arg::I32(2),
+            Arg::I32(1),
+            Arg::I32(8),
+            Arg::Bool(true),
+            Arg::I32(8),
+            Arg::I32(4),
+            Arg::Bytes(&pixels),
+        ]);
+        let msg = call(&[
+            Arg::Str("app"),
+            Arg::U32(3),
+            Arg::Str(""),
+            Arg::Str("title"),
+            Arg::Str("body"),
+            Arg::StrArray(&["default", "Open"]),
+            Arg::Dict(vec![
+                ("urgency", Arg::Byte(2)),
+                ("resident", Arg::Bool(true)),
+                ("value", Arg::I32(-5)),
+                ("category", Arg::Str("im.received")),
+                ("image-data", image),
+            ]),
+            Arg::I32(-1),
+        ]);
+        assert_eq!(message_len(&msg).unwrap(), Some(msg.len()));
+        let body = decode(&msg).unwrap().body;
+        let s = |v: &str| Value::Str(v.into());
+        let entry = |k: &str, v: Value| Value::Struct(vec![s(k), Value::Variant(Box::new(v))]);
+        let image = Value::Struct(vec![
+            Value::Int(2),
+            Value::Int(1),
+            Value::Int(8),
+            Value::Bool(true),
+            Value::Int(8),
+            Value::Int(4),
+            Value::Array(pixels.iter().map(|&b| Value::Uint(b as u64)).collect()),
+        ]);
+        assert_eq!(
+            body,
+            [
+                s("app"),
+                Value::Uint(3),
+                s(""),
+                s("title"),
+                s("body"),
+                Value::Array(vec![s("default"), s("Open")]),
+                Value::Array(vec![
+                    entry("urgency", Value::Uint(2)),
+                    entry("resident", Value::Bool(true)),
+                    entry("value", Value::Int(-5)),
+                    entry("category", s("im.received")),
+                    entry("image-data", image),
+                ]),
+                Value::Int(-1),
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_containers_round_trip() {
+        let msg = call(&[Arg::StrArray(&[]), Arg::Dict(vec![]), Arg::Byte(1)]);
+        assert_eq!(
+            decode(&msg).unwrap().body,
+            [Value::Array(vec![]), Value::Array(vec![]), Value::Uint(1)]
+        );
+    }
+
+    #[test]
+    fn reply_carries_reply_serial() {
+        let msg = encode(
+            &Header {
+                kind: METHOD_RETURN,
+                serial: 2,
+                destination: Some(":1.5"),
+                reply_serial: Some(41),
+                ..Header::default()
+            },
+            &[Arg::U32(9)],
+        );
+        let decoded = decode(&msg).unwrap();
+        assert_eq!(decoded.kind, METHOD_RETURN);
+        assert_eq!(decoded.reply_serial, Some(41));
+        assert_eq!(decoded.body, [Value::Uint(9)]);
     }
 
     #[test]

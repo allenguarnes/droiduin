@@ -1,9 +1,10 @@
-//! dbus-lite: a minimal blocking D-Bus client for the session bus: SASL `EXTERNAL` authentication over a
-//! Unix socket, method calls with string arguments, and signal delivery.
+//! dbus-lite: a minimal blocking D-Bus client: SASL `EXTERNAL`
+//! authentication over a Unix socket, method calls, signal delivery, and just enough of the
+//! serving side (incoming calls, replies, emitted signals) for small test services.
 //!
-//! It exists so that reading a handful of portal settings does not pull an async runtime
-//! into the binaries that use it. std only: no fd passing, no server side, little-endian
-//! output.
+//! It exists so that the portal settings and desktop notifications do not pull an async
+//! runtime into the binaries that use it. std only: no fd passing, no bus activation of its
+//! own, little-endian output.
 //!
 //! Spec: <https://dbus.freedesktop.org/doc/dbus-specification.html>.
 
@@ -24,7 +25,7 @@ use std::{
 };
 
 pub use wire::{Arg, Value};
-use wire::{ERROR, METHOD_RETURN, Message, SIGNAL};
+use wire::{ERROR, Header, METHOD_CALL, METHOD_RETURN, Message, SIGNAL};
 
 const BUS: &str = "org.freedesktop.DBus";
 const BUS_PATH: &str = "/org/freedesktop/DBus";
@@ -40,11 +41,23 @@ pub struct Signal {
     pub body: Vec<Value>,
 }
 
+/// A method call received by a connection that serves an object.
+#[derive(Debug)]
+pub struct MethodCall {
+    pub serial: u32,
+    pub sender: Option<String>,
+    pub path: Option<String>,
+    pub interface: Option<String>,
+    pub member: String,
+    pub body: Vec<Value>,
+}
+
 pub struct Connection {
     stream: UnixStream,
     /// Bytes read but not yet decoded.
     buf: Vec<u8>,
     signals: VecDeque<Signal>,
+    calls: VecDeque<MethodCall>,
     serial: u32,
 }
 
@@ -52,13 +65,29 @@ impl Connection {
     /// Connects to the session bus from `$DBUS_SESSION_BUS_ADDRESS`, else
     /// `$XDG_RUNTIME_DIR/bus`, and says `Hello`.
     pub fn session() -> io::Result<Connection> {
-        let stream = connect_session()?;
+        let address = env::var("DBUS_SESSION_BUS_ADDRESS").ok().or_else(|| {
+            let dir = env::var_os("XDG_RUNTIME_DIR")?;
+            Some(format!(
+                "unix:path={}",
+                PathBuf::from(dir).join("bus").display()
+            ))
+        });
+        let address = address.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "no D-Bus session bus address")
+        })?;
+        Connection::open(&address)
+    }
+
+    /// Connects to the bus at a D-Bus server `address` and says `Hello`.
+    pub fn open(address: &str) -> io::Result<Connection> {
+        let stream = connect(address)?;
         stream.set_read_timeout(Some(CALL_TIMEOUT))?;
         stream.set_write_timeout(Some(CALL_TIMEOUT))?;
         let mut conn = Connection {
             stream,
             buf: Vec::new(),
             signals: VecDeque::new(),
+            calls: VecDeque::new(),
             serial: 0,
         };
         conn.authenticate()?;
@@ -98,7 +127,8 @@ impl Connection {
         Ok(String::from_utf8_lossy(&line).into_owned())
     }
 
-    /// Calls a method and returns the reply body. Signals that arrive meanwhile are queued.
+    /// Calls a method and returns the reply body. Signals and calls that arrive meanwhile
+    /// are queued.
     pub fn call(
         &mut self,
         destination: &str,
@@ -107,10 +137,17 @@ impl Connection {
         member: &str,
         args: &[Arg],
     ) -> io::Result<Vec<Value>> {
-        self.serial += 1;
-        let serial = self.serial;
-        let msg = wire::method_call(serial, destination, path, interface, member, args);
-        self.stream.write_all(&msg)?;
+        let serial = self.send(
+            Header {
+                kind: METHOD_CALL,
+                path: Some(path),
+                interface: Some(interface),
+                member: Some(member),
+                destination: Some(destination),
+                ..Header::default()
+            },
+            args,
+        )?;
         loop {
             let reply = self
                 .next_message(true)?
@@ -129,10 +166,87 @@ impl Connection {
                     }
                     return Ok(reply.body);
                 }
-                SIGNAL => self.queue_signal(reply),
-                _ => {}
+                _ => self.queue(reply),
             }
         }
+    }
+
+    /// Sends a message with the next serial and returns that serial.
+    fn send(&mut self, mut header: Header, args: &[Arg]) -> io::Result<u32> {
+        self.serial += 1;
+        header.serial = self.serial;
+        self.stream.write_all(&wire::encode(&header, args))?;
+        Ok(self.serial)
+    }
+
+    /// Asks the bus for a well-known name (`RequestName`, flag `DO_NOT_QUEUE`); fails unless
+    /// this connection became its primary owner.
+    pub fn request_name(&mut self, name: &str) -> io::Result<()> {
+        let reply = self.call(
+            BUS,
+            BUS_PATH,
+            BUS,
+            "RequestName",
+            &[Arg::Str(name), Arg::U32(4)],
+        )?;
+        match reply.first() {
+            Some(Value::Uint(1)) => Ok(()),
+            _ => Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!("D-Bus name {name} is taken"),
+            )),
+        }
+    }
+
+    /// The next method call addressed to this connection, waiting up to the call timeout
+    /// (then `Err` with `WouldBlock` or `TimedOut`).
+    pub fn next_call(&mut self) -> io::Result<MethodCall> {
+        loop {
+            if let Some(call) = self.calls.pop_front() {
+                return Ok(call);
+            }
+            let msg = self
+                .next_message(true)?
+                .ok_or(io::ErrorKind::UnexpectedEof)?;
+            self.queue(msg);
+        }
+    }
+
+    /// Replies to `call` with `args`.
+    pub fn reply(&mut self, call: &MethodCall, args: &[Arg]) -> io::Result<()> {
+        self.send(
+            Header {
+                kind: METHOD_RETURN,
+                destination: call.sender.as_deref(),
+                reply_serial: Some(call.serial),
+                ..Header::default()
+            },
+            args,
+        )
+        .map(drop)
+    }
+
+    /// Emits a signal, to `destination` only when given (else to every matching rule).
+    pub fn emit(
+        &mut self,
+        destination: Option<&str>,
+        path: &str,
+        interface: &str,
+        member: &str,
+        args: &[Arg],
+    ) -> io::Result<()> {
+        self.send(
+            Header {
+                kind: SIGNAL,
+                path: Some(path),
+                interface: Some(interface),
+                member: Some(member),
+                destination,
+                ..Header::default()
+            },
+            args,
+        )
+        .map(drop)
     }
 
     /// Subscribes to signals matching a match rule (`AddMatch`).
@@ -150,20 +264,32 @@ impl Connection {
     /// `poll` reports it readable). `Err` with `UnexpectedEof` when the bus went away.
     pub fn drain_signals(&mut self) -> io::Result<Vec<Signal>> {
         while let Some(msg) = self.next_message(false)? {
-            if msg.kind == SIGNAL {
-                self.queue_signal(msg);
-            }
+            self.queue(msg);
         }
         Ok(self.signals.drain(..).collect())
     }
 
-    fn queue_signal(&mut self, msg: Message) {
-        if let (Some(interface), Some(member)) = (msg.interface, msg.member) {
-            self.signals.push_back(Signal {
-                interface,
+    /// Keeps a signal or an incoming call for later; drops anything else (stray replies).
+    fn queue(&mut self, msg: Message) {
+        match (msg.kind, msg.member) {
+            (SIGNAL, Some(member)) => {
+                if let Some(interface) = msg.interface {
+                    self.signals.push_back(Signal {
+                        interface,
+                        member,
+                        body: msg.body,
+                    });
+                }
+            }
+            (METHOD_CALL, Some(member)) => self.calls.push_back(MethodCall {
+                serial: msg.serial,
+                sender: msg.sender,
+                path: msg.path,
+                interface: msg.interface,
                 member,
                 body: msg.body,
-            });
+            }),
+            _ => {}
         }
     }
 
@@ -192,16 +318,7 @@ impl Connection {
     }
 }
 
-fn connect_session() -> io::Result<UnixStream> {
-    let address = env::var("DBUS_SESSION_BUS_ADDRESS").ok().or_else(|| {
-        let dir = env::var_os("XDG_RUNTIME_DIR")?;
-        Some(format!(
-            "unix:path={}",
-            PathBuf::from(dir).join("bus").display()
-        ))
-    });
-    let address = address
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no D-Bus session bus address"))?;
+fn connect(address: &str) -> io::Result<UnixStream> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, "no usable unix: bus address");
     // Several addresses may be listed, separated by ';'; use the first that connects.
     for entry in address.split(';') {
