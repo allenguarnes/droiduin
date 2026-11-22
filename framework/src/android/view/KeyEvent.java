@@ -1033,7 +1033,7 @@ public class KeyEvent extends android.view.InputEvent implements android.os.Parc
         return KeyCharacterMap.load(mDeviceId);
     }
     @Deprecated public boolean getKeyData(android.view.KeyCharacterMap.KeyData p0) {
-        throw new droiduin.NotImplemented("android.view.KeyEvent#getKeyData(android.view.KeyCharacterMap.KeyData)");
+        return getKeyCharacterMap().getKeyData(mKeyCode, p0);
     }
     public char getMatch(char[] p0) {
         return getMatch(p0, 0);

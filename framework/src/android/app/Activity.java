@@ -438,12 +438,43 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void onGetDirectActions(android.os.CancellationSignal p0, java.util.function.Consumer<java.util.List<android.app.DirectAction>> p1) {
         throw new droiduin.NotImplemented("android.app.Activity#onGetDirectActions(android.os.CancellationSignal,java.util.function.Consumer)");
     }
+    /**
+     * Back is tracked for {@link #onKeyUp}; other keys get the {@link #setDefaultKeyMode}
+     * handling: menu shortcuts, or typed text that opens the dialer. The search modes find no
+     * search UI here (as {@link #onSearchRequested}), so their keys are left unhandled.
+     */
     public boolean onKeyDown(int p0, android.view.KeyEvent p1) {
         if (p0 == android.view.KeyEvent.KEYCODE_BACK) {
             p1.startTracking();
             return true;
         }
-        return false;
+        switch (mDefaultKeyMode) {
+            case DEFAULT_KEYS_SHORTCUT:
+                return mWindow.hasFeature(android.view.Window.FEATURE_OPTIONS_PANEL)
+                        && mWindow.performPanelShortcut(android.view.Window.FEATURE_OPTIONS_PANEL,
+                                p0, p1, android.view.Menu.FLAG_ALWAYS_PERFORM_CLOSE);
+            case DEFAULT_KEYS_DIALER:
+                return dialKey(p1);
+            default:
+                return false;
+        }
+    }
+
+    /** {@link #DEFAULT_KEYS_DIALER}: a typed character opens the dialer with it. */
+    private boolean dialKey(android.view.KeyEvent event) {
+        if (event.getRepeatCount() != 0 || event.isSystem()) {
+            return false;
+        }
+        int c = event.getUnicodeChar();
+        if (c == 0 || Character.isISOControl(c) || Character.isWhitespace(c)) {
+            return false;
+        }
+        android.content.Intent intent = new android.content.Intent(
+                android.content.Intent.ACTION_DIAL,
+                android.net.Uri.parse("tel:" + new String(Character.toChars(c))));
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(intent);
+        return true;
     }
     public boolean onKeyLongPress(int p0, android.view.KeyEvent p1) {
         return false;
@@ -862,7 +893,17 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         getWindow().setContentView(p0, p1);
     }
     public final void setDefaultKeyMode(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setDefaultKeyMode(int)");
+        switch (p0) {
+            case DEFAULT_KEYS_DISABLE:
+            case DEFAULT_KEYS_DIALER:
+            case DEFAULT_KEYS_SHORTCUT:
+            case DEFAULT_KEYS_SEARCH_LOCAL:
+            case DEFAULT_KEYS_SEARCH_GLOBAL:
+                mDefaultKeyMode = p0;
+                break;
+            default:
+                throw new IllegalArgumentException();
+        }
     }
     public void setEnterSharedElementCallback(android.app.SharedElementCallback p0) {
         throw new droiduin.NotImplemented("android.app.Activity#setEnterSharedElementCallback(android.app.SharedElementCallback)");
@@ -1183,6 +1224,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
      */
     private final int[][] mTransitionOverrides = new int[2][];
     private int[] mPendingTransition;
+    /** {@link #setDefaultKeyMode}: what {@link #onKeyDown} does with unhandled keys. */
+    private int mDefaultKeyMode = DEFAULT_KEYS_DISABLE;
     /** The event of the running {@link #onSearchRequested(android.view.SearchEvent)}. */
     private android.view.SearchEvent mSearchEvent;
     private int mTitleColor;

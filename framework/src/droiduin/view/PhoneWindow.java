@@ -598,8 +598,42 @@ public final class PhoneWindow extends Window {
     }
 
     @Override
-    public boolean isShortcutKey(int p0, android.view.KeyEvent p1) {
-        throw new droiduin.NotImplemented("droiduin.view.PhoneWindow#isShortcutKey(int,android.view.KeyEvent)");
+    public boolean isShortcutKey(int keyCode, android.view.KeyEvent event) {
+        com.android.internal.view.menu.MenuBuilder menu =
+                panelMenu(FEATURE_OPTIONS_PANEL, getCallback());
+        return menu != null && menu.isShortcutKey(keyCode, event);
+    }
+
+    /**
+     * A fresh options menu, created and prepared by {@code cb}, whose picks go back to it;
+     * null if there is no callback or it declines the panel.
+     */
+    private com.android.internal.view.menu.MenuBuilder panelMenu(final int featureId,
+            final Callback cb) {
+        if (featureId != FEATURE_OPTIONS_PANEL || cb == null) {
+            return null;
+        }
+        com.android.internal.view.menu.MenuBuilder menu =
+                new com.android.internal.view.menu.MenuBuilder(getContext());
+        // Alphabetic shortcuts unless the keyboard is numeric (AOSP preparePanel).
+        menu.setQwertyMode(android.view.KeyCharacterMap.load(
+                android.view.KeyCharacterMap.VIRTUAL_KEYBOARD).getKeyboardType()
+                != android.view.KeyCharacterMap.NUMERIC);
+        if (!cb.onCreatePanelMenu(featureId, menu) || !cb.onPreparePanel(featureId, null, menu)) {
+            return null;
+        }
+        menu.setCallback(new com.android.internal.view.menu.MenuBuilder.Callback() {
+            @Override
+            public boolean onMenuItemSelected(com.android.internal.view.menu.MenuBuilder m,
+                    android.view.MenuItem item) {
+                return cb.onMenuItemSelected(featureId, item);
+            }
+
+            @Override
+            public void onMenuModeChange(com.android.internal.view.menu.MenuBuilder m) {
+            }
+        });
+        return menu;
     }
 
     /**
@@ -618,23 +652,10 @@ public final class PhoneWindow extends Window {
             mActionBar.openOptionsMenu();
             return;
         }
-        final com.android.internal.view.menu.MenuBuilder menu =
-                new com.android.internal.view.menu.MenuBuilder(getContext());
-        if (!cb.onCreatePanelMenu(featureId, menu) || !cb.onPreparePanel(featureId, null, menu)
-                || !menu.hasVisibleItems()) {
+        final com.android.internal.view.menu.MenuBuilder menu = panelMenu(featureId, cb);
+        if (menu == null || !menu.hasVisibleItems()) {
             return;
         }
-        menu.setCallback(new com.android.internal.view.menu.MenuBuilder.Callback() {
-            @Override
-            public boolean onMenuItemSelected(com.android.internal.view.menu.MenuBuilder m,
-                    android.view.MenuItem item) {
-                return cb.onMenuItemSelected(featureId, item);
-            }
-
-            @Override
-            public void onMenuModeChange(com.android.internal.view.menu.MenuBuilder m) {
-            }
-        });
         final com.android.internal.view.menu.MenuPopupHelper helper =
                 new com.android.internal.view.menu.MenuPopupHelper(getContext(), menu, mDecor);
         helper.setGravity(android.view.Gravity.END);
@@ -661,9 +682,12 @@ public final class PhoneWindow extends Window {
         throw new droiduin.NotImplemented("droiduin.view.PhoneWindow#performPanelIdentifierAction(int,int,int)");
     }
 
+    /** Runs the options menu item whose shortcut {@code event} is (no panel is shown). */
     @Override
-    public boolean performPanelShortcut(int p0, int p1, android.view.KeyEvent p2, int p3) {
-        throw new droiduin.NotImplemented("droiduin.view.PhoneWindow#performPanelShortcut(int,int,android.view.KeyEvent,int)");
+    public boolean performPanelShortcut(int featureId, int keyCode, android.view.KeyEvent event,
+            int flags) {
+        com.android.internal.view.menu.MenuBuilder menu = panelMenu(featureId, getCallback());
+        return menu != null && menu.performShortcut(keyCode, event, flags);
     }
 
     @Override

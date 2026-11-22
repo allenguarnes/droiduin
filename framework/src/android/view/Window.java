@@ -49,6 +49,8 @@ public abstract class Window {
 
     public Window(android.content.Context context) {
         mContext = context;
+        // AOSP getDefaultFeatures: an options panel and context menus.
+        mFeatures = mLocalFeatures = DEFAULT_FEATURES;
     }
 
     public final android.content.Context getContext() {
