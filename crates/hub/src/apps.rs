@@ -1,0 +1,378 @@
+//! The Apps page: installed packages (icon, label, package, version) with a search filter,
+//! and the actions that run the `droiduin` CLI (launch, uninstall, install) or clear an
+//! app's data. The list reloads when `packages.list` changes.
+
+use std::{
+    cell::Cell,
+    io::{BufRead as _, BufReader},
+    path::PathBuf,
+    process::{Command, Stdio},
+    rc::Rc,
+};
+
+use gpui::{
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, img, prelude::FluentBuilder as _, px,
+};
+use gpui_component::{
+    ActiveTheme as _, IconName, Sizable as _, StyledExt as _, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    label::Label,
+    v_flex,
+};
+
+use crate::{
+    packages::{self, Package},
+    paths,
+};
+
+pub struct AppsPage {
+    root: PathBuf,
+    packages: Vec<Package>,
+    search: Entity<InputState>,
+    /// Output of the last CLI command run from this page, and whether it is still running.
+    output: Vec<SharedString>,
+    running: bool,
+}
+
+impl AppsPage {
+    pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> AppsPage {
+        let list = paths::packages_list(&root);
+        match packages::watch(&list) {
+            Ok(changes) => {
+                cx.spawn(async move |this, cx| {
+                    while changes.recv().await.is_ok() {
+                        let packages = packages::read(&list);
+                        if this
+                            .update(cx, |p, cx| p.set_packages(packages, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            Err(e) => eprintln!("hub: watching {} failed: {e}", list.display()),
+        }
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search apps"));
+        cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        AppsPage {
+            packages: packages::read(&paths::packages_list(&root)),
+            root,
+            search,
+            output: Vec::new(),
+            running: false,
+        }
+    }
+
+    fn set_packages(&mut self, packages: Vec<Package>, cx: &mut Context<Self>) {
+        eprintln!("hub: packages.list reloaded ({} apps)", packages.len());
+        self.packages = packages;
+        cx.notify();
+    }
+
+    /// Runs `droiduin <args>`, showing its combined output as it arrives.
+    fn run_cli(&mut self, args: Vec<String>, cx: &mut Context<Self>) {
+        if self.running {
+            return;
+        }
+        self.running = true;
+        self.output = vec![format!("$ droiduin {}", args.join(" ")).into()];
+        cx.notify();
+        let (tx, rx) = async_channel::unbounded::<String>();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let (reader, writer) = std::io::pipe()?;
+                let mut child = Command::new(paths::droiduin())
+                    .args(&args)
+                    .stdin(Stdio::null())
+                    .stdout(writer.try_clone()?)
+                    .stderr(writer)
+                    .spawn()?;
+                for line in BufReader::new(reader).lines() {
+                    _ = tx.send_blocking(line?);
+                }
+                child.wait()
+            })();
+            _ = tx.send_blocking(match result {
+                Ok(status) if status.success() => "done".into(),
+                Ok(status) => format!("failed: {status}"),
+                Err(e) => format!("failed: {e}"),
+            });
+        });
+        cx.spawn(async move |this, cx| {
+            while let Ok(line) = rx.recv().await {
+                _ = this.update(cx, |p, cx| {
+                    p.output.push(line.into());
+                    cx.notify();
+                });
+            }
+            _ = this.update(cx, |p, cx| {
+                p.running = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Install".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(apk) = paths.into_iter().next() else {
+                return;
+            };
+            _ = this.update(cx, |p, cx| {
+                p.run_cli(
+                    vec!["install".into(), apk.to_string_lossy().into_owned()],
+                    cx,
+                )
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_uninstall(&mut self, p: &Package, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity();
+        let keep_data = Rc::new(Cell::new(false));
+        let (name, label) = (p.name.clone(), p.label.clone());
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, keep_data, name) = (this.clone(), keep_data.clone(), name.clone());
+            let keep = keep_data.clone();
+            alert
+                .title(format!("Uninstall {label}?"))
+                .description(format!("Removes {name} and its desktop entry."))
+                .confirm()
+                .ok_text("Uninstall")
+                .child(
+                    Checkbox::new("keep-data")
+                        .label("Keep app data")
+                        .checked(keep.get())
+                        .on_click(move |checked, window, _| {
+                            keep.set(*checked);
+                            window.refresh();
+                        }),
+                )
+                .on_ok(move |_, _, cx| {
+                    let mut args = vec!["uninstall".to_owned()];
+                    if keep_data.get() {
+                        args.push("--keep-data".into());
+                    }
+                    args.push(name.clone());
+                    this.update(cx, |p, cx| p.run_cli(args, cx));
+                    true
+                })
+        });
+    }
+
+    fn confirm_clear_data(&mut self, p: &Package, window: &mut Window, cx: &mut Context<Self>) {
+        // The name comes from packages.list; never let it leave data/data.
+        if p.name.contains('/') || p.name.starts_with('.') {
+            return;
+        }
+        let this = cx.entity();
+        let dir = paths::data_dir(&self.root, &p.name);
+        let label = p.label.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, dir) = (this.clone(), dir.clone());
+            alert
+                .title(format!("Clear data of {label}?"))
+                .description("Deletes the app's files, databases and preferences.")
+                .confirm()
+                .ok_text("Clear data")
+                .on_ok(move |_, _, cx| {
+                    let result = clear_dir(&dir);
+                    eprintln!("hub: cleared {}: {result:?}", dir.display());
+                    this.update(cx, |p, cx| {
+                        p.output = vec![match result {
+                            Ok(()) => format!("Cleared {}", dir.display()).into(),
+                            Err(e) => format!("Clearing {} failed: {e}", dir.display()).into(),
+                        }];
+                        cx.notify();
+                    });
+                    true
+                })
+        });
+    }
+
+    fn row(&self, p: &Package, cx: &mut Context<Self>) -> gpui::Div {
+        let launch = p.name.clone();
+        let (clear, uninstall) = (p.clone(), p.clone());
+        h_flex()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(img(paths::icon(&p.name)).size(px(40.)).flex_shrink_0())
+            .child(
+                v_flex()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(div().font_semibold().child(p.label.clone()))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{}  ·  {} ({})",
+                                p.name, p.version_name, p.version_code
+                            )),
+                    ),
+            )
+            .child(
+                Button::new(SharedString::from(format!("launch-{}", p.name)))
+                    .icon(IconName::Play)
+                    .label("Launch")
+                    .small()
+                    .primary()
+                    .on_click(move |_, _, _| launch_detached(&launch)),
+            )
+            .child(
+                Button::new(SharedString::from(format!("clear-{}", p.name)))
+                    .label("Clear data")
+                    .small()
+                    .outline()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.confirm_clear_data(&clear, window, cx)
+                    })),
+            )
+            .child(
+                Button::new(SharedString::from(format!("uninstall-{}", p.name)))
+                    .icon(IconName::Delete)
+                    .small()
+                    .danger()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.confirm_uninstall(&uninstall, window, cx)
+                    })),
+            )
+    }
+}
+
+/// Starts `droiduin run <package>` in its own process group, so it outlives the hub. A
+/// thread reaps it.
+fn launch_detached(package: &str) {
+    use std::os::unix::process::CommandExt as _;
+    eprintln!("hub: launch {package}");
+    let child = Command::new(paths::droiduin())
+        .args(["run", package])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
+    match child {
+        Ok(mut child) => _ = std::thread::spawn(move || child.wait()),
+        Err(e) => eprintln!("hub: launching {package} failed: {e}"),
+    }
+}
+
+/// Empties `dir` (the app's data directory) but keeps it. A missing directory is empty.
+fn clear_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+impl Render for AppsPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.search.read(cx).value().to_lowercase();
+        let shown: Vec<Package> = self
+            .packages
+            .iter()
+            .filter(|p| {
+                query.is_empty()
+                    || p.label.to_lowercase().contains(&query)
+                    || p.name.to_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect();
+        let rows: Vec<_> = shown.iter().map(|p| self.row(p, cx)).collect();
+        let empty = rows.is_empty();
+        v_flex()
+            .size_full()
+            .p_4()
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.search).cleanable(true)),
+                    )
+                    .child(
+                        Button::new("install")
+                            .icon(IconName::Plus)
+                            .label("Install APK…")
+                            .primary()
+                            .loading(self.running)
+                            .on_click(cx.listener(|this, _, window, cx| this.install(window, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .id("apps")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded(cx.theme().radius)
+                    .when_else(
+                        empty,
+                        |d| {
+                            d.p_4().child(
+                                Label::new(if self.packages.is_empty() {
+                                    "No apps installed. Install an APK to get started."
+                                } else {
+                                    "No apps match the search."
+                                })
+                                .text_color(cx.theme().muted_foreground),
+                            )
+                        },
+                        |d| d.children(rows),
+                    ),
+            )
+            .when(!self.output.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("output")
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .p_2()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().muted)
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_xs()
+                        .children(self.output.iter().map(|l| div().child(l.clone()))),
+                )
+            })
+    }
+}

@@ -1,8 +1,19 @@
 [workspace]
-members = ["crates/apigen", "crates/apk", "crates/dex2class", "crates/droiduin", "crates/settings", "tools/wl-inject"]
+members = ["crates/apigen", "crates/apk", "crates/dex2class", "crates/droiduin", "crates/hub", "crates/settings", "tools/wl-inject"]
+# The hub pulls in GPUI (~500 crates); build it with `-p hub`.
+default-members = ["crates/apigen", "crates/apk", "crates/dex2class", "crates/droiduin", "crates/settings", "tools/wl-inject"]
 resolver = "3"
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
+
+# Shipping build of droiduin-hub: `cargo build --profile hub -p hub` (target/hub/). Thin LTO
+# and size optimization over the whole GPUI graph; a separate profile, so release builds of
+# the runtime crates never pay for it.
+[profile.hub]
+inherits = "release"
+lto = "thin"
+opt-level = "s"
+strip = "symbols"

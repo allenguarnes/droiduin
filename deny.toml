@@ -1,14 +1,23 @@
 # cargo deny check licenses
 # Policy: Android/Google licenses plus permissive licenses. No copyleft.
+[graph]
+targets = ["x86_64-unknown-linux-gnu"]
+
 [licenses]
 unused-allowed-license = "allow"
 allow = [
+    "0BSD",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
     "MIT",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    "CC0-1.0",
     "ISC",
     "Zlib",
     "Unicode-3.0",
+]
+exceptions = [
+    # MPL-2.0 (file-level copyleft), unmodified, reached only through GPUI's dirs-sys (hub).
+    { crate = "option-ext", allow = ["MPL-2.0"] },
 ]

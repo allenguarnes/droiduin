@@ -19,9 +19,12 @@ step() {
     fi
 }
 
-step clippy cargo clippy -q --workspace --all-targets -- -D warnings
+step clippy cargo clippy -q --all-targets -- -D warnings
+# The hub is outside default-members (GPUI is large): lint and build it on its own.
+hub() { cargo clippy -q -p hub --all-targets -- -D warnings && cargo build -q -p hub && cargo test -q -p hub; }
+step hub hub
 step licenses cargo deny check licenses
-step cargo-test cargo test -q --workspace
+step cargo-test cargo test -q
 step framework sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null

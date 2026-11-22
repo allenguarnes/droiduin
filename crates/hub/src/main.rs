@@ -1,0 +1,154 @@
+//! droiduin-hub: a native window (GPUI + gpui-component) to manage installed Droiduin apps
+//! and the prefix's Android global settings. Pages: Apps (`apps`), Appearance and
+//! Developer (`preferences`), About (`about`). The theme follows the effective night mode.
+
+mod about;
+mod apps;
+mod packages;
+mod paths;
+mod preferences;
+mod prefs;
+
+use gpui::{
+    App, AppContext as _, Application, Context, Entity, IntoElement, ParentElement as _, Render,
+    Styled as _, Window, WindowOptions, div,
+};
+use gpui_component::{
+    ActiveTheme as _, IconName, Root, StyledExt as _, Theme, ThemeMode, h_flex,
+    label::Label,
+    sidebar::{Sidebar, SidebarHeader, SidebarMenu, SidebarMenuItem},
+};
+use settings::NightMode;
+
+use crate::{
+    about::AboutPage,
+    apps::AppsPage,
+    preferences::{AppearancePage, DeveloperPage},
+    prefs::Prefs,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Page {
+    Apps,
+    Appearance,
+    Developer,
+    About,
+}
+
+impl Page {
+    const ALL: [Page; 4] = [Page::Apps, Page::Appearance, Page::Developer, Page::About];
+
+    fn title(self) -> &'static str {
+        match self {
+            Page::Apps => "Apps",
+            Page::Appearance => "Appearance",
+            Page::Developer => "Developer",
+            Page::About => "About",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Page::Apps => IconName::LayoutDashboard,
+            Page::Appearance => IconName::Palette,
+            Page::Developer => IconName::SquareTerminal,
+            Page::About => IconName::Info,
+        }
+    }
+}
+
+struct Hub {
+    page: Page,
+    apps: Entity<AppsPage>,
+    appearance: Entity<AppearancePage>,
+    developer: Entity<DeveloperPage>,
+    about: Entity<AboutPage>,
+}
+
+impl Render for Hub {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let menu = SidebarMenu::new().children(Page::ALL.map(|page| {
+            SidebarMenuItem::new(page.title())
+                .icon(page.icon())
+                .active(self.page == page)
+                .on_click(cx.listener(move |hub, _, _, cx| {
+                    if hub.page != page {
+                        eprintln!("hub: page {}", page.title());
+                        hub.page = page;
+                        cx.notify();
+                    }
+                }))
+        }));
+        let content = match self.page {
+            Page::Apps => self.apps.clone().into_any_element(),
+            Page::Appearance => self.appearance.clone().into_any_element(),
+            Page::Developer => self.developer.clone().into_any_element(),
+            Page::About => self.about.clone().into_any_element(),
+        };
+        h_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(
+                Sidebar::new("nav")
+                    .collapsible(false)
+                    .header(SidebarHeader::new().child(Label::new("Droiduin").font_semibold()))
+                    .child(menu),
+            )
+            .child(div().flex_1().h_full().overflow_hidden().child(content))
+    }
+}
+
+fn apply_theme(prefs: &Entity<Prefs>, cx: &mut App) {
+    let mode = match prefs.read(cx).effective().night_mode {
+        NightMode::Light => ThemeMode::Light,
+        NightMode::Dark => ThemeMode::Dark,
+    };
+    if cx.theme().mode != mode {
+        Theme::change(mode, None, cx);
+    }
+}
+
+fn main() {
+    let started = std::time::Instant::now();
+    let app = Application::with_platform(gpui_platform::current_platform(false))
+        .with_assets(gpui_kit_assets::Assets);
+    app.run(move |cx: &mut App| {
+        gpui_component::init(cx);
+        let root = paths::root();
+        let prefs = Prefs::new(cx, &root);
+        Theme::change(ThemeMode::Light, None, cx);
+        apply_theme(&prefs, cx);
+        cx.observe(&prefs, |prefs, cx| apply_theme(&prefs, cx))
+            .detach();
+        let options = WindowOptions {
+            app_id: Some("droiduin-hub".into()),
+            window_bounds: Some(gpui::WindowBounds::centered(
+                gpui::size(gpui::px(960.), gpui::px(640.)),
+                cx,
+            )),
+            ..Default::default()
+        };
+        cx.open_window(options, |window, cx| {
+            window.set_window_title("Droiduin Hub");
+            let hub = cx.new(|cx| Hub {
+                page: Page::Apps,
+                apps: cx.new(|cx| AppsPage::new(root.clone(), window, cx)),
+                appearance: cx.new(|cx| AppearancePage::new(prefs.clone(), window, cx)),
+                developer: cx.new(|cx| DeveloperPage::new(prefs.clone(), window, cx)),
+                about: cx.new(|_| AboutPage::new(root.clone())),
+            });
+            window.on_next_frame(move |_, _| {
+                eprintln!("hub: first frame after {:?}", started.elapsed());
+            });
+            cx.new(|cx| Root::new(hub, window, cx))
+        })
+        .expect("opening the window failed");
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+    });
+}

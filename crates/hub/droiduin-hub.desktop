@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Droiduin Hub
+GenericName=Android App Manager
+Comment=Manage Android apps and settings for Droiduin
+Exec=droiduin-hub
+Icon=droiduin-hub
+Terminal=false
+Categories=Settings;PackageManager;
+Keywords=Android;APK;Apps;
+StartupWMClass=droiduin-hub
