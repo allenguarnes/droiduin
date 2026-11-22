@@ -53,6 +53,12 @@ public class ContextWrapper extends android.content.Context {
     public android.content.Context createDisplayContext(android.view.Display p0) {
         return mBase.createDisplayContext(p0);
     }
+    public android.content.Context createWindowContext(int p0, android.os.Bundle p1) {
+        return mBase.createWindowContext(p0, p1);
+    }
+    public android.content.Context createWindowContext(android.view.Display p0, int p1, android.os.Bundle p2) {
+        return mBase.createWindowContext(p0, p1, p2);
+    }
     public android.content.Context createPackageContext(String p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException {
         return mBase.createPackageContext(p0, p1);
     }
@@ -202,6 +208,18 @@ public class ContextWrapper extends android.content.Context {
     }
     public boolean isDeviceProtectedStorage() {
         return mBase.isDeviceProtectedStorage();
+    }
+    public int getDeviceId() {
+        return mBase.getDeviceId();
+    }
+    public void registerDeviceIdChangeListener(java.util.concurrent.Executor p0, java.util.function.IntConsumer p1) {
+        mBase.registerDeviceIdChangeListener(p0, p1);
+    }
+    public void unregisterDeviceIdChangeListener(java.util.function.IntConsumer p0) {
+        mBase.unregisterDeviceIdChangeListener(p0);
+    }
+    public boolean isUiContext() {
+        return mBase != null && mBase.isUiContext();
     }
     public boolean moveDatabaseFrom(android.content.Context p0, String p1) {
         return mBase.moveDatabaseFrom(p0, p1);

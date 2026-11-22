@@ -32,6 +32,8 @@ public final class ContextImpl extends Context {
     private android.content.res.Resources mResourcesOverride;
     /** Made by {@link #createDeviceProtectedStorageContext}; same data dir (no file encryption). */
     private boolean mDeviceProtected;
+    /** An Activity's or window context ({@link #isUiContext}); derived contexts keep it. */
+    private boolean mUiContext;
 
     ContextImpl(String packageName, String apkPath, File dataDir, ClassLoader classLoader,
             Looper mainLooper, SharedResources resources) {
@@ -160,6 +162,11 @@ public final class ContextImpl extends Context {
                 mMainLooper, mResources);
         c.mApplication = mApplication;
         return c;
+    }
+
+    /** Makes this an Activity's base context: a UI context. */
+    void setActivityContext() {
+        mUiContext = true;
     }
 
     /** What {@link #getApplicationContext} returns, once the Application exists. */
@@ -300,6 +307,7 @@ public final class ContextImpl extends Context {
                 mMainLooper, mResources);
         c.mApplication = mApplication;
         c.mResourcesOverride = mResources.forConfiguration(config);
+        c.mUiContext = mUiContext;
         return c;
     }
 
@@ -320,12 +328,66 @@ public final class ContextImpl extends Context {
         c.mResourcesOverride = mResourcesOverride;
         c.mThemeResource = mThemeResource;
         c.mDeviceProtected = true;
+        c.mUiContext = mUiContext;
         return c;
     }
 
+    /** A context for the one display: same resources, not a UI context (AOSP). */
     @Override
     public android.content.Context createDisplayContext(android.view.Display p0) {
-        throw new droiduin.NotImplemented("android.content.Context#createDisplayContext(android.view.Display)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("display must not be null");
+        }
+        return derived(false);
+    }
+
+    /** A UI context for windows of {@code p0}; its window manager is its own. */
+    @Override
+    public android.content.Context createWindowContext(int p0, android.os.Bundle p1) {
+        return derived(true);
+    }
+
+    @Override
+    public android.content.Context createWindowContext(android.view.Display p0, int p1, android.os.Bundle p2) {
+        if (p0 == null) {
+            throw new IllegalArgumentException("Display must not be null");
+        }
+        return derived(true);
+    }
+
+    /** A context sharing this one's app state, resources and theme. */
+    private ContextImpl derived(boolean ui) {
+        ContextImpl c = new ContextImpl(mPackageName, mApkPath, mDataDir, mClassLoader,
+                mMainLooper, mResources);
+        c.mApplication = mApplication;
+        c.mResourcesOverride = mResourcesOverride;
+        c.mThemeResource = mThemeResource;
+        c.mDeviceProtected = mDeviceProtected;
+        c.mUiContext = ui;
+        return c;
+    }
+
+    /** The one (default) device: no virtual devices here. */
+    @Override
+    public int getDeviceId() {
+        return DEVICE_ID_DEFAULT;
+    }
+
+    /** Accepted (AOSP's argument checks); the device never changes, so it is never called. */
+    @Override
+    public void registerDeviceIdChangeListener(java.util.concurrent.Executor p0, java.util.function.IntConsumer p1) {
+        java.util.Objects.requireNonNull(p0, "executor cannot be null");
+        java.util.Objects.requireNonNull(p1, "listener cannot be null");
+    }
+
+    @Override
+    public void unregisterDeviceIdChangeListener(java.util.function.IntConsumer p0) {
+        java.util.Objects.requireNonNull(p0, "listener cannot be null");
+    }
+
+    @Override
+    public boolean isUiContext() {
+        return mUiContext;
     }
 
     @Override
@@ -609,6 +671,10 @@ public final class ContextImpl extends Context {
                 android.content.pm.ShortcutManager::get);
         service(ACTIVITY_SERVICE, android.app.ActivityManager.class, true,
                 android.app.ActivityManager::create);
+        service(APP_OPS_SERVICE, android.app.AppOpsManager.class, true,
+                android.app.AppOpsManager::create);
+        service(USAGE_STATS_SERVICE, android.app.usage.UsageStatsManager.class, false,
+                c -> android.app.usage.UsageStatsManager.get());
         service(ALARM_SERVICE, android.app.AlarmManager.class, false,
                 android.app.AlarmManager::get);
         service(CONNECTIVITY_SERVICE, android.net.ConnectivityManager.class, false,

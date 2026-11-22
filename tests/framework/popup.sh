@@ -71,9 +71,10 @@ public class Probe {
     }
 }
 EOF
-# The dialog card (white) is centered: x 26..393, y 368..532; its title at (51,393).
+# The dialog card (white) is centered: x 26..393, y 368..532; its title at (51,393). The
+# Activity around it is dimmed by the theme's 0.6 (#fafafa to #646464).
 java "$root/Probe.java" "$root/dialog-headless.png" 60 380 "#ffffff" 4 51 393 "#212121" 40 \
-    300 600 "#fafafa" 4 || fail "headless dialog snapshot" "$root/headless.log"
+    300 600 "#646464" 4 || fail "headless dialog snapshot" "$root/headless.log"
 
 # ---- 2. live sub-windows with real input ----
 # Buttons (200x56 dp at density 1, inset 4 dp): Dialog (124,52), Menu (124,132),
@@ -178,7 +179,8 @@ wait-log "^I/Window: First frame on screen" 30000
 wait 1000
 screenshot $root/early.png
 expect-pixel 60 380 #ffffff 4
-expect-pixel 60 300 #d6d7d7 6
+# The Button behind the dialog, dimmed by 0.6 (#d6d7d7 to #565656).
+expect-pixel 60 300 #565656 6
 click 347 500
 wait-log "^D/Popup: dialog OK"
 wait 300

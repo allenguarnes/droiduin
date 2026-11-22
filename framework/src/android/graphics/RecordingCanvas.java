@@ -5,8 +5,8 @@ import droiduin.graphics.DisplayList;
 /**
  * The canvas of a {@link RenderNode} recording or a window frame: a {@link Canvas} over a
  * {@link DisplayList} that reports hardware acceleration (the list replays through Skia, with
- * render nodes, like hwui's display lists). Z reordering ({@link #enableZ}) is not done;
- * children draw in recording order, nodes in a reorder section with their shadows.
+ * render nodes, like hwui's display lists). Render nodes drawn in a reorder section
+ * ({@link #enableZ}) cast their shadows and draw sorted by Z at replay, as hwui's.
  */
 public final class RecordingCanvas extends Canvas {
     RecordingCanvas(DisplayList list) {

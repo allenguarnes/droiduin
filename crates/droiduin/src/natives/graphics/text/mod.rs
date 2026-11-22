@@ -51,8 +51,10 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nWidths", "([CIIIIFFFIFI[FI)F", widths),
             m!("nBreak", "([CIIZFIIFFFIFI[F)I", break_text),
             m!("nBounds", "([CIIIIFFFIFI[F)V", bounds),
+            m!("nExtent", "([CIIIIFFFIFI[F)Z", extent),
             m!("nMetrics", "(IFFFI[F)V", metrics),
             m!("nFeatures", "(Ljava/lang/String;)I", features),
+            m!("nVariation", "(I[I[F)I", variation),
         ],
     )?;
     env.register_native_methods(
@@ -256,6 +258,43 @@ extern "system" fn bounds<'l>(
     let _ = env.set_float_array_region(&out, 0, &[r.left, r.top, r.right, r.bottom]);
 }
 
+/// `out[0..2]`: the lowest ascent and the highest descent over every font the shaped run
+/// uses, fallback fonts included (minikin's font extent). False when the run has no glyphs.
+extern "system" fn extent<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    text: JCharArray<'l>,
+    start: jint,
+    count: jint,
+    bidi: jint,
+    typeface: jint,
+    size: jfloat,
+    scale_x: jfloat,
+    skew_x: jfloat,
+    flags: jint,
+    spacing: jfloat,
+    features: jint,
+    out: JFloatArray<'l>,
+) -> jboolean {
+    let st = style(
+        bidi, typeface, size, scale_x, skew_x, flags, spacing, features,
+    );
+    let Some(s) = shaped(&mut env, &text, start, count, st) else {
+        return 0;
+    };
+    let (mut ascent, mut descent) = (f32::INFINITY, f32::NEG_INFINITY);
+    for r in &s.runs {
+        let (_, m) = r.font.metrics();
+        ascent = ascent.min(m.ascent);
+        descent = descent.max(m.descent);
+    }
+    if s.runs.is_empty() {
+        return 0;
+    }
+    let _ = env.set_float_array_region(&out, 0, &[ascent, descent]);
+    1
+}
+
 /// Underline and strike-through placement for `font` as Android's `Paint` reports it
 /// (position below the baseline is positive): the font's values, else Skia's defaults.
 pub(crate) fn decorations(font: &skia_safe::Font) -> [f32; 4] {
@@ -304,6 +343,26 @@ extern "system" fn metrics<'l>(
             m.top, m.ascent, m.descent, m.bottom, m.leading, d[0], d[1], d[2], d[3],
         ],
     );
+}
+
+/// `Paint.nVariation`: the typeface id of `typeface` at the variation axes `tags`/`values`
+/// ([`fonts::variation_id`]), or -1 when the face has none of them.
+extern "system" fn variation<'l>(
+    env: JNIEnv<'l>,
+    _: JClass<'l>,
+    typeface: jint,
+    tags: JIntArray<'l>,
+    values: JFloatArray<'l>,
+) -> jint {
+    let read = (|| {
+        let n = env.get_array_length(&tags).ok()? as usize;
+        let (mut t, mut v) = (vec![0; n], vec![0.0; n]);
+        env.get_int_array_region(&tags, 0, &mut t).ok()?;
+        env.get_float_array_region(&values, 0, &mut v).ok()?;
+        Some(t.iter().map(|&t| t as u32).zip(v).collect::<Vec<_>>())
+    })();
+    read.and_then(|axes| fonts::variation_id(typeface, &axes))
+        .unwrap_or(-1)
 }
 
 extern "system" fn features<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, settings: JString<'l>) -> jint {

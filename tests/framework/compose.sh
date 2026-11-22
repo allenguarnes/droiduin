@@ -21,10 +21,7 @@
 # apps' first-frame and main-thread frame times (traverse + Compose recomposition + draw
 # record + submit).
 #
-# rankmyfavs is known to fail inside composition until the translator initializes a new
-# instance whose constructor R8 replaced by Object.<init> without running the class's own
-# constructor (a ClassCastException to String in navigation setup); the test reports that
-# failure as known and skips the app's live run.
+# rankmyfavs runs headless only: its first frame is the donation/changelog dialog.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -67,10 +64,6 @@ headless() {
         --framework target/framework -J-Ddroiduin.headless=1 \
         "-J-Ddroiduin.snapshot=$PWD/$dir/snapshot.png" "$3" > "$dir/headless.log" 2>&1
     set -e
-    if [ "$1" = rankmyfavs ] && grep -q 'not implemented: android.content.Context#isUiContext' "$dir/headless.log"; then
-        echo "  known: rankmyfavs needs Context.isUiContext"
-        return 1
-    fi
     [ -f "$dir/snapshot.png" ] || fail "$1 drew no frame" "$dir/headless.log"
     edges=$(java tests/compat/Compat.java blank "$dir/snapshot.png")
     awk "BEGIN { exit !($edges >= 1) }" || fail "$1 snapshot is blank ($edges edge widths)" "$dir/headless.log"
@@ -152,6 +145,6 @@ STEPS
 fi
 
 if [ -f "$rank" ]; then
-    headless rankmyfavs "$rank" com.dessalines.rankmyfavs || true
+    headless rankmyfavs "$rank" com.dessalines.rankmyfavs
 fi
 echo "ok: compose (LibreSudoku snapshot, welcome, Start click, game, tab, wheel scroll, popup, dialog typing)"

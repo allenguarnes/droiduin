@@ -1,6 +1,7 @@
 package com.example.system;
 
 import android.app.Activity;
+import android.app.AppOpsManager;
 import android.app.Application;
 import android.app.LoaderManager;
 import android.app.PendingIntent;
@@ -10,6 +11,7 @@ import android.appwidget.AppWidgetManager;
 import android.content.AsyncTaskLoader;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.Loader;
 import android.content.pm.ShortcutInfo;
@@ -101,8 +103,125 @@ public class MainActivity extends Activity {
         fileObserver();
         sensors();
         battery();
+        appOps();
+        usageStats();
+        callbackList();
+        uiContexts();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
+    }
+
+    /**
+     * App ops follow the install-time grant: ops of requested permissions are allowed, a
+     * runtime permission not requested is ignored, an app-op permission not requested has its
+     * default mode, other packages are ignored; started ops are active until finished.
+     */
+    private void appOps() {
+        AppOpsManager ops = getSystemService(AppOpsManager.class);
+        int uid = Process.myUid();
+        String pkg = getPackageName();
+        StringBuilder active = new StringBuilder();
+        AppOpsManager.OnOpActiveChangedListener activeListener =
+                (op, u, p, on) -> active.append(on ? '+' : '-');
+        ops.startWatchingActive(new String[] {AppOpsManager.OPSTR_CAMERA}, Runnable::run,
+                activeListener);
+        AppOpsManager.OnOpChangedListener modeListener = (op, p) -> { };
+        ops.startWatchingMode(AppOpsManager.OPSTR_GET_USAGE_STATS, pkg, modeListener);
+        int started = ops.startOpNoThrow(AppOpsManager.OPSTR_CAMERA, uid, pkg, null, null);
+        boolean on = ops.isOpActive(AppOpsManager.OPSTR_CAMERA, uid, pkg);
+        ops.finishOp(AppOpsManager.OPSTR_CAMERA, uid, pkg, null);
+        String unknown;
+        try {
+            ops.checkOpNoThrow("android:nonsense", uid, pkg);
+            unknown = "none";
+        } catch (IllegalArgumentException e) {
+            unknown = "IllegalArgument";
+        }
+        ops.stopWatchingMode(modeListener);
+        ops.stopWatchingActive(activeListener);
+        Log.d(TAG, "appOps same=" + (ops == getSystemService(Context.APP_OPS_SERVICE))
+                + " usage=" + ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, uid, pkg)
+                + " camera=" + ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_CAMERA, uid, pkg)
+                + " contacts=" + ops.noteOpNoThrow(AppOpsManager.OPSTR_READ_CONTACTS, uid, pkg,
+                        null, null)
+                + " alert=" + ops.checkOpNoThrow(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, uid,
+                        pkg)
+                + " pip=" + ops.checkOpNoThrow(AppOpsManager.OPSTR_PICTURE_IN_PICTURE, uid, pkg)
+                + " other=" + ops.checkOpNoThrow(AppOpsManager.OPSTR_CAMERA, uid, "com.other")
+                + " started=" + started + " active=" + on + "," + ops.isOpActive(
+                        AppOpsManager.OPSTR_CAMERA, uid, pkg) + " watch=" + active
+                + " op=" + AppOpsManager.permissionToOp("android.permission.CAMERA") + ","
+                + AppOpsManager.permissionToOp("android.permission.INTERNET")
+                + " unknown=" + unknown);
+    }
+
+    /**
+     * RemoteCallbackList: registration by binder (re-registering replaces), a broadcast over a
+     * snapshot while the list changes, unregister, kill.
+     */
+    private void callbackList() {
+        android.os.RemoteCallbackList<android.os.IInterface> list =
+                new android.os.RemoteCallbackList<>();
+        Binder a = new Binder(), b = new Binder();
+        android.os.IInterface ia = () -> a, ib = () -> b, ia2 = () -> a;
+        list.register(ia, "first");
+        list.register(ib);
+        boolean replaced = list.register(ia2, "again");
+        java.util.TreeSet<String> seen = new java.util.TreeSet<>();
+        int n = list.beginBroadcast();
+        list.unregister(ib);
+        for (int i = 0; i < n; i++) {
+            Object cookie = list.getBroadcastCookie(i);
+            seen.add(cookie != null ? cookie.toString() : "-");
+        }
+        list.finishBroadcast();
+        String twice;
+        try {
+            list.finishBroadcast();
+            twice = "none";
+        } catch (IllegalStateException e) {
+            twice = "IllegalState";
+        }
+        int count = list.getRegisteredCallbackCount();
+        list.kill();
+        Log.d(TAG, "callbacks replaced=" + replaced + " broadcast=" + n + " cookies="
+                + seen + " after=" + count + " again=" + twice
+                + " killed=" + list.register(ib) + "," + list.getRegisteredCallbackCount());
+    }
+
+    /** Usage stats: no history recorded, the app always active. */
+    private void usageStats() {
+        android.app.usage.UsageStatsManager usage =
+                getSystemService(android.app.usage.UsageStatsManager.class);
+        long now = System.currentTimeMillis();
+        android.app.usage.UsageEvents events = usage.queryEvents(now - 86_400_000L, now);
+        android.app.usage.UsageEvents.Event event = new android.app.usage.UsageEvents.Event();
+        Log.d(TAG, "usageStats same=" + (usage == getSystemService(Context.USAGE_STATS_SERVICE))
+                + " events=" + events.hasNextEvent() + "," + events.getNextEvent(event)
+                + " type=" + event.getEventType() + " stats=" + usage.queryUsageStats(
+                        android.app.usage.UsageStatsManager.INTERVAL_DAILY, 0, now).size()
+                + " bucket=" + usage.getAppStandbyBucket()
+                + " inactive=" + usage.isAppInactive(getPackageName()));
+    }
+
+    /** A device id listener: accepted and removed (the device never changes). */
+    private String deviceListener() {
+        java.util.function.IntConsumer listener = id -> Log.d(TAG, "device changed " + id);
+        registerDeviceIdChangeListener(Runnable::run, listener);
+        unregisterDeviceIdChangeListener(listener);
+        return " listener=ok";
+    }
+
+    /** UI contexts: the Activity, its wrappers and window contexts; not the Application. */
+    private void uiContexts() {
+        Context app = getApplicationContext();
+        Log.d(TAG, "uiContext activity=" + isUiContext()
+                + " wrapper=" + new ContextWrapper(this).isUiContext()
+                + " config=" + createConfigurationContext(new Configuration()).isUiContext()
+                + " app=" + app.isUiContext()
+                + " window=" + app.createWindowContext(2038, null).isUiContext()
+                + " display=" + app.createDisplayContext(getDisplay()).isUiContext()
+                + " device=" + getDeviceId() + "," + app.getDeviceId() + deviceListener());
     }
 
     /**

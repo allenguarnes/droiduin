@@ -1,13 +1,19 @@
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ComposePathEffect;
+import android.graphics.CornerPathEffect;
+import android.graphics.DashPathEffect;
+import android.graphics.DiscretePathEffect;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PathDashPathEffect;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
 import android.graphics.Shader;
+import android.graphics.SumPathEffect;
 import android.graphics.Typeface;
 import droiduin.graphics.Debug;
 import droiduin.graphics.DisplayList;
@@ -135,6 +141,7 @@ public class GraphicsTest {
 
         checkMeasurement(text);
         checkHelpers();
+        pathEffects(new File(args[0], "patheffects.png"));
         bench();
 
         if (failures > 0) {
@@ -142,6 +149,44 @@ public class GraphicsTest {
             System.exit(1);
         }
         System.out.println("graphics: all checks passed");
+    }
+
+    /** Path effects drawn: dashes, rounded corners, stamped shapes. */
+    static void pathEffects(File out) throws Exception {
+        DisplayList dl = new DisplayList();
+        Canvas c = dl.beginRecording(100, 140);
+        c.drawColor(Color.WHITE);
+        Paint p = new Paint();
+        p.setColor(Color.BLACK);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(4);
+        DashPathEffect dash = new DashPathEffect(new float[] {10, 10}, 0);
+        p.setPathEffect(dash);
+        c.drawLine(0, 10, 100, 10, p);
+        // Composed and summed effects replay as Skia's (no probes: Skia's own semantics).
+        p.setPathEffect(new ComposePathEffect(new CornerPathEffect(4), dash));
+        c.drawLine(0, 20, 100, 20, p);
+        p.setPathEffect(new SumPathEffect(dash, new DiscretePathEffect(5, 1)));
+        c.drawLine(0, 26, 100, 26, p);
+        p.setPathEffect(new CornerPathEffect(20));
+        c.drawRect(20, 40, 80, 100, p);
+        Path stamp = new Path();
+        stamp.addRect(-2, -2, 2, 2, Path.Direction.CW);
+        p.setPathEffect(new PathDashPathEffect(stamp, 20, 0, PathDashPathEffect.Style.TRANSLATE));
+        c.drawLine(0, 120, 100, 120, p);
+        p.setPathEffect(null);
+        c.drawLine(0, 130, 100, 130, p);
+        dl.endRecording();
+        Debug.renderPng(dl, 100, 140, out.getPath());
+        BufferedImage img = ImageIO.read(out);
+        probe(img, 5, 10, Color.BLACK, "dash on");
+        probe(img, 15, 10, Color.WHITE, "dash off");
+        probe(img, 25, 10, Color.BLACK, "dash on again");
+        probe(img, 50, 40, Color.BLACK, "rounded rect edge");
+        probe(img, 21, 41, Color.WHITE, "rounded rect corner");
+        probe(img, 20, 120, Color.BLACK, "stamp");
+        probe(img, 10, 120, Color.WHITE, "between stamps");
+        probe(img, 15, 130, Color.BLACK, "no effect after clearing");
     }
 
     static void checkMeasurement(Paint p) {

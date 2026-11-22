@@ -85,6 +85,10 @@ public class Paint {
     private float[] mMetrics;
     private float[] mAdvances;
     private String mFontVariationSettings;
+    /** The typeface {@link #mVariationTf} applies the variation settings to. */
+    private Typeface mVariationBase;
+    /** The native face of the settings over {@link #mVariationBase}; -1 for none. */
+    private int mVariationTf = -1;
     private int mHinting;
     private PathEffect mPathEffect;
     private android.os.LocaleList mLocales;
@@ -129,6 +133,8 @@ public class Paint {
         mBlendMode = null;
         mXfermode = null;
         mFontVariationSettings = null;
+        mVariationBase = null;
+        mVariationTf = -1;
         mHinting = HINTING_ON;
         mPathEffect = null;
         mLocales = null; // the default locales
@@ -165,6 +171,8 @@ public class Paint {
         mBlendMode = src.mBlendMode;
         mXfermode = src.mXfermode;
         mFontVariationSettings = src.mFontVariationSettings;
+        mVariationBase = src.mVariationBase;
+        mVariationTf = src.mVariationTf;
         mHinting = src.mHinting;
         mPathEffect = src.mPathEffect;
         mLocales = src.mLocales;
@@ -742,8 +750,35 @@ public class Paint {
         return m != null ? m : (mMetrics = new float[9]);
     }
 
+    /** The native face: the typeface, at the font variation settings' axes if any. */
     private int tf() {
-        return (mTypeface != null ? mTypeface : Typeface.DEFAULT).mId;
+        final Typeface t = mTypeface != null ? mTypeface : Typeface.DEFAULT;
+        if (mFontVariationSettings == null) {
+            return t.mId;
+        }
+        if (mVariationBase != t) {
+            mVariationBase = t;
+            mVariationTf = variation(t, mFontVariationSettings);
+        }
+        return mVariationTf >= 0 ? mVariationTf : t.mId;
+    }
+
+    /**
+     * The native face of {@code typeface} at the axes of {@code settings} it has; -1 if it has
+     * none of them. IllegalArgumentException for malformed settings (as AOSP).
+     */
+    private static int variation(Typeface typeface, String settings) {
+        final android.graphics.fonts.FontVariationAxis[] axes =
+                android.graphics.fonts.FontVariationAxis.fromFontVariationSettings(settings);
+        final int[] tags = new int[axes.length];
+        final float[] values = new float[axes.length];
+        for (int i = 0; i < axes.length; i++) {
+            final String tag = axes[i].getTag();
+            tags[i] = tag.charAt(0) << 24 | tag.charAt(1) << 16 | tag.charAt(2) << 8
+                    | tag.charAt(3);
+            values[i] = axes[i].getStyleValue();
+        }
+        return nVariation(typeface.mId, tags, values);
     }
 
     /** {@code text[start, end)} copied into a reused scratch array from index 0. */
@@ -780,8 +815,8 @@ public class Paint {
      * Appends the paint record: color, flags, packed enums (style | cap << 2 | join << 4 |
      * align << 6 | (blendMode + 1) << 8), strokeWidth, miter, textSize, textScaleX, textSkewX,
      * letterSpacing, typeface id, font features id, then the shader and color filter records, then
-     * the shadow: f radius (0: none), else f dx dy, i argb. 52 bytes without a shader, filter or
-     * shadow.
+     * the shadow: f radius (0: none), else f dx dy, i argb, then the path effect record. 56 bytes
+     * without a shader, filter, shadow or path effect.
      */
     void write(DisplayList dl) {
         dl.ensure(56);
@@ -815,6 +850,12 @@ public class Paint {
             dl.f(mShadowDy);
             dl.i(Color.toArgb(mShadowColor));
         }
+        if (mPathEffect == null) {
+            dl.ensure(4);
+            dl.i(0);
+        } else {
+            mPathEffect.write(dl);
+        }
     }
 
     // ---- natives: text arguments are (text, start, count, bidi mode, typeface id, size,
@@ -840,11 +881,22 @@ public class Paint {
             int features, float[] out);
 
     /**
+     * {@code out[0..2]} gets the lowest ascent and highest descent over the fonts the text is
+     * shaped with (fallback fonts included); false (and nothing written) without glyphs.
+     */
+    private static native boolean nExtent(char[] text, int start, int count, int bidi,
+            int typeface, float size, float scaleX, float skewX, int flags, float letterSpacing,
+            int features, float[] out);
+
+    /**
      * {@code out[0..9]} gets top, ascent, descent, bottom, leading, underline position and
      * thickness, strike-through position and thickness.
      */
     private static native void nMetrics(int typeface, float size, float scaleX, float skewX,
             int flags, float[] out);
+
+    /** The face id of {@code typeface} at the variation axes; -1 if it has none of them. */
+    private static native int nVariation(int typeface, int[] tags, float[] values);
 
     /** Interns a font feature settings string; returns its id (0 if it has no features). */
     private static native int nFeatures(String settings);
@@ -921,10 +973,62 @@ public class Paint {
         throw new droiduin.NotImplemented("android.graphics.Paint#getFontMetricsForLocale(android.graphics.Paint.FontMetrics)");
     }
     public void getFontMetricsInt(CharSequence p0, int p1, int p2, int p3, int p4, boolean p5, android.graphics.Paint.FontMetricsInt p6) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getFontMetricsInt(java.lang.CharSequence,int,int,int,int,boolean,android.graphics.Paint.FontMetricsInt)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("text must not be null");
+        }
+        checkContext(p0.length(), p1, p2, p3, p4);
+        getFontMetricsInt(chars(p0, p1, p1 + p2), 0, p2, 0, p2, p5, p6);
     }
+
+    /**
+     * The font metrics for laying out {@code text}: ascent and descent cover every font the
+     * text is drawn with, fallback fonts included (AOSP doFontExtent); top, bottom and leading
+     * are this paint's, top and bottom widened to the ascent and descent. The context is not
+     * used for shaping.
+     */
     public void getFontMetricsInt(char[] p0, int p1, int p2, int p3, int p4, boolean p5, android.graphics.Paint.FontMetricsInt p6) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getFontMetricsInt(char[],int,int,int,int,boolean,android.graphics.Paint.FontMetricsInt)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("text must not be null");
+        }
+        if (p6 == null) {
+            throw new IllegalArgumentException("outMetrics must not be null");
+        }
+        checkContext(p0.length, p1, p2, p3, p4);
+        extent(p0, p1, p2, p5 ? BIDI_FORCE_RTL : BIDI_FORCE_LTR, p6);
+    }
+
+    /**
+     * {@link #getFontMetricsInt(char[], int, int, int, int, boolean, FontMetricsInt)} for text
+     * shaped as {@link #getTextWidths(char[], int, int, float[])} shapes it (default bidi), so
+     * a run it measured is not shaped again.
+     */
+    @droiduin.Internal
+    public void getTextFontMetricsInt(char[] text, int start, int count, FontMetricsInt out) {
+        checkRange(text.length, start, start + count);
+        extent(text, start, count, BIDI_DEFAULT_LTR, out);
+    }
+
+    private void extent(char[] text, int start, int count, int bidi, FontMetricsInt out) {
+        getFontMetricsInt(out);
+        float[] e = metricsScratch();
+        if (nExtent(text, start, count, bidi, tf(), mTextSize, mScaleX, mSkewX, mFlags,
+                mLetterSpacing, mFeatures, e)) {
+            out.ascent = Math.round(e[0]);
+            out.descent = Math.round(e[1]);
+            out.top = Math.min(out.top, out.ascent);
+            out.bottom = Math.max(out.bottom, out.descent);
+        }
+    }
+
+    /** AOSP's range checks of the text-metrics calls. */
+    private static void checkContext(int length, int start, int count, int ctxStart,
+            int ctxCount) {
+        if (start < 0 || count < 0 || start + count > length || ctxStart < 0 || ctxCount < 0
+                || ctxStart + ctxCount > length || start < ctxStart
+                || start + count > ctxStart + ctxCount) {
+            throw new IndexOutOfBoundsException("start=" + start + " count=" + count
+                    + " ctxStart=" + ctxStart + " ctxCount=" + ctxCount + " length=" + length);
+        }
     }
     public void getFontMetricsIntForLocale(android.graphics.Paint.FontMetricsInt p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#getFontMetricsIntForLocale(android.graphics.Paint.FontMetricsInt)");
@@ -1017,9 +1121,31 @@ public class Paint {
     public void setEndHyphenEdit(int p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#setEndHyphenEdit(int)");
     }
-    /** Stored only: variable font axes are not applied when drawing yet. */
+    /**
+     * Applies variable font axes to the typeface for measuring and drawing (over its own axis
+     * values); false, changing nothing, when the typeface has none of the axes (AOSP). A later
+     * typeface gets the same settings.
+     */
     public boolean setFontVariationSettings(String p0) {
-        mFontVariationSettings = p0 == null || p0.isEmpty() ? null : p0;
+        final String settings = p0 == null || p0.isEmpty() ? null : p0;
+        if (java.util.Objects.equals(settings, mFontVariationSettings)) {
+            return true;
+        }
+        if (settings == null) {
+            mFontVariationSettings = null;
+            mVariationBase = null;
+            mVariationTf = -1;
+            mVersion++;
+            return true;
+        }
+        final Typeface t = mTypeface != null ? mTypeface : Typeface.DEFAULT;
+        final int id = variation(t, settings);
+        if (id < 0) {
+            return false;
+        }
+        mFontVariationSettings = settings;
+        mVariationBase = t;
+        mVariationTf = id;
         mVersion++;
         return true;
     }
@@ -1029,9 +1155,9 @@ public class Paint {
     public android.graphics.MaskFilter setMaskFilter(android.graphics.MaskFilter p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#setMaskFilter(android.graphics.MaskFilter)");
     }
-    /** Stored only: path effects (dashes, corners) are not drawn yet; lines draw solid. */
     public android.graphics.PathEffect setPathEffect(android.graphics.PathEffect p0) {
         mPathEffect = p0;
+        mVersion++;
         return p0;
     }
     public void setStartHyphenEdit(int p0) {

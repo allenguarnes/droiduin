@@ -28,7 +28,9 @@ import java.util.ArrayList;
  * window (focusable, touchable and without {@code FLAG_NOT_TOUCH_MODAL}) is delivered to
  * that window as {@code ACTION_OUTSIDE} instead; windows with
  * {@code FLAG_WATCH_OUTSIDE_TOUCH} above the touched one get {@code ACTION_OUTSIDE} too.
- * There is no dim layer behind dialogs ({@code FLAG_DIM_BEHIND} is ignored).
+ * The topmost window with {@code FLAG_DIM_BEHIND} dims every window below it by its
+ * {@code dimAmount}: each such window draws a black scrim over its frame (dialogs are separate
+ * surfaces here, so there is no dim layer between surfaces).
  */
 @droiduin.Internal
 public final class WindowManagerGlobal {
@@ -107,6 +109,7 @@ public final class WindowManagerGlobal {
             r.root.attach();
             adoptPending(r);
             updateWindowFocus();
+            updateDim();
             return;
         }
         Record parent = parentOf(wparams, parentWindow);
@@ -142,6 +145,7 @@ public final class WindowManagerGlobal {
         r.surface.attach();
         root.attach();
         updateWindowFocus();
+        updateDim();
     }
 
     /** Applies new attributes to a window. */
@@ -162,6 +166,7 @@ public final class WindowManagerGlobal {
             r.surface.setParams(wparams);
         }
         updateWindowFocus();
+        updateDim();
     }
 
     /** Removes a window, and every window on top of it first. */
@@ -199,6 +204,22 @@ public final class WindowManagerGlobal {
         r.root.die();
         mWindows.remove(r);
         updateWindowFocus();
+        updateDim();
+    }
+
+    /** AOSP's dim layer: below the topmost dimming window, every window is dimmed by it. */
+    private void updateDim() {
+        float dim = 0;
+        boolean dimmer = false;
+        for (int i = mWindows.size() - 1; i >= 0; i--) {
+            final Record r = mWindows.get(i);
+            r.root.setDimAmount(dim);
+            if (!dimmer && !r.removing
+                    && (r.params.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0) {
+                dimmer = true;
+                dim = r.params.dimAmount;
+            }
+        }
     }
 
     /** The root's frame sink changed: windows waiting for its surface can open theirs. */

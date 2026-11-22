@@ -42,6 +42,11 @@ public class Canvas {
     private float[] mStack = new float[13 * 8];
     private int mSaveCount;
     private boolean mZEnabled;
+    /** In a reorder section: where its REORDER_BEGIN offset goes, and its nodes' entries. */
+    private int mZPatch;
+    private int mZCount;
+    private int[] mZNodes = new int[4];
+    private float[] mZMatrices = new float[36];
     private DrawFilter mDrawFilter;
     private final float[] mTmp = new float[9];
 
@@ -194,6 +199,7 @@ public class Canvas {
         mClipT = 0;
         mClipR = width;
         mClipB = height;
+        mZEnabled = false;
     }
 
     public int getWidth() {
@@ -1088,9 +1094,24 @@ public class Canvas {
     public void concat(android.graphics.Matrix44 p0) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#concat(android.graphics.Matrix44)");
     }
-    /** Ends a reorder section ({@link #enableZ}). */
+    /** Ends a reorder section ({@link #enableZ}): its REORDER_END op, patched into its begin. */
     public void disableZ() {
+        if (!mZEnabled) {
+            return;
+        }
         mZEnabled = false;
+        if (mDirect) {
+            return;
+        }
+        DisplayList dl = mList;
+        int at = dl.size();
+        dl.op(Op.REORDER_END, 0, 4 + 40 * mZCount);
+        dl.i(mZCount);
+        for (int i = 0; i < mZCount; i++) {
+            dl.i(mZNodes[i]);
+            dl.floats(mZMatrices, 9 * i, 9);
+        }
+        dl.patchInt(mZPatch, at);
     }
     public void drawBitmapMesh(android.graphics.Bitmap p0, int p1, int p2, float[] p3, int p4, int[] p5, int p6, android.graphics.Paint p7) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#drawBitmapMesh(android.graphics.Bitmap,int,int,float[],int,int[],int,android.graphics.Paint)");
@@ -1134,7 +1155,17 @@ public class Canvas {
         DisplayList dl = mList;
         // Arg 1: drawn in a reorder section, so the node casts its shadow.
         dl.op(Op.DRAW_RENDER_NODE, mZEnabled ? 1 : 0, 4);
-        dl.i(dl.node(renderNode));
+        int node = dl.node(renderNode);
+        dl.i(node);
+        if (mZEnabled) {
+            if (mZCount == mZNodes.length) {
+                mZNodes = Arrays.copyOf(mZNodes, mZCount * 2);
+                mZMatrices = Arrays.copyOf(mZMatrices, mZCount * 18);
+            }
+            mZNodes[mZCount] = node;
+            System.arraycopy(mMatrix, 0, mZMatrices, 9 * mZCount, 9);
+            mZCount++;
+        }
         drawn();
     }
 
@@ -1225,11 +1256,21 @@ public class Canvas {
     }
     /**
      * Starts a reorder section (hwui reorder barrier): render nodes drawn until
-     * {@link #disableZ} cast their elevation shadows. ponytail: they are drawn in call
-     * order, not sorted by Z.
+     * {@link #disableZ} cast their elevation shadows and draw sorted by Z, as hwui: negative Z
+     * first, then the section's other content in order, then positive Z ({@link Op}). A
+     * section left open draws its nodes in order.
      */
     public void enableZ() {
+        disableZ();
         mZEnabled = true;
+        mZCount = 0;
+        if (mDirect) {
+            return;
+        }
+        DisplayList dl = mList;
+        dl.op(Op.REORDER_BEGIN, 0, 4);
+        mZPatch = dl.size();
+        dl.i(-1);
     }
     public android.graphics.DrawFilter getDrawFilter() {
         return mDrawFilter;

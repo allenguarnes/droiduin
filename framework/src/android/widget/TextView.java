@@ -29,6 +29,7 @@ import android.graphics.drawable.Drawable;
 import android.text.BoringLayout;
 import android.text.Layout;
 import android.text.StaticLayout;
+import android.text.TextDirectionHeuristics;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.AttributeSet;
@@ -197,6 +198,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private float mSpacingMult = 1.0f;
     private float mSpacingAdd;
     private boolean mIncludePad = true;
+    /** AOSP: on for apps targeting API 28 and later; line heights cover fallback fonts. */
+    private boolean mUseFallbackLineSpacing;
 
     private final TextViewAutoSizer mAutoSizer = new TextViewAutoSizer(this);
 
@@ -223,6 +226,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
 
     public TextView(android.content.Context context, android.util.AttributeSet attrs, int defStyleAttr, int defStyleRes) {
         super(context, attrs, defStyleAttr, defStyleRes);
+        final android.content.pm.ApplicationInfo app = context.getApplicationInfo();
+        mUseFallbackLineSpacing = app != null
+                && app.targetSdkVersion >= android.os.Build.VERSION_CODES.P;
         final android.content.res.Resources.Theme theme = context.getTheme();
         TypedArray a = theme.obtainStyledAttributes(attrs, TEXT_VIEW_ATTRS, defStyleAttr,
                 defStyleRes);
@@ -949,7 +955,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
         if (mHorizontallyScrolling && !ellipsize) {
             wantWidth = Math.max(width, (int) Math.ceil(desiredWidth(text)));
         }
-        mBoring = BoringLayout.isBoring(text, paint, mBoring);
+        mBoring = BoringLayout.isBoring(text, paint, TextDirectionHeuristics.FIRSTSTRONG_LTR,
+                mUseFallbackLineSpacing, mBoring);
         if (mBoring != null && (mBoring.width <= wantWidth || ellipsize && mMaxLines == 1)) {
             mLayout = BoringLayout.make(text, paint, wantWidth, align, mSpacingMult,
                     mSpacingAdd, mBoring, mIncludePad, ellipsize ? mEllipsize : null, width);
@@ -960,6 +967,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 .setAlignment(align)
                 .setLineSpacing(mSpacingAdd, mSpacingMult)
                 .setIncludePad(mIncludePad)
+                .setUseLineSpacingFromFallbacks(mUseFallbackLineSpacing)
                 .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
                 .setMaxLines(mMaxLines);
         if (ellipsize) {
@@ -1857,7 +1865,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#isElegantTextHeight()");
     }
     public boolean isFallbackLineSpacing() {
-        throw new droiduin.NotImplemented("android.widget.TextView#isFallbackLineSpacing()");
+        return mUseFallbackLineSpacing;
     }
     public final boolean isHorizontallyScrollable() {
         return mHorizontallyScrolling;
@@ -2050,6 +2058,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 .setAlignment(alignment())
                 .setLineSpacing(mSpacingAdd, mSpacingMult)
                 .setIncludePad(mIncludePad)
+                .setUseLineSpacingFromFallbacks(mUseFallbackLineSpacing)
                 .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
                 .build();
         return layout.getLineCount() <= mMaxLines && layout.getHeight() <= height;
@@ -2174,7 +2183,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setExtractedText(android.view.inputmethod.ExtractedText)");
     }
     public void setFallbackLineSpacing(boolean p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setFallbackLineSpacing(boolean)");
+        if (mUseFallbackLineSpacing != p0) {
+            mUseFallbackLineSpacing = p0;
+            textChanged();
+        }
     }
     public void setFilters(android.text.InputFilter[] p0) {
         if (p0 == null) {

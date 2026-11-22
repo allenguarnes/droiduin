@@ -2793,6 +2793,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return true;
     }
 
+    /** Takes touches in its bounds for another view ({@link #setTouchDelegate}). */
+    private android.view.TouchDelegate mTouchDelegate;
+
     public boolean onTouchEvent(android.view.MotionEvent event) {
         final float x = event.getX();
         final float y = event.getY();
@@ -2809,6 +2812,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             }
             // A disabled view that is clickable still consumes the touch events.
             return clickable;
+        }
+        if (mTouchDelegate != null && mTouchDelegate.onTouchEvent(event)) {
+            return true;
         }
 
         if (clickable) {
@@ -4247,7 +4253,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getTopPaddingOffset()");
     }
     public android.view.TouchDelegate getTouchDelegate() {
-        throw new droiduin.NotImplemented("android.view.View#getTouchDelegate()");
+        return mTouchDelegate;
     }
     public java.util.ArrayList<android.view.View> getTouchables() {
         java.util.ArrayList<View> result = new java.util.ArrayList<>();
@@ -5337,7 +5343,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mTooltipText = p0;
     }
     public void setTouchDelegate(android.view.TouchDelegate p0) {
-        throw new droiduin.NotImplemented("android.view.View#setTouchDelegate(android.view.TouchDelegate)");
+        mTouchDelegate = p0;
     }
     public void setTransitionAlpha(float p0) {
         throw new droiduin.NotImplemented("android.view.View#setTransitionAlpha(float)");

@@ -2,7 +2,8 @@ package android.text.format;
 
 /**
  * Date and time helpers. Relative spans follow libcore's unit choice in English (no ICU
- * data for other locales); absolute date formatting with flags is not implemented.
+ * data for other locales). A single date with flags is formatted with the pattern of AOSP's
+ * skeleton for the flags; date ranges are not implemented.
  */
 public class DateUtils {
     @Deprecated public static final String ABBREV_MONTH_FORMAT = "%b";
@@ -62,7 +63,17 @@ public class DateUtils {
         throw new droiduin.NotImplemented("android.text.format.DateUtils#formatDateRange(android.content.Context,java.util.Formatter,long,long,int,java.lang.String)");
     }
     public static String formatDateTime(android.content.Context p0, long p1, int p2) {
-        throw new droiduin.NotImplemented("android.text.format.DateUtils#formatDateTime(android.content.Context,long,int)");
+        // AOSP: formatDateRange from p1 to p1, in UTC or the default zone, default locale.
+        java.util.TimeZone zone = (p2 & FORMAT_UTC) != 0 ? java.util.TimeZone.getTimeZone("UTC")
+                : java.util.TimeZone.getDefault();
+        java.util.Locale locale = java.util.Locale.getDefault();
+        java.util.Calendar calendar = java.util.Calendar.getInstance(zone, locale);
+        calendar.setTimeInMillis(p1);
+        java.text.SimpleDateFormat format = new java.text.SimpleDateFormat(
+                DateFormat.getBestDateTimePattern(locale,
+                        DateUtilsBridge.toSkeleton(calendar, p2)), locale);
+        format.setTimeZone(zone);
+        return format.format(calendar.getTime());
     }
     public static String formatElapsedTime(long p0) {
         return formatElapsedTime(null, p0);

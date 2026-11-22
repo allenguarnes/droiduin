@@ -107,11 +107,32 @@ public class DateFormat {
             template.repeat(f, f == 'y' ? (counts[i] == 2 ? 2 : Math.min(counts[i], 1))
                     : f == 'w' ? counts[i] : Math.min(counts[i], max));
         }
-        final String pattern = DateTimeFormatterBuilder.getLocalizedDateTimePattern(
-                template.toString(), IsoChronology.INSTANCE, locale);
+        final String pattern = localizedPattern(template.toString(), locale);
         return getCompatibleEnglishPattern(locale, adjustFieldWidths(pattern,
                 counts[order.indexOf('y')], counts[order.indexOf('M')],
                 counts[order.indexOf('E')]));
+    }
+
+    /** JDK skeleton matches by locale tag and template; filled under {@link #sPatterns}. */
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> sPatterns =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * The JDK's pattern for {@code template}, cached. The JDK's first skeleton lookup is not
+     * thread-safe (its LocaleResources publishes the skeleton table before the region map, so
+     * a concurrent caller sees a null map), so misses are computed one at a time.
+     */
+    private static String localizedPattern(String template, Locale locale) {
+        final String key = locale.toLanguageTag() + '|' + template;
+        String pattern = sPatterns.get(key);
+        if (pattern == null) {
+            synchronized (sPatterns) {
+                pattern = sPatterns.computeIfAbsent(key, k ->
+                        DateTimeFormatterBuilder.getLocalizedDateTimePattern(template,
+                                IsoChronology.INSTANCE, locale));
+            }
+        }
+        return pattern;
     }
 
     /**

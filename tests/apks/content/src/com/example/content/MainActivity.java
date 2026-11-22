@@ -119,6 +119,7 @@ public class MainActivity extends Activity {
         documents();
         parcels();
         labels();
+        urlQuery();
     }
 
     /** ComponentName, Intent (extras through the Bundle) and ActivityInfo through a Parcel. */
@@ -159,6 +160,25 @@ public class MainActivity extends Activity {
     }
 
     /** Labels and icons load through the PackageManager; components fall back to the app's. */
+    /** UrlQuerySanitizer: parsing, unescaping, sanitizers, repeated parameters. */
+    private void urlQuery() {
+        android.net.UrlQuerySanitizer q = new android.net.UrlQuerySanitizer(
+                "https://x.org/p?a=1&b=two+words&c=%3Cb%3E&a=2&skip");
+        android.net.UrlQuerySanitizer first = new android.net.UrlQuerySanitizer();
+        first.setAllowUnregisteredParamaters(true);
+        first.setPreferFirstRepeatedParameter(true);
+        first.parseQuery("a=1&a=2&u=%E2%82%AC");
+        android.net.UrlQuerySanitizer reg = new android.net.UrlQuerySanitizer();
+        reg.registerParameter("k", android.net.UrlQuerySanitizer.getAllButNulLegal());
+        reg.parseUrl("http://h/?k=%3Cx%3E&z=1");
+        android.util.Log.d(TAG, "urlQuery a=" + q.getValue("a") + " b=" + q.getValue("b")
+                + " c=" + q.getValue("c") + " skip=" + q.hasParameter("skip")
+                + " set=" + new java.util.TreeSet<>(q.getParameterSet())
+                + " first=" + first.getValue("a") + " u=" + first.getValue("u")
+                + " reg=" + reg.getValue("k") + "," + reg.hasParameter("z")
+                + " unescape=" + q.unescape("a+b%2Fc%zz"));
+    }
+
     private void labels() {
         android.content.pm.PackageManager pm = getPackageManager();
         try {

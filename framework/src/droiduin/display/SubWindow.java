@@ -135,7 +135,7 @@ public final class SubWindow extends Surface {
             int save = canvas.save();
             canvas.translate(w.absoluteLeft(), w.absoluteTop());
             canvas.clipRect(0, 0, w.mRoot.getWidth(), w.mRoot.getHeight());
-            w.mRoot.getView().draw(canvas);
+            w.mRoot.drawContent(canvas);
             canvas.restoreToCount(save);
         }
     }

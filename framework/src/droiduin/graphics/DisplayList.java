@@ -269,6 +269,11 @@ public final class DisplayList {
 
     // ---- writers, used by android.graphics while recording ----
 
+    /** Overwrites the int at byte {@code position} of the recording. */
+    public void patchInt(int position, int value) {
+        mBuf.putInt(position, value);
+    }
+
     /** Ensures room for {@code bytes} more bytes and writes an op header. */
     public void op(int op, int arg, int bytes) {
         ensure(bytes + 4);
