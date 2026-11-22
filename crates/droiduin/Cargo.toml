@@ -7,14 +7,19 @@ license.workspace = true
 
 [dependencies]
 apk = { version = "0.1.0", path = "../apk" }
-dbus-lite = { version = "0.1.0", path = "../dbus-lite" }
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
+claxon = { version = "0.4.3", default-features = false }
+dbus-lite = { version = "0.1.0", path = "../dbus-lite" }
 dex2class = { version = "0.1.0", path = "../dex2class" }
+hound = { version = "3.5.1", default-features = false }
 jni = "0.21"
 khronos-egl = { version = "6", default-features = false, features = ["1_5", "dynamic"] }
+lewton = { version = "0.10.2", default-features = false, features = ["ogg"] }
 libc = { version = "0.2", default-features = false }
 libloading = "0.9"
 libsqlite3-sys = { version = "0.40.0", default-features = false, features = ["bundled", "pkg-config", "vcpkg"] }
+nanomp3 = { version = "0.2.0", default-features = false, features = ["std"] }
+pipewire = { version = "0.10.1", default-features = false, features = ["v0_3_50"] }
 prefix = { version = "0.1.0", path = "../prefix" }
 rustix = { version = "1.1.6", default-features = false, features = ["event", "std"] }
 settings = { version = "0.1.0", path = "../settings" }
