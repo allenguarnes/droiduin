@@ -8,14 +8,15 @@
 # (Back from its top creates the parent), navigates Up (a standard parent is created again),
 # and navigateUpTo an Activity not in the task (only the caller finishes).
 # A misc phase checks managed dialogs (created once, prepared per show, restored across
-# recreate, removed), the Window.Callback panel defaults and transition overrides.
+# recreate, removed), the Window.Callback panel defaults, transition overrides and the requested
+# orientation (from the manifest, then stored).
 # Then a live phase in a headless cage (wl-inject): a click on Main starts Second in the same
 # window (its color replaces Main's), Escape goes back to Main (its color again), and Escape
 # on Main ends the app.
 set -eu
 cd "$(dirname "$0")/../.."
-# Settings from the store only, never from the desktop running the test.
-export DROIDUIN_HOST=none
+# Settings from the store only, never from the desktop running the test; no sound out.
+export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/activities/build.sh > /dev/null
@@ -190,6 +191,7 @@ onOptionsItemSelected 5
 panels selected=true shortcuts=0
 onOptionsMenuClosed 1
 transitions bad=IllegalArgument
+orientation manifest=0 requested=7
 onPause
 onStop
 onDestroy'

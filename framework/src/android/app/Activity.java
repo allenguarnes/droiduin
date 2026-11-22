@@ -237,7 +237,11 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#getReferrer()");
     }
     public int getRequestedOrientation() {
-        throw new droiduin.NotImplemented("android.app.Activity#getRequestedOrientation()");
+        if (mRequestedOrientation != null) {
+            return mRequestedOrientation;
+        }
+        return mActivityInfo != null ? mActivityInfo.screenOrientation
+                : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
     }
     public final android.view.SearchEvent getSearchEvent() {
         return mSearchEvent;
@@ -919,8 +923,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void setRecentsScreenshotEnabled(boolean p0) {
         throw new droiduin.NotImplemented("android.app.Activity#setRecentsScreenshotEnabled(boolean)");
     }
+    /** Stored only: a desktop window does not rotate. */
     public void setRequestedOrientation(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setRequestedOrientation(int)");
+        mRequestedOrientation = p0;
     }
     public final void setResult(int resultCode) {
         setResult(resultCode, null);
@@ -1152,6 +1157,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private android.app.ActivityManager.TaskDescription mTaskDescription;
     /** This Activity's manifest entry; null if the manifest lacks it. */
     private android.content.pm.ActivityInfo mActivityInfo;
+    /** The last {@link #setRequestedOrientation}; null for the manifest's. */
+    private Integer mRequestedOrientation;
     private Runnable mFinishRequest;
     private Thread mUiThread;
     private int mVolumeControlStream = android.media.AudioManager.USE_DEFAULT_STREAM_TYPE;

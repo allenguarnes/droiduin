@@ -7,7 +7,8 @@ import android.os.Bundle;
 /**
  * The misc phase's checks, one per resume: managed dialogs (showDialog creates once and
  * prepares on every show; a showing dialog comes back after recreate; removeDialog forgets
- * it), the Window.Callback panel defaults, transition overrides (stored), then Back.
+ * it), the Window.Callback panel defaults, transition overrides (stored), the requested orientation (manifest,
+ * then stored), then Back.
  */
 public class MiscActivity extends LoggingActivity {
     /** The phase's progress, across the recreated instances. */
@@ -63,6 +64,11 @@ public class MiscActivity extends LoggingActivity {
                     bad = "IllegalArgument";
                 }
                 log("transitions bad=" + bad);
+                int manifest = getRequestedOrientation();
+                setRequestedOrientation(
+                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+                log("orientation manifest=" + manifest + " requested="
+                        + getRequestedOrientation());
                 pressBack();
                 break;
             default:
