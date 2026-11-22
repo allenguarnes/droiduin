@@ -2,6 +2,7 @@
 //! One submodule per Java area, each with its own `register`; [`register`] calls them all.
 
 mod clipboard;
+mod dex_loader;
 mod display;
 mod graphics;
 mod message_queue;
@@ -17,6 +18,7 @@ use jni::{JNIEnv, NativeMethod, objects::JClass, sys};
 /// Binds the `native` methods of each area and of `droiduin.Native` (framework/src).
 pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     clipboard::register(env)?;
+    dex_loader::register(env)?;
     display::register(env)?;
     graphics::register(env)?;
     message_queue::register(env)?;

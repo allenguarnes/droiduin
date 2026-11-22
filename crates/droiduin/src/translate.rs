@@ -79,7 +79,7 @@ impl AppJar {
 }
 
 /// The cache stamp of `apk`'s translation.
-fn stamp(apk: &Path) -> Result<String> {
+pub(crate) fn stamp(apk: &Path) -> Result<String> {
     let mut zip = ZipArchive::new(File::open(apk)?)?;
     let mut stamp = format!("translator={TRANSLATOR_VERSION}\n");
     for name in dex_names(&zip) {
@@ -99,11 +99,20 @@ fn stamp(apk: &Path) -> Result<String> {
 /// Translates `input` to the jar `output` with `host` answering for non-app classes.
 fn translate(input: &Path, output: &Path, host: &JvmClassInfo) -> Result<()> {
     let dexes = read_dexes(input)?;
+    if dexes.is_empty() {
+        return Err(format!("{}: no classes*.dex found", input.display()).into());
+    }
+    translate_dexes(&dexes, output, host)
+}
+
+/// Translates `dexes`, which call each other, to the jar `output` with `host` answering
+/// for classes they do not define.
+pub(crate) fn translate_dexes(dexes: &[Dex], output: &Path, host: &JvmClassInfo) -> Result<()> {
     let mut jar = ZipWriter::new(File::create(output)?);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let info = AppClassInfo::new(&dexes, host);
+    let info = AppClassInfo::new(dexes, host);
     let mut failed = 0usize;
-    for dex in &dexes {
+    for dex in dexes {
         for result in translate_all(&Translator::new(dex, &info), dex.classes.len()) {
             match result {
                 Ok((name, bytes)) => {
@@ -125,7 +134,8 @@ fn translate(input: &Path, output: &Path, host: &JvmClassInfo) -> Result<()> {
 }
 
 /// Answers for classes defined in any dex of the app first (a multidex app calls
-/// across its dex files), then asks the host JVM, which cannot see app classes.
+/// across its dex files), then asks the host JVM, which cannot see app classes (or, for
+/// dex loaded at runtime, the loader's parent).
 struct AppClassInfo<'a> {
     app: HashMap<String, bool>,
     host: &'a JvmClassInfo,
@@ -157,7 +167,8 @@ impl ClassInfo for AppClassInfo<'_> {
 }
 
 /// Parses `path` as a bare dex file, or as a zip holding `classes.dex`, `classes2.dex`, ...
-fn read_dexes(path: &Path) -> Result<Vec<Dex>> {
+/// (none for a zip of resources only).
+pub(crate) fn read_dexes(path: &Path) -> Result<Vec<Dex>> {
     let mut file = File::open(path)?;
     let mut magic = [0u8; 4];
     file.read_exact(&mut magic)?;
@@ -166,11 +177,7 @@ fn read_dexes(path: &Path) -> Result<Vec<Dex>> {
     }
 
     let mut zip = ZipArchive::new(File::open(path)?)?;
-    let names = dex_names(&zip);
-    if names.is_empty() {
-        return Err(format!("{}: no classes*.dex found", path.display()).into());
-    }
-    names
+    dex_names(&zip)
         .iter()
         .map(|name| {
             let mut entry = zip.by_name(name)?;

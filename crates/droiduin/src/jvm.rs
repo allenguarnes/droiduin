@@ -19,6 +19,7 @@ use std::{
 use dex2class::translate::ClassInfo;
 use jni::{
     JavaVM,
+    objects::GlobalRef,
     sys::{self, JNI_OK, JNI_VERSION_1_6, JavaVMInitArgs, JavaVMOption, jint},
 };
 
@@ -94,6 +95,7 @@ pub fn create_vm(lib: &Path, opts: &[String]) -> Result<JavaVM> {
 /// already runs ([`JvmClassInfo::with_vm`], whose class path the answers then include),
 /// or one started on the first question not answered from the on-disk cache
 /// ([`JvmClassInfo::new`]), so translations whose answers are all cached never start it.
+/// [`JvmClassInfo::with_loader`] asks a given class loader instead, with no disk cache.
 ///
 /// The disk cache holds one file per JDK and class path, named by a hash of the JDK's
 /// identity (home path, `release` file, `lib/modules` mtime) and of the class path jars'
@@ -103,6 +105,8 @@ pub fn create_vm(lib: &Path, opts: &[String]) -> Result<JavaVM> {
 /// classes the JDK does not have. Call [`JvmClassInfo::save`] to write new answers.
 pub struct JvmClassInfo {
     vm: OnceLock<Option<JavaVM>>,
+    /// The loader to ask; `None` for the system class loader.
+    loader: Option<GlobalRef>,
     cache: Mutex<HashMap<String, bool>>,
     /// Disk cache file for this JDK; `None` when no JDK or cache directory is found.
     path: Option<PathBuf>,
@@ -123,6 +127,14 @@ impl JvmClassInfo {
         Self::with_cache(cache_path(Some(classpath)), OnceLock::from(vm))
     }
 
+    /// Lookups through `loader` (and so its parents) in the running `vm`. Answers are kept
+    /// in memory only: they depend on the loader.
+    pub fn with_loader(vm: JavaVM, loader: GlobalRef) -> Self {
+        let mut info = Self::with_cache(None, OnceLock::from(Some(vm)));
+        info.loader = Some(loader);
+        info
+    }
+
     fn with_cache(path: Option<PathBuf>, vm: OnceLock<Option<JavaVM>>) -> Self {
         let cache = path
             .as_deref()
@@ -139,6 +151,7 @@ impl JvmClassInfo {
             .unwrap_or_default();
         JvmClassInfo {
             vm,
+            loader: None,
             cache: Mutex::new(cache),
             path,
             dirty: AtomicBool::new(false),
@@ -186,18 +199,21 @@ impl JvmClassInfo {
     /// cannot find are not interfaces.
     fn query(&self, internal_name: &str) -> Option<bool> {
         let mut env = self.vm()?.attach_current_thread_permanently().ok()?;
-        // Class.forName(name, false, system loader), not FindClass: HotSpot's FindClass runs
+        // Class.forName(name, false, loader), not FindClass: HotSpot's FindClass runs
         // static initializers, here on a translation thread before the app's main Looper exists.
         // A local frame: this thread stays attached, so its local refs would pile up.
         let answer = env.with_local_frame(4, |env| -> jni::errors::Result<bool> {
-            let loader = env
-                .call_static_method(
-                    "java/lang/ClassLoader",
-                    "getSystemClassLoader",
-                    "()Ljava/lang/ClassLoader;",
-                    &[],
-                )?
-                .l()?;
+            let loader = match &self.loader {
+                Some(l) => env.new_local_ref(l)?,
+                None => env
+                    .call_static_method(
+                        "java/lang/ClassLoader",
+                        "getSystemClassLoader",
+                        "()Ljava/lang/ClassLoader;",
+                        &[],
+                    )?
+                    .l()?,
+            };
             let name = env.new_string(internal_name.replace('/', "."))?;
             let cls = env
                 .call_static_method(
@@ -263,7 +279,7 @@ fn cache_path(classpath: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// 64-bit FNV-1a: a hash that stays stable across Rust releases, for file names.
-fn fnv1a(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
         (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
     })
