@@ -133,6 +133,7 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/widget/SearchView.java              frameworks/base core/java/android/widget/SearchView.java
   framework/src/android/view/TouchDelegate.java             frameworks/base core/java/android/view/TouchDelegate.java
   framework/src/android/text/format/DateUtilsBridge.java    frameworks/base core/java/android/text/format/DateUtilsBridge.java
+  framework/src/android/util/Base64.java                    frameworks/base core/java/android/util/Base64.java
 
 Fonts fetched at build time by framework/fonts/build.sh (not committed) are AOSP's
 Roboto (Apache-2.0, external/roboto-fonts) and Droid Sans Mono (Apache-2.0,
