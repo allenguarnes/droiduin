@@ -191,10 +191,23 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         Log.d(TAG, "onDestroy isDestroyed=" + isDestroyed());
-        // The main Looper quits after the last Activity is destroyed: a message already due
-        // still runs, and its own posts are refused (one warning, not one per post).
+        // The main Looper quits once its queue is idle after the last Activity is destroyed:
+        // posts made until then still run; a post after the quit is refused (one warning,
+        // not one per post).
         final Handler main = new Handler(Looper.getMainLooper());
         main.post(new Runnable() {
+            @Override
+            public void run() {
+                Runnable late = new Runnable() {
+                    @Override
+                    public void run() {
+                        Log.d(TAG, "late post ran");
+                    }
+                };
+                Log.d(TAG, "late posts accepted=" + main.post(late) + "," + main.post(late));
+            }
+        });
+        new Thread(new Runnable() {
             @Override
             public void run() {
                 Runnable nop = new Runnable() {
@@ -202,8 +215,22 @@ public class MainActivity extends Activity {
                     public void run() {
                     }
                 };
-                Log.d(TAG, "late posts accepted=" + main.post(nop) + "," + main.post(nop));
+                long deadline = System.nanoTime() + 5_000_000_000L;
+                while (System.nanoTime() < deadline) {
+                    if (!main.post(nop)) {
+                        Log.d(TAG, "post after quit refused");
+                        if (!main.post(nop)) {
+                            return;
+                        }
+                    }
+                    try {
+                        Thread.sleep(5);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+                Log.d(TAG, "main looper still running after 5 s");
             }
-        });
+        }, "late-poster").start();
     }
 }

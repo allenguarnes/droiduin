@@ -9,6 +9,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.MessageQueue;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,7 +24,7 @@ import java.util.List;
  * <p>Lifecycle order is Android's. Starting B from A: A.onPause, B.onCreate/onStart/onResume,
  * then A.onStop (and its state save). Finishing B: B.onPause, A.onRestart/onStart, A's
  * new intents and results, A.onResume, then B.onStop/onDestroy. When the last Activity
- * finishes, the window closes and the main loop ends.
+ * finishes, the window closes and the main loop ends once its queue is idle.
  *
  * <p>Launch modes and flags: {@code standard}; {@code singleTop} and
  * {@code FLAG_ACTIVITY_SINGLE_TOP} deliver {@code onNewIntent} to an equal top Activity;
@@ -40,6 +41,8 @@ import java.util.List;
 public final class ActivityTask {
     /** {@code Activity.getTaskId()}: there is one task. */
     public static final int TASK_ID = 1;
+    /** How long the main loop may stay busy after the last Activity is destroyed. */
+    private static final long END_DEADLINE_MS = 1000;
 
     private static ActivityTask sCurrent;
 
@@ -420,12 +423,29 @@ public final class ActivityTask {
         }
     }
 
-    /** The last Activity is gone: close the window and end the main loop. */
+    /**
+     * The last Activity is gone: close the window and end the main loop once its queue goes
+     * idle, so the app's last posts (from onDestroy, coroutine dispatches) still run. An app
+     * that keeps the queue busy is cut off after {@link #END_DEADLINE_MS}.
+     */
     private void end() {
         if (mWindow != null) {
             mWindow.close();
         }
-        mMainLooper.quitSafely();
+        final Runnable quit = new Runnable() {
+            @Override
+            public void run() {
+                mMainLooper.quitSafely();
+            }
+        };
+        mMainLooper.getQueue().addIdleHandler(new MessageQueue.IdleHandler() {
+            @Override
+            public boolean queueIdle() {
+                quit.run();
+                return false;
+            }
+        });
+        mMain.postDelayed(quit, END_DEADLINE_MS);
     }
 
     // ---- lookups ----
