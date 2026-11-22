@@ -11,6 +11,7 @@ import android.appwidget.AppWidgetManager;
 import android.content.AsyncTaskLoader;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.Loader;
 import android.content.pm.ShortcutInfo;
@@ -103,6 +104,7 @@ public class MainActivity extends Activity {
         sensors();
         battery();
         appOps();
+        uiContexts();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
@@ -149,6 +151,17 @@ public class MainActivity extends Activity {
                 + " op=" + AppOpsManager.permissionToOp("android.permission.CAMERA") + ","
                 + AppOpsManager.permissionToOp("android.permission.INTERNET")
                 + " unknown=" + unknown);
+    }
+
+    /** UI contexts: the Activity, its wrappers and window contexts; not the Application. */
+    private void uiContexts() {
+        Context app = getApplicationContext();
+        Log.d(TAG, "uiContext activity=" + isUiContext()
+                + " wrapper=" + new ContextWrapper(this).isUiContext()
+                + " config=" + createConfigurationContext(new Configuration()).isUiContext()
+                + " app=" + app.isUiContext()
+                + " window=" + app.createWindowContext(2038, null).isUiContext()
+                + " display=" + app.createDisplayContext(getDisplay()).isUiContext());
     }
 
     /**

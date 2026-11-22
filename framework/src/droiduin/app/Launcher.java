@@ -250,6 +250,7 @@ public final class Launcher {
             throws ReflectiveOperationException {
         ContextImpl activityContext = new ContextImpl(mPackageName, mApkPath, mDataDir, mLoader,
                 mMainLooper, mResources);
+        activityContext.setActivityContext();
         activityContext.setApplication(mApp);
         Intent intent = mIntent;
         final Activity activity = (Activity) mLoader.loadClass(mActivityClass)
