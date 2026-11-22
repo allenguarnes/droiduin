@@ -1811,6 +1811,18 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     @Override
+    public boolean dispatchKeyShortcutEvent(android.view.KeyEvent event) {
+        if ((mPrivateFlags & (PFLAG_FOCUSED | PFLAG_HAS_BOUNDS))
+                == (PFLAG_FOCUSED | PFLAG_HAS_BOUNDS)) {
+            return super.dispatchKeyShortcutEvent(event);
+        } else if (mFocused != null && (mFocused.mPrivateFlags & PFLAG_HAS_BOUNDS)
+                == PFLAG_HAS_BOUNDS) {
+            return mFocused.dispatchKeyShortcutEvent(event);
+        }
+        return false;
+    }
+
+    @Override
     public boolean dispatchKeyEventPreIme(android.view.KeyEvent event) {
         if ((mPrivateFlags & (PFLAG_FOCUSED | PFLAG_HAS_BOUNDS))
                 == (PFLAG_FOCUSED | PFLAG_HAS_BOUNDS)) {

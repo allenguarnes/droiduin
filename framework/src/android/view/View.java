@@ -3370,7 +3370,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#dispatchFinishTemporaryDetach()");
     }
     public boolean dispatchKeyShortcutEvent(android.view.KeyEvent p0) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchKeyShortcutEvent(android.view.KeyEvent)");
+        return onKeyShortcut(p0.getKeyCode(), p0);
     }
     public boolean dispatchNestedFling(float p0, float p1, boolean p2) {
         return false;

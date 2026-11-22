@@ -59,6 +59,11 @@ public class EditText extends TextView {
     }
 
     @Override
+    protected android.text.method.MovementMethod getDefaultMovementMethod() {
+        return android.text.method.ArrowKeyMovementMethod.getInstance();
+    }
+
+    @Override
     public Editable getText() {
         CharSequence text = super.getText();
         // This can only happen during construction.

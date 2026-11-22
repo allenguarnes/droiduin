@@ -2,6 +2,8 @@ package com.example.state;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.view.View;
 import android.widget.CompoundButton;
@@ -26,6 +28,21 @@ public class MainActivity extends Activity {
             clicks = savedInstanceState.getInt("clicks");
         }
         edit = (EditText) findViewById(R.id.edit);
+        edit.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                Log.d("State", "text " + s + " sel=" + edit.getSelectionStart() + ","
+                        + edit.getSelectionEnd());
+            }
+        });
         CompoundButton.OnCheckedChangeListener log = new CompoundButton.OnCheckedChangeListener() {
             @Override
             public void onCheckedChanged(CompoundButton v, boolean isChecked) {

@@ -341,6 +341,13 @@ public final class ViewRoot implements ViewParent {
      * {@code FLAG_FALLBACK} (the {@code ESCAPE -> fallback BACK} of Android's key character
      * map), so apps can use Escape and it still closes the ones that don't.
      */
+    /** AOSP ViewPostImeInputStage: an unhandled Ctrl chord is tried as a key shortcut. */
+    private boolean dispatchShortcut(KeyEvent event) {
+        return event.getAction() == KeyEvent.ACTION_DOWN && event.isCtrlPressed()
+                && event.getRepeatCount() == 0 && !KeyEvent.isModifierKey(event.getKeyCode())
+                && mView.dispatchKeyShortcutEvent(event);
+    }
+
     public boolean dispatchKey(KeyEvent event) {
         if (!mAdded || mFirst) {
             return false;
@@ -348,7 +355,8 @@ public final class ViewRoot implements ViewParent {
         if (checkForLeavingTouchModeAndConsume(event)) {
             return true;
         }
-        final boolean handled = mView.dispatchKeyEvent(event) || performFocusNavigation(event);
+        final boolean handled = mView.dispatchKeyEvent(event) || dispatchShortcut(event)
+                || performFocusNavigation(event);
         if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE) {
             return fallbackToBack(event, handled);
         }

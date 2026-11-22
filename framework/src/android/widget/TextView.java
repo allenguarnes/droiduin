@@ -55,6 +55,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
         android.R.attr.lineSpacingMultiplier,
         android.R.attr.includeFontPadding,
         android.R.attr.freezesText,
+        android.R.attr.inputType,
+        android.R.attr.textColorHighlight,
     };
     private static final int A_TEXT_APPEARANCE = 0;
     private static final int A_TEXT_SIZE = 1;
@@ -72,6 +74,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private static final int A_LINE_SPACING_MULTIPLIER = 13;
     private static final int A_INCLUDE_FONT_PADDING = 14;
     private static final int A_FREEZES_TEXT = 15;
+    private static final int A_INPUT_TYPE = 16;
+    private static final int A_TEXT_COLOR_HIGHLIGHT = 17;
+    private static final int DEFAULT_HIGHLIGHT_COLOR = 0x6633B5E5;
     /** {@code android:ellipsize="end"}. */
     private static final int ELLIPSIZE_END = 3;
 
@@ -84,6 +89,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private ChangeWatcher mChangeWatcher;
     private boolean mCursorVisible = true;
     private boolean mFreezesText;
+    private android.text.method.MovementMethod mMovement;
+    private int mHighlightColor = DEFAULT_HIGHLIGHT_COLOR;
+    /** Cursor blink, selection and clipboard of editable text; null until text is editable. */
+    private Editor mEditor;
     /** Compound drawables: left, top, right, bottom (start/end map to left/right: LTR only). */
     private final Drawable[] mDrawables = new Drawable[4];
     private int mDrawablePadding;
@@ -151,6 +160,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         readTextAppearance(a, A_TEXT_SIZE, A_TEXT_COLOR, A_TEXT_COLOR_HINT);
 
         CharSequence text = "";
+        int inputType = -1;
         int lines = -1;
         boolean singleLine = false;
         final int n = a.getIndexCount();
@@ -195,6 +205,12 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 case A_FREEZES_TEXT:
                     mFreezesText = a.getBoolean(attr, false);
                     break;
+                case A_INPUT_TYPE:
+                    inputType = a.getInt(attr, android.text.InputType.TYPE_NULL);
+                    break;
+                case A_TEXT_COLOR_HIGHLIGHT:
+                    mHighlightColor = a.getColor(attr, DEFAULT_HIGHLIGHT_COLOR);
+                    break;
                 default:
                     break;
             }
@@ -211,6 +227,21 @@ public class TextView extends android.view.View implements android.view.ViewTree
             mTextColor = ColorStateList.valueOf(0xFF000000);
         }
         updateTextColors();
+        if (inputType > 0) {
+            // AOSP: a text input type makes the TextView editable; one line unless multi-line.
+            setInputType(inputType);
+            if ((inputType & android.text.InputType.TYPE_MASK_CLASS)
+                    == android.text.InputType.TYPE_CLASS_TEXT
+                    && (inputType & android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE) == 0) {
+                mSingleLine = true;
+                mMaxLines = 1;
+            }
+        } else if (getDefaultEditable()) {
+            mKeyListener = android.text.method.TextKeyListener.getInstance();
+        }
+        if (getDefaultEditable() || mKeyListener != null) {
+            mMovement = getDefaultMovementMethod();
+        }
         setText(text);
     }
 
@@ -245,7 +276,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         if (text == null) {
             text = "";
         }
-        if (type == BufferType.EDITABLE || getDefaultEditable()) {
+        if (type == BufferType.EDITABLE || getDefaultEditable() || mKeyListener != null) {
             text = mEditableFactory.newEditable(text);
         } else if (type == BufferType.SPANNABLE) {
             text = mSpannableFactory.newSpannable(text);
@@ -265,6 +296,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
             sp.setSpan(mChangeWatcher, 0, text.length(), android.text.Spanned.SPAN_INCLUSIVE_INCLUSIVE
                     | (100 << android.text.Spanned.SPAN_PRIORITY_SHIFT));
             if (text instanceof android.text.Editable) {
+                if (mEditor == null) {
+                    mEditor = new Editor(this);
+                }
                 // ArrowKeyMovementMethod.initialize: the cursor starts at the beginning.
                 android.text.Selection.setSelection(sp, 0);
             }
@@ -339,6 +373,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
         private void spanChanged(Object what) {
             if (what == android.text.Selection.SELECTION_END
                     || what == android.text.Selection.SELECTION_START) {
+                if (mEditor != null) {
+                    mEditor.makeBlink();
+                }
                 invalidate();
             }
         }
@@ -616,8 +653,14 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return paint();
     }
 
-    /** The current layout, or null before the view is measured or after the text changed. */
+    /**
+     * The current layout, rebuilt for the current width after a text change once the view
+     * has been laid out (as AOSP keeps its DynamicLayout current); null before that.
+     */
     public final Layout getLayout() {
+        if (mLayoutWidth < 0 && isLaidOut()) {
+            ensureLayout();
+        }
         return mLayoutWidth < 0 ? null : mLayout;
     }
 
@@ -820,8 +863,14 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 getScrollX() + getWidth() - getCompoundPaddingRight(),
                 getScrollY() + getHeight() - getCompoundPaddingBottom());
         canvas.translate(left, top + verticalOffset());
+        if (mEditor != null) {
+            mEditor.drawHighlight(canvas, mLayout, paint, mHighlightColor);
+            paint.setColor(mText.length() == 0 ? getCurrentHintTextColor() : mCurTextColor);
+        }
         mLayout.draw(canvas);
-        drawCursor(canvas, paint);
+        if (mEditor != null) {
+            mEditor.drawCursor(canvas, mLayout, paint, mCurTextColor);
+        }
         canvas.restoreToCount(saveCount);
     }
 
@@ -893,23 +942,140 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return false;
     }
 
-    /** A steady insertion cursor in focused editable text (no blinking or selection yet). */
-    private void drawCursor(android.graphics.Canvas canvas, TextPaint paint) {
-        if (!mCursorVisible || !(mText instanceof android.text.Editable) || !isFocused()) {
-            return;
+    // ---------------------------------------------------------------------------------------
+    // Keys, focus and touch (AOSP TextView.doKeyDown, onKeyShortcut, Editor focus handling)
+
+    /** AOSP shouldAdvanceFocusOnTab: Tab moves focus unless this is multi-line text input. */
+    private boolean shouldAdvanceFocusOnTab() {
+        if (mKeyListener != null && !mSingleLine && (getInputType()
+                & android.text.InputType.TYPE_MASK_CLASS) == android.text.InputType.TYPE_CLASS_TEXT) {
+            final int variation = getInputType() & (android.text.InputType.TYPE_MASK_FLAGS
+                    | android.text.InputType.TYPE_MASK_VARIATION);
+            if (variation == android.text.InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE
+                    || variation == android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE) {
+                return false;
+            }
         }
-        final int offset = android.text.Selection.getSelectionEnd(mText);
-        if (offset < 0) {
-            return;
+        return true;
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, android.view.KeyEvent event) {
+        if (!isEnabled()) {
+            return super.onKeyDown(keyCode, event);
         }
-        final int line = mLayout.getLineForOffset(offset);
-        float x = mLayout.getPrimaryHorizontal(offset);
-        final float width = Math.max(1f, 2f * getResources().getDisplayMetrics().density);
-        // AOSP Editor.clampHorizontalPosition: keep the cursor inside the text box.
-        x = Math.max(0, Math.min(x, mLayout.getWidth() - width));
-        paint.setColor(mCurTextColor);
-        canvas.drawRect(x, mLayout.getLineTop(line), x + width, mLayout.getLineBottom(line),
-                paint);
+        switch (keyCode) {
+            case android.view.KeyEvent.KEYCODE_ENTER:
+            case android.view.KeyEvent.KEYCODE_NUMPAD_ENTER:
+                // One line: Enter does not insert a newline.
+                if (mSingleLine && event.hasNoModifiers()) {
+                    return super.onKeyDown(keyCode, event);
+                }
+                break;
+            case android.view.KeyEvent.KEYCODE_TAB:
+                if ((event.hasNoModifiers()
+                        || event.hasModifiers(android.view.KeyEvent.META_SHIFT_ON))
+                        && shouldAdvanceFocusOnTab()) {
+                    return super.onKeyDown(keyCode, event);
+                }
+                break;
+            default:
+                break;
+        }
+        if (mKeyListener != null && mText instanceof android.text.Editable e
+                && mKeyListener.onKeyDown(this, e, keyCode, event)) {
+            return true;
+        }
+        if (mMovement != null && getLayout() != null && mText instanceof android.text.Spannable sp
+                && mMovement.onKeyDown(this, sp, keyCode, event)) {
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, android.view.KeyEvent event) {
+        if (!isEnabled()) {
+            return super.onKeyUp(keyCode, event);
+        }
+        if (mKeyListener != null && mText instanceof android.text.Editable e
+                && mKeyListener.onKeyUp(this, e, keyCode, event)) {
+            return true;
+        }
+        if (mMovement != null && getLayout() != null && mText instanceof android.text.Spannable sp
+                && mMovement.onKeyUp(this, sp, keyCode, event)) {
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyShortcut(int keyCode, android.view.KeyEvent event) {
+        if (event.hasModifiers(android.view.KeyEvent.META_CTRL_ON)) {
+            switch (keyCode) {
+                case android.view.KeyEvent.KEYCODE_A:
+                    return onTextContextMenuItem(android.R.id.selectAll);
+                case android.view.KeyEvent.KEYCODE_X:
+                    return onTextContextMenuItem(android.R.id.cut);
+                case android.view.KeyEvent.KEYCODE_C:
+                    return onTextContextMenuItem(android.R.id.copy);
+                case android.view.KeyEvent.KEYCODE_V:
+                    return onTextContextMenuItem(android.R.id.paste);
+                default:
+                    break;
+            }
+        } else if (event.hasModifiers(android.view.KeyEvent.META_CTRL_ON
+                | android.view.KeyEvent.META_SHIFT_ON)
+                && keyCode == android.view.KeyEvent.KEYCODE_V) {
+            return onTextContextMenuItem(android.R.id.pasteAsPlainText);
+        }
+        return super.onKeyShortcut(keyCode, event);
+    }
+
+    @Override
+    protected void onFocusChanged(boolean focused, int direction,
+            android.graphics.Rect previouslyFocusedRect) {
+        super.onFocusChanged(focused, direction, previouslyFocusedRect);
+        if (focused && mMovement != null && mText instanceof android.text.Spannable sp) {
+            mMovement.onTakeFocus(this, sp, direction);
+        }
+        if (mEditor != null) {
+            if (focused) {
+                mEditor.makeBlink();
+            } else {
+                mEditor.stopBlink();
+            }
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (mEditor != null) {
+            if (hasWindowFocus) {
+                mEditor.makeBlink();
+            } else {
+                mEditor.stopBlink();
+            }
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        if (mEditor != null) {
+            mEditor.stopBlink();
+        }
+    }
+
+    @Override
+    public boolean onTouchEvent(android.view.MotionEvent event) {
+        final boolean handled = super.onTouchEvent(event);
+        if (mEditor != null && event.getActionMasked() == android.view.MotionEvent.ACTION_UP
+                && isFocused() && isEnabled()) {
+            mEditor.onTap(event.getX(), event.getY());
+        }
+        return handled;
     }
 
     public enum BufferType {
@@ -1017,7 +1183,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return false;
     }
     protected android.text.method.MovementMethod getDefaultMovementMethod() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getDefaultMovementMethod()");
+        return null;
     }
     public android.text.Editable getEditableText() {
         return mText instanceof android.text.Editable e ? e : null;
@@ -1053,7 +1219,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return mFreezesText;
     }
     public int getHighlightColor() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getHighlightColor()");
+        return mHighlightColor;
     }
     public android.text.Highlights getHighlights() {
         throw new droiduin.NotImplemented("android.widget.TextView#getHighlights()");
@@ -1139,10 +1305,17 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getMinimumFontMetrics()");
     }
     public final android.text.method.MovementMethod getMovementMethod() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getMovementMethod()");
+        return mMovement;
     }
     public int getOffsetForPosition(float p0, float p1) {
-        throw new droiduin.NotImplemented("android.widget.TextView#getOffsetForPosition(float,float)");
+        Layout layout = getLayout();
+        if (layout == null) {
+            return -1;
+        }
+        float y = Math.max(0, p1 - getTotalPaddingTop()) + getScrollY();
+        float x = Math.max(0, p0 - getTotalPaddingLeft()) + getScrollX();
+        int line = layout.getLineForVertical((int) y);
+        return layout.getOffsetForHorizontal(line, x);
     }
     public int getPaintFlags() {
         throw new droiduin.NotImplemented("android.widget.TextView#getPaintFlags()");
@@ -1344,7 +1517,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#onTextChanged(java.lang.CharSequence,int,int,int)");
     }
     public boolean onTextContextMenuItem(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#onTextContextMenuItem(int)");
+        return mEditor != null && mEditor.onTextContextMenuItem(p0);
     }
     public void removeTextChangedListener(android.text.TextWatcher p0) {
         if (mListeners != null) {
@@ -1507,7 +1680,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         invalidate();
     }
     public void setHighlightColor(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setHighlightColor(int)");
+        if (mHighlightColor != p0) {
+            mHighlightColor = p0;
+            invalidate();
+        }
     }
     public void setHighlights(android.text.Highlights p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setHighlights(android.text.Highlights)");
@@ -1530,17 +1706,54 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public void setInputExtras(int p0) throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
         throw new droiduin.NotImplemented("android.widget.TextView#setInputExtras(int)");
     }
+    /** AOSP setInputType: also picks the key listener of the input class. */
     public void setInputType(int p0) {
         mInputType = p0;
+        final int cls = p0 & android.text.InputType.TYPE_MASK_CLASS;
+        android.text.method.KeyListener input;
+        if (cls == android.text.InputType.TYPE_CLASS_NUMBER) {
+            input = android.text.method.DigitsKeyListener.getInstance(getTextLocale(),
+                    (p0 & android.text.InputType.TYPE_NUMBER_FLAG_SIGNED) != 0,
+                    (p0 & android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL) != 0);
+        } else if (cls == android.text.InputType.TYPE_NULL) {
+            input = null;
+        } else {
+            // ponytail: phone and date/time classes get the text listener until
+            // DialerKeyListener and DateTimeKeyListener are ported.
+            boolean autoText = (p0 & android.text.InputType.TYPE_TEXT_FLAG_AUTO_CORRECT) != 0;
+            android.text.method.TextKeyListener.Capitalize cap;
+            if ((p0 & android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS) != 0) {
+                cap = android.text.method.TextKeyListener.Capitalize.CHARACTERS;
+            } else if ((p0 & android.text.InputType.TYPE_TEXT_FLAG_CAP_WORDS) != 0) {
+                cap = android.text.method.TextKeyListener.Capitalize.WORDS;
+            } else if ((p0 & android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES) != 0) {
+                cap = android.text.method.TextKeyListener.Capitalize.SENTENCES;
+            } else {
+                cap = android.text.method.TextKeyListener.Capitalize.NONE;
+            }
+            input = android.text.method.TextKeyListener.getInstance(autoText, cap);
+        }
+        mKeyListener = input;
+        if (input != null && !(mText instanceof android.text.Editable)) {
+            setText(mText);
+        }
     }
     public void setJustificationMode(int p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setJustificationMode(int)");
     }
     public void setKeyListener(android.text.method.KeyListener p0) {
-        // Stored; hardware keys do not edit through key listeners yet.
         mKeyListener = p0;
         if (p0 != null) {
             mInputType = p0.getInputType();
+            if (!(mText instanceof android.text.Editable)) {
+                setText(mText);
+            }
+            if (mMovement == null) {
+                mMovement = getDefaultMovementMethod();
+            }
+            setFocusable(true);
+            setFocusableInTouchMode(true);
+            setClickable(true);
         }
     }
     public void setLastBaselineToBottomHeight(int p0) {
@@ -1606,7 +1819,20 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setMinimumFontMetrics(android.graphics.Paint.FontMetrics)");
     }
     public final void setMovementMethod(android.text.method.MovementMethod p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setMovementMethod(android.text.method.MovementMethod)");
+        if (mMovement != p0) {
+            mMovement = p0;
+            if (p0 != null && !(mText instanceof android.text.Spannable)) {
+                setText(mText);
+            }
+            if (p0 != null && mText instanceof android.text.Spannable sp) {
+                p0.initialize(this, sp);
+            }
+            if (p0 != null) {
+                setFocusable(true);
+                setClickable(true);
+                setLongClickable(true);
+            }
+        }
     }
     public void setOnEditorActionListener(android.widget.TextView.OnEditorActionListener p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setOnEditorActionListener(android.widget.TextView.OnEditorActionListener)");

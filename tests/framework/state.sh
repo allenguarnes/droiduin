@@ -3,7 +3,7 @@
 # (720x1280 portrait, density 1); the logged config changes are orientation + screen size +
 # screen layout (0x580), then density (0x1000). It clicks its Button twice, checks a CheckBox,
 # Switch, RadioButton and ToggleButton by pointer (probing their drawables), toggles the
-# CheckBox with Tab focus and Space, then
+# CheckBox with Tab focus and Space, edits the EditText with keys and the clipboard, then
 #   - resizes within portrait: relayout only, no relaunch;
 #   - resizes to landscape: the app has a layout-land, so the Activity is relaunched with
 #     its instance state (click count), the EditText's text, the retained object, and the
@@ -48,6 +48,30 @@ key space
 wait-log "^D/State: checked check=false$"
 key space
 wait-log "^D/State: checked check=true$"
+# EditText keys: typing, Left, Shift+Home selects, Ctrl+C copies, End, Ctrl+V pastes,
+# BackSpace, Home, Delete; then Ctrl+A and typing replace everything with "xx" again.
+click 100 98
+type "ab"
+key Left
+keydown Shift_L
+key Home
+keyup Shift_L
+keydown Control_L
+key c
+keyup Control_L
+key End
+keydown Control_L
+key v
+keyup Control_L
+key BackSpace
+key Home
+key Delete
+wait-log "^D/State: text xabxx sel=0,0$"
+keydown Control_L
+key a
+keyup Control_L
+type "xx"
+wait-log "^D/State: text xx sel=2,2$"
 resize 720 1000
 wait 300
 resize 1280 720
@@ -85,4 +109,4 @@ if grep -q 'NotImplemented\|^Exception in thread' "$log"; then
     grep -B2 -A6 'NotImplemented\|^Exception in thread' "$log" >&2
     exit 1
 fi
-echo "ok: state (compound buttons by pointer and Space; 2 relaunches: layout-land, density; instance + view state restored)"
+echo "ok: state (compound buttons by pointer and Space; EditText keys and clipboard; 2 relaunches: layout-land, density; instance + view state restored)"
