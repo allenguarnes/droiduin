@@ -1,0 +1,44 @@
+package droiduin.app;
+
+/**
+ * The system properties through which code detects Android, set as ART reports them before
+ * any app code runs: the VM ({@code java.vm.*}: Dalvik 2.1.0, which has built-in multidex, so
+ * MultiDex does nothing), the class library ({@code java.specification.*},
+ * {@code java.vendor}, {@code java.runtime.name}), the ABI name ({@code os.arch}) and the
+ * default HTTP user agent ({@code http.agent}). Libraries choose their Android code paths
+ * from these (OkHttp, Retrofit, libGDX, JNA, Kotlin's stdlib).
+ *
+ * <p>The JDK itself reads none of them after startup ({@code os.arch} is captured in
+ * {@code StaticProperty} before main) except {@code SecurityConstants.PROVIDER_VER}, a
+ * permission-check constant, which is initialized first so it keeps the JDK's version.
+ * {@code java.version}, {@code java.home} and the other paths stay the host JDK's.
+ */
+final class VmProperties {
+    private VmProperties() {
+    }
+
+    static void install() {
+        try {
+            Class.forName("sun.security.util.SecurityConstants");
+        } catch (ClassNotFoundException e) {
+            // A JDK without it reads nothing here.
+        }
+        System.setProperty("java.vm.name", "Dalvik");
+        System.setProperty("java.vm.version", "2.1.0");
+        System.setProperty("java.vm.vendor", "The Android Project");
+        System.setProperty("java.vm.vendor.url", "http://www.android.com/");
+        System.setProperty("java.vm.specification.name", "Dalvik Virtual Machine Specification");
+        System.setProperty("java.vm.specification.vendor", "The Android Project");
+        System.setProperty("java.vm.specification.version", "0.9");
+        System.setProperty("java.specification.name", "Dalvik Core Library");
+        System.setProperty("java.specification.vendor", "The Android Project");
+        System.setProperty("java.specification.version", "0.9");
+        System.setProperty("java.vendor", "The Android Project");
+        System.setProperty("java.vendor.url", "http://www.android.com/");
+        System.setProperty("java.runtime.name", "Android Runtime");
+        System.setProperty("os.arch", android.os.Build.SUPPORTED_ABIS[0]);
+        System.setProperty("http.agent", "Dalvik/2.1.0 (Linux; U; Android "
+                + android.os.Build.VERSION.RELEASE + "; " + android.os.Build.MODEL + " Build/"
+                + android.os.Build.ID + ")");
+    }
+}

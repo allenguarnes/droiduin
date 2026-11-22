@@ -112,6 +112,7 @@ public class MainActivity extends Activity {
         uiContexts();
         vibrator();
         storageStats();
+        vmProperties();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
@@ -238,6 +239,29 @@ public class MainActivity extends Activity {
                 + " effects=" + java.util.Arrays.toString(v.areEffectsSupported(
                         android.os.VibrationEffect.EFFECT_CLICK))
                 + " bad=" + bad);
+    }
+
+    /** The VM as ART reports it; the JDK underneath keeps working (a TLS context). */
+    private void vmProperties() {
+        String jdk;
+        try {
+            javax.net.ssl.SSLContext.getInstance("TLS").init(null, null, null);
+            jdk = "ok";
+        } catch (Exception e) {
+            jdk = e.toString();
+        }
+        android.util.CloseGuard guard = new android.util.CloseGuard();
+        guard.open("close");
+        guard.close();
+        guard.warnIfOpen();
+        Log.d(TAG, "vm " + System.getProperty("java.vm.name") + " "
+                + System.getProperty("java.vm.version") + " " + System.getProperty("java.vendor")
+                + " spec=" + System.getProperty("java.specification.version")
+                + " runtime=" + System.getProperty("java.runtime.name")
+                + " arch=" + System.getProperty("os.arch")
+                + " agent=" + System.getProperty("http.agent") + " jdk=" + jdk
+                + " cleartext=" + android.security.NetworkSecurityPolicy.getInstance()
+                        .isCleartextTrafficPermitted("example.com"));
     }
 
     /** Storage stats: the prefix's volume, this app's APK and data directories. */

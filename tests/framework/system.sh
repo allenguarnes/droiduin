@@ -14,7 +14,8 @@
 # defaults on a Dialog, FileObserver (inotify events in the data dir, a shared watch, one
 # watcher thread), the sensor service without sensors (and its rotation math), the battery
 # service (host sysfs, values only range-checked), app ops (install-time grant), RemoteCallbackList,
-# usage stats (none), UI contexts, the vibrator service (none), storage stats (prefix volume, app dirs), the default uncaught exception handler, then a framework
+# usage stats (none), UI contexts, the vibrator service (none), storage stats (prefix volume, app dirs), the
+# VM system properties as ART reports them, the default uncaught exception handler, then a framework
 # AsyncTaskLoader through the Activity's LoaderManager (loads off the main thread, delivers on
 # it; restart, destroy) and AsyncTask (pre-execute, progress and
 # result on the main thread in order; cancel while running). A second run crashes a thread
@@ -76,6 +77,7 @@ D/System: callbacks replaced=true broadcast=2 cookies=[-, again] after=1 again=I
 D/System: uiContext activity=true wrapper=true config=true app=false window=true display=false device=0,0 listener=ok
 D/System: vibrator has=false amplitude=false same=true default=true ids=0 effects=[2] bad=IllegalArgument
 D/System: storageStats total=true free=true app=true cache=true data=true uid=true other=NameNotFound uuid=IOException
+D/System: vm Dalvik 2.1.0 The Android Project spec=0.9 runtime=Android Runtime arch=x86_64 agent=Dalvik/2.1.0 (Linux; U; Android 15; Droiduin Build/AP4A) jdk=ok cleartext=true
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true
 D/System: loader 1 finished second@background onMain=true started=true
