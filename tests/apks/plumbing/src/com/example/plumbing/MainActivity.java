@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Application;
 import android.app.LoaderManager;
 import android.app.PendingIntent;
+import android.appwidget.AppWidgetManager;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.BroadcastReceiver;
@@ -23,6 +24,8 @@ import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
 import android.content.res.XmlResourceParser;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
@@ -32,6 +35,8 @@ import android.graphics.RectF;
 import android.graphics.Region;
 import android.graphics.Typeface;
 import android.graphics.fonts.Font;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.AsyncTask;
@@ -49,6 +54,7 @@ import android.preference.PreferenceManager;
 import android.transition.AutoTransition;
 import android.transition.Fade;
 import android.transition.Slide;
+import android.text.format.Formatter;
 import android.transition.TransitionSet;
 import android.util.Log;
 import android.util.Xml;
@@ -65,6 +71,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringReader;
+import java.io.StringWriter;
 import java.util.concurrent.CountDownLatch;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -72,10 +79,16 @@ import java.util.Collections;
 import java.util.List;
 import java.util.TreeSet;
 
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.json.JSONStringer;
 import org.xml.sax.Attributes;
 import org.xml.sax.InputSource;
 import org.xml.sax.helpers.DefaultHandler;
 import org.xmlpull.v1.XmlPullParser;
+import org.xmlpull.v1.XmlPullParserFactory;
+import org.xmlpull.v1.XmlSerializer;
 import org.xmlpull.v1.sax2.Driver;
 
 /**
@@ -179,6 +192,11 @@ public class MainActivity extends Activity {
         users();
         fillIn();
         sax();
+        json();
+        xml();
+        formatter();
+        audio();
+        canvas();
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
 
@@ -683,6 +701,184 @@ public class MainActivity extends Activity {
             events.append(' ').append(e);
         }
         Log.d(TAG, "sax" + events);
+    }
+
+    // ---- org.json ----
+
+    private void json() {
+        StringBuilder sb = new StringBuilder("json");
+        try {
+            JSONObject o = new JSONObject("{\"a\":1,\"b\":[true,null,2.5,\"x\\\"y\\u00e9\"],"
+                    + "\"c\":{\"d\":9007199254740993}}");
+            JSONArray b = o.getJSONArray("b");
+            sb.append(" a=").append(o.getInt("a")).append(" b=").append(b.length()).append(',')
+                    .append(b.getBoolean(0)).append(',').append(b.isNull(1)).append(',')
+                    .append(b.getDouble(2)).append(',').append(b.getString(3).equals("x\"y\u00e9"))
+                    .append(" long=").append(o.getJSONObject("c").getLong("d"));
+            o.put("e", 1.0).put("f", "</t>\n").put("g", Long.MAX_VALUE).put("h", 0.1);
+            sb.append(" str=").append(o.toString().replace("\u00e9", "(e)"));
+            sb.append(" indent=").append(new JSONObject()
+                    .put("k", new JSONArray().put(1).put(new JSONObject())).toString(2)
+                    .replace("\n", "|"));
+            sb.append(" opt=").append(o.optInt("missing", -1)).append(',').append(o.optString("a"))
+                    .append(',').append(o.opt("zz")).append(',').append(o.optDouble("a"));
+            try {
+                o.getString("missing");
+            } catch (JSONException e) {
+                sb.append(" err=").append(e.getMessage());
+            }
+            try {
+                o.getInt("f");
+            } catch (JSONException e) {
+                sb.append(" err2=").append(e.getMessage().replace("\n", "|"));
+            }
+            try {
+                new JSONObject("{bad");
+            } catch (JSONException e) {
+                sb.append(" err3=").append(e.getMessage().replace('\'', '`'));
+            }
+            sb.append(" stringer=").append(new JSONStringer().object().key("n").value(3)
+                    .key("l").array().value(false).endArray().endObject());
+        } catch (JSONException e) {
+            sb.append(' ').append(e);
+        }
+        Log.d(TAG, sb.toString());
+    }
+
+    // ---- XmlSerializer, Xml.parse ----
+
+    private void xml() {
+        StringBuilder sb = new StringBuilder("xml");
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            XmlSerializer s = Xml.newSerializer();
+            s.setOutput(out, "utf-8");
+            s.startDocument(null, true);
+            s.setFeature("http://xmlpull.org/v1/doc/features.html#indent-output", true);
+            s.setPrefix("a", "urn:a");
+            s.startTag(null, "map");
+            s.attribute("urn:a", "k", "v\"<&\t");
+            s.startTag(null, "string").attribute(null, "name", "x").text("a<b&c>\u00e9")
+                    .endTag(null, "string");
+            s.startTag("urn:b", "e").attribute("urn:b", "q", "1").endTag("urn:b", "e");
+            s.comment(" hi ");
+            s.cdsect("x]]>y");
+            s.endTag(null, "map");
+            s.endDocument();
+            sb.append(" doc=").append(new String(out.toByteArray(), "UTF-8")
+                    .replace("\r\n", "|").replace("\u00e9", "(e)").replace('\'', '`'));
+            StringWriter w = new StringWriter();
+            s = XmlPullParserFactory.newInstance().newSerializer();
+            s.setOutput(w);
+            s.startTag(null, "t").text("\u00e9\ud83d\ude00").endTag(null, "t").flush();
+            sb.append(" writer=").append(w);
+        } catch (Exception e) {
+            sb.append(' ').append(e);
+        }
+        final StringBuilder events = new StringBuilder();
+        try {
+            Xml.parse("<a x='1'><b>t</b></a>", new DefaultHandler() {
+                @Override
+                public void startElement(String uri, String localName, String qName,
+                        Attributes attributes) {
+                    events.append('<').append(localName).append(attributes.getLength());
+                }
+
+                @Override
+                public void characters(char[] ch, int start, int length) {
+                    events.append('[').append(ch, start, length).append(']');
+                }
+
+                @Override
+                public void endDocument() {
+                    events.append(" end");
+                }
+            });
+        } catch (Exception e) {
+            events.append(' ').append(e);
+        }
+        sb.append(" parse=").append(events);
+        Log.d(TAG, sb.toString());
+    }
+
+    // ---- Formatter ----
+
+    private void formatter() {
+        StringBuilder sb = new StringBuilder("formatter");
+        for (long size : new long[] {0, 899, 901, 1500, 10_500_000, 123_456_789, -2048}) {
+            sb.append(' ').append(Formatter.formatFileSize(this, size)).append('/')
+                    .append(Formatter.formatShortFileSize(this, size));
+        }
+        sb.append(" ip=").append(Formatter.formatIpAddress(0x0100A8C0))
+                .append(" null=").append(Formatter.formatFileSize(null, 1).isEmpty());
+        Log.d(TAG, sb.toString());
+    }
+
+    // ---- inert audio and widget services ----
+
+    private void audio() {
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        int before = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, 9, 0);
+        int set = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, 99, 0);
+        AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAcceptsDelayedFocusGain(true).build();
+        int stream = getVolumeControlStream();
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        AppWidgetManager widgets = AppWidgetManager.getInstance(this);
+        widgets.updateAppWidget(new int[] {1}, null);
+        Log.d(TAG, "audio music=" + before + "/" + am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                + " set=" + set + " clamped=" + am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                + " focus=" + am.requestAudioFocus(request) + "," + request.getFocusGain() + ","
+                + request.acceptsDelayedFocusGain() + "," + am.abandonAudioFocusRequest(request)
+                + " music=" + am.isMusicActive() + " ringer=" + am.getRingerMode()
+                + " devices=" + am.getDevices(AudioManager.GET_DEVICES_ALL).length
+                + " same=" + (getSystemService(AudioManager.class) == am)
+                + " stream=" + stream + "," + getVolumeControlStream()
+                + " widgets ids=" + widgets.getAppWidgetIds(new ComponentName(this,
+                        MainActivity.class)).length
+                + " pin=" + widgets.isRequestPinAppWidgetSupported()
+                + " providers=" + widgets.getInstalledProviders().size()
+                + " same=" + (getSystemService(APPWIDGET_SERVICE) == widgets));
+    }
+
+    // ---- Canvas into a bitmap ----
+
+    private void canvas() {
+        Canvas c = new Canvas();
+        String empty = c.getWidth() + "x" + c.getHeight();
+        c.drawColor(0xff000000);
+        Bitmap bm = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
+        c.setBitmap(bm);
+        c.drawColor(0xff0000ff);
+        Paint p = new Paint();
+        p.setColor(0xffff0000);
+        c.save();
+        c.translate(2, 0);
+        c.drawRect(0, 0, 2, 2, p);
+        c.restore();
+        c.translate(0, 2);
+        c.clipRect(0, 0, 1, 2);
+        c.drawColor(0xff00ff00);
+        p.setColor(0xffffff00);
+        c.drawRect(0, 0, 4, 2, p);
+        StringBuilder px = new StringBuilder();
+        for (int[] at : new int[][] {{0, 0}, {2, 0}, {3, 1}, {1, 1}, {0, 2}, {1, 2}, {0, 3}}) {
+            px.append(' ').append(Integer.toHexString(bm.getPixel(at[0], at[1])));
+        }
+        Bitmap small = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888);
+        new Canvas(small).drawBitmap(bm, -1, -1, null);
+        px.append(" small=").append(Integer.toHexString(small.getPixel(0, 0)));
+        String immutable;
+        try {
+            new Canvas(Bitmap.createBitmap(bm, 0, 0, 2, 2).copy(Bitmap.Config.ARGB_8888, false));
+            immutable = "ok";
+        } catch (IllegalStateException e) {
+            immutable = "IllegalState";
+        }
+        Log.d(TAG, "canvas empty=" + empty + " size=" + c.getWidth() + "x" + c.getHeight()
+                + " pixels" + px + " immutable=" + immutable);
     }
 
     // ---- shortcuts ----

@@ -11,7 +11,10 @@
 # the Activity's LoaderManager (loads off the main thread, delivers on it; restart, destroy),
 # AsyncTask (pre-execute, progress and result on the main thread in order; cancel while
 # running), the user (UserHandle, UserManager, calling/creator handles), Intent.fillIn flags,
-# SAX through org.xmlpull.v1.sax2.Driver (prefix mappings, entities, CDATA), IntentFilter
+# SAX through org.xmlpull.v1.sax2.Driver (prefix mappings, entities, CDATA), org.json round
+# trips and errors, XmlSerializer output (namespaces, escaping, indent) and Xml.parse,
+# Formatter file sizes, the inert audio and widget services, a Canvas drawing into a bitmap
+# (setBitmap, matrix and clip carried across flushes, immutable bitmap rejected), IntentFilter
 # matching, assets (merged listing, streams, a pool thread, openFd on a stored entry and the
 # compressed-entry error), raw resources (openRawResource, android.resource URIs), a font
 # asset (createFromAsset measured in a TextView against Roboto, cached, styled, Font.Builder),
@@ -61,6 +64,11 @@ D/Plumbing: permissions requested
 D/Plumbing: users me=UserHandle{0} hidden=0,0 parcel=true forUid=true binder=true creator=true service=true unlocked=true profiles=[UserHandle{0}] managed=false name=Owner
 D/Plumbing: fillIn plain=311 act x:/y [C] pkg=p cmp=null id=id bounds=[1,2][3,4] flags=10000000 k=own f=1 forced=317 act own:/z cmp=p/.A blocked=0 selector=64 sel setPackage=IllegalArgument
 D/Plumbing: sax pm(p=urn:p) <|root> <urn:p|p:item n=1> [a&<b>] </p:item> <|item> </item> </root> /pm(p) end
+D/Plumbing: json a=1 b=4,true,true,2.5,true long=9007199254740993 str={"a":1,"b":[true,null,2.5,"x\"y(e)"],"c":{"d":9007199254740993},"e":1,"f":"<\/t>\n","g":9223372036854775807,"h":0.1} indent={|  "k": [|    1,|    {}|  ]|} opt=-1,1,null,1.0 err=No value for missing err2=Value </t>| at f of type java.lang.String cannot be converted to int err3=Expected `:` after bad at character 4 of {bad stringer={"n":3,"l":[false]}
+D/Plumbing: xml doc=<?xml version=`1.0` encoding=`utf-8` standalone=`yes` ?>|<map a:k=`v"&lt;&amp;&#9;` xmlns:a="urn:a">|  <string name="x">a&lt;b&amp;c&gt;(e)</string>|  <n0:e n0:q="1" xmlns:n0="urn:b" /><!-- hi --><![CDATA[x]]]]><![CDATA[>y]]>|</map> writer=<t>&#233;&#128512;</t> parse=<a1<b0[t] end
+D/Plumbing: formatter 0 B/0 B 899 B/899 B 0.90 kB/0.90 kB 1.50 kB/1.5 kB 10.50 MB/11 MB 123 MB/123 MB -2.05 kB/-2.0 kB ip=192.168.0.1 null=true
+D/Plumbing: audio music=5/15 set=9 clamped=15 focus=1,1,true,1 music=false ringer=2 devices=0 same=true stream=-2147483648,3 widgets ids=0 pin=false providers=0 same=true
+D/Plumbing: canvas empty=0x0 size=4x4 pixels ff0000ff ffff0000 ffff0000 ff0000ff ffffff00 ff0000ff ffffff00 small=ff0000ff immutable=IllegalState
 D/Plumbing: permissions result 42 [android.permission.CAMERA, android.permission.RECORD_AUDIO] [0, -1] onMain=true
 D/Plumbing: loader 1 finished first@background onMain=true started=true
 D/Plumbing: loader 1 finished second@background onMain=true started=true
