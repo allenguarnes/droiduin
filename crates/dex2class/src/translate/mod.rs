@@ -1,15 +1,19 @@
 //! Dex-to-JVM translation: one dex class in, one JVM class file out.
 //!
+//! - [`App`]: the dex files of one app, translated together.
 //! - [`types`]: per-instruction register categories (which JVM local kinds hold valid values).
 //! - `meta`: class header, fields, and metadata attributes (signatures, annotations, inner classes).
 //! - `codegen`: method bodies, dex instructions to JVM bytecode.
 
+mod app;
 mod codegen;
 mod meta;
 pub mod types;
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+
+pub use app::App;
 
 use crate::desc::internal;
 use crate::dex::{ClassDef, Dex, access};
@@ -65,12 +69,13 @@ const CLASS: u8 = 1;
 const INTERFACE: u8 = 2;
 const MISSING: u8 = 3;
 
-/// Translates the classes of one dex. Build it once per dex and share it across
-/// threads: it holds the dex-wide tables that per-class translation needs.
+/// Translates the classes of one dex of an [`App`]. Build it once per dex and share it
+/// across threads: it holds the dex-wide tables that per-class translation needs.
 pub struct Translator<'a> {
+    app: &'a App<'a>,
+    /// Index of `dex` in the app.
+    dex_index: usize,
     dex: &'a Dex,
-    /// Facts about classes defined outside `dex`.
-    info: &'a dyn ClassInfo,
     /// [`ClassKind`] of each type (by type index): [`UNKNOWN`] until first asked, then
     /// [`CLASS`], [`INTERFACE`] or [`MISSING`], so repeated types skip the [`ClassInfo`]
     /// lookup.
@@ -81,17 +86,14 @@ pub struct Translator<'a> {
     nested: Vec<(u32, u32)>,
     /// Class def index of each type (by type index) this dex defines, else `u32::MAX`.
     defs: Vec<u32>,
-    /// `(class type index, proto index)` of every `<init>` method reference, sorted.
-    inits: Vec<(u32, u32)>,
-    /// `(class type index, proto index)` of constructors R8 inlined away that constructor
-    /// calls still name, sorted: see `codegen::inlined_inits`.
-    inlined_inits: Vec<(u32, u32)>,
     /// Class def indices sorted by type descriptor, built on first lookup by name.
     by_name: OnceLock<Vec<u32>>,
 }
 
 impl<'a> Translator<'a> {
-    pub fn new(dex: &'a Dex, info: &'a dyn ClassInfo) -> Self {
+    /// The translator of dex `dex_index` of `app`.
+    pub fn new(app: &'a App<'a>, dex_index: usize) -> Self {
+        let dex = &app.dexes[dex_index];
         let mut nested: Vec<(u32, u32)> = dex
             .classes
             .iter()
@@ -108,25 +110,13 @@ impl<'a> Translator<'a> {
                 *d = i as u32;
             }
         }
-        let mut inits: Vec<(u32, u32)> = dex
-            .methods
-            .iter()
-            .filter(|m| dex.strings[m.name as usize] == b"<init>")
-            .map(|m| (m.class, m.proto))
-            .collect();
-        inits.sort_unstable();
-        let inlined_inits = codegen::inlined_inits(dex, |ty| {
-            let i = *defs.get(ty as usize)?;
-            dex.classes.get(i as usize)
-        });
         Translator {
+            app,
+            dex_index,
             dex,
-            info,
             nested,
             kinds,
             defs,
-            inits,
-            inlined_inits,
             by_name: OnceLock::new(),
         }
     }
@@ -150,8 +140,11 @@ impl<'a> Translator<'a> {
                 codegen::method_code(self, def, m, &mut cf, &mut frames).map_err(in_class)?;
             cf.methods.push(method);
         }
-        for proto in self.forwarding_inits(def) {
-            let init = codegen::forwarding_init(self, def, proto, &mut cf).map_err(in_class)?;
+        for init in self
+            .app
+            .inits_of(self.app.class_at(self.dex_index, class_idx))
+        {
+            let init = codegen::synthetic_init(self, def, init, &mut cf).map_err(in_class)?;
             cf.methods.push(init);
         }
         let bytes = cf.to_bytes().map_err(in_class)?;
@@ -200,7 +193,7 @@ impl<'a> Translator<'a> {
     /// classes.
     fn kind_of_desc(&self, desc: &str) -> ClassKind {
         match desc.strip_prefix('L').and_then(|d| d.strip_suffix(';')) {
-            Some(name) => self.info.kind(name),
+            Some(name) => self.app.info.kind(name),
             None => ClassKind::Class,
         }
     }
@@ -272,7 +265,7 @@ impl<'a> Translator<'a> {
     /// this dex defines it, else from [`ClassInfo`]. `None` when unknown.
     fn supers(&self, internal_name: &str) -> Option<Supers> {
         let Some(def) = self.def_named(internal_name) else {
-            return self.info.supers(internal_name);
+            return self.app.info.supers(internal_name);
         };
         let name = |t: u32| internal(&self.dex.type_desc(t)).to_owned();
         Some(Supers {
@@ -291,19 +284,23 @@ impl<'a> Translator<'a> {
     }
 }
 
-/// Test-only: translates every class of `dex` into `target/dex2class-tests/<name>/`, runs
-/// class `main` there with every class verified, and returns its stdout.
+/// Test-only: translates every class of `dexes` (one app) into
+/// `target/dex2class-tests/<name>/`, runs class `main` there with every class verified, and
+/// returns its stdout.
 #[cfg(test)]
-pub(crate) fn run_on_jvm(dex: &Dex, info: &dyn ClassInfo, name: &str, main: &str) -> String {
+pub(crate) fn run_on_jvm(dexes: &[Dex], info: &dyn ClassInfo, name: &str, main: &str) -> String {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/dex2class-tests")
         .join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let t = Translator::new(dex, info);
-    for i in 0..dex.classes.len() {
-        let (class, bytes) = t.translate_class(i).unwrap();
-        std::fs::write(dir.join(format!("{class}.class")), bytes).unwrap();
+    let app = App::new(dexes, info);
+    for (d, dex) in dexes.iter().enumerate() {
+        let t = Translator::new(&app, d);
+        for i in 0..dex.classes.len() {
+            let (class, bytes) = t.translate_class(i).unwrap();
+            std::fs::write(dir.join(format!("{class}.class")), bytes).unwrap();
+        }
     }
     let out = std::process::Command::new("java")
         .args(["-Xverify:all", "-cp"])

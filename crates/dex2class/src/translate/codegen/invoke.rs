@@ -11,7 +11,7 @@
 //! §4.10.1.8 (protected access), §6.5 `invokedynamic`; dex `call_site_item` and
 //! `method_handle_item`.
 
-use super::Gen;
+use super::{Gen, init};
 use crate::class::{BootstrapArg, Constant, HandleKind, JStr, MethodHandle as JHandle};
 use crate::desc::internal;
 use crate::dex::*;
@@ -45,8 +45,13 @@ impl Gen<'_, '_> {
         }
         let first = (kind != InvokeKind::Static) as usize;
         self.load_args(pre, &p.params, &args[first..]);
+        let mut markers = 0;
         let (owner, iface) = match kind {
-            _ if init => (self.init_owner(pre, args[0], m.class), false),
+            _ if init => {
+                let owner = self.init_owner(pre, args[0], m.class);
+                markers = init::bypass_markers(self.t.app, self.t.dex_index, owner, m.class);
+                (owner, false)
+            }
             InvokeKind::Super if self.t.is_interface(m.class) => {
                 self.t.interface_super_owner(self.def, m.class)
             }
@@ -65,7 +70,13 @@ impl Gen<'_, '_> {
         .unwrap_or(owner);
         let owner = d.type_desc(owner);
         let (owner, name) = (internal(&owner), d.str(m.name));
-        let desc = meta::method_descriptor(d, m.proto)?;
+        let mut desc = meta::method_descriptor(d, m.proto)?;
+        if markers > 0 {
+            for _ in 0..markers {
+                self.c.aconst_null();
+            }
+            desc = init::with_markers(&desc, markers);
+        }
         if let Some(desc) = native_loader_desc(kind, owner, &name, &desc) {
             self.c.invokestatic(NATIVE_LOADER, &name, desc);
             self.result(i, cat_of_desc(&d.type_desc(p.return_type)));
@@ -303,7 +314,9 @@ fn native_loader_desc(
 #[cfg(test)]
 mod tests {
     use crate::dex::{ClassDef, Code, DexBuilder, Method, access};
-    use crate::translate::{ClassInfo, ClassKind, NoClassInfo, Supers, Translator, run_on_jvm};
+    use crate::translate::{
+        App, ClassInfo, ClassKind, NoClassInfo, Supers, Translator, run_on_jvm,
+    };
 
     fn def(b: &mut DexBuilder, desc: &str, sup: &str, ifaces: &[&str], flags: u32) -> ClassDef {
         ClassDef {
@@ -341,7 +354,8 @@ mod tests {
         b.t("Ljava/util/Map;");
         b.0.classes = classes;
         let dex = b.0;
-        let t = Translator::new(&dex, &NoClassInfo);
+        let app = App::new(std::slice::from_ref(&dex), &NoClassInfo);
+        let t = Translator::new(&app, 0);
         let ty = |d: &str| dex.types.iter().position(|&s| dex.str(s) == d).unwrap() as u32;
         let owner = |class: usize, iface: &str| {
             let (o, i) = t.interface_super_owner(&dex.classes[class], ty(iface));
@@ -402,7 +416,8 @@ mod tests {
         b.0.classes = classes;
         let dex = b.0;
         let owner = |info: &dyn ClassInfo, class: usize| {
-            let t = Translator::new(&dex, info);
+            let app = App::new(std::slice::from_ref(&dex), info);
+            let t = Translator::new(&app, 0);
             let (o, i) = t.interface_super_owner(&dex.classes[class], k);
             (dex.type_desc(o).into_owned(), i)
         };
@@ -465,7 +480,12 @@ mod tests {
         });
         b.0.classes = vec![main_def];
         assert_eq!(
-            run_on_jvm(&b.0, &NoClassInfo, "object_clone", "Main"),
+            run_on_jvm(
+                std::slice::from_ref(&b.0),
+                &NoClassInfo,
+                "object_clone",
+                "Main"
+            ),
             "[a]\n"
         );
     }

@@ -38,7 +38,7 @@ mod split;
 use exceptions::Trampoline;
 pub(crate) use frames::FrameBuf;
 use frames::{Locals, width};
-pub(crate) use init::{forwarding_init, inlined_inits};
+pub(crate) use init::{SyntheticInit, synthetic_init, synthetic_inits};
 
 use crate::class::{ArithOp, ClassFile, Code, CodeBuilder, Cond, JStr, JType, Label};
 use crate::desc::{self, internal};
@@ -1071,7 +1071,12 @@ mod tests {
         };
         b.0.classes = vec![lib, main_def];
         assert_eq!(
-            run_on_jvm(&b.0, &SomeMissing, "missing_class", "Main"),
+            run_on_jvm(
+                std::slice::from_ref(&b.0),
+                &SomeMissing,
+                "missing_class",
+                "Main"
+            ),
             "good\ngood\njava.lang.NoClassDefFoundError: Missing\n"
         );
     }
