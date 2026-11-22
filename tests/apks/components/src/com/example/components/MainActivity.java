@@ -63,6 +63,7 @@ public class MainActivity extends Activity {
         activityManager();
         systemServices();
         launcherApps();
+        mediaRouters();
         next();
     }
 
@@ -231,6 +232,7 @@ public class MainActivity extends Activity {
             DEVICE_POLICY_SERVICE, android.app.admin.DevicePolicyManager.class,
             USER_SERVICE, android.os.UserManager.class,
             LAUNCHER_APPS_SERVICE, android.content.pm.LauncherApps.class,
+            MEDIA_ROUTER_SERVICE, android.media.MediaRouter.class,
         };
         Context app = getApplicationContext();
         StringBuilder bad = new StringBuilder();
@@ -284,6 +286,34 @@ public class MainActivity extends Activity {
                 + " activity=" + la.isActivityEnabled(getComponentName(), me)
                 + " shortcuts=" + la.getShortcuts(new android.content.pm.LauncherApps.ShortcutQuery()
                         .setPackage(getPackageName()), me).size());
+    }
+
+    /** No routes but the device's own: MediaRouter2 has none, MediaRouter only the device. */
+    private void mediaRouters() {
+        android.media.MediaRouter2 r2 = android.media.MediaRouter2.getInstance(this);
+        android.media.RouteDiscoveryPreference pref = new android.media.RouteDiscoveryPreference
+                .Builder(java.util.Arrays.asList(android.media.MediaRoute2Info.FEATURE_LIVE_AUDIO, ""),
+                        true).build();
+        android.media.MediaRouter2.RouteCallback cb = new android.media.MediaRouter2.RouteCallback() {
+        };
+        r2.registerRouteCallback(getMainExecutor(), cb, pref);
+        r2.unregisterRouteCallback(cb);
+        android.media.MediaRoute2Info route = new android.media.MediaRoute2Info.Builder("id1", "Cast")
+                .addFeature(android.media.MediaRoute2Info.FEATURE_REMOTE_PLAYBACK).setVolumeMax(10).build();
+        android.media.MediaRouter old = (android.media.MediaRouter) getSystemService(MEDIA_ROUTER_SERVICE);
+        android.media.MediaRouter.RouteInfo device = old.getSelectedRoute(
+                android.media.MediaRouter.ROUTE_TYPE_LIVE_AUDIO);
+        old.addCallback(android.media.MediaRouter.ROUTE_TYPE_LIVE_AUDIO,
+                new android.media.MediaRouter.SimpleCallback());
+        Log.d(TAG, "media router2 routes=" + r2.getRoutes().size() + " same="
+                + (r2 == android.media.MediaRouter2.getInstance(this)) + " features="
+                + pref.getPreferredFeatures() + " scan=" + pref.shouldPerformActiveScan()
+                + " equal=" + pref.equals(new android.media.RouteDiscoveryPreference.Builder(pref).build())
+                + " route=" + new android.media.MediaRoute2Info.Builder(route).build().equals(route)
+                + "/" + route.getFeatures() + "/" + route.getVolumeMax()
+                + " router routes=" + old.getRouteCount() + " default=" + (device == old.getDefaultRoute())
+                + " category=" + device.getCategory().getName() + " user="
+                + old.getSelectedRoute(android.media.MediaRouter.ROUTE_TYPE_USER));
     }
 
     private void step(int step) {

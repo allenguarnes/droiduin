@@ -6,8 +6,8 @@
 # android.resource:// and provider file streams, the app's own PackageInfo and component
 # lookups, the activity service, started/bound/intent services, a manifest receiver, an
 # alarm's PendingIntent, a JobService run, the connectivity service, every system service by
-# name and class, a CountDownTimer, an AppWidgetProvider's APPWIDGET_* broadcasts and
-# the inert launcher-apps service.
+# name and class, a CountDownTimer, an AppWidgetProvider's APPWIDGET_* broadcasts,
+# the inert launcher-apps service and media routers.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -41,8 +41,9 @@ D/Components: streams file=file text res=raw resource fd=file text size=10 provi
 D/Components: package version=4.2/42 services=4 providers=3 receivers=2 activities=null resolve=com.example.components.Providers$Data meta greeting=hello count=3 flag=true label=Label text res=true
 D/Components: package other=NameNotFound receivers disabled=0 default=1 services=1
 D/Components: activity manager class>0=true large>=class=true lowRam=false mem=true processes=1 monkey=false same=true
-D/Components: system services n=19 bad=[ ] unknown=null/null
+D/Components: system services n=20 bad=[ ] unknown=null/null
 D/Components: launcher apps=1 main=.MainActivity label=Components user=true other=0 profiles=true enabled=true/false activity=true shortcuts=0
+D/Components: media router2 routes=0 same=true features=[android.media.route.feature.LIVE_AUDIO] scan=true equal=true route=true/[android.media.route.feature.REMOTE_PLAYBACK]/10 router routes=1 default=true category=System user=null
 D/Components: importance resumed=100
 D/Components: startService returned .Services$Started missing=null
 D/Components: started onCreate app=true

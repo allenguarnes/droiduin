@@ -625,6 +625,8 @@ public final class ContextImpl extends Context {
                 c -> android.os.UserManager.get());
         service(AUTOFILL_SERVICE, android.view.autofill.AutofillManager.class, false,
                 c -> android.view.autofill.AutofillManager.get());
+        service(MEDIA_ROUTER_SERVICE, android.media.MediaRouter.class, false,
+                c -> android.media.MediaRouter.get());
         service(LAUNCHER_APPS_SERVICE, android.content.pm.LauncherApps.class, true,
                 android.content.pm.LauncherApps::new);
     }
