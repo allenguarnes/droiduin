@@ -85,7 +85,7 @@ pub(crate) struct Art {
 pub(crate) enum Request {
     /// A new snapshot, with new art pixels, or the generation of the art already cached
     /// (negative: none).
-    Update(Snapshot, Option<Art>, i32),
+    Update(Box<Snapshot>, Option<Art>, i32),
     Withdraw,
 }
 
@@ -182,7 +182,7 @@ fn run(requests: Receiver<Request>, wake: &OwnedFd, on_command: impl Fn(Command)
         while let Ok(request) = requests.try_recv() {
             let result = match request {
                 Request::Update(snapshot, art, generation) => {
-                    let result = update(&mut conn, &mut exported, snapshot, art, generation);
+                    let result = update(&mut conn, &mut exported, *snapshot, art, generation);
                     active = exported.name.is_some();
                     result
                 }

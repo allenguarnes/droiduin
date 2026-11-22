@@ -117,7 +117,7 @@ extern "system" fn update<'l>(
             }
             _ => None,
         };
-        Ok(Request::Update(snapshot, art, art_generation))
+        Ok(Request::Update(Box::new(snapshot), art, art_generation))
     })();
     match request {
         Ok(request) => {
