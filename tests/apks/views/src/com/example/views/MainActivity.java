@@ -80,6 +80,7 @@ public class MainActivity extends Activity {
                 bringIntoView();
                 searchView();
                 dialogDim();
+                hoverExit(button);
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
             }
@@ -816,6 +817,44 @@ public class MainActivity extends Activity {
         sb.append(" cleared=").append(probeWindow());
         plain.dismiss();
         Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * Mouse hover through the window root's pointer entry point (as the display bridge sends
+     * it): entering the Button hovers it, moving onto a plain view or a window leave (HOVER_EXIT
+     * at the last position) un-hovers it, and a press exits the hover first.
+     */
+    private void hoverExit(View button) {
+        StringBuilder sb = new StringBuilder("hover");
+        int[] at = new int[2];
+        button.getLocationInWindow(at);
+        float bx = at[0] + button.getWidth() / 2f, by = at[1] + button.getHeight() / 2f;
+        View w1 = findViewById(R.id.w1);
+        w1.getLocationInWindow(at);
+        float wx = at[0] + w1.getWidth() / 2f, wy = at[1] + w1.getHeight() / 2f;
+        hover(MotionEvent.ACTION_HOVER_ENTER, bx, by);
+        sb.append(" enter=").append(button.isHovered());
+        hover(MotionEvent.ACTION_HOVER_MOVE, wx, wy);
+        sb.append(" moved=").append(button.isHovered());
+        hover(MotionEvent.ACTION_HOVER_MOVE, bx, by);
+        sb.append(" back=").append(button.isHovered());
+        hover(MotionEvent.ACTION_HOVER_EXIT, bx, by);
+        sb.append(" leave=").append(button.isHovered());
+        Log.d(TAG, sb.toString());
+    }
+
+    private void hover(int action, float x, float y) {
+        Object root = getWindow().getDecorView().getParent();
+        long now = SystemClock.uptimeMillis();
+        MotionEvent ev = MotionEvent.obtain(now, now, action, x, y, 0);
+        ev.setSource(android.view.InputDevice.SOURCE_MOUSE);
+        try {
+            root.getClass().getMethod("dispatchGenericMotion", MotionEvent.class).invoke(root, ev);
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException(e);
+        } finally {
+            ev.recycle();
+        }
     }
 
     /** The Activity window's frame (view tree and scrim) at 4,4, as hex. */

@@ -14,7 +14,8 @@
 # under a hover point), TextView auto-size (XML attributes, the largest size fitting a fixed
 # box, presets) and paint flags, ViewStub (inflating on visibility, listener, inflated id), TextAppearanceSpan (styles, paint, parcel), TextView bringPointIntoView
 # (sideways and down), SearchView (expand, query change and submit, close), dialog dim (theme
-# flag and amount, the scrim over the Activity window as pixel probes), SeekBar (arrow keys,
+# flag and amount, the scrim over the Activity window as pixel probes), mouse hover exit (moving
+# off a view, leaving the window), SeekBar (arrow keys,
 # a synthetic drag, listener order), RatingBar (star tints), a synthetic
 # tap on a plain view (not handled) and on the Button (click), window focus, Tab and Enter
 # through the window root (focus, click), and Back finishing the Activity. Prints the app's
@@ -124,6 +125,7 @@ D/Views: appearance family=monospace style=1 size=20 color=ff112233 locales=[fr-
 D/Views: scroll single end=true,true start=true,0 again=false scrollable=true multi y=true scrollable=false,true padding=0,0
 D/Views: searchView iconified=true expanded=true hint=Find textHint=true query=typed events=open change:abc change:abcd submit:abcd change:typed submit:typed change: close after=true searchButton=true
 D/Views: dim before=ffeeedf4 flag=true amount=0.6 dimmed=ff5f5f62 quarter=ffb2b1b7 after=ffeeedf4 cleared=ffeeedf4
+D/Views: hover enter=true moved=false back=true leave=false
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true
 D/Views: onWindowFocusChanged true
