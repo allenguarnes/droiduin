@@ -631,8 +631,13 @@ public final class ContextImpl extends Context {
         return mDeviceProtected;
     }
 
+    /** As {@link #moveSharedPreferencesFrom}: the database is already in place. */
     @Override
     public boolean moveDatabaseFrom(android.content.Context p0, String p1) {
+        if (p0.getDatabasePath(p1).getAbsoluteFile().equals(
+                getDatabasePath(p1).getAbsoluteFile())) {
+            return true;
+        }
         throw new droiduin.NotImplemented("android.content.Context#moveDatabaseFrom(android.content.Context,java.lang.String)");
     }
 

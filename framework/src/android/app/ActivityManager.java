@@ -50,7 +50,7 @@ public class ActivityManager {
         throw new droiduin.NotImplemented("android.app.ActivityManager#getDeviceConfigurationInfo()");
     }
     public java.util.List<android.app.ApplicationExitInfo> getHistoricalProcessExitReasons(String p0, int p1, int p2) {
-        throw new droiduin.NotImplemented("android.app.ActivityManager#getHistoricalProcessExitReasons(java.lang.String,int,int)");
+        return new java.util.ArrayList<>(); // no exit records are kept
     }
     public java.util.List<android.app.ApplicationStartInfo> getHistoricalProcessStartReasons(int p0) {
         throw new droiduin.NotImplemented("android.app.ActivityManager#getHistoricalProcessStartReasons(int)");
@@ -107,7 +107,7 @@ public class ActivityManager {
         throw new droiduin.NotImplemented("android.app.ActivityManager#getProcessMemoryInfo(int[])");
     }
     public java.util.List<android.app.ActivityManager.ProcessErrorStateInfo> getProcessesInErrorState() {
-        throw new droiduin.NotImplemented("android.app.ActivityManager#getProcessesInErrorState()");
+        return null; // none, as Android reports it
     }
     @Deprecated public java.util.List<android.app.ActivityManager.RecentTaskInfo> getRecentTasks(int p0, int p1) throws java.lang.SecurityException {
         throw new droiduin.NotImplemented("android.app.ActivityManager#getRecentTasks(int,int)");
@@ -125,7 +125,7 @@ public class ActivityManager {
         throw new droiduin.NotImplemented("android.app.ActivityManager#getRunningServiceControlPanel(android.content.ComponentName)");
     }
     @Deprecated public java.util.List<android.app.ActivityManager.RunningServiceInfo> getRunningServices(int p0) throws java.lang.SecurityException {
-        throw new droiduin.NotImplemented("android.app.ActivityManager#getRunningServices(int)");
+        return new java.util.ArrayList<>(); // ponytail: the app's own services are not listed
     }
     @Deprecated public java.util.List<android.app.ActivityManager.RunningTaskInfo> getRunningTasks(int p0) throws java.lang.SecurityException {
         return new java.util.ArrayList<>();

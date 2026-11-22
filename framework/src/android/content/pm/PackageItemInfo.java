@@ -49,7 +49,12 @@ public class PackageItemInfo {
         throw new droiduin.NotImplemented("android.content.pm.PackageItemInfo#loadUnbadgedIcon(android.content.pm.PackageManager)");
     }
     public android.content.res.XmlResourceParser loadXmlMetaData(android.content.pm.PackageManager p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageItemInfo#loadXmlMetaData(android.content.pm.PackageManager,java.lang.String)");
+        // AOSP: the XML resource a <meta-data android:resource> names.
+        if (metaData == null) {
+            return null;
+        }
+        int resid = metaData.getInt(p1);
+        return resid != 0 ? p0.getXml(packageName, resid, null) : null;
     }
     public void writeToParcel(android.os.Parcel p0, int p1) {
         throw new droiduin.NotImplemented("android.content.pm.PackageItemInfo#writeToParcel(android.os.Parcel,int)");

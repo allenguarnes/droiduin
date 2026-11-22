@@ -664,7 +664,16 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.content.res.XmlResourceParser getXml(String p0, int p1, android.content.pm.ApplicationInfo p2) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getXml(java.lang.String,int,android.content.pm.ApplicationInfo)");
+        if (!mPackageName.equals(p0)) {
+            return null;
+        }
+        try {
+            return mResources.get().getXml(p1);
+        } catch (android.content.res.Resources.NotFoundException e) {
+            android.util.Log.w("PackageManager", "Failure retrieving xml 0x"
+                    + Integer.toHexString(p1) + " in package " + p0, e);
+            return null;
+        }
     }
 
     private static final java.util.Set<String> FEATURES = java.util.Set.of(
