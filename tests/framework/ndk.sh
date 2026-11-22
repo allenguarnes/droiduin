@@ -10,7 +10,8 @@
 # (__thread through __tls_get_addr and TLS descriptors) on two threads, getaddrinfo, regex,
 # semaphores, an OpenSL ES buffer queue played on the null sink, FileDescriptor.descriptor
 # (ART's name for HotSpot's fd) on the main thread and an attached one, and the error for a
-# missing library. Then two SurfaceViews: one filled through ANativeWindow_lock (its center
+# missing library. Then droiduin exec-native runs libndkexec.so (a bionic executable shipped
+# as a library) from the app's library directory. Then two SurfaceViews: one filled through ANativeWindow_lock (its center
 # probed), one cleared through the shim's libEGL + GLES 2 (read back). Finally the same app
 # runs live in a headless cage (tools/wl-inject, 420x900, density 1) and both surfaces are
 # checked on screen. Prints the load and AndroidBitmap lock timings.
@@ -66,6 +67,15 @@ fi
 if echo "$log" | grep -q 'NotImplemented\|^Exception in thread'; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
     echo "$log" >&2
+    exit 1
+fi
+
+# ---- a bionic executable from the app's native library directory ----
+exe=$root/data/data/com.example.ndk/lib/libndkexec.so
+status=0
+out=$(NDK_EXEC=yes target/debug/droiduin exec-native "$exe" one two 2>&1) || status=$?
+if [ "$out" != "exec argc 3 one two init 1 env yes" ] || [ "$status" != 7 ]; then
+    echo "FAIL: exec-native: status $status, output: $out" >&2
     exit 1
 fi
 

@@ -49,6 +49,8 @@ pub(crate) struct Library {
     pub file_name: String,
     /// Load bias: the run-time address of virtual address 0.
     pub bias: usize,
+    /// Run-time address of the entry point (`e_entry`; `bias` when there is none).
+    pub entry: usize,
     map_start: usize,
     map_len: usize,
     pub phdrs: Box<[Phdr]>,
@@ -116,7 +118,7 @@ impl Library {
         head.resize(eh.phoff as usize + eh.phnum as usize * size_of::<Phdr>(), 0);
         file.read_exact_at(&mut head, 0)
             .map_err(|_| "program headers past the end of the file")?;
-        let (_, phdrs) = parse_headers(&head)?;
+        let (eh, phdrs) = parse_headers(&head)?;
         let loads: Vec<&Phdr> = phdrs.iter().filter(|p| p.kind == PT_LOAD).collect();
         if loads.is_empty() {
             return Err("no loadable segments".into());
@@ -169,6 +171,7 @@ impl Library {
             soname: file_name.clone(),
             file_name,
             bias,
+            entry: bias + eh.entry as usize,
             map_start,
             map_len,
             phdrs: phdrs.into_boxed_slice(),

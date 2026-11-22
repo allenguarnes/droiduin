@@ -36,14 +36,20 @@ fi
 cp "$libcxx" "$out/apk/lib/x86_64/libc++_shared.so"
 
 cc="clang --target=x86_64-linux-android24 -fuse-ld=lld -shared -fPIC -nostdlib"
-for lib in c log android jnigraphics EGL GLESv2 OpenSLES; do
+for lib in log android jnigraphics EGL GLESv2 OpenSLES; do
     $cc -x c /dev/null -Wl,-soname,lib$lib.so -o "$out/stubs/lib$lib.so"
 done
+# An executable's link needs its libc imports defined (a library's may stay undefined).
+echo 'void __libc_init(void) {} void printf(void) {} void getenv(void) {}' |
+    $cc -x c - -Wl,-soname,libc.so -o "$out/stubs/libc.so"
 # ELF TLS (no emulated TLS): general dynamic in ndktest.cpp, TLS descriptors in tlsdesc.c.
 clang --target=x86_64-linux-android24 -fPIC -c -fno-emulated-tls -mtls-dialect=gnu2 -O1 -o "$out/tlsdesc.o" jni/tlsdesc.c
 $cc -nostdlib++ -O1 -fexceptions -fno-emulated-tls -o "$out/apk/lib/x86_64/libndktest.so" \
     jni/ndktest.cpp "$out/tlsdesc.o" -L"$out/stubs" -lc -llog -landroid -ljnigraphics -lEGL \
     -lGLESv2 -lOpenSLES "$out/apk/lib/x86_64/libc++_shared.so"
+# A bionic executable packaged as a library, as apps ship helper programs.
+clang --target=x86_64-linux-android24 -fuse-ld=lld -fPIE -pie -nostdlib -O1 \
+    -o "$out/apk/lib/x86_64/libndkexec.so" jni/ndkexec.c -L"$out/stubs" -lc
 
 javac --release 8 -Xlint:-options -cp "$jar" -d "$out/classes" $(find src -name '*.java')
 "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml \

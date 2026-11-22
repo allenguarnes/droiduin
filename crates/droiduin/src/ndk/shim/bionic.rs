@@ -29,6 +29,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
     Some(match name {
         b"__errno" => __errno_location as *const () as usize,
         b"__tls_get_addr" => crate::ndk::tls::get_addr(),
+        b"__libc_init" => crate::ndk::exec::libc_init as *const () as usize,
         b"__assert2" => assert2 as *const () as usize,
         b"__assert" => assert as *const () as usize,
         b"__strlen_chk" => strlen_chk as *const () as usize,

@@ -66,6 +66,7 @@
 //! up (`FileDescriptor.descriptor`) resolve through [`jni_env`]'s patched function table.
 
 mod elf;
+pub(crate) mod exec;
 pub(crate) mod jni_env;
 pub(crate) mod jni_names;
 mod library;

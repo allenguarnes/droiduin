@@ -52,6 +52,7 @@ fn main() {
         Some("clear-data") => install::clear_data(&args[1..]),
         Some("demo-window") => display::demo::run(&args[1..]),
         Some("exec") => exec::run(&args[1..]),
+        Some("exec-native") => ndk::exec::run(&args[1..]),
         Some("install") => install::install(&args[1..]),
         Some("list") => install::list(&args[1..]),
         Some("run") => run::run(&args[1..]),
