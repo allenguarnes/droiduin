@@ -1,0 +1,247 @@
+package com.example.formats;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.text.format.Formatter;
+import android.util.Log;
+import android.util.Xml;
+
+import java.io.ByteArrayOutputStream;
+import java.io.StringReader;
+import java.io.StringWriter;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.json.JSONStringer;
+import org.xml.sax.Attributes;
+import org.xml.sax.InputSource;
+import org.xml.sax.helpers.DefaultHandler;
+import org.xmlpull.v1.XmlPullParserFactory;
+import org.xmlpull.v1.XmlSerializer;
+import org.xmlpull.v1.sax2.Driver;
+
+/**
+ * Data formats, one log line per area: SAX through XmlPull, org.json, XmlSerializer and
+ * Xml.parse, Formatter, DateFormat. Then finishes.
+ */
+public class MainActivity extends Activity {
+    static final String TAG = "Formats";
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        sax();
+        json();
+        xml();
+        formatter();
+        dateFormat();
+        finish();
+    }
+
+    // ---- SAX through XmlPull ----
+
+    private void sax() {
+        final StringBuilder events = new StringBuilder();
+        try {
+            Driver driver = new Driver();
+            driver.setContentHandler(new DefaultHandler() {
+                @Override
+                public void startPrefixMapping(String prefix, String uri) {
+                    events.append(" pm(").append(prefix).append('=').append(uri).append(')');
+                }
+
+                @Override
+                public void endPrefixMapping(String prefix) {
+                    events.append(" /pm(").append(prefix).append(')');
+                }
+
+                @Override
+                public void startElement(String uri, String localName, String qName,
+                        Attributes attributes) {
+                    events.append(" <").append(uri).append('|').append(qName);
+                    for (int i = 0; i < attributes.getLength(); i++) {
+                        events.append(' ').append(attributes.getQName(i)).append('=')
+                                .append(attributes.getValue(i));
+                    }
+                    events.append('>');
+                }
+
+                @Override
+                public void endElement(String uri, String localName, String qName) {
+                    events.append(" </").append(qName).append('>');
+                }
+
+                @Override
+                public void characters(char[] ch, int start, int length) {
+                    events.append(" [").append(ch, start, length).append(']');
+                }
+
+                @Override
+                public void endDocument() {
+                    events.append(" end");
+                }
+            });
+            driver.parse(new InputSource(new StringReader("<?xml version=\"1.0\"?>\n"
+                    + "<!-- c --><root xmlns:p=\"urn:p\"><p:item n=\"1\">a&amp;<![CDATA[<b>]]>"
+                    + "</p:item><item/></root>\n")));
+        } catch (Exception e) {
+            events.append(' ').append(e);
+        }
+        Log.d(TAG, "sax" + events);
+    }
+
+    // ---- org.json ----
+
+    private void json() {
+        StringBuilder sb = new StringBuilder("json");
+        try {
+            JSONObject o = new JSONObject("{\"a\":1,\"b\":[true,null,2.5,\"x\\\"y\\u00e9\"],"
+                    + "\"c\":{\"d\":9007199254740993}}");
+            JSONArray b = o.getJSONArray("b");
+            sb.append(" a=").append(o.getInt("a")).append(" b=").append(b.length()).append(',')
+                    .append(b.getBoolean(0)).append(',').append(b.isNull(1)).append(',')
+                    .append(b.getDouble(2)).append(',').append(b.getString(3).equals("x\"y\u00e9"))
+                    .append(" long=").append(o.getJSONObject("c").getLong("d"));
+            o.put("e", 1.0).put("f", "</t>\n").put("g", Long.MAX_VALUE).put("h", 0.1);
+            sb.append(" str=").append(o.toString().replace("\u00e9", "(e)"));
+            sb.append(" indent=").append(new JSONObject()
+                    .put("k", new JSONArray().put(1).put(new JSONObject())).toString(2)
+                    .replace("\n", "|"));
+            sb.append(" opt=").append(o.optInt("missing", -1)).append(',').append(o.optString("a"))
+                    .append(',').append(o.opt("zz")).append(',').append(o.optDouble("a"));
+            try {
+                o.getString("missing");
+            } catch (JSONException e) {
+                sb.append(" err=").append(e.getMessage());
+            }
+            try {
+                o.getInt("f");
+            } catch (JSONException e) {
+                sb.append(" err2=").append(e.getMessage().replace("\n", "|"));
+            }
+            try {
+                new JSONObject("{bad");
+            } catch (JSONException e) {
+                sb.append(" err3=").append(e.getMessage().replace('\'', '`'));
+            }
+            sb.append(" stringer=").append(new JSONStringer().object().key("n").value(3)
+                    .key("l").array().value(false).endArray().endObject());
+        } catch (JSONException e) {
+            sb.append(' ').append(e);
+        }
+        Log.d(TAG, sb.toString());
+    }
+
+    // ---- XmlSerializer, Xml.parse ----
+
+    private void xml() {
+        StringBuilder sb = new StringBuilder("xml");
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            XmlSerializer s = Xml.newSerializer();
+            s.setOutput(out, "utf-8");
+            s.startDocument(null, true);
+            s.setFeature("http://xmlpull.org/v1/doc/features.html#indent-output", true);
+            s.setPrefix("a", "urn:a");
+            s.startTag(null, "map");
+            s.attribute("urn:a", "k", "v\"<&\t");
+            s.startTag(null, "string").attribute(null, "name", "x").text("a<b&c>\u00e9")
+                    .endTag(null, "string");
+            s.startTag("urn:b", "e").attribute("urn:b", "q", "1").endTag("urn:b", "e");
+            s.comment(" hi ");
+            s.cdsect("x]]>y");
+            s.endTag(null, "map");
+            s.endDocument();
+            sb.append(" doc=").append(new String(out.toByteArray(), "UTF-8")
+                    .replace("\r\n", "|").replace("\u00e9", "(e)").replace('\'', '`'));
+            StringWriter w = new StringWriter();
+            s = XmlPullParserFactory.newInstance().newSerializer();
+            s.setOutput(w);
+            s.startTag(null, "t").text("\u00e9\ud83d\ude00").endTag(null, "t").flush();
+            sb.append(" writer=").append(w);
+        } catch (Exception e) {
+            sb.append(' ').append(e);
+        }
+        final StringBuilder events = new StringBuilder();
+        try {
+            Xml.parse("<a x='1'><b>t</b></a>", new DefaultHandler() {
+                @Override
+                public void startElement(String uri, String localName, String qName,
+                        Attributes attributes) {
+                    events.append('<').append(localName).append(attributes.getLength());
+                }
+
+                @Override
+                public void characters(char[] ch, int start, int length) {
+                    events.append('[').append(ch, start, length).append(']');
+                }
+
+                @Override
+                public void endDocument() {
+                    events.append(" end");
+                }
+            });
+        } catch (Exception e) {
+            events.append(' ').append(e);
+        }
+        sb.append(" parse=").append(events);
+        Log.d(TAG, sb.toString());
+    }
+
+    // ---- Formatter ----
+
+    private void formatter() {
+        StringBuilder sb = new StringBuilder("formatter");
+        for (long size : new long[] {0, 899, 901, 1500, 10_500_000, 123_456_789, -2048}) {
+            sb.append(' ').append(Formatter.formatFileSize(this, size)).append('/')
+                    .append(Formatter.formatShortFileSize(this, size));
+        }
+        sb.append(" ip=").append(Formatter.formatIpAddress(0x0100A8C0))
+                .append(" null=").append(Formatter.formatFileSize(null, 1).isEmpty());
+        Log.d(TAG, sb.toString());
+    }
+
+    // ---- android.text.format.DateFormat ----
+
+    private void dateFormat() {
+        StringBuilder sb = new StringBuilder("dateFormat");
+        java.util.Calendar cal = java.util.Calendar.getInstance(
+                java.util.TimeZone.getTimeZone("UTC"), java.util.Locale.US);
+        cal.clear();
+        cal.set(2024, java.util.Calendar.MARCH, 5, 19, 8, 9); // a Tuesday
+        sb.append(" [").append(android.text.format.DateFormat.format("yyyy-MM-dd kk:mm:ss", cal))
+                .append("] [").append(android.text.format.DateFormat.format(
+                        "EEEE, MMMM d, yy h:mm a 'at' z zzzz", cal))
+                .append("] [").append(android.text.format.DateFormat.format(
+                        "EEE c MMM LLLLL M K A", cal))
+                .append("] spanned=").append(android.text.format.DateFormat.format(
+                        new android.text.SpannableString("yy"), cal)
+                        instanceof android.text.Spanned)
+                .append(" long=").append(android.text.format.DateFormat.format("yyyy",
+                        cal.getTimeInMillis()))
+                .append(" date=").append(android.text.format.DateFormat.format("yyyy",
+                        cal.getTime()));
+        String[][] skeletons = {
+            {"en-US", "MMMd"}, {"en-US", "hm"}, {"en-US", "Hm"}, {"en-US", "jms"},
+            {"en-US", "dMMMMyyyy"}, {"de-DE", "dMMMMyyyy"}, {"en-GB", "yMd"},
+            {"en-US", "EEEEMMMMd"}, {"fr-FR", "MMMEd"},
+        };
+        for (String[] k : skeletons) {
+            sb.append(" ").append(k[0]).append(':').append(k[1]).append('=')
+                    .append(android.text.format.DateFormat.getBestDateTimePattern(
+                            java.util.Locale.forLanguageTag(k[0]), k[1]));
+        }
+        sb.append(" order=").append(new String(
+                android.text.format.DateFormat.getDateFormatOrder(this)))
+                .append(" time=").append(((java.text.SimpleDateFormat)
+                        android.text.format.DateFormat.getTimeFormat(this)).toPattern())
+                .append(" short=").append(((java.text.SimpleDateFormat)
+                        android.text.format.DateFormat.getDateFormat(this)).toPattern())
+                .append(" medium=").append(((java.text.SimpleDateFormat)
+                        android.text.format.DateFormat.getMediumDateFormat(this)).toPattern())
+                .append(" long=").append(((java.text.SimpleDateFormat)
+                        android.text.format.DateFormat.getLongDateFormat(this)).toPattern());
+        Log.d(TAG, sb.toString());
+    }
+}

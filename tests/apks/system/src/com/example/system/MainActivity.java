@@ -1,0 +1,630 @@
+package com.example.system;
+
+import android.app.Activity;
+import android.app.Application;
+import android.app.LoaderManager;
+import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
+import android.appwidget.AppWidgetManager;
+import android.content.AsyncTaskLoader;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.Loader;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
+import android.content.res.Configuration;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.net.wifi.WifiManager;
+import android.os.AsyncTask;
+import android.os.Binder;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.Parcel;
+import android.os.Process;
+import android.os.StrictMode;
+import android.os.UserHandle;
+import android.os.UserManager;
+import android.transition.AutoTransition;
+import android.transition.Fade;
+import android.transition.Slide;
+import android.transition.TransitionSet;
+import android.util.Log;
+import android.util.LruCache;
+import android.view.ContextThemeWrapper;
+import android.view.Gravity;
+import android.view.Window;
+import android.widget.TextClock;
+import android.widget.Toolbar;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+
+/**
+ * Runtime and system-service plumbing, one log line per area: process, HandlerThread,
+ * configuration, window, jobs, inert services (device policy too), task description, editor
+ * action, title, shortcuts, users, small util classes. Then
+ * framework loaders (load, restart, destroy), then AsyncTasks, then finishes. With
+ * {@code -Dsystem.crash=1} it crashes a thread through the default handler instead.
+ */
+public class MainActivity extends Activity {
+    static final String TAG = "System";
+
+    private final Handler mHandler = new Handler(Looper.getMainLooper());
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        getWindow().requestFeature(Window.FEATURE_ACTIVITY_TRANSITIONS);
+        super.onCreate(savedInstanceState);
+        if (System.getProperty("system.crash") != null) {
+            crash();
+            return;
+        }
+        Log.d(TAG, "process " + Application.getProcessName() + " "
+                + Process.myProcessName() + " pid=" + (Process.myPid() > 0)
+                + " tid=" + (Process.myTid() > 0));
+        handlerThread();
+        overrideConfiguration();
+        transitions();
+        jobs();
+        wifi();
+        shortcuts();
+        users();
+        audio();
+        telephony();
+        services2();
+        lruCache();
+        strictMode();
+        clock();
+        toolbar();
+        Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
+        getLoaderManager().initLoader(1, null, mLoaderCallbacks);
+    }
+
+    /** A HandlerThread runs posted work on its own looper and ends on quitSafely(). */
+    private void handlerThread() {
+        final boolean[] prepared = new boolean[1];
+        final String[] ran = new String[1];
+        HandlerThread thread = new HandlerThread("Worker") {
+            @Override
+            protected void onLooperPrepared() {
+                prepared[0] = true;
+            }
+        };
+        boolean before = thread.getLooper() == null;
+        thread.start();
+        Looper looper = thread.getLooper();
+        new Handler(looper).post(() -> ran[0] = Thread.currentThread().getName()
+                + " tid=" + (Process.myTid() == thread.getThreadId()));
+        boolean quit = thread.quitSafely();
+        try {
+            thread.join(5000);
+        } catch (InterruptedException e) {
+            throw new RuntimeException(e);
+        }
+        Log.d(TAG, "handlerThread before=" + before + " prepared=" + prepared[0]
+                + " own=" + (looper != Looper.getMainLooper()) + " ran=" + ran[0]
+                + " quit=" + quit + " alive=" + thread.isAlive()
+                + " after=" + (thread.getLooper() == null));
+    }
+
+    // ---- configuration and window ----
+
+    private void overrideConfiguration() {
+        Configuration night = new Configuration();
+        night.uiMode = Configuration.UI_MODE_NIGHT_YES | Configuration.UI_MODE_TYPE_NORMAL;
+        ContextThemeWrapper wrapper = new ContextThemeWrapper(this, 0);
+        wrapper.applyOverrideConfiguration(night);
+        String again;
+        try {
+            wrapper.applyOverrideConfiguration(night);
+            again = "accepted";
+        } catch (IllegalStateException e) {
+            again = "IllegalState";
+        }
+        Log.d(TAG, "override wrapper=" + isNight(wrapper) + " base=" + isNight(this)
+                + " created=" + isNight(createConfigurationContext(night)) + " again=" + again);
+    }
+
+    private static boolean isNight(Context c) {
+        return (c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private void transitions() {
+        Window w = getWindow();
+        w.setEnterTransition(new Fade());
+        w.setExitTransition(new Slide(Gravity.START));
+        AutoTransition auto = new AutoTransition();
+        w.setSharedElementEnterTransition(auto);
+        Log.d(TAG, "transitions feature=" + w.hasFeature(Window.FEATURE_ACTIVITY_TRANSITIONS)
+                + " return=" + w.getReturnTransition().getClass().getSimpleName()
+                + " reenter=" + w.getReenterTransition().getClass().getSimpleName()
+                + " auto=" + auto.getTransitionCount()
+                + (auto.getOrdering() == TransitionSet.ORDERING_SEQUENTIAL ? " sequential" : ""));
+    }
+
+    /** A Toolbar and the decor action bar. */
+    private void toolbar() {
+        Toolbar toolbar = new Toolbar(this);
+        toolbar.setTitle("T");
+        toolbar.setSubtitle("S");
+        toolbar.getMenu().add("one").setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS);
+        toolbar.getMenu().add("two");
+        String setBar;
+        try {
+            setActionBar(toolbar);
+            setBar = "ok";
+        } catch (IllegalStateException e) {
+            setBar = "IllegalState";
+        }
+        Log.d(TAG, "toolbar " + toolbar.getTitle() + "/" + toolbar.getSubtitle()
+                + " menu=" + toolbar.getMenu().size() + " setActionBar=" + setBar
+                + " bar=" + getActionBar().getTitle() + "," + getActionBar().isShowing());
+    }
+
+    // ---- system services ----
+
+    /** JobScheduler bookkeeping (a job far in the future, so it never runs here). */
+    private void jobs() {
+        JobScheduler js = (JobScheduler) getSystemService(JOB_SCHEDULER_SERVICE);
+        JobInfo job = new JobInfo.Builder(7, new ComponentName(this, "com.example.system.Jobs"))
+                .setMinimumLatency(3_600_000L)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .build();
+        int result = js.schedule(job);
+        JobScheduler sync = js.forNamespace("sync");
+        sync.schedule(new JobInfo.Builder(7, job.getService()).setPeriodic(1).build());
+        String line = "jobs schedule=" + (result == JobScheduler.RESULT_SUCCESS)
+                + " pending=" + js.getPendingJob(7) + " all=" + js.getAllPendingJobs().size()
+                + " reason=" + js.getPendingJobReason(7)
+                + " period=" + sync.getPendingJob(7).getIntervalMillis()
+                + " same=" + (getSystemService(JobScheduler.class) == js);
+        js.cancel(7);
+        line += " cancelled=" + js.getPendingJob(7) + " sync=" + sync.getAllPendingJobs().size();
+        js.cancelInAllNamespaces();
+        Log.d(TAG, line + " all=" + sync.getAllPendingJobs().size());
+    }
+
+    private void wifi() {
+        WifiManager wifi = (WifiManager) getSystemService(WIFI_SERVICE);
+        Log.d(TAG, "wifi enabled=" + wifi.isWifiEnabled() + " state=" + wifi.getWifiState()
+                + " scans=" + wifi.getScanResults().size() + " scan=" + wifi.startScan()
+                + " ssid=" + wifi.getConnectionInfo().getSSID()
+                + " 5ghz=" + wifi.is5GHzBandSupported());
+    }
+
+    private ShortcutInfo shortcut(String id, int rank) {
+        return new ShortcutInfo.Builder(this, id).setShortLabel("Label " + id)
+                .setIntent(new Intent(Intent.ACTION_VIEW).setClass(this, MainActivity.class))
+                .setRank(rank).build();
+    }
+
+    private void shortcuts() {
+        ShortcutManager sm = getSystemService(ShortcutManager.class);
+        sm.setDynamicShortcuts(Arrays.asList(shortcut("a", 0), shortcut("b", 1)));
+        sm.addDynamicShortcuts(Collections.singletonList(shortcut("c", 2)));
+        sm.addDynamicShortcuts(Collections.singletonList(shortcut("a", 3)));
+        sm.reportShortcutUsed("a");
+        List<String> ids = new ArrayList<>();
+        for (ShortcutInfo s : sm.getDynamicShortcuts()) {
+            ids.add(s.getId() + ":" + s.getRank() + (s.isDynamic() ? "d" : ""));
+        }
+        String noAction;
+        try {
+            sm.addDynamicShortcuts(Collections.singletonList(new ShortcutInfo.Builder(this, "x")
+                    .setShortLabel("X").setIntent(new Intent()).build()));
+            noAction = "accepted";
+        } catch (IllegalArgumentException e) {
+            noAction = "IllegalArgument";
+        }
+        ShortcutInfo first = sm.getDynamicShortcuts().get(0);
+        sm.removeDynamicShortcuts(Collections.singletonList("b"));
+        int afterRemove = sm.getDynamicShortcuts().size();
+        sm.removeAllDynamicShortcuts();
+        Log.d(TAG, "shortcuts " + ids + " pkg=" + first.getPackage().equals(getPackageName())
+                + " label=" + first.getShortLabel() + " action=" + first.getIntent().getAction()
+                + " noAction=" + noAction + " afterRemove=" + afterRemove + " cleared="
+                + sm.getDynamicShortcuts().size() + " max=" + sm.getMaxShortcutCountPerActivity()
+                + " pin=" + sm.isRequestPinShortcutSupported() + " same="
+                + (sm == getApplicationContext().getSystemService(Context.SHORTCUT_SERVICE)));
+    }
+
+    private void users() {
+        UserHandle me = Process.myUserHandle();
+        String hidden;
+        try {
+            hidden = UserHandle.class.getMethod("myUserId").invoke(null) + ","
+                    + UserHandle.class.getMethod("getIdentifier").invoke(me);
+        } catch (ReflectiveOperationException e) {
+            hidden = e.toString();
+        }
+        Parcel parcel = Parcel.obtain();
+        me.writeToParcel(parcel, 0);
+        parcel.setDataPosition(0);
+        boolean parceled = me.equals(UserHandle.CREATOR.createFromParcel(parcel));
+        parcel.recycle();
+        PendingIntent pi = PendingIntent.getBroadcast(this, 0, new Intent("users"),
+                PendingIntent.FLAG_IMMUTABLE);
+        UserManager um = (UserManager) getSystemService(USER_SERVICE);
+        Log.d(TAG, "users me=" + me + " hidden=" + hidden + " parcel=" + parceled
+                + " forUid=" + me.equals(UserHandle.getUserHandleForUid(Process.myUid()))
+                + " binder=" + me.equals(Binder.getCallingUserHandle())
+                + " creator=" + me.equals(pi.getCreatorUserHandle())
+                + " service=" + (um == getSystemService(UserManager.class))
+                + " unlocked=" + um.isUserUnlocked() + " profiles=" + um.getUserProfiles()
+                + " managed=" + um.isManagedProfile() + " name=" + um.getUserName());
+        pi.cancel();
+    }
+
+    /** The inert audio and widget services. */
+    private void audio() {
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        int before = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, 9, 0);
+        int set = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, 99, 0);
+        AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAcceptsDelayedFocusGain(true).build();
+        int stream = getVolumeControlStream();
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        AppWidgetManager widgets = AppWidgetManager.getInstance(this);
+        widgets.updateAppWidget(new int[] {1}, null);
+        Log.d(TAG, "audio music=" + before + "/" + am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                + " set=" + set + " clamped=" + am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                + " focus=" + am.requestAudioFocus(request) + "," + request.getFocusGain() + ","
+                + request.acceptsDelayedFocusGain() + "," + am.abandonAudioFocusRequest(request)
+                + " music=" + am.isMusicActive() + " ringer=" + am.getRingerMode()
+                + " devices=" + am.getDevices(AudioManager.GET_DEVICES_ALL).length
+                + " same=" + (getSystemService(AudioManager.class) == am)
+                + " stream=" + stream + "," + getVolumeControlStream()
+                + " widgets ids=" + widgets.getAppWidgetIds(new ComponentName(this,
+                        MainActivity.class)).length
+                + " pin=" + widgets.isRequestPinAppWidgetSupported()
+                + " providers=" + widgets.getInstalledProviders().size()
+                + " same=" + (getSystemService(APPWIDGET_SERVICE) == widgets));
+    }
+
+    /** The inert phone, subscription and telecom services. */
+    private void telephony() {
+        android.telephony.TelephonyManager tm =
+                (android.telephony.TelephonyManager) getSystemService(TELEPHONY_SERVICE);
+        tm.listen(new android.telephony.PhoneStateListener() {
+            @Override
+            public void onCallStateChanged(int state, String number) {
+                Log.d(TAG, "telephony unexpected call state");
+            }
+        }, android.telephony.PhoneStateListener.LISTEN_CALL_STATE);
+        android.telephony.SubscriptionManager sm =
+                getSystemService(android.telephony.SubscriptionManager.class);
+        sm.addOnSubscriptionsChangedListener(
+                new android.telephony.SubscriptionManager.OnSubscriptionsChangedListener());
+        android.telecom.TelecomManager tc =
+                (android.telecom.TelecomManager) getSystemService(TELECOM_SERVICE);
+        Log.d(TAG, "telephony type=" + tm.getPhoneType() + " sim=" + tm.getSimState()
+                + " operator=[" + tm.getNetworkOperatorName() + "] line1=" + tm.getLine1Number()
+                + " voice=" + tm.isVoiceCapable() + " sms=" + tm.isSmsCapable() + " country="
+                + tm.getNetworkCountryIso().equals(java.util.Locale.getDefault().getCountry()
+                        .toLowerCase(java.util.Locale.ROOT))
+                + " sub=" + (tm.createForSubscriptionId(3) == tm)
+                + " same=" + (getSystemService(android.telephony.TelephonyManager.class) == tm)
+                + " subs=" + sm.getActiveSubscriptionInfoList().size() + ","
+                + sm.getActiveSubscriptionInfoCount() + " defaults="
+                + android.telephony.SubscriptionManager.getDefaultSubscriptionId() + ","
+                + android.telephony.SubscriptionManager.getDefaultSmsSubscriptionId() + ","
+                + android.telephony.SubscriptionManager.getDefaultVoiceSubscriptionId() + ","
+                + android.telephony.SubscriptionManager.getDefaultDataSubscriptionId()
+                + " from=" + (android.telephony.SubscriptionManager.from(this) == sm)
+                + " dialer=" + tc.getDefaultDialerPackage() + " inCall=" + tc.isInCall());
+    }
+
+    // ---- device policy, task description, editor action, title ----
+
+    private void services2() {
+        StringBuilder sb = new StringBuilder("services2");
+        android.app.admin.DevicePolicyManager dpm = (android.app.admin.DevicePolicyManager)
+                getSystemService(DEVICE_POLICY_SERVICE);
+        ComponentName admin = new ComponentName(this, MainActivity.class);
+        sb.append(" admin same=")
+                .append(dpm == getSystemService(android.app.admin.DevicePolicyManager.class))
+                .append(" active=").append(dpm.isAdminActive(admin))
+                .append(" admins=").append(dpm.getActiveAdmins())
+                .append(" camera=").append(dpm.getCameraDisabled(null))
+                .append(" encryption=").append(dpm.getStorageEncryptionStatus())
+                .append(" owner=").append(dpm.isDeviceOwnerApp(getPackageName())).append(',')
+                .append(dpm.isProfileOwnerApp(getPackageName()))
+                .append(" quality=").append(dpm.getPasswordQuality(admin));
+        android.app.ActivityManager.TaskDescription td =
+                new android.app.ActivityManager.TaskDescription.Builder().setLabel("L")
+                        .setPrimaryColor(0xff112233).setBackgroundColor(0xff445566)
+                        .setStatusBarColor(0x80000001).setNavigationBarColor(2).setIcon(7)
+                        .build();
+        setTaskDescription(td);
+        android.app.ActivityManager.TaskDescription copy =
+                new android.app.ActivityManager.TaskDescription(td);
+        sb.append(" task ").append(copy.getLabel()).append(' ')
+                .append(Integer.toHexString(copy.getPrimaryColor())).append(' ')
+                .append(Integer.toHexString(copy.getBackgroundColor())).append(' ')
+                .append(Integer.toHexString(copy.getStatusBarColor())).append(' ')
+                .append(copy.getNavigationBarColor()).append(" icon=").append(copy.getIcon())
+                .append(" old=").append(new android.app.ActivityManager.TaskDescription("O",
+                        null, 0xff000000).getLabel());
+        try {
+            new android.app.ActivityManager.TaskDescription("T", 0, 0x10ffffff);
+            sb.append(" translucent=ok");
+        } catch (RuntimeException e) {
+            sb.append(" translucent=").append(e.getMessage().replace('\'', '`'));
+        }
+        final StringBuilder actions = new StringBuilder();
+        android.widget.EditText edit = new android.widget.EditText(this);
+        edit.setOnEditorActionListener(new android.widget.TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(android.widget.TextView v, int actionId,
+                    android.view.KeyEvent event) {
+                actions.append(actionId).append(event == null ? "" : "key");
+                return true;
+            }
+        });
+        edit.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        sb.append(" editorAction=").append(actions);
+        sb.append(" title=").append(getTitle());
+        Log.d(TAG, sb.toString());
+    }
+
+    // ---- small util classes ----
+
+    private void lruCache() {
+        StringBuilder sb = new StringBuilder("lru");
+        StringBuilder events = new StringBuilder();
+        LruCache<String, String> lru = new LruCache<String, String>(5) {
+            @Override
+            protected int sizeOf(String key, String value) {
+                return value.length();
+            }
+
+            @Override
+            protected String create(String key) {
+                return key.startsWith("c") ? key.toUpperCase() : null;
+            }
+
+            @Override
+            protected void entryRemoved(boolean evicted, String key, String oldValue,
+                    String newValue) {
+                events.append(evicted ? " evict:" : " drop:").append(key);
+            }
+        };
+        lru.put("a", "11");
+        lru.put("b", "22");
+        lru.get("a");
+        lru.put("d", "33");
+        sb.append(" keys=").append(lru.snapshot().keySet()).append(" size=").append(lru.size());
+        String created = lru.get("cx");
+        String miss = lru.get("zz");
+        String removed = lru.remove("d");
+        lru.resize(1);
+        sb.append(" created=").append(created).append(" miss=").append(miss).append(" removed=")
+                .append(removed).append(" keys=").append(lru.snapshot().keySet()).append(events)
+                .append(' ').append(lru);
+        Log.d(TAG, sb.toString());
+    }
+
+    /** StrictMode policies are stored only. */
+    private void strictMode() {
+        StrictMode.ThreadPolicy before = StrictMode.getThreadPolicy();
+        StrictMode.ThreadPolicy policy = new StrictMode.ThreadPolicy.Builder().detectAll()
+                .permitDiskReads().penaltyLog().penaltyDeath().build();
+        StrictMode.setThreadPolicy(policy);
+        StrictMode.ThreadPolicy old = StrictMode.allowThreadDiskWrites();
+        StrictMode.ThreadPolicy relaxed = StrictMode.getThreadPolicy();
+        StrictMode.setThreadPolicy(old);
+        StrictMode.setVmPolicy(new StrictMode.VmPolicy.Builder().detectLeakedClosableObjects()
+                .detectAll().penaltyLog().setClassInstanceLimit(MainActivity.class, 1).build());
+        StrictMode.noteSlowCall("system");
+        Log.d(TAG, "strict lax=" + (before == StrictMode.ThreadPolicy.LAX)
+                + " old=" + (old == policy) + " relaxed=" + (relaxed != policy)
+                + " back=" + (StrictMode.getThreadPolicy() == policy)
+                + " vm=" + (StrictMode.getVmPolicy() != StrictMode.VmPolicy.LAX));
+        StrictMode.setThreadPolicy(StrictMode.ThreadPolicy.LAX);
+        StrictMode.setVmPolicy(StrictMode.VmPolicy.LAX);
+    }
+
+    /** TextClock formats and time zone. */
+    private void clock() {
+        TextClock clock = new TextClock(this);
+        StringBuilder sb = new StringBuilder("clock defaults=");
+        sb.append(clock.getFormat12Hour()).append(',').append(clock.getFormat24Hour())
+                .append(" default=").append(clock.getText().length() == 0);
+        clock.setTimeZone("UTC");
+        clock.setFormat12Hour("'k:'k A");
+        clock.setFormat24Hour("'k:'k A");
+        String expect = "k:" + new java.text.SimpleDateFormat("H a", java.util.Locale.US) {
+            {
+                setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            }
+        }.format(new java.util.Date());
+        sb.append(" zone=").append(clock.getTimeZone()).append(" text=")
+                .append(clock.getText().toString().equals(expect));
+        Log.d(TAG, sb.toString());
+    }
+
+    // ---- framework loaders ----
+
+    /** Loads "<args>@<thread>" off the main thread. */
+    static final class TextLoader extends AsyncTaskLoader<String> {
+        private final String mText;
+        private String mResult;
+
+        TextLoader(Context context, String text) {
+            super(context);
+            mText = text;
+        }
+
+        @Override
+        protected void onStartLoading() {
+            if (mResult != null) {
+                deliverResult(mResult);
+            } else {
+                forceLoad();
+            }
+        }
+
+        @Override
+        public String loadInBackground() {
+            boolean main = Looper.myLooper() == Looper.getMainLooper();
+            return mText + (main ? "@main" : "@background");
+        }
+
+        @Override
+        public void deliverResult(String data) {
+            mResult = data;
+            super.deliverResult(data);
+        }
+    }
+
+    private final LoaderManager.LoaderCallbacks<String> mLoaderCallbacks =
+            new LoaderManager.LoaderCallbacks<String>() {
+                private int mFinished;
+
+                @Override
+                public Loader<String> onCreateLoader(int id, Bundle args) {
+                    return new TextLoader(MainActivity.this,
+                            args == null ? "first" : args.getString("text"));
+                }
+
+                @Override
+                public void onLoadFinished(final Loader<String> loader, String data) {
+                    boolean main = Looper.myLooper() == Looper.getMainLooper();
+                    Log.d(TAG, "loader " + loader.getId() + " finished " + data + " onMain=" + main
+                            + " started=" + loader.isStarted());
+                    if (++mFinished == 1) {
+                        Bundle args = new Bundle();
+                        args.putString("text", "second");
+                        // Not from inside onLoadFinished (AOSP warns about that).
+                        mHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                getLoaderManager().restartLoader(1, args, mLoaderCallbacks);
+                            }
+                        });
+                    } else {
+                        mHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                getLoaderManager().destroyLoader(1);
+                                Log.d(TAG, "loader destroyed get=" + getLoaderManager()
+                                        .getLoader(1) + " reset=" + loader.isReset());
+                                asyncTasks();
+                            }
+                        });
+                    }
+                }
+
+                @Override
+                public void onLoaderReset(Loader<String> loader) {
+                    Log.d(TAG, "loader " + loader.getId() + " reset");
+                }
+            };
+
+    // ---- AsyncTask ----
+
+    private static boolean onMain() {
+        return Looper.myLooper() == Looper.getMainLooper();
+    }
+
+    /**
+     * A serial task: pre-execute, two progress updates and the result arrive on the main thread
+     * in order. Then a parallel task cancelled while it runs gets onCancelled, not the result.
+     * Then finishes.
+     */
+    private void asyncTasks() {
+        final AsyncTask<String, Integer, String> task = new AsyncTask<String, Integer, String>() {
+            @Override
+            protected void onPreExecute() {
+                Log.d(TAG, "async pre main=" + onMain());
+            }
+
+            @Override
+            protected String doInBackground(String... params) {
+                publishProgress(1);
+                publishProgress(2);
+                return params[0] + "@" + (onMain() ? "main" : "background");
+            }
+
+            @Override
+            protected void onProgressUpdate(Integer... values) {
+                Log.d(TAG, "async progress " + values[0] + " main=" + onMain());
+            }
+
+            @Override
+            protected void onPostExecute(String result) {
+                String got;
+                try {
+                    got = get();
+                } catch (Exception e) {
+                    got = e.toString();
+                }
+                Log.d(TAG, "async post " + result + " main=" + onMain() + " status="
+                        + getStatus() + " get=" + got);
+                mHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        cancelledTask();
+                    }
+                });
+            }
+        };
+        task.execute("work");
+    }
+
+    private void cancelledTask() {
+        final CountDownLatch release = new CountDownLatch(1);
+        final AsyncTask<Void, Void, String> task = new AsyncTask<Void, Void, String>() {
+            @Override
+            protected String doInBackground(Void... params) {
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return "late";
+            }
+
+            @Override
+            protected void onPostExecute(String result) {
+                Log.d(TAG, "async cancelled task delivered " + result);
+            }
+
+            @Override
+            protected void onCancelled(String result) {
+                Log.d(TAG, "async cancelled main=" + onMain() + " isCancelled=" + isCancelled());
+                finish();
+            }
+        };
+        task.executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR);
+        boolean cancelled = task.cancel(false);
+        release.countDown();
+        Log.d(TAG, "async cancel=" + cancelled + " again=" + task.cancel(false));
+    }
+
+    // ---- crash handler ----
+
+    /** Chains to the framework's default handler (as crash reporters do), then crashes. */
+    private void crash() {
+        Thread.UncaughtExceptionHandler fallback = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            Log.d(TAG, "crash chained " + t.getName() + " " + e.getMessage());
+            fallback.uncaughtException(t, e);
+        });
+        Thread crasher = new Thread(() -> {
+            throw new IllegalStateException("system crash");
+        }, "crasher");
+        crasher.start();
+    }
+}

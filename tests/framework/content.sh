@@ -1,0 +1,84 @@
+#!/bin/sh
+# End-to-end content plumbing test: builds the content test APK, runs it with `droiduin run` in
+# a fresh prefix, and checks its log: default SharedPreferences and preference XML defaults,
+# array resources, external storage inside the prefix, app private files
+# (openFileOutput/Input, modes, getDir, databases), the window service and
+# Resources.getSystem(), device-protected storage and PackageManager flags,
+# Intent.parseIntent, assets (merged listing, streams, a pool thread, openFd on a stored entry
+# and the compressed-entry error), raw resources (openRawResource, android.resource URIs), a
+# font asset (createFromAsset measured in a TextView against Roboto, cached, styled,
+# Font.Builder), install-time permissions (manifest requests granted, others denied;
+# requestPermissions results posted on the main thread), Intent.fillIn flags,
+# Intent.resolveType through the app's provider, Android's built-in providers (contract URIs;
+# empty cursors with the default or requested columns; contract MIME types; writes dropped;
+# files never found), DocumentsContract URI helpers, IntentFilter matching and in-process
+# broadcasts (normal, ordered with priorities, abort, result receivers, unregister).
+# Add checks here for: providers, resolvers, intents, permissions, resources, assets, files
+# and storage, broadcasts. Synchronous lines log from onCreate in order; the permission result
+# is posted and starts the broadcasts, so keep new synchronous checks in onCreate.
+set -eu
+cd "$(dirname "$0")/../.."
+# Settings from the store only, never from the desktop running the test.
+export DROIDUIN_HOST=none
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+sh tests/apks/content/build.sh > /dev/null
+cargo build -q
+
+root=target/framework-tests/content
+apk=tests/apks/content/build/content.apk
+rm -rf "$root"
+log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 "$apk" 2>&1) || {
+    echo "FAIL: droiduin run exited nonzero:" >&2
+    echo "$log" >&2
+    exit 1
+}
+
+got=$(echo "$log" | grep '^D/Content: ' || true)
+want='D/Content: prefs com.example.content_preferences flag=true name=7 choice=b many=[a, b] kept=false again=false readAgain=true
+D/Content: arrays [one, two, three] [1, -2, 48] two typed=3 ffff0000 4 text string=NotFound
+D/Content: storage ext=data/media/0 mounted download=data/media/0/Download files=data/media/0/Android/data/com.example.content/files/Pictures true cache=data/media/0/Android/data/com.example.content/cache obb=data/media/0/Android/obb/com.example.content data=data/data/com.example.content system=system
+D/Content: files read=one+two list=[a.txt] path=true world=MODE_WORLD_READABLE no longer supported sep=IllegalArgument missing=FileNotFound deleted=truefalse dir=<data>/app_blobs,true noBackup=<data>/no_backup dirs=true,true,true,true db=true,<data>/databases/f.db,true
+D/Content: display modes=1 system=OK systemHasApp=false
+D/Content: protected true base=false sameDir=true flags=5,3
+D/Content: intent android.intent.action.VIEW https://example.org/x [com.example.CAT] .MainActivity s=hi n=3 b=true
+D/Content: assets same=true root=[dir, fonts, greeting.txt, packed.txt, stored.bin] system=true dir=[nested] nested=[deep.txt] missing=0
+D/Content: assets open=hello assets avail=13 skip=6 rest=assets thread=deep missing=FileNotFound
+D/Content: assets fd len=12 offset=true text=stored-bytes compressed=This file can not be opened as a file descriptor; it is probably compressed
+D/Content: raw raw note name=raw note id=raw note
+D/Content: fonts wider=true cached=true family=null weight=400 bold=true,true builder=700 font=400 missing=Font asset not found fonts/missing.ttf
+D/Content: permissions camera=0 contacts=0 audio=-1 pm=0,-1 calling=-1 callingOrSelf=0 rationale=false info=android,NameNotFound enforce=mic: Neither user 10000 nor current process has android.permission.RECORD_AUDIO.
+D/Content: permissions requested
+D/Content: fillIn plain=311 act x:/y [C] pkg=p cmp=null id=id bounds=[1,2][3,4] flags=10000000 k=own f=1 forced=317 act own:/z cmp=p/.A blocked=0 selector=64 sel setPackage=IllegalArgument
+D/Content: type content=vnd.content/item explicit=text/plain file=null ifNeeded=vnd.content/item,null
+D/Content: providers uris unset=0 content://com.android.contacts/contacts content://com.android.contacts/data/phones content://call_log/calls?allow_voicemails=true content://media/external/images/media content://media/external/file/3 content://media/external/audio/playlists/2/members internal content://com.android.calendar/instances/when content://sms/inbox content://com.android.contacts/contacts/lookup/key/4
+D/Content: providers query contacts=0,true phones=0,true lookup=0,true calls=0,true images=0,true words=0,true events=0,true blocked=0,true sms=0,true
+D/Content: providers projection=[_id, number, custom] first=false types=vnd.android.cursor.dir/contact,vnd.android.cursor.item/contact,vnd.android.cursor.item/calls,vnd.android.cursor.dir/phone_v2,vnd.android.cursor.dir/image,vnd.android-dir/sms,vnd.android.cursor.dir/event insert=null update=0 delete=0 bulk=0 file=FileNotFound unknown=null blockedOk=false
+D/Content: documents doc=content://com.x.docs/document/root%3Aa%20b id=root:a b tree=content://com.x.docs/tree/root%3A/document/root%3Ac treeId=root:,root:c isTree=true,false children=content://com.x.docs/document/d/children search=q x root=r isDocument=false bad=IllegalArgument
+D/Content: permissions result 42 [android.permission.CAMERA, android.permission.RECORD_AUDIO] [0, -1] onMain=true
+D/Content: filter text=true image=-1 action=-3
+D/Content: sent
+D/Content: recv r2 A ordered=false
+D/Content: recv r1 A ordered=false
+D/Content: recv r2 A ordered=true code=5 data=0
+D/Content: recv bHigh B ordered=true code=7 data=x abort
+D/Content: recv r1 A ordered=true code=5 data=02
+D/Content: recv resultB B ordered=false code=7 data=x
+D/Content: recv resultA A ordered=false code=5 data=021
+D/Content: unregistered r1, again=IllegalArgument
+D/Content: recv r2 A ordered=false'
+if [ "$got" != "$want" ]; then
+    echo "FAIL: content log differs" >&2
+    printf '%s\n' "$want" > "$root/want.txt"
+    printf '%s\n' "$got" > "$root/got.txt"
+    diff -u "$root/want.txt" "$root/got.txt" >&2 || true
+    echo "full log:" >&2
+    echo "$log" >&2
+    exit 1
+fi
+[ -d "$root/data/media/0/Android/data/com.example.content/files/Pictures" ] || {
+    echo "FAIL: getExternalFilesDir() was not created under the prefix" >&2
+    exit 1
+}
+echo "ok: content ($(echo "$got" | wc -l) lines)"

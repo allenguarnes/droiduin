@@ -1,0 +1,91 @@
+#!/bin/sh
+# End-to-end runtime and system-service test: builds the system test APK, runs it with
+# `droiduin run` in a fresh prefix, and checks its log: process name, HandlerThread, override
+# configurations, stored window transitions, JobScheduler bookkeeping (schedule, namespaces,
+# pending, cancel), the inert Wi-Fi service, dynamic shortcuts (ShortcutManager), the user
+# (UserHandle, UserManager, calling/creator handles), the inert audio and widget services, the
+# inert telephony, subscription and telecom services, the inert device policy service,
+# TaskDescription, a TextView editor action, the Activity title from its label, LruCache,
+# StrictMode policies (stored only), TextClock formats, a Toolbar and the decor action bar,
+# the default uncaught exception handler, then a framework AsyncTaskLoader through the Activity's LoaderManager (loads off
+# the main thread, delivers on it; restart, destroy) and AsyncTask (pre-execute, progress and
+# result on the main thread in order; cancel while running). A second run crashes a thread
+# through the app's handler into the framework's default one.
+# Add checks here for: system services, jobs, alarms, users, telephony, threads, loaders,
+# configuration, window, small android.util/android.os classes. Synchronous lines log from
+# onCreate before the loader chain; keep new checks there so the async order stays stable.
+set -eu
+cd "$(dirname "$0")/../.."
+# Settings from the store only, never from the desktop running the test.
+export DROIDUIN_HOST=none
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+sh tests/apks/system/build.sh > /dev/null
+cargo build -q
+
+root=target/framework-tests/system
+apk=tests/apks/system/build/system.apk
+rm -rf "$root"
+log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 "$apk" 2>&1) || {
+    echo "FAIL: droiduin run exited nonzero:" >&2
+    echo "$log" >&2
+    exit 1
+}
+
+got=$(echo "$log" | grep '^D/System: ' || true)
+want='D/System: process com.example.system com.example.system pid=true tid=true
+D/System: handlerThread before=true prepared=true own=true ran=Worker tid=true quit=true alive=false after=true
+D/System: override wrapper=true base=false created=true again=IllegalState
+D/System: transitions feature=true return=Fade reenter=Slide auto=3 sequential
+D/System: jobs schedule=true pending=(job:7/com.example.system/.Jobs) all=1 reason=9 period=900000 same=true cancelled=null sync=1 all=0
+D/System: wifi enabled=false state=1 scans=0 scan=false ssid=<unknown ssid> 5ghz=false
+D/System: shortcuts [a:3d, b:1d, c:2d] pkg=true label=Label a action=android.intent.action.VIEW noAction=IllegalArgument afterRemove=2 cleared=0 max=15 pin=false same=true
+D/System: users me=UserHandle{0} hidden=0,0 parcel=true forUid=true binder=true creator=true service=true unlocked=true profiles=[UserHandle{0}] managed=false name=Owner
+D/System: audio music=5/15 set=9 clamped=15 focus=1,1,true,1 music=false ringer=2 devices=0 same=true stream=-2147483648,3 widgets ids=0 pin=false providers=0 same=true
+D/System: telephony type=0 sim=1 operator=[] line1=null voice=false sms=false country=true sub=true same=true subs=0,0 defaults=-1,-1,-1,-1 from=true dialer=null inCall=false
+D/System: services2 admin same=true active=false admins=null camera=false encryption=5 owner=false,false quality=0 task L ff112233 ff445566 80000001 2 icon=null old=O translucent=A TaskDescription`s primary color should be opaque editorAction=3 title=System
+D/System: lru keys=[a, d] size=4 created=CX miss=null removed=33 keys=[] evict:b evict:a drop:d evict:cx LruCache[maxSize=1,hits=1,misses=2,hitRate=33%]
+D/System: strict lax=true old=true relaxed=true back=true vm=true
+D/System: clock defaults=null,null default=true zone=UTC text=true
+D/System: toolbar T/S menu=2 setActionBar=IllegalState bar=System,true
+D/System: crashHandler=true
+D/System: loader 1 finished first@background onMain=true started=true
+D/System: loader 1 finished second@background onMain=true started=true
+D/System: loader 1 reset
+D/System: loader destroyed get=null reset=true
+D/System: async pre main=true
+D/System: async progress 1 main=true
+D/System: async progress 2 main=true
+D/System: async post work@background main=true status=RUNNING get=work@background
+D/System: async cancel=true again=false
+D/System: async cancelled main=true isCancelled=true'
+if [ "$got" != "$want" ]; then
+    echo "FAIL: system log differs" >&2
+    printf '%s\n' "$want" > "$root/want.txt"
+    printf '%s\n' "$got" > "$root/got.txt"
+    diff -u "$root/want.txt" "$root/got.txt" >&2 || true
+    echo "full log:" >&2
+    echo "$log" >&2
+    exit 1
+fi
+lines=$(echo "$got" | wc -l)
+
+# An uncaught exception on a background thread goes through the app's handler to the
+# framework's default one, which logs it as Android does and ends the process with 10.
+set +e
+crash=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Dsystem.crash=1 "$apk" 2>&1)
+code=$?
+set -e
+want='D/System: crash chained crasher system crash
+E/AndroidRuntime: FATAL EXCEPTION: crasher
+E/AndroidRuntime: Process: com.example.system, PID: N
+E/AndroidRuntime: java.lang.IllegalStateException: system crash'
+got=$(echo "$crash" | grep '^D/System: crash\|^E/AndroidRuntime: [A-Za-z]' | sed 's/PID: [0-9]*$/PID: N/')
+if [ $code -ne 10 ] || [ "$got" != "$want" ]; then
+    echo "FAIL: crash: exit $code (want 10), log:" >&2
+    echo "$crash" >&2
+    exit 1
+fi
+echo "ok: system ($lines lines, crash)"

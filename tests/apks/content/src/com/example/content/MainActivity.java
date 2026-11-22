@@ -1,0 +1,675 @@
+package com.example.content;
+
+import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.ComponentName;
+import android.content.ContentProvider;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.AssetFileDescriptor;
+import android.content.res.AssetManager;
+import android.content.res.Resources;
+import android.content.res.TypedArray;
+import android.content.res.XmlResourceParser;
+import android.database.Cursor;
+import android.graphics.Rect;
+import android.graphics.Typeface;
+import android.graphics.fonts.Font;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.preference.PreferenceManager;
+import android.provider.BlockedNumberContract;
+import android.provider.CalendarContract;
+import android.provider.CallLog;
+import android.provider.ContactsContract;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
+import android.provider.Telephony;
+import android.provider.UserDictionary;
+import android.util.Log;
+import android.util.Xml;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.TextView;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.TreeSet;
+
+import org.xmlpull.v1.XmlPullParser;
+
+/**
+ * Content and resource plumbing, one log line per area: preferences, resources, storage, files,
+ * assets, fonts, intents, permissions, the app's and Android's built-in content providers.
+ * Then the permission result (posted), then broadcasts, then finishes.
+ */
+public class MainActivity extends Activity {
+    static final String TAG = "Content";
+
+    private final Handler mHandler = new Handler(Looper.getMainLooper());
+
+    /** Logs each broadcast it receives; optionally appends to the result or aborts. */
+    private static final class Receiver extends BroadcastReceiver {
+        private final String mName;
+        private final boolean mAbort;
+
+        Receiver(String name, boolean abort) {
+            mName = name;
+            mAbort = abort;
+        }
+
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String line = "recv " + mName + " " + intent.getAction()
+                    + " ordered=" + isOrderedBroadcast();
+            if (isOrderedBroadcast() || mName.startsWith("result")) {
+                line += " code=" + getResultCode() + " data=" + getResultData();
+            }
+            if (isOrderedBroadcast()) {
+                if (mAbort) {
+                    abortBroadcast();
+                    line += " abort";
+                } else {
+                    setResultData(getResultData() + mName.charAt(mName.length() - 1));
+                }
+            }
+            Log.d(TAG, line);
+        }
+    }
+
+    private final Receiver mR1 = new Receiver("r1", false);
+    private final Receiver mR2 = new Receiver("r2", false);
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        preferences();
+        arrays();
+        storage();
+        files();
+        WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        Log.d(TAG, "display modes=" + wm.getDefaultDisplay().getSupportedModes().length
+                + " system=" + Resources.getSystem().getString(android.R.string.ok)
+                + " systemHasApp="
+                + (Resources.getSystem().getIdentifier("words", "array", getPackageName()) != 0));
+        protectedStorage();
+        parseIntent();
+        assets();
+        permissions();
+        fillIn();
+        resolveType();
+        systemProviders();
+        documents();
+    }
+
+    // ---- preferences, resources, storage ----
+
+    private void preferences() {
+        SharedPreferences p = PreferenceManager.getDefaultSharedPreferences(this);
+        p.edit().putBoolean("kept", false).commit();
+        PreferenceManager.setDefaultValues(this, R.xml.prefs, false);
+        String line = "prefs " + PreferenceManager.getDefaultSharedPreferencesName(this)
+                + " flag=" + p.getBoolean("flag", false) + " name=" + p.getString("name", null)
+                + " choice=" + p.getString("choice", null)
+                + " many=" + new TreeSet<>(p.getStringSet("many", null))
+                + " kept=" + p.getBoolean("kept", true);
+        p.edit().remove("flag").commit();
+        PreferenceManager.setDefaultValues(this, R.xml.prefs, false);
+        line += " again=" + p.contains("flag");
+        PreferenceManager.setDefaultValues(this, R.xml.prefs, true);
+        Log.d(TAG, line + " readAgain=" + p.contains("flag"));
+    }
+
+    private void arrays() {
+        Resources res = getResources();
+        TypedArray mixed = res.obtainTypedArray(R.array.mixed);
+        String typed = mixed.length() + " " + Integer.toHexString(mixed.getColor(0, 0)) + " "
+                + mixed.getDimensionPixelSize(1, 0) + " " + mixed.getString(2);
+        mixed.recycle();
+        String missing;
+        try {
+            res.getStringArray(R.string.two);
+            missing = "found";
+        } catch (Resources.NotFoundException e) {
+            missing = "NotFound";
+        }
+        Log.d(TAG, "arrays " + Arrays.toString(res.getStringArray(R.array.words)) + " "
+                + Arrays.toString(res.getIntArray(R.array.numbers)) + " "
+                + res.getTextArray(R.array.words)[1] + " typed=" + typed + " string=" + missing);
+    }
+
+    private void storage() {
+        String root = Environment.getDataDirectory().getParent() + "/";
+        File ext = Environment.getExternalStorageDirectory();
+        File pictures = getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+        Log.d(TAG, "storage ext=" + ext.getPath().replace(root, "")
+                + " " + Environment.getExternalStorageState()
+                + " download=" + Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOWNLOADS).getPath().replace(root, "")
+                + " files=" + pictures.getPath().replace(root, "") + " " + pictures.isDirectory()
+                + " cache=" + getExternalCacheDir().getPath().replace(root, "")
+                + " obb=" + getObbDir().getPath().replace(root, "")
+                + " data=" + getDataDir().getPath().replace(root, "")
+                + " system=" + Environment.getRootDirectory().getPath().replace(root, ""));
+    }
+
+    // ---- app private files ----
+
+    private void files() {
+        StringBuilder sb = new StringBuilder("files");
+        try {
+            for (String name : fileList()) {
+                deleteFile(name);
+            }
+            try (java.io.FileOutputStream out = openFileOutput("a.txt", MODE_PRIVATE)) {
+                out.write("one".getBytes());
+            }
+            try (java.io.FileOutputStream out = openFileOutput("a.txt", MODE_APPEND)) {
+                out.write("+two".getBytes());
+            }
+            byte[] buf = new byte[32];
+            int n;
+            try (java.io.FileInputStream in = openFileInput("a.txt")) {
+                n = in.read(buf);
+            }
+            sb.append(" read=").append(new String(buf, 0, n));
+            sb.append(" list=").append(java.util.Arrays.toString(fileList()));
+            sb.append(" path=").append(getFileStreamPath("a.txt")
+                    .equals(new java.io.File(getFilesDir(), "a.txt")));
+            try {
+                openFileOutput("w.txt", MODE_WORLD_READABLE);
+                sb.append(" world=ok");
+            } catch (SecurityException e) {
+                sb.append(" world=").append(e.getMessage());
+            }
+            try {
+                openFileInput("x/y");
+            } catch (IllegalArgumentException e) {
+                sb.append(" sep=IllegalArgument");
+            }
+            try {
+                openFileInput("missing.txt");
+            } catch (java.io.FileNotFoundException e) {
+                sb.append(" missing=FileNotFound");
+            }
+            sb.append(" deleted=").append(deleteFile("a.txt")).append(deleteFile("a.txt"));
+            String data = getDataDir().getPath();
+            java.io.File dir = getDir("blobs", MODE_PRIVATE);
+            sb.append(" dir=").append(dir.getPath().replace(data, "<data>"))
+                    .append(',').append(dir.isDirectory());
+            sb.append(" noBackup=")
+                    .append(getNoBackupFilesDir().getPath().replace(data, "<data>"));
+            sb.append(" dirs=").append(getExternalFilesDirs(null)[0]
+                    .equals(getExternalFilesDir(null))).append(',')
+                    .append(getExternalCacheDirs()[0].equals(getExternalCacheDir())).append(',')
+                    .append(getObbDirs()[0].equals(getObbDir())).append(',')
+                    .append(getExternalMediaDirs()[0].getPath()
+                            .endsWith("data/media/0/Android/media/com.example.content"));
+            openOrCreateDatabase("f.db", MODE_PRIVATE, null).close();
+            sb.append(" db=").append(java.util.Arrays.asList(databaseList()).contains("f.db"))
+                    .append(',').append(getDatabasePath("f.db").getPath()
+                            .replace(data, "<data>"))
+                    .append(',').append(deleteDatabase("f.db"));
+        } catch (java.io.IOException e) {
+            sb.append(" error=").append(e);
+        }
+        Log.d(TAG, sb.toString());
+    }
+
+    /** Device-protected storage and PackageManager flags. */
+    private void protectedStorage() {
+        Context device = createDeviceProtectedStorageContext();
+        Log.d(TAG, "protected " + device.isDeviceProtectedStorage() + " base="
+                + isDeviceProtectedStorage() + " sameDir=" + device.getFilesDir().equals(getFilesDir())
+                + " flags=" + PackageManager.PackageInfoFlags.of(5).getValue()
+                + "," + PackageManager.ApplicationInfoFlags.of(3).getValue());
+    }
+
+    /** Intent.parseIntent from an {@code <intent>} in XML resources. */
+    private void parseIntent() {
+        String intent;
+        try (XmlResourceParser p = getResources().getXml(R.xml.intent)) {
+            while (p.next() != XmlPullParser.START_TAG) {
+            }
+            Intent i = Intent.parseIntent(getResources(), p, Xml.asAttributeSet(p));
+            Bundle e = i.getExtras();
+            intent = i.getAction() + " " + i.getData() + " " + i.getCategories() + " "
+                    + i.getComponent().getShortClassName() + " s=" + e.getCharSequence("s")
+                    + " n=" + e.getInt("n") + " b=" + e.getBoolean("b");
+        } catch (Exception e) {
+            intent = e.toString();
+        }
+        Log.d(TAG, "intent " + intent);
+    }
+
+    // ---- assets, raw resources, fonts ----
+
+    private static String text(InputStream in) throws IOException {
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4];
+            for (int n; (n = in.read(buf)) > 0;) {
+                out.write(buf, 0, n);
+            }
+            return out.toString("UTF-8").trim();
+        } finally {
+            in.close();
+        }
+    }
+
+    private static int width(TextView tv) {
+        tv.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        return tv.getMeasuredWidth();
+    }
+
+    private void assets() {
+        try {
+            final AssetManager am = getAssets();
+            List<String> root = new ArrayList<>(Arrays.asList(am.list("")));
+            int system = Resources.getSystem().getAssets().list("").length;
+            root.removeAll(Arrays.asList(Resources.getSystem().getAssets().list("")));
+            Log.d(TAG, "assets same=" + (am == getResources().getAssets()) + " root=" + root
+                    + " system=" + (system > 0) + " dir=" + Arrays.toString(am.list("dir/"))
+                    + " nested=" + Arrays.toString(am.list("dir/nested"))
+                    + " missing=" + am.list("missing").length);
+
+            InputStream in = am.open("greeting.txt");
+            int avail = in.available();
+            in.mark(0);
+            long skipped = in.skip(6);
+            String rest = text(in);
+            final String[] background = new String[1];
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        background[0] = text(am.open("dir/nested/deep.txt"));
+                    } catch (IOException e) {
+                        background[0] = e.toString();
+                    }
+                }
+            });
+            t.start();
+            t.join();
+            in = am.open("greeting.txt", AssetManager.ACCESS_BUFFER);
+            in.mark(0);
+            in.read();
+            in.reset();
+            String missing;
+            try {
+                am.open("missing.txt");
+                missing = "opened";
+            } catch (FileNotFoundException e) {
+                missing = "FileNotFound";
+            }
+            Log.d(TAG, "assets open=" + text(in) + " avail=" + avail + " skip=" + skipped
+                    + " rest=" + rest + " thread=" + background[0] + " missing=" + missing);
+
+            AssetFileDescriptor fd = am.openFd("stored.bin");
+            String fdLine = "assets fd len=" + fd.getLength() + " offset=" + (fd.getStartOffset() > 0)
+                    + " text=" + text(fd.createInputStream());
+            try {
+                am.openFd("packed.txt");
+                fdLine += " compressed=opened";
+            } catch (FileNotFoundException e) {
+                fdLine += " compressed=" + e.getMessage();
+            }
+            Log.d(TAG, fdLine);
+
+            Uri byName = Uri.parse("android.resource://" + getPackageName() + "/raw/raw_note");
+            Uri byId = Uri.parse("android.resource://" + getPackageName() + "/" + R.raw.raw_note);
+            Log.d(TAG, "raw " + text(getResources().openRawResource(R.raw.raw_note))
+                    + " name=" + text(getContentResolver().openInputStream(byName))
+                    + " id=" + text(getContentResolver().openInputStream(byId)));
+
+            Typeface mono = Typeface.createFromAsset(am, "fonts/mono.ttf");
+            TextView tv = new TextView(this);
+            tv.setText("iiiiiiii");
+            int roboto = width(tv);
+            tv.setTypeface(mono);
+            int monoWidth = width(tv);
+            Typeface bold = Typeface.create(mono, Typeface.BOLD);
+            String notFound;
+            try {
+                Typeface.createFromAsset(am, "fonts/missing.ttf");
+                notFound = "created";
+            } catch (RuntimeException e) {
+                notFound = e.getMessage();
+            }
+            Font font = new Font.Builder(am, "fonts/mono.ttf").build();
+            Log.d(TAG, "fonts wider=" + (monoWidth > roboto) + " cached="
+                    + (mono == Typeface.createFromAsset(am, "fonts/mono.ttf"))
+                    + " family=" + mono.getSystemFontFamilyName() + " weight=" + mono.getWeight()
+                    + " bold=" + bold.isBold() + "," + (bold != mono)
+                    + " builder=" + new Typeface.Builder(am, "fonts/mono.ttf").setWeight(700)
+                            .build().getWeight()
+                    + " font=" + font.getStyle().getWeight() + " missing=" + notFound);
+        } catch (IOException | InterruptedException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    // ---- permissions ----
+
+    /** Install-time grants: what the manifest requests is granted, anything else denied. */
+    private void permissions() {
+        PackageManager pm = getPackageManager();
+        String enforce;
+        try {
+            enforceCallingOrSelfPermission("android.permission.RECORD_AUDIO", "mic");
+            enforce = "passed";
+        } catch (SecurityException e) {
+            enforce = e.getMessage();
+        }
+        String info = "";
+        try {
+            info = pm.getPermissionInfo("android.permission.CAMERA", 0).packageName;
+            pm.getPermissionInfo("com.other.PERMISSION", 0);
+        } catch (PackageManager.NameNotFoundException e) {
+            info += ",NameNotFound";
+        }
+        Log.d(TAG, "permissions camera=" + checkSelfPermission("android.permission.CAMERA")
+                + " contacts=" + checkSelfPermission("android.permission.READ_CONTACTS")
+                + " audio=" + checkSelfPermission("android.permission.RECORD_AUDIO")
+                + " pm=" + pm.checkPermission("android.permission.CAMERA", getPackageName())
+                + "," + pm.checkPermission("android.permission.CAMERA", "com.other")
+                + " calling=" + checkCallingPermission("android.permission.CAMERA")
+                + " callingOrSelf=" + checkCallingOrSelfPermission("android.permission.CAMERA")
+                + " rationale=" + shouldShowRequestPermissionRationale("android.permission.CAMERA")
+                + " info=" + info + " enforce=" + enforce);
+        requestPermissions(new String[] {"android.permission.CAMERA",
+                "android.permission.RECORD_AUDIO"}, 42);
+        Log.d(TAG, "permissions requested");
+    }
+
+    /** Posted on the main thread after onCreate; the broadcasts follow. */
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+            int[] grantResults) {
+        boolean main = Looper.myLooper() == Looper.getMainLooper();
+        Log.d(TAG, "permissions result " + requestCode + " " + Arrays.toString(permissions)
+                + " " + Arrays.toString(grantResults) + " onMain=" + main);
+        broadcasts();
+    }
+
+    // ---- intents ----
+
+    private void fillIn() {
+        Intent fill = new Intent("act", Uri.parse("x:/y"));
+        fill.addCategory("C");
+        fill.setPackage("p");
+        fill.setComponent(new ComponentName("p", "p.A"));
+        fill.setIdentifier("id");
+        fill.setSourceBounds(new Rect(1, 2, 3, 4));
+        fill.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        fill.putExtra("k", "fill");
+        fill.putExtra("f", 1);
+
+        Intent empty = new Intent();
+        empty.putExtra("k", "own");
+        int plain = empty.fillIn(fill, 0);
+        Intent own = new Intent("own", Uri.parse("own:/z"));
+        int forced = own.fillIn(fill, Intent.FILL_IN_ACTION | Intent.FILL_IN_COMPONENT);
+
+        Intent withSelector = new Intent();
+        withSelector.setSelector(new Intent("sel"));
+        Intent hasPackage = new Intent().setPackage("q");
+        int blocked = hasPackage.fillIn(withSelector, Intent.FILL_IN_SELECTOR);
+        Intent target = new Intent();
+        int selector = target.fillIn(withSelector, Intent.FILL_IN_SELECTOR);
+        String conflict;
+        try {
+            target.setPackage("q");
+            conflict = "accepted";
+        } catch (IllegalArgumentException e) {
+            conflict = "IllegalArgument";
+        }
+        Log.d(TAG, "fillIn plain=" + plain + " " + empty.getAction() + " " + empty.getData()
+                + " " + empty.getCategories() + " pkg=" + empty.getPackage()
+                + " cmp=" + empty.getComponent() + " id=" + empty.getIdentifier()
+                + " bounds=" + empty.getSourceBounds().toShortString()
+                + " flags=" + Integer.toHexString(empty.getFlags())
+                + " k=" + empty.getStringExtra("k") + " f=" + empty.getIntExtra("f", 0)
+                + " forced=" + forced + " " + own.getAction() + " " + own.getData()
+                + " cmp=" + own.getComponent().flattenToShortString()
+                + " blocked=" + blocked + " selector=" + selector + " "
+                + target.getSelector().getAction() + " setPackage=" + conflict);
+    }
+
+    // ---- content providers ----
+
+    /** Answers {@code vnd.content/item} for every URI (Intent.resolveType through it). */
+    public static final class Types extends ContentProvider {
+        @Override
+        public boolean onCreate() {
+            return true;
+        }
+
+        @Override
+        public String getType(Uri uri) {
+            return "vnd.content/item";
+        }
+
+        @Override
+        public Cursor query(Uri uri, String[] projection, String selection, String[] args,
+                String sortOrder) {
+            return null;
+        }
+
+        @Override
+        public Uri insert(Uri uri, ContentValues values) {
+            return null;
+        }
+
+        @Override
+        public int delete(Uri uri, String selection, String[] args) {
+            return 0;
+        }
+
+        @Override
+        public int update(Uri uri, ContentValues values, String selection, String[] args) {
+            return 0;
+        }
+    }
+
+    /** Intent.resolveType through the app's provider. */
+    private void resolveType() {
+        Uri content = Uri.parse("content://com.example.content.types/7");
+        Log.d(TAG, "type content=" + new Intent(Intent.ACTION_VIEW, content)
+                .resolveType(getContentResolver())
+                + " explicit=" + new Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(content, "text/plain").resolveType(this)
+                + " file=" + new Intent(Intent.ACTION_VIEW, Uri.parse("file:///x.txt"))
+                        .resolveType(this)
+                + " ifNeeded=" + new Intent(Intent.ACTION_VIEW, content)
+                        .resolveTypeIfNeeded(getContentResolver())
+                + "," + new Intent(Intent.ACTION_VIEW, content).setClass(this, MainActivity.class)
+                        .resolveTypeIfNeeded(getContentResolver()));
+    }
+
+    /** {@code <count>,<has column>} of a default-projection query. */
+    private static String empty(ContentResolver cr, Uri uri, String column) {
+        try (Cursor c = cr.query(uri, null, null, null, null)) {
+            return c.getCount() + "," + (c.getColumnIndex(column) >= 0);
+        }
+    }
+
+    /**
+     * Android's built-in providers: contract URIs, empty cursors (default and requested
+     * projections), contract MIME types, writes dropped, files never found.
+     */
+    private void systemProviders() {
+        ContentResolver cr = getContentResolver();
+        Uri[] contract = {ContactsContract.AUTHORITY_URI, ContactsContract.Contacts.CONTENT_URI,
+                ContactsContract.Contacts.CONTENT_FILTER_URI, ContactsContract.RawContacts.CONTENT_URI,
+                ContactsContract.Data.CONTENT_URI, ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                ContactsContract.CommonDataKinds.Email.CONTENT_URI,
+                ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_URI,
+                ContactsContract.Groups.CONTENT_URI, ContactsContract.Profile.CONTENT_URI,
+                CallLog.CONTENT_URI, CallLog.Calls.CONTENT_URI, CallLog.Calls.CONTENT_FILTER_URI,
+                MediaStore.AUTHORITY_URI, MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                MediaStore.Images.Media.INTERNAL_CONTENT_URI, UserDictionary.Words.CONTENT_URI,
+                CalendarContract.CONTENT_URI, CalendarContract.Events.CONTENT_URI,
+                CalendarContract.Calendars.CONTENT_URI, CalendarContract.Instances.CONTENT_URI,
+                BlockedNumberContract.BlockedNumbers.CONTENT_URI, Telephony.Sms.CONTENT_URI,
+                Telephony.Sms.Inbox.CONTENT_URI, Telephony.Mms.CONTENT_URI,
+                Telephony.Threads.CONTENT_URI};
+        int unset = 0;
+        for (Uri u : contract) {
+            unset += u == null ? 1 : 0;
+        }
+        Log.d(TAG, "providers uris unset=" + unset + " " + ContactsContract.Contacts.CONTENT_URI
+                + " " + ContactsContract.CommonDataKinds.Phone.CONTENT_URI + " "
+                + CallLog.Calls.CONTENT_URI_WITH_VOICEMAIL + " "
+                + MediaStore.Images.Media.EXTERNAL_CONTENT_URI + " "
+                + MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL, 3) + " "
+                + MediaStore.Audio.Playlists.Members.getContentUri("external", 2) + " "
+                + MediaStore.getVolumeName(MediaStore.Video.Media.INTERNAL_CONTENT_URI) + " "
+                + CalendarContract.Instances.CONTENT_URI + " " + Telephony.Sms.Inbox.CONTENT_URI
+                + " " + ContactsContract.Contacts.getLookupUri(4, "key"));
+
+        Uri lookup = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                Uri.encode("+1 555"));
+        Log.d(TAG, "providers query contacts="
+                + empty(cr, ContactsContract.Contacts.CONTENT_URI,
+                        ContactsContract.Contacts.DISPLAY_NAME)
+                + " phones=" + empty(cr, ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                        ContactsContract.CommonDataKinds.Phone.NUMBER)
+                + " lookup=" + empty(cr, lookup, ContactsContract.PhoneLookup.NUMBER)
+                + " calls=" + empty(cr, CallLog.Calls.CONTENT_URI, CallLog.Calls.NUMBER)
+                + " images=" + empty(cr, MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        MediaStore.Images.Media.DISPLAY_NAME)
+                + " words=" + empty(cr, UserDictionary.Words.CONTENT_URI, UserDictionary.Words.WORD)
+                + " events=" + empty(cr, CalendarContract.Events.CONTENT_URI,
+                        CalendarContract.Events.TITLE)
+                + " blocked=" + empty(cr, BlockedNumberContract.BlockedNumbers.CONTENT_URI,
+                        BlockedNumberContract.BlockedNumbers.COLUMN_ORIGINAL_NUMBER)
+                + " sms=" + empty(cr, Telephony.Sms.Inbox.CONTENT_URI, Telephony.Sms.BODY));
+
+        String projected;
+        try (Cursor c = cr.query(CallLog.Calls.CONTENT_URI, new String[] {CallLog.Calls._ID,
+                CallLog.Calls.NUMBER, "custom"}, CallLog.Calls.TYPE + "=?", new String[] {"1"},
+                CallLog.Calls.DEFAULT_SORT_ORDER)) {
+            projected = Arrays.toString(c.getColumnNames()) + " first=" + c.moveToFirst();
+        }
+        String missing;
+        try {
+            cr.openInputStream(ContentUris.withAppendedId(
+                    ContactsContract.DisplayPhoto.CONTENT_URI, 1));
+            missing = "opened";
+        } catch (FileNotFoundException e) {
+            missing = "FileNotFound";
+        }
+        ContentValues values = new ContentValues();
+        values.put(CallLog.Calls.NUMBER, "123");
+        Log.d(TAG, "providers projection=" + projected
+                + " types=" + cr.getType(ContactsContract.Contacts.CONTENT_URI) + ","
+                + cr.getType(ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, 5))
+                + "," + cr.getType(ContentUris.withAppendedId(CallLog.Calls.CONTENT_URI, 2)) + ","
+                + cr.getType(ContactsContract.CommonDataKinds.Phone.CONTENT_URI) + ","
+                + cr.getType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI) + ","
+                + cr.getType(Telephony.Sms.CONTENT_URI) + ","
+                + cr.getType(CalendarContract.Events.CONTENT_URI)
+                + " insert=" + cr.insert(CallLog.Calls.CONTENT_URI, values)
+                + " update=" + cr.update(UserDictionary.Words.CONTENT_URI, values, null, null)
+                + " delete=" + cr.delete(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, null, null)
+                + " bulk=" + cr.bulkInsert(ContactsContract.RawContacts.CONTENT_URI,
+                        new ContentValues[] {values})
+                + " file=" + missing + " unknown=" + cr.query(Uri.parse("content://nope/x"),
+                        null, null, null, null)
+                + " blockedOk=" + BlockedNumberContract.canCurrentUserBlockNumbers(this));
+    }
+
+    /** DocumentsContract's pure URI helpers. */
+    private void documents() {
+        Uri doc = DocumentsContract.buildDocumentUri("com.x.docs", "root:a b");
+        Uri tree = DocumentsContract.buildTreeDocumentUri("com.x.docs", "root:");
+        Uri inTree = DocumentsContract.buildDocumentUriUsingTree(tree, "root:c");
+        Uri search = DocumentsContract.buildSearchDocumentsUri("com.x.docs", "r", "q x");
+        String bad;
+        try {
+            DocumentsContract.getDocumentId(tree);
+            bad = "accepted";
+        } catch (IllegalArgumentException e) {
+            bad = "IllegalArgument";
+        }
+        Log.d(TAG, "documents doc=" + doc + " id=" + DocumentsContract.getDocumentId(doc)
+                + " tree=" + inTree + " treeId=" + DocumentsContract.getTreeDocumentId(inTree)
+                + "," + DocumentsContract.getDocumentId(inTree) + " isTree="
+                + DocumentsContract.isTreeUri(inTree) + "," + DocumentsContract.isTreeUri(doc)
+                + " children=" + DocumentsContract.buildChildDocumentsUri("com.x.docs", "d")
+                + " search=" + DocumentsContract.getSearchDocumentsQuery(search)
+                + " root=" + DocumentsContract.getRootId(DocumentsContract.buildRootUri("a", "r"))
+                + " isDocument=" + DocumentsContract.isDocumentUri(this, doc) + " bad=" + bad);
+    }
+
+    // ---- broadcasts ----
+
+    private void broadcasts() {
+        IntentFilter typed = new IntentFilter("T");
+        try {
+            typed.addDataType("text/*");
+        } catch (IntentFilter.MalformedMimeTypeException e) {
+            throw new RuntimeException(e);
+        }
+        Log.d(TAG, "filter text=" + (typed.match("T", "text/plain", null, null, null, TAG) >= 0)
+                + " image=" + typed.match("T", "image/png", null, null, null, TAG)
+                + " action=" + typed.match("U", "text/plain", null, null, null, TAG));
+
+        IntentFilter low = new IntentFilter("A");
+        IntentFilter high = new IntentFilter("A");
+        high.setPriority(10);
+        registerReceiver(mR1, low);
+        registerReceiver(mR2, high);
+        IntentFilter b = new IntentFilter("B");
+        b.setPriority(5);
+        registerReceiver(new Receiver("bHigh", true), b);
+        registerReceiver(new Receiver("bLow", false), new IntentFilter("B"));
+
+        sendBroadcast(new Intent("A"));
+        sendOrderedBroadcast(new Intent("A"), null, new Receiver("resultA", false), null, 5,
+                "0", null);
+        sendOrderedBroadcast(new Intent("B"), null, new Receiver("resultB", false), null, 7,
+                "x", null);
+        Log.d(TAG, "sent");
+        mHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                unregisterReceiver(mR1);
+                String twice;
+                try {
+                    unregisterReceiver(mR1);
+                    twice = "accepted";
+                } catch (IllegalArgumentException e) {
+                    twice = "IllegalArgument";
+                }
+                Log.d(TAG, "unregistered r1, again=" + twice);
+                sendBroadcast(new Intent("A"));
+                mHandler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        finish();
+                    }
+                }, 50);
+            }
+        }, 50);
+    }
+}

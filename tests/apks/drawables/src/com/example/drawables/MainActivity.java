@@ -32,8 +32,8 @@ import java.util.zip.ZipFile;
  * nine-patch, a tiled bitmap), draws them and the theme's default Button (default and
  * pressed) into a recording canvas, replays that to a PNG with {@link Debug#renderPng},
  * decodes the PNG back and logs pixel probes, and the same for a RenderNode drawn into another
- * list. Then times decoding, the drawable cache and bitmap replay, and finishes. Expects
- * density 2 (xhdpi).
+ * list. Then the resource-free graphics checks ({@link Canvases}), then times decoding, the
+ * drawable cache and bitmap replay, and finishes. Expects density 2 (xhdpi).
  */
 public class MainActivity extends Activity {
     static final String TAG = "Drawables";
@@ -50,6 +50,7 @@ public class MainActivity extends Activity {
                 try {
                     check();
                     checkRenderNode();
+                    Canvases.run();
                     time();
                 } catch (Exception e) {
                     Log.e(TAG, "failed", e);

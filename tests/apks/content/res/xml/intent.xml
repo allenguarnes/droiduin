@@ -3,8 +3,8 @@
 <intent xmlns:android="http://schemas.android.com/apk/res/android"
     android:action="android.intent.action.VIEW"
     android:data="https://example.org/x"
-    android:targetPackage="com.example.plumbing"
-    android:targetClass="com.example.plumbing.MainActivity">
+    android:targetPackage="com.example.content"
+    android:targetClass="com.example.content.MainActivity">
     <categories android:name="com.example.CAT" />
     <extra android:name="s" android:value="hi" />
     <extra android:name="n" android:value="3" />
