@@ -51,6 +51,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     private static final int FLAG_MASK_FOCUSABILITY = 0x60000;
     private static final int FLAG_DISALLOW_INTERCEPT = 0x80000;
     private static final int FLAG_SPLIT_MOTION_EVENTS = 0x200000;
+    private static final int FLAG_TOUCHSCREEN_BLOCKS_FOCUS = 0x4000000;
     private static final int FLAG_LAYOUT_SUPPRESSED = 0x40000000;
     protected static final int CLIP_TO_PADDING_MASK = FLAG_CLIP_TO_PADDING | FLAG_PADDING_NOT_NULL;
     private static final int ARRAY_INITIAL_CAPACITY = 12;
@@ -2129,7 +2130,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         throw new droiduin.NotImplemented("android.view.ViewGroup#getPersistentDrawingCache()");
     }
     public boolean getTouchscreenBlocksFocus() {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#getTouchscreenBlocksFocus()");
+        return (mGroupFlags & FLAG_TOUCHSCREEN_BLOCKS_FOCUS) != 0;
     }
     @Deprecated public boolean isAlwaysDrawnWithCacheEnabled() {
         throw new droiduin.NotImplemented("android.view.ViewGroup#isAlwaysDrawnWithCacheEnabled()");
@@ -2206,7 +2207,12 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         throw new droiduin.NotImplemented("android.view.ViewGroup#setStaticTransformationsEnabled(boolean)");
     }
     public void setTouchscreenBlocksFocus(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#setTouchscreenBlocksFocus(boolean)");
+        // Stored only: focus search does not consult it yet.
+        if (p0) {
+            mGroupFlags |= FLAG_TOUCHSCREEN_BLOCKS_FOCUS;
+        } else {
+            mGroupFlags &= ~FLAG_TOUCHSCREEN_BLOCKS_FOCUS;
+        }
     }
     public void setTransitionGroup(boolean p0) {
         throw new droiduin.NotImplemented("android.view.ViewGroup#setTransitionGroup(boolean)");

@@ -27,6 +27,9 @@ public final class PhoneWindow extends Window {
     public PhoneWindow(Context context) {
         super(context);
         mLayoutInflater = LayoutInflater.from(context);
+        if (context instanceof LayoutInflater.Factory2 activity) {
+            mLayoutInflater.setPrivateFactory(activity);
+        }
     }
 
     private void installDecor() {

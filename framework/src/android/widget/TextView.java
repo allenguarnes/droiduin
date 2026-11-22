@@ -1609,10 +1609,19 @@ public class TextView extends android.view.View implements android.view.ViewTree
         setText(mText);
     }
     public void setTextAppearance(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextAppearance(int)");
+        setTextAppearance(getContext(), p0);
     }
     @Deprecated public void setTextAppearance(android.content.Context p0, int p1) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextAppearance(android.content.Context,int)");
+        // Size and colors, as the constructor reads them from android:textAppearance.
+        final float oldSize = mTextSize;
+        TypedArray appearance = p0.obtainStyledAttributes(p1, APPEARANCE_ATTRS);
+        readTextAppearance(appearance, 0, 1, 2);
+        appearance.recycle();
+        updateTextColors();
+        if (mTextSize != oldSize) {
+            mPaintDirty = true;
+            textChanged();
+        }
     }
     public void setTextClassifier(android.view.textclassifier.TextClassifier p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setTextClassifier(android.view.textclassifier.TextClassifier)");

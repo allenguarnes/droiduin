@@ -56,6 +56,7 @@ public abstract class LayoutInflater {
     private final android.content.Context mContext;
     private boolean mFactorySet;
     private Factory mFactory;
+    private Factory2 mPrivateFactory;
     private Factory2 mFactory2;
     private Filter mFilter;
     private HashMap<String, Boolean> mFilterMap;
@@ -70,6 +71,7 @@ public abstract class LayoutInflater {
         mContext = newContext;
         mFactory = original.mFactory;
         mFactory2 = original.mFactory2;
+        mPrivateFactory = original.mPrivateFactory;
         setFilter(original.mFilter);
     }
 
@@ -442,7 +444,23 @@ public abstract class LayoutInflater {
         } else {
             view = null;
         }
+        if (view == null && mPrivateFactory != null) {
+            view = mPrivateFactory.onCreateView(parent, name, context, attrs);
+        }
         return view;
+    }
+
+    /**
+     * The factory consulted after the app's: the Activity, so it can create
+     * {@code <fragment>} views (AOSP @hide).
+     */
+    @droiduin.Internal
+    public void setPrivateFactory(Factory2 factory) {
+        if (mPrivateFactory == null) {
+            mPrivateFactory = factory;
+        } else {
+            mPrivateFactory = new FactoryMerger(factory, factory, mPrivateFactory, mPrivateFactory);
+        }
     }
 
     /** Inflates the children of {@code parent}, using the parent's context. */
