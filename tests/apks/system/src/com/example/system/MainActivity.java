@@ -114,6 +114,7 @@ public class MainActivity extends Activity {
         camera();
         storageStats();
         vmProperties();
+        os();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
@@ -286,6 +287,65 @@ public class MainActivity extends Activity {
         }
         Log.d(TAG, "camera same=" + (cameras == getSystemService(Context.CAMERA_SERVICE))
                 + " unknown=" + unknown);
+    }
+
+    /** System calls on the prefix (Android paths map to it), the environment, the process. */
+    private void os() {
+        try {
+            String dir = getFilesDir().getPath();
+            android.system.Os.setenv("SYSTEM_TEST", "1", true);
+            android.system.Os.setenv("SYSTEM_TEST", "2", false);
+            String env = android.system.Os.getenv("SYSTEM_TEST");
+            boolean listed = java.util.Arrays.asList(android.system.Os.environ())
+                    .contains("SYSTEM_TEST=1");
+            android.system.Os.unsetenv("SYSTEM_TEST");
+            java.io.File file = new java.io.File(dir, "os.txt");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
+                out.write(new byte[5]);
+            }
+            android.system.Os.mkdir(dir + "/osdir", 0700);
+            android.system.Os.symlink("os.txt", dir + "/os.link");
+            android.system.Os.rename(dir + "/os.link", dir + "/os.link2");
+            android.system.StructStat st = android.system.Os.stat(dir + "/os.link2");
+            android.system.StructStat lst = android.system.Os.lstat(dir + "/os.link2");
+            android.system.StructStat d = android.system.Os.stat(dir + "/osdir");
+            String link = android.system.Os.readlink(dir + "/os.link2");
+            android.system.Os.remove(dir + "/os.link2");
+            android.system.Os.remove(dir + "/osdir");
+            String missing;
+            try {
+                android.system.Os.stat(dir + "/missing");
+                missing = "found";
+            } catch (android.system.ErrnoException e) {
+                missing = e.errno + " " + e.getMessage();
+            }
+            android.system.StructUtsname uts = android.system.Os.uname();
+            Log.d(TAG, "os env=" + env + "," + listed + "," + android.system.Os.getenv("SYSTEM_TEST")
+                    + " path=" + (android.system.Os.getenv("PATH") != null)
+                    + " stat=" + st.st_size + "," + android.system.OsConstants.S_ISREG(st.st_mode)
+                    + "," + (st.st_uid == Process.myUid()) + "," + (st.st_mtime > 0)
+                    + " lstat=" + android.system.OsConstants.S_ISLNK(lst.st_mode)
+                    + " dir=" + android.system.OsConstants.S_ISDIR(d.st_mode) + ","
+                    + Integer.toOctalString(d.st_mode & 0777) + " link=" + link
+                    + " access=" + android.system.Os.access(file.getPath(),
+                            android.system.OsConstants.R_OK | android.system.OsConstants.W_OK)
+                    + " missing=" + missing);
+            Log.d(TAG, "os pid=" + (android.system.Os.getpid() == Process.myPid())
+                    + " uid=" + (android.system.Os.getuid() == Process.myUid())
+                    + " tid=" + (android.system.Os.gettid() == Process.myTid())
+                    + " page=" + android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE)
+                    + " cpus=" + (android.system.Os.sysconf(
+                            android.system.OsConstants._SC_NPROCESSORS_ONLN) > 0)
+                    + " uname=" + uts.sysname + "," + uts.machine + "," + !uts.release.isEmpty()
+                    + " errno=" + android.system.OsConstants.errnoName(
+                            android.system.OsConstants.EAGAIN)
+                    + " statfs=" + (new android.os.StatFs("/data").getTotalBytes() > 0) + ","
+                    + (new android.os.StatFs("/storage/emulated/0").getAvailableBytes() > 0)
+                    + " statvfs=" + (android.system.Os.statvfs("/data").f_bsize > 0));
+            file.delete();
+        } catch (Exception e) {
+            Log.d(TAG, "os " + e);
+        }
     }
 
     /** Storage stats: the prefix's volume, this app's APK and data directories. */
