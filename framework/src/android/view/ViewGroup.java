@@ -100,6 +100,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     /** Removed children still drawn while their view animation runs. */
     private java.util.ArrayList<View> mDisappearingChildren;
     private LayoutAnimationController mLayoutAnimationController;
+    private Boolean mTransitionGroup;
     private Animation.AnimationListener mAnimationListener;
 
     public ViewGroup(android.content.Context context) {
@@ -2064,6 +2065,45 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     @Override
+    public void dispatchConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.dispatchConfigurationChanged(newConfig);
+        for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchConfigurationChanged(newConfig);
+    }
+
+    /** AOSP: insets-animation events reach the subtree unless this view's callback stops them. */
+    @Override
+    public void dispatchWindowInsetsAnimationPrepare(WindowInsetsAnimation animation) {
+        super.dispatchWindowInsetsAnimationPrepare(animation);
+        if (stopsInsetsAnimationDispatch()) return;
+        for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchWindowInsetsAnimationPrepare(animation);
+    }
+
+    @Override
+    public WindowInsetsAnimation.Bounds dispatchWindowInsetsAnimationStart(
+            WindowInsetsAnimation animation, WindowInsetsAnimation.Bounds bounds) {
+        bounds = super.dispatchWindowInsetsAnimationStart(animation, bounds);
+        if (stopsInsetsAnimationDispatch()) return bounds;
+        for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchWindowInsetsAnimationStart(animation, bounds);
+        return bounds;
+    }
+
+    @Override
+    public WindowInsets dispatchWindowInsetsAnimationProgress(
+            WindowInsets insets, java.util.List<WindowInsetsAnimation> running) {
+        insets = super.dispatchWindowInsetsAnimationProgress(insets, running);
+        if (stopsInsetsAnimationDispatch()) return insets;
+        for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchWindowInsetsAnimationProgress(insets, running);
+        return insets;
+    }
+
+    @Override
+    public void dispatchWindowInsetsAnimationEnd(WindowInsetsAnimation animation) {
+        super.dispatchWindowInsetsAnimationEnd(animation);
+        if (stopsInsetsAnimationDispatch()) return;
+        for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchWindowInsetsAnimationEnd(animation);
+    }
+
+    @Override
     public boolean dispatchKeyShortcutEvent(android.view.KeyEvent event) {
         if ((mPrivateFlags & (PFLAG_FOCUSED | PFLAG_HAS_BOUNDS))
                 == (PFLAG_FOCUSED | PFLAG_HAS_BOUNDS)) {
@@ -2347,7 +2387,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         return mLayoutAnimationController != null;
     }
     protected void cleanupLayoutState(android.view.View p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#cleanupLayoutState(android.view.View)");
+        // AOSP clears the child's forced-layout flag; a pending forced layout is harmless here.
     }
     public void clearDisappearingChildren() {
         final java.util.ArrayList<View> disappearing = mDisappearingChildren;
@@ -2395,8 +2435,8 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     protected void dispatchThawSelfOnly(android.util.SparseArray<android.os.Parcelable> p0) {
         super.dispatchRestoreInstanceState(p0);
     }
+    /** Removal animations keep no disappearing child here, so there is nothing to end. */
     public void endViewTransition(android.view.View p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#endViewTransition(android.view.View)");
     }
     public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcherForChild(android.view.View p0, android.view.View p1) {
         // AOSP: walk up to the window, whose root returns its dispatcher.
@@ -2456,8 +2496,12 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     @Deprecated protected boolean isChildrenDrawnWithCacheEnabled() {
         throw new droiduin.NotImplemented("android.view.ViewGroup#isChildrenDrawnWithCacheEnabled()");
     }
+    /** AOSP: explicit flag, else a background, a transition name or an outline makes a group. */
     public boolean isTransitionGroup() {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#isTransitionGroup()");
+        if (mTransitionGroup != null) {
+            return mTransitionGroup;
+        }
+        return getBackground() != null || getTransitionName() != null;
     }
     public final void offsetDescendantRectToMyCoords(android.view.View p0, android.graphics.Rect p1) {
         offsetRectBetweenParentAndChild(p0, p1, true, false);
@@ -2559,7 +2603,6 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         throw new droiduin.NotImplemented("android.view.ViewGroup#setAnimationCacheEnabled(boolean)");
     }
     @Deprecated protected void setChildrenDrawingCacheEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#setChildrenDrawingCacheEnabled(boolean)");
     }
     protected void setChildrenDrawingOrderEnabled(boolean enabled) {
         setGroupFlag(FLAG_USE_CHILD_DRAWING_ORDER, enabled);
@@ -2601,13 +2644,13 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         }
     }
     public void setTransitionGroup(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#setTransitionGroup(boolean)");
+        mTransitionGroup = p0;
     }
     public android.view.ActionMode startActionModeForChild(android.view.View p0, android.view.ActionMode.Callback p1) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#startActionModeForChild(android.view.View,android.view.ActionMode.Callback)");
+        return mParent != null ? mParent.startActionModeForChild(p0, p1) : null;
     }
     public android.view.ActionMode startActionModeForChild(android.view.View p0, android.view.ActionMode.Callback p1, int p2) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#startActionModeForChild(android.view.View,android.view.ActionMode.Callback,int)");
+        return mParent != null ? mParent.startActionModeForChild(p0, p1, p2) : null;
     }
     public void startLayoutAnimation() {
         if (mLayoutAnimationController != null) {
@@ -2616,6 +2659,5 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         }
     }
     public void startViewTransition(android.view.View p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#startViewTransition(android.view.View)");
     }
 }

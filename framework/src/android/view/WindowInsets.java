@@ -213,7 +213,7 @@ public final class WindowInsets {
         }
         return copy(t, m, mSystemWindowInsetsConsumed, mStableInsetsConsumed);
     }
-    private static Insets shrink(Insets in, int left, int top, int right, int bottom) {
+    static Insets shrink(Insets in, int left, int top, int right, int bottom) {
         return Insets.of(Math.max(0, in.left - left), Math.max(0, in.top - top),
                 Math.max(0, in.right - right), Math.max(0, in.bottom - bottom));
     }
