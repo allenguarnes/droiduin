@@ -652,13 +652,44 @@ public class Resources {
         return array;
     }
     public java.io.InputStream openRawResource(int p0) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#openRawResource(int)");
+        final TypedValue value = obtainTempTypedValue();
+        try {
+            return openRawResource(p0, value);
+        } finally {
+            releaseTempTypedValue(value);
+        }
     }
     public java.io.InputStream openRawResource(int p0, android.util.TypedValue p1) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#openRawResource(int,android.util.TypedValue)");
+        String file = rawFile(p0, p1);
+        try {
+            return mAssets.openNonAsset(p1.assetCookie, file);
+        } catch (java.io.IOException e) {
+            throw new NotFoundException("File " + file + " from resource ID #0x"
+                    + Integer.toHexString(p0), e);
+        }
     }
     public android.content.res.AssetFileDescriptor openRawResourceFd(int p0) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#openRawResourceFd(int)");
+        final TypedValue value = obtainTempTypedValue();
+        try {
+            String file = rawFile(p0, value);
+            try {
+                return mAssets.openNonAssetFd(value.assetCookie, file);
+            } catch (java.io.IOException e) {
+                throw new NotFoundException("File " + file + " from resource ID #0x"
+                        + Integer.toHexString(p0), e);
+            }
+        } finally {
+            releaseTempTypedValue(value);
+        }
+    }
+
+    /** The APK path of file resource {@code id}, with its value in {@code value}. */
+    private String rawFile(int id, TypedValue value) throws NotFoundException {
+        getValue(id, value, true);
+        if (value.type != TypedValue.TYPE_STRING || value.string == null) {
+            throw notValid(id, value);
+        }
+        return value.string.toString();
     }
     public void parseBundleExtra(String p0, android.util.AttributeSet p1, android.os.Bundle p2) throws org.xmlpull.v1.XmlPullParserException {
         throw new droiduin.NotImplemented("android.content.res.Resources#parseBundleExtra(java.lang.String,android.util.AttributeSet,android.os.Bundle)");
