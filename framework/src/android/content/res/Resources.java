@@ -464,7 +464,18 @@ public class Resources {
         return mAssets.getResourceIdentifier(pkg + ":" + type + "/" + name);
     }
     public int[] getIntArray(int p0) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#getIntArray(int)");
+        final TypedArray a = obtainTypedArray(p0);
+        try {
+            final int[] out = new int[a.length()];
+            for (int i = 0; i < out.length; i++) {
+                final int type = a.getType(i);
+                out[i] = type >= TypedValue.TYPE_FIRST_INT && type <= TypedValue.TYPE_LAST_INT
+                        ? a.mData[i * TypedArray.STYLE_NUM_ENTRIES + TypedArray.STYLE_DATA] : 0;
+            }
+            return out;
+        } finally {
+            a.recycle();
+        }
     }
     public int getInteger(int p0) throws android.content.res.Resources.NotFoundException {
         final TypedValue value = obtainTempTypedValue();
@@ -523,7 +534,16 @@ public class Resources {
         return String.format(locale != null ? locale : java.util.Locale.getDefault(), raw, p1);
     }
     public String[] getStringArray(int p0) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#getStringArray(int)");
+        final TypedArray a = obtainTypedArray(p0);
+        try {
+            final String[] out = new String[a.length()];
+            for (int i = 0; i < out.length; i++) {
+                out[i] = a.getType(i) == TypedValue.TYPE_STRING ? a.getString(i) : null;
+            }
+            return out;
+        } finally {
+            a.recycle();
+        }
     }
     public static android.content.res.Resources getSystem() {
         throw new droiduin.NotImplemented("android.content.res.Resources#getSystem()");
@@ -559,7 +579,16 @@ public class Resources {
         return p1;
     }
     public CharSequence[] getTextArray(int p0) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#getTextArray(int)");
+        final TypedArray a = obtainTypedArray(p0);
+        try {
+            final CharSequence[] out = new CharSequence[a.length()];
+            for (int i = 0; i < out.length; i++) {
+                out[i] = a.getType(i) == TypedValue.TYPE_STRING ? a.getText(i) : null;
+            }
+            return out;
+        } finally {
+            a.recycle();
+        }
     }
     public void getValue(int p0, android.util.TypedValue p1, boolean p2) throws android.content.res.Resources.NotFoundException {
         if (!mAssets.getResourceValue(p0, p1, p2)) {
@@ -593,7 +622,14 @@ public class Resources {
         return array;
     }
     public android.content.res.TypedArray obtainTypedArray(int p0) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#obtainTypedArray(int)");
+        final int[] rows = mAssets.getResourceArray(p0);
+        if (rows == null) {
+            throw new NotFoundException("Array resource ID #0x" + Integer.toHexString(p0));
+        }
+        final TypedArray array = TypedArray.obtain(this, rows.length / TypedArray.STYLE_NUM_ENTRIES);
+        System.arraycopy(rows, 0, array.mData, 0, rows.length);
+        array.mIndices[0] = 0;
+        return array;
     }
     public java.io.InputStream openRawResource(int p0) throws android.content.res.Resources.NotFoundException {
         throw new droiduin.NotImplemented("android.content.res.Resources#openRawResource(int)");

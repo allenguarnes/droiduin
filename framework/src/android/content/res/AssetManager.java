@@ -164,6 +164,11 @@ public final class AssetManager implements java.lang.AutoCloseable {
         return nativeDecodeImage(handle(), cookie, fileName, inDensity, targetDensity, outInfo);
     }
 
+    /** Array resource {@code resId} as {@link TypedArray} rows; null if it is not a bag. */
+    int[] getResourceArray(int resId) {
+        return nativeGetResourceArray(handle(), resId);
+    }
+
     long newTheme() {
         return nativeThemeCreate(handle());
     }
@@ -246,6 +251,7 @@ public final class AssetManager implements java.lang.AutoCloseable {
     private static native String nativeGetPooledString(long ptr, int cookie, int index);
     private static native String nativeGetResourceName(long ptr, int resId, int part);
     private static native int nativeGetIdentifier(long ptr, String fullName);
+    private static native int[] nativeGetResourceArray(long ptr, int resId);
     private static native long nativeOpenXml(long ptr, int cookie, String fileName,
             int sourceResId) throws IOException;
     private static native long nativeDecodeImage(long ptr, int cookie, String fileName,

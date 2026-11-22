@@ -147,6 +147,26 @@ pub(crate) fn resolve_reference(tables: &Tables, v: &mut Selected) {
     }
 }
 
+/// The items of array resource `resid` (`<array>`, `<string-array>`,
+/// `<integer-array>`), references resolved, as `TypedArray` rows written to
+/// `out` (AOSP `AssetManager::GetResourceArray`). False when `resid` is not a bag.
+pub(crate) fn resource_array(tables: &Tables, resid: u32, out: &mut Vec<i32>) -> bool {
+    let Some(bag) = tables.bag(resid) else {
+        return false;
+    };
+    out.resize(bag.entries.len() * STYLE_NUM_ENTRIES, 0);
+    let (rows, _) = out.as_chunks_mut::<STYLE_NUM_ENTRIES>();
+    for (e, row) in bag.entries.iter().zip(rows) {
+        let mut v = Selected::from_bag(&bag, e);
+        resolve_reference(tables, &mut v);
+        if v.ty == Value::TYPE_REFERENCE && v.data == 0 {
+            v = Selected::NULL;
+        }
+        v.write(row, 0);
+    }
+    true
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ThemeEntry {
     ty: u8,

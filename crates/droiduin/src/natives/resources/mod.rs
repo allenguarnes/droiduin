@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use apk::{Config, PoolStr};
 use jni::objects::{JClass, JIntArray, JObjectArray, JString};
-use jni::sys::{jboolean, jint, jlong, jsize, jstring};
+use jni::sys::{jboolean, jint, jintArray, jlong, jsize, jstring};
 use jni::{JNIEnv, NativeMethod};
 
 use super::graphics::bitmap;
@@ -93,6 +93,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "(JLjava/lang/String;)I",
                 get_identifier
             ),
+            m!("nativeGetResourceArray", "(JI)[I", get_resource_array),
             m!("nativeOpenXml", "(JILjava/lang/String;I)J", open_xml),
             m!(
                 "nativeDecodeImage",
@@ -285,6 +286,24 @@ extern "system" fn get_resource_value(
         style::resolve_reference(&tables, &mut v);
     }
     write_value(&mut env, &out, &v)
+}
+
+/// Array resource `resid` as `TypedArray` rows, or null when it is not a bag.
+extern "system" fn get_resource_array(env: JNIEnv, _: JClass, h: jlong, resid: jint) -> jintArray {
+    // SAFETY: Java passes its live AssetManager handle.
+    let tables = unsafe { assets(h) }.tables();
+    let mut rows = Vec::new();
+    if !style::resource_array(&tables, resid as u32, &mut rows) {
+        return ptr::null_mut();
+    }
+    drop(tables);
+    let Ok(arr) = env.new_int_array(rows.len() as jsize) else {
+        return ptr::null_mut();
+    };
+    if env.set_int_array_region(&arr, 0, &rows).is_err() {
+        return ptr::null_mut();
+    }
+    arr.into_raw()
 }
 
 extern "system" fn get_pooled_string(
