@@ -65,7 +65,11 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return p0.dispatch(this, decor != null ? decor.getKeyDispatcherState() : null, this);
     }
     public boolean dispatchKeyShortcutEvent(android.view.KeyEvent p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#dispatchKeyShortcutEvent(android.view.KeyEvent)");
+        onUserInteraction();
+        if (getWindow().superDispatchKeyShortcutEvent(p0)) {
+            return true;
+        }
+        return onKeyShortcut(p0.getKeyCode(), p0);
     }
     public boolean dispatchPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent p0) {
         throw new droiduin.NotImplemented("android.app.Activity#dispatchPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent)");

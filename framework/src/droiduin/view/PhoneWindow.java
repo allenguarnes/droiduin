@@ -434,7 +434,7 @@ public final class PhoneWindow extends Window {
 
     @Override
     public boolean superDispatchKeyShortcutEvent(KeyEvent event) {
-        return false;
+        return mDecor != null && mDecor.superDispatchKeyShortcutEvent(event);
     }
 
     @Override

@@ -169,7 +169,8 @@ public class MiscActivity extends LoggingActivity {
 
     /**
      * setDefaultKeyMode: unhandled keys are dropped by default; in shortcut mode Ctrl+letter runs
-     * the options menu item with that shortcut; a bad mode is refused.
+     * the options menu item with that shortcut; a bad mode is refused. Key shortcut dispatch
+     * from the decor reaches the options menu in any mode.
      */
     private void keys() {
         // Ctrl+F: an alphabetic shortcut's default modifier is Ctrl.
@@ -191,8 +192,18 @@ public class MiscActivity extends LoggingActivity {
             bad = "IllegalArgument";
         }
         setDefaultKeyMode(DEFAULT_KEYS_DISABLE);
+        // A Ctrl chord the views leave goes through the decor to the Activity, then the
+        // options menu's shortcuts.
+        boolean decor = getWindow().getDecorView().dispatchKeyShortcutEvent(f);
+        boolean decorOther = getWindow().getDecorView().dispatchKeyShortcutEvent(g);
         log("keys disabled=" + disabled + " other=" + other + " shortcut=" + shortcut
-                + " bad=" + bad);
+                + " bad=" + bad + " decor=" + decor + "," + decorOther);
+    }
+
+    @Override
+    public boolean onKeyShortcut(int keyCode, android.view.KeyEvent event) {
+        log("onKeyShortcut " + keyCode);
+        return super.onKeyShortcut(keyCode, event);
     }
 
     @Override
