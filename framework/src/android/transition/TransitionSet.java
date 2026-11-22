@@ -1,0 +1,111 @@
+package android.transition;
+
+public class TransitionSet extends android.transition.Transition {
+    // Droiduin: recorded, never played (see Transition).
+    private java.util.ArrayList<Transition> mTransitions = new java.util.ArrayList<>();
+    private int mOrdering = ORDERING_TOGETHER;
+
+    public static final int ORDERING_SEQUENTIAL = 1;
+    public static final int ORDERING_TOGETHER = 0;
+    public TransitionSet() {
+    }
+    public TransitionSet(android.content.Context p0, android.util.AttributeSet p1) {
+        throw new droiduin.NotImplemented("android.transition.TransitionSet#<init>(android.content.Context,android.util.AttributeSet)");
+    }
+    public android.transition.TransitionSet addListener(android.transition.Transition.TransitionListener p0) {
+        return (TransitionSet) super.addListener(p0);
+    }
+    public android.transition.TransitionSet addTarget(android.view.View p0) {
+        return (TransitionSet) super.addTarget(p0);
+    }
+    public android.transition.TransitionSet addTarget(int p0) {
+        return (TransitionSet) super.addTarget(p0);
+    }
+    public android.transition.TransitionSet addTarget(String p0) {
+        return (TransitionSet) super.addTarget(p0);
+    }
+    public android.transition.TransitionSet addTarget(Class p0) {
+        return (TransitionSet) super.addTarget(p0);
+    }
+    public android.transition.TransitionSet addTransition(android.transition.Transition p0) {
+        if (p0 != null) {
+            mTransitions.add(p0);
+            if (getDuration() >= 0) {
+                p0.setDuration(getDuration());
+            }
+            if (getInterpolator() != null) {
+                p0.setInterpolator(getInterpolator());
+            }
+        }
+        return this;
+    }
+    public void captureEndValues(android.transition.TransitionValues p0) {
+        // Never captured.
+    }
+    public void captureStartValues(android.transition.TransitionValues p0) {
+        // Never captured.
+    }
+    public android.transition.TransitionSet clone() {
+        TransitionSet clone = (TransitionSet) super.clone();
+        clone.mTransitions = new java.util.ArrayList<>();
+        for (Transition t : mTransitions) {
+            clone.mTransitions.add(t.clone());
+        }
+        return clone;
+    }
+    public int getOrdering() {
+        return mOrdering;
+    }
+    public android.transition.Transition getTransitionAt(int p0) {
+        return p0 < 0 || p0 >= mTransitions.size() ? null : mTransitions.get(p0);
+    }
+    public int getTransitionCount() {
+        return mTransitions.size();
+    }
+    public android.transition.TransitionSet removeListener(android.transition.Transition.TransitionListener p0) {
+        return (TransitionSet) super.removeListener(p0);
+    }
+    public android.transition.TransitionSet removeTarget(int p0) {
+        return (TransitionSet) super.removeTarget(p0);
+    }
+    public android.transition.TransitionSet removeTarget(android.view.View p0) {
+        return (TransitionSet) super.removeTarget(p0);
+    }
+    public android.transition.TransitionSet removeTarget(Class p0) {
+        return (TransitionSet) super.removeTarget(p0);
+    }
+    public android.transition.TransitionSet removeTarget(String p0) {
+        return (TransitionSet) super.removeTarget(p0);
+    }
+    public android.transition.TransitionSet removeTransition(android.transition.Transition p0) {
+        mTransitions.remove(p0);
+        return this;
+    }
+    public android.transition.TransitionSet setDuration(long p0) {
+        super.setDuration(p0);
+        if (p0 >= 0) {
+            for (Transition t : mTransitions) {
+                t.setDuration(p0);
+            }
+        }
+        return this;
+    }
+    public android.transition.TransitionSet setInterpolator(android.animation.TimeInterpolator p0) {
+        super.setInterpolator(p0);
+        for (Transition t : mTransitions) {
+            t.setInterpolator(p0);
+        }
+        return this;
+    }
+    public android.transition.TransitionSet setOrdering(int p0) {
+        switch (p0) {
+            case ORDERING_SEQUENTIAL, ORDERING_TOGETHER -> mOrdering = p0;
+            default -> throw new android.util.AndroidRuntimeException(
+                    "Invalid parameter for TransitionSet ordering: " + p0);
+        }
+        return this;
+    }
+    public android.transition.TransitionSet setStartDelay(long p0) {
+        return (TransitionSet) super.setStartDelay(p0);
+    }
+}

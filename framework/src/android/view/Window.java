@@ -70,6 +70,17 @@ public abstract class Window {
         return view;
     }
 
+    // Activity and content transitions are stored, never played (one window per process,
+    // no activity switches); getters fall back as PhoneWindow's do.
+    /** Enter, exit, reenter, return, then the shared-element ones in the same order. */
+    private final android.transition.Transition[] mTransitions =
+            new android.transition.Transition[8];
+    private boolean mAllowEnterTransitionOverlap = true;
+    private boolean mAllowReturnTransitionOverlap = true;
+    private boolean mSharedElementsUseOverlay = true;
+    private long mBackgroundFadeDuration = -1;
+    private android.transition.TransitionManager mTransitionManager;
+
     public boolean requestFeature(int featureId) {
         final int flag = 1 << featureId;
         mFeatures |= flag;
@@ -120,10 +131,10 @@ public abstract class Window {
     public abstract void closeAllPanels();
     public abstract void closePanel(int p0);
     public boolean getAllowEnterTransitionOverlap() {
-        throw new droiduin.NotImplemented("android.view.Window#getAllowEnterTransitionOverlap()");
+        return mAllowEnterTransitionOverlap;
     }
     public boolean getAllowReturnTransitionOverlap() {
-        throw new droiduin.NotImplemented("android.view.Window#getAllowReturnTransitionOverlap()");
+        return mAllowReturnTransitionOverlap;
     }
     public final android.view.WindowManager.LayoutParams getAttributes() {
         throw new droiduin.NotImplemented("android.view.Window#getAttributes()");
@@ -146,10 +157,10 @@ public abstract class Window {
         throw new droiduin.NotImplemented("android.view.Window#getDesiredHdrHeadroom()");
     }
     public android.transition.Transition getEnterTransition() {
-        throw new droiduin.NotImplemented("android.view.Window#getEnterTransition()");
+        return mTransitions[0];
     }
     public android.transition.Transition getExitTransition() {
-        throw new droiduin.NotImplemented("android.view.Window#getExitTransition()");
+        return mTransitions[1];
     }
     public boolean getFrameRateBoostOnTouchEnabled() {
         throw new droiduin.NotImplemented("android.view.Window#getFrameRateBoostOnTouchEnabled()");
@@ -169,38 +180,38 @@ public abstract class Window {
         throw new droiduin.NotImplemented("android.view.Window#getOnBackInvokedDispatcher()");
     }
     public android.transition.Transition getReenterTransition() {
-        throw new droiduin.NotImplemented("android.view.Window#getReenterTransition()");
+        return mTransitions[2] != null ? mTransitions[2] : getExitTransition();
     }
     public android.transition.Transition getReturnTransition() {
-        throw new droiduin.NotImplemented("android.view.Window#getReturnTransition()");
+        return mTransitions[3] != null ? mTransitions[3] : getEnterTransition();
     }
     public android.view.AttachedSurfaceControl getRootSurfaceControl() {
         throw new droiduin.NotImplemented("android.view.Window#getRootSurfaceControl()");
     }
     public android.transition.Transition getSharedElementEnterTransition() {
-        throw new droiduin.NotImplemented("android.view.Window#getSharedElementEnterTransition()");
+        return mTransitions[4];
     }
     public android.transition.Transition getSharedElementExitTransition() {
-        throw new droiduin.NotImplemented("android.view.Window#getSharedElementExitTransition()");
+        return mTransitions[5];
     }
     public android.transition.Transition getSharedElementReenterTransition() {
-        throw new droiduin.NotImplemented("android.view.Window#getSharedElementReenterTransition()");
+        return mTransitions[6] != null ? mTransitions[6] : getSharedElementExitTransition();
     }
     public android.transition.Transition getSharedElementReturnTransition() {
-        throw new droiduin.NotImplemented("android.view.Window#getSharedElementReturnTransition()");
+        return mTransitions[7] != null ? mTransitions[7] : getSharedElementEnterTransition();
     }
     public boolean getSharedElementsUseOverlay() {
-        throw new droiduin.NotImplemented("android.view.Window#getSharedElementsUseOverlay()");
+        return mSharedElementsUseOverlay;
     }
     @Deprecated public abstract int getStatusBarColor();
     public java.util.List<android.graphics.Rect> getSystemGestureExclusionRects() {
         throw new droiduin.NotImplemented("android.view.Window#getSystemGestureExclusionRects()");
     }
     public long getTransitionBackgroundFadeDuration() {
-        throw new droiduin.NotImplemented("android.view.Window#getTransitionBackgroundFadeDuration()");
+        return mBackgroundFadeDuration < 0 ? 300 : mBackgroundFadeDuration;
     }
     public android.transition.TransitionManager getTransitionManager() {
-        throw new droiduin.NotImplemented("android.view.Window#getTransitionManager()");
+        return mTransitionManager;
     }
     public abstract int getVolumeControlStream();
     public android.view.WindowManager getWindowManager() {
@@ -255,10 +266,10 @@ public abstract class Window {
     public abstract void restoreHierarchyState(android.os.Bundle p0);
     public abstract android.os.Bundle saveHierarchyState();
     public void setAllowEnterTransitionOverlap(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setAllowEnterTransitionOverlap(boolean)");
+        mAllowEnterTransitionOverlap = p0;
     }
     public void setAllowReturnTransitionOverlap(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setAllowReturnTransitionOverlap(boolean)");
+        mAllowReturnTransitionOverlap = p0;
     }
     public void setAttributes(android.view.WindowManager.LayoutParams p0) {
         throw new droiduin.NotImplemented("android.view.Window#setAttributes(android.view.WindowManager.LayoutParams)");
@@ -301,10 +312,10 @@ public abstract class Window {
         throw new droiduin.NotImplemented("android.view.Window#setElevation(float)");
     }
     public void setEnterTransition(android.transition.Transition p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setEnterTransition(android.transition.Transition)");
+        mTransitions[0] = p0;
     }
     public void setExitTransition(android.transition.Transition p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setExitTransition(android.transition.Transition)");
+        mTransitions[1] = p0;
     }
     public abstract void setFeatureDrawable(int p0, android.graphics.drawable.Drawable p1);
     public abstract void setFeatureDrawableAlpha(int p0, int p1);
@@ -352,29 +363,29 @@ public abstract class Window {
         throw new droiduin.NotImplemented("android.view.Window#setPreferMinimalPostProcessing(boolean)");
     }
     public void setReenterTransition(android.transition.Transition p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setReenterTransition(android.transition.Transition)");
+        mTransitions[2] = p0;
     }
     public abstract void setResizingCaptionDrawable(android.graphics.drawable.Drawable p0);
     public final void setRestrictedCaptionAreaListener(android.view.Window.OnRestrictedCaptionAreaChangedListener p0) {
         throw new droiduin.NotImplemented("android.view.Window#setRestrictedCaptionAreaListener(android.view.Window.OnRestrictedCaptionAreaChangedListener)");
     }
     public void setReturnTransition(android.transition.Transition p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setReturnTransition(android.transition.Transition)");
+        mTransitions[3] = p0;
     }
     public void setSharedElementEnterTransition(android.transition.Transition p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setSharedElementEnterTransition(android.transition.Transition)");
+        mTransitions[4] = p0;
     }
     public void setSharedElementExitTransition(android.transition.Transition p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setSharedElementExitTransition(android.transition.Transition)");
+        mTransitions[5] = p0;
     }
     public void setSharedElementReenterTransition(android.transition.Transition p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setSharedElementReenterTransition(android.transition.Transition)");
+        mTransitions[6] = p0;
     }
     public void setSharedElementReturnTransition(android.transition.Transition p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setSharedElementReturnTransition(android.transition.Transition)");
+        mTransitions[7] = p0;
     }
     public void setSharedElementsUseOverlay(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setSharedElementsUseOverlay(boolean)");
+        mSharedElementsUseOverlay = p0;
     }
     @Deprecated public abstract void setStatusBarColor(int p0);
     @Deprecated public void setStatusBarContrastEnforced(boolean p0) {
@@ -389,10 +400,13 @@ public abstract class Window {
     public abstract void setTitle(CharSequence p0);
     @Deprecated public abstract void setTitleColor(int p0);
     public void setTransitionBackgroundFadeDuration(long p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setTransitionBackgroundFadeDuration(long)");
+        if (p0 < 0) {
+            throw new IllegalArgumentException("negative durations are not allowed");
+        }
+        mBackgroundFadeDuration = p0;
     }
     public void setTransitionManager(android.transition.TransitionManager p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setTransitionManager(android.transition.TransitionManager)");
+        mTransitionManager = p0;
     }
     public void setType(int p0) {
         throw new droiduin.NotImplemented("android.view.Window#setType(int)");

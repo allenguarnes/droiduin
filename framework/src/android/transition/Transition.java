@@ -1,0 +1,207 @@
+package android.transition;
+
+public abstract class Transition implements java.lang.Cloneable {
+    // Droiduin: transitions are recorded, never played. Views change at once (as when a
+    // transition is skipped on Android), so listeners are kept but never called.
+    private long mDuration = -1;
+    private long mStartDelay = -1;
+    private android.animation.TimeInterpolator mInterpolator;
+    private final String mName = getClass().getName();
+    private java.util.ArrayList<Integer> mTargetIds = new java.util.ArrayList<>();
+    private java.util.ArrayList<String> mTargetNames;
+    private java.util.ArrayList<Class> mTargetTypes;
+    private java.util.ArrayList<android.view.View> mTargets = new java.util.ArrayList<>();
+    private java.util.ArrayList<TransitionListener> mListeners;
+    private EpicenterCallback mEpicenterCallback;
+    private PathMotion mPathMotion;
+    private TransitionPropagation mPropagation;
+
+    private static <E> java.util.ArrayList<E> add(java.util.ArrayList<E> list, E e) {
+        if (list == null) {
+            list = new java.util.ArrayList<>();
+        }
+        list.add(e);
+        return list;
+    }
+
+    public static final int MATCH_ID = 3;
+    public static final int MATCH_INSTANCE = 1;
+    public static final int MATCH_ITEM_ID = 4;
+    public static final int MATCH_NAME = 2;
+    public Transition() {
+    }
+    public Transition(android.content.Context p0, android.util.AttributeSet p1) {
+        throw new droiduin.NotImplemented("android.transition.Transition#<init>(android.content.Context,android.util.AttributeSet)");
+    }
+    public android.transition.Transition addListener(android.transition.Transition.TransitionListener p0) {
+        mListeners = add(mListeners, p0);
+        return this;
+    }
+    public android.transition.Transition addTarget(int p0) {
+        if (p0 != 0) {
+            mTargetIds.add(p0);
+        }
+        return this;
+    }
+    public android.transition.Transition addTarget(String p0) {
+        mTargetNames = add(mTargetNames, p0);
+        return this;
+    }
+    public android.transition.Transition addTarget(Class p0) {
+        mTargetTypes = add(mTargetTypes, p0);
+        return this;
+    }
+    public android.transition.Transition addTarget(android.view.View p0) {
+        mTargets.add(p0);
+        return this;
+    }
+    public boolean canRemoveViews() {
+        return false;
+    }
+    public abstract void captureEndValues(android.transition.TransitionValues p0);
+    public abstract void captureStartValues(android.transition.TransitionValues p0);
+    public android.transition.Transition clone() {
+        try {
+            Transition clone = (Transition) super.clone();
+            clone.mTargetIds = new java.util.ArrayList<>(mTargetIds);
+            clone.mTargets = new java.util.ArrayList<>(mTargets);
+            clone.mTargetNames = mTargetNames != null ? new java.util.ArrayList<>(mTargetNames) : null;
+            clone.mTargetTypes = mTargetTypes != null ? new java.util.ArrayList<>(mTargetTypes) : null;
+            clone.mListeners = mListeners != null ? new java.util.ArrayList<>(mListeners) : null;
+            return clone;
+        } catch (CloneNotSupportedException e) {
+            throw new AssertionError(e);
+        }
+    }
+    public android.animation.Animator createAnimator(android.view.ViewGroup p0, android.transition.TransitionValues p1, android.transition.TransitionValues p2) {
+        return null;
+    }
+    public android.transition.Transition excludeChildren(int p0, boolean p1) {
+        return this;
+    }
+    public android.transition.Transition excludeChildren(android.view.View p0, boolean p1) {
+        return this;
+    }
+    public android.transition.Transition excludeChildren(Class p0, boolean p1) {
+        return this;
+    }
+    public android.transition.Transition excludeTarget(int p0, boolean p1) {
+        return this;
+    }
+    public android.transition.Transition excludeTarget(String p0, boolean p1) {
+        return this;
+    }
+    public android.transition.Transition excludeTarget(android.view.View p0, boolean p1) {
+        return this;
+    }
+    public android.transition.Transition excludeTarget(Class p0, boolean p1) {
+        return this;
+    }
+    public long getDuration() {
+        return mDuration;
+    }
+    public android.graphics.Rect getEpicenter() {
+        return mEpicenterCallback != null ? mEpicenterCallback.onGetEpicenter(this) : null;
+    }
+    public android.transition.Transition.EpicenterCallback getEpicenterCallback() {
+        return mEpicenterCallback;
+    }
+    public android.animation.TimeInterpolator getInterpolator() {
+        return mInterpolator;
+    }
+    public String getName() {
+        return mName;
+    }
+    public android.transition.PathMotion getPathMotion() {
+        return mPathMotion;
+    }
+    public android.transition.TransitionPropagation getPropagation() {
+        return mPropagation;
+    }
+    public long getStartDelay() {
+        return mStartDelay;
+    }
+    public java.util.List<java.lang.Integer> getTargetIds() {
+        return mTargetIds;
+    }
+    public java.util.List<java.lang.String> getTargetNames() {
+        return mTargetNames;
+    }
+    public java.util.List<java.lang.Class> getTargetTypes() {
+        return mTargetTypes;
+    }
+    public java.util.List<android.view.View> getTargets() {
+        return mTargets;
+    }
+    public String[] getTransitionProperties() {
+        return null;
+    }
+    public android.transition.TransitionValues getTransitionValues(android.view.View p0, boolean p1) {
+        return null;
+    }
+    public boolean isTransitionRequired(android.transition.TransitionValues p0, android.transition.TransitionValues p1) {
+        throw new droiduin.NotImplemented("android.transition.Transition#isTransitionRequired(android.transition.TransitionValues,android.transition.TransitionValues)");
+    }
+    public android.transition.Transition removeListener(android.transition.Transition.TransitionListener p0) {
+        if (mListeners != null) {
+            mListeners.remove(p0);
+        }
+        return this;
+    }
+    public android.transition.Transition removeTarget(int p0) {
+        mTargetIds.remove((Integer) p0);
+        return this;
+    }
+    public android.transition.Transition removeTarget(String p0) {
+        if (mTargetNames != null) {
+            mTargetNames.remove(p0);
+        }
+        return this;
+    }
+    public android.transition.Transition removeTarget(android.view.View p0) {
+        mTargets.remove(p0);
+        return this;
+    }
+    public android.transition.Transition removeTarget(Class p0) {
+        if (mTargetTypes != null) {
+            mTargetTypes.remove(p0);
+        }
+        return this;
+    }
+    public android.transition.Transition setDuration(long p0) {
+        mDuration = p0;
+        return this;
+    }
+    public void setEpicenterCallback(android.transition.Transition.EpicenterCallback p0) {
+        mEpicenterCallback = p0;
+    }
+    public android.transition.Transition setInterpolator(android.animation.TimeInterpolator p0) {
+        mInterpolator = p0;
+        return this;
+    }
+    public void setMatchOrder(int... p0) {
+        // Matching is never run.
+    }
+    public void setPathMotion(android.transition.PathMotion p0) {
+        mPathMotion = p0;
+    }
+    public void setPropagation(android.transition.TransitionPropagation p0) {
+        mPropagation = p0;
+    }
+    public android.transition.Transition setStartDelay(long p0) {
+        mStartDelay = p0;
+        return this;
+    }
+    public abstract static class EpicenterCallback {
+        public EpicenterCallback() {
+        }
+        public abstract android.graphics.Rect onGetEpicenter(android.transition.Transition p0);
+    }
+    public static interface TransitionListener {
+        public void onTransitionCancel(android.transition.Transition p0);
+        public void onTransitionEnd(android.transition.Transition p0);
+        public void onTransitionPause(android.transition.Transition p0);
+        public void onTransitionResume(android.transition.Transition p0);
+        public void onTransitionStart(android.transition.Transition p0);
+    }
+}
