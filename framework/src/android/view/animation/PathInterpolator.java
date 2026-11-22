@@ -23,7 +23,6 @@ import android.content.res.Resources.Theme;
 import android.content.res.TypedArray;
 import android.graphics.Path;
 import android.util.AttributeSet;
-import android.util.PathParser;
 import android.view.InflateException;
 
 
@@ -108,7 +107,9 @@ public class PathInterpolator extends BaseInterpolator {
         // will be all coming from pathData.
         if (a.hasValue(4)) {
             String pathData = a.getString(4);
-            Path path = PathParser.createPathFromPathData(pathData);
+            // Needs android.util.PathParser (vector drawable support), not in this tree yet.
+            Path path = droiduin.NotImplemented.fail(
+                    "android.view.animation.PathInterpolator: android:pathData");
             if (path == null) {
                 throw new InflateException("The path is null, which is created"
                         + " from " + pathData);
