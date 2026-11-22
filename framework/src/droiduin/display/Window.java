@@ -340,6 +340,13 @@ public final class Window extends Surface implements FrameSink {
         }
     }
 
+    /** As {@link #requestActivation()}, with a token another client handed over. */
+    public void requestActivation(String token) {
+        if (mId >= 0 && !mFocused) {
+            Bridge.activate(mId, token);
+        }
+    }
+
     /**
      * Makes {@code root} this window's content: it draws through this window, which drives
      * its frames and delivers input to it. {@code finish} runs when the window is closed. A

@@ -440,6 +440,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 set_title as *mut c_void,
             ),
             native("nActivate", "(I)V", activate as *mut c_void),
+            native(
+                "nActivateWith",
+                "(ILjava/lang/String;)V",
+                activate_with as *mut c_void,
+            ),
             native("nOutput", "(I)[I", output as *mut c_void),
             native("nPoll", "(I)V", poll as *mut c_void),
             native("nSubmit", "(IJ)Z", submit as *mut c_void),
@@ -592,6 +597,17 @@ extern "system" fn set_title(mut env: JNIEnv, _: JClass, id: jint, title: JStrin
 extern "system" fn activate(_: JNIEnv, _: JClass, id: jint) {
     with_display(|d| {
         d.activate(id as u32);
+        Ok(())
+    });
+}
+
+extern "system" fn activate_with(mut env: JNIEnv, _: JClass, id: jint, token: JString) {
+    let Ok(token) = env.get_string(&token) else {
+        return;
+    };
+    let token = String::from(token);
+    with_display(|d| {
+        d.activate_with(id as u32, token);
         Ok(())
     });
 }

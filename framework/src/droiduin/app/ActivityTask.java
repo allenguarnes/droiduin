@@ -172,9 +172,13 @@ public final class ActivityTask {
             android.util.Log.i("ActivityTask", "activation token " + token);
         }
         if (mWindow != null) {
-            // ponytail: the window asks with a token for its latest input serial; requesting
-            // with the desktop's token needs a token-taking Window.requestActivation.
-            mWindow.requestActivation();
+            // A handed-over token (later launch, notification action) beats one for our own
+            // latest input serial, which compositors may refuse while another app has focus.
+            if (token != null) {
+                mWindow.requestActivation(token);
+            } else {
+                mWindow.requestActivation();
+            }
         }
     }
 

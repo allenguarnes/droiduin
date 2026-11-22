@@ -41,6 +41,18 @@ impl Display {
     }
 }
 
+impl Display {
+    /// Asks for focus for `id` with `token`, a token another client handed over (a later
+    /// launch of the app, or the notification server's `ActivationToken`).
+    pub fn activate_with(&mut self, id: WindowId, token: String) {
+        let s = &self.state;
+        if let (Some(activation), Some(w)) = (&s.activation, s.win(id)) {
+            activation.activate::<State>(w.shell.wl_surface(), token);
+            eprintln!("I/droiduin: window {id}: activated with a handed-over token");
+        }
+    }
+}
+
 impl State {
     /// Spends the launcher's token on `id` once it is mapped (its first frame callback).
     pub(super) fn activate_at_startup(&mut self, id: WindowId) {

@@ -66,6 +66,11 @@ final class Bridge {
         nActivate(id);
     }
 
+    /** Asks the compositor to focus toplevel {@code id} with a handed-over activation token. */
+    static void activate(int id, String token) {
+        nActivateWith(id, token);
+    }
+
     /**
      * The modes of the output window {@code id} is on: the current mode's index, then width,
      * height and refresh rate (mHz) per mode; null without a display or output.
@@ -344,6 +349,8 @@ final class Bridge {
     private static native void nSetTitle(int id, String title);
 
     private static native void nActivate(int id);
+
+    private static native void nActivateWith(int id, String token);
 
     private static native int[] nOutput(int id);
 
