@@ -80,7 +80,7 @@ public class MiscActivity extends LoggingActivity {
     /**
      * Window modes (never multi-window or picture-in-picture), app start records (none kept,
      * listeners accepted), a notification's bubble metadata (stored) and fragment lifecycle
-     * callbacks.
+     * callbacks; startActivityIfNeeded for itself (not started).
      */
     private void modes() {
         android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
@@ -137,7 +137,9 @@ public class MiscActivity extends LoggingActivity {
                 + " bubble=" + n.getBubbleMetadata().getShortcutId() + ","
                 + n.getBubbleMetadata().getDesiredHeight() + ","
                 + n.getBubbleMetadata().getAutoExpandBubble() + ","
-                + n.getBubbleMetadata().isNotificationSuppressed() + " noTarget=" + noTarget);
+                + n.getBubbleMetadata().isNotificationSuppressed() + " noTarget=" + noTarget
+                + " ifNeeded=" + startActivityIfNeeded(
+                        new android.content.Intent(this, MiscActivity.class), 1));
     }
 
     /** Calls the panel callbacks as the window does; the options menu has one item. */

@@ -194,7 +194,7 @@ onOptionsMenuClosed 1
 transitions bad=IllegalArgument
 orientation manifest=0 requested=7
 fragments attached created resumed:headless
-modes multi=false pip=false starts=0 bubble=chat,300,true,false noTarget=NullPointer
+modes multi=false pip=false starts=0 bubble=chat,300,true,false noTarget=NullPointer ifNeeded=false
 onPause
 onStop
 onDestroy'
