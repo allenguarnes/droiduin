@@ -121,6 +121,7 @@ public class MainActivity extends Activity {
         labels();
         urlQuery();
         cursorWindowSize();
+        Signatures.log(this);
     }
 
     /** ComponentName, Intent (extras through the Bundle) and ActivityInfo through a Parcel. */

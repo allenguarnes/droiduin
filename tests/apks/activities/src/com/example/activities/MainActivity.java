@@ -7,7 +7,8 @@ import android.net.Uri;
 /**
  * The script, one step per resume: start Second for a result; start Third implicitly; after
  * Third's CLEAR_TOP comes back here, check resolution and a missing activity, then start
- * Second to go Back from; finally press Back here, which ends the app.
+ * Second to go Back from; finally press Back here, which ends the app. In the misc phase,
+ * Main starts Misc, then finishes and starts Second (a trampoline); Second then finishes.
  */
 public class MainActivity extends LoggingActivity {
     @Override
@@ -36,7 +37,9 @@ public class MainActivity extends LoggingActivity {
             if (step == 1) {
                 startActivity(new Intent(this, MiscActivity.class));
             } else {
-                pressBack();
+                // A trampoline finishing first: the stack empties while Second's start waits.
+                finish();
+                startActivity(new Intent(this, SecondActivity.class).putExtra("q", "trampoline"));
             }
             return;
         }

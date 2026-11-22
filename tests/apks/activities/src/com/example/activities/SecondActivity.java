@@ -2,7 +2,10 @@ package com.example.activities;
 
 import android.content.Intent;
 
-/** "result": answers and finishes; "clear": goes back to Main with CLEAR_TOP; "back": Back. */
+/**
+ * "result": answers and finishes; "clear": goes back to Main with CLEAR_TOP; "back": Back;
+ * "trampoline" (started by a finishing Main): finishes, which ends the app.
+ */
 public class SecondActivity extends LoggingActivity {
     @Override
     int color() {
@@ -26,6 +29,9 @@ public class SecondActivity extends LoggingActivity {
                             .putExtra("q", "cleared"));
                 } else if ("back".equals(q)) {
                     pressBack();
+                } else if ("trampoline".equals(q)) {
+                    log("trampoline");
+                    finish();
                 }
             }
         });

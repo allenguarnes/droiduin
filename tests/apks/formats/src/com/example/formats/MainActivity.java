@@ -40,6 +40,10 @@ public class MainActivity extends Activity {
         urlQuery();
         base64();
         attributeSet();
+        Log.d(TAG, Icu.compact());
+        Log.d(TAG, Icu.numbers());
+        Log.d(TAG, Icu.locales());
+        Log.d(TAG, Icu.dates());
         finish();
     }
 

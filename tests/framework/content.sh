@@ -1,7 +1,8 @@
 #!/bin/sh
-# End-to-end content plumbing test: builds the content test APK, runs it with `droiduin run` in
-# a fresh prefix, and checks its log: default SharedPreferences and preference XML defaults,
-# an Android-written preference file (read back, rewritten byte for byte),
+# End-to-end content plumbing test: builds the content test APK (signed with a test key),
+# installs it with `droiduin install` into a fresh prefix, runs the package, and checks its
+# log: default SharedPreferences and preference XML defaults, an Android-written preference
+# file (read back, rewritten byte for byte),
 # array resources, plurals (CLDR categories per locale, fallback to other), external storage,
 # StatFs, the system feature list, persisted URI permissions (accepted, not listed) inside the prefix, app private files
 # (openFileOutput/Input, modes, getDir, databases), the window service and
@@ -16,7 +17,9 @@
 # files never found), DocumentsContract URI helpers, Parcel round trips (ComponentName, Intent
 # with extras, ActivityInfo), PackageItemInfo labels and icons, UrlQuerySanitizer, CursorWindow's
 # hidden sCursorWindowSize raised by reflection, IntentFilter matching and in-process
-# broadcasts (normal, ordered with priorities, abort, result receivers, unregister).
+# broadcasts (normal, ordered with priorities, abort, result receivers, unregister), and the
+# app's own signatures as stored at install (GET_SIGNATURES, signingInfo, checkSignatures,
+# hasSigningCertificate; the certificate's SHA-256 is the test key's).
 # Add checks here for: providers, resolvers, intents, permissions, resources, assets, files
 # and storage, broadcasts. Synchronous lines log from onCreate in order; the permission result
 # is posted and starts the broadcasts, so keep new synchronous checks in onCreate.
@@ -32,8 +35,15 @@ cargo build -q
 root=target/framework-tests/content
 apk=tests/apks/content/build/content.apk
 rm -rf "$root"
+DROIDUIN_ROOT=$root XDG_DATA_HOME=$root/xdg target/debug/droiduin install \
+    --framework target/framework "$apk" > /dev/null 2>&1 || {
+    echo "FAIL: droiduin install failed" >&2
+    exit 1
+}
+cert=$(keytool -exportcert -keystore target/test-keys/content.p12 -storepass droiduin \
+    -alias content 2>/dev/null | sha256sum | cut -d' ' -f1)
 log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
-    -J-Ddroiduin.headless=1 "$apk" 2>&1) || {
+    -J-Ddroiduin.headless=1 com.example.content 2>&1) || {
     echo "FAIL: droiduin run exited nonzero:" >&2
     echo "$log" >&2
     exit 1
@@ -67,6 +77,7 @@ D/Content: parcels cn=true null=null intent=true act.X x://y/z [cat.A] flags=100
 D/Content: labels app=Content activity=Content bare=com.example.content icon=true,true logo=null
 D/Content: urlQuery a=2 b=two_words c=_b_ skip=true set=[a, b, c, skip] first=1 u=___ reg=<x>,false unescape=a b/c%zz
 D/Content: cursorWindow before=false after=true
+D/Content: signatures n=1 sha256='"$cert"' copy=true chars=true,true none=true scheme=3 multiple=false past=false signers=true history=true keys=1 check=0,-4,0 has=true,true,false,false
 D/Content: permissions result 42 [android.permission.CAMERA, android.permission.RECORD_AUDIO] [0, -1] onMain=true
 D/Content: filter text=true image=-1 action=-3
 D/Content: sent

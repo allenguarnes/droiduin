@@ -75,6 +75,15 @@ public class DateFormat {
     // ponytail: JDK CLDR skeleton matching, not ICU's DateTimePatternGenerator: no field
     // adjustment beyond CLDR's availableFormats; port ICU's generator if apps need exact parity.
     public static String getBestDateTimePattern(Locale locale, String skeleton) {
+        return getCompatibleEnglishPattern(locale, bestIcuPattern(locale, skeleton));
+    }
+
+    /**
+     * {@link #getBestDateTimePattern} as ICU's {@code DateTimePatternGenerator} returns it,
+     * without Android's English space compatibility (for {@code android.icu.text.DateFormat}).
+     */
+    @droiduin.Internal
+    public static String bestIcuPattern(Locale locale, String skeleton) {
         final String order = "GyQMwEdBhHjCmsvz";
         final int[] counts = new int[order.length()];
         for (int i = 0; i < skeleton.length(); i++) {
@@ -108,9 +117,8 @@ public class DateFormat {
                     : f == 'w' ? counts[i] : Math.min(counts[i], max));
         }
         final String pattern = localizedPattern(template.toString(), locale);
-        return getCompatibleEnglishPattern(locale, adjustFieldWidths(pattern,
-                counts[order.indexOf('y')], counts[order.indexOf('M')],
-                counts[order.indexOf('E')]));
+        return adjustFieldWidths(pattern, counts[order.indexOf('y')],
+                counts[order.indexOf('M')], counts[order.indexOf('E')]);
     }
 
     /** JDK skeleton matches by locale tag and template; filled under {@link #sPatterns}. */

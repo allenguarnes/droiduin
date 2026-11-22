@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Green, clipped from the left by the level. -->
+<clip xmlns:android="http://schemas.android.com/apk/res/android"
+    android:clipOrientation="horizontal" android:gravity="left">
+    <color android:color="#FF00FF00" />
+</clip>
