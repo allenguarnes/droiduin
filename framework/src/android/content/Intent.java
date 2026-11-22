@@ -2,8 +2,9 @@ package android.content;
 
 /**
  * A description of an operation to perform. Holds action, data, type, package, component,
- * categories, flags and extras (a {@link android.os.Bundle}, kept in process). Parceling,
- * selectors, clip data and URI forms throw {@link droiduin.NotImplemented}.
+ * categories, flags, extras (a {@link android.os.Bundle}, kept in process), identifier,
+ * selector, clip data and source bounds. Parceling and URI forms throw
+ * {@link droiduin.NotImplemented}.
  */
 public class Intent implements java.lang.Cloneable, android.os.Parcelable {
     public static final String ACTION_AIRPLANE_MODE_CHANGED = "android.intent.action.AIRPLANE_MODE";
@@ -359,6 +360,14 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         mPackage = o.mPackage;
         mComponent = o.mComponent;
         mFlags = o.mFlags;
+        mIdentifier = o.mIdentifier;
+        mClipData = o.mClipData;
+        if (o.mSelector != null) {
+            mSelector = new Intent(o.mSelector);
+        }
+        if (o.mSourceBounds != null) {
+            mSourceBounds = new android.graphics.Rect(o.mSourceBounds);
+        }
         if (o.mCategories != null) {
             mCategories = new java.util.LinkedHashSet<>(o.mCategories);
         }
@@ -416,8 +425,64 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
     public int describeContents() {
         return 0;
     }
-    public int fillIn(android.content.Intent p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#fillIn(android.content.Intent,int)");
+    /** AOSP {@code Intent.fillIn} (without the URI-permission and creator-token bookkeeping). */
+    public int fillIn(android.content.Intent other, int flags) {
+        int changes = 0;
+        if (other.mAction != null && (mAction == null || (flags & FILL_IN_ACTION) != 0)) {
+            mAction = other.mAction;
+            changes |= FILL_IN_ACTION;
+        }
+        if ((other.mData != null || other.mType != null)
+                && ((mData == null && mType == null) || (flags & FILL_IN_DATA) != 0)) {
+            mData = other.mData;
+            mType = other.mType;
+            changes |= FILL_IN_DATA;
+        }
+        if (other.mIdentifier != null
+                && (mIdentifier == null || (flags & FILL_IN_IDENTIFIER) != 0)) {
+            mIdentifier = other.mIdentifier;
+            changes |= FILL_IN_IDENTIFIER;
+        }
+        if (other.mCategories != null
+                && (mCategories == null || (flags & FILL_IN_CATEGORIES) != 0)) {
+            mCategories = new java.util.LinkedHashSet<>(other.mCategories);
+            changes |= FILL_IN_CATEGORIES;
+        }
+        if (other.mPackage != null && (mPackage == null || (flags & FILL_IN_PACKAGE) != 0)
+                && mSelector == null) {
+            mPackage = other.mPackage;
+            changes |= FILL_IN_PACKAGE;
+        }
+        // The selector and the component are only taken when explicitly allowed, so a sender
+        // cannot redirect the intent somewhere its creator did not intend.
+        if (other.mSelector != null && (flags & FILL_IN_SELECTOR) != 0 && mPackage == null) {
+            mSelector = new Intent(other.mSelector);
+            changes |= FILL_IN_SELECTOR;
+        }
+        if (other.mClipData != null
+                && (mClipData == null || (flags & FILL_IN_CLIP_DATA) != 0)) {
+            mClipData = other.mClipData;
+            changes |= FILL_IN_CLIP_DATA;
+        }
+        if (other.mComponent != null && (flags & FILL_IN_COMPONENT) != 0) {
+            mComponent = other.mComponent;
+            changes |= FILL_IN_COMPONENT;
+        }
+        mFlags |= other.mFlags;
+        if (other.mSourceBounds != null
+                && (mSourceBounds == null || (flags & FILL_IN_SOURCE_BOUNDS) != 0)) {
+            mSourceBounds = new android.graphics.Rect(other.mSourceBounds);
+            changes |= FILL_IN_SOURCE_BOUNDS;
+        }
+        // Extras merge; this intent's own values win.
+        if (other.mExtras != null) {
+            android.os.Bundle merged = new android.os.Bundle(other.mExtras);
+            if (mExtras != null) {
+                merged.putAll(mExtras);
+            }
+            mExtras = merged;
+        }
+        return changes;
     }
     public boolean filterEquals(android.content.Intent p0) {
         return p0 != null && java.util.Objects.equals(mAction, p0.mAction)
@@ -467,7 +532,7 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         return mExtras == null ? null : mExtras.getCharSequence(p0);
     }
     public android.content.ClipData getClipData() {
-        throw new droiduin.NotImplemented("android.content.Intent#getClipData()");
+        return mClipData;
     }
     public android.content.ComponentName getComponent() {
         return mComponent;
@@ -545,7 +610,7 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         return mData != null ? mData.getScheme() : null;
     }
     public android.content.Intent getSelector() {
-        throw new droiduin.NotImplemented("android.content.Intent#getSelector()");
+        return mSelector;
     }
     @Deprecated public java.io.Serializable getSerializableExtra(String p0) {
         return mExtras == null ? null : mExtras.getSerializable(p0);
@@ -560,7 +625,7 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         return mExtras == null ? p1 : mExtras.getShort(p0, p1);
     }
     public android.graphics.Rect getSourceBounds() {
-        throw new droiduin.NotImplemented("android.content.Intent#getSourceBounds()");
+        return mSourceBounds;
     }
     public String[] getStringArrayExtra(String p0) {
         return mExtras == null ? null : mExtras.getStringArray(p0);
@@ -912,8 +977,8 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         mComponent = new ComponentName(packageName, className);
         return this;
     }
-    public void setClipData(android.content.ClipData p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#setClipData(android.content.ClipData)");
+    public void setClipData(android.content.ClipData clip) {
+        mClipData = clip;
     }
     public android.content.Intent setComponent(android.content.ComponentName component) {
         mComponent = component;
@@ -949,14 +1014,23 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         return this;
     }
     public android.content.Intent setPackage(String packageName) {
+        if (packageName != null && mSelector != null) {
+            throw new IllegalArgumentException("Can't set package name when selector is already set");
+        }
         mPackage = packageName;
         return this;
     }
-    public void setSelector(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#setSelector(android.content.Intent)");
+    public void setSelector(android.content.Intent selector) {
+        if (selector == this) {
+            throw new IllegalArgumentException("Intent being set as a selector of itself");
+        }
+        if (selector != null && mPackage != null) {
+            throw new IllegalArgumentException("Can't set selector when package name is already set");
+        }
+        mSelector = selector;
     }
-    public void setSourceBounds(android.graphics.Rect p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#setSourceBounds(android.graphics.Rect)");
+    public void setSourceBounds(android.graphics.Rect r) {
+        mSourceBounds = r != null ? new android.graphics.Rect(r) : null;
     }
     public android.content.Intent setType(String type) {
         mData = null;
@@ -1010,6 +1084,9 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
     private java.util.Set<String> mCategories;
     private android.os.Bundle mExtras;
     private String mIdentifier;
+    private Intent mSelector;
+    private android.content.ClipData mClipData;
+    private android.graphics.Rect mSourceBounds;
 
     private android.os.Bundle extras() {
         if (mExtras == null) {

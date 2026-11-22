@@ -177,6 +177,7 @@ public class MainActivity extends Activity {
         assets();
         permissions();
         users();
+        fillIn();
         sax();
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
@@ -584,6 +585,50 @@ public class MainActivity extends Activity {
                 + " unlocked=" + um.isUserUnlocked() + " profiles=" + um.getUserProfiles()
                 + " managed=" + um.isManagedProfile() + " name=" + um.getUserName());
         pi.cancel();
+    }
+
+    // ---- Intent.fillIn ----
+
+    private void fillIn() {
+        Intent fill = new Intent("act", Uri.parse("x:/y"));
+        fill.addCategory("C");
+        fill.setPackage("p");
+        fill.setComponent(new ComponentName("p", "p.A"));
+        fill.setIdentifier("id");
+        fill.setSourceBounds(new Rect(1, 2, 3, 4));
+        fill.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        fill.putExtra("k", "fill");
+        fill.putExtra("f", 1);
+
+        Intent empty = new Intent();
+        empty.putExtra("k", "own");
+        int plain = empty.fillIn(fill, 0);
+        Intent own = new Intent("own", Uri.parse("own:/z"));
+        int forced = own.fillIn(fill, Intent.FILL_IN_ACTION | Intent.FILL_IN_COMPONENT);
+
+        Intent withSelector = new Intent();
+        withSelector.setSelector(new Intent("sel"));
+        Intent hasPackage = new Intent().setPackage("q");
+        int blocked = hasPackage.fillIn(withSelector, Intent.FILL_IN_SELECTOR);
+        Intent target = new Intent();
+        int selector = target.fillIn(withSelector, Intent.FILL_IN_SELECTOR);
+        String conflict;
+        try {
+            target.setPackage("q");
+            conflict = "accepted";
+        } catch (IllegalArgumentException e) {
+            conflict = "IllegalArgument";
+        }
+        Log.d(TAG, "fillIn plain=" + plain + " " + empty.getAction() + " " + empty.getData()
+                + " " + empty.getCategories() + " pkg=" + empty.getPackage()
+                + " cmp=" + empty.getComponent() + " id=" + empty.getIdentifier()
+                + " bounds=" + empty.getSourceBounds().toShortString()
+                + " flags=" + Integer.toHexString(empty.getFlags())
+                + " k=" + empty.getStringExtra("k") + " f=" + empty.getIntExtra("f", 0)
+                + " forced=" + forced + " " + own.getAction() + " " + own.getData()
+                + " cmp=" + own.getComponent().flattenToShortString()
+                + " blocked=" + blocked + " selector=" + selector + " "
+                + target.getSelector().getAction() + " setPackage=" + conflict);
     }
 
     // ---- SAX through XmlPull ----

@@ -18,9 +18,9 @@
 # unregister).
 # dynamic shortcuts (ShortcutManager), a framework AsyncTaskLoader through the Activity's
 # LoaderManager (loads off the main thread, delivers on it; restart, destroy), the user
-# (UserHandle, UserManager, calling/creator handles), SAX through org.xmlpull.v1.sax2.Driver
-# (prefix mappings, entities, CDATA), AsyncTask (pre-execute, progress and result on the main
-# thread in order; cancel while running), IntentFilter
+# (UserHandle, UserManager, calling/creator handles), Intent.fillIn flags, SAX through
+# org.xmlpull.v1.sax2.Driver (prefix mappings, entities, CDATA), AsyncTask (pre-execute,
+# progress and result on the main thread in order; cancel while running), IntentFilter
 # matching, and in-process broadcasts (normal, ordered with priorities, abort, result
 # receivers, unregister).
 set -eu
@@ -66,6 +66,7 @@ D/Plumbing: permissions camera=0 contacts=0 audio=-1 pm=0,-1 calling=-1 callingO
 D/Plumbing: permissions requested
 D/Plumbing: permissions result 42 [android.permission.CAMERA, android.permission.RECORD_AUDIO] [0, -1] onMain=true
 D/Plumbing: users me=UserHandle{0} hidden=0,0 parcel=true forUid=true binder=true creator=true service=true unlocked=true profiles=[UserHandle{0}] managed=false name=Owner
+D/Plumbing: fillIn plain=311 act x:/y [C] pkg=p cmp=null id=id bounds=[1,2][3,4] flags=10000000 k=own f=1 forced=317 act own:/z cmp=p/.A blocked=0 selector=64 sel setPackage=IllegalArgument
 D/Plumbing: sax pm(p=urn:p) <|root> <urn:p|p:item n=1> [a&<b>] </p:item> <|item> </item> </root> /pm(p) end
 D/Plumbing: loader 1 finished first@background onMain=true started=true
 D/Plumbing: loader 1 finished second@background onMain=true started=true

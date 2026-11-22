@@ -6,8 +6,8 @@ package android.app;
  * kind, request code and intent ({@link Intent#filterEquals}) return the same PendingIntent,
  * subject to {@code FLAG_NO_CREATE}, {@code FLAG_CANCEL_CURRENT} and
  * {@code FLAG_UPDATE_CURRENT}. Sending starts the activities or service, or sends the
- * broadcast, through the app's context. A fill-in intent sets the action, data and type when
- * missing and adds its extras (a subset of {@code Intent.fillIn}).
+ * broadcast, through the app's context. A fill-in intent goes through
+ * {@link android.content.Intent#fillIn} with this PendingIntent's flags, as on Android.
  */
 public final class PendingIntent implements android.os.Parcelable {
     public static final android.os.Parcelable.Creator<android.app.PendingIntent> CREATOR = null;
@@ -127,7 +127,7 @@ public final class PendingIntent implements android.os.Parcelable {
         }
         final android.content.Intent intent = intents[intents.length - 1];
         if (p2 != null && !isImmutable()) {
-            fillIn(intent, p2);
+            intent.fillIn(p2, mFlags);
         }
         final int code = p1;
         final OnFinished finished = p3;
@@ -230,20 +230,6 @@ public final class PendingIntent implements android.os.Parcelable {
             PendingIntent created = new PendingIntent(kind, requestCode, copies, flags, app);
             sAll.add(created);
             return created;
-        }
-    }
-
-    /** The fill-in subset this class supports: missing action, data and type; extras added. */
-    private static void fillIn(android.content.Intent intent, android.content.Intent fill) {
-        if (intent.getAction() == null && fill.getAction() != null) {
-            intent.setAction(fill.getAction());
-        }
-        if (intent.getData() == null && intent.getType() == null
-                && (fill.getData() != null || fill.getType() != null)) {
-            intent.setDataAndType(fill.getData(), fill.getType());
-        }
-        if (fill.getExtras() != null) {
-            intent.putExtras(fill.getExtras());
         }
     }
 
