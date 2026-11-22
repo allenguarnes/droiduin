@@ -149,7 +149,9 @@ fn read_loop(mut rx: Receiver) {
     loop {
         let request = match rx.recv(Request::decode) {
             Ok(Some(r)) => r,
+            // The app is gone (an exit may reset the socket rather than close it).
             Ok(None) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
             Err(e) => {
                 eprintln!("webview: bad message from the app: {e}");
                 break;
