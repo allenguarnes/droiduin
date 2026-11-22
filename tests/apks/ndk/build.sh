@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds build/ndk.apk with SDK build-tools and clang (no Gradle, no NDK needed): an
-# Activity whose natives live in lib/x86_64/libndktest.so. Without an NDK there are no
+# Activity whose natives live in lib/x86_64/libndktest.so, an android.app.NativeActivity of
+# lib/x86_64/libnativeactivity.so, and its Vulkan variant (libnativevulkan.so). Without an NDK there are no
 # bionic headers or libraries, so jni/ndktest.cpp declares what it uses and links against
 # empty stand-ins with bionic's sonames (libc.so, liblog.so, libandroid.so); the runtime's
 # shim provides them. libc++_shared.so comes from $LIBCXX_SHARED, else an installed NDK,
@@ -47,6 +48,20 @@ clang --target=x86_64-linux-android24 -fPIC -c -fno-emulated-tls -mtls-dialect=g
 $cc -nostdlib++ -O1 -fexceptions -fno-emulated-tls -o "$out/apk/lib/x86_64/libndktest.so" \
     jni/ndktest.cpp "$out/tlsdesc.o" -L"$out/stubs" -lc -llog -landroid -ljnigraphics -lEGL \
     -lGLESv2 -lOpenSLES "$out/apk/lib/x86_64/libc++_shared.so"
+# The NativeActivities' libraries (android.app.lib_name): the glue with the EGL renderer,
+# and with the Vulkan one when the host has Vulkan headers ($VULKAN_INCLUDE, default
+# /usr/include; they are platform-independent), against freestanding C headers.
+$cc -O1 -o "$out/apk/lib/x86_64/libnativeactivity.so" jni/native_app.c jni/gles_app.c \
+    -L"$out/stubs" -lc -llog -landroid -lEGL -lGLESv2
+vkinc=${VULKAN_INCLUDE:-/usr/include}
+if [ -f "$vkinc/vulkan/vulkan_core.h" ]; then
+    mkdir -p "$out/vkinc"
+    ln -s "$vkinc/vulkan" "$vkinc/vk_video" "$out/vkinc/"
+    $cc -x c /dev/null -Wl,-soname,libvulkan.so -o "$out/stubs/libvulkan.so"
+    $cc -O1 -ffreestanding -nostdinc -isystem "$(clang -print-resource-dir)/include" \
+        -isystem "$out/vkinc" -o "$out/apk/lib/x86_64/libnativevulkan.so" jni/native_app.c \
+        jni/vulkan_app.c -L"$out/stubs" -lc -llog -landroid -lvulkan
+fi
 # A bionic executable packaged as a library, as apps ship helper programs.
 clang --target=x86_64-linux-android24 -fuse-ld=lld -fPIE -pie -nostdlib -O1 \
     -o "$out/apk/lib/x86_64/libndkexec.so" jni/ndkexec.c -L"$out/stubs" -lc
