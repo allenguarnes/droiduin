@@ -177,7 +177,8 @@ public class MainActivity extends Activity {
                 + " config=" + createConfigurationContext(new Configuration()).isUiContext()
                 + " app=" + app.isUiContext()
                 + " window=" + app.createWindowContext(2038, null).isUiContext()
-                + " display=" + app.createDisplayContext(getDisplay()).isUiContext());
+                + " display=" + app.createDisplayContext(getDisplay()).isUiContext()
+                + " device=" + getDeviceId() + "," + app.getDeviceId());
     }
 
     /**

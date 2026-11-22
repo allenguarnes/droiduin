@@ -70,7 +70,7 @@ D/System: sensors same=true all=0 accel=null,null register=false flush=false dyn
 D/System: battery same=true capacity=true status=true charging=true unsupported=-2147483648,null remaining=-1
 D/System: appOps same=true usage=0 camera=0 contacts=1 alert=3 pip=0 other=1 started=0 active=true,false watch=+- op=android:camera,null unknown=IllegalArgument
 D/System: usageStats same=true events=false,false type=0 stats=0 bucket=10 inactive=false
-D/System: uiContext activity=true wrapper=true config=true app=false window=true display=false
+D/System: uiContext activity=true wrapper=true config=true app=false window=true display=false device=0,0
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true
 D/System: loader 1 finished second@background onMain=true started=true

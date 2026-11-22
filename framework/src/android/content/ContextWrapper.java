@@ -209,6 +209,9 @@ public class ContextWrapper extends android.content.Context {
     public boolean isDeviceProtectedStorage() {
         return mBase.isDeviceProtectedStorage();
     }
+    public int getDeviceId() {
+        return mBase.getDeviceId();
+    }
     public boolean isUiContext() {
         return mBase != null && mBase.isUiContext();
     }

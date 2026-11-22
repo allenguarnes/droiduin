@@ -367,6 +367,12 @@ public final class ContextImpl extends Context {
         return c;
     }
 
+    /** The one (default) device: no virtual devices here. */
+    @Override
+    public int getDeviceId() {
+        return DEVICE_ID_DEFAULT;
+    }
+
     @Override
     public boolean isUiContext() {
         return mUiContext;
