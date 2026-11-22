@@ -16,6 +16,8 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
+import android.content.res.AssetFileDescriptor;
+import android.content.res.AssetManager;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
@@ -25,6 +27,9 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
 import android.graphics.Region;
+import android.graphics.Typeface;
+import android.graphics.fonts.Font;
+import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Environment;
@@ -41,10 +46,16 @@ import android.util.Log;
 import android.util.Xml;
 import android.view.ContextThemeWrapper;
 import android.view.Gravity;
+import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.TextView;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -148,6 +159,7 @@ public class MainActivity extends Activity {
         jobs();
         services();
         shortcuts();
+        assets();
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
 
@@ -228,6 +240,113 @@ public class MainActivity extends Activity {
                     Log.d(TAG, "loader " + loader.getId() + " reset");
                 }
             };
+
+    // ---- assets, raw resources, fonts ----
+
+    private static String text(InputStream in) throws IOException {
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4];
+            for (int n; (n = in.read(buf)) > 0;) {
+                out.write(buf, 0, n);
+            }
+            return out.toString("UTF-8").trim();
+        } finally {
+            in.close();
+        }
+    }
+
+    private static int width(TextView tv) {
+        tv.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        return tv.getMeasuredWidth();
+    }
+
+    private void assets() {
+        try {
+            final AssetManager am = getAssets();
+            List<String> root = new ArrayList<>(Arrays.asList(am.list("")));
+            int system = Resources.getSystem().getAssets().list("").length;
+            root.removeAll(Arrays.asList(Resources.getSystem().getAssets().list("")));
+            Log.d(TAG, "assets same=" + (am == getResources().getAssets()) + " root=" + root
+                    + " system=" + (system > 0) + " dir=" + Arrays.toString(am.list("dir/"))
+                    + " nested=" + Arrays.toString(am.list("dir/nested"))
+                    + " missing=" + am.list("missing").length);
+
+            InputStream in = am.open("greeting.txt");
+            int avail = in.available();
+            in.mark(0);
+            long skipped = in.skip(6);
+            String rest = text(in);
+            final String[] background = new String[1];
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        background[0] = text(am.open("dir/nested/deep.txt"));
+                    } catch (IOException e) {
+                        background[0] = e.toString();
+                    }
+                }
+            });
+            t.start();
+            t.join();
+            in = am.open("greeting.txt", AssetManager.ACCESS_BUFFER);
+            in.mark(0);
+            in.read();
+            in.reset();
+            String missing;
+            try {
+                am.open("missing.txt");
+                missing = "opened";
+            } catch (FileNotFoundException e) {
+                missing = "FileNotFound";
+            }
+            Log.d(TAG, "assets open=" + text(in) + " avail=" + avail + " skip=" + skipped
+                    + " rest=" + rest + " thread=" + background[0] + " missing=" + missing);
+
+            AssetFileDescriptor fd = am.openFd("stored.bin");
+            String fdLine = "assets fd len=" + fd.getLength() + " offset=" + (fd.getStartOffset() > 0)
+                    + " text=" + text(fd.createInputStream());
+            try {
+                am.openFd("packed.txt");
+                fdLine += " compressed=opened";
+            } catch (FileNotFoundException e) {
+                fdLine += " compressed=" + e.getMessage();
+            }
+            Log.d(TAG, fdLine);
+
+            Uri byName = Uri.parse("android.resource://" + getPackageName() + "/raw/raw_note");
+            Uri byId = Uri.parse("android.resource://" + getPackageName() + "/" + R.raw.raw_note);
+            Log.d(TAG, "raw " + text(getResources().openRawResource(R.raw.raw_note))
+                    + " name=" + text(getContentResolver().openInputStream(byName))
+                    + " id=" + text(getContentResolver().openInputStream(byId)));
+
+            Typeface mono = Typeface.createFromAsset(am, "fonts/mono.ttf");
+            TextView tv = new TextView(this);
+            tv.setText("iiiiiiii");
+            int roboto = width(tv);
+            tv.setTypeface(mono);
+            int monoWidth = width(tv);
+            Typeface bold = Typeface.create(mono, Typeface.BOLD);
+            String notFound;
+            try {
+                Typeface.createFromAsset(am, "fonts/missing.ttf");
+                notFound = "created";
+            } catch (RuntimeException e) {
+                notFound = e.getMessage();
+            }
+            Font font = new Font.Builder(am, "fonts/mono.ttf").build();
+            Log.d(TAG, "fonts wider=" + (monoWidth > roboto) + " cached="
+                    + (mono == Typeface.createFromAsset(am, "fonts/mono.ttf"))
+                    + " family=" + mono.getSystemFontFamilyName() + " weight=" + mono.getWeight()
+                    + " bold=" + bold.isBold() + "," + (bold != mono)
+                    + " builder=" + new Typeface.Builder(am, "fonts/mono.ttf").setWeight(700)
+                            .build().getWeight()
+                    + " font=" + font.getStyle().getWeight() + " missing=" + notFound);
+        } catch (IOException | InterruptedException e) {
+            throw new RuntimeException(e);
+        }
+    }
 
     // ---- shortcuts ----
 

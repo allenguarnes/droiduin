@@ -7,8 +7,11 @@
 # inert Wi-Fi service, device-protected storage, PackageManager flags, Intent.parseIntent,
 # dynamic shortcuts (ShortcutManager), a framework AsyncTaskLoader through the Activity's
 # LoaderManager (loads off the main thread, delivers on it; restart, destroy), IntentFilter
-# matching, and in-process broadcasts (normal, ordered with priorities, abort, result
-# receivers, unregister).
+# matching, assets (merged listing, streams, a pool thread, openFd on a stored entry and the
+# compressed-entry error), raw resources (openRawResource, android.resource URIs), a font
+# asset (createFromAsset measured in a TextView against Roboto, cached, styled, Font.Builder),
+# and in-process broadcasts (normal, ordered with priorities, abort, result receivers,
+# unregister).
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -42,6 +45,11 @@ D/Plumbing: wifi enabled=false state=1 scans=0 scan=false ssid=<unknown ssid> 5g
 D/Plumbing: protected true base=false sameDir=true flags=5,3
 D/Plumbing: intent android.intent.action.VIEW https://example.org/x [com.example.CAT] .MainActivity s=hi n=3 b=true
 D/Plumbing: shortcuts [a:3d, b:1d, c:2d] pkg=true label=Label a action=android.intent.action.VIEW noAction=IllegalArgument afterRemove=2 cleared=0 max=15 pin=false same=true
+D/Plumbing: assets same=true root=[dir, fonts, greeting.txt, packed.txt, stored.bin] system=true dir=[nested] nested=[deep.txt] missing=0
+D/Plumbing: assets open=hello assets avail=13 skip=6 rest=assets thread=deep missing=FileNotFound
+D/Plumbing: assets fd len=12 offset=true text=stored-bytes compressed=This file can not be opened as a file descriptor; it is probably compressed
+D/Plumbing: raw raw note name=raw note id=raw note
+D/Plumbing: fonts wider=true cached=true family=null weight=400 bold=true,true builder=700 font=400 missing=Font asset not found fonts/missing.ttf
 D/Plumbing: loader 1 finished first@background onMain=true started=true
 D/Plumbing: loader 1 finished second@background onMain=true started=true
 D/Plumbing: loader 1 reset
