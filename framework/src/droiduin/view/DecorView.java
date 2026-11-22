@@ -12,7 +12,8 @@ import android.widget.FrameLayout;
  * The root view of an Activity window (AOSP {@code DecorView}). Touch, generic motion and
  * key events go first to the window callback (the Activity), which hands them back to the
  * tree through {@link PhoneWindow}'s {@code superDispatch*} methods. Attach and focus changes are reported to the
- * callback too. There is no action bar or system bar area: the content view fills it. Legacy
+ * callback too, and context menus of views in it open through the window. There is no
+ * system bar area. Legacy
  * system UI visibility flags are mirrored into the window's insets controller (light bars as
  * appearance, fullscreen/hide-navigation as hidden types), as AOSP's ViewRootImpl does. A
  * floating window measured {@code AT_MOST} (a wrapped dialog) is at least the theme's

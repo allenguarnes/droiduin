@@ -14,13 +14,16 @@ import android.widget.FrameLayout;
 /**
  * An Activity's or dialog's window (AOSP {@code PhoneWindow}): a {@link DecorView} whose
  * background is the theme's {@code windowBackground} and whose content goes in a
- * {@code FrameLayout} ({@code android.R.id.content}). Activity windows have no action bar,
- * title or system bar decorations, and only color window backgrounds. Floating windows
+ * {@code FrameLayout} ({@code android.R.id.content}). Activity windows on themes with
+ * {@code windowActionBar} (and no {@code windowNoTitle}) get an action bar above the content
+ * ({@link ToolbarActionBar}), which then owns the options menu; they have no system bar
+ * decorations and only color window backgrounds. Floating windows
  * (themes with {@code windowIsFloating}, i.e. dialogs) wrap their content, honor
  * {@code windowMinWidthMajor}/{@code Minor} and {@code windowCloseOnTouchOutside}, load
  * drawable backgrounds, and show the title above the content ({@code dialog_title_material})
- * unless {@code FEATURE_NO_TITLE} or {@code windowNoTitle}. The options panel opens as a
- * popup menu at the window's top end. Desktop windows have no system bars: the bar colors,
+ * unless {@code FEATURE_NO_TITLE} or {@code windowNoTitle}. Without an action bar the options
+ * panel opens as a popup menu at the window's top end. Context menus open as popups at the
+ * pointer. Desktop windows have no system bars: the bar colors,
  * divider, contrast flags and the {@link WindowInsetsController} appearance, behavior and
  * hidden types are stored and reported (theme defaults from {@code statusBarColor},
  * {@code navigationBarColor}, {@code navigationBarDividerColor}, {@code windowLightStatusBar},
@@ -43,6 +46,8 @@ public final class PhoneWindow extends Window {
     private CharSequence mTitle;
     private com.android.internal.view.menu.MenuPopupHelper mOptionsPanel;
     private com.android.internal.view.menu.ContextMenuBuilder mContextMenu;
+    /** The decor's action bar (themes with {@code windowActionBar}), else null. */
+    private ToolbarActionBar mActionBar;
     private com.android.internal.view.menu.MenuPopupHelper mContextMenuHelper;
     private int mStatusBarColor;
     private int mNavigationBarColor;
@@ -80,6 +85,20 @@ public final class PhoneWindow extends Window {
                 requestFeature(FEATURE_NO_TITLE);
             }
         }
+        if (!mIsFloating) {
+            // AOSP generateLayout: no title wins over the action bar.
+            if (theme.resolveAttribute(android.R.attr.windowNoTitle, tv, true) && tv.data != 0) {
+                requestFeature(FEATURE_NO_TITLE);
+            } else if (!hasFeature(FEATURE_NO_TITLE)
+                    && theme.resolveAttribute(android.R.attr.windowActionBar, tv, true)
+                    && tv.data != 0) {
+                requestFeature(FEATURE_ACTION_BAR);
+                if (theme.resolveAttribute(android.R.attr.windowActionBarOverlay, tv, true)
+                        && tv.data != 0) {
+                    requestFeature(FEATURE_ACTION_BAR_OVERLAY);
+                }
+            }
+        }
         if (theme.resolveAttribute(android.R.attr.windowCloseOnTouchOutside, tv, true)) {
             setCloseOnTouchOutsideIfNotSet(tv.data != 0);
         }
@@ -104,11 +123,98 @@ public final class PhoneWindow extends Window {
         } else {
             FrameLayout content = new FrameLayout(context);
             content.setId(android.R.id.content);
-            decor.addView(content, new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            if (!mIsFloating && hasFeature(FEATURE_ACTION_BAR)) {
+                installActionBar(decor, content);
+            } else {
+                decor.addView(content, new ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
             mContentParent = content;
         }
         mDecor = decor;
+    }
+
+    /**
+     * The decor's action bar (AOSP {@code screen_toolbar.xml}): a {@link android.widget.Toolbar}
+     * styled by {@code actionBarStyle} in the {@code actionBarTheme} overlay, {@code height}
+     * (else {@code actionBarSize}) tall, above the content, or over it for
+     * {@code windowActionBarOverlay}.
+     */
+    private void installActionBar(DecorView decor, FrameLayout content) {
+        final Context context = getContext();
+        final TypedValue tv = new TypedValue();
+        Context barContext = context;
+        if (context.getTheme().resolveAttribute(android.R.attr.actionBarTheme, tv, true)
+                && tv.resourceId != 0) {
+            barContext = new android.view.ContextThemeWrapper(context, tv.resourceId);
+        }
+        final android.widget.Toolbar bar = new android.widget.Toolbar(barContext, null,
+                android.R.attr.actionBarStyle);
+        final int id = PrivateRes.id(context.getResources(), "id", "action_bar");
+        if (id != 0) {
+            bar.setId(id);
+        }
+        final android.content.res.TypedArray a = barContext.obtainStyledAttributes(null,
+                new int[] {android.R.attr.height}, android.R.attr.actionBarStyle, 0);
+        int height = a.getLayoutDimension(0, 0);
+        a.recycle();
+        if (height <= 0 && barContext.getTheme().resolveAttribute(android.R.attr.actionBarSize,
+                tv, true)) {
+            height = TypedValue.complexToDimensionPixelSize(tv.data,
+                    context.getResources().getDisplayMetrics());
+        }
+        final ViewGroup.LayoutParams barParams = new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, height > 0 ? height
+                        : ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (hasFeature(FEATURE_ACTION_BAR_OVERLAY)) {
+            decor.addView(content, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            decor.addView(bar, barParams);
+        } else {
+            final android.widget.LinearLayout column = new android.widget.LinearLayout(context);
+            column.setOrientation(android.widget.LinearLayout.VERTICAL);
+            column.addView(bar, barParams);
+            column.addView(content, new android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            decor.addView(column, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        mActionBar = new ToolbarActionBar(bar, titleOrLabel(), getCallback(), true);
+    }
+
+    /**
+     * The window's title, else the Activity's label (else its application's), as AOSP titles
+     * new Activity windows.
+     */
+    public CharSequence titleOrLabel() {
+        if (mTitle != null || !(getContext() instanceof android.app.Activity activity)) {
+            return mTitle;
+        }
+        try {
+            final android.content.pm.ActivityInfo info = activity.getPackageManager()
+                    .getActivityInfo(activity.getComponentName(), 0);
+            if (info.nonLocalizedLabel != null) {
+                return info.nonLocalizedLabel;
+            }
+            if (info.labelRes != 0) {
+                return activity.getResources().getText(info.labelRes);
+            }
+            final android.content.pm.ApplicationInfo app = info.applicationInfo;
+            if (app != null && app.nonLocalizedLabel != null) {
+                return app.nonLocalizedLabel;
+            }
+            return app != null && app.labelRes != 0
+                    ? activity.getResources().getText(app.labelRes) : null;
+        } catch (android.content.pm.PackageManager.NameNotFoundException
+                | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** The decor's action bar, installing the decor first (AOSP initWindowDecorActionBar). */
+    public android.app.ActionBar getWindowActionBar() {
+        installDecor();
+        return mActionBar;
     }
 
     /** AOSP {@code PhoneWindow.generateLayout}'s system bar attrs (setters called earlier win). */
@@ -358,6 +464,9 @@ public final class PhoneWindow extends Window {
     public void setTitle(CharSequence title) {
         mTitle = title;
         getAttributes().setTitle(title);
+        if (mActionBar != null) {
+            mActionBar.setWindowTitle(title);
+        }
         if (mTitleView != null) {
             mTitleView.setText(title);
             mTitleView.setVisibility(title == null || title.length() == 0 ? View.GONE
@@ -406,10 +515,15 @@ public final class PhoneWindow extends Window {
 
     @Override
     public void invalidatePanelMenu(int featureId) {
+        if (featureId == FEATURE_OPTIONS_PANEL && mActionBar != null) {
+            mActionBar.invalidateOptionsMenu();
+        }
     }
     @Override
     public void closePanel(int featureId) {
-        if (featureId == FEATURE_OPTIONS_PANEL && mOptionsPanel != null) {
+        if (featureId == FEATURE_OPTIONS_PANEL && mActionBar != null) {
+            mActionBar.closeOptionsMenu();
+        } else if (featureId == FEATURE_OPTIONS_PANEL && mOptionsPanel != null) {
             mOptionsPanel.dismiss();
         } else if (featureId == FEATURE_CONTEXT_MENU && mContextMenuHelper != null) {
             mContextMenuHelper.dismiss();
@@ -494,6 +608,11 @@ public final class PhoneWindow extends Window {
         final Callback cb = getCallback();
         if (featureId != FEATURE_OPTIONS_PANEL || cb == null || mDecor == null
                 || (mOptionsPanel != null && mOptionsPanel.isShowing())) {
+            return;
+        }
+        if (mActionBar != null) {
+            // The decor bar owns the options menu: its overflow opens.
+            mActionBar.openOptionsMenu();
             return;
         }
         final com.android.internal.view.menu.MenuBuilder menu =

@@ -19,7 +19,7 @@
 # compressed-entry error), raw resources (openRawResource, android.resource URIs), a font
 # asset (createFromAsset measured in a TextView against Roboto, cached, styled, Font.Builder),
 # and in-process broadcasts (normal, ordered with priorities, abort, result receivers,
-# unregister), LruCache, Path.op (bounds, a drawn difference), TextClock formats, StrictMode policies (stored only), Intent.resolveType through a
+# unregister), LruCache, Path.op (bounds, a drawn difference), TextClock formats, a Toolbar and the decor action bar, StrictMode policies (stored only), Intent.resolveType through a
 # provider, and the default uncaught exception handler (a second run crashes a thread).
 set -eu
 cd "$(dirname "$0")/../.."
@@ -70,7 +70,7 @@ D/Plumbing: xml doc=<?xml version=`1.0` encoding=`utf-8` standalone=`yes` ?>|<ma
 D/Plumbing: formatter 0 B/0 B 899 B/899 B 0.90 kB/0.90 kB 1.50 kB/1.5 kB 10.50 MB/11 MB 123 MB/123 MB -2.05 kB/-2.0 kB ip=192.168.0.1 null=true
 D/Plumbing: audio music=5/15 set=9 clamped=15 focus=1,1,true,1 music=false ringer=2 devices=0 same=true stream=-2147483648,3 widgets ids=0 pin=false providers=0 same=true
 D/Plumbing: canvas empty=0x0 size=4x4 pixels ff0000ff ffff0000 ffff0000 ff0000ff ffffff00 ff0000ff ffffff00 small=ff0000ff immutable=IllegalState
-D/Plumbing: compat lru keys=[a, d] size=4 created=CX miss=null removed=33 keys=[] evict:b evict:a drop:d evict:cx LruCache[maxSize=1,hits=1,misses=2,hitRate=33%] strict lax=true old=true relaxed=true back=true vm=true type content=vnd.plumbing/item explicit=text/plain file=null ifNeeded=vnd.plumbing/item,null pathOp intersect=true[2.0,2.0][4.0,4.0] difference=[0.0,0.0][4.0,4.0] union=[0.0,0.0][6.0,6.0] empty=true xor=[0.0,0.0][6.0,6.0] pixels ff00ff00 0 ff00ff00 clock defaults=null,null default=true zone=UTC text=true crashHandler=true
+D/Plumbing: compat lru keys=[a, d] size=4 created=CX miss=null removed=33 keys=[] evict:b evict:a drop:d evict:cx LruCache[maxSize=1,hits=1,misses=2,hitRate=33%] strict lax=true old=true relaxed=true back=true vm=true type content=vnd.plumbing/item explicit=text/plain file=null ifNeeded=vnd.plumbing/item,null pathOp intersect=true[2.0,2.0][4.0,4.0] difference=[0.0,0.0][4.0,4.0] union=[0.0,0.0][6.0,6.0] empty=true xor=[0.0,0.0][6.0,6.0] pixels ff00ff00 0 ff00ff00 clock defaults=null,null default=true zone=UTC text=true toolbar T/S menu=2 setActionBar=IllegalState bar=Plumbing,true crashHandler=true
 D/Plumbing: permissions result 42 [android.permission.CAMERA, android.permission.RECORD_AUDIO] [0, -1] onMain=true
 D/Plumbing: loader 1 finished first@background onMain=true started=true
 D/Plumbing: loader 1 finished second@background onMain=true started=true

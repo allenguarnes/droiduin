@@ -25,7 +25,9 @@ import android.widget.Toast;
  * Sub-window test app: the buttons open an AlertDialog, a PopupMenu, a PopupWindow and a
  * Toast, and a list's rows have a context menu (long-press); every outcome is logged with tag
  * "Popup" (dismissals numbered, the toast's time on screen in ms). With -Dpopup.dialog=1 the dialog opens from onCreate (for headless
- * snapshots).
+ * snapshots). With -Dpopup.actionbar=1 the Activity runs on Theme.Material.Light, whose window
+ * decor has the framework action bar: the label as title, a subtitle, the up button and an
+ * options menu with one action item and two overflow items.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Popup";
@@ -35,8 +37,18 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        final boolean actionBar = System.getProperty("popup.actionbar") != null;
+        if (actionBar) {
+            setTheme(android.R.style.Theme_Material_Light);
+        }
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        if (actionBar) {
+            getActionBar().setSubtitle("Sub");
+            getActionBar().setDisplayHomeAsUpEnabled(true);
+            Log.d(TAG, "action bar " + getActionBar().getTitle() + " options="
+                    + getActionBar().getDisplayOptions());
+        }
         findViewById(R.id.dialog).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -68,6 +80,23 @@ public class MainActivity extends Activity {
         if (System.getProperty("popup.dialog") != null) {
             showDialog();
         }
+    }
+
+    @Override
+    public boolean onCreateOptionsMenu(Menu menu) {
+        if (getActionBar() == null) {
+            return false;
+        }
+        getMenuInflater().inflate(R.menu.options, menu);
+        Log.d(TAG, "options menu created");
+        return true;
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        Log.d(TAG, "option " + (item.getItemId() == android.R.id.home ? "home"
+                : item.getTitle()));
+        return true;
     }
 
     @Override

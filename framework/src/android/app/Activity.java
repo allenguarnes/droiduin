@@ -32,7 +32,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         getWindow().closePanel(android.view.Window.FEATURE_CONTEXT_MENU);
     }
     public void closeOptionsMenu() {
-        mWindow.closePanel(android.view.Window.FEATURE_OPTIONS_PANEL);
+        if (mActionBar == null || !mActionBar.closeOptionsMenu()) {
+            mWindow.closePanel(android.view.Window.FEATURE_OPTIONS_PANEL);
+        }
     }
     public android.app.PendingIntent createPendingResult(int p0, android.content.Intent p1, int p2) {
         throw new droiduin.NotImplemented("android.app.Activity#createPendingResult(int,android.content.Intent,int)");
@@ -118,9 +120,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     @Deprecated public void finishFromChild(android.app.Activity p0) {
         throw new droiduin.NotImplemented("android.app.Activity#finishFromChild(android.app.Activity)");
     }
+    /** The {@link #setActionBar} toolbar's bar, else the window decor's (null without one). */
     public android.app.ActionBar getActionBar() {
-        // No framework action bar: AppCompat and Material apps draw their own.
-        return null;
+        return mActionBar != null ? mActionBar : mWindow.getWindowActionBar();
     }
     public final android.app.Application getApplication() {
         return mApplication;
@@ -247,7 +249,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return decor != null && decor.hasWindowFocus();
     }
     public void invalidateOptionsMenu() {
-        mWindow.invalidatePanelMenu(android.view.Window.FEATURE_OPTIONS_PANEL);
+        if (mActionBar == null || !mActionBar.invalidateOptionsMenu()) {
+            mWindow.invalidatePanelMenu(android.view.Window.FEATURE_OPTIONS_PANEL);
+        }
     }
     public boolean isActivityTransitionRunning() {
         throw new droiduin.NotImplemented("android.app.Activity#isActivityTransitionRunning()");
@@ -581,6 +585,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mCalled = true;
     }
     protected void onTitleChanged(CharSequence p0, int p1) {
+        mWindow.setTitle(p0);
+        if (mActionBar != null) {
+            mActionBar.setWindowTitle(p0);
+        }
     }
     public void onTopResumedActivityChanged(boolean p0) {
     }
@@ -618,7 +626,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         p0.showContextMenu();
     }
     public void openOptionsMenu() {
-        mWindow.openPanel(android.view.Window.FEATURE_OPTIONS_PANEL, null);
+        if (mActionBar == null || !mActionBar.openOptionsMenu()) {
+            mWindow.openPanel(android.view.Window.FEATURE_OPTIONS_PANEL, null);
+        }
     }
     public void overrideActivityTransition(int p0, int p1, int p2) {
         throw new droiduin.NotImplemented("android.app.Activity#overrideActivityTransition(int,int,int)");
@@ -715,8 +725,15 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
             action.run();
         }
     }
+    /** AOSP: a toolbar in the layout becomes the action bar, unless the decor has one. */
     public void setActionBar(android.widget.Toolbar p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setActionBar(android.widget.Toolbar)");
+        if (mWindow.getWindowActionBar() != null) {
+            throw new IllegalStateException("This Activity already has an action bar supplied "
+                    + "by the window decor. Do not request Window.FEATURE_ACTION_BAR and set "
+                    + "android:windowActionBar to false in your theme to use a Toolbar instead.");
+        }
+        mActionBar = p0 == null ? null : new droiduin.view.ToolbarActionBar(p0,
+                getTitle() != null ? getTitle() : mWindow.titleOrLabel(), this, false);
     }
     public void setAllowCrossUidActivitySwitchFromBelow(boolean p0) {
         throw new droiduin.NotImplemented("android.app.Activity#setAllowCrossUidActivitySwitchFromBelow(boolean)");
@@ -997,6 +1014,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private android.os.Handler mHandler;
     /** The window; its decor view is added to a ViewRoot when the Activity first resumes. */
     private droiduin.view.PhoneWindow mWindow;
+    /** The bar of the toolbar given to {@link #setActionBar}. */
+    private droiduin.view.ToolbarActionBar mActionBar;
     private droiduin.view.ViewRoot mViewRoot;
     private final FragmentManagerImpl mFragments = new FragmentManagerImpl(this);
     private CharSequence mTitle;

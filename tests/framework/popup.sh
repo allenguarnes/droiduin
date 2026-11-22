@@ -14,6 +14,11 @@
 #    checked in the app's log and in screenshots by pixel probes.
 # 3. Live again with the dialog opened from onCreate: it must wait for the Activity window
 #    to be mapped (else the compositor sees no parent and maximizes it), then OK closes it.
+# 4. The framework action bar (-Dpopup.actionbar=1, Theme.Material.Light): headless, the
+#    snapshot shows the bar (colorPrimary) with the up arrow, label title, subtitle, the "Add"
+#    action item and the overflow button; live, the up button reports android.R.id.home, the
+#    action item and an overflow item (popup over the overflow button) reach
+#    onOptionsItemSelected.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -177,6 +182,40 @@ target/debug/wl-inject --size 420x900 --log "$early" --script "$root/steps-early
     -J-Ddroiduin.density=1 -J-Dpopup.dialog=1 "$apk" || fail "early dialog" "$early"
 cat "$early" >> "$log"
 
+# ---- 4. the framework action bar ----
+DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.actionbar=1 \
+    -J-Ddroiduin.snapshot="$PWD/$root/actionbar-headless.png" "$apk" > "$root/actionbar.log" 2>&1 ||
+    fail "headless action bar run" "$root/actionbar.log"
+# Bar (#f5f5f5, 56 dp) over the content (#fafafa); up arrow, title, subtitle, Add, overflow dots.
+java "$root/Probe.java" "$root/actionbar-headless.png" 300 40 "#f5f5f5" 1 300 70 "#fafafa" 1 \
+    11 21 "#202020" 40 74 10 "#202020" 40 74 37 "#626262" 40 347 22 "#202020" 40 \
+    397 21 "#202020" 40 || fail "headless action bar snapshot" "$root/actionbar.log"
+bar=$root/actionbar-live.log
+cat > "$root/steps-actionbar" <<STEPS
+wait-log "^I/Window: First frame on screen" 30000
+wait-log "^D/Popup: options menu created"
+wait 300
+click 12 28
+wait-log "^D/Popup: option home"
+click 355 28
+wait-log "^D/Popup: option Add"
+click 398 28
+wait 500
+screenshot $root/overflow.png
+expect-pixel 300 40 #fafafa 1
+click 265 24
+wait-log "^D/Popup: option Settings"
+wait 300
+expect-pixel 300 40 #f5f5f5 1
+key Escape
+wait-exit 10000
+STEPS
+target/debug/wl-inject --size 420x900 --log "$bar" --script "$root/steps-actionbar" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dpopup.actionbar=1 "$apk" || fail "live action bar" "$bar"
+cat "$bar" >> "$log"
+
 if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
     grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log" >&2
@@ -186,4 +225,5 @@ fi
 shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
 [ "$shown" -ge 1900 ] && [ "$shown" -le 2600 ] || fail "toast shown for $shown ms" "$log"
 echo "ok: popup (headless dialog snapshot; dialog OK/Escape, menu item/Escape, popup outside" \
-    "click, context menu item/Escape, toast ${shown} ms; dialog from onCreate)"
+    "click, context menu item/Escape, toast ${shown} ms; dialog from onCreate; action bar" \
+    "snapshot, up/action/overflow item)"

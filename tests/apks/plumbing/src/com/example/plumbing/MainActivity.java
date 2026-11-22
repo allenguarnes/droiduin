@@ -71,6 +71,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.widget.TextClock;
 import android.widget.TextView;
+import android.widget.Toolbar;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -1055,6 +1056,24 @@ public class MainActivity extends Activity {
         }.format(new java.util.Date());
         sb.append(" zone=").append(clock.getTimeZone()).append(" text=")
                 .append(clock.getText().toString().equals(expect));
+
+        Toolbar toolbar = new Toolbar(this);
+        toolbar.setTitle("T");
+        toolbar.setSubtitle("S");
+        toolbar.getMenu().add("one").setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS);
+        toolbar.getMenu().add("two");
+        String setBar;
+        try {
+            setActionBar(toolbar);
+            setBar = "ok";
+        } catch (IllegalStateException e) {
+            setBar = "IllegalState";
+        }
+        sb.append(" toolbar ").append(toolbar.getTitle()).append('/')
+                .append(toolbar.getSubtitle()).append(" menu=").append(toolbar.getMenu().size())
+                .append(" setActionBar=").append(setBar).append(" bar=")
+                .append(getActionBar().getTitle()).append(',')
+                .append(getActionBar().isShowing());
 
         sb.append(" crashHandler=").append(Thread.getDefaultUncaughtExceptionHandler() != null);
         Log.d(TAG, sb.toString());

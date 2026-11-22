@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The action bar's options menu (-Dpopup.actionbar=1): one action item, two in the overflow. -->
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/add" android:title="Add" android:showAsAction="always" />
+    <item android:id="@+id/settings" android:title="Settings" />
+    <item android:id="@+id/about" android:title="About" />
+</menu>
