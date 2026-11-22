@@ -90,6 +90,7 @@ Apache License, Version 2.0:
   framework/src/android/app/IntentService.java  frameworks/base core/java/android/app/IntentService.java
   framework/src/android/os/HandlerThread.java  frameworks/base core/java/android/os/HandlerThread.java
   framework/src/android/text/InputFilter.java  frameworks/base core/java/android/text/InputFilter.java
+  framework/src/android/widget/{ExpandableListView,ExpandableListConnector,ExpandableListPosition,BaseExpandableListAdapter,SimpleExpandableListAdapter,MultiAutoCompleteTextView}.java  frameworks/base core/java/android/widget/
   framework/src/android/view/MenuInflater.java  frameworks/base core/java/android/view/MenuInflater.java
   framework/src/android/widget/{AdapterView,ArrayAdapter,BaseAdapter,HeaderViewListAdapter,CheckedTextView,RelativeLayout,PopupWindow,ListPopupWindow,PopupMenu,DropDownListView,MenuPopupWindow,ForwardingListener,MenuItemHoverListener}.java  frameworks/base core/java/android/widget/
   framework/src/com/android/internal/app/AlertController.java  frameworks/base core/java/com/android/internal/app/AlertController.java
