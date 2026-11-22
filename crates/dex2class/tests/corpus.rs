@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use dex2class::dex::{Dex, decode};
 use dex2class::translate::types::infer;
-use dex2class::translate::{NoClassInfo, Translator};
+use dex2class::translate::{App, NoClassInfo, Translator};
 
 /// Directory holding d8's output for `jar`, rebuilt only when missing or stale.
 fn corpus_dir(d8: &Path, jar: &Path) -> PathBuf {
@@ -136,8 +136,9 @@ fn d8_jar_corpus() {
     let (mut tr_failed, mut out_bytes) = (0, 0);
     let mut groups: HashMap<String, (usize, String)> = HashMap::new();
     let t = Instant::now();
-    for dex in &dexes {
-        let tr = Translator::new(dex, &NoClassInfo);
+    let app = App::new(&dexes, &NoClassInfo);
+    for (d, dex) in dexes.iter().enumerate() {
+        let tr = Translator::new(&app, d);
         for i in 0..dex.classes.len() {
             match tr.translate_class(i) {
                 Ok((_, bytes)) => out_bytes += bytes.len(),

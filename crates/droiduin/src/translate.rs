@@ -17,7 +17,7 @@ use std::{
 use dex2class::{
     TRANSLATOR_VERSION,
     dex::{ClassDef, Dex, access},
-    translate::{ClassInfo, ClassKind, Supers, Translator},
+    translate::{App, ClassInfo, ClassKind, Supers, Translator},
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -115,9 +115,10 @@ pub(crate) fn translate_dexes(dexes: &[Dex], output: &Path, host: &JvmClassInfo)
     let mut jar = ZipWriter::new(File::create(output)?);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let info = AppClassInfo::new(dexes, host);
+    let app = App::new(dexes, &info);
     let mut failed = 0usize;
-    for dex in dexes {
-        for result in translate_all(&Translator::new(dex, &info), dex.classes.len()) {
+    for (d, dex) in dexes.iter().enumerate() {
+        for result in translate_all(&Translator::new(&app, d), dex.classes.len()) {
             match result {
                 Ok((name, bytes)) => {
                     jar.start_file(format!("{name}.class"), opts)?;

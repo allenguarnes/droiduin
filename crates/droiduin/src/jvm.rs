@@ -22,6 +22,7 @@ use jni::{
     objects::{GlobalRef, JObject, JObjectArray, JString},
     sys::{self, JNI_OK, JNI_VERSION_1_6, JavaVMInitArgs, JavaVMOption, jint},
 };
+use zip::ZipArchive;
 
 use crate::Result;
 
@@ -99,7 +100,7 @@ pub fn create_vm(lib: &Path, opts: &[String]) -> Result<JavaVM> {
 ///
 /// The disk cache holds one file per JDK and class path, named by a hash of the JDK's
 /// identity (home path, `release` file, `lib/modules` mtime) and of the class path's
-/// (path, size, mtime), under `$XDG_CACHE_HOME/droiduin/` (default `~/.cache/droiduin/`).
+/// path and content, under `$XDG_CACHE_HOME/droiduin/` (default `~/.cache/droiduin/`).
 /// Each line is `M <name>` for a class the loader cannot load, else `C` (class) or `I`
 /// (interface), the name, the superclass (`-` for none) and the superinterfaces, separated
 /// by spaces. Call [`JvmClassInfo::save`] to write new answers.
@@ -373,15 +374,43 @@ fn cache_path(classpath: Option<&Path>) -> Option<PathBuf> {
     id.push(0);
     id.extend_from_slice(&release);
     id.extend_from_slice(&modules.to_le_bytes());
-    if let Some(jar) = classpath {
-        let meta = fs::metadata(jar).ok()?;
-        let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    if let Some(classpath) = classpath {
         id.push(0);
-        id.extend_from_slice(jar.as_os_str().as_encoded_bytes());
-        id.extend_from_slice(&meta.len().to_le_bytes());
-        id.extend_from_slice(&mtime.as_nanos().to_le_bytes());
+        id.extend_from_slice(classpath.as_os_str().as_encoded_bytes());
+        content_id(classpath, &mut id).ok()?;
     }
     Some(dir.join(format!("droiduin/classinfo2-{:016x}", fnv1a(&id))))
+}
+
+/// Appends what identifies the content of class path entry `path` to `id`: for a jar,
+/// the name, size and CRC-32 of each entry (from the zip directory); for a directory, the
+/// names and content of all files below it, so a class rewritten in place counts (it
+/// leaves the directory's mtime alone).
+fn content_id(path: &Path, id: &mut Vec<u8>) -> std::io::Result<()> {
+    if path.is_dir() {
+        let mut entries: Vec<_> = fs::read_dir(path)?.collect::<std::io::Result<_>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            id.extend_from_slice(e.file_name().as_encoded_bytes());
+            id.push(0);
+            content_id(&e.path(), id)?;
+        }
+        return Ok(());
+    }
+    if let Ok(mut zip) = ZipArchive::new(fs::File::open(path)?) {
+        for i in 0..zip.len() {
+            let e = zip.by_index_raw(i)?;
+            id.extend_from_slice(e.name_raw());
+            id.push(0);
+            id.extend_from_slice(&e.size().to_le_bytes());
+            id.extend_from_slice(&e.crc32().to_le_bytes());
+        }
+        return Ok(());
+    }
+    let bytes = fs::read(path)?;
+    id.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    id.extend_from_slice(&fnv1a(&bytes).to_le_bytes());
+    Ok(())
 }
 
 /// 64-bit FNV-1a: a hash that stays stable across Rust releases, for file names.
@@ -413,5 +442,24 @@ mod tests {
         let (_, e) = parse_line("M a/Missing").unwrap();
         assert_eq!((e.kind, e.supers), (ClassKind::Missing, None));
         assert!(parse_line("C").is_none() && parse_line("X a").is_none());
+    }
+
+    #[test]
+    fn class_dir_id_follows_content() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/droiduin-tests/class-dir-id");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("a")).unwrap();
+        let class = dir.join("a/B.class");
+        let id = || {
+            let mut id = Vec::new();
+            content_id(&dir, &mut id).unwrap();
+            id
+        };
+        fs::write(&class, b"one").unwrap();
+        let one = id();
+        assert_eq!(id(), one);
+        fs::write(&class, b"two").unwrap();
+        assert_ne!(id(), one);
     }
 }

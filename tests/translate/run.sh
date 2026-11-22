@@ -29,6 +29,13 @@
 #                     -XX:+BytecodeVerificationLocal -cp out.jar <Name>
 #   3. compare stdout and exit code (stderr is not compared: stack traces
 #      legitimately differ). PASS, FAIL or SKIP per case, then a summary.
+# Directives in a case's source, one per line:
+#   //@retarget <Class> <From> <To>   after javac, constructor calls on From in
+#       <Class>.class name To instead (Retarget.java): R8's calls of an ancestor's
+#       constructor, which javac never emits. The expected half then runs
+#       unverified, which runs them as ART does.
+#   //@classes2 <Class>...            these classes go to classes2.dex, the rest
+#       to classes.dex (calls across dex files).
 # Both halves run with -XX:-ShowCodeDetailsInExceptionMessages, since helpful
 # NPE messages name bytecodes and locals that differ after translation.
 #
@@ -152,7 +159,15 @@ run_case() {
         "$cases_dir/$name.java" >"$dir/javac.log" 2>&1; then
         echo "FAIL $name javac failed"; show "$dir/javac.log"; return
     fi
-    rc=$(run_java "$dir/expected.out" "$dir/expected.err" "$dir/classes" "$name")
+    local expected_flags=() from to cls
+    while read -r _ cls from to; do
+        if ! "$java" "$root/tests/translate/Retarget.java" "$dir/classes/$cls.class" "$from" "$to" \
+            >>"$dir/javac.log" 2>&1; then
+            echo "FAIL $name retarget failed"; show "$dir/javac.log"; return
+        fi
+        expected_flags=(-XX:+UnlockDiagnosticVMOptions -XX:-BytecodeVerificationRemote)
+    done < <(grep '^//@retarget ' "$cases_dir/$name.java")
+    rc=$(run_java "$dir/expected.out" "$dir/expected.err" "$dir/classes" "$name" "${expected_flags[@]}")
     echo "$rc" >"$dir/expected.rc"
     if [ "$rc" != 0 ]; then
         echo "FAIL $name expected half exited $rc"; show "$dir/expected.out" "$dir/expected.err"; return
@@ -160,7 +175,7 @@ run_case() {
     if [ ! -s "$dir/expected.out" ]; then
         echo "FAIL $name expected half printed nothing"; return
     fi
-    rc2=$(run_java "$dir/expected2.out" "$dir/expected2.err" "$dir/classes" "$name")
+    rc2=$(run_java "$dir/expected2.out" "$dir/expected2.err" "$dir/classes" "$name" "${expected_flags[@]}")
     if [ "$rc2" != "$rc" ] || ! cmp -s "$dir/expected.out" "$dir/expected2.out"; then
         echo "FAIL $name expected half is nondeterministic (two runs differ)"
         diff "$dir/expected.out" "$dir/expected2.out" | head -n 20 | sed 's/^/    /'
@@ -168,12 +183,22 @@ run_case() {
     fi
 
     # 2. translated half
-    local classes=()
-    mapfile -t classes < <(find "$dir/classes" -name '*.class' | sort)
-    if ! "$d8" "${d8_flags[@]}" --output "$dir/in.dex.jar" "${classes[@]}" \
-        >"$dir/d8.log" 2>&1; then
-        echo "FAIL $name d8 failed"; show "$dir/d8.log"; return
-    fi
+    local classes=() classes2=() c
+    for c in $(sed -n 's|^//@classes2 ||p' "$cases_dir/$name.java"); do
+        classes2+=("$dir/classes/$c.class")
+    done
+    mapfile -t classes < <(find "$dir/classes" -name '*.class' | sort |
+        grep -vxF -f <(printf '%s\n' "${classes2[@]}" ''))
+    if [ ${#classes2[@]} -eq 0 ]; then
+        "$d8" "${d8_flags[@]}" --output "$dir/in.dex.jar" "${classes[@]}" >"$dir/d8.log" 2>&1
+    else
+        mkdir -p "$dir/dex1" "$dir/dex2" &&
+            "$d8" "${d8_flags[@]}" --output "$dir/dex1" "${classes[@]}" >"$dir/d8.log" 2>&1 &&
+            "$d8" "${d8_flags[@]}" --output "$dir/dex2" "${classes2[@]}" >>"$dir/d8.log" 2>&1 &&
+            mv "$dir/dex2/classes.dex" "$dir/dex1/classes2.dex" &&
+            "$JAVA_HOME/bin/jar" --create --no-manifest --file "$dir/in.dex.jar" \
+                -C "$dir/dex1" classes.dex -C "$dir/dex1" classes2.dex >>"$dir/d8.log" 2>&1
+    fi || { echo "FAIL $name d8 failed"; show "$dir/d8.log"; return; }
     if [ "$dexdump" = 1 ]; then
         "$bt/dexdump" -d "$dir/in.dex.jar" >"$dir/dexdump.txt" 2>&1
     fi

@@ -412,7 +412,7 @@ mod tests {
         };
         b.0.classes = vec![t_def, main_def];
         let out = crate::translate::run_on_jvm(
-            &b.0,
+            std::slice::from_ref(&b.0),
             &crate::translate::NoClassInfo,
             "uninit_this_reused",
             "Main",
