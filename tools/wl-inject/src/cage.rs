@@ -29,8 +29,9 @@ pub struct Cage {
 impl Cage {
     /// Starts cage with one headless output. The app waits at a shell gate
     /// until `release`, so the output can be configured before it maps.
-    /// The app's (and cage's) stdout/stderr go to `log` when given.
-    pub fn spawn(app: &[String], log: Option<&Path>) -> Result<Cage, String> {
+    /// The app's (and cage's) stdout/stderr go to `log` when given. `renderer` is the
+    /// wlroots renderer (`WLR_RENDERER`).
+    pub fn spawn(app: &[String], renderer: &str, log: Option<&Path>) -> Result<Cage, String> {
         let base =
             std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
         let nanos = std::time::SystemTime::now()
@@ -59,7 +60,7 @@ impl Cage {
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env("XDG_RUNTIME_DIR", &runtime_dir)
             .env("WLR_BACKENDS", "headless")
-            .env("WLR_RENDERER", "pixman")
+            .env("WLR_RENDERER", renderer)
             .env("WLR_HEADLESS_OUTPUTS", "1")
             .env("WLR_LIBINPUT_NO_DEVICES", "1")
             .stdin(Stdio::piped())
