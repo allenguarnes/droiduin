@@ -19,7 +19,8 @@
 # compressed-entry error), raw resources (openRawResource, android.resource URIs), a font
 # asset (createFromAsset measured in a TextView against Roboto, cached, styled, Font.Builder),
 # and in-process broadcasts (normal, ordered with priorities, abort, result receivers,
-# unregister).
+# unregister), LruCache, StrictMode policies (stored only), Intent.resolveType through a
+# provider, and the default uncaught exception handler (a second run crashes a thread).
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -69,6 +70,7 @@ D/Plumbing: xml doc=<?xml version=`1.0` encoding=`utf-8` standalone=`yes` ?>|<ma
 D/Plumbing: formatter 0 B/0 B 899 B/899 B 0.90 kB/0.90 kB 1.50 kB/1.5 kB 10.50 MB/11 MB 123 MB/123 MB -2.05 kB/-2.0 kB ip=192.168.0.1 null=true
 D/Plumbing: audio music=5/15 set=9 clamped=15 focus=1,1,true,1 music=false ringer=2 devices=0 same=true stream=-2147483648,3 widgets ids=0 pin=false providers=0 same=true
 D/Plumbing: canvas empty=0x0 size=4x4 pixels ff0000ff ffff0000 ffff0000 ff0000ff ffffff00 ff0000ff ffffff00 small=ff0000ff immutable=IllegalState
+D/Plumbing: compat lru keys=[a, d] size=4 created=CX miss=null removed=33 keys=[] evict:b evict:a drop:d evict:cx LruCache[maxSize=1,hits=1,misses=2,hitRate=33%] strict lax=true old=true relaxed=true back=true vm=true type content=vnd.plumbing/item explicit=text/plain file=null ifNeeded=vnd.plumbing/item,null crashHandler=true
 D/Plumbing: permissions result 42 [android.permission.CAMERA, android.permission.RECORD_AUDIO] [0, -1] onMain=true
 D/Plumbing: loader 1 finished first@background onMain=true started=true
 D/Plumbing: loader 1 finished second@background onMain=true started=true
@@ -104,4 +106,23 @@ fi
     echo "FAIL: getExternalFilesDir() was not created under the prefix" >&2
     exit 1
 }
-echo "ok: plumbing ($(echo "$got" | wc -l) lines)"
+lines=$(echo "$got" | wc -l)
+
+# An uncaught exception on a background thread goes through the app's handler to the
+# framework's default one, which logs it as Android does and ends the process with 10.
+set +e
+crash=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Dplumbing.crash=1 tests/apks/plumbing/build/plumbing.apk 2>&1)
+code=$?
+set -e
+want='D/Plumbing: crash chained crasher plumbing crash
+E/AndroidRuntime: FATAL EXCEPTION: crasher
+E/AndroidRuntime: Process: com.example.plumbing, PID: N
+E/AndroidRuntime: java.lang.IllegalStateException: plumbing crash'
+got=$(echo "$crash" | grep '^D/Plumbing: crash\|^E/AndroidRuntime: [A-Za-z]' | sed 's/PID: [0-9]*$/PID: N/')
+if [ $code -ne 10 ] || [ "$got" != "$want" ]; then
+    echo "FAIL: crash: exit $code (want 10), log:" >&2
+    echo "$crash" >&2
+    exit 1
+fi
+echo "ok: plumbing ($lines lines, crash)"

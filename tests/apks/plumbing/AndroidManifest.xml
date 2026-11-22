@@ -10,5 +10,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <provider android:name=".MainActivity$Types" android:exported="false"
+            android:authorities="com.example.plumbing.types" />
     </application>
 </manifest>

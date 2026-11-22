@@ -8,6 +8,9 @@ import android.appwidget.AppWidgetManager;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.BroadcastReceiver;
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.database.Cursor;
 import android.content.AsyncTaskLoader;
 import android.content.ComponentName;
 import android.content.Context;
@@ -50,6 +53,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
+import android.os.StrictMode;
 import android.preference.PreferenceManager;
 import android.transition.AutoTransition;
 import android.transition.Fade;
@@ -57,6 +61,7 @@ import android.transition.Slide;
 import android.text.format.Formatter;
 import android.transition.TransitionSet;
 import android.util.Log;
+import android.util.LruCache;
 import android.util.Xml;
 import android.view.ContextThemeWrapper;
 import android.view.Gravity;
@@ -163,6 +168,10 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         getWindow().requestFeature(Window.FEATURE_ACTIVITY_TRANSITIONS);
         super.onCreate(savedInstanceState);
+        if (System.getProperty("plumbing.crash") != null) {
+            crash();
+            return;
+        }
         preferences();
         arrays();
         storage();
@@ -197,6 +206,7 @@ public class MainActivity extends Activity {
         formatter();
         audio();
         canvas();
+        compat();
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
 
@@ -879,6 +889,123 @@ public class MainActivity extends Activity {
         }
         Log.d(TAG, "canvas empty=" + empty + " size=" + c.getWidth() + "x" + c.getHeight()
                 + " pixels" + px + " immutable=" + immutable);
+    }
+
+    // ---- small compat classes ----
+
+    /** Answers {@code vnd.plumbing/item} for every URI (Intent.resolveType through it). */
+    public static final class Types extends ContentProvider {
+        @Override
+        public boolean onCreate() {
+            return true;
+        }
+
+        @Override
+        public String getType(Uri uri) {
+            return "vnd.plumbing/item";
+        }
+
+        @Override
+        public Cursor query(Uri uri, String[] projection, String selection, String[] args,
+                String sortOrder) {
+            return null;
+        }
+
+        @Override
+        public Uri insert(Uri uri, ContentValues values) {
+            return null;
+        }
+
+        @Override
+        public int delete(Uri uri, String selection, String[] args) {
+            return 0;
+        }
+
+        @Override
+        public int update(Uri uri, ContentValues values, String selection, String[] args) {
+            return 0;
+        }
+    }
+
+    /** Chains to the framework's default handler (as crash reporters do), then crashes. */
+    private void crash() {
+        Thread.UncaughtExceptionHandler fallback = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            Log.d(TAG, "crash chained " + t.getName() + " " + e.getMessage());
+            fallback.uncaughtException(t, e);
+        });
+        Thread crasher = new Thread(() -> {
+            throw new IllegalStateException("plumbing crash");
+        }, "crasher");
+        crasher.start();
+    }
+
+    private void compat() {
+        StringBuilder sb = new StringBuilder("compat lru");
+        StringBuilder events = new StringBuilder();
+        LruCache<String, String> lru = new LruCache<String, String>(5) {
+            @Override
+            protected int sizeOf(String key, String value) {
+                return value.length();
+            }
+
+            @Override
+            protected String create(String key) {
+                return key.startsWith("c") ? key.toUpperCase() : null;
+            }
+
+            @Override
+            protected void entryRemoved(boolean evicted, String key, String oldValue,
+                    String newValue) {
+                events.append(evicted ? " evict:" : " drop:").append(key);
+            }
+        };
+        lru.put("a", "11");
+        lru.put("b", "22");
+        lru.get("a");
+        lru.put("d", "33");
+        sb.append(" keys=").append(lru.snapshot().keySet()).append(" size=").append(lru.size());
+        String created = lru.get("cx");
+        String miss = lru.get("zz");
+        String removed = lru.remove("d");
+        lru.resize(1);
+        sb.append(" created=").append(created).append(" miss=").append(miss).append(" removed=")
+                .append(removed).append(" keys=").append(lru.snapshot().keySet()).append(events)
+                .append(' ').append(lru);
+
+        StrictMode.ThreadPolicy before = StrictMode.getThreadPolicy();
+        StrictMode.ThreadPolicy policy = new StrictMode.ThreadPolicy.Builder().detectAll()
+                .permitDiskReads().penaltyLog().penaltyDeath().build();
+        StrictMode.setThreadPolicy(policy);
+        StrictMode.ThreadPolicy old = StrictMode.allowThreadDiskWrites();
+        StrictMode.ThreadPolicy relaxed = StrictMode.getThreadPolicy();
+        StrictMode.setThreadPolicy(old);
+        StrictMode.setVmPolicy(new StrictMode.VmPolicy.Builder().detectLeakedClosableObjects()
+                .detectAll().penaltyLog().setClassInstanceLimit(MainActivity.class, 1).build());
+        StrictMode.noteSlowCall("plumbing");
+        sb.append(" strict lax=").append(before == StrictMode.ThreadPolicy.LAX)
+                .append(" old=").append(old == policy).append(" relaxed=")
+                .append(relaxed != policy).append(" back=")
+                .append(StrictMode.getThreadPolicy() == policy).append(" vm=")
+                .append(StrictMode.getVmPolicy() != StrictMode.VmPolicy.LAX);
+        StrictMode.setThreadPolicy(StrictMode.ThreadPolicy.LAX);
+        StrictMode.setVmPolicy(StrictMode.VmPolicy.LAX);
+
+        Uri content = Uri.parse("content://com.example.plumbing.types/7");
+        sb.append(" type content=").append(new Intent(Intent.ACTION_VIEW, content)
+                .resolveType(getContentResolver()))
+                .append(" explicit=").append(new Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(content, "text/plain").resolveType(this))
+                .append(" file=").append(new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("file:///x.txt")).resolveType(this))
+                .append(" ifNeeded=").append(new Intent(Intent.ACTION_VIEW, content)
+                        .resolveTypeIfNeeded(getContentResolver()))
+                .append(",").append(new Intent(Intent.ACTION_VIEW, content)
+                        .setClass(this, MainActivity.class)
+                        .resolveTypeIfNeeded(getContentResolver()));
+
+        sb.append(" crashHandler=").append(Thread.getDefaultUncaughtExceptionHandler() != null);
+        Log.d(TAG, sb.toString());
     }
 
     // ---- shortcuts ----
