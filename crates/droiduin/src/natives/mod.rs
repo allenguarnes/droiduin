@@ -5,6 +5,7 @@ mod clipboard;
 mod dex_loader;
 mod display;
 mod egl;
+mod gl;
 mod graphics;
 mod message_queue;
 mod notifications;
@@ -23,6 +24,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     dex_loader::register(env)?;
     display::register(env)?;
     egl::register(env)?;
+    gl::register(env)?;
     graphics::register(env)?;
     message_queue::register(env)?;
     notifications::register(env)?;
