@@ -21,8 +21,9 @@ package android.text;
 import android.graphics.Paint;
 
 /**
- * A {@link Paint} with the extra state text layouts and spans use. Spans are not rendered yet,
- * so {@link #bgColor}, {@link #baselineShift} and {@link #linkColor} are carried but unused.
+ * A {@link Paint} with the extra state text layouts and spans use: {@link TextLine} draws
+ * {@link #bgColor} behind a run, shifts it by {@link #baselineShift}, and draws a custom
+ * {@link #underlineColor} underline; spans read {@link #linkColor} and {@link #drawableState}.
  */
 public class TextPaint extends Paint {
     /** Background color, 0 for none. */

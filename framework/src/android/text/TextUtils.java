@@ -48,6 +48,8 @@ public class TextUtils {
     @droiduin.Internal public static final int SUPERSCRIPT_SPAN = 14;
     @droiduin.Internal public static final int SUBSCRIPT_SPAN = 15;
     @droiduin.Internal public static final int ABSOLUTE_SIZE_SPAN = 16;
+    @droiduin.Internal public static final int LINE_BACKGROUND_SPAN = 27;
+    @droiduin.Internal public static final int LINE_HEIGHT_SPAN = 28;
 
     public static final int CAP_MODE_CHARACTERS = 4096;
     public static final int CAP_MODE_SENTENCES = 16384;

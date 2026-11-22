@@ -8,6 +8,20 @@ import android.text.StaticLayout;
 import android.text.TextDirectionHeuristics;
 import android.text.TextPaint;
 import android.text.TextUtils;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.BackgroundColorSpan;
+import android.text.style.BulletSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.ImageSpan;
+import android.text.style.LineBackgroundSpan;
+import android.text.style.LineHeightSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
+import android.text.style.SuperscriptSpan;
+import android.text.style.TabStopSpan;
+import android.text.style.UnderlineSpan;
+import android.graphics.drawable.ColorDrawable;
 import droiduin.graphics.Debug;
 import droiduin.graphics.DisplayList;
 import java.awt.image.BufferedImage;
@@ -15,9 +29,9 @@ import java.io.File;
 import javax.imageio.ImageIO;
 
 /**
- * Text end to end: shaping (kerning, bidi), the bundled Roboto, decorations, and android.text
- * layouts, checked through measurement, layout queries and pixel probes of a rendered PNG;
- * prints timings. Args: output directory.
+ * Text end to end: shaping (kerning, bidi), the bundled Roboto, decorations, android.text
+ * layouts and spans, checked through measurement, layout queries and pixel probes of rendered
+ * PNGs; prints timings. Args: output directory.
  */
 public class TextTest {
     static int failures;
@@ -30,7 +44,9 @@ public class TextTest {
         shaping();
         layouts();
         render(new File(args[0], "text.png"));
+        spans(new File(args[0], "spans.png"));
         bench();
+        spanBench();
         if (failures > 0) {
             System.out.println("text: " + failures + " FAILED");
             System.exit(1);
@@ -295,6 +311,178 @@ public class TextTest {
                 && ink(img, 352, 160, 400, 160 + l.getHeight()) == 0);
     }
 
+    static SpannableString spanned(String text, Object span, String target) {
+        SpannableString s = new SpannableString(text);
+        int i = text.indexOf(target);
+        s.setSpan(span, i, i + target.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return s;
+    }
+
+    static StaticLayout layout(CharSequence text, TextPaint p, int width) {
+        return StaticLayout.Builder.obtain(text, 0, text.length(), p, width).build();
+    }
+
+    /** Draws {@code l} with its top-left at (x, y). */
+    static void draw(Canvas c, Layout l, int x, int y) {
+        c.save();
+        c.translate(x, y);
+        l.draw(c);
+        c.restore();
+    }
+
+    /** Spans: measured through StaticLayout/BoringLayout, then drawn and probed. */
+    static void spans(File out) throws Exception {
+        TextPaint p = textPaint();
+        p.setColor(Color.BLACK);
+        DisplayList dl = new DisplayList();
+        Canvas c = dl.beginRecording(600, 520);
+        c.drawColor(Color.WHITE);
+
+        StaticLayout fg = layout(spanned("plain RED plain", new ForegroundColorSpan(Color.RED),
+                "RED"), p, 580);
+        draw(c, fg, 10, 0);
+        StaticLayout bg = layout(spanned("bg here", new BackgroundColorSpan(0xFF00FF00), "bg"),
+                p, 580);
+        draw(c, bg, 10, 50);
+        StaticLayout plainW = layout("abcdef", p, 580);
+        StaticLayout boldW = layout(spanned("abcdef", new StyleSpan(Typeface.BOLD), "abcdef"),
+                p, 580);
+        StaticLayout big = layout(spanned("a big b", new RelativeSizeSpan(2f), "big"), p, 580);
+        draw(c, big, 300, 0);
+        StaticLayout under = layout(spanned("under it", new UnderlineSpan(), "under"), p, 580);
+        draw(c, under, 10, 100);
+        ColorDrawable blue = new ColorDrawable(0xFF0000FF);
+        blue.setBounds(0, 0, 30, 30);
+        StaticLayout image = layout(spanned("a i b", new ImageSpan(blue), "i"), p, 580);
+        draw(c, image, 10, 150);
+        BulletSpan bulletSpan = new BulletSpan(20, Color.RED);
+        StaticLayout bullet = layout(spanned("bullet", bulletSpan, "bullet"), p, 580);
+        draw(c, bullet, 10, 200);
+        StaticLayout tab = layout(spanned("a\tb", new TabStopSpan.Standard(200), "a\tb"), p,
+                580);
+        draw(c, tab, 10, 250);
+        StaticLayout defTab = layout("aa\tb", p, 580);
+        SpannableString tallText = spanned("tall", new LineHeightSpan.Standard(100), "tall");
+        // Font padding would widen a first or last line back to top/bottom, as in AOSP.
+        StaticLayout tall = StaticLayout.Builder.obtain(tallText, 0, 4, p, 580)
+                .setIncludePad(false).build();
+        StaticLayout lineBg = layout(spanned("line bg", new LineBackgroundSpan.Standard(
+                0xFFFF00FF), "line bg"), p, 300);
+        draw(c, lineBg, 10, 300);
+        StaticLayout sup = layout(spanned("xx", new SuperscriptSpan(), "x"), p, 580);
+        draw(c, sup, 10, 350);
+        StaticLayout plainLine = layout("a b", p, 580);
+        // Wrapping: a size span widens the paragraph enough to need more lines.
+        String words = "word word word word word word";
+        StaticLayout wrapPlain = layout(words, p, 300);
+        StaticLayout wrapBig = layout(spanned(words, new RelativeSizeSpan(1.5f), words), p,
+                300);
+        TextPaint boldPaint = new TextPaint(p);
+        boldPaint.setTypeface(Typeface.DEFAULT_BOLD);
+        SpannableString boringText = spanned("plain RED plain", new RelativeSizeSpan(1.5f),
+                "RED");
+        BoringLayout.Metrics bm = BoringLayout.isBoring(boringText, p);
+        BoringLayout boring = BoringLayout.make(boringText, p, 580,
+                Layout.Alignment.ALIGN_NORMAL, 1f, 0f, bm, true);
+        draw(c, boring, 10, 420);
+        dl.endRecording();
+        Debug.renderPng(dl, 600, 520, out.getPath());
+        BufferedImage img = ImageIO.read(out);
+
+        int r0 = (int) fg.getPrimaryHorizontal(6) + 10, r1 = (int) fg.getPrimaryHorizontal(9) + 10;
+        check("ForegroundColorSpan word is red", count(img, r0, 0, r1, fg.getHeight(),
+                rgb -> red(rgb) > 180 && green(rgb) < 90 && blue(rgb) < 90) > 20
+                && count(img, 10, 0, r0 - 4, fg.getHeight(),
+                        rgb -> red(rgb) > 180 && green(rgb) < 90) == 0);
+        int b1 = (int) bg.getPrimaryHorizontal(2) + 10;
+        check("BackgroundColorSpan fills the word box", (img.getRGB(11, 51) & 0xFFFFFF)
+                == 0x00FF00 && (img.getRGB(b1 + 6, 51) & 0xFFFFFF) == 0xFFFFFF);
+        float boldExpected = boldPaint.measureText("abcdef");
+        check("bold StyleSpan measures as bold, wider (" + boldW.getLineWidth(0) + " vs "
+                + plainW.getLineWidth(0) + ")", boldW.getLineWidth(0) > plainW.getLineWidth(0)
+                && Math.abs(boldW.getLineWidth(0) - boldExpected) < 0.01f);
+        check("size span wraps sooner (" + wrapBig.getLineCount() + " vs "
+                + wrapPlain.getLineCount() + " lines)",
+                wrapBig.getLineCount() > wrapPlain.getLineCount()
+                && wrapBig.getLineWidth(0) <= 300);
+        check("RelativeSizeSpan(2) line height (" + big.getHeight() + " vs "
+                + plainLine.getHeight() + ")", big.getHeight() > plainLine.getHeight() * 3 / 2
+                && big.getLineWidth(0) > plainLine.getLineWidth(0) * 2);
+        int uy = under.getLineBaseline(0) + 100 + (int) (p.getUnderlinePosition()
+                + p.getUnderlineThickness() / 2);
+        int ux1 = (int) under.getPrimaryHorizontal(5) + 10;
+        int uDark = count(img, 10, uy, ux1, uy + 1, rgb -> (rgb & 0xFF) < 128);
+        int noUnder = count(img, ux1 + (int) p.measureText(" ") + 2, uy,
+                (int) under.getLineWidth(0) + 10, uy + 1, rgb -> (rgb & 0xFF) < 128);
+        check("UnderlineSpan pixels under the span only (" + uDark + "/" + (ux1 - 10) + ", "
+                + noUnder + ")", uDark > (ux1 - 10) * 8 / 10 && noUnder < 3);
+        int ix = (int) image.getPrimaryHorizontal(2) + 10;
+        int ib = image.getLineBaseline(0) + 150;
+        check("ImageSpan draws its drawable inline at " + ix, (img.getRGB(ix + 15, ib - 15)
+                & 0xFFFFFF) == 0x0000FF && image.getPrimaryHorizontal(3)
+                - image.getPrimaryHorizontal(2) == 30 && image.getLineAscent(0) <= -30);
+        int margin = bulletSpan.getLeadingMargin(true);
+        check("BulletSpan margin (" + bullet.getLineLeft(0) + " = " + margin + ") and bullet",
+                bullet.getLineLeft(0) == margin && bullet.getPrimaryHorizontal(0) == margin
+                && count(img, 10, 200, 10 + margin, 200 + bullet.getHeight(),
+                        rgb -> red(rgb) > 180 && green(rgb) < 90) > 5);
+        check("TabStopSpan at 200 (" + tab.getPrimaryHorizontal(2) + ")",
+                tab.getPrimaryHorizontal(2) == 200 && ink(img, 208, 250, 240, 290) > 0
+                && ink(img, 10 + (int) p.measureText("a") + 4, 250, 205, 290) == 0);
+        float aa = p.measureText("aa");
+        float stop = ((int) ((aa + 20) / 20)) * 20;
+        check("default tab stops every 20 px (" + defTab.getPrimaryHorizontal(3) + ")",
+                defTab.getPrimaryHorizontal(3) == stop && defTab.getLineWidth(0) > stop);
+        check("LineHeightSpan.Standard(100) line height " + tall.getHeight(),
+                tall.getLineBottom(0) - tall.getLineTop(0) == 100);
+        check("LineBackgroundSpan fills the line", (img.getRGB(305, 302) & 0xFFFFFF)
+                == 0xFF00FF);
+        int supInk = firstInkRow(img, 10, 350, 10 + (int) sup.getPrimaryHorizontal(1), 400);
+        int baseInk = firstInkRow(img, 10 + (int) sup.getPrimaryHorizontal(1) + 1, 350,
+                10 + (int) sup.getLineWidth(0), 400);
+        check("SuperscriptSpan shifts up (" + supInk + " < " + baseInk + ")",
+                supInk >= 0 && supInk < baseInk - 3);
+        check("spanned BoringLayout measures spans (" + bm.width + ", ascent " + bm.ascent
+                + " vs " + p.getFontMetricsInt().ascent + ")",
+                bm.width == (int) Math.ceil(layout(boringText, p, 580).getLineWidth(0))
+                && bm.ascent < p.getFontMetricsInt().ascent);
+    }
+
+    interface Pixel {
+        boolean test(int rgb);
+    }
+
+    static int count(BufferedImage img, int x0, int y0, int x1, int y1, Pixel f) {
+        int n = 0;
+        for (int y = y0; y < y1; y++) {
+            for (int x = x0; x < x1; x++) {
+                n += f.test(img.getRGB(x, y)) ? 1 : 0;
+            }
+        }
+        return n;
+    }
+
+    static int firstInkRow(BufferedImage img, int x0, int y0, int x1, int y1) {
+        for (int y = y0; y < y1; y++) {
+            if (ink(img, x0, y, x1, y + 1) > 0) {
+                return y;
+            }
+        }
+        return -1;
+    }
+
+    static int red(int rgb) {
+        return (rgb >> 16) & 0xFF;
+    }
+
+    static int green(int rgb) {
+        return (rgb >> 8) & 0xFF;
+    }
+
+    static int blue(int rgb) {
+        return rgb & 0xFF;
+    }
+
     static boolean dark(BufferedImage img, int x, int y) {
         return (img.getRGB(x, y) & 0xFF) < 128;
     }
@@ -413,6 +601,53 @@ public class TextTest {
                 tp0 / 500.0 / ops);
         System.out.printf("drawText raster replay 1080x2400: %.0f ns/op%n",
                 Debug.rasterReplayNanos(dl, 1080, 2400, 50) / (double) ops);
+    }
+
+    /**
+     * Per-frame cost of drawing a TextView-sized layout (what TextView.onDraw records): plain
+     * text, and the same text with five spans. Allocation from the thread's allocated bytes.
+     */
+    static void spanBench() {
+        TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        tp.setTextSize(42);
+        String text = "Droiduin draws this line of text with spans in the layout";
+        SpannableString styled = new SpannableString(text);
+        styled.setSpan(new ForegroundColorSpan(Color.RED), 0, 8, 0);
+        styled.setSpan(new StyleSpan(Typeface.BOLD), 9, 14, 0);
+        styled.setSpan(new UnderlineSpan(), 15, 19, 0);
+        styled.setSpan(new BackgroundColorSpan(Color.YELLOW), 20, 24, 0);
+        styled.setSpan(new RelativeSizeSpan(1.25f), 33, 38, 0);
+        Layout plain = layout(text, tp, 1050);
+        Layout spanned = layout(styled, tp, 1050);
+        BoringLayout.Metrics bm = BoringLayout.isBoring(text, tp);
+        Layout boring = BoringLayout.make(text, tp, 2000, Layout.Alignment.ALIGN_NORMAL, 1f, 0f,
+                bm, true);
+        com.sun.management.ThreadMXBean mx = (com.sun.management.ThreadMXBean)
+                java.lang.management.ManagementFactory.getThreadMXBean();
+        long tid = Thread.currentThread().getId();
+        DisplayList dl = new DisplayList();
+        String[] names = {"plain StaticLayout", "plain BoringLayout", "5 spans StaticLayout"};
+        Layout[] layouts = {plain, boring, spanned};
+        for (int k = 0; k < layouts.length; k++) {
+            Layout l = layouts[k];
+            int frames = 20000;
+            long t = 0, bytes = 0;
+            for (int f = 0; f < frames; f++) {
+                Canvas c = dl.beginRecording(1080, 200);
+                long b0 = mx.getThreadAllocatedBytes(tid);
+                long t0 = System.nanoTime();
+                l.draw(c);
+                long t1 = System.nanoTime();
+                long b1 = mx.getThreadAllocatedBytes(tid);
+                if (f >= frames / 2) {
+                    t += t1 - t0;
+                    bytes += b1 - b0;
+                }
+                dl.endRecording();
+            }
+            System.out.printf("Layout.draw record, %s: %.2f us/frame, %d B/frame, %d B list%n",
+                    names[k], t / 1e3 / (frames / 2), bytes / (frames / 2), dl.size());
+        }
     }
 
     static void check(String what, boolean ok) {

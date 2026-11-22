@@ -1,7 +1,7 @@
 #!/bin/sh
 # End-to-end text test: tests/framework/text/TextTest.java shapes, measures, lays out
-# (StaticLayout, BoringLayout) and draws text through android.graphics and android.text under
-# `droiduin exec` with framework.jar and the bundled fonts, renders a PNG through
+# (StaticLayout, BoringLayout, spans) and draws text through android.graphics and android.text
+# under `droiduin exec` with framework.jar and the bundled fonts, renders PNGs through
 # droiduin.graphics.Debug, probes pixels, and prints measure/layout/record/replay timings.
 set -eu
 cd "$(dirname "$0")/../.."

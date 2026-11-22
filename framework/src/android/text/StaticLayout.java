@@ -19,6 +19,11 @@
 package android.text;
 
 import android.graphics.Paint;
+import android.text.style.LeadingMarginSpan;
+import android.text.style.LineHeightSpan;
+import android.text.style.MetricAffectingSpan;
+import android.text.style.ReplacementSpan;
+import android.text.style.TabStopSpan;
 
 /**
  * Text laid out once into lines. Per paragraph: advances come from one shaped measurement
@@ -29,6 +34,12 @@ import android.graphics.Paint;
  * also counts the last line), as minikin does without hyphenation; a word wider than the line
  * breaks between clusters. Line metrics, padding, spacing, maxLines and ellipsizing follow
  * AOSP's {@code out()} and {@code calculateEllipsis()}.
+ *
+ * <p>Spanned text is measured per {@link MetricAffectingSpan} run as AOSP's
+ * {@code MeasuredParagraph} does (a {@link ReplacementSpan} is one object of its
+ * {@code getSize}), a line takes the font metrics of the runs on it, {@link LineHeightSpan}s
+ * adjust them, and leading margins narrow the paragraph. Tabs advance to the next tab stop,
+ * placed from the paragraph start while breaking (minikin places them per line).
  */
 public class StaticLayout extends Layout {
     // Line table columns.
@@ -74,7 +85,8 @@ public class StaticLayout extends Layout {
     }
 
     private StaticLayout(Builder b) {
-        super(b.mEllipsize == null ? b.mText : new Ellipsizer(b.mText), b.mPaint, b.mWidth,
+        super(b.mEllipsize == null ? b.mText : b.mText instanceof Spanned sp
+                ? new SpannedEllipsizer(sp) : new Ellipsizer(b.mText), b.mPaint, b.mWidth,
                 b.mAlignment, b.mTextDir, b.mSpacingMult, b.mSpacingAdd);
         mEllipsize = b.mEllipsize;
         mEllipsizedWidth = b.mEllipsizedWidth;
@@ -99,6 +111,12 @@ public class StaticLayout extends Layout {
     private float[] mWidths = new float[0];
     private byte[] mLevels = new byte[0];
     private int[] mBreaks = new int[16];
+    /** Metric runs of a spanned paragraph: ends (paragraph-relative), then top, ascent, descent,
+     * bottom per run. */
+    private int[] mRunEnds = new int[4];
+    private int[] mRunFm = new int[16];
+    private TextPaint mWorkPaint;
+    private final Paint.FontMetricsInt mLineFm = new Paint.FontMetricsInt();
 
     private void generate(Builder b) {
         CharSequence text = b.mText;
@@ -109,7 +127,8 @@ public class StaticLayout extends Layout {
         float ellipsisWidth = b.mEllipsize == null ? 0 : paint.measureText(ELLIPSIS_STRING);
         int v = 0;
         boolean needMultiply = b.mSpacingMult != 1 || b.mSpacingAdd != 0;
-        int[] candidates = new int[16];
+        Spanned spanned = text instanceof Spanned sp ? sp : null;
+        int[] chooseHtv = null;
 
         for (int paraStart = bufStart; paraStart < bufEnd && mLineCount < b.mMaxLines; ) {
             int nl = indexOf(text, '\n', paraStart, bufEnd);
@@ -117,7 +136,65 @@ public class StaticLayout extends Layout {
             int len = paraEnd - paraStart;
             char[] chars = chars(text, paraStart, paraEnd);
             float[] widths = widthScratch(len);
-            paint.getTextWidths(chars, 0, len, widths);
+            int runCount = 0;
+            if (spanned != null) {
+                runCount = measureSpanned(spanned, paraStart, paraEnd, paint, chars, widths);
+            } else {
+                paint.getTextWidths(chars, 0, len, widths);
+            }
+
+            int firstWidth = b.mWidth;
+            int restWidth = b.mWidth;
+            int firstWidthLineCount = 1;
+            LineHeightSpan[] chooseHt = null;
+            boolean paraHasTab = false;
+            for (int i = 0; i < len && !paraHasTab; i++) {
+                paraHasTab = chars[i] == '\t';
+            }
+            TabStops tabStops = null;
+            if (spanned != null) {
+                for (LeadingMarginSpan lms : getParagraphSpans(spanned, paraStart, paraEnd,
+                        LeadingMarginSpan.class)) {
+                    firstWidth -= lms.getLeadingMargin(true);
+                    restWidth -= lms.getLeadingMargin(false);
+                    // A LeadingMarginSpan2's count applies to all margins of the paragraph.
+                    if (lms instanceof LeadingMarginSpan.LeadingMarginSpan2 lms2) {
+                        firstWidthLineCount = Math.max(firstWidthLineCount,
+                                lms2.getLeadingMarginLineCount());
+                    }
+                }
+                chooseHt = getParagraphSpans(spanned, paraStart, paraEnd, LineHeightSpan.class);
+                if (chooseHt.length == 0) {
+                    chooseHt = null;
+                } else {
+                    if (chooseHtv == null || chooseHtv.length < chooseHt.length) {
+                        chooseHtv = new int[chooseHt.length];
+                    }
+                    for (int i = 0; i < chooseHt.length; i++) {
+                        int o = spanned.getSpanStart(chooseHt[i]);
+                        // The top of the span's first line: an earlier line, or this one.
+                        chooseHtv[i] = o < paraStart ? getLineTop(getLineForOffset(o)) : v;
+                    }
+                }
+                if (paraHasTab) {
+                    TabStopSpan[] tabs = getParagraphSpans(spanned, paraStart, paraEnd,
+                            TabStopSpan.class);
+                    if (tabs.length > 0) {
+                        tabStops = new TabStops(TAB_INCREMENT, tabs);
+                    }
+                }
+            }
+            if (paraHasTab) {
+                float h = 0;
+                for (int i = 0; i < len; i++) {
+                    if (chars[i] == '\t') {
+                        float next = tabStops != null ? tabStops.nextTab(h)
+                                : TabStops.nextDefaultStop(h, TAB_INCREMENT);
+                        widths[i] = next - h;
+                    }
+                    h += widths[i];
+                }
+            }
 
             // Bidi, unless the paragraph is left-to-right without any char that could change it.
             int icuDir = TextDirectionHeuristics.icuLevel(b.mTextDir, chars, 0, len);
@@ -143,10 +220,11 @@ public class StaticLayout extends Layout {
             for (int i = 0; i < len; i++) {
                 prefix[i + 1] = prefix[i] + widths[i];
             }
-            float width = b.mWidth;
-            int[] lineEnds = b.mBreakStrategy == BREAK_STRATEGY_SIMPLE
-                    ? breakGreedy(chars, prefix, len, mBreaks, nb, width)
-                    : breakOptimal(chars, widths, prefix, len, mBreaks, nb, width,
+            // Optimal breaking assumes one width; indented first lines break greedily.
+            int[] lineEnds = b.mBreakStrategy == BREAK_STRATEGY_SIMPLE || firstWidth != restWidth
+                    ? breakGreedy(chars, prefix, len, mBreaks, nb, firstWidth,
+                            firstWidthLineCount, restWidth)
+                    : breakOptimal(chars, widths, prefix, len, mBreaks, nb, restWidth,
                             b.mBreakStrategy == BREAK_STRATEGY_BALANCED);
             int breakCount = lineEnds[0];
 
@@ -177,9 +255,12 @@ public class StaticLayout extends Layout {
                 Directions dirs = allLtr ? DIRS_ALL_LEFT_TO_RIGHT
                         : levels == null ? DIRS_ALL_RIGHT_TO_LEFT
                         : directions(text, paraStart, levels, here, end, paraLevel);
-                v = out(paraStart + here, paraStart + end, fm, v, b, needMultiply, bufEnd,
+                Paint.FontMetricsInt lfm = spanned == null || end == here ? fm
+                        : lineMetrics(here, end, runCount);
+                v = out(paraStart + here, paraStart + end, lfm, v, b, needMultiply, bufEnd,
                         paraLevel == 1 ? DIR_RIGHT_TO_LEFT : DIR_LEFT_TO_RIGHT, hasTab, dirs,
-                        lineWidth, widths, here, ellipsisWidth);
+                        lineWidth, widths, here, ellipsisWidth, chooseHt,
+                        chooseHtv, text, paint);
                 here = end;
             }
             paraStart = paraEnd;
@@ -191,22 +272,105 @@ public class StaticLayout extends Layout {
                     ? DIR_RIGHT_TO_LEFT : DIR_LEFT_TO_RIGHT;
             out(bufEnd, bufEnd, fm, v, b, needMultiply, bufEnd, dir, false,
                     dir == DIR_LEFT_TO_RIGHT ? DIRS_ALL_LEFT_TO_RIGHT : DIRS_ALL_RIGHT_TO_LEFT,
-                    0, null, 0, ellipsisWidth);
+                    0, null, 0, ellipsisWidth, null, null, text, paint);
         }
         mChars = null;
         mWidths = null;
         mLevels = null;
         mBreaks = null;
+        mRunEnds = null;
+        mRunFm = null;
+        mWorkPaint = null;
     }
 
-    /** Greedy breaking; returns {count, end1, end2, ...} (paragraph-relative). */
+    /**
+     * Advances of the spanned paragraph {@code [paraStart, paraEnd)} into {@code widths}, per
+     * metric affecting run (AOSP MeasuredParagraph); a replacement's chars become U+FFFC and
+     * zero-width no-break spaces in {@code chars} for breaking and bidi. Records the runs' ends
+     * and font metrics; returns the run count.
+     */
+    private int measureSpanned(Spanned sp, int paraStart, int paraEnd, TextPaint paint,
+            char[] chars, float[] widths) {
+        if (mWorkPaint == null) {
+            mWorkPaint = new TextPaint();
+        }
+        TextPaint wp = mWorkPaint;
+        Paint.FontMetricsInt rfm = mLineFm;
+        float[] tmp = null;
+        int runs = 0;
+        for (int i = paraStart, next; i < paraEnd; i = next) {
+            next = sp.nextSpanTransition(i, paraEnd, MetricAffectingSpan.class);
+            wp.set(paint);
+            ReplacementSpan replacement = null;
+            for (MetricAffectingSpan span : sp.getSpans(i, next, MetricAffectingSpan.class)) {
+                if (sp.getSpanStart(span) == sp.getSpanEnd(span)) {
+                    continue;
+                }
+                if (span instanceof ReplacementSpan r) {
+                    replacement = r;
+                } else {
+                    span.updateMeasureState(wp);
+                }
+            }
+            wp.getFontMetricsInt(rfm);
+            int off = i - paraStart;
+            int n = next - i;
+            if (replacement != null) {
+                widths[off] = replacement.getSize(wp, sp, i, next, rfm);
+                chars[off] = '\ufffc';
+                for (int k = off + 1; k < off + n; k++) {
+                    widths[k] = 0;
+                    chars[k] = '\ufeff';
+                }
+            } else {
+                if (tmp == null || tmp.length < n) {
+                    tmp = new float[Math.max(n, 16)];
+                }
+                wp.getTextWidths(chars, off, n, tmp);
+                System.arraycopy(tmp, 0, widths, off, n);
+            }
+            if (runs == mRunEnds.length) {
+                mRunEnds = java.util.Arrays.copyOf(mRunEnds, runs * 2);
+                mRunFm = java.util.Arrays.copyOf(mRunFm, runs * 8);
+            }
+            mRunEnds[runs] = next - paraStart;
+            mRunFm[4 * runs] = rfm.top;
+            mRunFm[4 * runs + 1] = rfm.ascent;
+            mRunFm[4 * runs + 2] = rfm.descent;
+            mRunFm[4 * runs + 3] = rfm.bottom;
+            runs++;
+        }
+        return runs;
+    }
+
+    /** Font metrics of the paragraph-relative line {@code [start, end)}: its runs' extremes. */
+    private Paint.FontMetricsInt lineMetrics(int start, int end, int runCount) {
+        Paint.FontMetricsInt lfm = mLineFm;
+        lfm.top = lfm.ascent = lfm.descent = lfm.bottom = lfm.leading = 0;
+        for (int r = 0, runStart = 0; r < runCount; runStart = mRunEnds[r++]) {
+            if (mRunEnds[r] <= start || runStart >= end) {
+                continue;
+            }
+            lfm.top = Math.min(lfm.top, mRunFm[4 * r]);
+            lfm.ascent = Math.min(lfm.ascent, mRunFm[4 * r + 1]);
+            lfm.descent = Math.max(lfm.descent, mRunFm[4 * r + 2]);
+            lfm.bottom = Math.max(lfm.bottom, mRunFm[4 * r + 3]);
+        }
+        return lfm;
+    }
+
+    /**
+     * Greedy breaking, the first {@code firstCount} lines {@code firstWidth} wide and the rest
+     * {@code restWidth}; returns {count, end1, end2, ...} (paragraph-relative).
+     */
     private static int[] breakGreedy(char[] chars, float[] prefix, int len, int[] breaks,
-            int nb, float width) {
+            int nb, float firstWidth, int firstCount, float restWidth) {
         int[] ends = new int[8];
         int count = 0;
         int s = 0;
         int k = 0;
         while (s < len) {
+            float width = count < firstCount ? firstWidth : restWidth;
             int best = -1;
             while (k < nb && breaks[k] <= s) {
                 k++;
@@ -322,7 +486,8 @@ public class StaticLayout extends Layout {
     /** Appends a line (AOSP {@code out()}); returns the next line top. */
     private int out(int start, int end, Paint.FontMetricsInt fm, int v, Builder b,
             boolean needMultiply, int bufEnd, int dir, boolean hasTab, Directions dirs,
-            float lineWidth, float[] widths, int widthStart, float ellipsisWidth) {
+            float lineWidth, float[] widths, int widthStart, float ellipsisWidth,
+            LineHeightSpan[] chooseHt, int[] chooseHtv, CharSequence text, TextPaint paint) {
         int j = mLineCount;
         int off = j * COLUMNS;
         if (off + 2 * COLUMNS >= mLines.length) {
@@ -333,6 +498,24 @@ public class StaticLayout extends Layout {
             mLineWidths = java.util.Arrays.copyOf(mLineWidths, (j + 1) * 2);
         }
         int above = fm.ascent, below = fm.descent, top = fm.top, bottom = fm.bottom;
+        if (chooseHt != null) {
+            Paint.FontMetricsInt cfm = mLineFm;
+            cfm.ascent = above;
+            cfm.descent = below;
+            cfm.top = top;
+            cfm.bottom = bottom;
+            for (int i = 0; i < chooseHt.length; i++) {
+                if (chooseHt[i] instanceof LineHeightSpan.WithDensity wd) {
+                    wd.chooseHeight(text, start, end, chooseHtv[i], v, cfm, paint);
+                } else {
+                    chooseHt[i].chooseHeight(text, start, end, chooseHtv[i], v, cfm);
+                }
+            }
+            above = cfm.ascent;
+            below = cfm.descent;
+            top = cfm.top;
+            bottom = cfm.bottom;
+        }
         boolean firstLine = j == 0;
         boolean lastVisible = j + 1 == b.mMaxLines;
         boolean moreChars = end != bufEnd;
@@ -363,7 +546,7 @@ public class StaticLayout extends Layout {
         mLines[off + ELLIPSIS_START] = 0;
         mLines[off + ELLIPSIS_COUNT] = 0;
         mLineDirections[j] = dirs;
-        mLineWidths[j] = lineWidth;
+        mLineWidths[j] = hasTab ? -1 : lineWidth; // tab lines: measured with stops
 
         TextUtils.TruncateAt where = b.mEllipsize;
         if (where != null && widths != null) {

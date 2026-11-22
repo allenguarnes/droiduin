@@ -18,10 +18,14 @@
 
 package android.text;
 
+import android.graphics.Paint;
+
 /**
  * A single line of left-to-right text without tabs or line feeds. As in AOSP, line spacing does
  * not apply; an ellipsized line keeps its length, with the cut range replaced by an ellipsis and
- * zero-width fillers.
+ * zero-width fillers. Spanned text without paragraph styles is boring too: it is measured (width
+ * and font metrics) through {@link TextLine}, and ellipsizing keeps its spans but places the cut
+ * by unstyled advances.
  */
 public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback {
     private int mBottom;
@@ -89,7 +93,13 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
         }
         c[e[0]] = ELLIPSIS_NORMAL;
         java.util.Arrays.fill(c, e[0] + 1, e[0] + e[1], ELLIPSIS_FILLER);
-        replaceWith(new String(c), paint, outerwidth, align, spacingMult, spacingAdd);
+        CharSequence cut = new String(c);
+        if (source instanceof Spanned sp) {
+            SpannableString ss = new SpannableString(cut);
+            TextUtils.copySpansFrom(sp, 0, len, Object.class, ss, 0);
+            cut = ss;
+        }
+        replaceWith(cut, paint, outerwidth, align, spacingMult, spacingAdd);
         return false;
     }
 
@@ -104,7 +114,10 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
         }
         mBottom = spacing;
         mIncludePad = includePad;
-        mMax = trustWidth ? metrics.width : getPaint().measureText(getText(), 0, getText().length());
+        CharSequence text = getText();
+        mMax = trustWidth ? metrics.width : text instanceof Spanned
+                ? styledWidth(text, getPaint(), null)
+                : getPaint().measureText(text, 0, text.length());
         if (includePad) {
             mTopPadding = metrics.top - metrics.ascent;
             mBottomPadding = metrics.bottom - metrics.descent;
@@ -173,6 +186,10 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
     public static Metrics isBoring(CharSequence text, TextPaint paint,
             TextDirectionHeuristic textDir, boolean useFallbackLineSpacing, Metrics metrics) {
         int len = text.length();
+        if (text instanceof Spanned sp
+                && sp.getSpans(0, len, android.text.style.ParagraphStyle.class).length > 0) {
+            return null;
+        }
         char[] c = new char[Math.min(len, 500)];
         for (int start = 0; start < len; start += c.length) {
             int n = Math.min(c.length, len - start);
@@ -191,9 +208,25 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
             return null;
         }
         Metrics fm = metrics != null ? metrics : new Metrics();
+        if (text instanceof Spanned) {
+            fm.top = fm.ascent = fm.descent = fm.bottom = fm.leading = 0;
+            fm.width = (int) Math.ceil(styledWidth(text, paint, fm));
+            return fm;
+        }
         paint.getFontMetricsInt(fm);
         fm.width = (int) Math.ceil(paint.measureText(text, 0, len));
         return fm;
+    }
+
+    /** Width of styled one-line {@code text}; {@code fm} (may be null) widens to its metrics. */
+    private static float styledWidth(CharSequence text, TextPaint paint,
+            Paint.FontMetricsInt fm) {
+        TextLine tl = TextLine.obtain();
+        tl.set(paint, text, 0, text.length(), DIR_LEFT_TO_RIGHT, DIRS_ALL_LEFT_TO_RIGHT, false,
+                null, 0, 0);
+        float w = Math.abs(tl.metrics(fm));
+        TextLine.recycle(tl);
+        return w;
     }
 
     /** Callback of the ellipsizing: {@code [start, end)} was cut. */

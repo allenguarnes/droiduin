@@ -21,12 +21,19 @@ package android.text;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.text.style.AlignmentSpan;
+import android.text.style.LeadingMarginSpan;
+import android.text.style.LineBackgroundSpan;
+import android.text.style.ParagraphStyle;
+import android.text.style.TabStopSpan;
 
 /**
  * Base of laid-out text: line metrics come from the subclass, and this class answers geometry
- * queries and draws. A line is drawn as its bidi runs in visual order, each shaped and drawn with
- * {@link Canvas#drawTextRun}; trailing whitespace takes no room. Spans are not styled yet: a
- * {@link Spanned} text draws as plain text in the layout's paint. Tabs are not expanded.
+ * queries and draws. A plain line is drawn as its bidi runs in visual order, each shaped and drawn
+ * with {@link Canvas#drawTextRun}; trailing whitespace takes no room. Lines of {@link Spanned}
+ * text and lines with tabs go through {@link TextLine} (styled runs, replacements, tab stops),
+ * with paragraph styles applied here as AOSP does: alignment, leading margins (drawn first),
+ * tab stops and line backgrounds.
  *
  * <p>Line directions use AOSP's encoding: pairs of (start relative to the line, length |
  * level {@code << RUN_LEVEL_SHIFT}) in visual order.
@@ -75,6 +82,9 @@ public abstract class Layout {
     private float mSpacingAdd;
     private TextDirectionHeuristic mTextDir;
     private boolean mSpannedText;
+    /** Copy of the paint handed to leading margin spans; created on the first styled draw. */
+    private TextPaint mWorkPaint;
+    private SpanSet<LineBackgroundSpan> mLineBackgroundSpans;
     // Builder state reported by the getters; set by subclasses.
     TextUtils.TruncateAt mEllipsize;
     int mEllipsizedWidth;
@@ -158,6 +168,12 @@ public abstract class Layout {
         if (end <= start) {
             return 0;
         }
+        if (mSpannedText || getLineContainsTab(line)) {
+            TextLine tl = obtainLine(line, start, end);
+            float w = Math.abs(tl.metrics(null));
+            TextLine.recycle(tl);
+            return w;
+        }
         int[] dirs = getLineDirections(line).mDirections;
         float w = 0;
         for (int i = 0; i < dirs.length; i += 2) {
@@ -172,6 +188,30 @@ public abstract class Layout {
 
     private float runWidth(int start, int end, boolean rtl) {
         return mPaint.getRunAdvance(mText, start, end, start, end, rtl, end);
+    }
+
+    /** A pooled {@link TextLine} set up for {@code line}'s {@code [start, end)}; recycle it. */
+    private TextLine obtainLine(int line, int start, int end) {
+        boolean hasTab = getLineContainsTab(line);
+        TextLine tl = TextLine.obtain();
+        int es = getEllipsisStart(line);
+        tl.set(mPaint, mText, start, end, getParagraphDirection(line), getLineDirections(line),
+                hasTab, hasTab ? tabStops(start, end) : null, es, es + getEllipsisCount(line));
+        return tl;
+    }
+
+    /** The paragraph's {@link TabStopSpan} stops, null for the default ones. */
+    private TabStops tabStops(int start, int end) {
+        if (!mSpannedText) {
+            return null;
+        }
+        TabStopSpan[] tabs = getParagraphSpans((Spanned) mText, start, end, TabStopSpan.class);
+        return tabs.length > 0 ? new TabStops(TAB_INCREMENT, tabs) : null;
+    }
+
+    /** Whether {@code line} is drawn by {@link TextLine} rather than the plain run loop. */
+    private boolean isStyledLine(int line) {
+        return mSpannedText || getLineContainsTab(line);
     }
 
     // ---- simple getters ----
@@ -207,8 +247,17 @@ public abstract class Layout {
         return mAlignment;
     }
 
+    /** The layout's alignment, or the last {@link AlignmentSpan} of the line's paragraph. */
     public final Alignment getParagraphAlignment(int line) {
-        return mAlignment;
+        Alignment align = mAlignment;
+        if (mSpannedText) {
+            AlignmentSpan[] spans = getParagraphSpans((Spanned) mText, getLineStart(line),
+                    getLineEnd(line), AlignmentSpan.class);
+            if (spans.length > 0) {
+                align = spans[spans.length - 1].getAlignment();
+            }
+        }
+        return align;
     }
 
     public final float getSpacingMultiplier() {
@@ -337,25 +386,31 @@ public abstract class Layout {
                 || ch == 0x205F || ch == 0x3000;
     }
 
+    /** The leading margin plus the line's visible text width. */
     public float getLineWidth(int line) {
-        return lineExtent(line);
+        return getParagraphLeadingMargin(line) + lineExtent(line);
     }
 
     public float getLineMax(int line) {
-        return lineExtent(line);
+        return getParagraphLeadingMargin(line) + lineExtent(line);
     }
 
-    /** Left edge of the line's visible text, per alignment and paragraph direction. */
+    /** Left edge of the line's visible text, per alignment, margins and paragraph direction. */
     public float getLineLeft(int line) {
-        float extent = lineExtent(line);
+        return lineLeft(line, lineExtent(line));
+    }
+
+    private float lineLeft(int line, float extent) {
         boolean rtl = getParagraphDirection(line) == DIR_RIGHT_TO_LEFT;
-        switch (mAlignment) {
+        int left = getParagraphLeft(line);
+        int right = getParagraphRight(line);
+        switch (getParagraphAlignment(line)) {
             case ALIGN_CENTER:
-                return (float) Math.floor((mWidth - extent) / 2);
+                return left + (float) Math.floor((right - left - extent) / 2);
             case ALIGN_OPPOSITE:
-                return rtl ? 0 : mWidth - extent;
+                return rtl ? left : right - extent;
             default:
-                return rtl ? mWidth - extent : 0;
+                return rtl ? right - extent : left;
         }
     }
 
@@ -363,12 +418,59 @@ public abstract class Layout {
         return getLineLeft(line) + lineExtent(line);
     }
 
+    /** The left edge of the line's paragraph, inset by leading margins in left-to-right text. */
     public final int getParagraphLeft(int line) {
-        return 0;
+        if (!mSpannedText || getParagraphDirection(line) == DIR_RIGHT_TO_LEFT) {
+            return 0;
+        }
+        return getParagraphLeadingMargin(line);
     }
 
+    /** The right edge of the line's paragraph, inset by leading margins in right-to-left text. */
     public final int getParagraphRight(int line) {
-        return mWidth;
+        if (!mSpannedText || getParagraphDirection(line) == DIR_LEFT_TO_RIGHT) {
+            return mWidth;
+        }
+        return mWidth - getParagraphLeadingMargin(line);
+    }
+
+    /** The line's leading margin from {@link LeadingMarginSpan}s (AOSP semantics). */
+    private int getParagraphLeadingMargin(int line) {
+        if (!mSpannedText) {
+            return 0;
+        }
+        Spanned spanned = (Spanned) mText;
+        int lineStart = getLineStart(line);
+        int lineEnd = getLineEnd(line);
+        int spanEnd = spanned.nextSpanTransition(lineStart, lineEnd, LeadingMarginSpan.class);
+        LeadingMarginSpan[] spans = getParagraphSpans(spanned, lineStart, spanEnd,
+                LeadingMarginSpan.class);
+        if (spans.length == 0) {
+            return 0;
+        }
+        boolean useFirstLineMargin = lineStart == 0 || spanned.charAt(lineStart - 1) == '\n';
+        for (LeadingMarginSpan span : spans) {
+            if (span instanceof LeadingMarginSpan.LeadingMarginSpan2 lms2) {
+                int spanLine = getLineForOffset(spanned.getSpanStart(span));
+                useFirstLineMargin |= line < spanLine + lms2.getLeadingMarginLineCount();
+            }
+        }
+        int margin = 0;
+        for (LeadingMarginSpan span : spans) {
+            margin += span.getLeadingMargin(useFirstLineMargin);
+        }
+        return margin;
+    }
+
+    /**
+     * {@code text.getSpans(start, end, type)}, except that an empty range past the start yields
+     * nothing (the empty last paragraph must not pick up the previous paragraph's styles).
+     */
+    static <T> T[] getParagraphSpans(Spanned text, int start, int end, Class<T> type) {
+        if (start == end && start > 0) {
+            return (T[]) java.lang.reflect.Array.newInstance(type, 0);
+        }
+        return text.getSpans(start, end, type);
     }
 
     public int getLineForVertical(int vertical) {
@@ -424,6 +526,13 @@ public abstract class Layout {
         if (offset >= end) {
             return paraRtl ? x : x + lineExtent(line);
         }
+        if (isStyledLine(line)) {
+            float origin = paraRtl ? x + lineExtent(line) : x;
+            TextLine tl = obtainLine(line, start, end);
+            float w = tl.measure(Math.max(0, offset - start), false, null);
+            TextLine.recycle(tl);
+            return origin + w;
+        }
         int[] dirs = getLineDirections(line).mDirections;
         for (int i = 0; i < dirs.length; i += 2) {
             int s = start + dirs[i];
@@ -454,6 +563,9 @@ public abstract class Layout {
             return start;
         }
         float x = getLineLeft(line);
+        if (isStyledLine(line)) {
+            return styledOffsetForHorizontal(line, start, end, x, horiz);
+        }
         int[] dirs = getLineDirections(line).mDirections;
         int lastS = start, lastE = end;
         boolean lastRtl = false;
@@ -480,6 +592,30 @@ public abstract class Layout {
             lastRtl = rtl;
         }
         return lastRtl ? lastS : lastE;
+    }
+
+    /** The caret stop of a styled line closest to {@code horiz}; {@code x} is the line left. */
+    private int styledOffsetForHorizontal(int line, int start, int end, float x, float horiz) {
+        boolean paraRtl = getParagraphDirection(line) == DIR_RIGHT_TO_LEFT;
+        float origin = paraRtl ? x + lineExtent(line) : x;
+        boolean monotonic = !paraRtl && getLineDirections(line) == DIRS_ALL_LEFT_TO_RIGHT;
+        TextLine tl = obtainLine(line, start, end);
+        int best = start;
+        float bestDist = Float.MAX_VALUE;
+        for (int i = start; i <= end; i++) {
+            if (!tl.isCaretStop(i - start)) {
+                continue;
+            }
+            float dist = Math.abs(origin + tl.measure(i - start, false, null) - horiz);
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = i;
+            } else if (monotonic) {
+                break; // only farther from here on
+            }
+        }
+        TextLine.recycle(tl);
+        return best;
     }
 
     public int getOffsetToLeftOf(int offset) {
@@ -509,12 +645,39 @@ public abstract class Layout {
     /** The widest paragraph of {@code source[start, end)}, unwrapped. */
     public static float getDesiredWidth(CharSequence source, int start, int end, TextPaint paint) {
         float need = 0;
+        boolean styled = source instanceof Spanned;
         for (int i = start; i <= end; i++) {
             int next = indexOf(source, '\n', i, end);
-            need = Math.max(need, paint.measureText(source, i, next));
+            need = Math.max(need, styled || indexOf(source, '\t', i, next) < next
+                    ? measurePara(paint, source, i, next) : paint.measureText(source, i, next));
             i = next;
         }
         return need;
+    }
+
+    /** Width of one styled paragraph with its first-line leading margin (AOSP measurePara). */
+    private static float measurePara(TextPaint paint, CharSequence text, int start, int end) {
+        int margin = 0;
+        TabStops tabStops = null;
+        boolean hasTabs = indexOf(text, '\t', start, end) < end;
+        if (text instanceof Spanned spanned) {
+            for (LeadingMarginSpan lms : getParagraphSpans(spanned, start, end,
+                    LeadingMarginSpan.class)) {
+                margin += lms.getLeadingMargin(true);
+            }
+            if (hasTabs) {
+                TabStopSpan[] tabs = getParagraphSpans(spanned, start, end, TabStopSpan.class);
+                if (tabs.length > 0) {
+                    tabStops = new TabStops(TAB_INCREMENT, tabs);
+                }
+            }
+        }
+        TextLine tl = TextLine.obtain();
+        tl.set(paint, text, start, end, DIR_LEFT_TO_RIGHT, DIRS_ALL_LEFT_TO_RIGHT, hasTabs,
+                tabStops, 0, 0);
+        float w = margin + Math.abs(tl.metrics(null));
+        TextLine.recycle(tl);
+        return w;
     }
 
     static int indexOf(CharSequence text, char c, int start, int end) {
@@ -538,6 +701,9 @@ public abstract class Layout {
 
     public void draw(Canvas canvas, android.graphics.Path highlight, Paint highlightPaint,
             int cursorOffsetVertical) {
+        if (mSpannedText) {
+            drawBackground(canvas);
+        }
         if (highlight != null && highlightPaint != null) {
             canvas.translate(0, cursorOffsetVertical);
             canvas.drawPath(highlight, highlightPaint);
@@ -557,11 +723,47 @@ public abstract class Layout {
         draw(canvas, selectionPath, selectionPaint, cursorOffsetVertical);
     }
 
-    /** Backgrounds come from spans, which are not rendered yet. */
-    public void drawBackground(Canvas canvas) {}
+    /** Draws the {@link LineBackgroundSpan}s of every line, across the full layout width. */
+    public void drawBackground(Canvas canvas) {
+        if (!mSpannedText) {
+            return;
+        }
+        if (mLineBackgroundSpans == null) {
+            mLineBackgroundSpans = new SpanSet<>(LineBackgroundSpan.class);
+        }
+        Spanned buffer = (Spanned) mText;
+        SpanSet<LineBackgroundSpan> set = mLineBackgroundSpans;
+        set.init(buffer, 0, buffer.length());
+        if (set.numberOfSpans == 0) {
+            return;
+        }
+        int count = getLineCount();
+        for (int i = 0; i < count; i++) {
+            int start = getLineStart(i);
+            int end = getLineStart(i + 1);
+            if (start == end && start != 0) {
+                continue;
+            }
+            int ltop = getLineTop(i);
+            int lbottom = getLineTop(i + 1);
+            int lbaseline = lbottom - getLineDescent(i);
+            for (int n = 0; n < set.numberOfSpans; n++) {
+                if (set.spanStarts[n] >= end || set.spanEnds[n] <= start) {
+                    continue;
+                }
+                set.spans[n].drawBackground(canvas, mPaint, 0, mWidth, ltop, lbaseline, lbottom,
+                        buffer, start, end, i);
+            }
+        }
+        set.recycle();
+    }
 
     /** Draws every line's runs at its baseline. */
     public void drawText(Canvas canvas) {
+        if (mSpannedText) {
+            drawStyledText(canvas);
+            return;
+        }
         int count = getLineCount();
         CharSequence text = mText;
         for (int line = 0; line < count; line++) {
@@ -572,6 +774,14 @@ public abstract class Layout {
             }
             float x = getLineLeft(line);
             int baseline = getLineBaseline(line);
+            if (getLineContainsTab(line)) {
+                TextLine tl = obtainLine(line, start, end);
+                boolean rtl = getParagraphDirection(line) == DIR_RIGHT_TO_LEFT;
+                tl.draw(canvas, rtl ? x + lineExtent(line) : x, getLineTop(line), baseline,
+                        getLineTop(line + 1));
+                TextLine.recycle(tl);
+                continue;
+            }
             int[] dirs = getLineDirections(line).mDirections;
             boolean single = dirs.length == 2;
             for (int i = 0; i < dirs.length; i += 2) {
@@ -587,6 +797,105 @@ public abstract class Layout {
                 }
             }
         }
+    }
+
+    /**
+     * Draws spanned text (AOSP {@code drawText(Canvas, int, int)}): per paragraph, its
+     * alignment and tab stops; per line, leading margins drawn and applied, then the line
+     * through {@link TextLine}.
+     */
+    private void drawStyledText(Canvas canvas) {
+        Spanned sp = (Spanned) mText;
+        int textLength = sp.length();
+        ParagraphStyle[] spans = null;
+        int spanEnd = 0;
+        if (mWorkPaint == null) {
+            mWorkPaint = new TextPaint();
+        }
+        final TextPaint paint = mWorkPaint;
+        paint.set(mPaint);
+        Alignment paraAlign = mAlignment;
+        TabStops tabStops = null;
+        boolean tabStopsIsInitialized = false;
+        TextLine tl = TextLine.obtain();
+        int count = getLineCount();
+        for (int lineNum = 0; lineNum < count; lineNum++) {
+            int start = getLineStart(lineNum);
+            int end = getLineVisibleEnd(lineNum);
+            int ltop = getLineTop(lineNum);
+            int lbottom = getLineTop(lineNum + 1);
+            int lbaseline = lbottom - getLineDescent(lineNum);
+            int dir = getParagraphDirection(lineNum);
+            int left = 0;
+            int right = mWidth;
+            boolean isFirstParaLine = start == 0 || sp.charAt(start - 1) == '\n';
+            // Paragraph styles apply to whole paragraphs: collect those at its start.
+            if (start >= spanEnd && (lineNum == 0 || isFirstParaLine)) {
+                spanEnd = sp.nextSpanTransition(start, textLength, ParagraphStyle.class);
+                spans = getParagraphSpans(sp, start, spanEnd, ParagraphStyle.class);
+                paraAlign = mAlignment;
+                for (int n = spans.length - 1; n >= 0; n--) {
+                    if (spans[n] instanceof AlignmentSpan a) {
+                        paraAlign = a.getAlignment();
+                        break;
+                    }
+                }
+                tabStopsIsInitialized = false;
+            }
+            boolean useFirstLineMargin = isFirstParaLine;
+            for (ParagraphStyle span : spans) {
+                if (span instanceof LeadingMarginSpan.LeadingMarginSpan2 lms2) {
+                    int startLine = getLineForOffset(sp.getSpanStart(span));
+                    if (lineNum < startLine + lms2.getLeadingMarginLineCount()) {
+                        useFirstLineMargin = true;
+                        break;
+                    }
+                }
+            }
+            for (ParagraphStyle span : spans) {
+                if (span instanceof LeadingMarginSpan margin) {
+                    if (dir == DIR_RIGHT_TO_LEFT) {
+                        margin.drawLeadingMargin(canvas, paint, right, dir, ltop, lbaseline,
+                                lbottom, sp, start, end, isFirstParaLine, this);
+                        right -= margin.getLeadingMargin(useFirstLineMargin);
+                    } else {
+                        margin.drawLeadingMargin(canvas, paint, left, dir, ltop, lbaseline,
+                                lbottom, sp, start, end, isFirstParaLine, this);
+                        left += margin.getLeadingMargin(useFirstLineMargin);
+                    }
+                }
+            }
+            if (end <= start) {
+                continue;
+            }
+            boolean hasTab = getLineContainsTab(lineNum);
+            if (hasTab && !tabStopsIsInitialized) {
+                if (tabStops == null) {
+                    tabStops = new TabStops(TAB_INCREMENT, spans);
+                } else {
+                    tabStops.reset(TAB_INCREMENT, spans);
+                }
+                tabStopsIsInitialized = true;
+            }
+            boolean rtl = dir == DIR_RIGHT_TO_LEFT;
+            float x; // the leading edge
+            if (paraAlign == Alignment.ALIGN_NORMAL) {
+                x = rtl ? right : left;
+            } else {
+                float max = lineExtent(lineNum);
+                if (paraAlign == Alignment.ALIGN_OPPOSITE) {
+                    x = rtl ? left + max : right - max;
+                } else {
+                    float l = left + (float) Math.floor((right - left - max) / 2);
+                    x = rtl ? l + max : l;
+                }
+            }
+            int es = getEllipsisStart(lineNum);
+            tl.set(paint, sp, start, end, dir, getLineDirections(lineNum), hasTab,
+                    hasTab ? tabStops : null, es, es + getEllipsisCount(lineNum));
+            tl.draw(canvas, x, ltop, lbaseline, lbottom);
+        }
+        TextLine.recycle(tl);
     }
 
     // ---- bidi and ellipsis helpers for the subclasses ----
@@ -748,7 +1057,7 @@ public abstract class Layout {
      * The text with each line's ellipsized range replaced: an ellipsis at its start and
      * zero-width no-break spaces after it, so offsets keep their meaning (AOSP Ellipsizer).
      */
-    static final class Ellipsizer implements CharSequence {
+    static class Ellipsizer implements CharSequence {
         private final CharSequence mSource;
         Layout mLayout;
 
@@ -789,6 +1098,48 @@ public abstract class Layout {
         @Override
         public String toString() {
             return subSequence(0, length()).toString();
+        }
+    }
+
+    /** An {@link Ellipsizer} of spanned text, keeping the spans. */
+    static final class SpannedEllipsizer extends Ellipsizer implements Spanned {
+        private final Spanned mSpanned;
+
+        SpannedEllipsizer(Spanned source) {
+            super(source);
+            mSpanned = source;
+        }
+
+        @Override
+        public <T> T[] getSpans(int start, int end, Class<T> type) {
+            return mSpanned.getSpans(start, end, type);
+        }
+
+        @Override
+        public int getSpanStart(Object tag) {
+            return mSpanned.getSpanStart(tag);
+        }
+
+        @Override
+        public int getSpanEnd(Object tag) {
+            return mSpanned.getSpanEnd(tag);
+        }
+
+        @Override
+        public int getSpanFlags(Object tag) {
+            return mSpanned.getSpanFlags(tag);
+        }
+
+        @Override
+        public int nextSpanTransition(int start, int limit, Class type) {
+            return mSpanned.nextSpanTransition(start, limit, type);
+        }
+
+        @Override
+        public CharSequence subSequence(int start, int end) {
+            SpannableString ss = new SpannableString(super.subSequence(start, end));
+            TextUtils.copySpansFrom(mSpanned, start, end, Object.class, ss, 0);
+            return ss;
         }
     }
 
@@ -836,6 +1187,55 @@ public abstract class Layout {
 
     public enum Alignment {
         ALIGN_NORMAL, ALIGN_OPPOSITE, ALIGN_CENTER;
+    }
+
+    static final int TAB_INCREMENT = 20;
+
+    /** Tab stops of a paragraph: its {@link TabStopSpan}s, then every {@code increment} px. */
+    static final class TabStops {
+        private float[] mStops;
+        private int mNumStops;
+        private float mIncrement;
+
+        TabStops(float increment, Object[] spans) {
+            reset(increment, spans);
+        }
+
+        void reset(float increment, Object[] spans) {
+            mIncrement = increment;
+            int ns = 0;
+            if (spans != null) {
+                float[] stops = mStops;
+                for (Object o : spans) {
+                    if (o instanceof TabStopSpan t) {
+                        if (stops == null) {
+                            stops = new float[10];
+                        } else if (ns == stops.length) {
+                            stops = java.util.Arrays.copyOf(stops, ns * 2);
+                        }
+                        stops[ns++] = t.getTabStop();
+                    }
+                }
+                if (ns > 1) {
+                    java.util.Arrays.sort(stops, 0, ns);
+                }
+                mStops = stops;
+            }
+            mNumStops = ns;
+        }
+
+        float nextTab(float h) {
+            for (int i = 0; i < mNumStops; ++i) {
+                if (mStops[i] > h) {
+                    return mStops[i];
+                }
+            }
+            return nextDefaultStop(h, mIncrement);
+        }
+
+        static float nextDefaultStop(float h, float inc) {
+            return ((int) ((h + inc) / inc)) * inc;
+        }
     }
 
     /** Visual runs of a line (see the class comment). */
