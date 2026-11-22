@@ -67,6 +67,7 @@ public class MainActivity extends Activity {
                 compoundTint();
                 icons();
                 html();
+                progressBars();
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
             }
@@ -188,6 +189,121 @@ public class MainActivity extends Activity {
                 + (Icon.createWithAdaptiveBitmap(bits).loadDrawable(this)
                         instanceof android.graphics.drawable.AdaptiveIconDrawable)
                 + " other=" + other.loadDrawable(this));
+    }
+
+    /** Lays {@code v} out at w x h px, draws it onto white and returns the PNG's pixels. */
+    private Bitmap render(View v, int w, int h) {
+        v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
+        v.layout(0, 0, w, h);
+        DisplayList dl = new DisplayList();
+        Canvas c = dl.beginRecording(w, h);
+        c.drawColor(0xffffffff);
+        v.draw(c);
+        dl.endRecording();
+        String out = getCacheDir() + "/render.png";
+        Debug.renderPng(dl, w, h, out);
+        return BitmapFactory.decodeFile(out);
+    }
+
+    private static String px(Bitmap b, int x, int y) {
+        return Integer.toHexString(b.getPixel(x, y));
+    }
+
+    /**
+     * ProgressBar (horizontal determinate with tints, pixel probes; themed indeterminate),
+     * SeekBar (keys, synthetic drag, listener) and RatingBar.
+     */
+    private void progressBars() {
+        android.widget.ProgressBar h = new android.widget.ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        h.setMax(200);
+        h.setProgress(100);
+        h.setSecondaryProgress(150);
+        h.setProgressTintList(ColorStateList.valueOf(0xffff0000));
+        h.setSecondaryProgressTintList(ColorStateList.valueOf(0xff00ff00));
+        h.setProgressBackgroundTintList(ColorStateList.valueOf(0xff0000ff));
+        Bitmap b = render(h, 200, 20);
+        Log.d(TAG, "progress horizontal indeterminate=" + h.isIndeterminate() + " max="
+                + h.getMax() + " progress=" + h.getProgress() + " secondary="
+                + h.getSecondaryProgress() + " probes " + px(b, 50, 10) + " " + px(b, 125, 10)
+                + " " + px(b, 180, 10));
+        h.setMin(50);
+        h.incrementProgressBy(500);
+        h.setSecondaryProgress(-3);
+        b = render(h, 200, 20);
+        Log.d(TAG, "progress clamped min=" + h.getMin() + " progress=" + h.getProgress()
+                + " secondary=" + h.getSecondaryProgress() + " probe " + px(b, 195, 10));
+
+        android.widget.ProgressBar spinner = new android.widget.ProgressBar(this);
+        Drawable d = spinner.getIndeterminateDrawable();
+        android.view.ViewGroup root = (android.view.ViewGroup) findViewById(R.id.root);
+        root.addView(spinner); // attached: the animation starts on the next draw
+        render(spinner, 48, 48);
+        boolean running = ((android.graphics.drawable.Animatable) d).isRunning();
+        root.removeView(spinner);
+        Log.d(TAG, "progress spinner indeterminate=" + spinner.isIndeterminate() + " drawable="
+                + d.getClass().getSimpleName() + " current="
+                + d.getCurrent().getClass().getSimpleName() + " running=" + running
+                + " afterDetach=" + ((android.graphics.drawable.Animatable) d).isRunning());
+
+        final StringBuilder events = new StringBuilder();
+        android.widget.SeekBar seek = new android.widget.SeekBar(this);
+        seek.setMax(10);
+        seek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(android.widget.SeekBar bar, int progress,
+                    boolean fromUser) {
+                events.append(progress).append(fromUser ? "u " : "c ");
+            }
+
+            @Override
+            public void onStartTrackingTouch(android.widget.SeekBar bar) {
+                events.append("start ");
+            }
+
+            @Override
+            public void onStopTrackingTouch(android.widget.SeekBar bar) {
+                events.append("stop ");
+            }
+        });
+        seek.setProgress(2);
+        render(seek, 220, 40);
+        seek.onKeyDown(KeyEvent.KEYCODE_DPAD_RIGHT,
+                new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT));
+        seek.onKeyDown(KeyEvent.KEYCODE_DPAD_LEFT,
+                new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT));
+        seek.onKeyDown(KeyEvent.KEYCODE_DPAD_LEFT,
+                new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT));
+        int keys = seek.getProgress();
+        int left = seek.getPaddingLeft();
+        int track = 220 - left - seek.getPaddingRight();
+        long now = SystemClock.uptimeMillis();
+        float[] xs = {left + track * 0.1f, left + track * 0.5f, left + track * 0.8f};
+        int[] actions = {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP};
+        for (int i = 0; i < 3; i++) {
+            MotionEvent e = MotionEvent.obtain(now, now + i * 20, actions[i], xs[i], 20, 0);
+            seek.dispatchTouchEvent(e);
+            e.recycle();
+        }
+        b = render(seek, 220, 40);
+        Log.d(TAG, "seekbar keys=" + keys + " drag=" + seek.getProgress() + " events="
+                + events.toString().trim() + " thumb=" + (seek.getThumb() != null)
+                + " offset=" + seek.getThumbOffset());
+
+        android.widget.RatingBar rating = new android.widget.RatingBar(this);
+        rating.setNumStars(5);
+        rating.setStepSize(0.5f);
+        rating.setRating(3.5f);
+        rating.setProgressTintList(ColorStateList.valueOf(0xffff0000));
+        rating.setProgressBackgroundTintList(ColorStateList.valueOf(0xff0000ff));
+        int sw = rating.getProgressDrawable().getIntrinsicWidth();
+        b = render(rating, 5 * sw, rating.getProgressDrawable().getIntrinsicHeight());
+        Log.d(TAG, "ratingbar probes star1=" + px(b, sw / 2, b.getHeight() / 2) + " star5="
+                + px(b, 4 * sw + sw / 2, b.getHeight() / 2));
+        Log.d(TAG, "ratingbar stars=" + rating.getNumStars() + " rating=" + rating.getRating()
+                + " progress=" + rating.getProgress() + "/" + rating.getMax() + " indicator="
+                + rating.isIndicator());
     }
 
     /** Html.fromHtml spans (one log line per input), a TagHandler, toHtml and escapeHtml. */

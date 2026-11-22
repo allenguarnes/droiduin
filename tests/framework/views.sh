@@ -7,7 +7,9 @@
 # (scroll, abort, fling distance against OverScroller's, clamping), compound drawable tint
 # from code and XML (pixel probes), Icon sources (resource, bitmap, data, file path) loaded
 # with their tint (pixel probes), Html.fromHtml spans (tags, entities, CSS colors, compact
-# mode, TagHandler), toHtml and escapeHtml, a synthetic
+# mode, TagHandler), toHtml and escapeHtml, ProgressBar (determinate tints and clamping as
+# pixel probes, the themed spinner's animated drawable starting on draw), SeekBar (arrow keys,
+# a synthetic drag, listener order), RatingBar (star tints), a synthetic
 # tap on a plain view (not handled) and on the Button (click), window focus, Tab and Enter
 # through the window root (focus, click), and Back finishing the Activity. Prints the app's
 # inflate and measure/layout timings.
@@ -101,6 +103,12 @@ D/Views: html unclosed bold both after &bogus; 1 < 2 StyleSpan2[14,18] StyleSpan
 D/Views: html compact a|b|c| BulletSpan[4,6]
 D/Views: html tags +html@0 +body@0 +custom@1 -custom@2 -body@3 -html@3 -> xyz UnderlineSpan[1,2]
 D/Views: html toHtml <p dir="ltr"><span style="color:#112233;">plain</span> <b>bold</b> &lt;&amp;&gt; <a href="https://x.org">link</a></p> escape=a&lt;b&gt;&amp;"c" &#233;&nbsp; d
+D/Views: progress horizontal indeterminate=false max=200 progress=100 secondary=150 probes ffff0000 ff8ccebd ffbdbdff
+D/Views: progress clamped min=50 progress=200 secondary=50 probe ffff0000
+D/Views: progress spinner indeterminate=true drawable=AnimationScaleListDrawable current=AnimatedVectorDrawable running=true afterDetach=false
+D/Views: seekbar keys=1 drag=8 events=2c 3u 2u 1u start 5u 8u stop thumb=true offset=18
+D/Views: ratingbar probes star1=ffff0000 star5=ff0000ff
+D/Views: ratingbar stars=5 rating=3.5 progress=7/10 indicator=false
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true
 D/Views: onWindowFocusChanged true

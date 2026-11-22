@@ -513,6 +513,12 @@ public abstract class Drawable {
             case "inset":
                 drawable = new InsetDrawable();
                 break;
+            case "clip":
+                drawable = new ClipDrawable();
+                break;
+            case "scale":
+                drawable = new ScaleDrawable();
+                break;
             case "ripple":
                 drawable = new RippleDrawable();
                 break;
@@ -542,6 +548,9 @@ public abstract class Drawable {
                 break;
             case "transition":
                 drawable = new TransitionDrawable();
+                break;
+            case AnimationScaleListDrawable.TAG_NAME:
+                drawable = new AnimationScaleListDrawable();
                 break;
             default:
                 throw new XmlPullParserException(parser.getPositionDescription()
