@@ -1,16 +1,18 @@
 //! droiduin-hub: a native window (GPUI + gpui-component) to manage installed Droiduin apps
 //! and the prefix's Android global settings. Pages: Apps (`apps`), Appearance and
-//! Developer (`preferences`), About (`about`). The theme follows the effective night mode
+//! Developer (`preferences`), Components (`components`: the WebView engine), About (`about`). The theme follows the effective night mode
 //! and font scale.
 //!
 //! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
 //! with "Install APK…" (for "open with" and headless tests, where the portal file chooser
-//! is unavailable). `--page apps|app:<package>|preferences|developer|about` opens that page
+//! is unavailable). `--page apps|app:<package>|preferences|developer|components|about` opens
+//! that page
 //! (`app:<package>`: Apps, filtered to the package); apps' Android settings intents
 //! (`Settings.ACTION_*`) arrive this way.
 
 mod about;
 mod apps;
+mod components;
 mod packages;
 mod paths;
 mod preferences;
@@ -32,6 +34,7 @@ use settings::NightMode;
 use crate::{
     about::AboutPage,
     apps::AppsPage,
+    components::ComponentsPage,
     preferences::{AppearancePage, DeveloperPage},
     prefs::Prefs,
 };
@@ -41,17 +44,25 @@ enum Page {
     Apps,
     Appearance,
     Developer,
+    Components,
     About,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::Apps, Page::Appearance, Page::Developer, Page::About];
+    const ALL: [Page; 5] = [
+        Page::Apps,
+        Page::Appearance,
+        Page::Developer,
+        Page::Components,
+        Page::About,
+    ];
 
     fn title(self) -> &'static str {
         match self {
             Page::Apps => "Apps",
             Page::Appearance => "Appearance",
             Page::Developer => "Developer",
+            Page::Components => "Components",
             Page::About => "About",
         }
     }
@@ -61,6 +72,7 @@ impl Page {
             Page::Apps => IconName::LayoutDashboard,
             Page::Appearance => IconName::Palette,
             Page::Developer => IconName::SquareTerminal,
+            Page::Components => IconName::Globe,
             Page::About => IconName::Info,
         }
     }
@@ -71,6 +83,7 @@ struct Hub {
     apps: Entity<AppsPage>,
     appearance: Entity<AppearancePage>,
     developer: Entity<DeveloperPage>,
+    components: Entity<ComponentsPage>,
     about: Entity<AboutPage>,
 }
 
@@ -93,6 +106,7 @@ impl Render for Hub {
             Page::Apps => self.apps.clone().into_any_element(),
             Page::Appearance => self.appearance.clone().into_any_element(),
             Page::Developer => self.developer.clone().into_any_element(),
+            Page::Components => self.components.clone().into_any_element(),
             Page::About => self.about.clone().into_any_element(),
         };
         h_flex()
@@ -143,8 +157,8 @@ fn apply_theme(prefs: &Entity<Prefs>, base: BaseFontSizes, cx: &mut App) {
     }
 }
 
-const USAGE: &str =
-    "usage: droiduin-hub [--install APK] [--page apps|app:<package>|preferences|developer|about]";
+const USAGE: &str = "usage: droiduin-hub [--install APK] \
+    [--page apps|app:<package>|preferences|developer|components|about]";
 
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq)]
@@ -160,6 +174,7 @@ fn parse_page(name: &str) -> Result<(Page, Option<String>), String> {
         "apps" => (Page::Apps, None),
         "preferences" | "appearance" => (Page::Appearance, None),
         "developer" => (Page::Developer, None),
+        "components" => (Page::Components, None),
         "about" => (Page::About, None),
         _ => match name.strip_prefix("app:") {
             Some(package) if !package.is_empty() => (Page::Apps, Some(package.to_owned())),
@@ -231,6 +246,7 @@ fn main() {
                 apps,
                 appearance: cx.new(|cx| AppearancePage::new(prefs.clone(), window, cx)),
                 developer: cx.new(|cx| DeveloperPage::new(prefs.clone(), window, cx)),
+                components: cx.new(|cx| ComponentsPage::new(&prefix, cx)),
                 about: cx.new(|_| AboutPage::new(&prefix)),
             });
             window.on_next_frame(move |_, _| {
@@ -277,6 +293,10 @@ mod tests {
             Ok(Some((Page::Appearance, None)))
         );
         assert_eq!(page(&["--page", "about"]), Ok(Some((Page::About, None))));
+        assert_eq!(
+            page(&["--page", "components"]),
+            Ok(Some((Page::Components, None)))
+        );
         assert_eq!(
             page(&["--page", "app:com.example.calc"]),
             Ok(Some((Page::Apps, Some("com.example.calc".into()))))
