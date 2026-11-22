@@ -965,8 +965,10 @@ impl Gen<'_, '_> {
 }
 
 /// Elements from which `fill-array-data` is packed into string constants
-/// ([`Gen::fill_packed`]): about where its fixed cost beats one store per element.
-const PACKED_FILL: usize = 16;
+/// ([`Gen::fill_packed`]). Its fixed cost (about 45 bytes of code, three small allocations
+/// per run) beats one store per element (4 to 7 bytes) well before this; the margin keeps
+/// short arrays built on every call unrolled.
+const PACKED_FILL: usize = 32;
 
 /// Data bytes per string constant: a multiple of every element width whose modified UTF-8
 /// (up to two bytes per char) fits a constant's 65535 bytes.
