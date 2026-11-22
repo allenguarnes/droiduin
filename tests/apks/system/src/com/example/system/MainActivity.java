@@ -99,6 +99,7 @@ public class MainActivity extends Activity {
         keyboardShortcuts();
         inputMethod();
         fileObserver();
+        sensors();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
@@ -658,6 +659,57 @@ public class MainActivity extends Activity {
     private static void touchAndDelete(File file) throws java.io.IOException {
         write(file);
         file.delete();
+    }
+
+    /**
+     * The sensor service without sensors: empty lists, null defaults, listeners refused; the
+     * coordinate math still works (gravity down Z, field toward north: identity rotation).
+     */
+    private void sensors() {
+        android.hardware.SensorManager sm = (android.hardware.SensorManager)
+                getSystemService(SENSOR_SERVICE);
+        android.hardware.SensorEventListener listener =
+                new android.hardware.SensorEventListener() {
+                    @Override
+                    public void onSensorChanged(android.hardware.SensorEvent event) {
+                    }
+
+                    @Override
+                    public void onAccuracyChanged(android.hardware.Sensor sensor, int accuracy) {
+                    }
+                };
+        StringBuilder sb = new StringBuilder("sensors");
+        sb.append(" same=").append(sm == getSystemService(android.hardware.SensorManager.class))
+                .append(" all=").append(sm.getSensorList(android.hardware.Sensor.TYPE_ALL).size())
+                .append(" accel=").append(sm.getDefaultSensor(
+                        android.hardware.Sensor.TYPE_ACCELEROMETER))
+                .append(',').append(sm.getDefaultSensor(
+                        android.hardware.Sensor.TYPE_GRAVITY, true))
+                .append(" register=").append(sm.registerListener(listener, null,
+                        android.hardware.SensorManager.SENSOR_DELAY_UI))
+                .append(" flush=").append(sm.flush(listener))
+                .append(" dynamic=").append(sm.isDynamicSensorDiscoverySupported()).append(',')
+                .append(sm.getDynamicSensorList(android.hardware.Sensor.TYPE_ALL).size());
+        sm.unregisterListener(listener);
+        sm.registerDynamicSensorCallback(new android.hardware.SensorManager.DynamicSensorCallback() {
+        });
+        try {
+            sm.requestTriggerSensor(null, null);
+        } catch (IllegalArgumentException e) {
+            sb.append(" trigger=IllegalArgument");
+        }
+        float[] r = new float[9];
+        boolean ok = android.hardware.SensorManager.getRotationMatrix(r, null,
+                new float[] {0, 0, 9.81f}, new float[] {0, 30, -30});
+        float[] orientation = android.hardware.SensorManager.getOrientation(r, new float[3]);
+        float[] remapped = new float[9];
+        android.hardware.SensorManager.remapCoordinateSystem(r,
+                android.hardware.SensorManager.AXIS_X, android.hardware.SensorManager.AXIS_Z,
+                remapped);
+        sb.append(" rotation=").append(ok).append(' ').append(java.util.Arrays.toString(r))
+                .append(" azimuth=").append(orientation[0])
+                .append(" remapped=").append(java.util.Arrays.toString(remapped));
+        Log.d(TAG, sb.toString());
     }
 
     // ---- small util classes ----

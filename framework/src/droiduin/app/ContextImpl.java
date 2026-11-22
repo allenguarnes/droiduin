@@ -641,6 +641,8 @@ public final class ContextImpl extends Context {
                 android.hardware.display.DisplayManager::new);
         service(STORAGE_SERVICE, android.os.storage.StorageManager.class, false,
                 c -> android.os.storage.StorageManager.get());
+        service(SENSOR_SERVICE, android.hardware.SensorManager.class, false,
+                c -> android.hardware.SensorManager.get());
     }
 
     /** This context's per-context services, made on first use. */
