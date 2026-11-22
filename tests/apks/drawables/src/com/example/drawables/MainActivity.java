@@ -51,6 +51,7 @@ public class MainActivity extends Activity {
                     check();
                     checkRenderNode();
                     Canvases.run();
+                    Levels.check(getResources());
                     ViewDrawing.check(MainActivity.this,
                             System.getProperty("drawables.out").replace(".png", ""));
                     time();

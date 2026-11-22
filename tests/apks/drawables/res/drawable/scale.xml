@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Green, scaled about the center by the level. -->
+<scale xmlns:android="http://schemas.android.com/apk/res/android"
+    android:scaleWidth="100%" android:scaleHeight="100%" android:scaleGravity="center">
+    <color android:color="#FF00FF00" />
+</scale>

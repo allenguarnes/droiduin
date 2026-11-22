@@ -519,6 +519,12 @@ public abstract class Drawable {
             case "scale":
                 drawable = new ScaleDrawable();
                 break;
+            case "rotate":
+                drawable = new RotateDrawable();
+                break;
+            case "level-list":
+                drawable = new LevelListDrawable();
+                break;
             case "ripple":
                 drawable = new RippleDrawable();
                 break;

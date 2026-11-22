@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Red for 0-1, green for 2-5, nothing for 6-9, blue for 10-20. -->
+<level-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:maxLevel="1"><color android:color="#FFFF0000" /></item>
+    <item android:minLevel="2" android:maxLevel="5"><color android:color="#FF00FF00" /></item>
+    <item android:minLevel="10" android:maxLevel="20" android:drawable="@color/blue" />
+</level-list>
