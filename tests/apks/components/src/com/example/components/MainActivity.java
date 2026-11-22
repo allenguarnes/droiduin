@@ -320,6 +320,37 @@ public class MainActivity extends Activity {
                     }
                 });
                 break;
+            case 7: {
+                final android.os.CountDownTimer cancelled = new android.os.CountDownTimer(60, 10) {
+                    @Override
+                    public void onTick(long left) {
+                    }
+
+                    @Override
+                    public void onFinish() {
+                        Log.d(TAG, "timer cancelled one finished");
+                    }
+                };
+                new android.os.CountDownTimer(120, 50) {
+                    private int mTicks;
+
+                    @Override
+                    public void onTick(long left) {
+                        if (mTicks++ == 0) {
+                            cancelled.start();
+                            cancelled.cancel();
+                        }
+                    }
+
+                    @Override
+                    public void onFinish() {
+                        Log.d(TAG, "timer onFinish ticks>0=" + (mTicks > 0) + " main="
+                                + (Looper.myLooper() == Looper.getMainLooper()));
+                        next();
+                    }
+                }.start();
+                break;
+            }
             default:
                 Log.d(TAG, "done");
                 finish();

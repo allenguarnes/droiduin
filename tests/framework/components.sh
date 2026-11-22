@@ -5,8 +5,8 @@
 # app's providers (query/insert/getType/call, observers, unknown authorities), file://,
 # android.resource:// and provider file streams, the app's own PackageInfo and component
 # lookups, the activity service, started/bound/intent services, a manifest receiver, an
-# alarm's PendingIntent, a JobService run, the connectivity service and every system service
-# by name and class.
+# alarm's PendingIntent, a JobService run, the connectivity service, every system service by
+# name and class and a CountDownTimer.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -62,6 +62,7 @@ D/Components: job onStartJob id=9
 D/Components: job onDestroy
 D/Components: network internet=true validated=true metered=false connected=true
 D/Components: network onAvailable
+D/Components: timer onFinish ticks>0=true main=true
 D/Components: done'
 if [ "$got" != "$want" ]; then
     echo "FAIL: components log differs" >&2
