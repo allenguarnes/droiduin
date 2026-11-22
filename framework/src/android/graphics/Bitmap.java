@@ -29,7 +29,7 @@ import droiduin.graphics.DisplayList;
  *
  * <p>Only N32 (ARGB_8888) pixels come from decoding; {@code createBitmap} honors ALPHA_8,
  * RGB_565, ARGB_4444, RGBA_F16 and RGBA_1010102 natively (HARDWARE is plain ARGB_8888). Color
- * spaces, gainmaps, compression and parceling are not implemented.
+ * spaces, gainmaps and parceling are not implemented.
  */
 public final class Bitmap implements android.os.Parcelable {
     public static final android.os.Parcelable.Creator<android.graphics.Bitmap> CREATOR = null;
@@ -641,12 +641,31 @@ public final class Bitmap implements android.os.Parcelable {
 
     private static native byte[] nNinePatchChunk(long handle);
 
+    private static native byte[] nCompress(long handle, int format, int quality);
+
     // Not implemented yet.
     public android.graphics.Bitmap asShared() {
         throw new droiduin.NotImplemented("android.graphics.Bitmap#asShared()");
     }
-    public boolean compress(android.graphics.Bitmap.CompressFormat p0, int p1, java.io.OutputStream p2) {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#compress(android.graphics.Bitmap.CompressFormat,int,java.io.OutputStream)");
+    /** Encodes through Skia's PNG, JPEG and WebP encoders. */
+    public boolean compress(CompressFormat format, int quality, java.io.OutputStream stream) {
+        if (stream == null) throw new NullPointerException();
+        if (quality < 0 || quality > 100) {
+            throw new IllegalArgumentException("quality must be 0..100");
+        }
+        syncPending();
+        byte[] data;
+        synchronized (DisplayList.HANDLE_LOCK) {
+            checkRecycled("Can't compress a recycled bitmap");
+            data = nCompress(mReleaser.handle, format.ordinal(), quality);
+        }
+        if (data == null) return false;
+        try {
+            stream.write(data);
+            return true;
+        } catch (java.io.IOException e) {
+            return false;
+        }
     }
     public void copyPixelsFromBuffer(java.nio.Buffer p0) {
         throw new droiduin.NotImplemented("android.graphics.Bitmap#copyPixelsFromBuffer(java.nio.Buffer)");

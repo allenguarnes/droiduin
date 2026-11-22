@@ -108,6 +108,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nSetPixels", "(J[IIIIIII)V", bitmap::set_pixels),
             m!("nErase", "(JI)V", bitmap::erase),
             m!("nNinePatchChunk", "(J)[B", bitmap::ninepatch_chunk),
+            m!("nCompress", "(JII)[B", bitmap::compress),
         ],
     )?;
     env.register_native_methods(

@@ -515,6 +515,52 @@ pub(super) extern "system" fn ninepatch_chunk<'l>(
     }
 }
 
+/// `Bitmap.compress`: the pixels encoded as `format` (`CompressFormat` ordinal: JPEG, PNG,
+/// WEBP, WEBP_LOSSY, WEBP_LOSSLESS) at `quality` (0..=100); null if encoding fails. As on
+/// Android, the deprecated WEBP is lossless at quality 100, else lossy, and JPEG drops alpha.
+pub(super) extern "system" fn compress<'l>(
+    env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    format: jint,
+    quality: jint,
+) -> jbyteArray {
+    use skia_safe::{jpeg_encoder, png_encoder, webp_encoder};
+    // SAFETY: Java passes its live handle under its handle lock.
+    let Some(image) = unsafe { from_handle(h) }.image() else {
+        return std::ptr::null_mut();
+    };
+    let q = quality.clamp(0, 100);
+    let webp = |lossless: bool| {
+        let compression = if lossless {
+            webp_encoder::Compression::Lossless
+        } else {
+            webp_encoder::Compression::Lossy
+        };
+        let options = webp_encoder::Options {
+            compression,
+            quality: q as f32,
+        };
+        webp_encoder::encode_image(None, &image, &options)
+    };
+    let data = match format {
+        0 => {
+            let options = jpeg_encoder::Options {
+                quality: q as u32,
+                ..Default::default()
+            };
+            jpeg_encoder::encode_image(None, &image, &options)
+        }
+        1 => png_encoder::encode_image(None, &image, &Default::default()),
+        2 => webp(q == 100),
+        3 => webp(false),
+        4 => webp(true),
+        _ => None,
+    };
+    data.and_then(|d| env.byte_array_from_slice(d.as_bytes()).ok())
+        .map_or(std::ptr::null_mut(), JByteArray::into_raw)
+}
+
 // ---- JNI: android.graphics.BitmapFactory ----
 
 /// Decodes `data[offset..offset + length]`; 0 (and no exception) if it is not an image or
@@ -672,5 +718,20 @@ mod tests {
         drop((a, b));
         let _ = get(&mut loads);
         assert_eq!(loads, 2, "dropped images are decoded again");
+    }
+
+    #[test]
+    fn compress_formats_round_trip() {
+        use skia_safe::{jpeg_encoder, webp_encoder};
+        let png = encoded(4, 4, Color::RED, EncodedImageFormat::PNG);
+        let image = Image::from_encoded(Data::new_copy(&png)).expect("decode");
+        let jpeg = jpeg_encoder::encode_image(None, &image, &Default::default()).expect("jpeg");
+        assert_eq!(&jpeg.as_bytes()[..2], &[0xff, 0xd8]);
+        let options = webp_encoder::Options {
+            compression: webp_encoder::Compression::Lossless,
+            quality: 100.0,
+        };
+        let webp = webp_encoder::encode_image(None, &image, &options).expect("webp");
+        assert_eq!(&webp.as_bytes()[8..12], b"WEBP");
     }
 }
