@@ -174,7 +174,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return getWindow().getLayoutInflater();
     }
     @Deprecated public android.app.LoaderManager getLoaderManager() {
-        throw new droiduin.NotImplemented("android.app.Activity#getLoaderManager()");
+        if (mLoaderManager == null) {
+            mLoaderManager = new LoaderManagerImpl("(root)", mLoadersStarted);
+        }
+        return mLoaderManager;
     }
     public String getLocalClassName() {
         final String pkg = getPackageName();
@@ -563,6 +566,12 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     protected void onStart() {
         dispatch(STARTED, null);
         mCalled = true;
+        if (!mLoadersStarted) {
+            mLoadersStarted = true;
+            if (mLoaderManager != null) {
+                mLoaderManager.doStart();
+            }
+        }
     }
     @Deprecated public void onStateNotSaved() {
     }
@@ -982,6 +991,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     /** Set by each lifecycle method of this class; overrides must call through to them. */
     boolean mCalled;
     private boolean mStarted;
+    /** Framework loaders: started in onStart, stopped before onStop (AOSP). */
+    private LoaderManagerImpl mLoaderManager;
+    private boolean mLoadersStarted;
     private boolean mResumed;
     private boolean mFinished;
     private boolean mDestroyed;
@@ -1084,6 +1096,12 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
 
     final void performStop() {
         dispatch(PRE_STOPPED, null);
+        if (mLoadersStarted) {
+            mLoadersStarted = false;
+            if (mLoaderManager != null) {
+                mLoaderManager.doStop();
+            }
+        }
         mFragments.dispatchState(FragmentManagerImpl.ACTIVITY_CREATED);
         mCalled = false;
         onStop();
@@ -1096,6 +1114,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         dispatch(PRE_DESTROYED, null);
         mDestroyed = true;
         mFragments.dispatchDestroy();
+        if (mLoaderManager != null) {
+            mLoaderManager.doDestroy();
+        }
         mCalled = false;
         onDestroy();
         checkCalled("onDestroy()");
