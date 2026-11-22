@@ -7,7 +7,8 @@
 #    real pointer and keyboard input: the AlertDialog (a toplevel transient for the Activity)
 #    opens, OK is clicked, it opens again and Escape cancels it; the PopupMenu (an xdg_popup
 #    with a grab) opens below its anchor and an item is clicked, then it opens again and
-#    Escape dismisses it; the PopupWindow opens and a click outside it dismisses it; a
+#    Escape dismisses it; the PopupWindow (rounded, translucent, redrawn over several frames)
+#    opens, its color and transparent corners are probed, and a click outside dismisses it; a
 #    long-press on a list row opens its context menu at the pointer, an item is picked
 #    (AdapterContextMenuInfo of the row), then another row's menu is dismissed by Escape; a
 #    right click on the Toast button opens its context menu (and doesn't click it); the
@@ -79,8 +80,9 @@ java "$root/Probe.java" "$root/dialog-headless.png" 60 380 "#ffffff" 4 51 393 "#
 # ---- 2. live sub-windows with real input ----
 # Buttons (200x56 dp at density 1, inset 4 dp): Dialog (124,52), Menu (124,132),
 # Popup (124,212), Toast (124,292). Dialog OK is at (347,500). The menu opens below the
-# Menu button with Alpha, Beta, Gamma at y 185, 232, 280. The PopupWindow (200x100 dp, green)
-# opens below the Popup button. The list's rows Two and Three are at y 416 and 466; a
+# Menu button with Alpha, Beta, Gamma at y 185, 232, 280. The PopupWindow (200x100 dp at
+# x 24, y 240; half-transparent green, #2e7d32 at alpha 0x80 over #fafafa, with 16 dp rounded
+# corners showing the Activity behind) opens below the Popup button. The list's rows Two and Three are at y 416 and 466; a
 # long-press opens the context menu at the pointer (header, then Edit at y 488 and Delete at
 # 536). The toast's text is centered near the bottom (y 830).
 cat > "$root/steps" <<STEPS
@@ -124,7 +126,9 @@ click 124 212
 wait-log "^D/Popup: popup shown"
 wait 500
 screenshot $root/popup.png
-expect-pixel 100 330 #2e7d32 4
+expect-pixel 100 330 #94bb96 6
+expect-pixel 25 241 #fafafa 4
+expect-pixel 222 338 #fafafa 4
 click 350 700
 wait-log "^D/Popup: popup dismissed"
 wait 300

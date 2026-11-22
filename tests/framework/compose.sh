@@ -15,7 +15,8 @@
 # pad; the game may resume or stay paused, the board then blurred by a RenderEffect under a
 # resume button casting a render node shadow, depending on timing), Back home, the Statistics tab, whose
 # second chip row scrolls sideways under the mouse wheel, then More > Folders, the overflow
-# menu (a popup window) and "Create a folder" (a dialog window), where "Abc" typed on the
+# menu (a popup window; outside its rounded corners only a faint shadow over the screen behind
+# it, not one piled up frame after frame) and "Create a folder" (a dialog window), where "Abc" typed on the
 # keyboard lands in the focused text field, Cancel, and Back through Folders, More,
 # Statistics and Home to exit. Prints the
 # apps' first-frame and main-thread frame times (traverse + Compose recomposition + draw
@@ -123,6 +124,8 @@ click 392 32
 wait 1500
 screenshot $d/menu.png
 expect-pixel 300 136 #eeedf4 8
+expect-pixel 263 57 #f6f4fb 8
+expect-pixel 414 166 #f8f6fd 8
 click 355 136
 wait 1500
 type Abc

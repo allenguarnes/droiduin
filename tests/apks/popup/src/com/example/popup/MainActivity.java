@@ -4,7 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.graphics.Color;
-import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
@@ -184,15 +184,33 @@ public class MainActivity extends Activity {
         Log.d(TAG, "menu shown");
     }
 
+    /**
+     * A PopupWindow with a rounded, half-transparent green background. Its text redraws for
+     * the first frames, so every buffer of the surface gets drawn more than once: a translucent
+     * pixel must keep its color, and the corners must show the window behind.
+     */
     private void showPopup(View anchor) {
         float density = getResources().getDisplayMetrics().density;
-        TextView content = new TextView(this);
+        TextView content = new TextView(this) {
+            private int mFrames;
+
+            @Override
+            protected void onDraw(android.graphics.Canvas canvas) {
+                super.onDraw(canvas);
+                if (++mFrames < 20) {
+                    postInvalidateOnAnimation();
+                }
+            }
+        };
         content.setText("Popup window");
         content.setTextColor(Color.WHITE);
         content.setGravity(Gravity.CENTER);
         PopupWindow popup = new PopupWindow(content, Math.round(200 * density),
                 Math.round(100 * density), true);
-        popup.setBackgroundDrawable(new ColorDrawable(0xff2e7d32));
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(0x802e7d32);
+        background.setCornerRadius(16 * density);
+        popup.setBackgroundDrawable(background);
         popup.setOutsideTouchable(true);
         popup.setOnDismissListener(new PopupWindow.OnDismissListener() {
             @Override
