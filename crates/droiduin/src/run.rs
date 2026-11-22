@@ -118,7 +118,15 @@ pub fn run(args: &[String]) -> Result<()> {
         None => BaseArchive::new(&prefix, &framework),
         Some(_) => None,
     };
-    let (mut opts, cds) = archive_opts(base.as_ref(), &archive, headless, &framework)?;
+    // The JDK's own archive, beside the libjvm.so that runs.
+    let jdk_base = match &vm_args.lib {
+        Some(lib) => Ok(lib.clone()),
+        None => jvm::find_libjvm(),
+    }
+    .ok()
+    .map(|lib| lib.with_file_name("classes.jsa"))
+    .filter(|p| p.is_file());
+    let (mut opts, cds) = archive_opts(base.as_ref(), jdk_base, &archive, headless, &framework)?;
     // Wall-clock launch time, for the framework's time-to-first-frame log.
     opts.push(format!("-Ddroiduin.launch_ms={}", launched.as_millis()));
     opts.extend(vm_args.opts);
@@ -167,9 +175,11 @@ pub fn run(args: &[String]) -> Result<()> {
 }
 
 /// The VM options that map the base and app archives (see the module docs), and a summary
-/// for the log. May start the base archive build in the background.
+/// for the log. May start the base archive build in the background. `jdk_base` is the
+/// JDK's default archive, the base until the framework's exists.
 fn archive_opts(
     base: Option<&BaseArchive>,
+    jdk_base: Option<PathBuf>,
     app: &Path,
     headless: bool,
     framework: &Path,
@@ -191,11 +201,11 @@ fn archive_opts(
     let base_path = match base {
         Some(base) => {
             let dumping = base.dump_list(headless, &mut opts)?;
-            let current = base.is_current();
-            if !current && !dumping && base.list.is_file() {
+            if !base.is_current() && !dumping && base.list.is_file() {
                 base.build_in_background(framework);
             }
-            current.then(|| base.path.clone())
+            // One built from an older (headless) list still serves until it is rebuilt.
+            base.path.is_file().then(|| base.path.clone())
         }
         None => None,
     };
@@ -203,13 +213,7 @@ fn archive_opts(
         Some(_) => "app on framework base",
         None => "app on JDK base",
     });
-    // The JDK's own archive sits beside libjvm.so.
-    let base_path = base_path.or_else(|| {
-        jvm::find_libjvm()
-            .ok()
-            .map(|lib| lib.with_file_name("classes.jsa"))
-            .filter(|p| p.is_file())
-    });
+    let base_path = base_path.or(jdk_base);
     let mut files = base_path.map(|b| b.into_os_string()).unwrap_or_default();
     if !files.is_empty() {
         files.push(":");
@@ -431,7 +435,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let app = dir.join("app.jsa");
-        let summary = |headless| archive_opts(None, &app, headless, &dir).unwrap().1;
+        let summary = |headless| archive_opts(None, None, &app, headless, &dir).unwrap().1;
         // Headless capture: marked. (The VM would write app.jsa at exit.)
         assert_eq!(summary(true), "capturing app on JDK base");
         fs::write(&app, "").unwrap();
