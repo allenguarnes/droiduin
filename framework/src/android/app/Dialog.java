@@ -305,6 +305,10 @@ public class Dialog implements DialogInterface, Window.Callback,
         }
 
         mWindowManager.addView(mDecor, l);
+        if (mDecor.getParent() instanceof droiduin.view.ViewRoot root
+                && mWindow.getOnBackInvokedDispatcher() instanceof droiduin.view.BackDispatcher d) {
+            root.setBackDispatcher(d);
+        }
         if (restoreSoftInputMode) {
             l.softInputMode &=
                     ~WindowManager.LayoutParams.SOFT_INPUT_IS_FORWARD_NAVIGATION;
@@ -659,7 +663,7 @@ public class Dialog implements DialogInterface, Window.Callback,
         if (event.isTracking() && !event.isCanceled()) {
             switch (keyCode) {
                 case KeyEvent.KEYCODE_BACK:
-                    // Back reaches dialogs as onBackPressed (no OnBackInvokedCallback opt-in).
+                    // Without a registered OnBackInvokedCallback, Back reaches dialogs here.
                     onBackPressed();
                     return true;
                 case KeyEvent.KEYCODE_ESCAPE:

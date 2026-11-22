@@ -80,6 +80,8 @@ public final class ViewRoot implements ViewParent {
     private int mContentHeight = -1;
     /** An unhandled Escape press went on as Back; its release does too. */
     private boolean mBackFallback;
+    /** The window's back callbacks (Activity and Dialog windows); null for other windows. */
+    private BackDispatcher mBackDispatcher;
     private ArrayList<View> mLayoutRequesters;
 
     /** A root for {@code view}, sized {@code width} x {@code height} px until told otherwise. */
@@ -469,7 +471,8 @@ public final class ViewRoot implements ViewParent {
      * touch mode, then the event goes to the Activity and the focused view, and unhandled
      * arrows and tab move focus. An unhandled Escape is delivered again as Back with
      * {@code FLAG_FALLBACK} (the {@code ESCAPE -> fallback BACK} of Android's key character
-     * map), so apps can use Escape and it still closes the ones that don't.
+     * map), so apps can use Escape and it still closes the ones that don't. Back, either way,
+     * goes to the window's {@link BackDispatcher} instead while it has a callback.
      */
     /** AOSP ViewPostImeInputStage: an unhandled Ctrl chord is tried as a key shortcut. */
     private boolean dispatchShortcut(KeyEvent event) {
@@ -483,6 +486,9 @@ public final class ViewRoot implements ViewParent {
             return false;
         }
         if (checkForLeavingTouchModeAndConsume(event)) {
+            return true;
+        }
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && dispatchBackToCallbacks(event)) {
             return true;
         }
         final boolean handled = mView.dispatchKeyEvent(event) || dispatchShortcut(event)
@@ -511,7 +517,23 @@ public final class ViewRoot implements ViewParent {
                 KeyEvent.KEYCODE_BACK, event.getRepeatCount(), event.getMetaState(),
                 event.getDeviceId(), event.getScanCode(),
                 event.getFlags() | KeyEvent.FLAG_FALLBACK, event.getSource());
-        return mView.dispatchKeyEvent(back) || handled;
+        return dispatchBackToCallbacks(back) || mView.dispatchKeyEvent(back) || handled;
+    }
+
+    private boolean dispatchBackToCallbacks(KeyEvent event) {
+        return mBackDispatcher != null && mBackDispatcher.dispatchBackKey(event);
+    }
+
+    /** Set by the Activity or Dialog that owns this window. */
+    public void setBackDispatcher(BackDispatcher dispatcher) {
+        mBackDispatcher = dispatcher;
+    }
+
+    /** The end of {@code View.findOnBackInvokedDispatcher}: this window's dispatcher. */
+    @Override
+    public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcherForChild(
+            View child, View requester) {
+        return mBackDispatcher;
     }
 
     private boolean checkForLeavingTouchModeAndConsume(KeyEvent event) {

@@ -15,6 +15,9 @@ import android.text.style.ClickableSpan;
 import android.text.style.URLSpan;
 import android.text.util.Linkify;
 import android.util.TypedValue;
+import android.window.OnBackAnimationCallback;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
@@ -27,7 +30,8 @@ import android.widget.TextView;
  * property {@code interactive.clipboard} set, a focused EditText is added and clipboard
  * changes and the EditText's text are logged (tag {@code Clip}). With
  * {@code interactive.links}, the window shows two link TextViews at the top-left (tag
- * {@code Links}).
+ * {@code Links}); with {@code interactive.back}, OnBackInvokedCallbacks take Back (tag
+ * {@code Back}).
  */
 public class MainActivity extends Activity {
     private TextView status;
@@ -52,6 +56,9 @@ public class MainActivity extends Activity {
         }
         if (System.getProperty("interactive.links") != null) {
             showLinks();
+        }
+        if (System.getProperty("interactive.back") != null) {
+            registerBackCallbacks();
         }
     }
 
@@ -92,6 +99,53 @@ public class MainActivity extends Activity {
         root.addView(second, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 80));
         setContentView(root);
+    }
+
+    private OnBackInvokedCallback low;
+    private OnBackAnimationCallback high;
+
+    /**
+     * Back goes to the high-priority callback first, which then unregisters; then to the
+     * default-priority one, which also unregisters; then Back reaches onBackPressed.
+     */
+    private void registerBackCallbacks() {
+        final OnBackInvokedDispatcher d = getOnBackInvokedDispatcher();
+        low = new OnBackInvokedCallback() {
+            @Override
+            public void onBackInvoked() {
+                Log.d("Back", "invoked low");
+                d.unregisterOnBackInvokedCallback(low);
+            }
+        };
+        high = new OnBackAnimationCallback() {
+            @Override
+            public void onBackStarted(android.window.BackEvent e) {
+                Log.d("Back", "started high edge=" + e.getSwipeEdge());
+            }
+
+            @Override
+            public void onBackInvoked() {
+                Log.d("Back", "invoked high");
+                d.unregisterOnBackInvokedCallback(high);
+            }
+        };
+        d.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, high);
+        // Registered last but lower priority: high still goes first.
+        d.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, low);
+        View content = findViewById(R.id.button);
+        content.post(new Runnable() {
+            @Override
+            public void run() {
+                Log.d("Back", "view dispatcher same="
+                        + (findViewById(R.id.button).findOnBackInvokedDispatcher() == d));
+            }
+        });
+    }
+
+    @Override
+    public void onBackPressed() {
+        Log.d("Back", "onBackPressed");
+        super.onBackPressed();
     }
 
     private void addClipboardCheck() {

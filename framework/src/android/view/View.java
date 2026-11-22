@@ -3573,8 +3573,17 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void dispatchWindowVisibilityChanged(int p0) {
         onWindowVisibilityChanged(p0);
     }
+    /**
+     * The dispatcher of this view's window (Activity or Dialog), null while detached. Walks to
+     * the window root directly rather than through each {@code ViewGroup}.
+     */
     public final android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcher() {
-        throw new droiduin.NotImplemented("android.view.View#findOnBackInvokedDispatcher()");
+        ViewParent parent = getParent();
+        while (parent instanceof View v) {
+            parent = v.getParent();
+        }
+        return parent instanceof droiduin.view.ViewRoot root
+                ? root.findOnBackInvokedDispatcherForChild(this, this) : null;
     }
     public void findViewsWithText(java.util.ArrayList<android.view.View> p0, CharSequence p1, int p2) {
         throw new droiduin.NotImplemented("android.view.View#findViewsWithText(java.util.ArrayList,java.lang.CharSequence,int)");

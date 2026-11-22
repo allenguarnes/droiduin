@@ -1094,6 +1094,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         attrs.type = android.view.WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
         getWindowManager().addView(mWindow.getDecorView(), attrs);
         mViewRoot = (droiduin.view.ViewRoot) mWindow.getDecorView().getParent();
+        if (mWindow.getOnBackInvokedDispatcher() instanceof droiduin.view.BackDispatcher d) {
+            mViewRoot.setBackDispatcher(d);
+        }
     }
 
     @Override

@@ -5,7 +5,7 @@
 # repeat from a held key, the Button background (resting and hovered) in screenshots, and Escape
 # (BACK) finishing the Activity so the app and cage exit 0 with no message sent to the quit Looper.
 # A second run checks the clipboard against cage's Wayland selection (see the phase below), a
-# third clicks links (ClickableSpan, autoLink URL).
+# third clicks links (ClickableSpan, autoLink URL), a fourth checks OnBackInvokedCallbacks.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -161,4 +161,35 @@ if [ "$(grep -c '^D/Links: clicked here' "$llog")" != 1 ]; then
     exit 1
 fi
 
-echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links)"
+# Back callbacks: Escape goes to the PRIORITY_OVERLAY callback (an animation callback: started,
+# then invoked), then to the default one, each unregistering itself; the third Escape reaches
+# onBackPressed, which finishes the Activity.
+blog=$root/back.log
+cat > "$root/back-steps" <<'EOF'
+wait-log "^D/Back: view dispatcher same=true$" 30000
+key Escape
+wait-log "^D/Back: invoked high$"
+key Escape
+wait-log "^D/Back: invoked low$"
+key Escape
+wait-exit 10000
+EOF
+target/debug/wl-inject --log "$blog" --script "$root/back-steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dinteractive.back=1 \
+    tests/apks/interactive/build/interactive.apk || {
+    echo "FAIL: back phase failed; app log:" >&2
+    grep -v '\[INFO\]' "$blog" >&2 || true
+    exit 1
+}
+got=$(grep '^D/Back: ' "$blog" | sed 's/^D\/Back: //' | grep -v '^view dispatcher')
+want='started high edge=2
+invoked high
+invoked low
+onBackPressed'
+if [ "$got" != "$want" ]; then
+    echo "FAIL: back callbacks: got" >&2
+    echo "$got" >&2
+    exit 1
+fi
+echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks)"
