@@ -1,0 +1,83 @@
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/**
+ * Rewrites a class file so its constructor calls on class FROM name class TO instead
+ * (every {@code Methodref FROM.<init>}), for constructor calls javac never emits: R8's
+ * calls of an ancestor's constructor on a new instance or on {@code this}. The result
+ * fails JVM verification, as R8's output does; ART accepts it.
+ *
+ * <p>usage: java Retarget.java CLASSFILE FROM TO (internal names, e.g. java/lang/Object)
+ */
+public class Retarget {
+    public static void main(String[] args) throws IOException {
+        Path path = Path.of(args[0]);
+        String from = args[1], to = args[2];
+        byte[] b = Files.readAllBytes(path);
+        int count = u2(b, 8);
+        int[] offset = new int[count];
+        int pos = 10;
+        for (int i = 1; i < count; i++) {
+            offset[i] = pos;
+            int tag = b[pos] & 0xff;
+            switch (tag) {
+                case 1 -> pos += 3 + u2(b, pos + 1);
+                case 7, 8, 16, 19, 20 -> pos += 3;
+                case 15 -> pos += 4;
+                case 3, 4, 9, 10, 11, 12, 17, 18 -> pos += 5;
+                case 5, 6 -> { pos += 9; i++; }
+                default -> throw new IOException("constant tag " + tag);
+            }
+        }
+        int end = pos;
+        int target = 0;
+        for (int i = 1; i < count; i++) {
+            if (offset[i] != 0 && b[offset[i]] == 7 && utf8(b, offset, u2(b, offset[i] + 1)).equals(to)) {
+                target = i;
+            }
+        }
+        ByteArrayOutputStream extra = new ByteArrayOutputStream();
+        if (target == 0) {
+            DataOutputStream out = new DataOutputStream(extra);
+            out.writeByte(1);
+            out.writeUTF(to);
+            out.writeByte(7);
+            out.writeShort(count);
+            target = count + 1;
+            count += 2;
+        }
+        int patched = 0;
+        for (int i = 1; i < offset.length; i++) {
+            int o = offset[i];
+            if (o == 0 || b[o] != 10) continue;
+            int cls = offset[u2(b, o + 1)];
+            int nat = offset[u2(b, o + 3)];
+            if (utf8(b, offset, u2(b, cls + 1)).equals(from) && utf8(b, offset, u2(b, nat + 1)).equals("<init>")) {
+                b[o + 1] = (byte) (target >> 8);
+                b[o + 2] = (byte) target;
+                patched++;
+            }
+        }
+        if (patched == 0) throw new IOException(path + ": no constructor call on " + from);
+        b[8] = (byte) (count >> 8);
+        b[9] = (byte) count;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(b, 0, end);
+        extra.writeTo(out);
+        out.write(b, end, b.length - end);
+        Files.write(path, out.toByteArray());
+    }
+
+    static int u2(byte[] b, int at) {
+        return (b[at] & 0xff) << 8 | (b[at + 1] & 0xff);
+    }
+
+    static String utf8(byte[] b, int[] offset, int index) {
+        int o = offset[index];
+        return new String(b, o + 3, u2(b, o + 1), StandardCharsets.UTF_8);
+    }
+}
