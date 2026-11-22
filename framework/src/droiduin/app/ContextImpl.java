@@ -723,6 +723,8 @@ public final class ContextImpl extends Context {
                 android.app.usage.StorageStatsManager::create);
         service(LOCATION_SERVICE, android.location.LocationManager.class, true,
                 android.location.LocationManager::create);
+        service(POWER_SERVICE, android.os.PowerManager.class, false,
+                c -> android.os.PowerManager.get());
     }
 
     /** This context's per-context services, made on first use. */

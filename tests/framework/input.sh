@@ -7,7 +7,9 @@
 # A second run checks the clipboard against cage's Wayland selection (see the phase below), a
 # third clicks links (ClickableSpan, autoLink URL), a fourth checks OnBackInvokedCallbacks, a
 # fifth selects non-editable selectable text with the mouse and keys and copies it (and
-# checks requestFocusFromTouch leaving touch mode).
+# checks requestFocusFromTouch leaving touch mode), a sixth checks that screen wake locks and
+# keep-screen-on put a Wayland idle inhibitor on the window (and partial wake locks don't),
+# and a seventh (headless) feeds an EditText input method edits.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -242,4 +244,94 @@ target/debug/wl-inject --log "$slog" --script "$root/select-steps" -- \
 log=$slog
 check "selectable" '^D/Select: selectable false,true focusable=true,true editable=false$'
 check "requestFocusFromTouch" '^D/Select: fromTouch touchMode=true,false took=true focused=true listener=true focusables=1 explicit=true$'
-echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text)"
+# Keeping the screen on: each step (a digit key, see the app's awakeStep) adds or removes the
+# window's zwp_idle_inhibitor_v1, which the display layer logs; wl-inject then checks that an
+# ext_idle_notifier_v1 timeout of 400 ms does (off) or doesn't (on) fire in cage.
+alog=$root/awake.log
+cat > "$root/awake-steps" <<'EOF'
+wait-log "^I/Window: First frame on screen" 30000
+expect-idle-inhibit off 400
+key 1
+wait-log "^D/Awake: step 1$"
+expect-idle-inhibit off 400
+key 2
+wait-log "^I/droiduin: window 0: idle inhibitor created$"
+expect-idle-inhibit on 400
+key 3
+wait-log "^I/droiduin: window 0: idle inhibitor destroyed$"
+expect-idle-inhibit off 400
+key 4
+wait-log "^D/Awake: step 4$"
+wait 200
+expect-idle-inhibit on 400
+key 5
+wait-log "^D/Awake: step 5$"
+wait 200
+expect-idle-inhibit off 400
+key 6
+wait-log "^D/Awake: step 6$"
+wait 200
+expect-idle-inhibit on 400
+key 7
+wait-log "^D/Awake: step 7$"
+wait 200
+expect-idle-inhibit on 300
+wait-log "^D/PowerManager: wake lock test:timeout released" 4000
+wait 200
+expect-idle-inhibit off 400
+key Escape
+wait-exit 10000
+EOF
+target/debug/wl-inject --log "$alog" --script "$root/awake-steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dinteractive.awake=1 \
+    tests/apks/interactive/build/interactive.apk || {
+    echo "FAIL: awake phase failed; app log:" >&2
+    grep -v '\[INFO\]' "$alog" >&2 || true
+    exit 1
+}
+log=$alog
+check "wake lock counting" '^D/Awake: counted held=true,false underLocked=true uncounted=false interactive=true levels=truefalse$'
+# One inhibitor per keep-awake span: the screen lock, the keep-screen-on view, then the
+# window flag handing over to the timed lock (no gap), released by its timeout.
+created=$(grep -c '^I/droiduin: window 0: idle inhibitor created$' "$alog")
+destroyed=$(grep -c '^I/droiduin: window 0: idle inhibitor destroyed$' "$alog")
+if [ "$created" != 3 ] || [ "$destroyed" != 3 ]; then
+    echo "FAIL: idle inhibitors created $created, destroyed $destroyed times (want 3, 3)" >&2
+    grep -v '\[INFO\]' "$alog" >&2
+    exit 1
+fi
+# Input methods: cage offers no zwp_text_input_v3, so the app (headless) feeds its focused
+# EditText the edits the display layer hands over after converting the protocol's events
+# (byte offsets to UTF-16 is unit-tested in display/text_input.rs): preedit as underlined
+# composing text, commit replacing it, a cursor inside the preedit, a deletion before the
+# selection that first drops the preedit, a surrogate pair, an edit for another window
+# (ignored), and a preedit cleared by an empty done.
+ilog=$root/ime.log
+DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dinteractive.ime=1 \
+    tests/apks/interactive/build/interactive.apk > "$ilog" 2>&1 || {
+    echo "FAIL: ime phase exited nonzero; app log:" >&2
+    cat "$ilog" >&2
+    exit 1
+}
+got=$(grep '^D/Ime: ' "$ilog" | sed 's/^D\/Ime: //')
+want='served=true active=true editor=true
+preedit text=[6e 69] sel=2-2 composing=0-2 underlined=true
+preedit2 text=[6e 69 68 61 6f] sel=5-5 composing=0-5 underlined=true
+commit text=[4f60 597d] sel=2-2 composing=-1--1 underlined=false
+caret text=[4f60 597d 6d 61] sel=3-3 composing=2-4 underlined=true
+replace text=[4f60 21] sel=2-2 composing=-1--1 underlined=false
+emoji text=[4f60 21 d83d de00] sel=4-4 composing=-1--1 underlined=false
+delete text=[4f60 21] sel=2-2 composing=-1--1 underlined=false
+other-window text=[4f60 21] sel=2-2 composing=-1--1 underlined=false
+clear text=[4f60 21 7a 7a] sel=4-4 composing=2-4 underlined=true
+cleared text=[4f60 21] sel=2-2 composing=-1--1 underlined=false'
+if [ "$got" != "$want" ]; then
+    echo "FAIL: input method edits: got" >&2
+    echo "$got" >&2
+    exit 1
+fi
+log=$ilog
+check "EditText served" '^D/InputMethodManager: serving android.widget.EditText inputType 0x20001$'
+echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; input method edits)"

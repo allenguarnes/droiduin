@@ -3,11 +3,13 @@
 //! Buffers live in one `SlotPool` (a memfd shared with the compositor). A buffer is reused as
 //! soon as the compositor sends `wl_buffer.release`; a third buffer is added only when both are
 //! still held. Each buffer keeps a Skia `Surface` wrapping its mapped pixels, so steady-state
-//! frames allocate nothing. Format: `ARGB8888` (little-endian BGRA bytes, premultiplied).
+//! frames allocate nothing. Format: `ARGB8888` (little-endian BGRA bytes, premultiplied);
+//! every frame starts from a transparent clear, as on the GPU backends, so windows that do not
+//! cover their surface (rounded popups) show what is behind them.
 
 use std::io;
 
-use skia_safe::{AlphaType, Canvas, ColorType, ISize, ImageInfo, Surface, surfaces};
+use skia_safe::{AlphaType, Canvas, Color, ColorType, ISize, ImageInfo, Surface, surfaces};
 use smithay_client_toolkit::shm::{
     Shm,
     slot::{Buffer, SlotPool},
@@ -160,7 +162,11 @@ impl Swapchain {
             self.rewrap()?;
         }
         self.current = Some(i);
-        Ok(Some(self.slots[i].surface.canvas()))
+        let canvas = self.slots[i].surface.canvas();
+        // A reused buffer still holds an older frame: drawing over it would pile up every
+        // translucent pixel (a rounded popup's shadowed corners turn black).
+        canvas.clear(Color::TRANSPARENT);
+        Ok(Some(canvas))
     }
 
     /// Attaches the acquired buffer and damages `damage` (buffer px, `[x, y, w, h]`; empty means

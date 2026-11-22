@@ -21,4 +21,12 @@ public interface FrameSink {
      */
     default void contentSize(int width, int height) {
     }
+
+    /**
+     * The window asks to keep the screen on ({@code FLAG_KEEP_SCREEN_ON}, or a visible view
+     * with {@link android.view.View#setKeepScreenOn}), or no longer does; also {@code false}
+     * when the root stops drawing into this sink.
+     */
+    default void keepScreenOn(boolean on) {
+    }
 }

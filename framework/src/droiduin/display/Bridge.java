@@ -106,6 +106,21 @@ final class Bridge {
         return nResize(id, width, height);
     }
 
+    static boolean textInputAvailable() {
+        return nTextInputAvailable();
+    }
+
+    /** See {@link TextInput#serve}; window -1 serves no editor. */
+    static void setTextInput(int window, int inputType, int imeOptions, String text,
+            int selStart, int selEnd, int x, int y, int width, int height) {
+        nSetTextInput(window, inputType, imeOptions, text, selStart, selEnd, x, y, width, height);
+    }
+
+    /** Adds ({@code on}) or removes window {@code id}'s idle inhibitor. */
+    static void idleInhibit(int id, boolean on) {
+        nIdleInhibit(id, on);
+    }
+
     /** Destroys a sub-window surface (and, natively, any still open on top of it). */
     static void destroy(int id) {
         if (window(id) != null) {
@@ -287,6 +302,16 @@ final class Bridge {
         sRepeatDelayMs = delayMs;
     }
 
+    /**
+     * An input method's edit for the editor served in window {@code id} (one
+     * {@code zwp_text_input_v3.done}); cursor -1 when hidden, strings null when absent.
+     */
+    private static void onTextInput(int id, String preedit, int cursorBegin, int cursorEnd,
+            String commit, int deleteBefore, int deleteAfter) {
+        android.view.inputmethod.InputMethodManager.get().onTextInput(id, preedit, cursorBegin,
+                cursorEnd, commit, deleteBefore, deleteAfter);
+    }
+
     /** Another client set the selection (clipboard). */
     private static void onSelection() {
         Clipboard.hostChanged();
@@ -324,4 +349,11 @@ final class Bridge {
     private static native boolean nResize(int id, int width, int height);
 
     private static native void nDestroy(int id);
+
+    private static native void nIdleInhibit(int id, boolean on);
+
+    private static native boolean nTextInputAvailable();
+
+    private static native void nSetTextInput(int window, int inputType, int imeOptions,
+            String text, int selStart, int selEnd, int x, int y, int width, int height);
 }

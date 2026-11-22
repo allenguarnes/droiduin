@@ -2,6 +2,8 @@
 //! waits for the app's toplevel, and injects input through
 //! `zwlr_virtual_pointer_v1` / `zwp_virtual_keyboard_v1`. Screenshots use
 //! `zwlr_screencopy_v1` into a `wl_shm` buffer. Clipboard steps are in `clipboard`.
+//! Idle checks use `ext_idle_notifier_v1` notifications, which an idle inhibitor (the app's)
+//! holds back.
 
 mod clipboard;
 
@@ -20,6 +22,10 @@ use wayland_client::protocol::{
 };
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
+};
+use wayland_protocols::ext::idle_notify::v1::client::{
+    ext_idle_notification_v1::{self, ExtIdleNotificationV1},
+    ext_idle_notifier_v1::ExtIdleNotifierV1,
 };
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
@@ -86,6 +92,8 @@ pub struct Session {
     output_manager: ZwlrOutputManagerV1,
     /// The clipboard globals, or why cage lacks them (reported when a step needs them).
     clip: Result<clipboard::Clip, String>,
+    seat: wl_seat::WlSeat,
+    idle: Option<ExtIdleNotifierV1>,
 }
 
 #[derive(Default)]
@@ -98,6 +106,8 @@ struct State {
     config_ok: Option<bool>,
     frame: FrameState,
     clip: clipboard::ClipState,
+    /// The pending idle notification fired.
+    idled: bool,
 }
 
 #[derive(Default)]
@@ -152,6 +162,7 @@ impl Session {
         let keymap = Keymap::us()?;
         upload_keymap(&keyboard, &keymap)?;
         let clip = clipboard::Clip::bind(&globals, &qh, &seat);
+        let idle = globals.bind(&qh, 1..=2, ()).ok();
 
         let mut s = Session {
             cage,
@@ -167,6 +178,8 @@ impl Session {
             start: Instant::now(),
             output_manager,
             clip,
+            seat,
+            idle,
         };
         s.queue.roundtrip(&mut s.state).map_err(wl_err)?;
         if size.is_some() || scale.is_some() {
@@ -400,6 +413,31 @@ impl Session {
         Ok(())
     }
 
+    // --- idle ---
+
+    /// Checks whether idle is inhibited: an idle notification of `ms` must not fire within
+    /// twice that time (`inhibited`), or must fire. Inject no input meanwhile: it resets idle.
+    pub fn expect_idle_inhibit(&mut self, inhibited: bool, ms: u64) -> Result<(), String> {
+        let notifier = self
+            .idle
+            .as_ref()
+            .ok_or("cage lacks ext_idle_notifier_v1")?;
+        self.state.idled = false;
+        let n = notifier.get_idle_notification(ms as u32, &self.seat, &self.qh, ());
+        let waited = self.wait_until(
+            "the idle notification",
+            Duration::from_millis(ms * 2 + 500),
+            |st| st.idled,
+        );
+        n.destroy();
+        match (inhibited, waited) {
+            (false, Ok(())) => Ok(()),
+            (true, Ok(())) => Err("the compositor went idle: no inhibitor".into()),
+            (true, Err(e)) if e.starts_with("timed out") => Ok(()),
+            (_, Err(e)) => Err(e),
+        }
+    }
+
     // --- screencopy ---
 
     pub fn capture(&mut self) -> Result<Image, String> {
@@ -627,6 +665,22 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for State {
     }
 }
 
+impl Dispatch<ExtIdleNotificationV1, ()> for State {
+    fn event(
+        st: &mut Self,
+        _: &ExtIdleNotificationV1,
+        e: ext_idle_notification_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_idle_notification_v1::Event::Idled = e {
+            st.idled = true;
+        }
+    }
+}
+
+delegate_noop!(State: ExtIdleNotifierV1);
 delegate_noop!(State: ignore wl_seat::WlSeat);
 delegate_noop!(State: ignore wl_shm::WlShm);
 delegate_noop!(State: wl_shm_pool::WlShmPool);

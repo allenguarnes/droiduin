@@ -110,6 +110,11 @@ public final class SubWindow extends Surface {
         }
     }
 
+    @Override
+    int id() {
+        return mId;
+    }
+
     /** Destroys the surface; the root stops drawing into it. */
     public void destroy() {
         sOpen.remove(this);
@@ -227,6 +232,7 @@ public final class SubWindow extends Surface {
             mId = Bridge.createPopup(this, parentId, mPlace, mWidth, mHeight,
                     (grab ? 1 : 0) | (input ? 0 : 2));
         }
+        updateIdleInhibit();
         if (mId < 0) {
             android.util.Log.w("SubWindow", "Could not open a surface; drawing headless");
         } else {

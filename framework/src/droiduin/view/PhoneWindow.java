@@ -495,6 +495,15 @@ public final class PhoneWindow extends Window {
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
     }
 
+    /** Also applies the flags the root reads itself ({@code FLAG_KEEP_SCREEN_ON}). */
+    @Override
+    protected void dispatchWindowAttributesChanged(WindowManager.LayoutParams attrs) {
+        super.dispatchWindowAttributesChanged(attrs);
+        if (mDecor != null && mDecor.getParent() instanceof ViewRoot root) {
+            root.windowAttributesChanged();
+        }
+    }
+
     @Override
     public void setBackgroundDrawable(android.graphics.drawable.Drawable drawable) {
         installDecor();

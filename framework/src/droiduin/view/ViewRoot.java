@@ -20,7 +20,8 @@ import java.util.HashSet;
 /**
  * The top of a window's view hierarchy (AOSP {@code ViewRootImpl}): the parent of the
  * window's root view, it schedules traversals on the {@link Frames} clock and runs
- * measure (EXACTLY the window size), layout and draw. Frames are drawn into the canvas of
+ * measure (EXACTLY the window size), layout and draw. Focus changes in the window and of the
+ * window go to the input method manager, which serves the focused editor. Frames are drawn into the canvas of
  * a {@link FrameSink}; without one, drawing is skipped (logged once). Traversals fire the
  * window's {@link android.view.ViewTreeObserver}: attach, global layout, pre-draw (which may
  * cancel the draw: the traversal is rescheduled), scroll and draw, plus window focus and
@@ -89,6 +90,10 @@ public final class ViewRoot implements ViewParent {
     private ArrayList<View> mLayoutRequesters;
     /** The last resolved pointer icon ({@link #setPointerIcon}); null for the default. */
     private android.view.PointerIcon mPointerIcon;
+    /** The window keeps the screen on, as last told to the sink. */
+    private boolean mKeepScreenOn;
+    /** A view's keep-screen-on or visibility, or the window flags, changed since. */
+    private boolean mAttributesChanged = true;
 
     /** A root for {@code view}, sized {@code width} x {@code height} px until told otherwise. */
     public ViewRoot(View view, int width, int height) {
@@ -119,6 +124,9 @@ public final class ViewRoot implements ViewParent {
         }
         ViewAccess.get().assignParent(mView, null);
         mAdded = false;
+        setKeepScreenOn(false);
+        // An editor served in this window is not any more.
+        android.view.inputmethod.InputMethodManager.get().focusChanged(mView);
         WindowManagerGlobal.getInstance().doRemoveView(this);
     }
 
@@ -163,6 +171,12 @@ public final class ViewRoot implements ViewParent {
 
     /** Where frames are drawn; null skips drawing. */
     public void setFrameSink(FrameSink sink) {
+        if (mKeepScreenOn && mSink != null && mSink != sink) {
+            mSink.keepScreenOn(false);
+        }
+        if (mKeepScreenOn && sink != null && sink != mSink) {
+            sink.keepScreenOn(true);
+        }
         mSink = sink;
         invalidate();
         WindowManagerGlobal.getInstance().frameSinkChanged(this);
@@ -237,10 +251,58 @@ public final class ViewRoot implements ViewParent {
         }
         mView.dispatchWindowFocusChanged(hasFocus);
         ViewAccess.get().dispatchOnWindowFocusChange(mAttachInfo.treeObserver, hasFocus);
+        android.view.inputmethod.InputMethodManager.get().focusChanged(mView);
     }
 
     // ---------------------------------------------------------------------------------------
     // Traversals
+
+    /**
+     * A view's {@link View#setKeepScreenOn} or visibility, or the window's flags, changed: the
+     * next traversal recomputes whether the window keeps the screen on.
+     */
+    public void windowAttributesChanged() {
+        mAttributesChanged = true;
+        scheduleTraversals();
+    }
+
+    /**
+     * Whether the window keeps the screen on (AOSP {@code mAttachInfo.mKeepScreenOn}):
+     * {@code FLAG_KEEP_SCREEN_ON}, or a view with keep-screen-on whose ancestors are all
+     * visible.
+     */
+    private boolean keepsScreenOn() {
+        final int flags = mParams != null ? mParams.flags
+                : mView instanceof DecorView d ? d.windowFlags() : 0;
+        return (flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
+                || keepsScreenOn(mView);
+    }
+
+    private static boolean keepsScreenOn(View view) {
+        if (view.getVisibility() != View.VISIBLE) {
+            return false;
+        }
+        if (view.getKeepScreenOn()) {
+            return true;
+        }
+        if (view instanceof ViewGroup group) {
+            for (int i = 0, n = group.getChildCount(); i < n; i++) {
+                if (keepsScreenOn(group.getChildAt(i))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void setKeepScreenOn(boolean on) {
+        if (on != mKeepScreenOn) {
+            mKeepScreenOn = on;
+            if (mSink != null) {
+                mSink.keepScreenOn(on);
+            }
+        }
+    }
 
     /** Whether a layout pass is running (views requesting layout now get a second pass). */
     public boolean isInLayout() {
@@ -320,6 +382,11 @@ public final class ViewRoot implements ViewParent {
                 dump(mView, 0, new int[2], mView.getResources());
             }
             mAttachInfo.treeObserver.dispatchOnGlobalLayout();
+            mAttributesChanged = true;
+        }
+        if (mAttributesChanged) {
+            mAttributesChanged = false;
+            setKeepScreenOn(keepsScreenOn());
         }
         if (mDirty) {
             if (mAttachInfo.treeObserver.dispatchOnPreDraw()) {
@@ -740,11 +807,13 @@ public final class ViewRoot implements ViewParent {
     @Override
     public void requestChildFocus(View child, View focused) {
         scheduleTraversals();
+        android.view.inputmethod.InputMethodManager.get().focusChanged(mView);
     }
 
     @Override
     public void clearChildFocus(View child) {
         scheduleTraversals();
+        android.view.inputmethod.InputMethodManager.get().focusChanged(mView);
     }
 
     @Override

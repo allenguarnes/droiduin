@@ -63,6 +63,18 @@ pub enum Event {
     Outputs,
     /// Another client set the selection (clipboard); read it through a `Selection`.
     Selection,
+    /// An input method's edit, from one `zwp_text_input_v3.done` (UTF-16 offsets and counts):
+    /// replace the preedit with `preedit` (none: remove it), its cursor at `cursor` (begin,
+    /// end; `None`: hidden), after deleting `delete_before`/`delete_after` units around the
+    /// selection and inserting `commit`.
+    TextInput {
+        window: WindowId,
+        preedit: Option<String>,
+        cursor: Option<(i32, i32)>,
+        commit: Option<String>,
+        delete_before: u32,
+        delete_after: u32,
+    },
     /// Key repeat settings of the seat (`wl_keyboard.repeat_info`); the framework synthesizes
     /// repeats. `rate` 0 disables repeat.
     RepeatInfo { rate: u32, delay_ms: u32 },
