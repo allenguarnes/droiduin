@@ -150,6 +150,32 @@ public class MainActivity extends Activity {
         bp.setColor(0xFF00FF00);
         bc.drawRect(5, 0, 10, 10, bp);
 
+        // Shape drawables: an oval, a PaintDrawable with round corners, an arc ring.
+        android.graphics.drawable.ShapeDrawable oval = new android.graphics.drawable.ShapeDrawable(
+                new android.graphics.drawable.shapes.OvalShape());
+        oval.getPaint().setColor(0xFF0000FF);
+        oval.setIntrinsicWidth(40);
+        oval.setPadding(1, 2, 3, 4);
+        oval.setBounds(410, 0, 450, 40);
+        oval.draw(c);
+        android.graphics.drawable.PaintDrawable paintD =
+                new android.graphics.drawable.PaintDrawable(0xFFFF0000);
+        paintD.setCornerRadius(10);
+        paintD.setBounds(455, 0, 495, 40);
+        paintD.draw(c);
+        android.graphics.drawable.ShapeDrawable rect = new android.graphics.drawable.ShapeDrawable(
+                new android.graphics.drawable.shapes.RectShape());
+        rect.getPaint().setColor(0xFF00FF00);
+        rect.setAlpha(0);
+        rect.setBounds(455, 0, 495, 40);
+        rect.draw(c);
+        Rect shapePad = new Rect();
+        Log.d(TAG, "shapes oval width=" + oval.getIntrinsicWidth() + " padding="
+                + oval.getPadding(shapePad) + shapePad.toShortString() + " paint shape="
+                + paintD.getShape().getClass().getSimpleName() + " mutate="
+                + (oval.mutate().getConstantState().newDrawable() instanceof
+                        android.graphics.drawable.ShapeDrawable));
+
         // <bitmap tileMode="repeat">: a 2x2 checker through a BitmapShader.
         Drawable tiles = getDrawable(R.drawable.tiles);
         tiles.setBounds(340, 0, 380, 40);
@@ -219,6 +245,10 @@ public class MainActivity extends Activity {
         probe(png, "bitmap 1,2", 305, 25);
         probe(png, "canvas bitmap drawn", 392, 5);
         probe(png, "canvas bitmap later", 397, 5);
+        probe(png, "oval center", 430, 20);
+        probe(png, "oval corner", 411, 1);
+        probe(png, "paint center", 475, 20);
+        probe(png, "paint corner", 456, 1);
         probe(png, "tiles 0,0", 340, 0);
         probe(png, "tiles 1,0", 341, 0);
         probe(png, "tiles 1,1", 341, 1);

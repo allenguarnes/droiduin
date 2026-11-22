@@ -39,6 +39,7 @@ D/Drawables: selector stateful=true states=2 current normal=ff0000ff pressed=fff
 D/Drawables: layers count=3 strip found=true accent resolved=true
 D/Drawables: patch 8x8 padding Rect(2, 2 - 2, 2)
 D/Drawables: bitmap pixel00=ffff00ff pixel33=80000000 pixel12=ff00ffff bytes=64
+D/Drawables: shapes oval width=40 padding=true[1,2][3,4] paint shape=RoundRectShape mutate=true
 D/Drawables: button background RippleDrawable > InsetDrawable > GradientDrawable padding 24,20,24,20 size 240x96
 D/Drawables: view selector pressed=ffff0000 released=ff0000ff
 D/Drawables: view padding from background 2,8,10,12
@@ -62,6 +63,10 @@ D/Drawables: probe bitmap 0,0 = ffff00ff
 D/Drawables: probe bitmap 1,2 = ff00ffff
 D/Drawables: probe canvas bitmap drawn = ffff0000
 D/Drawables: probe canvas bitmap later = ff00ff00
+D/Drawables: probe oval center = ff0000ff
+D/Drawables: probe oval corner = ffffffff
+D/Drawables: probe paint center = ffff0000
+D/Drawables: probe paint corner = ffffffff
 D/Drawables: probe tiles 0,0 = ff000000
 D/Drawables: probe tiles 1,0 = ffffffff
 D/Drawables: probe tiles 1,1 = ff000000
