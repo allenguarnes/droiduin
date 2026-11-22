@@ -1,0 +1,416 @@
+//! Running apps' x86_64 NDK libraries: our own ELF loader for bionic-linked shared objects,
+//! a bionic compatibility shim over the host glibc, and the bridge to the JVM's JNI.
+//!
+//! # Design
+//!
+//! **Loader: ours, not glibc's `dlopen`.** NDK libraries link against bionic (`libc.so`,
+//! `libm.so`, `libdl.so`, `liblog.so`, `libandroid.so`, ...). Loading them with glibc's
+//! `dlopen` and shim libraries named after bionic's would put glibc's `libc.so.6` ahead of
+//! the shim in the global lookup scope, so glibc's `sysconf`, `setjmp`, `strerror_r` and
+//! `strtold` (all ABI-incompatible with bionic's, below) would win over the shim, and the
+//! bionic version references (`malloc@LIBC`) depend on glibc's version-matching rules. So
+//! [`library`] maps the objects itself (segments read-write or read-execute, never both;
+//! RELRO made read-only after relocation), applies RELA/RELR relocations
+//! (`R_X86_64_{RELATIVE,64,GLOB_DAT,JUMP_SLOT,IRELATIVE}`), and runs `DT_INIT` /
+//! `DT_INIT_ARRAY` dependencies first. Symbols bind as bionic binds them: breadth-first
+//! over the local group of the library the load started from (the root, then its
+//! `DT_NEEDED` tree), ignoring symbol versions. `DT_NEEDED` entries match loaded libraries
+//! by `DT_SONAME` or file name (MjPdfReader's `libmodpdfium.so` is `libpdfium.so`), else a
+//! file in the needing library's directory or an earlier load's.
+//!
+//! **Bionic system libraries are virtual** ([`shim`]): a `DT_NEEDED` of `libc.so` or
+//! `liblog.so` becomes a scope entry that asks the shim, which answers from its table of
+//! translated functions first, then from the host library with the same ABI (glibc for
+//! libc/libm/libdl, `libz.so.1` for libz, ...). On x86_64 most of libc matches glibc
+//! (kernel-defined struct `stat`/`dirent`/`timespec`/`statvfs`, errno values, open flags,
+//! LP64 sizes of `pthread_mutex_t` 40 / `pthread_cond_t` 48 / `pthread_rwlock_t` 56 with
+//! all-zero static initializers, `struct tm`, `struct lconv`, `mbstate_t` 8 bytes, the
+//! `va_list` ABI), so those forward 1:1. What does not:
+//! - `errno`: bionic's `__errno()` is glibc's `__errno_location()`.
+//! - `FILE`: `stdin`/`stdout`/`stderr` bind to glibc's `FILE*` variables, but code built for
+//!   API < 23 uses `&__sF[n]` (bionic's 152-byte `FILE` array). The shim exports a dummy
+//!   `__sF` and its stdio functions map pointers into it to glibc's streams.
+//! - `sysconf` / `pathconf`: bionic's `_SC_*` / `_PC_*` numbers differ; translated.
+//! - `setjmp`/`longjmp`: bionic's `jmp_buf` is 88 bytes, glibc's `setjmp` saves the
+//!   signal mask past that; bionic `setjmp` binds to glibc `_setjmp` (68 bytes used).
+//! - `long double` is IEEE binary128 on bionic x86_64 (x87 80-bit on glibc): `strtold`,
+//!   `wcstold`, `strtold_l` are reimplemented over `strtod`.
+//! - `strerror_r` is POSIX on bionic (`__xpg_strerror_r`), `__gnu_strerror_r` the GNU one.
+//! - Bionic-only fortify checks (`__strlen_chk`, `__strncpy_chk2`, ...), `__assert2`,
+//!   `__system_property_get`, `android_set_abort_message`, `android_get_device_api_level`.
+//! - `dl*` and `dl_iterate_phdr` answer for our libraries (`dl_iterate_phdr` then chains to
+//!   glibc's, so libc++'s unwinder finds every `PT_GNU_EH_FRAME`).
+//! - Known mismatches with no translation yet fail to bind instead of corrupting memory:
+//!   `sigset_t` is 8 bytes on bionic (128 on glibc) so `sigaction`/`sig*set`/`sigprocmask`;
+//!   `struct addrinfo` field order (`getaddrinfo`); `sem_t` (16 vs 32 bytes); `regex_t`,
+//!   `glob_t`.
+//!
+//! **TLS:** bionic's TLS slots sit behind `%fs` as glibc's TCB does, and both keep the
+//! stack guard at `%fs:0x28`, so `-fstack-protector` code works unchanged. NDK code
+//! before API 29 uses emulated TLS (pthread keys, in the library itself); ELF TLS
+//! (`PT_TLS`) is refused for now.
+//!
+//! **JNI** (`natives/ndk.rs`, `droiduin.runtime.NativeLoader`): dex2class rewrites the
+//! app's `System.loadLibrary`/`System.load`/`Runtime.load*` calls to `NativeLoader`, which
+//! finds the file through the caller's class loader (`BaseDexClassLoader.findLibrary`) and
+//! loads it here. HotSpot's own loader would `dlopen` the file. The exported `Java_*`
+//! functions of every newly loaded library are bound with `RegisterNatives` (decoded by
+//! [`jni_names`]; a short name binds every native overload of that name), then the root's
+//! `JNI_OnLoad` runs with the real `JavaVM*`. It runs from a native method of a trampoline
+//! class defined into the app's class loader, so `FindClass` in `JNI_OnLoad` sees the app's
+//! classes, as Android's `FindClass` does there.
+
+mod elf;
+pub(crate) mod jni_names;
+mod library;
+pub(crate) mod shim;
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{Mutex, RwLock},
+};
+
+use library::{Library, Scope};
+
+/// Every library loaded, in load order. Never shrinks.
+static LIBS: RwLock<Vec<&'static Library>> = RwLock::new(Vec::new());
+/// Serializes mapping and relocation (not the initializers, which may load more).
+static LOAD_LOCK: Mutex<()> = Mutex::new(());
+/// Directories of the libraries loaded so far: where `dlopen("libfoo.so")` and later
+/// `DT_NEEDED` entries look.
+static SEARCH: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
+
+/// A library loaded by [`load`]: the one asked for, and every one this call mapped (the
+/// root first), for binding their JNI functions.
+pub(crate) struct Loaded {
+    pub root: &'static Library,
+    pub new: Vec<&'static Library>,
+}
+
+/// Loads the library at `path` and its dependencies, relocates and initializes them.
+pub(crate) fn load(path: &Path) -> Result<Loaded, String> {
+    let guard = LOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let canon = path
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(l) = loaded(|l| l.path == canon) {
+        return Ok(Loaded {
+            root: l,
+            new: Vec::new(),
+        });
+    }
+    let mut new: Vec<&'static Library> = Vec::new();
+    let result = map_tree(&canon, &mut new);
+    if let Err(e) = result {
+        for lib in &new {
+            lib.unmap();
+        }
+        return Err(e);
+    }
+    let root = new[0];
+    LIBS.write().unwrap_or_else(|e| e.into_inner()).extend(&new);
+    if let Some(dir) = canon.parent() {
+        let mut search = SEARCH.write().unwrap_or_else(|e| e.into_inner());
+        if !search.iter().any(|d| d == dir) {
+            search.push(dir.to_owned());
+        }
+    }
+    drop(guard);
+    // ponytail: another thread may see these libraries before their initializers finish
+    // (bionic holds a recursive lock across them); add one if apps race loads.
+    let mut done = Vec::new();
+    init_order(root, &new, &mut done);
+    for lib in done {
+        lib.run_init();
+    }
+    Ok(Loaded { root, new })
+}
+
+/// Maps `path` and the libraries it needs that are not loaded yet (into `new`, `path`'s
+/// first), then relocates them all in the root's lookup scope.
+fn map_tree(path: &Path, new: &mut Vec<&'static Library>) -> Result<(), String> {
+    map_one(path, new)?;
+    let mut i = 0;
+    while i < new.len() {
+        let lib = new[i];
+        let dir = lib.path.parent().map(Path::to_owned);
+        let mut deps = Vec::with_capacity(lib.needed.len());
+        for name in &lib.needed {
+            deps.push(
+                resolve_needed(name, dir.as_deref(), new)
+                    .map_err(|e| format!("{}: {e}", lib.file_name))?,
+            );
+        }
+        let _ = lib.deps.set(deps);
+        i += 1;
+    }
+    let group = local_group(new[0]);
+    for lib in new.iter() {
+        lib.relocate(&mut |name| lookup_in(&group, name))
+            .map_err(|e| format!("{}: {e}", lib.file_name))?;
+    }
+    Ok(())
+}
+
+fn map_one(path: &Path, new: &mut Vec<&'static Library>) -> Result<&'static Library, String> {
+    let lib = Library::map(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let lib: &'static Library = Box::leak(Box::new(lib));
+    new.push(lib);
+    Ok(lib)
+}
+
+/// The scope entry for a `DT_NEEDED` name: a system library, a loaded one, or a file.
+fn resolve_needed(
+    name: &str,
+    dir: Option<&Path>,
+    new: &mut Vec<&'static Library>,
+) -> Result<Scope, String> {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    if let Some(sys) = shim::system_lib(base) {
+        return Ok(Scope::System(sys));
+    }
+    let matches = |l: &'static Library| l.soname == base || l.file_name == base;
+    if let Some(l) = new
+        .iter()
+        .copied()
+        .find(|&l| matches(l))
+        .or_else(|| loaded(matches))
+    {
+        return Ok(Scope::Lib(l));
+    }
+    match find_file(base, dir) {
+        Some(p) => Ok(Scope::Lib(map_one(&p, new)?)),
+        None => Err(format!("library \"{name}\" not found")),
+    }
+}
+
+/// `name` in `dir`, else in the directories of earlier loads.
+fn find_file(name: &str, dir: Option<&Path>) -> Option<PathBuf> {
+    let search = SEARCH.read().unwrap_or_else(|e| e.into_inner());
+    dir.into_iter()
+        .chain(search.iter().map(PathBuf::as_path))
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+/// The first loaded library matching `f`.
+fn loaded(f: impl Fn(&'static Library) -> bool) -> Option<&'static Library> {
+    LIBS.read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .copied()
+        .find(|&l| f(l))
+}
+
+/// The library at index `i` of the registry, if any (no lock held after it returns).
+pub(crate) fn library(i: usize) -> Option<&'static Library> {
+    LIBS.read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(i)
+        .copied()
+}
+
+/// The loaded library whose mapping contains `addr`.
+pub(crate) fn library_at(addr: usize) -> Option<&'static Library> {
+    loaded(|l| l.contains(addr))
+}
+
+/// A loaded library by path, `DT_SONAME` or file name, else a file in a search directory,
+/// loaded now: what `dlopen` from native code finds.
+pub(crate) fn find_or_load(name: &str) -> Result<&'static Library, String> {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    if let Some(l) =
+        loaded(|l| l.path.as_os_str() == name || l.soname == base || l.file_name == base)
+    {
+        return Ok(l);
+    }
+    let path = if name.contains('/') && Path::new(name).is_file() {
+        PathBuf::from(name)
+    } else {
+        find_file(base, None).ok_or_else(|| format!("library \"{name}\" not found"))?
+    };
+    load(&path).map(|l| l.root)
+}
+
+/// The local group of `root`: itself, then its dependency tree breadth-first, each library
+/// once.
+fn local_group(root: &'static Library) -> Vec<Scope> {
+    let mut out = vec![Scope::Lib(root)];
+    let mut i = 0;
+    while i < out.len() {
+        if let Scope::Lib(lib) = out[i] {
+            for &d in lib.deps.get().map(Vec::as_slice).unwrap_or(&[]) {
+                let seen = out.iter().any(|s| match (s, d) {
+                    (Scope::Lib(a), Scope::Lib(b)) => std::ptr::eq(*a, b),
+                    (Scope::System(a), Scope::System(b)) => std::ptr::eq(*a, b),
+                    _ => false,
+                });
+                if !seen {
+                    out.push(d);
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The address `name` binds to in `scope`.
+fn lookup_in(scope: &[Scope], name: &[u8]) -> Option<usize> {
+    let (gnu, sysv) = (elf::gnu_hash(name), elf::sysv_hash(name));
+    scope.iter().find_map(|s| match s {
+        Scope::Lib(l) => l.find(name, gnu, sysv).map(|sym| l.sym_addr(sym)),
+        Scope::System(sys) => shim::lookup(sys, name),
+    })
+}
+
+/// `name` in the local group of `lib` (`dlsym(handle, name)`).
+pub(crate) fn lookup_from(lib: &'static Library, name: &[u8]) -> Option<usize> {
+    lookup_in(&local_group(lib), name)
+}
+
+/// `name` in every loaded library in load order, then bionic's libc (`dlsym(RTLD_DEFAULT)`).
+pub(crate) fn lookup_default(name: &[u8]) -> Option<usize> {
+    let (gnu, sysv) = (elf::gnu_hash(name), elf::sysv_hash(name));
+    let mut i = 0;
+    while let Some(l) = library(i) {
+        if let Some(s) = l.find(name, gnu, sysv) {
+            return Some(l.sym_addr(s));
+        }
+        i += 1;
+    }
+    shim::lookup(shim::system_lib("libc.so")?, name)
+}
+
+/// Appends `lib`'s not-yet-initialized dependencies (among `new`), then `lib`, to `out`.
+fn init_order(lib: &'static Library, new: &[&'static Library], out: &mut Vec<&'static Library>) {
+    if out.iter().any(|&l| std::ptr::eq(l, lib)) || !new.iter().any(|&l| std::ptr::eq(l, lib)) {
+        return;
+    }
+    out.push(lib); // marks it visited; moved to its place below
+    let at = out.len() - 1;
+    for &d in lib.deps.get().map(Vec::as_slice).unwrap_or(&[]) {
+        if let Scope::Lib(dep) = d {
+            init_order(dep, new, out);
+        }
+    }
+    let me = out.remove(at);
+    out.push(me);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    /// Builds the fixture libraries under target/ndk-fixtures with clang, or `None` (the
+    /// test is skipped) when clang or lld is missing.
+    fn build_fixtures() -> Option<PathBuf> {
+        static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        BUILT.get_or_init(build).clone()
+    }
+
+    fn build() -> Option<PathBuf> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let src = root.join("tests/fixtures/ndk");
+        let out = root.join("../../target/ndk-fixtures/loader");
+        fs_create(&out);
+        let clang = |args: &[&str]| -> bool {
+            Command::new("clang")
+                .args([
+                    "--target=x86_64-linux-android24",
+                    "-fuse-ld=lld",
+                    "-shared",
+                    "-nostdlib",
+                ])
+                .args([
+                    "-fPIC",
+                    "-O1",
+                    "-fno-builtin",
+                    "-Wno-builtin-requires-header",
+                ])
+                .args(args)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let p = |n: &str| out.join(n).display().to_string();
+        let s = |n: &str| src.join(n).display().to_string();
+        let ok = clang(&[
+            "-x",
+            "c",
+            "/dev/null",
+            "-Wl,-soname,libc.so",
+            "-o",
+            &p("libc.so"),
+        ]) && clang(&[
+            &s("dep.c"),
+            "-Wl,-soname,libdep.so",
+            "-Wl,--hash-style=sysv",
+            "-o",
+            &p("libmoddep.so"),
+        ]) && clang(&[
+            &s("loader.c"),
+            "-Wl,-z,pack-relative-relocs",
+            "-Wl,--hash-style=gnu",
+            &p("libmoddep.so"),
+            &format!("-L{}", out.display()),
+            "-lc",
+            "-o",
+            &p("libt1.so"),
+        ]);
+        if !ok {
+            eprintln!("skipped: clang with lld for x86_64-linux-android is not available");
+            return None;
+        }
+        // The stub libc must not be found: libc.so is the shim.
+        let _ = std::fs::remove_file(out.join("libc.so"));
+        Some(out)
+    }
+
+    fn fs_create(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn loads_relocates_and_initializes_a_bionic_library() {
+        let Some(dir) = build_fixtures() else { return };
+        // As on Android, libt1's DT_NEEDED libdep.so is found only once the file that has
+        // that SONAME (libmoddep.so) is loaded.
+        assert!(
+            load(&dir.join("libt1.so"))
+                .err()
+                .unwrap()
+                .contains("\"libdep.so\" not found")
+        );
+        let dep = load(&dir.join("libmoddep.so")).unwrap().root;
+        let loaded = load(&dir.join("libt1.so")).unwrap();
+        let names: Vec<&str> = loaded.new.iter().map(|l| l.soname.as_str()).collect();
+        assert_eq!(names, ["libt1.so"]);
+        let check = lookup_from(loaded.root, b"t1_check").unwrap();
+        let mut out = [0u8; 64];
+        // SAFETY: t1_check(char *out, size_t n) from the fixture.
+        let n = unsafe {
+            std::mem::transmute::<usize, extern "C" fn(*mut u8, usize) -> i32>(check)(
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(
+            std::str::from_utf8(&out[..n as usize]).unwrap(),
+            "42 9 relr-works 4096 1 3 4000400000000000"
+        );
+        // Loaded once; later loads (and DT_NEEDED by SONAME) reuse it.
+        let again = load(&dir.join("libt1.so")).unwrap();
+        assert!(std::ptr::eq(again.root, loaded.root) && again.new.is_empty());
+        assert!(std::ptr::eq(find_or_load("libdep.so").unwrap(), dep));
+        assert!(library_at(check).is_some_and(|l| std::ptr::eq(l, loaded.root)));
+    }
+
+    #[test]
+    fn reports_missing_libraries() {
+        let Some(dir) = build_fixtures() else { return };
+        let missing = dir.join("libnothere.so");
+        assert!(load(&missing).err().unwrap().contains("libnothere.so"));
+    }
+}

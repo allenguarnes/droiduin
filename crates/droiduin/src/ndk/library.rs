@@ -1,0 +1,597 @@
+//! One loaded shared object: mapping its `PT_LOAD` segments, reading its dynamic section,
+//! looking up its exported symbols (GNU or SysV hash), applying its relocations and running
+//! its initializers.
+//!
+//! Segments are mapped from the file at their final protection, except writable ones
+//! (data, GOT, RELRO), which are mapped read-write; after relocation the `PT_GNU_RELRO`
+//! range becomes read-only. No mapping is ever writable and executable at once, and text
+//! relocations (`DT_TEXTREL`) are refused, as bionic refuses them since API 23.
+//!
+//! Spec references: System V gABI ch. 5 (program loading, dynamic linking), x86-64 psABI
+//! §4.4 (relocations), bionic `linker_phdr.cpp` / `linker.cpp` (Android's behavior:
+//! `DT_ANDROID_RELR`, init order, refusal of text relocations).
+
+use std::{
+    ffi::{CStr, CString},
+    fs::File,
+    os::{fd::AsRawFd, unix::fs::FileExt},
+    path::{Path, PathBuf},
+    ptr,
+    sync::OnceLock,
+};
+
+use super::elf::*;
+use super::shim::SystemLib;
+
+/// A dependency of a library, in its lookup scope.
+#[derive(Clone, Copy)]
+pub(crate) enum Scope {
+    /// An app library we loaded.
+    Lib(&'static Library),
+    /// A bionic system library (`libc.so`, `liblog.so`, ...): the shim.
+    System(&'static SystemLib),
+}
+
+/// A shared object mapped into the process. Never unmapped (`dlclose` is a no-op, as for
+/// most libraries on Android), so `&'static` references to it stay valid.
+pub(crate) struct Library {
+    pub path: PathBuf,
+    /// `path` as a C string, for `dl_iterate_phdr` and `dladdr`.
+    pub c_path: CString,
+    /// `DT_SONAME`, else the file name: what other libraries' `DT_NEEDED` match.
+    pub soname: String,
+    pub file_name: String,
+    /// Load bias: the run-time address of virtual address 0.
+    pub bias: usize,
+    map_start: usize,
+    map_len: usize,
+    pub phdrs: Box<[Phdr]>,
+    symtab: usize,
+    strtab: usize,
+    strsz: usize,
+    gnu_hash: usize,
+    sysv_hash: usize,
+    pub needed: Vec<String>,
+    init: usize,
+    init_array: (usize, usize),
+    rela: (usize, usize),
+    jmprel: (usize, usize),
+    relr: (usize, usize),
+    /// `DT_ANDROID_RELA`: packed relocations (address, size).
+    android_rela: (usize, usize),
+    /// The direct dependencies, resolved after mapping.
+    pub deps: OnceLock<Vec<Scope>>,
+}
+
+// SAFETY: the raw addresses point into this library's own mapping, which is immutable once
+// relocation is done (before the library is shared) and is never unmapped.
+unsafe impl Sync for Library {}
+// SAFETY: as above; nothing in it is tied to the thread that loaded it.
+unsafe impl Send for Library {}
+
+const PAGE: usize = 4096;
+
+fn page_down(a: usize) -> usize {
+    a & !(PAGE - 1)
+}
+
+fn page_up(a: usize) -> usize {
+    (a + PAGE - 1) & !(PAGE - 1)
+}
+
+fn prot(flags: u32) -> i32 {
+    let mut p = 0;
+    if flags & PF_R != 0 {
+        p |= libc::PROT_READ;
+    }
+    if flags & PF_W != 0 {
+        p |= libc::PROT_WRITE;
+    }
+    if flags & PF_X != 0 {
+        p |= libc::PROT_EXEC;
+    }
+    p
+}
+
+impl Library {
+    /// Maps `path` and reads its dynamic section. Relocation is a separate step
+    /// ([`Library::relocate`]), once its dependencies are mapped.
+    pub fn map(path: &Path) -> Result<Library, String> {
+        let file = File::open(path).map_err(|e| e.to_string())?;
+        let mut head = vec![0u8; size_of::<Ehdr>()];
+        file.read_exact_at(&mut head, 0)
+            .map_err(|_| "too short for an ELF header")?;
+        let eh: Ehdr = read(&head, 0).ok_or("too short for an ELF header")?;
+        if eh.phoff > 1 << 20 {
+            return Err("program headers too far into the file".into());
+        }
+        head.resize(eh.phoff as usize + eh.phnum as usize * size_of::<Phdr>(), 0);
+        file.read_exact_at(&mut head, 0)
+            .map_err(|_| "program headers past the end of the file")?;
+        let (_, phdrs) = parse_headers(&head)?;
+        if phdrs.iter().any(|p| p.kind == PT_TLS) {
+            // ponytail: ELF TLS (NDK API 29+ `thread_local` without emutls) needs our own
+            // `__tls_get_addr` and per-thread blocks; no surveyed app needs it yet.
+            return Err("uses ELF TLS (PT_TLS), which the loader does not support yet".into());
+        }
+        let loads: Vec<&Phdr> = phdrs.iter().filter(|p| p.kind == PT_LOAD).collect();
+        if loads.is_empty() {
+            return Err("no loadable segments".into());
+        }
+        if loads.iter().any(|p| p.flags & (PF_W | PF_X) == PF_W | PF_X) {
+            return Err("has a writable and executable segment".into());
+        }
+        let lo = page_down(loads.iter().map(|p| p.vaddr as usize).min().unwrap());
+        let hi = page_up(
+            loads
+                .iter()
+                .map(|p| (p.vaddr + p.memsz) as usize)
+                .max()
+                .unwrap(),
+        );
+        // SAFETY: a fresh anonymous PROT_NONE reservation; nothing else refers to it.
+        let reserve = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                hi - lo,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if reserve == libc::MAP_FAILED {
+            return Err(format!("reserving {} bytes failed", hi - lo));
+        }
+        let map_start = reserve as usize;
+        let map_len = hi - lo;
+        let bias = map_start - lo;
+        let unmap = || {
+            // SAFETY: the reservation made above, not yet shared.
+            unsafe { libc::munmap(map_start as *mut _, map_len) };
+        };
+        for p in &loads {
+            if let Err(e) = map_segment(&file, p, bias) {
+                unmap();
+                return Err(e);
+            }
+        }
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut lib = Library {
+            path: path.to_owned(),
+            c_path: CString::new(path.as_os_str().as_encoded_bytes()).unwrap_or_default(),
+            soname: file_name.clone(),
+            file_name,
+            bias,
+            map_start,
+            map_len,
+            phdrs: phdrs.into_boxed_slice(),
+            symtab: 0,
+            strtab: 0,
+            strsz: 0,
+            gnu_hash: 0,
+            sysv_hash: 0,
+            needed: Vec::new(),
+            init: 0,
+            init_array: (0, 0),
+            rela: (0, 0),
+            jmprel: (0, 0),
+            relr: (0, 0),
+            android_rela: (0, 0),
+            deps: OnceLock::new(),
+        };
+        if let Err(e) = lib.read_dynamic() {
+            unmap();
+            return Err(e);
+        }
+        Ok(lib)
+    }
+
+    /// Fills the fields that come from `PT_DYNAMIC`.
+    fn read_dynamic(&mut self) -> Result<(), String> {
+        let dynamic = self
+            .phdrs
+            .iter()
+            .find(|p| p.kind == PT_DYNAMIC)
+            .ok_or("no dynamic section")?;
+        let mut at = self.bias + dynamic.vaddr as usize;
+        let mut needed = Vec::new();
+        let mut soname = None;
+        let (mut init_array_sz, mut rela_sz, mut jmprel_sz, mut relr_sz) = (0, 0, 0, 0);
+        loop {
+            // SAFETY: `at` walks the mapped PT_DYNAMIC array of (tag, value) pairs, which
+            // ends with DT_NULL.
+            let (tag, val) = unsafe { (*(at as *const u64), *((at + 8) as *const u64)) };
+            at += 16;
+            let addr = self.bias + val as usize;
+            match tag {
+                DT_NULL => break,
+                DT_NEEDED => needed.push(val as usize),
+                DT_SONAME => soname = Some(val as usize),
+                DT_STRTAB => self.strtab = addr,
+                DT_STRSZ => self.strsz = val as usize,
+                DT_SYMTAB => self.symtab = addr,
+                DT_GNU_HASH => self.gnu_hash = addr,
+                DT_HASH => self.sysv_hash = addr,
+                DT_INIT => self.init = addr,
+                DT_INIT_ARRAY => self.init_array.0 = addr,
+                DT_INIT_ARRAYSZ => init_array_sz = val as usize,
+                DT_RELA => self.rela.0 = addr,
+                DT_RELASZ => rela_sz = val as usize,
+                DT_JMPREL => self.jmprel.0 = addr,
+                DT_PLTRELSZ => jmprel_sz = val as usize,
+                DT_RELR | DT_ANDROID_RELR => self.relr.0 = addr,
+                DT_RELRSZ | DT_ANDROID_RELRSZ => relr_sz = val as usize,
+                DT_TEXTREL => return Err("has text relocations".into()),
+                DT_FLAGS if val & DF_TEXTREL != 0 => {
+                    return Err("has text relocations".into());
+                }
+                DT_REL => return Err("has REL relocations (not x86_64 RELA)".into()),
+                DT_ANDROID_RELA => self.android_rela.0 = addr,
+                DT_ANDROID_RELASZ => self.android_rela.1 = val as usize,
+                DT_ANDROID_REL => return Err("has packed REL relocations".into()),
+                _ => {}
+            }
+        }
+        if self.strtab == 0 || self.symtab == 0 || (self.gnu_hash == 0 && self.sysv_hash == 0) {
+            return Err("dynamic section lacks a symbol table or hash table".into());
+        }
+        self.init_array.1 = init_array_sz / 8;
+        self.rela.1 = rela_sz / size_of::<Rela>();
+        self.jmprel.1 = jmprel_sz / size_of::<Rela>();
+        self.relr.1 = relr_sz / 8;
+        self.needed = needed
+            .into_iter()
+            .map(|o| self.str_at(o).to_string_lossy().into_owned())
+            .collect();
+        if let Some(o) = soname {
+            self.soname = self.str_at(o).to_string_lossy().into_owned();
+        }
+        Ok(())
+    }
+
+    /// The string at `offset` in the dynamic string table.
+    fn str_at(&self, offset: usize) -> &CStr {
+        if offset >= self.strsz {
+            return c"";
+        }
+        // SAFETY: the string table is mapped and its strings are NUL-terminated within it.
+        unsafe { CStr::from_ptr((self.strtab + offset) as *const _) }
+    }
+
+    fn sym(&self, index: usize) -> &Sym {
+        // SAFETY: `index` comes from this library's hash chains or relocations, which index
+        // its mapped symbol table.
+        unsafe { &*((self.symtab as *const Sym).add(index)) }
+    }
+
+    pub fn sym_name(&self, sym: &Sym) -> &[u8] {
+        self.str_at(sym.name as usize).to_bytes()
+    }
+
+    /// The exported definition of `name` (hashes precomputed by the caller).
+    pub fn find(&self, name: &[u8], gnu: u32, sysv: u32) -> Option<&Sym> {
+        if self.gnu_hash != 0 {
+            return self.find_gnu(name, gnu);
+        }
+        // SAFETY: the SysV hash table is mapped: nbucket, nchain, buckets, chains (u32).
+        unsafe {
+            let h = self.sysv_hash as *const u32;
+            let nbucket = *h as usize;
+            let buckets = h.add(2);
+            let chains = buckets.add(nbucket);
+            let mut i = *buckets.add(sysv as usize % nbucket) as usize;
+            while i != 0 {
+                let s = self.sym(i);
+                if s.is_export() && self.sym_name(s) == name {
+                    return Some(s);
+                }
+                i = *chains.add(i) as usize;
+            }
+        }
+        None
+    }
+
+    fn find_gnu(&self, name: &[u8], hash: u32) -> Option<&Sym> {
+        // SAFETY: the GNU hash table is mapped: a 4-word header, the bloom filter (u64
+        // words), the buckets and the hash chain (u32), as the static linker wrote them.
+        unsafe {
+            let h = self.gnu_hash as *const u32;
+            let (nbuckets, symoffset, bloom_size, shift) =
+                (*h as usize, *h.add(1), *h.add(2) as usize, *h.add(3));
+            let bloom = h.add(4) as *const u64;
+            let word = *bloom.add((hash as usize / 64) % bloom_size);
+            let mask = (1u64 << (hash % 64)) | (1u64 << ((hash >> shift) % 64));
+            if word & mask != mask {
+                return None;
+            }
+            let buckets = bloom.add(bloom_size) as *const u32;
+            let chain = buckets.add(nbuckets);
+            let mut i = *buckets.add(hash as usize % nbuckets);
+            if i == 0 {
+                return None;
+            }
+            loop {
+                let h2 = *chain.add((i - symoffset) as usize);
+                if (h2 | 1) == (hash | 1) {
+                    let s = self.sym(i as usize);
+                    if s.is_export() && self.sym_name(s) == name {
+                        return Some(s);
+                    }
+                }
+                if h2 & 1 != 0 {
+                    return None;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    /// The number of dynamic symbols.
+    fn sym_count(&self) -> usize {
+        // SAFETY: as in `find` / `find_gnu`: the hash tables are mapped.
+        unsafe {
+            if self.sysv_hash != 0 {
+                return *(self.sysv_hash as *const u32).add(1) as usize;
+            }
+            let h = self.gnu_hash as *const u32;
+            let (nbuckets, symoffset, bloom_size) = (*h as usize, *h.add(1), *h.add(2) as usize);
+            let buckets = (h.add(4) as *const u64).add(bloom_size) as *const u32;
+            let chain = buckets.add(nbuckets);
+            let last = (0..nbuckets).map(|b| *buckets.add(b)).max().unwrap_or(0);
+            if last < symoffset {
+                return symoffset as usize;
+            }
+            let mut i = last;
+            while *chain.add((i - symoffset) as usize) & 1 == 0 {
+                i += 1;
+            }
+            i as usize + 1
+        }
+    }
+
+    /// Every exported symbol, as (name, address).
+    pub fn exports(&self) -> impl Iterator<Item = (&[u8], usize)> {
+        (1..self.sym_count()).filter_map(move |i| {
+            let s = self.sym(i);
+            s.is_export()
+                .then(|| (self.sym_name(s), self.bias + s.value as usize))
+        })
+    }
+
+    /// The symbol whose range holds `addr` (or the nearest one below it), for `dladdr`.
+    pub fn symbol_at(&self, addr: usize) -> Option<(&CStr, usize)> {
+        let mut best: Option<(&Sym, usize)> = None;
+        for i in 1..self.sym_count() {
+            let s = self.sym(i);
+            if s.shndx == SHN_UNDEF || s.value == 0 {
+                continue;
+            }
+            let start = self.bias + s.value as usize;
+            if start <= addr && best.is_none_or(|(_, b)| start > b) {
+                best = Some((s, start));
+            }
+        }
+        best.map(|(s, start)| (self.str_at(s.name as usize), start))
+    }
+
+    pub fn contains(&self, addr: usize) -> bool {
+        (self.map_start..self.map_start + self.map_len).contains(&addr)
+    }
+
+    /// The address of an exported symbol's value, calling the resolver of an IFUNC.
+    pub fn sym_addr(&self, s: &Sym) -> usize {
+        let a = self.bias + s.value as usize;
+        if s.kind() == STT_GNU_IFUNC {
+            // SAFETY: an IFUNC symbol's value is its resolver, a function with no
+            // arguments returning the implementation's address.
+            unsafe { std::mem::transmute::<usize, extern "C" fn() -> usize>(a)() }
+        } else {
+            a
+        }
+    }
+
+    /// Applies the relocations, binding named symbols with `resolve`, then makes RELRO
+    /// read-only. Returns every symbol that could not be bound.
+    pub fn relocate(&self, resolve: &mut dyn FnMut(&[u8]) -> Option<usize>) -> Result<(), String> {
+        let b = self.bias;
+        let mut missing: Vec<String> = Vec::new();
+        if self.relr.0 != 0 {
+            // SAFETY: DT_RELR..DT_RELRSZ is a mapped array of u64 words.
+            let words =
+                unsafe { std::slice::from_raw_parts(self.relr.0 as *const u64, self.relr.1) };
+            relr_offsets(words, |off| {
+                // SAFETY: RELR entries name word-sized slots in this library's writable
+                // (or not yet protected RELRO) data.
+                unsafe { *((b + off as usize) as *mut usize) += b };
+            });
+        }
+        let packed = if self.android_rela.0 != 0 {
+            // SAFETY: DT_ANDROID_RELA..DT_ANDROID_RELASZ is mapped.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(self.android_rela.0 as *const u8, self.android_rela.1)
+            };
+            unpack_aps2(bytes)?
+        } else {
+            Vec::new()
+        };
+        let table = |(start, count): (usize, usize)| -> &[Rela] {
+            if start == 0 {
+                return &[];
+            }
+            // SAFETY: DT_RELA / DT_JMPREL with their sizes are mapped arrays of Rela.
+            unsafe { std::slice::from_raw_parts(start as *const Rela, count) }
+        };
+        for r in table(self.rela)
+            .iter()
+            .chain(&packed)
+            .chain(table(self.jmprel))
+        {
+            self.apply(r, resolve, &mut missing)?;
+        }
+        if !missing.is_empty() {
+            return Err(format!("undefined symbols: {}", missing.join(", ")));
+        }
+        for p in self.phdrs.iter().filter(|p| p.kind == PT_GNU_RELRO) {
+            let start = page_down(b + p.vaddr as usize);
+            let end = page_down(b + (p.vaddr + p.memsz) as usize);
+            if end > start {
+                // SAFETY: the RELRO range lies inside this library's mapping.
+                unsafe { libc::mprotect(start as *mut _, end - start, libc::PROT_READ) };
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies one relocation; an unbindable symbol goes to `missing` (first 20).
+    fn apply(
+        &self,
+        r: &Rela,
+        resolve: &mut dyn FnMut(&[u8]) -> Option<usize>,
+        missing: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let b = self.bias;
+        let value = match r.kind() {
+            R_X86_64_NONE => return Ok(()),
+            R_X86_64_RELATIVE => b.wrapping_add_signed(r.addend as isize),
+            R_X86_64_IRELATIVE => {
+                let resolver = b.wrapping_add_signed(r.addend as isize);
+                // SAFETY: an IRELATIVE addend is this library's resolver function.
+                unsafe { std::mem::transmute::<usize, extern "C" fn() -> usize>(resolver)() }
+            }
+            kind @ (R_X86_64_64 | R_X86_64_GLOB_DAT | R_X86_64_JUMP_SLOT) => {
+                let s = self.sym(r.sym() as usize);
+                let addr = if r.sym() == 0 {
+                    0
+                } else if s.bind() == 0 && s.shndx != SHN_UNDEF {
+                    // A local symbol: always this library's.
+                    self.sym_addr(s)
+                } else if let Some(a) = resolve(self.sym_name(s)) {
+                    a
+                } else if s.shndx != SHN_UNDEF {
+                    self.sym_addr(s)
+                } else if s.bind() == STB_WEAK {
+                    0
+                } else {
+                    if missing.len() < 20 {
+                        missing.push(String::from_utf8_lossy(self.sym_name(s)).into());
+                    }
+                    return Ok(());
+                };
+                if kind == R_X86_64_64 {
+                    addr.wrapping_add_signed(r.addend as isize)
+                } else {
+                    addr
+                }
+            }
+            kind => {
+                return Err(format!(
+                    "unsupported relocation type {kind} (TLS and COPY relocations are not \
+                     supported yet)"
+                ));
+            }
+        };
+        let slot = (b + r.offset as usize) as *mut usize;
+        // SAFETY: relocation targets are word-sized slots in this library's writable
+        // segments (text relocations were refused when mapping).
+        unsafe { slot.write_unaligned(value) };
+        Ok(())
+    }
+
+    /// Runs `DT_INIT` then `DT_INIT_ARRAY`, with bionic's (argc, argv, envp) arguments.
+    pub fn run_init(&self) {
+        type Init = extern "C" fn(i32, *const *const i8, *const *const i8);
+        unsafe extern "C" {
+            static environ: *const *const i8;
+        }
+        static ARGV: [usize; 1] = [0];
+        let argv = ARGV.as_ptr() as *const *const i8;
+        // SAFETY: reading glibc's `environ` pointer.
+        let envp = unsafe { environ };
+        let call = |f: usize| {
+            if f != 0 && f != usize::MAX {
+                // SAFETY: DT_INIT and DT_INIT_ARRAY entries are initializer functions of
+                // this (relocated) library, with this signature on bionic.
+                unsafe { std::mem::transmute::<usize, Init>(f)(0, argv, envp) };
+            }
+        };
+        call(self.init);
+        for i in 0..self.init_array.1 {
+            // SAFETY: the relocated DT_INIT_ARRAY holds init_array.1 function addresses.
+            call(unsafe { *((self.init_array.0 as *const usize).add(i)) });
+        }
+    }
+
+    /// Unmaps a library that failed to load before anything could refer to it.
+    pub fn unmap(&self) {
+        // SAFETY: this library's own mapping, not yet published to the registry.
+        unsafe { libc::munmap(self.map_start as *mut _, self.map_len) };
+    }
+}
+
+/// Maps one `PT_LOAD` segment at `bias + vaddr`: the file part, then zeroed memory up to
+/// `memsz`.
+fn map_segment(file: &File, p: &Phdr, bias: usize) -> Result<(), String> {
+    let start = bias + p.vaddr as usize;
+    let page = page_down(start);
+    let file_end = start + p.filesz as usize;
+    let mem_end = page_up(start + p.memsz as usize);
+    let writable = p.flags & PF_W != 0;
+    let prot = prot(p.flags);
+    if p.filesz > 0 {
+        let off = page_down(p.offset as usize);
+        if p.offset as usize - off != start - page {
+            return Err("misaligned segment".into());
+        }
+        // SAFETY: MAP_FIXED inside our own PROT_NONE reservation (the segment lies within
+        // [lo, hi) by construction).
+        let m = unsafe {
+            libc::mmap(
+                page as *mut _,
+                file_end - page,
+                prot,
+                libc::MAP_PRIVATE | libc::MAP_FIXED,
+                file.as_raw_fd(),
+                off as libc::off_t,
+            )
+        };
+        if m == libc::MAP_FAILED {
+            return Err(format!(
+                "mapping a segment failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+    }
+    if p.memsz > p.filesz {
+        if !writable {
+            return Err("read-only segment with zero-fill".into());
+        }
+        // Zero the rest of the last file page; the pages after it are fresh anonymous ones.
+        let file_page_end = page_up(file_end);
+        if p.filesz > 0 && file_page_end > file_end {
+            // SAFETY: the tail of a writable page we just mapped.
+            unsafe { ptr::write_bytes(file_end as *mut u8, 0, file_page_end - file_end) };
+        }
+        let anon = if p.filesz > 0 { file_page_end } else { page };
+        if mem_end > anon {
+            // SAFETY: MAP_FIXED anonymous memory inside our reservation.
+            let m = unsafe {
+                libc::mmap(
+                    anon as *mut _,
+                    mem_end - anon,
+                    prot,
+                    libc::MAP_PRIVATE | libc::MAP_FIXED | libc::MAP_ANONYMOUS,
+                    -1,
+                    0,
+                )
+            };
+            if m == libc::MAP_FAILED {
+                return Err("mapping zero-fill failed".into());
+            }
+        }
+    }
+    Ok(())
+}

@@ -9,6 +9,7 @@ mod jvm;
 mod live_settings;
 mod manifest;
 mod natives;
+mod ndk;
 mod run;
 mod setup;
 mod translate;

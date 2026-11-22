@@ -1,0 +1,212 @@
+//! Bionic's `libdl` (also exported by its `libc`): `dlopen`, `dlsym`, `dladdr`, `dlerror`,
+//! `dlclose` and `dl_iterate_phdr` over the libraries our loader mapped, falling back to
+//! glibc's for host objects (so libc++'s unwinder also sees the JVM's frames' objects).
+//!
+//! Handles are a `Library` or a `SystemLib` address, or [`DEFAULT`] for `dlopen(NULL)`.
+//! `RTLD_DEFAULT` is 0 and `RTLD_NEXT` -1 on bionic LP64, as on glibc.
+//!
+//! Spec references: POSIX `dlopen`/`dlsym`/`dlerror`; bionic `libc/include/dlfcn.h`,
+//! `link.h` (`struct dl_phdr_info`, the same 64 bytes as glibc's) @ android-15.0.0_r36.
+
+use std::{
+    cell::RefCell,
+    ffi::{CStr, CString, c_char, c_int, c_void},
+    ptr,
+};
+
+use crate::ndk::{self, library::Library};
+
+use super::{system_lib, system_lib_at};
+
+/// `dlopen(NULL)`: the global scope.
+static DEFAULT: u8 = 0;
+
+thread_local! {
+    static ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
+}
+
+fn set_error(msg: String) {
+    ERROR.with(|e| *e.borrow_mut() = Some(CString::new(msg).unwrap_or_default()));
+}
+
+/// `struct dl_phdr_info`.
+#[repr(C)]
+struct PhdrInfo {
+    addr: usize,
+    name: *const c_char,
+    phdr: *const c_void,
+    phnum: u16,
+    adds: u64,
+    subs: u64,
+    tls_modid: usize,
+    tls_data: *mut c_void,
+}
+
+/// `Dl_info`.
+#[repr(C)]
+struct DlInfo {
+    fname: *const c_char,
+    fbase: *mut c_void,
+    sname: *const c_char,
+    saddr: *mut c_void,
+}
+
+type PhdrCallback = unsafe extern "C" fn(*mut PhdrInfo, usize, *mut c_void) -> c_int;
+
+unsafe extern "C" {
+    fn dl_iterate_phdr(cb: PhdrCallback, data: *mut c_void) -> c_int;
+    fn dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int;
+}
+
+pub(super) fn lookup(name: &[u8]) -> Option<usize> {
+    Some(match name {
+        b"dlopen" => b_dlopen as *const () as usize,
+        b"android_dlopen_ext" => b_android_dlopen_ext as *const () as usize,
+        b"dlsym" | b"dlvsym" => b_dlsym as *const () as usize,
+        b"dladdr" => b_dladdr as *const () as usize,
+        b"dlerror" => b_dlerror as *const () as usize,
+        b"dlclose" => b_dlclose as *const () as usize,
+        b"dl_iterate_phdr" => b_dl_iterate_phdr as *const () as usize,
+        _ => return None,
+    })
+}
+
+/// # Safety
+/// `name` is null or NUL-terminated.
+unsafe extern "C" fn b_dlopen(name: *const c_char, _flags: c_int) -> *mut c_void {
+    if name.is_null() {
+        return ptr::from_ref(&DEFAULT) as *mut c_void;
+    }
+    // SAFETY: per the contract.
+    let name = unsafe { CStr::from_ptr(name) }.to_string_lossy();
+    let base = name.rsplit('/').next().unwrap_or(&name);
+    if let Some(sys) = system_lib(base) {
+        return ptr::from_ref(sys) as *mut c_void;
+    }
+    match ndk::find_or_load(&name) {
+        Ok(lib) => ptr::from_ref(lib) as *mut c_void,
+        Err(e) => {
+            set_error(format!("dlopen failed: {e}"));
+            ptr::null_mut()
+        }
+    }
+}
+
+/// # Safety
+/// As [`b_dlopen`]; the extended info is ignored.
+unsafe extern "C" fn b_android_dlopen_ext(
+    name: *const c_char,
+    flags: c_int,
+    _info: *const c_void,
+) -> *mut c_void {
+    // SAFETY: per the contract.
+    unsafe { b_dlopen(name, flags) }
+}
+
+/// The library a handle from [`b_dlopen`] refers to, if it is one of ours.
+fn handle_lib(handle: usize) -> Option<&'static Library> {
+    let mut i = 0;
+    while let Some(l) = ndk::library(i) {
+        if ptr::from_ref(l) as usize == handle {
+            return Some(l);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// # Safety
+/// `name` is NUL-terminated.
+unsafe extern "C" fn b_dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void {
+    // SAFETY: per the contract.
+    let sym = unsafe { CStr::from_ptr(name) }.to_bytes();
+    let h = handle as usize;
+    let found = if h == 0 || h == usize::MAX || h == ptr::from_ref(&DEFAULT) as usize {
+        // ponytail: RTLD_NEXT searches everything, not just what follows the caller.
+        ndk::lookup_default(sym)
+    } else if let Some(sys) = system_lib_at(h) {
+        super::lookup(sys, sym)
+    } else if let Some(lib) = handle_lib(h) {
+        ndk::lookup_from(lib, sym)
+    } else {
+        set_error("dlsym: invalid handle".into());
+        return ptr::null_mut();
+    };
+    match found {
+        Some(a) => a as *mut c_void,
+        None => {
+            set_error(format!(
+                "undefined symbol: {}",
+                String::from_utf8_lossy(sym)
+            ));
+            ptr::null_mut()
+        }
+    }
+}
+
+/// # Safety
+/// `info` points to a writable `Dl_info`.
+unsafe extern "C" fn b_dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int {
+    let Some(lib) = ndk::library_at(addr as usize) else {
+        // SAFETY: per the contract; glibc's dladdr answers for host objects.
+        return unsafe { dladdr(addr, info) };
+    };
+    let (sname, saddr) = lib
+        .symbol_at(addr as usize)
+        .map_or((ptr::null(), 0), |(n, a)| (n.as_ptr(), a));
+    // SAFETY: per the contract; the strings live as long as the library (forever).
+    unsafe {
+        *info = DlInfo {
+            fname: lib.c_path.as_ptr(),
+            fbase: lib.bias as *mut c_void,
+            sname,
+            saddr: saddr as *mut c_void,
+        };
+    }
+    1
+}
+
+/// The pending error message, cleared by reading it. The string stays valid until the
+/// thread's next `dl*` error, as POSIX allows.
+extern "C" fn b_dlerror() -> *const c_char {
+    thread_local! {
+        static LAST: RefCell<Option<CString>> = const { RefCell::new(None) };
+    }
+    let e = ERROR.with(|e| e.borrow_mut().take());
+    LAST.with(|l| {
+        let mut l = l.borrow_mut();
+        *l = e;
+        l.as_ref().map_or(ptr::null(), |s| s.as_ptr())
+    })
+}
+
+extern "C" fn b_dlclose(_handle: *mut c_void) -> c_int {
+    // Libraries stay loaded, as most do on Android.
+    0
+}
+
+/// # Safety
+/// `cb` is a valid callback; it is called with our libraries, then glibc's objects.
+unsafe extern "C" fn b_dl_iterate_phdr(cb: PhdrCallback, data: *mut c_void) -> c_int {
+    let mut i = 0;
+    while let Some(lib) = ndk::library(i) {
+        let mut info = PhdrInfo {
+            addr: lib.bias,
+            name: lib.c_path.as_ptr(),
+            phdr: lib.phdrs.as_ptr().cast(),
+            phnum: lib.phdrs.len() as u16,
+            adds: 0,
+            subs: 0,
+            tls_modid: 0,
+            tls_data: ptr::null_mut(),
+        };
+        // SAFETY: per the contract.
+        let r = unsafe { cb(&mut info, size_of::<PhdrInfo>(), data) };
+        if r != 0 {
+            return r;
+        }
+        i += 1;
+    }
+    // SAFETY: glibc's dl_iterate_phdr with the same callback and struct layout.
+    unsafe { dl_iterate_phdr(cb, data) }
+}
