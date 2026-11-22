@@ -15,10 +15,11 @@ use std::fmt;
 
 use skia_safe::canvas::{PointMode, SaveLayerRec, SrcRectConstraint, lattice::Lattice};
 use skia_safe::gradient::{Colors, Gradient, Interpolation, shaders};
+use skia_safe::image_filters;
 use skia_safe::{
-    BlendMode, Canvas, ClipOp, Color, Color4f, ColorFilter, FilterMode, Font, Image, M44, Matrix,
-    MipmapMode, Paint, PaintCap, PaintJoin, PaintStyle, Path, PathBuilder, PathFillType, Point,
-    RRect, Rect, SamplingOptions, Shader, TileMode, color_filters,
+    BlendMode, Canvas, ClipOp, Color, Color4f, ColorFilter, FilterMode, Font, Image, ImageFilter,
+    M44, Matrix, MipmapMode, Paint, PaintCap, PaintJoin, PaintStyle, Path, PathBuilder,
+    PathFillType, Point, RRect, Rect, SamplingOptions, Shader, TileMode, color_filters,
 };
 
 use super::text::{self, FontKey, Style};
@@ -586,6 +587,7 @@ impl Replayer {
         };
         let shader = self.read_shader(rd, images)?;
         let filter = read_color_filter(rd)?;
+        let shadow = read_shadow(rd)?;
         let font = text::font(key).ok_or(Bad)?;
 
         let slot = &mut self.slots[s];
@@ -607,7 +609,8 @@ impl Replayer {
             .set_stroke_miter(miter)
             .set_blend_mode(blend)
             .set_shader(shader)
-            .set_color_filter(filter);
+            .set_color_filter(filter)
+            .set_image_filter(shadow);
         Ok(())
     }
 
@@ -668,6 +671,29 @@ fn object(images: &[Option<Image>], i: i32) -> R<Option<&Image>> {
         .and_then(|i| images.get(i))
         .map(Option::as_ref)
         .ok_or(Bad)
+}
+
+/// Decodes a paint's shadow layer (f radius, 0 for none; else f dx dy, i argb) as a drop
+/// shadow under the draw, with hwui's radius-to-sigma conversion.
+fn read_shadow(rd: &mut Reader) -> R<Option<ImageFilter>> {
+    let radius = rd.f()?;
+    if radius == 0.0 {
+        return Ok(None);
+    }
+    let offset = rd.point()?;
+    let color = Color::new(rd.i()? as u32);
+    if !(radius > 0.0 && radius.is_finite()) {
+        return Err(Bad);
+    }
+    let sigma = 0.57735 * radius + 0.5;
+    Ok(image_filters::drop_shadow(
+        offset,
+        (sigma, sigma),
+        color,
+        None,
+        None,
+        None,
+    ))
 }
 
 fn clip_op(rd: &mut Reader) -> R<ClipOp> {
@@ -788,7 +814,7 @@ mod tests {
                         .i(0)
                 }
             };
-            self.i(0)
+            self.i(0).f(0.0)
         }
     }
 

@@ -52,7 +52,15 @@ public class Paint {
     static final int BIDI_FORCE_RTL = 5;
 
     private int mFlags;
+    /** The sRGB color drawn. */
     private int mColor;
+    /** The color as set by {@link #setColor(long)}; 0 when {@link #mColor} was set as an int. */
+    private long mColorLong;
+    /** Shadow layer: none when the radius is 0; the color is drawn converted to sRGB. */
+    private float mShadowRadius;
+    private float mShadowDx;
+    private float mShadowDy;
+    private long mShadowColor;
     private Style mStyle;
     private Cap mCap;
     private Join mJoin;
@@ -93,6 +101,11 @@ public class Paint {
     public void reset() {
         mFlags = HIDDEN_DEFAULT_FLAGS | ANTI_ALIAS_FLAG;
         mColor = 0xFF000000;
+        mColorLong = 0;
+        mShadowRadius = 0;
+        mShadowDx = 0;
+        mShadowDy = 0;
+        mShadowColor = 0;
         mStyle = Style.FILL;
         mCap = Cap.BUTT;
         mJoin = Join.MITER;
@@ -119,6 +132,11 @@ public class Paint {
         }
         mFlags = src.mFlags;
         mColor = src.mColor;
+        mColorLong = src.mColorLong;
+        mShadowRadius = src.mShadowRadius;
+        mShadowDx = src.mShadowDx;
+        mShadowDy = src.mShadowDy;
+        mShadowColor = src.mShadowColor;
         mStyle = src.mStyle;
         mCap = src.mCap;
         mJoin = src.mJoin;
@@ -226,7 +244,61 @@ public class Paint {
 
     public void setColor(int color) {
         mColor = color;
+        mColorLong = 0;
         mVersion++;
+    }
+
+    /** Colors outside sRGB are drawn converted to sRGB (clamped). */
+    public void setColor(long color) {
+        mColor = Color.toArgb(color);
+        mColorLong = color;
+        mVersion++;
+    }
+
+    public long getColorLong() {
+        return mColorLong != 0 ? mColorLong : Color.pack(mColor);
+    }
+
+    public void setShadowLayer(float radius, float dx, float dy, int shadowColor) {
+        setShadowLayer(radius, dx, dy, Color.pack(shadowColor));
+    }
+
+    /** The shadow is drawn behind every draw of this paint, blurred as hwui (sigma from radius). */
+    public void setShadowLayer(float radius, float dx, float dy, long shadowColor) {
+        if (radius <= 0) {
+            radius = 0;
+            dx = dy = 0;
+            shadowColor = 0;
+        }
+        mShadowRadius = radius;
+        mShadowDx = dx;
+        mShadowDy = dy;
+        mShadowColor = shadowColor;
+        mVersion++;
+    }
+
+    public void clearShadowLayer() {
+        setShadowLayer(0, 0, 0, 0);
+    }
+
+    public float getShadowLayerRadius() {
+        return mShadowRadius;
+    }
+
+    public float getShadowLayerDx() {
+        return mShadowDx;
+    }
+
+    public float getShadowLayerDy() {
+        return mShadowDy;
+    }
+
+    public int getShadowLayerColor() {
+        return Color.toArgb(mShadowColor);
+    }
+
+    public long getShadowLayerColorLong() {
+        return mShadowColor;
     }
 
     public int getAlpha() {
@@ -692,8 +764,9 @@ public class Paint {
     /**
      * Appends the paint record: color, flags, packed enums (style | cap << 2 | join << 4 |
      * align << 6 | (blendMode + 1) << 8), strokeWidth, miter, textSize, textScaleX, textSkewX,
-     * letterSpacing, typeface id, font features id, then the shader and color filter records.
-     * 48 bytes without a shader or filter.
+     * letterSpacing, typeface id, font features id, then the shader and color filter records, then
+     * the shadow: f radius (0: none), else f dx dy, i argb. 52 bytes without a shader, filter or
+     * shadow.
      */
     void write(DisplayList dl) {
         dl.ensure(56);
@@ -719,6 +792,13 @@ public class Paint {
             dl.i(0);
         } else {
             mColorFilter.write(dl);
+        }
+        dl.ensure(16);
+        dl.f(mShadowRadius);
+        if (mShadowRadius > 0) {
+            dl.f(mShadowDx);
+            dl.f(mShadowDy);
+            dl.i(Color.toArgb(mShadowColor));
         }
     }
 
@@ -816,12 +896,6 @@ public class Paint {
     }
 
     // Not implemented yet.
-    public void clearShadowLayer() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#clearShadowLayer()");
-    }
-    public long getColorLong() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getColorLong()");
-    }
     public int getEndHyphenEdit() {
         throw new droiduin.NotImplemented("android.graphics.Paint#getEndHyphenEdit()");
     }
@@ -857,21 +931,6 @@ public class Paint {
     }
     public float getRunCharacterAdvance(CharSequence p0, int p1, int p2, int p3, int p4, boolean p5, int p6, float[] p7, int p8) {
         throw new droiduin.NotImplemented("android.graphics.Paint#getRunCharacterAdvance(java.lang.CharSequence,int,int,int,int,boolean,int,float[],int)");
-    }
-    public int getShadowLayerColor() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getShadowLayerColor()");
-    }
-    public long getShadowLayerColorLong() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getShadowLayerColorLong()");
-    }
-    public float getShadowLayerDx() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getShadowLayerDx()");
-    }
-    public float getShadowLayerDy() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getShadowLayerDy()");
-    }
-    public float getShadowLayerRadius() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getShadowLayerRadius()");
     }
     public int getStartHyphenEdit() {
         throw new droiduin.NotImplemented("android.graphics.Paint#getStartHyphenEdit()");
@@ -931,9 +990,6 @@ public class Paint {
     public boolean hasGlyph(String p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#hasGlyph(java.lang.String)");
     }
-    public void setColor(long p0) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#setColor(long)");
-    }
     public void setEndHyphenEdit(int p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#setEndHyphenEdit(int)");
     }
@@ -948,12 +1004,6 @@ public class Paint {
     }
     public android.graphics.PathEffect setPathEffect(android.graphics.PathEffect p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#setPathEffect(android.graphics.PathEffect)");
-    }
-    public void setShadowLayer(float p0, float p1, float p2, int p3) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#setShadowLayer(float,float,float,int)");
-    }
-    public void setShadowLayer(float p0, float p1, float p2, long p3) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#setShadowLayer(float,float,float,long)");
     }
     public void setStartHyphenEdit(int p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#setStartHyphenEdit(int)");

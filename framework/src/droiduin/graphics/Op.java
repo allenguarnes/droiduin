@@ -34,7 +34,7 @@ package droiduin.graphics;
  *                     i argb, i flags (Paint flags), i style | cap << 2 | join << 4 | align << 6
  *                     | (blendMode + 1) << 8, f strokeWidth miter textSize textScaleX textSkewX
  *                     letterSpacing, i typeface, i fontFeatures (native id), shader,
- *                     colorFilter
+ *                     colorFilter, f shadowRadius (0: none) [f dx dy, i argb]
  * shader: i kind (0 none, SHADER_*), then for gradients i tile, i n, f[4] geometry (linear
  *         x0 y0 x1 y1, radial cx cy r -, sweep cx cy - -), i hasMatrix [f[9]], i[n] colors,
  *         i hasPos [f[n]]; for SHADER_IMAGE i object, i tileX, i tileY, i filter,

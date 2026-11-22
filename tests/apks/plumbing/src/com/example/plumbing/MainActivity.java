@@ -211,6 +211,7 @@ public class MainActivity extends Activity {
         canvas();
         compat();
         canvasBatch();
+        longColors();
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
 
@@ -1171,6 +1172,46 @@ public class MainActivity extends Activity {
                 + "," + Integer.toHexString(shared.getPixel(6, 1)) + " errors=" + errors[0]);
         Log.i(TAG, "canvas batch 500 ops + read " + best / 1000 + " us (best of 30), worker reads "
                 + reads);
+    }
+
+    /** Long colors and color spaces (AOSP math), a long paint color and a drawn shadow layer. */
+    private void longColors() {
+        android.graphics.ColorSpace srgb =
+                android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB);
+        android.graphics.ColorSpace p3 =
+                android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.DISPLAY_P3);
+        long packed = android.graphics.Color.pack(0xff336699);
+        long red = android.graphics.Color.pack(1f, 0f, 0f, 1f, p3);
+        float[] lin = android.graphics.ColorSpace.connect(srgb,
+                android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.LINEAR_SRGB))
+                .transform(0.5f, 0.5f, 0.5f);
+        Paint p = new Paint();
+        p.setColor(red);
+        String paint = Integer.toHexString(p.getColor()) + "," + (p.getColorLong() == red);
+        p.setColor(0xff00ff00);
+        paint += "," + (p.getColorLong() == android.graphics.Color.pack(0xff00ff00));
+        Bitmap bm = Bitmap.createBitmap(20, 12, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bm);
+        p.setColor(0xffff0000);
+        p.setShadowLayer(1, 8, 0, android.graphics.Color.pack(0xff0000ff));
+        c.drawRect(2, 4, 8, 8, p);
+        String shadow = p.getShadowLayerRadius() + "," + p.getShadowLayerDx() + ","
+                + Integer.toHexString(p.getShadowLayerColor()) + " drawn="
+                + Integer.toHexString(bm.getPixel(5, 6)) + "," + Integer.toHexString(bm.getPixel(13, 6))
+                + "," + Integer.toHexString(bm.getPixel(5, 1));
+        p.clearShadowLayer();
+        Log.d(TAG, "colors srgb=" + android.graphics.Color.isSrgb(packed) + " red="
+                + android.graphics.Color.red(packed) + " argb="
+                + Integer.toHexString(android.graphics.Color.toArgb(packed)) + " p3="
+                + android.graphics.Color.colorSpace(red).getName() + ","
+                + android.graphics.Color.isSrgb(red) + ","
+                + android.graphics.Color.isWideGamut(red) + " p3red="
+                + Integer.toHexString(android.graphics.Color.toArgb(red)) + " valueOf="
+                + android.graphics.Color.valueOf(red).getColorSpace().getId() + " convert="
+                + android.graphics.Color.valueOf(android.graphics.Color.convert(0xffff0000, p3))
+                + " linear=" + String.format(java.util.Locale.ROOT, "%.4f", lin[0])
+                + " paint=" + paint + " shadow=" + shadow + " cleared="
+                + p.getShadowLayerRadius());
     }
 
     // ---- shortcuts ----
