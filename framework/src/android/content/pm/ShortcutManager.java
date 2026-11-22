@@ -6,8 +6,9 @@ import java.util.List;
 /**
  * The app's shortcuts, in memory for the life of the process: dynamic shortcuts can be set,
  * added, updated, removed and listed (with AOSP's mandatory fields and per-activity limit).
- * There is no launcher to show them, so nothing is pinned or declared in the manifest, pin
- * requests are unsupported and usage reports are dropped.
+ * There is no launcher to show them, so nothing is pinned or declared in the manifest (enabling
+ * does nothing, disabling removes dynamic ones), pin requests are unsupported and usage reports
+ * are dropped.
  */
 public class ShortcutManager {
     public static final int FLAG_MATCH_CACHED = 8;
@@ -63,14 +64,17 @@ public class ShortcutManager {
     public android.content.Intent createShortcutResultIntent(android.content.pm.ShortcutInfo p0) {
         throw new droiduin.NotImplemented("android.content.pm.ShortcutManager#createShortcutResultIntent(android.content.pm.ShortcutInfo)");
     }
-    public void disableShortcuts(java.util.List<java.lang.String> p0) {
-        throw new droiduin.NotImplemented("android.content.pm.ShortcutManager#disableShortcuts(java.util.List)");
+    /** AOSP: disabled shortcuts leave the dynamic set (pinned ones would stay, disabled). */
+    public void disableShortcuts(List<String> shortcutIds) {
+        removeDynamicShortcuts(shortcutIds);
     }
-    public void disableShortcuts(java.util.List<java.lang.String> p0, CharSequence p1) {
-        throw new droiduin.NotImplemented("android.content.pm.ShortcutManager#disableShortcuts(java.util.List,java.lang.CharSequence)");
+
+    public void disableShortcuts(List<String> shortcutIds, CharSequence disabledMessage) {
+        removeDynamicShortcuts(shortcutIds);
     }
-    public void enableShortcuts(java.util.List<java.lang.String> p0) {
-        throw new droiduin.NotImplemented("android.content.pm.ShortcutManager#enableShortcuts(java.util.List)");
+
+    /** Re-enables pinned or manifest shortcuts, of which there are none here. */
+    public void enableShortcuts(List<String> shortcutIds) {
     }
 
     public synchronized List<ShortcutInfo> getDynamicShortcuts() {
