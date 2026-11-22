@@ -70,7 +70,8 @@ use std::{
     sync::{Mutex, RwLock},
 };
 
-use library::{Library, Scope};
+pub(crate) use library::Library;
+use library::Scope;
 
 /// Every library loaded, in load order. Never shrinks.
 static LIBS: RwLock<Vec<&'static Library>> = RwLock::new(Vec::new());

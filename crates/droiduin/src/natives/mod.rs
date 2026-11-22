@@ -9,6 +9,7 @@ mod egl;
 mod gl;
 mod graphics;
 mod message_queue;
+mod ndk;
 mod notifications;
 mod resources;
 mod settings;
@@ -29,6 +30,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     gl::register(env)?;
     graphics::register(env)?;
     message_queue::register(env)?;
+    ndk::register(env)?;
     notifications::register(env)?;
     resources::register(env)?;
     settings::register(env)?;

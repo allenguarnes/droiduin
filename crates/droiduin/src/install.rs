@@ -3,7 +3,9 @@
 //! Installing copies the APK to `data/app/<pkg>/base.apk`, translates it there (in the one
 //! JVM of the process, which then also renders the icons through the framework), creates
 //! `data/data/<pkg>/`, records the package in `data/system/packages.list`, and writes the
-//! desktop entry and icons (see `desktop`). Installing a package again upgrades it in place:
+//! desktop entry and icons (see `desktop`). The APK's x86_64 native libraries are extracted
+//! to `data/app/<pkg>/lib/`, which `data/data/<pkg>/lib` links to (as on Android, where it
+//! is the app's `nativeLibraryDir`). Installing a package again upgrades it in place:
 //! its data dir is kept, and the translation and CDS archive are redone if the dex changed.
 
 use std::{
@@ -65,6 +67,7 @@ pub fn install(args: &[String]) -> Result<()> {
         remove_dir(&prefix.data_dir(package).join("code_cache/dex2class"))?;
     }
     fs::create_dir_all(prefix.data_dir(package))?;
+    extract_native_libs(&base, &app_dir, &prefix.data_dir(package))?;
 
     let vm = app_vm(&framework, vm_args.lib.as_deref(), vm_args.opts)?;
     jar.update(
@@ -183,6 +186,63 @@ pub fn list(args: &[String]) -> Result<()> {
             "{}\t{} ({})\t{}",
             p.name, p.version_name, p.version_code, p.label
         );
+    }
+    Ok(())
+}
+
+/// The ABI directory of the APK's native libraries we can load.
+const LIB_DIR: &str = "lib/x86_64/";
+
+/// Extracts the APK's `lib/x86_64/*.so` to `app_dir/lib/` unless they are current (a
+/// `.stamp` of their names, sizes and CRCs), and links `data_dir/lib` to it.
+pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path, data_dir: &Path) -> Result<()> {
+    let mut zip = ZipArchive::new(File::open(apk)?)?;
+    let mut stamp = String::new();
+    let mut names = Vec::new();
+    let mut other_abis = false;
+    for i in 0..zip.len() {
+        let entry = zip.by_index_raw(i)?;
+        let name = entry.name()?.into_owned();
+        if let Some(file) = name.strip_prefix(LIB_DIR) {
+            if file.ends_with(".so") && !file.contains('/') {
+                stamp += &format!("{file} size={} crc32={:08x}\n", entry.size(), entry.crc32());
+                names.push((i, file.to_owned()));
+            }
+        } else if name.starts_with("lib/") && name.ends_with(".so") {
+            other_abis = true;
+        }
+    }
+    if names.is_empty() && other_abis {
+        eprintln!(
+            "W/droiduin: {}: native libraries for other ABIs only (no x86_64)",
+            apk.display()
+        );
+    }
+    let dir = app_dir.join("lib");
+    let stamp_path = dir.join(".stamp");
+    if fs::read_to_string(&stamp_path).is_ok_and(|s| s == stamp) {
+        return link_lib_dir(&dir, data_dir);
+    }
+    remove_dir(&dir)?;
+    if names.is_empty() {
+        return Ok(());
+    }
+    fs::create_dir_all(&dir)?;
+    for (i, file) in names {
+        let tmp = dir.join(format!("{file}.tmp"));
+        std::io::copy(&mut zip.by_index(i)?, &mut File::create(&tmp)?)?;
+        fs::rename(&tmp, dir.join(&file))?;
+    }
+    fs::write(&stamp_path, stamp)?;
+    link_lib_dir(&dir, data_dir)
+}
+
+/// Makes `data_dir/lib` a symlink to `lib`, unless something is there already.
+fn link_lib_dir(lib: &Path, data_dir: &Path) -> Result<()> {
+    let link = data_dir.join("lib");
+    if lib.is_dir() && fs::symlink_metadata(&link).is_err() {
+        fs::create_dir_all(data_dir)?;
+        std::os::unix::fs::symlink(lib, &link)?;
     }
     Ok(())
 }

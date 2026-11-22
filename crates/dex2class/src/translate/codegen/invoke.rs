@@ -3,6 +3,10 @@
 //! for `Object`'s protected methods), `invoke-polymorphic`'s receiver, `invoke-custom` to
 //! `invokedynamic`, and dex method handles as JVM `CONSTANT_MethodHandle`s.
 //!
+//! Native library loads (`System.loadLibrary`/`System.load`, `Runtime.loadLibrary`/
+//! `Runtime.load`) call `droiduin.runtime.NativeLoader` instead, which loads Android
+//! (bionic) libraries with the runtime's own ELF loader; HotSpot's would `dlopen` them.
+//!
 //! Spec references: JVMS §4.4.8 (method handles), §4.7.23 (bootstrap methods),
 //! §4.10.1.8 (protected access), §6.5 `invokedynamic`; dex `call_site_item` and
 //! `method_handle_item`.
@@ -62,6 +66,11 @@ impl Gen<'_, '_> {
         let owner = d.type_desc(owner);
         let (owner, name) = (internal(&owner), d.str(m.name));
         let desc = meta::method_descriptor(d, m.proto)?;
+        if let Some(desc) = native_loader_desc(kind, owner, &name, &desc) {
+            self.c.invokestatic(NATIVE_LOADER, &name, desc);
+            self.result(i, cat_of_desc(&d.type_desc(p.return_type)));
+            return Ok(());
+        }
         match (kind, iface) {
             (InvokeKind::Virtual, _) => self.c.invokevirtual(owner, &name, &desc),
             (InvokeKind::Interface, _) => self.c.invokeinterface(owner, &name, &desc),
@@ -261,6 +270,29 @@ impl Translator<'_> {
             }
         }
         answer
+    }
+}
+
+/// The class that loads native libraries for apps (framework/src).
+const NATIVE_LOADER: &str = "droiduin/runtime/NativeLoader";
+
+/// The `NativeLoader` descriptor replacing a native library load, if the call is one: the
+/// same for `System`'s statics, with the receiver first for `Runtime`'s methods.
+fn native_loader_desc(
+    kind: InvokeKind,
+    owner: &str,
+    name: &str,
+    desc: &str,
+) -> Option<&'static str> {
+    if !matches!(name, "loadLibrary" | "load") || desc != "(Ljava/lang/String;)V" {
+        return None;
+    }
+    match (kind, owner) {
+        (InvokeKind::Static, "java/lang/System") => Some("(Ljava/lang/String;)V"),
+        (InvokeKind::Virtual, "java/lang/Runtime") => {
+            Some("(Ljava/lang/Runtime;Ljava/lang/String;)V")
+        }
+        _ => None,
     }
 }
 

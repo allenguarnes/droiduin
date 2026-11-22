@@ -1,0 +1,51 @@
+#!/bin/sh
+# Builds build/ndk.apk with SDK build-tools and clang (no Gradle, no NDK needed): an
+# Activity whose natives live in lib/x86_64/libndktest.so. Without an NDK there are no
+# bionic headers or libraries, so jni/ndktest.cpp declares what it uses and links against
+# empty stand-ins with bionic's sonames (libc.so, liblog.so, libandroid.so); the runtime's
+# shim provides them. libc++_shared.so comes from $LIBCXX_SHARED, else an installed NDK,
+# else the MjPdfReader compat APK (fetched into target/apks/compat, checked by SHA-256).
+# Unsigned.
+set -eu
+cd "$(dirname "$0")"
+root=$(cd ../../.. && pwd)
+sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
+bt=$sdk/build-tools/${BUILD_TOOLS:-36.0.0}
+jar=$sdk/platforms/${PLATFORM:-android-37.0}/android.jar
+out=build
+
+rm -rf "$out" && mkdir -p "$out/classes" "$out/stubs" "$out/apk/lib/x86_64"
+
+libcxx=${LIBCXX_SHARED:-}
+if [ -z "$libcxx" ]; then
+    libcxx=$(ls "$sdk"/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so 2>/dev/null | tail -n 1 || true)
+fi
+if [ -z "$libcxx" ]; then
+    pkg=com.gitlab.mudlej.MjPdfReader_5804
+    apk=$root/target/apks/compat/$pkg.apk
+    if [ ! -f "$apk" ]; then
+        mkdir -p "$(dirname "$apk")"
+        curl -sSfL --retry 3 -o "$apk.part" "https://f-droid.org/repo/$pkg.apk"
+        echo "026d0a38638f2680f75f30b40720eb9fa71e823f6e3d6b4812aff313a9fdaf98  $apk.part" |
+            sha256sum -c --quiet
+        mv "$apk.part" "$apk"
+    fi
+    unzip -q -o -j "$apk" lib/x86_64/libc++_shared.so -d "$out/stubs/cxx"
+    libcxx=$out/stubs/cxx/libc++_shared.so
+fi
+cp "$libcxx" "$out/apk/lib/x86_64/libc++_shared.so"
+
+cc="clang --target=x86_64-linux-android24 -fuse-ld=lld -shared -fPIC -nostdlib"
+for lib in c log android; do
+    $cc -x c /dev/null -Wl,-soname,lib$lib.so -o "$out/stubs/lib$lib.so"
+done
+$cc -nostdlib++ -O1 -fexceptions -o "$out/apk/lib/x86_64/libndktest.so" \
+    jni/ndktest.cpp -L"$out/stubs" -lc -llog -landroid "$out/apk/lib/x86_64/libc++_shared.so"
+
+javac --release 8 -Xlint:-options -cp "$jar" -d "$out/classes" $(find src -name '*.java')
+"$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml \
+    --min-sdk-version 24 --target-sdk-version 35 --version-code 1 --version-name 1.0 \
+    -A assets -o "$out/ndk.apk"
+"$bt/d8" --lib "$jar" --min-api 24 --output "$out" $(find "$out/classes" -name '*.class')
+(cd "$out" && zip -q ndk.apk classes.dex && cd apk && zip -q ../ndk.apk lib/x86_64/*.so)
+echo "built $PWD/$out/ndk.apk"

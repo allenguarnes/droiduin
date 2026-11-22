@@ -1,0 +1,151 @@
+package droiduin.runtime;
+
+import dalvik.system.BaseDexClassLoader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.invoke.MethodType;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
+
+/**
+ * Loads apps' native libraries. The translator (dex2class) turns the app's
+ * {@code System.loadLibrary}, {@code System.load}, {@code Runtime.loadLibrary} and
+ * {@code Runtime.load} calls into calls of the methods here. The library is loaded by the
+ * runtime's own ELF loader for Android (bionic) libraries ({@code crates/droiduin/src/ndk}),
+ * which HotSpot's {@code dlopen}-based loader cannot load.
+ *
+ * <p>The library's {@code Java_*} functions are bound with {@code RegisterNatives} to the
+ * native methods they name, in classes found through the caller's class loader. Then its
+ * {@code JNI_OnLoad} runs from {@link JniOnLoad}, defined in that same class loader, so that
+ * {@code FindClass} in {@code JNI_OnLoad} sees the app's classes, as on Android.
+ */
+public final class NativeLoader {
+    private static final StackWalker WALKER =
+            StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
+    /** Per class loader: its {@link JniOnLoad}'s {@code call} method. */
+    private static final Map<ClassLoader, Method> TRAMPOLINES = new WeakHashMap<>();
+
+    private NativeLoader() {}
+
+    public static void loadLibrary(String name) {
+        loadLibrary(WALKER.getCallerClass(), name);
+    }
+
+    public static void load(String path) {
+        load(WALKER.getCallerClass(), path);
+    }
+
+    public static void loadLibrary(Runtime runtime, String name) {
+        loadLibrary(WALKER.getCallerClass(), name);
+    }
+
+    public static void load(Runtime runtime, String path) {
+        load(WALKER.getCallerClass(), path);
+    }
+
+    private static void loadLibrary(Class<?> caller, String name) {
+        if (name == null) {
+            throw new NullPointerException("libName == null");
+        }
+        ClassLoader loader = caller.getClassLoader();
+        String path = loader instanceof BaseDexClassLoader dex ? dex.findLibrary(name) : null;
+        if (path == null) {
+            throw new UnsatisfiedLinkError(loader + " couldn't find \""
+                    + System.mapLibraryName(name) + "\"");
+        }
+        load(caller, path);
+    }
+
+    private static synchronized void load(Class<?> caller, String path) {
+        if (path == null) {
+            throw new NullPointerException("path == null");
+        }
+        ClassLoader loader = caller.getClassLoader();
+        long onLoad = nLoad(path, loader);
+        if (onLoad != 0) {
+            int version = callOnLoad(loader, onLoad);
+            // JNI_VERSION_1_2, 1_4, 1_6 (Android accepts no others).
+            if (version != 0x10002 && version != 0x10004 && version != 0x10006) {
+                throw new UnsatisfiedLinkError("JNI_ERR returned from JNI_OnLoad in \""
+                        + path + "\" (version 0x" + Integer.toHexString(version) + ")");
+            }
+        }
+    }
+
+    /** Calls {@code JNI_OnLoad} at {@code fn} from {@code loader}'s {@link JniOnLoad}. */
+    private static int callOnLoad(ClassLoader loader, long fn) {
+        try {
+            Method call = loader == null ? null : TRAMPOLINES.get(loader);
+            if (call == null && loader != null) {
+                byte[] bytes;
+                try (InputStream in = NativeLoader.class.getResourceAsStream("JniOnLoad.class")) {
+                    bytes = in.readAllBytes();
+                }
+                call = nDefineTrampoline(loader, bytes).getDeclaredMethod("call", long.class);
+                call.setAccessible(true);
+                TRAMPOLINES.put(loader, call);
+            }
+            return call == null ? JniOnLoad.call(fn) : (Integer) call.invoke(null, fn);
+        } catch (IOException | ReflectiveOperationException e) {
+            throw new IllegalStateException("calling JNI_OnLoad failed", e);
+        }
+    }
+
+    /**
+     * Called by {@link #nLoad}: binds each {@code Java_} function at {@code addrs[i]} to the
+     * native methods named {@code methods[i]} of class {@code classes[i]} (internal name),
+     * all overloads for a short name, else those whose argument descriptor is {@code args[i]}.
+     * Classes the loader cannot find (code shrinkers remove them) are skipped.
+     */
+    private static void bind(ClassLoader loader, String[] classes, String[] methods,
+            String[] args, long[] addrs) {
+        Map<String, List<Method>> natives = new HashMap<>();
+        for (int i = 0; i < classes.length; i++) {
+            List<Method> candidates = natives.computeIfAbsent(classes[i],
+                    c -> nativeMethods(loader, c));
+            for (Method m : candidates) {
+                if (!m.getName().equals(methods[i])) {
+                    continue;
+                }
+                String desc = MethodType.methodType(m.getReturnType(), m.getParameterTypes())
+                        .toMethodDescriptorString();
+                if (args[i] == null || desc.startsWith("(" + args[i] + ")")) {
+                    nRegister(m.getDeclaringClass(), m.getName(), desc, addrs[i]);
+                }
+            }
+        }
+    }
+
+    private static List<Method> nativeMethods(ClassLoader loader, String internalName) {
+        List<Method> out = new ArrayList<>();
+        try {
+            Class<?> c = Class.forName(internalName.replace('/', '.'), false, loader);
+            for (Method m : c.getDeclaredMethods()) {
+                if (Modifier.isNative(m.getModifiers())) {
+                    out.add(m);
+                }
+            }
+        } catch (ClassNotFoundException | LinkageError e) {
+            // Not in the app (shrunk away): nothing to bind.
+        }
+        return out;
+    }
+
+    /**
+     * Loads the library at {@code path} and its dependencies, binds their {@code Java_}
+     * functions (through {@link #bind}), and returns the address of the library's
+     * {@code JNI_OnLoad} if it has one and this is its first load, else 0. Throws
+     * {@link UnsatisfiedLinkError} on failure.
+     */
+    private static native long nLoad(String path, ClassLoader loader);
+
+    private static native void nRegister(Class<?> c, String name, String desc, long fn);
+
+    /** Defines {@link JniOnLoad} from {@code bytes} in {@code loader} and binds its native. */
+    private static native Class<?> nDefineTrampoline(ClassLoader loader, byte[] bytes);
+}

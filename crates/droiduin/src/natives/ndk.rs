@@ -1,0 +1,227 @@
+//! Natives of `droiduin.runtime.NativeLoader` and `JniOnLoad`: loading an app's NDK library
+//! with our ELF loader (`crate::ndk`), binding its `Java_*` functions, and calling its
+//! `JNI_OnLoad` with the real `JavaVM*`.
+
+use std::{ffi::c_void, path::Path, ptr, sync::Mutex, time::Instant};
+
+use jni::{
+    JNIEnv, NativeMethod,
+    objects::{JByteArray, JClass, JObject, JString, JValue},
+    sys::{jclass, jint, jlong},
+};
+
+use crate::ndk;
+
+const NATIVE_LOADER: &str = "droiduin/runtime/NativeLoader";
+const JNI_ON_LOAD: &str = "droiduin/runtime/JniOnLoad";
+
+/// Libraries whose `JNI_OnLoad` has run (their addresses).
+static ON_LOADED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+/// Binds the natives; skipped on a class path without the framework (launcher smoke test).
+pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    match env.find_class(NATIVE_LOADER) {
+        Ok(_) => {}
+        Err(jni::errors::Error::JavaException) => return env.exception_clear(),
+        Err(e) => return Err(e),
+    }
+    ndk::shim::set_vm(env.get_java_vm()?);
+    env.register_native_methods(
+        NATIVE_LOADER,
+        &[
+            NativeMethod {
+                name: "nLoad".into(),
+                sig: "(Ljava/lang/String;Ljava/lang/ClassLoader;)J".into(),
+                fn_ptr: load as *mut c_void,
+            },
+            NativeMethod {
+                name: "nRegister".into(),
+                sig: "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;J)V".into(),
+                fn_ptr: register_native as *mut c_void,
+            },
+            NativeMethod {
+                name: "nDefineTrampoline".into(),
+                sig: "(Ljava/lang/ClassLoader;[B)Ljava/lang/Class;".into(),
+                fn_ptr: define_trampoline as *mut c_void,
+            },
+        ],
+    )?;
+    let trampoline = env.find_class(JNI_ON_LOAD)?;
+    register_trampoline(env, &trampoline)
+}
+
+fn register_trampoline(env: &mut JNIEnv, class: &JClass) -> jni::errors::Result<()> {
+    env.register_native_methods(
+        class,
+        &[NativeMethod {
+            name: "call".into(),
+            sig: "(J)I".into(),
+            fn_ptr: call_on_load as *mut c_void,
+        }],
+    )
+}
+
+fn throw_link_error(env: &mut JNIEnv, msg: &str) {
+    let _ = env.throw_new("java/lang/UnsatisfiedLinkError", msg);
+}
+
+/// `NativeLoader.nLoad`: loads `path`, binds the `Java_` functions of every library it
+/// mapped, and returns the root's `JNI_OnLoad` if it has not run yet (else 0).
+extern "system" fn load<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    path: JString<'l>,
+    loader: JObject<'l>,
+) -> jlong {
+    let path: String = match env.get_string(&path) {
+        Ok(p) => p.into(),
+        Err(_) => return 0,
+    };
+    let t0 = Instant::now();
+    let loaded = match ndk::load(Path::new(&path)) {
+        Ok(l) => l,
+        Err(e) => {
+            throw_link_error(&mut env, &format!("dlopen failed: {e}"));
+            return 0;
+        }
+    };
+    let took = t0.elapsed();
+    if let Err(e) = bind(&mut env, &loader, &loaded.new) {
+        if !env.exception_check().unwrap_or(false) {
+            throw_link_error(&mut env, &format!("binding natives of {path} failed: {e}"));
+        }
+        return 0;
+    }
+    if !loaded.new.is_empty() {
+        eprintln!(
+            "I/droiduin: native {} loaded in {} us ({} libraries mapped), bound in {} us",
+            loaded.root.file_name,
+            took.as_micros(),
+            loaded.new.len(),
+            (t0.elapsed() - took).as_micros()
+        );
+    }
+    let root = ptr::from_ref(loaded.root) as usize;
+    let mut done = ON_LOADED.lock().unwrap_or_else(|e| e.into_inner());
+    if done.contains(&root) {
+        return 0;
+    }
+    done.push(root);
+    let on_load = loaded
+        .root
+        .exports()
+        .find(|(name, _)| *name == b"JNI_OnLoad")
+        .map_or(0, |(_, a)| a);
+    on_load as jlong
+}
+
+/// Calls `NativeLoader.bind` with the decoded `Java_` exports of `libs`.
+fn bind(
+    env: &mut JNIEnv,
+    loader: &JObject,
+    libs: &[&'static ndk::Library],
+) -> jni::errors::Result<()> {
+    let mut found = Vec::new();
+    for lib in libs {
+        for (name, addr) in lib.exports() {
+            if !name.starts_with(b"Java_") {
+                continue;
+            }
+            let Some(n) = std::str::from_utf8(name)
+                .ok()
+                .and_then(ndk::jni_names::decode)
+            else {
+                continue;
+            };
+            found.push((n, addr));
+        }
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    let len = found.len() as i32;
+    let classes = env.new_object_array(len, "java/lang/String", JObject::null())?;
+    let methods = env.new_object_array(len, "java/lang/String", JObject::null())?;
+    let args = env.new_object_array(len, "java/lang/String", JObject::null())?;
+    let addrs = env.new_long_array(len)?;
+    let mut raw = Vec::with_capacity(found.len());
+    for (i, (n, addr)) in found.iter().enumerate() {
+        let i = i as i32;
+        let s = env.new_string(&n.class)?;
+        env.set_object_array_element(&classes, i, s)?;
+        let s = env.new_string(&n.method)?;
+        env.set_object_array_element(&methods, i, s)?;
+        if let Some(a) = &n.args {
+            let s = env.new_string(a)?;
+            env.set_object_array_element(&args, i, s)?;
+        }
+        raw.push(*addr as jlong);
+    }
+    env.set_long_array_region(&addrs, 0, &raw)?;
+    env.call_static_method(
+        NATIVE_LOADER,
+        "bind",
+        "(Ljava/lang/ClassLoader;[Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;[J)V",
+        &[
+            JValue::Object(loader),
+            JValue::Object(&classes),
+            JValue::Object(&methods),
+            JValue::Object(&args),
+            JValue::Object(&addrs),
+        ],
+    )?;
+    Ok(())
+}
+
+/// `NativeLoader.nRegister`: `RegisterNatives` of one method.
+extern "system" fn register_native<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    class: JClass<'l>,
+    name: JString<'l>,
+    desc: JString<'l>,
+    addr: jlong,
+) {
+    let (Ok(name), Ok(desc)) = (env.get_string(&name), env.get_string(&desc)) else {
+        return;
+    };
+    let (name, desc): (String, String) = (name.into(), desc.into());
+    let _ = env.register_native_methods(
+        &class,
+        &[NativeMethod {
+            name: name.into(),
+            sig: desc.into(),
+            fn_ptr: addr as *mut c_void,
+        }],
+    );
+}
+
+/// `NativeLoader.nDefineTrampoline`: defines `JniOnLoad` in `loader` and binds its native.
+extern "system" fn define_trampoline<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    loader: JObject<'l>,
+    bytes: JByteArray<'l>,
+) -> jclass {
+    let result = (|| -> jni::errors::Result<JClass<'l>> {
+        let bytes = env.convert_byte_array(&bytes)?;
+        let class = env.define_class(JNI_ON_LOAD, &loader, &bytes)?;
+        register_trampoline(&mut env, &class)?;
+        Ok(class)
+    })();
+    result.map_or(ptr::null_mut(), |c| c.into_raw())
+}
+
+/// `JniOnLoad.call`: `JNI_OnLoad(vm, NULL)` at `addr`.
+extern "system" fn call_on_load<'l>(env: JNIEnv<'l>, _: JClass<'l>, addr: jlong) -> jint {
+    type OnLoad = unsafe extern "system" fn(*mut jni::sys::JavaVM, *mut c_void) -> jint;
+    let Ok(vm) = env.get_java_vm() else { return -1 };
+    // SAFETY: `addr` is the JNI_OnLoad export of a library we loaded and relocated; it
+    // takes the process's JavaVM and a reserved null pointer.
+    unsafe {
+        std::mem::transmute::<usize, OnLoad>(addr as usize)(
+            vm.get_java_vm_pointer(),
+            ptr::null_mut(),
+        )
+    }
+}

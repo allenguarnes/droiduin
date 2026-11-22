@@ -21,7 +21,7 @@ use jni::{JNIEnv, JavaVM, objects::JValue};
 use prefix::{Prefix, packages};
 
 use crate::{
-    Result, USAGE, exec, jvm,
+    Result, USAGE, exec, install, jvm,
     jvm::JvmClassInfo,
     live_settings,
     manifest::{self, Manifest},
@@ -88,6 +88,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let _ = fs::remove_file(&archive);
     }
     fs::create_dir_all(&app_dir)?;
+    install::extract_native_libs(&apk, &app_dir, &data_dir)?;
 
     let t0 = Instant::now();
     let mut opts = vec![

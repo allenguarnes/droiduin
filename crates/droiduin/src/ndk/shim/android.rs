@@ -452,16 +452,12 @@ fn argb_to_rgba_premul(argb: &[i32]) -> Vec<u8> {
 
 /// The inverse of [`argb_to_rgba_premul`].
 fn rgba_premul_to_argb(rgba: &[u8]) -> Vec<i32> {
-    rgba.chunks_exact(4)
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| {
             let a = p[3] as u32;
-            let u = |v: u8| {
-                if a == 0 {
-                    0
-                } else {
-                    ((v as u32 * 255 + a / 2) / a).min(255)
-                }
-            };
+            let u = |v: u8| ((v as u32 * 255 + a / 2).checked_div(a).unwrap_or(0)).min(255);
             ((a << 24) | (u(p[0]) << 16) | (u(p[1]) << 8) | u(p[2])) as i32
         })
         .collect()
