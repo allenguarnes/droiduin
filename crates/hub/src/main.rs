@@ -2,6 +2,10 @@
 //! and the prefix's Android global settings. Pages: Apps (`apps`), Appearance and
 //! Developer (`preferences`), About (`about`). The theme follows the effective night mode
 //! and font scale.
+//!
+//! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
+//! with "Install APK…" (for "open with" and headless tests, where the portal file chooser
+//! is unavailable).
 
 mod about;
 mod apps;
@@ -9,6 +13,8 @@ mod packages;
 mod paths;
 mod preferences;
 mod prefs;
+
+use std::{ffi::OsString, path::PathBuf};
 
 use gpui::{
     App, AppContext as _, Application, Context, Entity, IntoElement, ParentElement as _, Pixels,
@@ -135,8 +141,30 @@ fn apply_theme(prefs: &Entity<Prefs>, base: BaseFontSizes, cx: &mut App) {
     }
 }
 
+const USAGE: &str = "usage: droiduin-hub [--install APK]";
+
+/// The APK named by `--install`, if any.
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<PathBuf>, String> {
+    let mut args = args.into_iter();
+    let mut install = None;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--install") if install.is_none() => match args.next() {
+                Some(apk) => install = Some(PathBuf::from(apk)),
+                None => return Err("--install needs an APK".into()),
+            },
+            _ => return Err(format!("unexpected argument {}", arg.display())),
+        }
+    }
+    Ok(install)
+}
+
 fn main() {
     let started = std::time::Instant::now();
+    let install = parse_args(std::env::args_os().skip(1)).unwrap_or_else(|e| {
+        eprintln!("droiduin-hub: {e}\n{USAGE}");
+        std::process::exit(2);
+    });
     let prefix = prefix::Prefix::from_env().unwrap_or_else(|e| {
         eprintln!("hub: {e}");
         std::process::exit(1);
@@ -161,9 +189,13 @@ fn main() {
         };
         cx.open_window(options, |window, cx| {
             window.set_window_title("Droiduin Hub");
+            let apps = cx.new(|cx| AppsPage::new(prefix.clone(), window, cx));
+            if let Some(apk) = &install {
+                apps.update(cx, |p, cx| p.install_apk(apk, cx));
+            }
             let hub = cx.new(|cx| Hub {
                 page: Page::Apps,
-                apps: cx.new(|cx| AppsPage::new(prefix.clone(), window, cx)),
+                apps,
                 appearance: cx.new(|cx| AppearancePage::new(prefs.clone(), window, cx)),
                 developer: cx.new(|cx| DeveloperPage::new(prefs.clone(), window, cx)),
                 about: cx.new(|_| AboutPage::new(&prefix)),
@@ -181,4 +213,25 @@ fn main() {
         })
         .detach();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Option<PathBuf>, String> {
+        parse_args(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn install_flag_names_one_apk() {
+        assert_eq!(parse(&[]), Ok(None));
+        assert_eq!(
+            parse(&["--install", "a b.apk"]),
+            Ok(Some(PathBuf::from("a b.apk")))
+        );
+        assert!(parse(&["--install"]).is_err());
+        assert!(parse(&["--install", "a.apk", "--install", "b.apk"]).is_err());
+        assert!(parse(&["a.apk"]).is_err());
+    }
 }

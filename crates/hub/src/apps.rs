@@ -107,11 +107,13 @@ impl AppsPage {
                 }
                 child.wait()
             })();
-            _ = tx.send_blocking(match result {
+            let outcome = match result {
                 Ok(status) if status.success() => "done".into(),
                 Ok(status) => format!("failed: {status}"),
                 Err(e) => format!("failed: {e}"),
-            });
+            };
+            eprintln!("hub: droiduin {}: {outcome}", args[0]);
+            _ = tx.send_blocking(outcome);
         });
         cx.spawn(async move |this, cx| {
             while let Ok(line) = rx.recv().await {
@@ -128,7 +130,7 @@ impl AppsPage {
         .detach();
     }
 
-    fn install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_and_install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -142,14 +144,17 @@ impl AppsPage {
             let Some(apk) = paths.into_iter().next() else {
                 return;
             };
-            _ = this.update(cx, |p, cx| {
-                p.run_cli(
-                    vec!["install".into(), apk.to_string_lossy().into_owned()],
-                    cx,
-                )
-            });
+            _ = this.update(cx, |p, cx| p.install_apk(&apk, cx));
         })
         .detach();
+    }
+
+    /// Installs `apk` with `droiduin install`, as picking it in the file chooser does.
+    pub fn install_apk(&mut self, apk: &Path, cx: &mut Context<Self>) {
+        self.run_cli(
+            vec!["install".into(), apk.to_string_lossy().into_owned()],
+            cx,
+        );
     }
 
     fn confirm_uninstall(&mut self, p: &Package, window: &mut Window, cx: &mut Context<Self>) {
@@ -235,10 +240,7 @@ impl AppsPage {
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "{}  ·  {} ({})",
-                                p.name, p.version_name, p.version_code
-                            )),
+                            .child(details(p)),
                     ),
             )
             .child(
@@ -288,7 +290,6 @@ fn launch_detached(package: &str) {
     }
 }
 
-/// Empties `dir` (the app's data directory) but keeps it. A missing directory is empty.
 /// The installed packages; none (logged) if the list is unreadable.
 fn read(list: &Path) -> Vec<Package> {
     packages::read(list).unwrap_or_else(|e| {
@@ -297,17 +298,25 @@ fn read(list: &Path) -> Vec<Package> {
     })
 }
 
+/// The second line of an app's row: package, version name and version code.
+fn details(p: &Package) -> String {
+    format!("{}  ·  {} ({})", p.name, p.version_name, p.version_code)
+}
+
+/// Whether `p` matches the search box: its label or package name contains `query`,
+/// ignoring case. An empty query matches everything.
+fn matches(p: &Package, query: &str) -> bool {
+    let query = query.to_lowercase();
+    p.label.to_lowercase().contains(&query) || p.name.to_lowercase().contains(&query)
+}
+
 impl Render for AppsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let query = self.search.read(cx).value().to_lowercase();
+        let query = self.search.read(cx).value();
         let shown: Vec<Package> = self
             .packages
             .iter()
-            .filter(|p| {
-                query.is_empty()
-                    || p.label.to_lowercase().contains(&query)
-                    || p.name.to_lowercase().contains(&query)
-            })
+            .filter(|p| matches(p, &query))
             .cloned()
             .collect();
         let rows: Vec<_> = shown.iter().map(|p| self.row(p, cx)).collect();
@@ -330,7 +339,11 @@ impl Render for AppsPage {
                             .label("Install APK…")
                             .primary()
                             .loading(self.running)
-                            .on_click(cx.listener(|this, _, window, cx| this.install(window, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.pick_and_install(window, cx)
+                                }),
+                            ),
                     ),
             )
             .child(
@@ -370,5 +383,41 @@ impl Render for AppsPage {
                         .children(self.output.iter().map(|l| div().child(l.clone()))),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn package(name: &str, label: &str) -> Package {
+        Package {
+            name: name.into(),
+            version_code: 42,
+            version_name: "1.2.3".into(),
+            label: label.into(),
+            apk: String::new(),
+            install_time_ms: 0,
+        }
+    }
+
+    #[test]
+    fn search_matches_label_or_package_ignoring_case() {
+        let calc = package("com.darkempire78.opencalc", "OpenCalc");
+        assert!(matches(&calc, ""));
+        assert!(matches(&calc, "opencalc"));
+        assert!(matches(&calc, "CALC"));
+        assert!(matches(&calc, "DarkEmpire"));
+        assert!(!matches(&calc, "notes"));
+        // Case folding is Unicode-aware, not ASCII-only.
+        assert!(matches(&package("org.example.o", "Öl"), "öl"));
+    }
+
+    #[test]
+    fn details_show_package_and_both_versions() {
+        assert_eq!(
+            details(&package("org.example.one", "One")),
+            "org.example.one  ·  1.2.3 (42)"
+        );
     }
 }

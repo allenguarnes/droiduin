@@ -16,7 +16,7 @@ use gpui_component::{
     switch::Switch,
     v_flex,
 };
-use settings::{NightMode, Pref, Renderer, Store};
+use settings::{Effective, NightMode, Pref, Renderer, Store};
 
 use crate::prefs::Prefs;
 
@@ -85,6 +85,13 @@ fn slider<T: 'static>(
     (state, sub)
 }
 
+/// The night mode radio buttons, in order.
+const NIGHT_OPTIONS: [(Pref<NightMode>, &str); 3] = [
+    (Pref::FollowHost, "Follow host"),
+    (Pref::Set(NightMode::Light), "Light"),
+    (Pref::Set(NightMode::Dark), "Dark"),
+];
+
 pub struct AppearancePage {
     prefs: Entity<Prefs>,
     accent: Entity<ColorPickerState>,
@@ -152,18 +159,10 @@ impl Render for AppearancePage {
                 )
                 .child(
                     RadioGroup::horizontal("night")
-                        .children(["Follow host", "Light", "Dark"].map(|l| Radio::new(l).label(l)))
-                        .selected_index(Some(match night {
-                            Pref::FollowHost => 0,
-                            Pref::Set(NightMode::Light) => 1,
-                            Pref::Set(NightMode::Dark) => 2,
-                        }))
+                        .children(NIGHT_OPTIONS.map(|(_, l)| Radio::new(l).label(l)))
+                        .selected_index(NIGHT_OPTIONS.iter().position(|(v, _)| *v == night))
                         .on_click(cx.listener(|this, i: &usize, _, cx| {
-                            let v = match i {
-                                1 => Pref::Set(NightMode::Light),
-                                2 => Pref::Set(NightMode::Dark),
-                                _ => Pref::FollowHost,
-                            };
+                            let v = NIGHT_OPTIONS[*i].0;
                             this.edit(cx, |s| s.set_night_mode(v));
                         })),
                 ),
@@ -252,47 +251,50 @@ impl Render for AppearancePage {
     }
 }
 
+/// An animation scale on the Developer page: its title, its effective value, and how a
+/// slider writes it to the store.
+struct Scale {
+    title: &'static str,
+    value: fn(&Effective) -> f32,
+    write: fn(&mut Store, f32),
+}
+
+const SCALES: [Scale; 3] = [
+    Scale {
+        title: "Window animation scale",
+        value: |e| e.window_animation_scale,
+        write: |s, v| s.set_window_animation_scale(Pref::Set(v)),
+    },
+    Scale {
+        title: "Transition animation scale",
+        value: |e| e.transition_animation_scale,
+        write: |s, v| s.set_transition_animation_scale(Pref::Set(v)),
+    },
+    Scale {
+        title: "Animator duration scale",
+        value: |e| e.animator_duration_scale,
+        write: |s, v| s.set_animator_duration_scale(Pref::Set(v)),
+    },
+];
+
 pub struct DeveloperPage {
     prefs: Entity<Prefs>,
-    /// Window, transition and animator duration scales, in that order.
+    /// One slider per entry of `SCALES`.
     scales: [Entity<SliderState>; 3],
     density: Entity<SliderState>,
     _subscriptions: Vec<Subscription>,
 }
 
-const SCALE_TITLES: [&str; 3] = [
-    "Window animation scale",
-    "Transition animation scale",
-    "Animator duration scale",
-];
-
 impl DeveloperPage {
     pub fn new(prefs: Entity<Prefs>, _: &mut Window, cx: &mut Context<Self>) -> Self {
         let eff = prefs.read(cx).effective().clone();
         let mut subs = vec![cx.observe(&prefs, |_, _, cx| cx.notify())];
-        let range = (0.0, 10.0, 0.5);
-        let mut make = |value, write: fn(&mut Store, f32), cx: &mut Context<Self>| {
-            let (state, sub) = slider(&prefs, range, value, write, cx);
+        let scales = SCALES.each_ref().map(|scale| {
+            let value = (scale.value)(&eff);
+            let (state, sub) = slider(&prefs, (0.0, 10.0, 0.5), value, scale.write, cx);
             subs.push(sub);
             state
-        };
-        let scales = [
-            make(
-                eff.window_animation_scale,
-                |s, v| s.set_window_animation_scale(Pref::Set(v)),
-                cx,
-            ),
-            make(
-                eff.transition_animation_scale,
-                |s, v| s.set_transition_animation_scale(Pref::Set(v)),
-                cx,
-            ),
-            make(
-                eff.animator_duration_scale,
-                |s, v| s.set_animator_duration_scale(Pref::Set(v)),
-                cx,
-            ),
-        ];
+        });
         let (density, sub) = slider(
             &prefs,
             (0.5, 2.0, 0.05),
@@ -314,11 +316,6 @@ impl Render for DeveloperPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.prefs.read(cx);
         let eff = p.effective();
-        let values = [
-            eff.window_animation_scale,
-            eff.transition_animation_scale,
-            eff.animator_duration_scale,
-        ];
         let host_anim = p
             .host()
             .animation_scale
@@ -332,16 +329,16 @@ impl Render for DeveloperPage {
             (Renderer::Raster, "Raster"),
         ];
         page()
-            .children((0..3).map(|i| {
+            .children(SCALES.iter().zip(&self.scales).map(|(scale, state)| {
                 section(
-                    SCALE_TITLES[i],
+                    scale.title,
                     format!(
                         "{:.1}× (host: {host_anim}; 0 turns animations off)",
-                        values[i]
+                        (scale.value)(eff)
                     ),
                     cx,
                 )
-                .child(Slider::new(&self.scales[i]).w(px(320.)))
+                .child(Slider::new(state).w(px(320.)))
             }))
             .child(
                 section("Renderer", "How apps draw: Auto picks Vulkan, then GL.", cx).child(
@@ -363,5 +360,54 @@ impl Render for DeveloperPage {
                 )
                 .child(Slider::new(&self.density).w(px(320.))),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use settings::Host;
+
+    use super::*;
+
+    #[test]
+    fn each_scale_slider_writes_the_scale_it_shows() {
+        for (i, scale) in SCALES.iter().enumerate() {
+            let mut store = Store::default();
+            (scale.write)(&mut store, 2.5);
+            let eff = Effective::resolve(&store, &Host::default());
+            for (j, other) in SCALES.iter().enumerate() {
+                let want = if i == j { 2.5 } else { 1.0 };
+                assert_eq!(
+                    (other.value)(&eff),
+                    want,
+                    "{} wrote {}",
+                    scale.title,
+                    other.title
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn night_options_cover_every_store_value_once() {
+        for pref in [
+            Pref::FollowHost,
+            Pref::Set(NightMode::Light),
+            Pref::Set(NightMode::Dark),
+        ] {
+            let mut store = Store::default();
+            store.set_night_mode(pref);
+            let hits = NIGHT_OPTIONS
+                .iter()
+                .filter(|(v, _)| *v == store.night_mode());
+            assert_eq!(hits.count(), 1, "{pref:?}");
+        }
+    }
+
+    #[test]
+    fn accent_round_trips_through_the_color_picker() {
+        for rgb in [0x000000, 0xffffff, 0x4285f4, 0x123456, 0xfe0102] {
+            assert_eq!(rgb24(hsla(rgb)), rgb, "#{rgb:06x}");
+        }
     }
 }
