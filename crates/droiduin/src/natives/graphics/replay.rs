@@ -19,6 +19,11 @@
 //! with the light in device space, as hwui's `EndReorderBarrierDrawable::drawShadow`. A node's
 //! shadow (in its prologue) is drawn only when the node is drawn in a reorder section.
 //!
+//! `REORDER_BEGIN` / `REORDER_END` bound a reorder section (`Canvas.enableZ`), drawn as hwui's
+//! reorder barriers: the end op lists the section's nodes with their recorded matrices; nodes
+//! of negative Z draw at the begin op sorted by Z, those of non-zero Z are skipped in order,
+//! and those of positive Z draw at the end op sorted by Z (ties in recording order).
+//!
 //! `SAVE_LAYER_EFFECT` is a render effect or compositing-layer paint: a layer composited with
 //! an alpha, blend mode and color filter through an image filter tree (`RenderEffect`).
 
@@ -75,6 +80,8 @@ mod op {
     pub const DRAW_RENDER_NODE: u8 = 28;
     pub const DRAW_SHADOW: u8 = 29;
     pub const SAVE_LAYER_EFFECT: u8 = 30;
+    pub const REORDER_BEGIN: u8 = 31;
+    pub const REORDER_END: u8 = 32;
 }
 
 /// Render effect nesting limit (`RenderEffect` chains); deeper records are malformed.
@@ -257,12 +264,27 @@ pub(crate) struct List<'a> {
     pub nodes: &'a [i32],
     /// For a node's list, the ops applying the node's properties.
     pub prologue: &'a [u8],
+    /// For a node's list, the node's Z (elevation + translationZ).
+    pub z: f32,
+}
+
+/// hwui's `MathUtils::isZero` tolerance for Z.
+const Z_EPSILON: f32 = 0.001;
+
+/// A render node drawn in a reorder section: its frame list, Z and recorded matrix.
+struct Reordered {
+    target: i32,
+    z: f32,
+    matrix: Matrix,
 }
 
 /// The paint slots of one list being replayed.
 struct Scope {
     slots: [Slot; SLOTS],
     defined: u16,
+    /// The open reorder section's nodes sorted by Z, while `in_section`.
+    section: Vec<Reordered>,
+    in_section: bool,
 }
 
 impl Default for Scope {
@@ -288,6 +310,8 @@ impl Default for Scope {
                 filter: false,
             }),
             defined: 0,
+            section: Vec::new(),
+            in_section: false,
         }
     }
 }
@@ -349,6 +373,7 @@ pub(crate) fn replay(
         images,
         nodes: &[],
         prologue: &[],
+        z: 0.0,
     };
     replay_frame(&[list], canvas)
 }
@@ -371,6 +396,7 @@ pub(crate) fn replay_frame(frame: &[List], canvas: &Canvas) -> Result<(), Malfor
 impl Replayer {
     /// Replays `list` at the current depth (fresh paint slots); `Err` is the failing op's offset.
     fn run(&mut self, frame: &[List], list: &List, canvas: &Canvas) -> Result<(), usize> {
+        self.scopes[self.depth].in_section = false;
         let base = canvas.save();
         let initial = canvas.local_to_device();
         let mut rd = Reader {
@@ -390,6 +416,89 @@ impl Replayer {
         }
         canvas.restore_to_count(base);
         result
+    }
+
+    /// `REORDER_BEGIN`: reads the section's nodes from its end op, draws those of negative Z
+    /// and opens the section. A section never ended (offset -1) draws its nodes in order.
+    fn reorder_begin(
+        &mut self,
+        rd: &mut Reader,
+        frame: &[List],
+        list: &List,
+        canvas: &Canvas,
+        initial: &M44,
+    ) -> R<()> {
+        let end = rd.i()?;
+        if end < 0 {
+            return Ok(());
+        }
+        let end = usize::try_from(end).map_err(|_| Bad)?;
+        if end < rd.pos || end >= list.ops.len() {
+            return Err(Bad);
+        }
+        let mut er = Reader {
+            buf: list.ops,
+            pos: end,
+        };
+        if er.i()? as u8 != op::REORDER_END {
+            return Err(Bad);
+        }
+        let n = er.count(40)?;
+        let mut section = std::mem::take(&mut self.scopes[self.depth].section);
+        section.clear();
+        let mut read = || -> R<()> {
+            for _ in 0..n {
+                let target = pick(list.nodes, er.i()?)?;
+                let matrix = er.matrix()?;
+                section.push(Reordered {
+                    target,
+                    z: node_z(frame, target),
+                    matrix,
+                });
+            }
+            Ok(())
+        };
+        let mut result = read();
+        if result.is_ok() {
+            // Stable: equal Z keeps recording order.
+            section.sort_by(|a, b| a.z.total_cmp(&b.z));
+            result = self.draw_reordered(
+                &section,
+                |z| z < -Z_EPSILON,
+                false,
+                frame,
+                list,
+                canvas,
+                initial,
+            );
+        }
+        let scope = &mut self.scopes[self.depth];
+        scope.section = section;
+        scope.in_section = result.is_ok();
+        result
+    }
+
+    /// Draws the nodes of `section` whose Z is `want`ed, each under the list's initial matrix
+    /// times its recorded one; `shadows` as `DRAW_RENDER_NODE`'s reorder flag.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_reordered(
+        &mut self,
+        section: &[Reordered],
+        want: impl Fn(f32) -> bool,
+        shadows: bool,
+        frame: &[List],
+        list: &List,
+        canvas: &Canvas,
+        initial: &M44,
+    ) -> R<()> {
+        for node in section.iter().filter(|n| want(n.z)) {
+            let save = canvas.save();
+            canvas.set_matrix(&M44::concat(initial, &M44::from(&node.matrix)));
+            let result = self.draw_node(frame, list, node.target, shadows, canvas, initial);
+            canvas.restore_to_count(save);
+            result?;
+        }
+        Ok(())
     }
 
     /// `DRAW_RENDER_NODE` of frame list `target` from `list`.
@@ -668,7 +777,34 @@ impl Replayer {
             }
             op::DRAW_RENDER_NODE => {
                 let target = pick(list.nodes, rd.i()?)?;
-                self.draw_node(frame, list, target, arg == 1, canvas, initial)?;
+                // In a reorder section, a node off the Z plane draws at a barrier instead.
+                if !(arg == 1
+                    && self.scopes[self.depth].in_section
+                    && node_z(frame, target).abs() > Z_EPSILON)
+                {
+                    self.draw_node(frame, list, target, arg == 1, canvas, initial)?;
+                }
+            }
+            op::REORDER_BEGIN => self.reorder_begin(rd, frame, list, canvas, initial)?,
+            op::REORDER_END => {
+                let n = rd.count(40)?;
+                rd.pos += 40 * n;
+                let scope = &mut self.scopes[self.depth];
+                if scope.in_section {
+                    scope.in_section = false;
+                    let section = std::mem::take(&mut scope.section);
+                    let result = self.draw_reordered(
+                        &section,
+                        |z| z > Z_EPSILON,
+                        true,
+                        frame,
+                        list,
+                        canvas,
+                        initial,
+                    );
+                    self.scopes[self.depth].section = section;
+                    result?;
+                }
             }
             op::DRAW_SHADOW => draw_shadow(rd, canvas, arg == 0 || self.z_section)?,
             op::SAVE_LAYER_EFFECT => {
@@ -816,6 +952,14 @@ impl Replayer {
             _ => return Err(Bad),
         })
     }
+}
+
+/// The Z of frame list `target`'s node (0 for none).
+fn node_z(frame: &[List], target: i32) -> f32 {
+    usize::try_from(target)
+        .ok()
+        .and_then(|i| frame.get(i))
+        .map_or(0.0, |l| l.z)
 }
 
 /// Entry `i` of the object table; `Ok(None)` for a recycled bitmap.
@@ -1332,7 +1476,84 @@ mod tests {
             images: &[],
             nodes,
             prologue: &prologue.0,
+            z: 0.0,
         }
+    }
+
+    #[test]
+    fn sorts_reorder_sections_by_z() {
+        // Root: a section drawing nodes of Z +1 (red), 0 (green) and -1 (blue) in that order,
+        // overlapping, then (after the section) a node of Z +1 in order. Each node fills the
+        // canvas from its recorded matrix: the green one recorded under a translation of 32.
+        let mut root = Ops::default();
+        root.op(op::REORDER_BEGIN, 0);
+        let patch = root.0.len();
+        root.i(-1);
+        root.op(op::DRAW_RENDER_NODE, 1).i(0);
+        root.op(op::TRANSLATE, 0).f(32.0).f(0.0);
+        root.op(op::DRAW_RENDER_NODE, 1).i(1);
+        root.op(op::TRANSLATE, 0).f(-32.0).f(0.0);
+        root.op(op::DRAW_RENDER_NODE, 1).i(2);
+        let end = root.0.len() as i32;
+        root.op(op::REORDER_END, 0).i(3);
+        for (node, dx) in [(0, 0.0), (1, 32.0), (2, 0.0)] {
+            root.i(node)
+                .f(1.0)
+                .f(0.0)
+                .f(dx)
+                .f(0.0)
+                .f(1.0)
+                .f(0.0)
+                .f(0.0)
+                .f(0.0)
+                .f(1.0);
+        }
+        root.0[patch..patch + 4].copy_from_slice(&end.to_le_bytes());
+        let node = |color: u32| {
+            let mut n = Ops::default();
+            n.paint(0, color, None);
+            n.op(op::DRAW_RECT, 0).f(0.0).f(0.0).f(64.0).f(64.0);
+            n
+        };
+        let (red, green, blue) = (node(0xFFFF0000), node(0xFF00FF00), node(0xFF0000FF));
+        let none = Ops::default();
+        let refs = [1, 2, 3];
+        let leaf: [i32; 0] = [];
+        let mut frame = [
+            list(&root, &refs, &none),
+            list(&red, &leaf, &none),
+            list(&green, &leaf, &none),
+            list(&blue, &leaf, &none),
+        ];
+        frame[1].z = 1.0;
+        frame[3].z = -1.0;
+        let (r, px) = render_frame(&frame);
+        assert_eq!(r, Ok(()));
+        // Blue first, green in order (from x 32), red last on top everywhere.
+        assert_eq!(
+            (px[10 * 64 + 8], px[10 * 64 + 40]),
+            (0xFFFF0000, 0xFFFF0000)
+        );
+
+        // Red on the plane draws in order (first); blue still under it, green over it.
+        frame[1].z = 0.0;
+        let (r, px) = render_frame(&frame);
+        assert_eq!(r, Ok(()));
+        assert_eq!(
+            (px[10 * 64 + 8], px[10 * 64 + 40]),
+            (0xFFFF0000, 0xFF00FF00)
+        );
+
+        // A section never ended draws in order: blue last, on top.
+        let mut open = Ops::default();
+        open.op(op::REORDER_BEGIN, 0).i(-1);
+        open.op(op::DRAW_RENDER_NODE, 1).i(0);
+        open.op(op::DRAW_RENDER_NODE, 1).i(2);
+        frame[0] = list(&open, &refs, &none);
+        frame[1].z = 1.0;
+        let (r, px) = render_frame(&frame);
+        assert_eq!(r, Ok(()));
+        assert_eq!(px[10 * 64 + 8], 0xFF0000FF);
     }
 
     #[test]

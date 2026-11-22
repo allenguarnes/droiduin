@@ -40,11 +40,18 @@ package droiduin.graphics;
  * SAVE_LAYER_EFFECT   f l t r b, i alpha, i blendMode + 1 (0 src-over), colorFilter, effect;
  *                     a layer composited with that alpha, mode and filter through the
  *                     effect's image filter
+ * REORDER_BEGIN       i offset of the section's REORDER_END op (-1 while open: then nodes
+ *                     draw in order); starts a reorder section (Canvas.enableZ), as hwui's
+ *                     reorder barriers: nodes of negative Z draw here, sorted by Z
+ * REORDER_END         i n, then n x (i node, f[9] matrix at its draw); the section's render
+ *                     nodes. Nodes of non-zero Z are skipped at their DRAW_RENDER_NODE; those
+ *                     of positive Z draw here sorted by Z (ties in order), with shadows, each
+ *                     under the list's initial matrix times its recorded one
  * PAINT               paint record, defines slot:
  *                     i argb, i flags (Paint flags), i style | cap << 2 | join << 4 | align << 6
  *                     | (blendMode + 1) << 8, f strokeWidth miter textSize textScaleX textSkewX
  *                     letterSpacing, i typeface, i fontFeatures (native id), shader,
- *                     colorFilter, f shadowRadius (0: none) [f dx dy, i argb]
+ *                     colorFilter, f shadowRadius (0: none) [f dx dy, i argb], pathEffect
  * shader: i kind (0 none, SHADER_*), then for gradients i tile, i n, f[4] geometry (linear
  *         x0 y0 x1 y1, radial cx cy r -, sweep cx cy - -), i hasMatrix [f[9]], i[n] colors,
  *         i hasPos [f[n]]; for SHADER_IMAGE i object, i tileX, i tileY, i filter,
@@ -95,6 +102,8 @@ public final class Op {
     public static final int DRAW_RENDER_NODE = 28;
     public static final int DRAW_SHADOW = 29;
     public static final int SAVE_LAYER_EFFECT = 30;
+    public static final int REORDER_BEGIN = 31;
+    public static final int REORDER_END = 32;
 
     public static final int VERB_MOVE = 0;
     public static final int VERB_LINE = 1;

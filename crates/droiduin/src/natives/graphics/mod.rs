@@ -137,7 +137,7 @@ struct FrameArgs<'l> {
 }
 
 /// Ints per frame list in `Frame.lists`.
-const STRIDE: usize = 7;
+const STRIDE: usize = 8;
 
 /// Reuses `v`'s allocation for another element type of the same layout; empty on return.
 fn recycle<T, U>(mut v: Vec<T>) -> Vec<U> {
@@ -228,6 +228,7 @@ fn with_frame<R>(
                 images,
                 nodes,
                 prologue,
+                z: f32::from_bits(m[7] as u32),
             });
         }
         let r = result.map(|()| f(&lists));

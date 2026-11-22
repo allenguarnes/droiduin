@@ -14,7 +14,8 @@ import java.util.Arrays;
  * <ul>
  * <li>{@code buffers[k]}: its op buffer;
  * <li>{@code lists[k * STRIDE ..]}: op bytes, first handle, handle count, first ref, ref count,
- *     prologue start, prologue end;
+ *     prologue start, prologue end, the node's Z (elevation + translationZ, float bits; 0 for
+ *     the root);
  * <li>{@code refs[first ref + j]}: the frame list of its node table entry {@code j}, or 0 when
  *     that node draws nothing ({@link RenderNode#frameList});
  * <li>{@code handles[first handle ..]}: the native handles of its object table (bitmaps);
@@ -25,7 +26,7 @@ import java.util.Arrays;
  * itself is cut off by native replay's nesting limit.
  */
 final class Frame {
-    static final int STRIDE = 7;
+    static final int STRIDE = 8;
     /** Keys the nodes' frame indices; only touched under the handle lock. */
     private static int sStamp;
 
@@ -118,7 +119,9 @@ final class Frame {
         if (node == null) {
             lists[o + 5] = 0;
             lists[o + 6] = 0;
+            lists[o + 7] = 0;
         } else {
+            lists[o + 7] = Float.floatToRawIntBits(node.getElevation() + node.getTranslationZ());
             if (props == null) {
                 props = new DisplayList(l -> null);
             }
