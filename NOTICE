@@ -82,6 +82,10 @@ Apache License, Version 2.0:
   framework/src/android/widget/{ViewAnimator,ViewSwitcher,ViewFlipper}.java  frameworks/base core/java/android/widget/
   framework/src/android/content/Intent.java (parseIntent)  frameworks/base core/java/android/content/Intent.java
   framework/src/android/widget/{Filter,CursorAdapter,CursorFilter,ResourceCursorAdapter,SimpleCursorAdapter,SimpleAdapter,AbsSpinner,Spinner,AutoCompleteTextView,GridView}.java  frameworks/base core/java/android/widget/ (GridView: determineColumns and measure only)
+  framework/src/android/view/animation/{Animation,AnimationSet,AlphaAnimation,TranslateAnimation,ScaleAnimation,RotateAnimation,Transformation,LayoutAnimationController,GridLayoutAnimationController}.java  frameworks/base core/java/android/view/animation/
+  framework/src/android/widget/Scroller.java  frameworks/base core/java/android/widget/Scroller.java
+  framework/src/android/app/LoaderManager.java  frameworks/base core/java/android/app/LoaderManager.java
+  framework/src/android/content/{Loader,AsyncTaskLoader,CursorLoader}.java  frameworks/base core/java/android/content/
   framework/src/android/view/MenuInflater.java  frameworks/base core/java/android/view/MenuInflater.java
   framework/src/android/widget/{AdapterView,ArrayAdapter,BaseAdapter,HeaderViewListAdapter,CheckedTextView,RelativeLayout,PopupWindow,ListPopupWindow,PopupMenu,DropDownListView,MenuPopupWindow,ForwardingListener,MenuItemHoverListener}.java  frameworks/base core/java/android/widget/
   framework/src/com/android/internal/app/AlertController.java  frameworks/base core/java/com/android/internal/app/AlertController.java
