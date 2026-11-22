@@ -25,14 +25,15 @@
 use std::cell::RefCell;
 use std::fmt;
 
-use skia_safe::canvas::{lattice::Lattice, PointMode, SaveLayerRec, SrcRectConstraint};
-use skia_safe::gradient::{shaders, Colors, Gradient, Interpolation};
+use skia_safe::canvas::{PointMode, SaveLayerRec, SrcRectConstraint, lattice::Lattice};
+use skia_safe::gradient::{Colors, Gradient, Interpolation, shaders};
 use skia_safe::image_filters;
+use skia_safe::path_1d_path_effect;
 use skia_safe::utils::shadow_utils::{self, ShadowFlags};
 use skia_safe::{
-    color_filters, BlendMode, Canvas, ClipOp, Color, Color4f, ColorFilter, FilterMode, Font, Image,
-    ImageFilter, Matrix, MipmapMode, Paint, PaintCap, PaintJoin, PaintStyle, Path, PathBuilder,
-    PathFillType, Point, Point3, RRect, Rect, SamplingOptions, Shader, TileMode, M44,
+    BlendMode, Canvas, ClipOp, Color, Color4f, ColorFilter, FilterMode, Font, Image, ImageFilter,
+    M44, Matrix, MipmapMode, Paint, PaintCap, PaintJoin, PaintStyle, Path, PathBuilder, PathEffect,
+    PathFillType, Point, Point3, RRect, Rect, SamplingOptions, Shader, TileMode, color_filters,
 };
 
 use super::text::{self, FontKey, Style};
@@ -739,6 +740,7 @@ impl Replayer {
         let shader = self.read_shader(rd, images)?;
         let filter = read_color_filter(rd)?;
         let shadow = read_shadow(rd)?;
+        let path_effect = read_path_effect(rd, 0)?;
         let font = text::font(key).ok_or(Bad)?;
 
         let slot = &mut self.scopes[self.depth].slots[s];
@@ -761,7 +763,8 @@ impl Replayer {
             .set_blend_mode(blend)
             .set_shader(shader)
             .set_color_filter(filter)
-            .set_image_filter(shadow);
+            .set_image_filter(shadow)
+            .set_path_effect(path_effect);
         Ok(())
     }
 
@@ -1005,6 +1008,58 @@ fn read_path(rd: &mut Reader) -> R<Path> {
     Ok(b.detach())
 }
 
+/// Nesting limit of compose and sum path effects.
+const MAX_PATH_EFFECT_DEPTH: usize = 16;
+
+/// Decodes a path effect record (`PathEffect.write`): kind 0 none, 1 dash (i count, f
+/// intervals, f phase), 2 corner (f radius), 3 discrete (f segment, f deviation), 4 path dash
+/// (path record, f advance, f phase, i style), 5 compose (outer, inner), 6 sum (first, second).
+/// Effects Skia rejects (bad dash intervals, a zero radius) draw without one, as in hwui.
+fn read_path_effect(rd: &mut Reader, depth: usize) -> R<Option<PathEffect>> {
+    if depth > MAX_PATH_EFFECT_DEPTH {
+        return Err(Bad);
+    }
+    Ok(match rd.i()? {
+        0 => None,
+        1 => {
+            let n = rd.count(4)?;
+            let mut intervals = Vec::with_capacity(n);
+            for _ in 0..n {
+                intervals.push(rd.f()?);
+            }
+            PathEffect::dash(&intervals, rd.f()?)
+        }
+        2 => PathEffect::corner_path(rd.f()?),
+        3 => {
+            let (segment, deviation) = (rd.f()?, rd.f()?);
+            PathEffect::discrete(segment, deviation, None)
+        }
+        4 => {
+            let shape = read_path(rd)?;
+            let (advance, phase) = (rd.f()?, rd.f()?);
+            let style = pick(
+                &[
+                    path_1d_path_effect::Style::Morph,
+                    path_1d_path_effect::Style::Rotate,
+                    path_1d_path_effect::Style::Translate,
+                ],
+                rd.i()?,
+            )?;
+            PathEffect::path_1d(&shape, advance, phase, style)
+        }
+        kind @ (5 | 6) => {
+            let a = read_path_effect(rd, depth + 1)?;
+            let b = read_path_effect(rd, depth + 1)?;
+            match (a, b) {
+                (Some(a), Some(b)) if kind == 5 => Some(PathEffect::compose(a, b)),
+                (Some(a), Some(b)) => Some(PathEffect::sum(a, b)),
+                (a, b) => a.or(b),
+            }
+        }
+        _ => return Err(Bad),
+    })
+}
+
 /// Decodes a color filter record (kind 0 none, 1 blend color + mode).
 fn read_color_filter(rd: &mut Reader) -> R<Option<ColorFilter>> {
     match rd.i()? {
@@ -1062,7 +1117,7 @@ mod tests {
                         .i(0)
                 }
             };
-            self.i(0).f(0.0)
+            self.i(0).f(0.0).i(0)
         }
     }
 

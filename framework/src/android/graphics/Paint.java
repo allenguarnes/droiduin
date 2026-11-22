@@ -780,8 +780,8 @@ public class Paint {
      * Appends the paint record: color, flags, packed enums (style | cap << 2 | join << 4 |
      * align << 6 | (blendMode + 1) << 8), strokeWidth, miter, textSize, textScaleX, textSkewX,
      * letterSpacing, typeface id, font features id, then the shader and color filter records, then
-     * the shadow: f radius (0: none), else f dx dy, i argb. 52 bytes without a shader, filter or
-     * shadow.
+     * the shadow: f radius (0: none), else f dx dy, i argb, then the path effect record. 56 bytes
+     * without a shader, filter, shadow or path effect.
      */
     void write(DisplayList dl) {
         dl.ensure(56);
@@ -814,6 +814,12 @@ public class Paint {
             dl.f(mShadowDx);
             dl.f(mShadowDy);
             dl.i(Color.toArgb(mShadowColor));
+        }
+        if (mPathEffect == null) {
+            dl.ensure(4);
+            dl.i(0);
+        } else {
+            mPathEffect.write(dl);
         }
     }
 
@@ -1089,9 +1095,9 @@ public class Paint {
     public android.graphics.MaskFilter setMaskFilter(android.graphics.MaskFilter p0) {
         throw new droiduin.NotImplemented("android.graphics.Paint#setMaskFilter(android.graphics.MaskFilter)");
     }
-    /** Stored only: path effects (dashes, corners) are not drawn yet; lines draw solid. */
     public android.graphics.PathEffect setPathEffect(android.graphics.PathEffect p0) {
         mPathEffect = p0;
+        mVersion++;
         return p0;
     }
     public void setStartHyphenEdit(int p0) {
