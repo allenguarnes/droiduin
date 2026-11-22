@@ -105,9 +105,9 @@ pub(crate) fn method_code(
     // then needs a frame. Rare, so only then rebuild with one after every branch.
     // Over 64 KB, the method is split into parts.
     let mut layout = None;
-    match body.emit(cf, buf, false, None, &mut layout) {
+    match body.emit(cf, buf, false, None, &mut layout, None) {
         Err((_, e)) if e.0.contains("widened to goto_w") => {
-            body.emit(cf, buf, true, None, &mut layout)
+            body.emit(cf, buf, true, None, &mut layout, None)
         }
         Err((at, e)) if e.0.contains(split::TOO_LONG) => match layout {
             Some(layout) => split::emit_parts(&body, cf, buf, &layout),
@@ -166,8 +166,9 @@ enum Emitted {
 impl Body<'_> {
     /// Emits the method, or with `part`, one part of it (see [`split`]). `cond_frames`
     /// registers a frame after every conditional branch. Leaves the final slot map in
-    /// `layout`, also when the code turns out too long. Errors carry the address of the
-    /// failing instruction, if any.
+    /// `layout`, also when the code turns out too long. With `touched`, records there the
+    /// slots the instructions read and write. Errors carry the address of the failing
+    /// instruction, if any.
     fn emit(
         &self,
         cf: &mut ClassFile,
@@ -175,6 +176,7 @@ impl Body<'_> {
         cond_frames: bool,
         part: Option<&split::Part>,
         layout: &mut Option<Locals>,
+        touched: Option<&mut split::Touched>,
     ) -> std::result::Result<Code, (Option<Addr>, Error)> {
         let (dex, code, insns) = (self.t.dex, self.code, self.insns);
         let mut c = cf.code();
@@ -198,6 +200,8 @@ impl Body<'_> {
             ret: cat_of_desc(&dex.type_desc(proto.return_type)),
             ret_ty: proto.return_type,
             split: None,
+            touched,
+            carrier: None,
             store_at: vec![None; insns.len()],
             news: Vec::new(),
             ends: false,
@@ -208,7 +212,7 @@ impl Body<'_> {
         let range = match part {
             Some(p) => {
                 g.locals = p.layout.clone();
-                p.enter(&mut g.c);
+                g.carrier = p.enter(&mut g.c, &mut g.locals);
                 p.range.clone()
             }
             None => {
@@ -277,6 +281,11 @@ struct Gen<'a, 'c> {
     ret_ty: u32,
     /// The instruction being emitted, while it can throw and has stored nothing yet.
     split: Option<usize>,
+    /// Where to record the slots instructions read and write.
+    touched: Option<&'c mut split::Touched>,
+    /// In a part entered through a carrier (see [`split`]): the slots it touches, the only
+    /// ones its frames declare, and the carrier's slot.
+    carrier: Option<(&'c [bool], u16)>,
     /// Per instruction: a label bound before its first store, which ends its try ranges.
     store_at: Vec<Option<Label>>,
     /// `(new-instance address, label at its `new`)`, by address.
@@ -291,6 +300,9 @@ struct Gen<'a, 'c> {
 impl Gen<'_, '_> {
     fn load(&mut self, cat: u8, r: Reg) {
         let s = self.locals.slot(r, cat);
+        if let Some(t) = &mut self.touched {
+            t.mark(s, false);
+        }
         self.c.load(jt(cat), s);
     }
 
@@ -301,6 +313,9 @@ impl Gen<'_, '_> {
             self.store_at[i] = Some(l);
         }
         let s = self.locals.slot(r, cat);
+        if let Some(t) = &mut self.touched {
+            t.mark(s, true);
+        }
         self.c.store(jt(cat), s);
     }
 
@@ -734,6 +749,10 @@ impl Gen<'_, '_> {
                 if *op == LitOp::Add && dst == src && i16::try_from(*lit).is_ok() {
                     if self.post(i, *dst) & INT != 0 {
                         let s = self.locals.slot(*dst, INT);
+                        if let Some(t) = &mut self.touched {
+                            t.mark(s, false);
+                            t.mark(s, true);
+                        }
                         self.c.iinc(s, *lit as i16);
                     }
                     return Ok(Emitted::Falls);

@@ -45,6 +45,17 @@ impl Locals {
         *s
     }
 
+    /// Slots assigned so far: the next free one.
+    pub(super) fn len(&self) -> u16 {
+        self.next as u16
+    }
+
+    /// Assigns a slot outside the (register, category) map.
+    pub(super) fn extra(&mut self) -> u16 {
+        self.next += 1;
+        self.next as u16 - 1
+    }
+
     pub(super) fn max(&self) -> Result<u16> {
         u16::try_from(self.next)
             .ok()
@@ -52,6 +63,9 @@ impl Locals {
             .ok_or_else(|| Error(format!("{} local slots exceed the JVM limit", self.next)))
     }
 }
+
+/// Internal name of a split part's carrier array (see [`super::split`]).
+pub(super) const CARRIER: &str = "[Ljava/lang/Object;";
 
 /// Frame locals of one method at a time, reused across frames and methods.
 ///
@@ -81,6 +95,17 @@ impl FrameBuf {
         s.clear();
         s.push_str(name);
         self.locals[k] = VType::Object(s);
+    }
+
+    /// Keeps only the slots `keep` marks (the rest become `Top`), and declares `carrier`
+    /// an `Object[]`.
+    pub(super) fn only(&mut self, keep: &[bool], carrier: u16) {
+        for k in 0..self.locals.len() {
+            if !keep.get(k).copied().unwrap_or(false) {
+                self.put(k, VType::Top);
+            }
+        }
+        self.put_object(carrier as usize, CARRIER);
     }
 
     /// Fills [`Self::locals`] (indexed by JVM slot) from register types `regs`.
@@ -214,6 +239,9 @@ impl Gen<'_, '_> {
             Err(_) => at, // The writer rejects it: not at a `new`.
         };
         buf.fill(&self.locals, regs, |t| types.desc(dex, t), uninit);
+        if let Some((keep, carrier)) = self.carrier {
+            buf.only(keep, carrier);
+        }
         self.c.frame(at, &buf.locals, stack);
     }
 }
