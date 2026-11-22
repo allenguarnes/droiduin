@@ -1,0 +1,476 @@
+//! `android.media.NativeCodec` natives: MediaCodec decoders, MediaCodecList entries and
+//! MediaExtractor over `crate::ffmpeg`.
+//!
+//! Handles are boxed [`Decoder`]s and [`Demuxer`]s owned by the Java objects, which serialize
+//! calls per handle and free each once. Decoded frames go straight into the codec's direct
+//! output `ByteBuffer`s; samples straight into the caller's buffer.
+
+use std::ffi::c_void;
+
+use jni::{
+    JNIEnv, NativeMethod,
+    objects::{JByteArray, JByteBuffer, JClass, JIntArray, JLongArray, JObjectArray, JString},
+    sys::{jboolean, jint, jlong, jobjectArray, jstring},
+};
+
+use super::audio::take_media;
+use crate::ffmpeg::{
+    codec::{self, Decoder, Format, Params, Received},
+    format::{Demuxer, Seek},
+};
+
+const CLASS: &str = "android/media/NativeCodec";
+const CODEC_EXCEPTION: &str = "android/media/MediaCodec$CodecException";
+
+/// Binds the natives, if `android.media.NativeCodec` is on the classpath.
+pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    let class = match env.find_class(CLASS) {
+        Ok(class) => class,
+        Err(jni::errors::Error::JavaException) => return env.exception_clear(),
+        Err(e) => return Err(e),
+    };
+    let native = |name: &str, sig: &str, fn_ptr: *mut c_void| NativeMethod {
+        name: name.into(),
+        sig: sig.into(),
+        fn_ptr,
+    };
+    env.register_native_methods(
+        class,
+        &[
+            native("nCodecs", "()[Ljava/lang/String;", codecs as *mut c_void),
+            native(
+                "nCreate",
+                "(Ljava/lang/String;IIZ[[B)J",
+                create as *mut c_void,
+            ),
+            native(
+                "nQueue",
+                "(JLjava/nio/ByteBuffer;IIJI)Z",
+                queue as *mut c_void,
+            ),
+            native("nReceive", "(J[J)I", receive as *mut c_void),
+            native("nCopy", "(JLjava/nio/ByteBuffer;)I", copy as *mut c_void),
+            native("nFlush", "(J)V", flush as *mut c_void),
+            native("nFree", "(J)V", free as *mut c_void),
+            native(
+                "nToArgb",
+                "(Ljava/nio/ByteBuffer;II[I)V",
+                to_argb as *mut c_void,
+            ),
+            native("nExtractorOpen", "(J)J", extractor_open as *mut c_void),
+            native("nTrackCount", "(J)I", track_count as *mut c_void),
+            native(
+                "nTrackFormat",
+                "(JI[J)Ljava/lang/String;",
+                track_format as *mut c_void,
+            ),
+            native("nTrackCsd", "(JI)[[B", track_csd as *mut c_void),
+            native(
+                "nTrackLanguage",
+                "(JI)Ljava/lang/String;",
+                track_language as *mut c_void,
+            ),
+            native("nSelect", "(JIZ)V", select as *mut c_void),
+            native("nSample", "(J[J)Z", sample as *mut c_void),
+            native(
+                "nReadSample",
+                "(JLjava/nio/ByteBuffer;I)I",
+                read_sample as *mut c_void,
+            ),
+            native(
+                "nReadSampleArray",
+                "(J[BI)I",
+                read_sample_array as *mut c_void,
+            ),
+            native("nAdvance", "(J)Z", advance as *mut c_void),
+            native("nSeek", "(JJI)V", seek as *mut c_void),
+            native("nExtractorFree", "(J)V", extractor_free as *mut c_void),
+        ],
+    )
+}
+
+fn throw(env: &mut JNIEnv, class: &str, msg: &str) {
+    if !env.exception_check().unwrap_or(true) {
+        let _ = env.throw_new(class, msg);
+    }
+}
+
+/// `[short, mime, short, mime, ...]` for every decoder the loaded FFmpeg has (empty without
+/// FFmpeg). Java names them `c2.droiduin.<short>.decoder`.
+extern "system" fn codecs(mut env: JNIEnv, _: JClass) -> jobjectArray {
+    let list: Vec<&str> = codec::available().flat_map(|c| [c.short, c.mime]).collect();
+    let make = |env: &mut JNIEnv| -> jni::errors::Result<jobjectArray> {
+        let array =
+            env.new_object_array(list.len() as jint, "java/lang/String", JString::default())?;
+        for (i, s) in list.iter().enumerate() {
+            let s = env.new_string(s)?;
+            env.set_object_array_element(&array, i as jint, &s)?;
+        }
+        Ok(array.into_raw())
+    };
+    make(&mut env).unwrap_or(std::ptr::null_mut())
+}
+
+// ---- MediaCodec ----
+
+fn decoder<'a>(handle: jlong) -> &'a mut Decoder {
+    // SAFETY: a live handle from `create`; Java serializes calls per codec.
+    unsafe { &mut *(handle as *mut Decoder) }
+}
+
+/// A decoder for `mime` with `csd` buffers; throws IllegalArgumentException.
+extern "system" fn create(
+    mut env: JNIEnv,
+    _: JClass,
+    mime: JString,
+    rate: jint,
+    channels: jint,
+    float: jboolean,
+    csd: JObjectArray,
+) -> jlong {
+    let result = (|| -> Result<Decoder, String> {
+        let mime: String = env.get_string(&mime).map_err(|e| e.to_string())?.into();
+        let codec = codec::CODECS
+            .iter()
+            .find(|c| c.mime == mime)
+            .ok_or_else(|| format!("no decoder for {mime}"))?;
+        let mut buffers = Vec::new();
+        let n = if csd.is_null() {
+            0
+        } else {
+            env.get_array_length(&csd).unwrap_or(0)
+        };
+        for i in 0..n {
+            let b = env
+                .get_object_array_element(&csd, i)
+                .map_err(|e| e.to_string())?;
+            if !b.is_null() {
+                buffers.push(
+                    env.convert_byte_array(JByteArray::from(b))
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+        }
+        let params = Params {
+            rate,
+            channels,
+            float: float != 0,
+        };
+        Decoder::new(codec, params, buffers)
+    })();
+    match result {
+        Ok(d) => Box::into_raw(Box::new(d)) as jlong,
+        Err(e) => {
+            throw(&mut env, "java/lang/IllegalArgumentException", &e);
+            0
+        }
+    }
+}
+
+/// Sends `size` bytes at `offset` of a direct buffer. False: the decoder is full (receive
+/// first). Throws CodecException on a decoder error.
+extern "system" fn queue(
+    mut env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    buffer: JByteBuffer,
+    offset: jint,
+    size: jint,
+    pts: jlong,
+    flags: jint,
+) -> jboolean {
+    let data = if size <= 0 {
+        &[][..]
+    } else {
+        match env.get_direct_buffer_address(&buffer) {
+            // SAFETY: the codec's own direct input buffer; Java checked offset + size against
+            // its capacity and doesn't touch it during this call.
+            Ok(p) => unsafe {
+                std::slice::from_raw_parts(p.add(offset.max(0) as usize), size as usize)
+            },
+            Err(_) => {
+                throw(&mut env, CODEC_EXCEPTION, "input buffer is not direct");
+                return 0;
+            }
+        }
+    };
+    match decoder(handle).queue(data, pts, flags) {
+        Ok(accepted) => accepted.into(),
+        Err(e) => {
+            throw(&mut env, CODEC_EXCEPTION, &e);
+            0
+        }
+    }
+}
+
+/// `nReceive` results.
+const FRAME: jint = 0;
+const FORMAT: jint = 1;
+const AGAIN: jint = 2;
+const END: jint = 3;
+
+/// The next output event. FRAME: out = {pts µs, size}; FORMAT: out = {rate, channels, 0} for
+/// audio or {width, height, 1} for video (the frame follows as FRAME). Throws CodecException.
+extern "system" fn receive(mut env: JNIEnv, _: JClass, handle: jlong, out: JLongArray) -> jint {
+    let (code, values) = match decoder(handle).receive() {
+        Ok(Received::Frame { pts_us, size }) => (FRAME, [pts_us, size as jlong, 0]),
+        Ok(Received::Format(Format::Audio { rate, channels })) => {
+            (FORMAT, [rate.into(), channels.into(), 0])
+        }
+        Ok(Received::Format(Format::Video { width, height })) => {
+            (FORMAT, [width.into(), height.into(), 1])
+        }
+        Ok(Received::Format(Format::None)) | Ok(Received::Again) => (AGAIN, [0; 3]),
+        Ok(Received::End) => (END, [0; 3]),
+        Err(e) => {
+            throw(&mut env, CODEC_EXCEPTION, &e);
+            return END;
+        }
+    };
+    let _ = env.set_long_array_region(&out, 0, &values);
+    code
+}
+
+/// Writes the held frame into a direct buffer (from position 0); returns its size. Throws
+/// CodecException.
+extern "system" fn copy(mut env: JNIEnv, _: JClass, handle: jlong, buffer: JByteBuffer) -> jint {
+    let dst = match (
+        env.get_direct_buffer_address(&buffer),
+        env.get_direct_buffer_capacity(&buffer),
+    ) {
+        // SAFETY: the codec's own direct output buffer, not in the app's hands during this call.
+        (Ok(p), Ok(cap)) => unsafe { std::slice::from_raw_parts_mut(p, cap) },
+        _ => {
+            throw(&mut env, CODEC_EXCEPTION, "output buffer is not direct");
+            return 0;
+        }
+    };
+    match decoder(handle).copy(dst) {
+        Ok(n) => n as jint,
+        Err(e) => {
+            throw(&mut env, CODEC_EXCEPTION, &e);
+            0
+        }
+    }
+}
+
+extern "system" fn flush(_: JNIEnv, _: JClass, handle: jlong) {
+    decoder(handle).flush();
+}
+
+extern "system" fn free(_: JNIEnv, _: JClass, handle: jlong) {
+    // SAFETY: from `create`, freed exactly once by Java.
+    drop(unsafe { Box::from_raw(handle as *mut Decoder) });
+}
+
+/// An I420 direct buffer to ARGB pixels (for drawing a frame on a Surface).
+extern "system" fn to_argb(
+    mut env: JNIEnv,
+    _: JClass,
+    src: JByteBuffer,
+    w: jint,
+    h: jint,
+    dst: JIntArray,
+) {
+    let (w, h) = (w.max(0) as usize, h.max(0) as usize);
+    let Ok(p) = env.get_direct_buffer_address(&src) else {
+        return;
+    };
+    let Ok(cap) = env.get_direct_buffer_capacity(&src) else {
+        return;
+    };
+    if cap < codec::i420_size(w, h) {
+        return;
+    }
+    // SAFETY: a codec output buffer of at least one I420 frame.
+    let src = unsafe { std::slice::from_raw_parts(p, cap) };
+    // SAFETY: no JNI calls while the elements are held.
+    let Ok(mut px) =
+        (unsafe { env.get_array_elements_critical(&dst, jni::objects::ReleaseMode::CopyBack) })
+    else {
+        return;
+    };
+    if px.len() >= w * h {
+        codec::i420_to_argb(src, w, h, &mut px);
+    }
+}
+
+// ---- MediaExtractor ----
+
+fn demuxer<'a>(handle: jlong) -> &'a mut Demuxer {
+    // SAFETY: a live handle from `extractor_open`; Java serializes calls per extractor.
+    unsafe { &mut *(handle as *mut Demuxer) }
+}
+
+/// Opens a media handle (`NativeAudio.nMedia`, consumed); throws IOException.
+extern "system" fn extractor_open(mut env: JNIEnv, _: JClass, media: jlong) -> jlong {
+    match Demuxer::open(take_media(media), true) {
+        Ok(d) => Box::into_raw(Box::new(d)) as jlong,
+        Err(e) => {
+            throw(&mut env, "java/io/IOException", &e);
+            0
+        }
+    }
+}
+
+extern "system" fn track_count(_: JNIEnv, _: JClass, handle: jlong) -> jint {
+    demuxer(handle).tracks.len() as jint
+}
+
+/// Track `t`'s MIME type; out = {video, durationUs or -1, rate, channels, width, height,
+/// bitrate, fps x 1000}.
+extern "system" fn track_format(
+    env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    t: jint,
+    out: JLongArray,
+) -> jstring {
+    let Some(track) = demuxer(handle).tracks.get(t.max(0) as usize) else {
+        return std::ptr::null_mut();
+    };
+    let values = [
+        jlong::from(track.video),
+        track.duration_us.unwrap_or(-1),
+        track.rate.into(),
+        track.channels.into(),
+        track.width.into(),
+        track.height.into(),
+        track.bitrate,
+        track.fps_milli,
+    ];
+    let _ = env.set_long_array_region(&out, 0, &values);
+    env.new_string(&track.mime)
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+extern "system" fn track_csd(mut env: JNIEnv, _: JClass, handle: jlong, t: jint) -> jobjectArray {
+    let Some(track) = demuxer(handle).tracks.get(t.max(0) as usize) else {
+        return std::ptr::null_mut();
+    };
+    let make = |env: &mut JNIEnv| -> jni::errors::Result<jobjectArray> {
+        let array = env.new_object_array(track.csd.len() as jint, "[B", JByteArray::default())?;
+        for (i, b) in track.csd.iter().enumerate() {
+            let b = env.byte_array_from_slice(b)?;
+            env.set_object_array_element(&array, i as jint, &b)?;
+        }
+        Ok(array.into_raw())
+    };
+    make(&mut env).unwrap_or(std::ptr::null_mut())
+}
+
+extern "system" fn track_language(env: JNIEnv, _: JClass, handle: jlong, t: jint) -> jstring {
+    demuxer(handle)
+        .tracks
+        .get(t.max(0) as usize)
+        .and_then(|t| t.language.as_deref())
+        .and_then(|l| env.new_string(l).ok())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+extern "system" fn select(_: JNIEnv, _: JClass, handle: jlong, t: jint, on: jboolean) {
+    demuxer(handle).select(t.max(0) as usize, on != 0);
+}
+
+/// The current sample: out = {track, timeUs, flags (1 = sync), size}; false at the end.
+extern "system" fn sample(env: JNIEnv, _: JClass, handle: jlong, out: JLongArray) -> jboolean {
+    let d = demuxer(handle);
+    let s = match d.sample() {
+        Ok(Some(s)) => s,
+        Ok(None) => return 0,
+        Err(e) => {
+            eprintln!("W/droiduin: MediaExtractor: {e}");
+            return 0;
+        }
+    };
+    let size = d.data().len();
+    let values = [
+        s.track as jlong,
+        s.time_us,
+        jlong::from(s.key),
+        size as jlong,
+    ];
+    let _ = env.set_long_array_region(&out, 0, &values);
+    1
+}
+
+/// Copies the current sample into a direct buffer at `offset`; its size, or -1 (no sample or
+/// too small: Java checks the size first).
+extern "system" fn read_sample(
+    env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    buffer: JByteBuffer,
+    offset: jint,
+) -> jint {
+    let d = demuxer(handle);
+    if !matches!(d.sample(), Ok(Some(_))) {
+        return -1;
+    }
+    let (Ok(p), Ok(cap)) = (
+        env.get_direct_buffer_address(&buffer),
+        env.get_direct_buffer_capacity(&buffer),
+    ) else {
+        return -1;
+    };
+    let data = d.data();
+    let offset = offset.max(0) as usize;
+    if offset + data.len() > cap {
+        return -1;
+    }
+    // SAFETY: `offset + len` is within the buffer's capacity.
+    unsafe {
+        p.add(offset)
+            .copy_from_nonoverlapping(data.as_ptr(), data.len())
+    };
+    data.len() as jint
+}
+
+/// As [`read_sample`], into a heap buffer's backing array at `offset`.
+extern "system" fn read_sample_array(
+    env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    array: JByteArray,
+    offset: jint,
+) -> jint {
+    let d = demuxer(handle);
+    if !matches!(d.sample(), Ok(Some(_))) {
+        return -1;
+    }
+    let data = d.data();
+    // SAFETY: u8 and i8 have the same layout.
+    let bytes = unsafe { &*(std::ptr::from_ref(data) as *const [i8]) };
+    match env.set_byte_array_region(&array, offset, bytes) {
+        Ok(()) => data.len() as jint,
+        Err(_) => {
+            let _ = env.exception_clear();
+            -1
+        }
+    }
+}
+
+extern "system" fn advance(_: JNIEnv, _: JClass, handle: jlong) -> jboolean {
+    match demuxer(handle).advance() {
+        Ok(more) => more.into(),
+        Err(e) => {
+            eprintln!("W/droiduin: MediaExtractor: {e}");
+            0
+        }
+    }
+}
+
+/// Seeks by MediaExtractor mode (0 previous sync, 1 next sync, 2 closest sync).
+extern "system" fn seek(_: JNIEnv, _: JClass, handle: jlong, us: jlong, mode: jint) {
+    let mode = match mode {
+        1 => Seek::Next,
+        2 => Seek::Closest,
+        _ => Seek::Previous,
+    };
+    demuxer(handle).seek(us, mode);
+}
+
+extern "system" fn extractor_free(_: JNIEnv, _: JClass, handle: jlong) {
+    // SAFETY: from `extractor_open`, freed exactly once by Java.
+    drop(unsafe { Box::from_raw(handle as *mut Demuxer) });
+}

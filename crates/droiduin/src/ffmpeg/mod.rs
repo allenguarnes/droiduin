@@ -1,0 +1,18 @@
+//! The system's FFmpeg (libavcodec, libavformat, libavutil), loaded at runtime with `dlopen`
+//! and never bundled or linked at build time. It backs `MediaCodec` decoders, `MediaExtractor`
+//! and the media formats the pure-Rust decoders in `audio/decode.rs` don't cover. Without a
+//! supported FFmpeg, `MediaCodecList` lists none of these codecs, as on a device lacking them.
+//!
+//! - `api.rs`: the libraries and functions we bind, per supported release.
+//! - `layout.rs`: the few struct fields we touch directly.
+//! - `codec.rs`: Android MIME types to decoders; frame output as PCM or I420.
+//! - `csd.rs`: codec-specific data and sample framing, Android's form vs FFmpeg's.
+//! - `format.rs`: demuxing over our own I/O callbacks.
+//! - `audio.rs`: whole audio files to PCM for MediaPlayer.
+
+pub(crate) mod api;
+pub(crate) mod audio;
+pub(crate) mod codec;
+mod csd;
+pub(crate) mod format;
+mod layout;

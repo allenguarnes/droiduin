@@ -1,0 +1,1175 @@
+package android.media;
+
+public final class MediaCodec {
+    public static final int BUFFER_FLAG_CODEC_CONFIG = 2;
+    public static final int BUFFER_FLAG_DECODE_ONLY = 32;
+    public static final int BUFFER_FLAG_END_OF_STREAM = 4;
+    public static final int BUFFER_FLAG_KEY_FRAME = 1;
+    public static final int BUFFER_FLAG_PARTIAL_FRAME = 8;
+    @Deprecated public static final int BUFFER_FLAG_SYNC_FRAME = 1;
+    public static final int CONFIGURE_FLAG_DETACHED_SURFACE = 8;
+    public static final int CONFIGURE_FLAG_ENCODE = 1;
+    public static final int CONFIGURE_FLAG_USE_BLOCK_MODEL = 2;
+    public static final int CONFIGURE_FLAG_USE_CRYPTO_ASYNC = 4;
+    public static final int CRYPTO_MODE_AES_CBC = 2;
+    public static final int CRYPTO_MODE_AES_CTR = 1;
+    public static final int CRYPTO_MODE_UNENCRYPTED = 0;
+    @Deprecated public static final int INFO_OUTPUT_BUFFERS_CHANGED = -3;
+    public static final int INFO_OUTPUT_FORMAT_CHANGED = -2;
+    public static final int INFO_TRY_AGAIN_LATER = -1;
+    public static final String PARAMETER_KEY_HDR10_PLUS_INFO = "hdr10-plus-info";
+    public static final String PARAMETER_KEY_LOW_LATENCY = "low-latency";
+    public static final String PARAMETER_KEY_OFFSET_TIME = "time-offset-us";
+    public static final String PARAMETER_KEY_QP_OFFSET_MAP = "qp-offset-map";
+    public static final String PARAMETER_KEY_QP_OFFSET_RECTS = "qp-offset-rects";
+    public static final String PARAMETER_KEY_REQUEST_SYNC_FRAME = "request-sync";
+    public static final String PARAMETER_KEY_SUSPEND = "drop-input-frames";
+    public static final String PARAMETER_KEY_SUSPEND_TIME = "drop-start-time-us";
+    public static final String PARAMETER_KEY_TUNNEL_PEEK = "tunnel-peek";
+    public static final String PARAMETER_KEY_VIDEO_BITRATE = "video-bitrate";
+    public static final int VIDEO_SCALING_MODE_SCALE_TO_FIT = 1;
+    public static final int VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING = 2;
+    // Droiduin: decoders over the system FFmpeg (NativeCodec / natives/codec.rs); no encoders,
+    // no DRM. One lock guards all state. Decoding runs in pump(): on the calling thread in
+    // synchronous mode, on a per-codec "MediaCodec" thread in asynchronous mode, whose events
+    // go to the callback's Handler. Input buffers are direct ByteBuffers fed to FFmpeg as-is;
+    // each decoded frame is written straight into a direct output buffer (16-bit or float PCM,
+    // or I420 for video). A Surface output gets a CPU copy of each rendered frame drawn
+    // through Surface.lockCanvas.
+    private static final int UNINITIALIZED = 0;
+    private static final int CONFIGURED = 1;
+    private static final int EXECUTING = 2;
+    private static final int FLUSHED = 3;
+    private static final int ERROR = 4;
+    private static final int RELEASED = 5;
+    private static final int INPUTS = 8;
+    private static final int OUTPUTS = 8;
+    /** A format change in the ready queue (sync mode). */
+    private static final int FORMAT_MARK = -1;
+    private static final int MSG_INPUT = 1;
+    private static final int MSG_OUTPUT = 2;
+    private static final int MSG_FORMAT = 3;
+    private static final int MSG_ERROR = 4;
+
+    private final Object mLock = new Object();
+    private final MediaCodecInfo mInfo;
+    private final String mMime;
+    private final boolean mVideo;
+    private final NativeRef mRef = new NativeRef();
+    private int mState = UNINITIALIZED;
+    private MediaFormat mInputFormat;
+    private MediaFormat mOutputFormat;
+    private android.view.Surface mSurface;
+
+    private java.nio.ByteBuffer[] mInputs;
+    /** Input buffers free to dequeue (sync) or announced (async), a FIFO ring. */
+    private final IntRing mFreeInputs = new IntRing(INPUTS);
+    /** Queued input waiting for the decoder, a FIFO ring, with its metadata per index. */
+    private final IntRing mPendingInputs = new IntRing(INPUTS);
+    private final int[] mInOffset = new int[INPUTS];
+    private final int[] mInSize = new int[INPUTS];
+    private final long[] mInPts = new long[INPUTS];
+    private final int[] mInFlags = new int[INPUTS];
+    private final boolean[] mInputOwned = new boolean[INPUTS];
+
+    private final java.nio.ByteBuffer[] mOutputs = new java.nio.ByteBuffer[OUTPUTS];
+    private final BufferInfo[] mOutInfo = new BufferInfo[OUTPUTS];
+    private final boolean[] mOutputBusy = new boolean[OUTPUTS];
+    /** Decoded outputs not yet dequeued (sync), with FORMAT_MARK for format changes. */
+    private final IntRing mReady = new IntRing(2 * OUTPUTS + 2);
+    private final java.util.ArrayDeque<MediaFormat> mPendingFormats = new java.util.ArrayDeque<>();
+    private final long[] mEvent = new long[3];
+    private boolean mEosOut;
+    private boolean mLegacyOutputs;
+    private boolean mBuffersChanged;
+    private int mWidth;
+    private int mHeight;
+
+    private MediaCodec.Callback mCallback;
+    private android.os.Handler mCallbackHandler;
+    private android.os.HandlerThread mThread;
+    private android.os.Handler mCodecHandler;
+    private boolean mPumpScheduled;
+    /** Bumped by flush/stop: queued callback events from before are dropped. */
+    private int mGeneration;
+    private final Runnable mPump = () -> {
+        synchronized (mLock) {
+            mPumpScheduled = false;
+            if (mState == EXECUTING) {
+                pumpOrFail();
+            }
+        }
+    };
+
+    private int[] mArgb;
+    private android.graphics.Bitmap mFrame;
+    private final android.graphics.Rect mDst = new android.graphics.Rect();
+
+    /** Frees the decoder once its codec is unreachable or released. */
+    private static final class NativeRef implements Runnable {
+        volatile long handle;
+
+        @Override
+        public void run() {
+            long h = handle;
+            handle = 0;
+            if (h != 0) {
+                NativeCodec.nFree(h);
+            }
+        }
+    }
+
+    /** A fixed-capacity FIFO of ints. */
+    private static final class IntRing {
+        private final int[] mItems;
+        private int mHead;
+        private int mSize;
+
+        IntRing(int capacity) {
+            mItems = new int[capacity];
+        }
+
+        boolean isEmpty() {
+            return mSize == 0;
+        }
+
+        void add(int v) {
+            mItems[(mHead + mSize++) % mItems.length] = v;
+        }
+
+        int peek() {
+            return mItems[mHead];
+        }
+
+        int poll() {
+            int v = mItems[mHead];
+            mHead = (mHead + 1) % mItems.length;
+            mSize--;
+            return v;
+        }
+
+        void clear() {
+            mHead = 0;
+            mSize = 0;
+        }
+    }
+
+    private MediaCodec(MediaCodecInfo info) {
+        mInfo = info;
+        mMime = info.getSupportedTypes()[0];
+        mVideo = mMime.startsWith("video/");
+        for (int i = 0; i < OUTPUTS; i++) {
+            mOutInfo[i] = new BufferInfo();
+        }
+        NativeAudio.CLEANER.register(this, mRef);
+    }
+
+    public void configure(android.media.MediaFormat format, android.view.Surface surface, android.media.MediaCrypto crypto, int flags) {
+        synchronized (mLock) {
+            if (mState != UNINITIALIZED) {
+                throw new IllegalStateException("configure in state " + mState);
+            }
+            if ((flags & CONFIGURE_FLAG_ENCODE) != 0) {
+                throw new IllegalArgumentException("not an encoder");
+            }
+            if (format == null) {
+                throw new IllegalArgumentException("format must not be null");
+            }
+            boolean floatPcm = !mVideo && format.getInteger(MediaFormat.KEY_PCM_ENCODING,
+                    AudioFormat.ENCODING_PCM_16BIT) == AudioFormat.ENCODING_PCM_FLOAT;
+            java.util.List<byte[]> csd = new java.util.ArrayList<>();
+            for (int i = 0; format.containsKey("csd-" + i); i++) {
+                java.nio.ByteBuffer b = format.getByteBuffer("csd-" + i);
+                if (b != null) {
+                    byte[] bytes = new byte[b.remaining()];
+                    b.duplicate().get(bytes);
+                    csd.add(bytes);
+                }
+            }
+            int rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE, 0);
+            int channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT, 0);
+            mRef.handle = NativeCodec.nCreate(mMime, rate, channels, floatPcm,
+                    csd.toArray(new byte[0][]));
+            mWidth = format.getInteger(MediaFormat.KEY_WIDTH, 0);
+            mHeight = format.getInteger(MediaFormat.KEY_HEIGHT, 0);
+            int size = format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 0);
+            if (size <= 0) {
+                size = mVideo ? Math.max(1 << 20, mWidth * mHeight) : 256 * 1024;
+            }
+            mInputs = new java.nio.ByteBuffer[INPUTS];
+            for (int i = 0; i < INPUTS; i++) {
+                mInputs[i] = java.nio.ByteBuffer.allocateDirect(size);
+            }
+            mInputFormat = new MediaFormat(format);
+            MediaFormat out = new MediaFormat();
+            if (mVideo) {
+                videoFormat(out, mWidth, mHeight);
+            } else {
+                audioFormat(out, rate, channels, floatPcm);
+            }
+            mOutputFormat = out;
+            mSurface = mVideo ? surface : null;
+            mState = CONFIGURED;
+        }
+    }
+    public void configure(android.media.MediaFormat format, android.view.Surface surface, int flags, android.media.MediaDescrambler descrambler) {
+        configure(format, surface, (MediaCrypto) null, flags);
+    }
+
+    private static void audioFormat(MediaFormat f, int rate, int channels, boolean floatPcm) {
+        f.setString(MediaFormat.KEY_MIME, MediaFormat.MIMETYPE_AUDIO_RAW);
+        f.setInteger(MediaFormat.KEY_SAMPLE_RATE, rate);
+        f.setInteger(MediaFormat.KEY_CHANNEL_COUNT, channels);
+        f.setInteger(MediaFormat.KEY_PCM_ENCODING,
+                floatPcm ? AudioFormat.ENCODING_PCM_FLOAT : AudioFormat.ENCODING_PCM_16BIT);
+    }
+
+    private static void videoFormat(MediaFormat f, int width, int height) {
+        f.setString(MediaFormat.KEY_MIME, MediaFormat.MIMETYPE_VIDEO_RAW);
+        f.setInteger(MediaFormat.KEY_WIDTH, width);
+        f.setInteger(MediaFormat.KEY_HEIGHT, height);
+        f.setInteger(MediaFormat.KEY_STRIDE, width);
+        f.setInteger(MediaFormat.KEY_SLICE_HEIGHT, height);
+        f.setInteger(MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
+        f.setInteger("crop-left", 0);
+        f.setInteger("crop-top", 0);
+        f.setInteger("crop-right", width - 1);
+        f.setInteger("crop-bottom", height - 1);
+    }
+
+    public static android.media.MediaCodec createByCodecName(String name) throws java.io.IOException {
+        MediaCodecInfo info = MediaCodecList.byName(name);
+        if (info == null) {
+            throw new IllegalArgumentException("Unknown codec " + name);
+        }
+        return new MediaCodec(info);
+    }
+    public static android.media.MediaCodec createDecoderByType(String type) throws java.io.IOException {
+        MediaCodecInfo info = MediaCodecList.forType(type);
+        if (info == null) {
+            throw new IllegalArgumentException("No decoder for " + type);
+        }
+        return new MediaCodec(info);
+    }
+    public static android.media.MediaCodec createEncoderByType(String type) throws java.io.IOException {
+        throw new java.io.IOException("No encoder for " + type + ": Droiduin has no encoders");
+    }
+    public android.view.Surface createInputSurface() {
+        throw new IllegalStateException("not an encoder");
+    }
+    public static android.view.Surface createPersistentInputSurface() {
+        throw new IllegalStateException("Droiduin has no encoders");
+    }
+
+    private void checkSync() {
+        if (mState != EXECUTING) {
+            throw new IllegalStateException("not executing");
+        }
+        if (mCallback != null) {
+            throw new IllegalStateException("codec is in asynchronous mode");
+        }
+    }
+
+    private long deadline(long timeoutUs) {
+        return timeoutUs < 0 ? Long.MAX_VALUE : System.nanoTime() + timeoutUs * 1000;
+    }
+
+    /** Waits on the lock until {@code deadline}; false once it passed. */
+    private boolean await(long deadline) {
+        long left = deadline - System.nanoTime();
+        if (left <= 0) {
+            return false;
+        }
+        try {
+            mLock.wait(Math.max(1, Math.min(left / 1_000_000, 10)));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        return true;
+    }
+
+    public int dequeueInputBuffer(long timeoutUs) {
+        synchronized (mLock) {
+            checkSync();
+            long deadline = deadline(timeoutUs);
+            while (true) {
+                if (!mFreeInputs.isEmpty()) {
+                    int i = mFreeInputs.poll();
+                    mInputOwned[i] = true;
+                    return i;
+                }
+                pump();
+                if (mFreeInputs.isEmpty() && !await(deadline)) {
+                    return INFO_TRY_AGAIN_LATER;
+                }
+            }
+        }
+    }
+
+    public int dequeueOutputBuffer(android.media.MediaCodec.BufferInfo info, long timeoutUs) {
+        synchronized (mLock) {
+            checkSync();
+            long deadline = deadline(timeoutUs);
+            while (true) {
+                pump();
+                if (mBuffersChanged && mLegacyOutputs) {
+                    mBuffersChanged = false;
+                    return INFO_OUTPUT_BUFFERS_CHANGED;
+                }
+                if (!mReady.isEmpty()) {
+                    int i = mReady.poll();
+                    if (i == FORMAT_MARK) {
+                        mOutputFormat = mPendingFormats.poll();
+                        return INFO_OUTPUT_FORMAT_CHANGED;
+                    }
+                    BufferInfo b = mOutInfo[i];
+                    info.set(b.offset, b.size, b.presentationTimeUs, b.flags);
+                    return i;
+                }
+                if (!await(deadline)) {
+                    return INFO_TRY_AGAIN_LATER;
+                }
+            }
+        }
+    }
+
+    /** Feeds queued input and collects decoded frames while output buffers are free. */
+    private void pump() {
+        long codec = mRef.handle;
+        if (codec == 0 || (mState != EXECUTING)) {
+            return;
+        }
+        while (true) {
+            while (!mPendingInputs.isEmpty()) {
+                int i = mPendingInputs.peek();
+                if (!NativeCodec.nQueue(codec, mInputs[i], mInOffset[i], mInSize[i], mInPts[i],
+                        mInFlags[i])) {
+                    break;
+                }
+                mPendingInputs.poll();
+                inputFree(i);
+            }
+            if (mEosOut) {
+                return;
+            }
+            int slot = freeOutput();
+            int r = NativeCodec.nReceive(codec, mEvent);
+            if (r == NativeCodec.AGAIN) {
+                if (mPendingInputs.isEmpty()) {
+                    return;
+                }
+                continue;
+            }
+            if (r == NativeCodec.FORMAT) {
+                MediaFormat f = new MediaFormat();
+                if (mEvent[2] != 0) {
+                    mWidth = (int) mEvent[0];
+                    mHeight = (int) mEvent[1];
+                    videoFormat(f, mWidth, mHeight);
+                } else {
+                    audioFormat(f, (int) mEvent[0], (int) mEvent[1],
+                            mOutputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                                    == AudioFormat.ENCODING_PCM_FLOAT);
+                }
+                formatChanged(f);
+                continue;
+            }
+            if (slot < 0) {
+                return;
+            }
+            BufferInfo b = mOutInfo[slot];
+            if (r == NativeCodec.END) {
+                if (mOutputs[slot] == null) {
+                    mOutputs[slot] = java.nio.ByteBuffer.allocateDirect(4096);
+                }
+                b.set(0, 0, 0, BUFFER_FLAG_END_OF_STREAM);
+                mEosOut = true;
+            } else {
+                int size = (int) mEvent[1];
+                java.nio.ByteBuffer buf = mOutputs[slot];
+                if (buf == null || buf.capacity() < size) {
+                    buf = java.nio.ByteBuffer.allocateDirect(Integer.highestOneBit(
+                            Math.max(size, 4096) - 1) << 1).order(java.nio.ByteOrder.nativeOrder());
+                    mOutputs[slot] = buf;
+                    mBuffersChanged = true;
+                }
+                b.set(0, NativeCodec.nCopy(codec, buf), mEvent[0], 0);
+            }
+            mOutputBusy[slot] = true;
+            outputReady(slot);
+            if (mEosOut) {
+                return;
+            }
+        }
+    }
+
+    /** pump() in async mode: a decoder error ends the codec and reaches onError. */
+    private void pumpOrFail() {
+        try {
+            pump();
+        } catch (CodecException e) {
+            mState = ERROR;
+            post(MSG_ERROR, 0, e);
+        }
+    }
+
+    private int freeOutput() {
+        for (int i = 0; i < OUTPUTS; i++) {
+            if (!mOutputBusy[i]) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private void inputFree(int i) {
+        if (mCallback != null) {
+            mInputOwned[i] = true;
+            post(MSG_INPUT, i, null);
+        } else {
+            mFreeInputs.add(i);
+        }
+    }
+
+    private void formatChanged(MediaFormat f) {
+        if (mCallback != null) {
+            post(MSG_FORMAT, 0, f);
+        } else {
+            mReady.add(FORMAT_MARK);
+            mPendingFormats.add(f);
+        }
+    }
+
+    private void outputReady(int slot) {
+        if (mCallback != null) {
+            post(MSG_OUTPUT, slot, null);
+        } else {
+            mReady.add(slot);
+        }
+        mLock.notifyAll();
+    }
+
+    private void post(int what, int arg, Object obj) {
+        android.os.Handler h = mCallbackHandler;
+        h.sendMessage(h.obtainMessage(what, arg, mGeneration, obj));
+    }
+
+    /** Delivers async events on the callback's thread. */
+    private final class EventHandler extends android.os.Handler {
+        EventHandler(android.os.Looper looper) {
+            super(looper);
+        }
+
+        @Override
+        public void handleMessage(android.os.Message msg) {
+            MediaCodec.Callback cb;
+            synchronized (mLock) {
+                cb = mCallback;
+                if (cb == null || msg.arg2 != mGeneration
+                        || (mState != EXECUTING && msg.what != MSG_ERROR)) {
+                    return;
+                }
+                if (msg.what == MSG_FORMAT) {
+                    mOutputFormat = (MediaFormat) msg.obj;
+                }
+            }
+            switch (msg.what) {
+                case MSG_INPUT:
+                    cb.onInputBufferAvailable(MediaCodec.this, msg.arg1);
+                    break;
+                case MSG_OUTPUT:
+                    cb.onOutputBufferAvailable(MediaCodec.this, msg.arg1, mOutInfo[msg.arg1]);
+                    break;
+                case MSG_FORMAT:
+                    cb.onOutputFormatChanged(MediaCodec.this, (MediaFormat) msg.obj);
+                    break;
+                case MSG_ERROR:
+                    cb.onError(MediaCodec.this, (CodecException) msg.obj);
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+    /** Runs pump() soon: now in sync mode, on the codec thread in async mode. */
+    private void kick() {
+        if (mCallback == null) {
+            pump();
+            mLock.notifyAll();
+        } else if (!mPumpScheduled && mCodecHandler != null) {
+            mPumpScheduled = true;
+            mCodecHandler.post(mPump);
+        }
+    }
+
+    @Override
+    protected void finalize() {
+    }
+
+    public void detachOutputSurface() {
+        synchronized (mLock) {
+            mSurface = null;
+        }
+    }
+
+    /** Drops queued input and output; in async mode the codec waits for start(). */
+    public void flush() {
+        synchronized (mLock) {
+            if (mState != EXECUTING && mState != FLUSHED) {
+                throw new IllegalStateException("flush in state " + mState);
+            }
+            NativeCodec.nFlush(mRef.handle);
+            resetBuffers();
+            mState = mCallback != null ? FLUSHED : EXECUTING;
+            mLock.notifyAll();
+        }
+    }
+
+    private void resetBuffers() {
+        mGeneration++;
+        mPendingInputs.clear();
+        mFreeInputs.clear();
+        mReady.clear();
+        mPendingFormats.clear();
+        java.util.Arrays.fill(mOutputBusy, false);
+        java.util.Arrays.fill(mInputOwned, false);
+        mEosOut = false;
+        if (mCallback == null) {
+            for (int i = 0; i < INPUTS; i++) {
+                mFreeInputs.add(i);
+            }
+        }
+    }
+
+    public String getCanonicalName() {
+        return mInfo.getCanonicalName();
+    }
+    public android.media.MediaCodecInfo getCodecInfo() {
+        return mInfo;
+    }
+    public java.nio.ByteBuffer getInputBuffer(int index) {
+        synchronized (mLock) {
+            if (mInputs == null || index < 0 || index >= INPUTS || !mInputOwned[index]) {
+                return null;
+            }
+            java.nio.ByteBuffer b = mInputs[index];
+            b.clear();
+            return b;
+        }
+    }
+    @Deprecated public java.nio.ByteBuffer[] getInputBuffers() {
+        synchronized (mLock) {
+            checkSync();
+            return mInputs.clone();
+        }
+    }
+    public android.media.MediaFormat getInputFormat() {
+        synchronized (mLock) {
+            if (mInputFormat == null) {
+                throw new IllegalStateException("not configured");
+            }
+            return new MediaFormat(mInputFormat);
+        }
+    }
+    public android.media.Image getInputImage(int index) {
+        return null;
+    }
+    public String getName() {
+        return mInfo.getName();
+    }
+    public java.nio.ByteBuffer getOutputBuffer(int index) {
+        synchronized (mLock) {
+            if (index < 0 || index >= OUTPUTS || !mOutputBusy[index] || mOutputs[index] == null) {
+                return null;
+            }
+            BufferInfo b = mOutInfo[index];
+            java.nio.ByteBuffer buf = mOutputs[index];
+            buf.clear();
+            buf.position(b.offset).limit(b.offset + b.size);
+            return buf;
+        }
+    }
+    @Deprecated public java.nio.ByteBuffer[] getOutputBuffers() {
+        synchronized (mLock) {
+            checkSync();
+            mLegacyOutputs = true;
+            mBuffersChanged = false;
+            return mOutputs.clone();
+        }
+    }
+    public android.media.MediaFormat getOutputFormat() {
+        synchronized (mLock) {
+            if (mOutputFormat == null) {
+                throw new IllegalStateException("not configured");
+            }
+            return new MediaFormat(mOutputFormat);
+        }
+    }
+    public android.media.MediaFormat getOutputFormat(int index) {
+        return getOutputFormat();
+    }
+    public android.media.Image getOutputImage(int index) {
+        synchronized (mLock) {
+            java.nio.ByteBuffer buf = getOutputBuffer(index);
+            if (!mVideo || buf == null || mOutInfo[index].size == 0) {
+                return null;
+            }
+            return new CodecImage(buf, mWidth, mHeight, mOutInfo[index].presentationTimeUs * 1000);
+        }
+    }
+
+    /** A decoded I420 frame (output buffer contents) as an Image. */
+    private static final class CodecImage extends Image {
+        private final java.nio.ByteBuffer mData;
+        private final int mW;
+        private final int mH;
+        private final long mTimestamp;
+        private Plane[] mPlanes;
+
+        CodecImage(java.nio.ByteBuffer data, int w, int h, long timestampNs) {
+            mData = data.duplicate();
+            mW = w;
+            mH = h;
+            mTimestamp = timestampNs;
+            setCropRect(new android.graphics.Rect(0, 0, w, h));
+        }
+
+        @Override
+        public void close() {
+            mPlanes = null;
+        }
+
+        @Override
+        public int getFormat() {
+            return android.graphics.ImageFormat.YUV_420_888;
+        }
+
+        @Override
+        public int getHeight() {
+            return mH;
+        }
+
+        @Override
+        public int getWidth() {
+            return mW;
+        }
+
+        @Override
+        public long getTimestamp() {
+            return mTimestamp;
+        }
+
+        @Override
+        public Plane[] getPlanes() {
+            if (mPlanes == null) {
+                int cw = (mW + 1) / 2;
+                int ch = (mH + 1) / 2;
+                int base = mData.position();
+                mPlanes = new Plane[] {
+                    new CodecPlane(slice(base, mW * mH), mW),
+                    new CodecPlane(slice(base + mW * mH, cw * ch), cw),
+                    new CodecPlane(slice(base + mW * mH + cw * ch, cw * ch), cw),
+                };
+            }
+            return mPlanes;
+        }
+
+        private java.nio.ByteBuffer slice(int at, int len) {
+            java.nio.ByteBuffer b = mData.duplicate();
+            b.clear();
+            b.position(at).limit(at + len);
+            return b.slice();
+        }
+    }
+
+    private static final class CodecPlane extends Image.Plane {
+        private final java.nio.ByteBuffer mBuffer;
+        private final int mRowStride;
+
+        CodecPlane(java.nio.ByteBuffer buffer, int rowStride) {
+            mBuffer = buffer;
+            mRowStride = rowStride;
+        }
+
+        @Override
+        public java.nio.ByteBuffer getBuffer() {
+            return mBuffer;
+        }
+
+        @Override
+        public int getPixelStride() {
+            return 1;
+        }
+
+        @Override
+        public int getRowStride() {
+            return mRowStride;
+        }
+    }
+
+    public void queueInputBuffer(int index, int offset, int size, long presentationTimeUs, int flags) throws android.media.MediaCodec.CryptoException {
+        synchronized (mLock) {
+            if (mState != EXECUTING) {
+                throw new IllegalStateException("not executing");
+            }
+            if (index < 0 || index >= INPUTS || !mInputOwned[index]) {
+                throw new IllegalStateException("input buffer " + index + " is not dequeued");
+            }
+            if (offset < 0 || size < 0 || offset + size > mInputs[index].capacity()) {
+                throw new IllegalArgumentException("bad offset/size " + offset + "/" + size);
+            }
+            mInputOwned[index] = false;
+            mInOffset[index] = offset;
+            mInSize[index] = size;
+            mInPts[index] = presentationTimeUs;
+            mInFlags[index] = flags;
+            mPendingInputs.add(index);
+            kick();
+        }
+    }
+    public void queueSecureInputBuffer(int index, int offset, android.media.MediaCodec.CryptoInfo info, long presentationTimeUs, int flags) throws android.media.MediaCodec.CryptoException {
+        throw new CryptoException(CryptoException.ERROR_UNSUPPORTED_OPERATION,
+                "Droiduin has no DRM");
+    }
+    public void release() {
+        synchronized (mLock) {
+            if (mState == RELEASED) {
+                return;
+            }
+            teardown();
+            mState = RELEASED;
+        }
+    }
+
+    /** Frees the decoder, buffers and codec thread (stop, reset, release). */
+    private void teardown() {
+        if (mThread != null) {
+            mThread.quit();
+            mThread = null;
+            mCodecHandler = null;
+        }
+        mPumpScheduled = false;
+        resetBuffers();
+        mRef.run();
+        mInputs = null;
+        java.util.Arrays.fill(mOutputs, null);
+        mOutputFormat = null;
+        mInputFormat = null;
+        mLock.notifyAll();
+    }
+
+    public void releaseOutputBuffer(int index, boolean render) {
+        synchronized (mLock) {
+            if (mState != EXECUTING && mState != FLUSHED) {
+                throw new IllegalStateException("not executing");
+            }
+            if (index < 0 || index >= OUTPUTS || !mOutputBusy[index]) {
+                throw new IllegalStateException("output buffer " + index + " is not dequeued");
+            }
+            if (render && mSurface != null && mOutInfo[index].size > 0) {
+                render(mOutputs[index]);
+            }
+            mOutputBusy[index] = false;
+            kick();
+        }
+    }
+    public void releaseOutputBuffer(int index, long renderTimestampNs) {
+        releaseOutputBuffer(index, true);
+    }
+
+    /** Draws an I420 frame scaled to the Surface (stage 1: a CPU copy). */
+    private void render(java.nio.ByteBuffer frame) {
+        android.view.Surface s = mSurface;
+        int w = mWidth;
+        int h = mHeight;
+        if (!s.isValid() || w <= 0 || h <= 0) {
+            return;
+        }
+        if (mArgb == null || mArgb.length != w * h) {
+            mArgb = new int[w * h];
+            mFrame = android.graphics.Bitmap.createBitmap(w, h,
+                    android.graphics.Bitmap.Config.ARGB_8888);
+        }
+        NativeCodec.nToArgb(frame, w, h, mArgb);
+        mFrame.setPixels(mArgb, 0, w, 0, 0, w, h);
+        android.graphics.Canvas c = s.lockCanvas(null);
+        try {
+            mDst.set(0, 0, c.getWidth(), c.getHeight());
+            c.drawBitmap(mFrame, null, mDst, null);
+        } finally {
+            s.unlockCanvasAndPost(c);
+        }
+    }
+
+    public void reset() {
+        synchronized (mLock) {
+            if (mState == RELEASED) {
+                throw new IllegalStateException("released");
+            }
+            teardown();
+            mState = UNINITIALIZED;
+        }
+    }
+    public void setAudioPresentation(android.media.AudioPresentation presentation) {
+    }
+    public void setCallback(android.media.MediaCodec.Callback cb, android.os.Handler handler) {
+        synchronized (mLock) {
+            if (mState != UNINITIALIZED && mState != CONFIGURED) {
+                throw new IllegalStateException("setCallback after start");
+            }
+            mCallback = cb;
+            if (cb == null) {
+                mCallbackHandler = null;
+                return;
+            }
+            android.os.Looper looper = handler != null ? handler.getLooper()
+                    : android.os.Looper.myLooper() != null ? android.os.Looper.myLooper()
+                    : android.os.Looper.getMainLooper();
+            mCallbackHandler = new EventHandler(looper);
+        }
+    }
+    public void setCallback(android.media.MediaCodec.Callback cb) {
+        setCallback(cb, null);
+    }
+    public void setInputSurface(android.view.Surface surface) {
+        throw new IllegalStateException("not an encoder");
+    }
+    public void setOnFirstTunnelFrameReadyListener(android.os.Handler handler, android.media.MediaCodec.OnFirstTunnelFrameReadyListener listener) {
+    }
+    public void setOnFrameRenderedListener(android.media.MediaCodec.OnFrameRenderedListener listener, android.os.Handler handler) {
+    }
+    public void setOutputSurface(android.view.Surface surface) {
+        synchronized (mLock) {
+            if (!mVideo) {
+                throw new IllegalStateException("not a video decoder");
+            }
+            mSurface = surface;
+        }
+    }
+    public void setParameters(android.os.Bundle params) {
+    }
+    public void setVideoScalingMode(int mode) {
+    }
+    public void signalEndOfInputStream() {
+        throw new IllegalStateException("not an encoder");
+    }
+    public void start() {
+        synchronized (mLock) {
+            if (mState == FLUSHED) {
+                mState = EXECUTING;
+                for (int i = 0; i < INPUTS; i++) {
+                    inputFree(i);
+                }
+                return;
+            }
+            if (mState != CONFIGURED) {
+                throw new IllegalStateException("start in state " + mState);
+            }
+            mState = EXECUTING;
+            resetBuffers();
+            if (mCallback != null) {
+                mThread = new android.os.HandlerThread("MediaCodec");
+                mThread.start();
+                mCodecHandler = new android.os.Handler(mThread.getLooper());
+                for (int i = 0; i < INPUTS; i++) {
+                    inputFree(i);
+                }
+            }
+        }
+    }
+    public void stop() {
+        synchronized (mLock) {
+            if (mState == RELEASED || mState == UNINITIALIZED) {
+                throw new IllegalStateException("stop in state " + mState);
+            }
+            teardown();
+            mState = UNINITIALIZED;
+        }
+    }
+    public android.os.PersistableBundle getMetrics() {
+        return new android.os.PersistableBundle();
+    }
+    public android.media.MediaCodec.OutputFrame getOutputFrame(int p0) {
+        throw new droiduin.NotImplemented("android.media.MediaCodec#getOutputFrame(int)");
+    }
+    public android.media.MediaCodec.ParameterDescriptor getParameterDescriptor(String p0) {
+        throw new droiduin.NotImplemented("android.media.MediaCodec#getParameterDescriptor(java.lang.String)");
+    }
+    public android.media.MediaCodec.QueueRequest getQueueRequest(int p0) {
+        throw new droiduin.NotImplemented("android.media.MediaCodec#getQueueRequest(int)");
+    }
+    public java.util.List<java.lang.String> getSupportedVendorParameters() {
+        throw new droiduin.NotImplemented("android.media.MediaCodec#getSupportedVendorParameters()");
+    }
+    public static android.media.Image mapHardwareBuffer(android.hardware.HardwareBuffer p0) {
+        throw new droiduin.NotImplemented("android.media.MediaCodec#mapHardwareBuffer(android.hardware.HardwareBuffer)");
+    }
+    public void queueInputBuffers(int p0, java.util.ArrayDeque<android.media.MediaCodec.BufferInfo> p1) {
+        throw new droiduin.NotImplemented("android.media.MediaCodec#queueInputBuffers(int,java.util.ArrayDeque)");
+    }
+    public void queueSecureInputBuffers(int p0, java.util.ArrayDeque<android.media.MediaCodec.BufferInfo> p1, java.util.ArrayDeque<android.media.MediaCodec.CryptoInfo> p2) {
+        throw new droiduin.NotImplemented("android.media.MediaCodec#queueSecureInputBuffers(int,java.util.ArrayDeque,java.util.ArrayDeque)");
+    }
+    public void subscribeToVendorParameters(java.util.List<java.lang.String> p0) {
+        throw new droiduin.NotImplemented("android.media.MediaCodec#subscribeToVendorParameters(java.util.List)");
+    }
+    public void unsubscribeFromVendorParameters(java.util.List<java.lang.String> p0) {
+        throw new droiduin.NotImplemented("android.media.MediaCodec#unsubscribeFromVendorParameters(java.util.List)");
+    }
+    public static final class BufferInfo {
+        public int flags;
+        public int offset;
+        public long presentationTimeUs;
+        public int size;
+        public BufferInfo() {
+        }
+        public void set(int newOffset, int newSize, long newTimeUs, int newFlags) {
+            offset = newOffset;
+            size = newSize;
+            presentationTimeUs = newTimeUs;
+            flags = newFlags;
+        }
+    }
+    public abstract static class Callback {
+        public Callback() {
+        }
+        public void onCryptoError(android.media.MediaCodec codec, android.media.MediaCodec.CryptoException e) {
+        }
+        public abstract void onError(android.media.MediaCodec codec, android.media.MediaCodec.CodecException e);
+        public abstract void onInputBufferAvailable(android.media.MediaCodec codec, int index);
+        public void onMetricsFlushed(android.media.MediaCodec codec, android.os.PersistableBundle metrics) {
+        }
+        public abstract void onOutputBufferAvailable(android.media.MediaCodec codec, int index, android.media.MediaCodec.BufferInfo info);
+        public void onOutputBuffersAvailable(android.media.MediaCodec codec, int index, java.util.ArrayDeque<android.media.MediaCodec.BufferInfo> infos) {
+        }
+        public abstract void onOutputFormatChanged(android.media.MediaCodec codec, android.media.MediaFormat format);
+    }
+    public static final class CodecException extends java.lang.IllegalStateException {
+        public static final int ERROR_INSUFFICIENT_RESOURCE = 1100;
+        public static final int ERROR_RECLAIMED = 1101;
+        CodecException() {
+            this("codec error");
+        }
+        /** A decoder error (thrown by natives/codec.rs). */
+        CodecException(String message) {
+            super(message);
+        }
+        public String getDiagnosticInfo() {
+            return "android.media.MediaCodec.error_neg_1";
+        }
+        public int getErrorCode() {
+            return 0;
+        }
+        public boolean isRecoverable() {
+            return false;
+        }
+        public boolean isTransient() {
+            return false;
+        }
+    }
+    public static final class CryptoException extends java.lang.RuntimeException implements android.media.MediaDrmThrowable {
+        @Deprecated public static final int ERROR_FRAME_TOO_LARGE = 8;
+        @Deprecated public static final int ERROR_INSUFFICIENT_OUTPUT_PROTECTION = 4;
+        @Deprecated public static final int ERROR_INSUFFICIENT_SECURITY = 7;
+        @Deprecated public static final int ERROR_KEY_EXPIRED = 2;
+        @Deprecated public static final int ERROR_LOST_STATE = 9;
+        @Deprecated public static final int ERROR_NO_KEY = 1;
+        @Deprecated public static final int ERROR_RESOURCE_BUSY = 3;
+        @Deprecated public static final int ERROR_SESSION_NOT_OPENED = 5;
+        @Deprecated public static final int ERROR_UNSUPPORTED_OPERATION = 6;
+        private final int mErrorCode;
+        public CryptoException(int errorCode, String detailMessage) {
+            super(detailMessage);
+            mErrorCode = errorCode;
+        }
+        public android.media.MediaCodec.CryptoInfo getCryptoInfo() {
+            return null;
+        }
+        public int getErrorCode() {
+            return mErrorCode;
+        }
+        public int getErrorContext() {
+            return 0;
+        }
+        public int getOemError() {
+            return 0;
+        }
+        public int getVendorError() {
+            return 0;
+        }
+    }
+    /** Inert: there is no DRM, so queueSecureInputBuffer always throws. */
+    public static final class CryptoInfo {
+        public byte[] iv;
+        public byte[] key;
+        public int mode;
+        public int[] numBytesOfClearData;
+        public int[] numBytesOfEncryptedData;
+        public int numSubSamples;
+        private Pattern mPattern = new Pattern(0, 0);
+        public CryptoInfo() {
+        }
+        public android.media.MediaCodec.CryptoInfo.Pattern getPattern() {
+            return new Pattern(mPattern.getEncryptBlocks(), mPattern.getSkipBlocks());
+        }
+        public void set(int newNumSubSamples, int[] newNumBytesOfClearData, int[] newNumBytesOfEncryptedData, byte[] newKey, byte[] newIV, int newMode) {
+            numSubSamples = newNumSubSamples;
+            numBytesOfClearData = newNumBytesOfClearData;
+            numBytesOfEncryptedData = newNumBytesOfEncryptedData;
+            key = newKey;
+            iv = newIV;
+            mode = newMode;
+        }
+        public void setPattern(android.media.MediaCodec.CryptoInfo.Pattern newPattern) {
+            mPattern = newPattern != null ? newPattern : new Pattern(0, 0);
+        }
+        public static final class Pattern {
+            private int mEncrypt;
+            private int mSkip;
+            public Pattern(int blocksToEncrypt, int blocksToSkip) {
+                set(blocksToEncrypt, blocksToSkip);
+            }
+            public int getEncryptBlocks() {
+                return mEncrypt;
+            }
+            public int getSkipBlocks() {
+                return mSkip;
+            }
+            public void set(int blocksToEncrypt, int blocksToSkip) {
+                mEncrypt = blocksToEncrypt;
+                mSkip = blocksToSkip;
+            }
+        }
+    }
+    public class IncompatibleWithBlockModelException extends java.lang.RuntimeException {
+        IncompatibleWithBlockModelException() {
+        }
+    }
+    public class InvalidBufferFlagsException extends java.lang.RuntimeException {
+        InvalidBufferFlagsException() {
+        }
+    }
+    public static final class LinearBlock {
+        LinearBlock() {
+        }
+        protected void finalize() {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.LinearBlock#finalize()");
+        }
+        public static boolean isCodecCopyFreeCompatible(String[] p0) {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.LinearBlock#isCodecCopyFreeCompatible(java.lang.String[])");
+        }
+        public boolean isMappable() {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.LinearBlock#isMappable()");
+        }
+        public java.nio.ByteBuffer map() {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.LinearBlock#map()");
+        }
+        public static android.media.MediaCodec.LinearBlock obtain(int p0, String[] p1) {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.LinearBlock#obtain(int,java.lang.String[])");
+        }
+        public void recycle() {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.LinearBlock#recycle()");
+        }
+    }
+    public static final class MetricsConstants {
+        public static final String CODEC = "android.media.mediacodec.codec";
+        public static final String ENCODER = "android.media.mediacodec.encoder";
+        public static final String HEIGHT = "android.media.mediacodec.height";
+        public static final String MIME_TYPE = "android.media.mediacodec.mime";
+        public static final String MODE = "android.media.mediacodec.mode";
+        public static final String MODE_AUDIO = "audio";
+        public static final String MODE_VIDEO = "video";
+        public static final String ROTATION = "android.media.mediacodec.rotation";
+        public static final String SECURE = "android.media.mediacodec.secure";
+        public static final String WIDTH = "android.media.mediacodec.width";
+        MetricsConstants() {
+        }
+    }
+    public static interface OnFirstTunnelFrameReadyListener {
+        public void onFirstTunnelFrameReady(android.media.MediaCodec p0);
+    }
+    public static interface OnFrameRenderedListener {
+        public void onFrameRendered(android.media.MediaCodec p0, long p1, long p2);
+    }
+    public static final class OutputFrame {
+        OutputFrame() {
+        }
+        public java.util.ArrayDeque<android.media.MediaCodec.BufferInfo> getBufferInfos() {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.OutputFrame#getBufferInfos()");
+        }
+        public java.util.Set<java.lang.String> getChangedKeys() {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.OutputFrame#getChangedKeys()");
+        }
+        public int getFlags() {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.OutputFrame#getFlags()");
+        }
+        public android.media.MediaFormat getFormat() {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.OutputFrame#getFormat()");
+        }
+        public android.hardware.HardwareBuffer getHardwareBuffer() {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.OutputFrame#getHardwareBuffer()");
+        }
+        public android.media.MediaCodec.LinearBlock getLinearBlock() {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.OutputFrame#getLinearBlock()");
+        }
+        public long getPresentationTimeUs() {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.OutputFrame#getPresentationTimeUs()");
+        }
+    }
+    public static class ParameterDescriptor {
+        ParameterDescriptor() {
+        }
+        public String getName() {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.ParameterDescriptor#getName()");
+        }
+        public int getType() {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.ParameterDescriptor#getType()");
+        }
+    }
+    public final class QueueRequest {
+        QueueRequest() {
+        }
+        public void queue() {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.QueueRequest#queue()");
+        }
+        public android.media.MediaCodec.QueueRequest setByteBufferParameter(String p0, java.nio.ByteBuffer p1) {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.QueueRequest#setByteBufferParameter(java.lang.String,java.nio.ByteBuffer)");
+        }
+        public android.media.MediaCodec.QueueRequest setEncryptedLinearBlock(android.media.MediaCodec.LinearBlock p0, int p1, int p2, android.media.MediaCodec.CryptoInfo p3) {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.QueueRequest#setEncryptedLinearBlock(android.media.MediaCodec.LinearBlock,int,int,android.media.MediaCodec.CryptoInfo)");
+        }
+        public android.media.MediaCodec.QueueRequest setFlags(int p0) {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.QueueRequest#setFlags(int)");
+        }
+        public android.media.MediaCodec.QueueRequest setFloatParameter(String p0, float p1) {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.QueueRequest#setFloatParameter(java.lang.String,float)");
+        }
+        public android.media.MediaCodec.QueueRequest setHardwareBuffer(android.hardware.HardwareBuffer p0) {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.QueueRequest#setHardwareBuffer(android.hardware.HardwareBuffer)");
+        }
+        public android.media.MediaCodec.QueueRequest setIntegerParameter(String p0, int p1) {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.QueueRequest#setIntegerParameter(java.lang.String,int)");
+        }
+        public android.media.MediaCodec.QueueRequest setLinearBlock(android.media.MediaCodec.LinearBlock p0, int p1, int p2) {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.QueueRequest#setLinearBlock(android.media.MediaCodec.LinearBlock,int,int)");
+        }
+        public android.media.MediaCodec.QueueRequest setLongParameter(String p0, long p1) {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.QueueRequest#setLongParameter(java.lang.String,long)");
+        }
+        public android.media.MediaCodec.QueueRequest setMultiFrameEncryptedLinearBlock(android.media.MediaCodec.LinearBlock p0, java.util.ArrayDeque<android.media.MediaCodec.BufferInfo> p1, java.util.ArrayDeque<android.media.MediaCodec.CryptoInfo> p2) {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.QueueRequest#setMultiFrameEncryptedLinearBlock(android.media.MediaCodec.LinearBlock,java.util.ArrayDeque,java.util.ArrayDeque)");
+        }
+        public android.media.MediaCodec.QueueRequest setMultiFrameLinearBlock(android.media.MediaCodec.LinearBlock p0, java.util.ArrayDeque<android.media.MediaCodec.BufferInfo> p1) {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.QueueRequest#setMultiFrameLinearBlock(android.media.MediaCodec.LinearBlock,java.util.ArrayDeque)");
+        }
+        public android.media.MediaCodec.QueueRequest setPresentationTimeUs(long p0) {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.QueueRequest#setPresentationTimeUs(long)");
+        }
+        public android.media.MediaCodec.QueueRequest setStringParameter(String p0, String p1) {
+            throw new droiduin.NotImplemented("android.media.MediaCodec.QueueRequest#setStringParameter(java.lang.String,java.lang.String)");
+        }
+    }
+}

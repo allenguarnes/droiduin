@@ -539,7 +539,7 @@ extern "system" fn open_media(
 }
 
 /// Takes ownership of a handle from [`open_media`].
-fn take_media(handle: jlong) -> Box<dyn Media> {
+pub(super) fn take_media(handle: jlong) -> Box<dyn Media> {
     // SAFETY: from `open_media`; Java passes it to exactly one consumer.
     *unsafe { Box::from_raw(handle as *mut Box<dyn Media>) }
 }

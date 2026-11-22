@@ -3,6 +3,7 @@
 
 mod audio;
 mod clipboard;
+mod codec;
 mod dex_loader;
 mod display;
 mod egl;
@@ -25,6 +26,7 @@ use jni::{JNIEnv, NativeMethod, objects::JClass, sys};
 pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     audio::register(env)?;
     clipboard::register(env)?;
+    codec::register(env)?;
     dex_loader::register(env)?;
     display::register(env)?;
     egl::register(env)?;

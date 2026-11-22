@@ -1,0 +1,412 @@
+package com.example.codec;
+
+import android.app.Activity;
+import android.content.res.AssetFileDescriptor;
+import android.graphics.SurfaceTexture;
+import android.media.Image;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.media.MediaMetadataRetriever;
+import android.media.MediaPlayer;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.util.Log;
+import android.view.Surface;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Exercises MediaCodecList, MediaCodec (sync and async), MediaExtractor and MediaPlayer over
+ * the fixtures tests/framework/codec.sh generates (1 s of a 440 Hz sine at amplitude 0.5;
+ * 10 frames of solid red H.264). Logs one {@code D/Codec} line per check and timings as
+ * {@code D/CodecPerf}, then finishes.
+ */
+public class MainActivity extends Activity {
+    private static final String TAG = "Codec";
+    private static final long TIMEOUT_US = 10_000;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        new Thread(() -> {
+            try {
+                run();
+            } catch (Throwable t) {
+                Log.e(TAG, "failed", t);
+            }
+            Log.d(TAG, "done");
+            runOnUiThread(this::finish);
+        }, "CodecTest").start();
+    }
+
+    private void run() throws Exception {
+        list();
+        for (String asset : new String[] {"sine.m4a", "sine.aac", "sine.opus.ogg"}) {
+            audio(asset);
+        }
+        seek();
+        video();
+        async();
+        player();
+        perf();
+    }
+
+    private void list() {
+        MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+        String aac = list.findDecoderForFormat(
+                MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 44100, 2));
+        String avc = list.findDecoderForFormat(
+                MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1280, 720));
+        boolean listed = false;
+        for (MediaCodecInfo info : list.getCodecInfos()) {
+            listed |= info.getName().equals(avc) && !info.isEncoder();
+        }
+        MediaCodecInfo.CodecCapabilities caps = null;
+        try {
+            caps = MediaCodec.createByCodecName(aac).getCodecInfo()
+                    .getCapabilitiesForType(MediaFormat.MIMETYPE_AUDIO_AAC);
+        } catch (Exception e) {
+            Log.e(TAG, "caps", e);
+        }
+        String encoder;
+        try {
+            MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+            encoder = "created";
+        } catch (java.io.IOException e) {
+            encoder = "IOException";
+        }
+        Log.d(TAG, "list aac=" + aac + " avc=" + avc + " listed=" + listed
+                + " rate48k=" + (caps != null && caps.getAudioCapabilities()
+                        .isSampleRateSupported(48000))
+                + " encoder=" + encoder);
+    }
+
+    private MediaExtractor extractor(String asset) throws Exception {
+        MediaExtractor ex = new MediaExtractor();
+        try (AssetFileDescriptor afd = getAssets().openFd(asset)) {
+            ex.setDataSource(afd);
+        }
+        return ex;
+    }
+
+    private static int track(MediaExtractor ex, String prefix) {
+        for (int i = 0; i < ex.getTrackCount(); i++) {
+            if (ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME).startsWith(prefix)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Decoded 16-bit PCM: frames, RMS of channel 0, format changes, end of stream seen. */
+    private static final class Pcm {
+        long frames;
+        double sumSquares;
+        int formats;
+        int rate;
+        int channels;
+        boolean eos;
+
+        void add(ByteBuffer b, MediaCodec.BufferInfo info) {
+            b.order(ByteOrder.LITTLE_ENDIAN);
+            int n = info.size / 2 / channels;
+            for (int i = 0; i < n; i++) {
+                double s = b.getShort(info.offset + 2 * i * channels) / 32768.0;
+                sumSquares += s * s;
+            }
+            frames += n;
+        }
+
+        double rms() {
+            return Math.sqrt(sumSquares / Math.max(1, frames));
+        }
+
+        boolean sine(int expectRate) {
+            return rate == expectRate && Math.abs(rms() - 0.3536) < 0.03
+                    && Math.abs(frames - expectRate) < 2400;
+        }
+    }
+
+    /** Feeds one extractor sample to input buffer {@code i}; false at the end of stream. */
+    private static boolean feed(MediaCodec c, MediaExtractor ex, int i) {
+        ByteBuffer b = c.getInputBuffer(i);
+        int n = ex.readSampleData(b, 0);
+        if (n < 0) {
+            c.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+            return false;
+        }
+        c.queueInputBuffer(i, 0, n, ex.getSampleTime(), 0);
+        ex.advance();
+        return true;
+    }
+
+    private Pcm decodeSync(String asset) throws Exception {
+        MediaExtractor ex = extractor(asset);
+        int t = track(ex, "audio/");
+        MediaFormat f = ex.getTrackFormat(t);
+        ex.selectTrack(t);
+        MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+        c.configure(f, null, null, 0);
+        c.start();
+        Pcm pcm = new Pcm();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        boolean inEos = false;
+        while (!pcm.eos) {
+            if (!inEos) {
+                int i = c.dequeueInputBuffer(TIMEOUT_US);
+                if (i >= 0) {
+                    inEos = !feed(c, ex, i);
+                }
+            }
+            int o = c.dequeueOutputBuffer(info, TIMEOUT_US);
+            if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                MediaFormat out = c.getOutputFormat();
+                pcm.rate = out.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                pcm.channels = out.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                pcm.formats++;
+            } else if (o >= 0) {
+                if (info.size > 0) {
+                    pcm.add(c.getOutputBuffer(o), info);
+                }
+                pcm.eos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                c.releaseOutputBuffer(o, false);
+            }
+        }
+        c.stop();
+        c.release();
+        ex.release();
+        return pcm;
+    }
+
+    private void audio(String asset) throws Exception {
+        MediaExtractor ex = extractor(asset);
+        MediaFormat f = ex.getTrackFormat(0);
+        String csd = f.containsKey("csd-0") ? f.getByteBuffer("csd-0").remaining() + "B" : "none";
+        ex.release();
+        int rate = asset.contains("opus") ? 48000 : 44100;
+        Pcm pcm = decodeSync(asset);
+        Log.d(TAG, "decode " + asset + " tracks=1 mime=" + f.getString(MediaFormat.KEY_MIME)
+                + " csd0=" + csd + " rate=" + pcm.rate + " ch=" + pcm.channels + " formats="
+                + pcm.formats + " sine=" + pcm.sine(rate) + " eos=" + pcm.eos);
+        if (!pcm.sine(rate)) {
+            Log.d(TAG, asset + " frames=" + pcm.frames + " rms=" + pcm.rms());
+        }
+    }
+
+    private void seek() throws Exception {
+        MediaExtractor ex = extractor("sine.m4a");
+        ex.selectTrack(0);
+        ex.seekTo(500_000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+        long t = ex.getSampleTime();
+        int flags = ex.getSampleFlags();
+        ex.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+        long t0 = ex.getSampleTime();
+        int samples = 0;
+        while (ex.advance()) {
+            samples++;
+        }
+        long end = ex.getSampleTime();
+        ex.release();
+        Log.d(TAG, "seek half=" + (t > 400_000 && t <= 500_000) + " sync="
+                + ((flags & MediaExtractor.SAMPLE_FLAG_SYNC) != 0) + " start=" + t0
+                + " samples>40=" + (samples > 40) + " end=" + end);
+    }
+
+    private void video() throws Exception {
+        MediaExtractor ex = extractor("red.mp4");
+        int t = track(ex, "video/");
+        MediaFormat f = ex.getTrackFormat(t);
+        ex.selectTrack(t);
+        HandlerThread ht = new HandlerThread("frames");
+        ht.start();
+        SurfaceTexture st = new SurfaceTexture(false);
+        AtomicInteger shown = new AtomicInteger();
+        st.setOnFrameAvailableListener(s -> shown.incrementAndGet(), new Handler(ht.getLooper()));
+        Surface surface = new Surface(st);
+        MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+        c.configure(f, surface, null, 0);
+        c.start();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        boolean inEos = false;
+        boolean outEos = false;
+        int frames = 0;
+        String size = "?";
+        String planes = "?";
+        while (!outEos) {
+            if (!inEos) {
+                int i = c.dequeueInputBuffer(TIMEOUT_US);
+                if (i >= 0) {
+                    inEos = !feed(c, ex, i);
+                }
+            }
+            int o = c.dequeueOutputBuffer(info, TIMEOUT_US);
+            if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                MediaFormat out = c.getOutputFormat();
+                size = out.getInteger(MediaFormat.KEY_WIDTH) + "x"
+                        + out.getInteger(MediaFormat.KEY_HEIGHT);
+            } else if (o >= 0) {
+                if (info.size > 0) {
+                    if (frames++ == 0) {
+                        planes = planes(c.getOutputImage(o));
+                    }
+                }
+                outEos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                c.releaseOutputBuffer(o, info.size > 0);
+            }
+        }
+        c.release();
+        ex.release();
+        Thread.sleep(200);
+        Log.d(TAG, "video mime=" + f.getString(MediaFormat.KEY_MIME) + " csd="
+                + f.containsKey("csd-0") + "," + f.containsKey("csd-1") + " size=" + size
+                + " frames=" + frames + " " + planes + " surfaceFrames>0=" + (shown.get() > 0));
+        surface.release();
+        st.release();
+        ht.quit();
+    }
+
+    /** "planes=Y,U,V" at the frame center if each is near solid red's BT.601 value. */
+    private static String planes(Image img) {
+        Image.Plane[] p = img.getPlanes();
+        int[] want = {81, 90, 240};
+        StringBuilder sb = new StringBuilder("planes=");
+        for (int i = 0; i < 3; i++) {
+            int div = i == 0 ? 1 : 2;
+            int x = img.getWidth() / div / 2;
+            int y = img.getHeight() / div / 2;
+            int v = p[i].getBuffer().get(y * p[i].getRowStride() + x * p[i].getPixelStride())
+                    & 0xff;
+            sb.append(i == 0 ? "" : ",").append(Math.abs(v - want[i]) <= 4 ? "ok" : "" + v);
+        }
+        return sb.append(" stride=").append(p[0].getRowStride()).append("/")
+                .append(p[1].getRowStride()).toString();
+    }
+
+    private void async() throws Exception {
+        Pcm sync = decodeSync("sine.m4a");
+        MediaExtractor ex = extractor("sine.m4a");
+        MediaFormat f = ex.getTrackFormat(0);
+        ex.selectTrack(0);
+        HandlerThread ht = new HandlerThread("callbacks");
+        ht.start();
+        Pcm pcm = new Pcm();
+        CountDownLatch done = new CountDownLatch(1);
+        boolean[] onThread = {true};
+        MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+        c.setCallback(new MediaCodec.Callback() {
+            boolean inEos;
+
+            @Override
+            public void onInputBufferAvailable(MediaCodec codec, int index) {
+                onThread[0] &= Thread.currentThread() == ht;
+                if (!inEos) {
+                    inEos = !feed(codec, ex, index);
+                }
+            }
+
+            @Override
+            public void onOutputBufferAvailable(MediaCodec codec, int index,
+                    MediaCodec.BufferInfo info) {
+                if (info.size > 0) {
+                    pcm.add(codec.getOutputBuffer(index), info);
+                }
+                codec.releaseOutputBuffer(index, false);
+                if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                    pcm.eos = true;
+                    done.countDown();
+                }
+            }
+
+            @Override
+            public void onOutputFormatChanged(MediaCodec codec, MediaFormat format) {
+                pcm.rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                pcm.channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                pcm.formats++;
+            }
+
+            @Override
+            public void onError(MediaCodec codec, MediaCodec.CodecException e) {
+                Log.e(TAG, "async", e);
+                done.countDown();
+            }
+        }, new Handler(ht.getLooper()));
+        c.configure(f, null, null, 0);
+        c.start();
+        boolean finished = done.await(5, TimeUnit.SECONDS);
+        c.release();
+        ex.release();
+        ht.quit();
+        Log.d(TAG, "async finished=" + finished + " sameFrames=" + (pcm.frames == sync.frames)
+                + " formats=" + pcm.formats + " sine=" + pcm.sine(44100) + " onHandler="
+                + onThread[0]);
+    }
+
+    private void player() throws Exception {
+        MediaPlayer mp = new MediaPlayer();
+        try (AssetFileDescriptor afd = getAssets().openFd("sine.m4a")) {
+            mp.setDataSource(afd);
+        }
+        CountDownLatch completed = new CountDownLatch(1);
+        mp.setOnCompletionListener(p -> completed.countDown());
+        mp.prepare();
+        int duration = mp.getDuration();
+        long start = System.nanoTime();
+        mp.start();
+        boolean done = completed.await(5, TimeUnit.SECONDS);
+        long ms = (System.nanoTime() - start) / 1_000_000;
+        mp.release();
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try (AssetFileDescriptor afd = getAssets().openFd("sine.opus.ogg")) {
+            r.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+        }
+        String opus = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+        r.release();
+        Log.d(TAG, "mediaplayer m4a duration~1s=" + (Math.abs(duration - 1000) < 60)
+                + " completed=" + done + " paced=" + (ms > 800) + " opusRetriever~1s="
+                + (opus != null && Math.abs(Integer.parseInt(opus) - 1000) < 60));
+    }
+
+    /** µs per decoded frame over the perf fixtures, decode only (no rendering). */
+    private void perf() throws Exception {
+        for (String asset : new String[] {"perf.m4a", "perf720.mp4"}) {
+            MediaExtractor ex = extractor(asset);
+            int t = track(ex, asset.endsWith("mp4") ? "video/" : "audio/");
+            MediaFormat f = ex.getTrackFormat(t);
+            ex.selectTrack(t);
+            MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+            c.configure(f, null, null, 0);
+            c.start();
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            boolean inEos = false;
+            boolean outEos = false;
+            int frames = 0;
+            long start = System.nanoTime();
+            while (!outEos) {
+                if (!inEos) {
+                    int i = c.dequeueInputBuffer(TIMEOUT_US);
+                    if (i >= 0) {
+                        inEos = !feed(c, ex, i);
+                    }
+                }
+                int o = c.dequeueOutputBuffer(info, TIMEOUT_US);
+                if (o >= 0) {
+                    frames += info.size > 0 ? 1 : 0;
+                    outEos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                    c.releaseOutputBuffer(o, false);
+                }
+            }
+            long us = (System.nanoTime() - start) / 1000;
+            c.release();
+            ex.release();
+            Log.d("CodecPerf", asset + " frames=" + frames + " us/frame=" + us / Math.max(1, frames));
+        }
+    }
+}

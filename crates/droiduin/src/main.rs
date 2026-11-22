@@ -4,6 +4,7 @@ mod audio;
 mod desktop;
 mod display;
 mod exec;
+mod ffmpeg;
 mod install;
 mod jvm;
 mod live_settings;

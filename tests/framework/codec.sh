@@ -1,0 +1,82 @@
+#!/bin/sh
+# End-to-end MediaCodec test over the system FFmpeg with the codec test APK on the null sink:
+# MediaCodecList lists AAC and H.264 (and no encoders); AAC (M4A and ADTS) and Opus/Ogg decode
+# through MediaExtractor + synchronous MediaCodec to the sine's sample count and RMS;
+# MediaExtractor seeks; H.264 decodes to frames of the right size with the right YUV planes,
+# drawn to a Surface; asynchronous callback mode matches the synchronous output; MediaPlayer
+# plays M4A to completion; MediaMetadataRetriever reads Opus. Fixtures are generated into
+# target/ with the ffmpeg CLI. Skips when FFmpeg (libavcodec.so.61-63 or the CLI) is missing.
+# Timings (D/CodecPerf: µs per frame) are printed, not compared.
+set -eu
+cd "$(dirname "$0")/../.."
+# Settings from the store only, never from the desktop running the test; no sound out.
+export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
+if ! command -v ffmpeg > /dev/null; then
+    echo "skip: codec (no ffmpeg CLI to generate fixtures)"
+    exit 0
+fi
+if ! /sbin/ldconfig -p | grep -q 'libavcodec\.so\.6[123] '; then
+    echo "skip: codec (no libavcodec.so.61-63)"
+    exit 0
+fi
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+cargo build -q -p droiduin
+
+fx=target/codec-fixtures
+mkdir -p "$fx"
+gen() {
+    out=$fx/$1
+    shift
+    [ -s "$out" ] || ffmpeg -loglevel error -y "$@" "$out"
+}
+sine="aevalsrc=0.5*sin(440*2*PI*t):s=44100:d=1"
+gen sine.m4a -f lavfi -i "$sine" -c:a aac -b:a 64k
+gen sine.aac -f lavfi -i "$sine" -c:a aac -b:a 64k -f adts
+gen sine.opus.ogg -f lavfi -i "aevalsrc=0.5*sin(440*2*PI*t):s=48000:d=1" -c:a libopus \
+    -b:a 64k -f ogg
+gen red.mp4 -f lavfi -i color=c=red:s=320x240:r=10:d=1 -c:v libx264 -pix_fmt yuv420p
+gen perf.m4a -f lavfi -i "aevalsrc=0.5*sin(440*2*PI*t)|0.3*sin(660*2*PI*t):s=44100:d=10" \
+    -c:a aac -b:a 128k
+gen perf720.mp4 -f lavfi -i testsrc2=s=1280x720:r=30:d=4 -c:v libx264 -pix_fmt yuv420p \
+    -preset veryfast
+sh tests/apks/codec/build.sh "$fx" > /dev/null
+
+# A fresh prefix, so the translation is never a stale cached one.
+root=target/framework-tests/codec
+rm -rf "$root"
+log=$(DROIDUIN_ROOT=$root timeout 120 target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 tests/apks/codec/build/codec.apk 2>&1) || {
+    echo "FAIL: droiduin run exited nonzero:" >&2
+    echo "$log" >&2
+    exit 1
+}
+
+got=$(echo "$log" | grep '^D/Codec: ' || true)
+want=$(cat <<'WANT'
+D/Codec: list aac=c2.droiduin.aac.decoder avc=c2.droiduin.avc.decoder listed=true rate48k=true encoder=IOException
+D/Codec: decode sine.m4a tracks=1 mime=audio/mp4a-latm csd0=5B rate=44100 ch=1 formats=1 sine=true eos=true
+D/Codec: decode sine.aac tracks=1 mime=audio/mp4a-latm csd0=2B rate=44100 ch=1 formats=1 sine=true eos=true
+D/Codec: decode sine.opus.ogg tracks=1 mime=audio/opus csd0=19B rate=48000 ch=1 formats=1 sine=true eos=true
+D/Codec: seek half=true sync=true start=0 samples>40=true end=-1
+D/Codec: video mime=video/avc csd=true,true size=320x240 frames=10 planes=ok,ok,ok stride=320/160 surfaceFrames>0=true
+D/Codec: async finished=true sameFrames=true formats=1 sine=true onHandler=true
+D/Codec: mediaplayer m4a duration~1s=true completed=true paced=true opusRetriever~1s=true
+D/Codec: done
+WANT
+)
+if [ "$got" != "$want" ]; then
+    echo "FAIL: codec log differs" >&2
+    printf '%s\n' "$want" > "$root/want.txt"
+    printf '%s\n' "$got" > "$root/got.txt"
+    diff -u "$root/want.txt" "$root/got.txt" >&2 || true
+    echo "full log:" >&2
+    echo "$log" >&2
+    exit 1
+fi
+if echo "$log" | grep -q 'PipeWire'; then
+    echo "FAIL: the null sink run mentioned PipeWire" >&2
+    exit 1
+fi
+echo "$log" | grep '^D/CodecPerf: '
+echo "ok: codec ($(echo "$got" | wc -l) checks)"

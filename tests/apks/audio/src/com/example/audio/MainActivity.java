@@ -368,7 +368,7 @@ public class MainActivity extends Activity {
         int s4 = pool.play(flac, 1f, 1f, 2, 0, 1f);
         int none = pool.play(aac, 1f, 1f, 1, 0, 1f);
         Log.d(TAG, "soundpool play=" + (s1 > 0) + "," + (s2 > 0) + "," + s3 + "," + (s4 > 0)
-                + " unloadedSound=" + none);
+                + " aac=" + none);
         pool.pause(s2);
         pool.resume(s2);
         pool.setVolume(s2, 0.2f, 0.2f);
