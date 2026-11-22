@@ -195,7 +195,12 @@ public final class Window extends Surface implements FrameSink {
         mInput.reset();
         if (mId >= 0) {
             sDriver = null;
-            Frames.setDriver(null);
+            // The Looper quits next: a frame still posted would run after that and post again
+            // to the dead queue.
+            mHandler.removeCallbacks(mUnpacedFrame);
+            mUnpacedPosted = false;
+            mWanted = false;
+            Frames.stop();
             Bridge.disconnect();
             if (mFrames > 0) {
                 Log.i(TAG, String.format("%d frames, main thread avg %.3f ms, max %.3f ms "

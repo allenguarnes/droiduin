@@ -37,6 +37,8 @@ public final class Frames {
     private Runnable mDriver;
     private boolean mFrameScheduled;
     private boolean mInFrame;
+    /** The Looper is about to quit: no more frames (see {@link #stop}). */
+    private boolean mStopped;
     private long mLastFrameTimeNanos;
 
     private Frames(Looper looper) {
@@ -93,6 +95,22 @@ public final class Frames {
         }
     }
 
+    /**
+     * Ends the calling thread's frame clock before its Looper quits: drops the queued
+     * callbacks and the driver and posts nothing more, so no frame message reaches the
+     * quitting queue. Later posts are dropped.
+     */
+    public static void stop() {
+        Frames frames = current();
+        frames.mStopped = true;
+        frames.mDriver = null;
+        frames.mFrameScheduled = false;
+        frames.mHandler.removeCallbacksAndMessages(null);
+        for (Queue q : frames.mQueues) {
+            q.clearFrom(0);
+        }
+    }
+
     /** Time of the frame being run, or of the last one. */
     public long getFrameTimeNanos() {
         return mLastFrameTimeNanos;
@@ -105,6 +123,9 @@ public final class Frames {
     public void post(int type, Object action, Object token, long delayMillis) {
         if (action == null) {
             throw new IllegalArgumentException("action must not be null");
+        }
+        if (mStopped) {
+            return;
         }
         final long now = SystemClock.uptimeMillis();
         final long due = now + Math.max(0, delayMillis);
@@ -122,7 +143,7 @@ public final class Frames {
     }
 
     private void scheduleFrame(long now) {
-        if (mFrameScheduled || mInFrame) {
+        if (mFrameScheduled || mInFrame || mStopped) {
             return; // runFrame reschedules when it ends.
         }
         if (!hasDue(now)) {

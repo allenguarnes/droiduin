@@ -3,7 +3,7 @@
 # inside a headless cage through tools/wl-inject (1280x720 output, density 1)
 # and checks the app's log: two Button clicks, three gap-free taps, typed keys, BackSpace, key
 # repeat from a held key, the Button background (resting and hovered) in screenshots, and Escape
-# (BACK) finishing the Activity so the app and cage exit 0.
+# (BACK) finishing the Activity so the app and cage exit 0 with no message sent to the quit Looper.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -81,6 +81,12 @@ check "key i" '^D/Input: key KEYCODE_I repeat=0 char=105$'
 check "BackSpace" '^D/Input: key KEYCODE_DEL repeat=0 '
 check "key a" '^D/Input: key KEYCODE_A repeat=0 char=97$'
 check "key repeat" '^D/Input: key KEYCODE_A repeat=[1-9][0-9]* char=97$'
+# Exit is clean: nothing is posted to the main Looper after it quit.
+if grep -q 'dead thread' "$log"; then
+    echo "FAIL: a message was sent to the quit main Looper; app log:" >&2
+    grep -v '\[INFO\]' "$log" >&2
+    exit 1
+fi
 
 repeats=$(grep -c '^D/Input: key KEYCODE_A repeat=[1-9]' "$log")
 echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit)"
