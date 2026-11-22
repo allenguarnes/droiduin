@@ -163,7 +163,49 @@ public class MainActivity extends Activity {
         services();
         shortcuts();
         assets();
+        permissions();
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
+    }
+
+    // ---- permissions ----
+
+    /** Install-time grants: what the manifest requests is granted, anything else denied. */
+    private void permissions() {
+        PackageManager pm = getPackageManager();
+        String enforce;
+        try {
+            enforceCallingOrSelfPermission("android.permission.RECORD_AUDIO", "mic");
+            enforce = "passed";
+        } catch (SecurityException e) {
+            enforce = e.getMessage();
+        }
+        String info = "";
+        try {
+            info = pm.getPermissionInfo("android.permission.CAMERA", 0).packageName;
+            pm.getPermissionInfo("com.other.PERMISSION", 0);
+        } catch (PackageManager.NameNotFoundException e) {
+            info += ",NameNotFound";
+        }
+        Log.d(TAG, "permissions camera=" + checkSelfPermission("android.permission.CAMERA")
+                + " contacts=" + checkSelfPermission("android.permission.READ_CONTACTS")
+                + " audio=" + checkSelfPermission("android.permission.RECORD_AUDIO")
+                + " pm=" + pm.checkPermission("android.permission.CAMERA", getPackageName())
+                + "," + pm.checkPermission("android.permission.CAMERA", "com.other")
+                + " calling=" + checkCallingPermission("android.permission.CAMERA")
+                + " callingOrSelf=" + checkCallingOrSelfPermission("android.permission.CAMERA")
+                + " rationale=" + shouldShowRequestPermissionRationale("android.permission.CAMERA")
+                + " info=" + info + " enforce=" + enforce);
+        requestPermissions(new String[] {"android.permission.CAMERA",
+                "android.permission.RECORD_AUDIO"}, 42);
+        Log.d(TAG, "permissions requested");
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+            int[] grantResults) {
+        boolean main = Looper.myLooper() == Looper.getMainLooper();
+        Log.d(TAG, "permissions result " + requestCode + " " + Arrays.toString(permissions)
+                + " " + Arrays.toString(grantResults) + " onMain=" + main);
     }
 
     // ---- matrix ----

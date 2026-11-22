@@ -522,11 +522,12 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public android.net.Uri onProvideReferrer() {
         throw new droiduin.NotImplemented("android.app.Activity#onProvideReferrer()");
     }
-    public void onRequestPermissionsResult(int p0, String[] p1, int[] p2) {
-        throw new droiduin.NotImplemented("android.app.Activity#onRequestPermissionsResult(int,java.lang.String[],int[])");
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+            int[] grantResults) {
     }
-    public void onRequestPermissionsResult(int p0, String[] p1, int[] p2, int p3) {
-        throw new droiduin.NotImplemented("android.app.Activity#onRequestPermissionsResult(int,java.lang.String[],int[],int)");
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+            int[] grantResults, int deviceId) {
+        onRequestPermissionsResult(requestCode, permissions, grantResults);
     }
     protected void onRestart() {
         mCalled = true;
@@ -669,11 +670,27 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public final void requestOpenInBrowserEducation() {
         throw new droiduin.NotImplemented("android.app.Activity#requestOpenInBrowserEducation()");
     }
-    public final void requestPermissions(String[] p0, int p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#requestPermissions(java.lang.String[],int)");
+    public final void requestPermissions(String[] permissions, int requestCode) {
+        requestPermissions(permissions, requestCode, android.content.Context.DEVICE_ID_DEFAULT);
     }
-    public final void requestPermissions(String[] p0, int p1, int p2) {
-        throw new droiduin.NotImplemented("android.app.Activity#requestPermissions(java.lang.String[],int,int)");
+    /**
+     * No dialog: the app holds what its manifest requests ({@link #checkSelfPermission}), so
+     * the result is posted to the main thread right away, as after an instant answer.
+     */
+    public final void requestPermissions(String[] permissions, int requestCode, int deviceId) {
+        if (requestCode < 0) {
+            throw new IllegalArgumentException("requestCode should be >= 0");
+        }
+        String[] names = permissions.clone();
+        int[] results = new int[names.length];
+        for (int i = 0; i < names.length; i++) {
+            results[i] = checkSelfPermission(names[i]);
+        }
+        mHandler.post(() -> {
+            if (!isDestroyed()) {
+                onRequestPermissionsResult(requestCode, names, results, deviceId);
+            }
+        });
     }
     public final void requestShowKeyboardShortcuts() {
         throw new droiduin.NotImplemented("android.app.Activity#requestShowKeyboardShortcuts()");
@@ -829,11 +846,12 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public boolean shouldDockBigOverlays() {
         throw new droiduin.NotImplemented("android.app.Activity#shouldDockBigOverlays()");
     }
-    public boolean shouldShowRequestPermissionRationale(String p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#shouldShowRequestPermissionRationale(java.lang.String)");
+    /** False: no permission was ever denied by the user. */
+    public boolean shouldShowRequestPermissionRationale(String permission) {
+        return false;
     }
-    public boolean shouldShowRequestPermissionRationale(String p0, int p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#shouldShowRequestPermissionRationale(java.lang.String,int)");
+    public boolean shouldShowRequestPermissionRationale(String permission, int deviceId) {
+        return false;
     }
     public boolean shouldUpRecreateTask(android.content.Intent p0) {
         throw new droiduin.NotImplemented("android.app.Activity#shouldUpRecreateTask(android.content.Intent)");

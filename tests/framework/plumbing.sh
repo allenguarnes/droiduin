@@ -6,7 +6,8 @@
 # Resources.getSystem(), rectangular regions, Matrix math (SkMatrix results), JobScheduler
 # bookkeeping (schedule, namespaces, pending, cancel), the
 # inert Wi-Fi service, device-protected storage, PackageManager flags, Intent.parseIntent,
-# dynamic shortcuts (ShortcutManager), a framework AsyncTaskLoader through the Activity's
+# dynamic shortcuts (ShortcutManager), install-time permissions (manifest requests granted,
+# others denied; requestPermissions results posted on the main thread), a framework AsyncTaskLoader through the Activity's
 # LoaderManager (loads off the main thread, delivers on it; restart, destroy), IntentFilter
 # matching, assets (merged listing, streams, a pool thread, openFd on a stored entry and the
 # compressed-entry error), raw resources (openRawResource, android.resource URIs), a font
@@ -52,6 +53,9 @@ D/Plumbing: assets open=hello assets avail=13 skip=6 rest=assets thread=deep mis
 D/Plumbing: assets fd len=12 offset=true text=stored-bytes compressed=This file can not be opened as a file descriptor; it is probably compressed
 D/Plumbing: raw raw note name=raw note id=raw note
 D/Plumbing: fonts wider=true cached=true family=null weight=400 bold=true,true builder=700 font=400 missing=Font asset not found fonts/missing.ttf
+D/Plumbing: permissions camera=0 contacts=0 audio=-1 pm=0,-1 calling=-1 callingOrSelf=0 rationale=false info=android,NameNotFound enforce=mic: Neither user 10000 nor current process has android.permission.RECORD_AUDIO.
+D/Plumbing: permissions requested
+D/Plumbing: permissions result 42 [android.permission.CAMERA, android.permission.RECORD_AUDIO] [0, -1] onMain=true
 D/Plumbing: loader 1 finished first@background onMain=true started=true
 D/Plumbing: loader 1 finished second@background onMain=true started=true
 D/Plumbing: loader 1 reset

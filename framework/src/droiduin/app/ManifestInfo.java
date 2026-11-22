@@ -542,4 +542,33 @@ final class ManifestInfo {
         }
         return name.indexOf('.') < 0 ? pkg + '.' + name : name;
     }
+
+    /**
+     * The permissions the manifest requests ({@code <uses-permission>} and its
+     * {@code -sdk-23}/{@code -sdk-m} forms), whatever their {@code maxSdkVersion}.
+     */
+    static java.util.Set<String> requestedPermissions(Resources res) {
+        java.util.HashSet<String> out = new java.util.HashSet<>();
+        try (XmlResourceParser p = res.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+            int type;
+            while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
+                if (type != XmlPullParser.START_TAG || p.getDepth() != 2) {
+                    continue;
+                }
+                switch (p.getName()) {
+                    case "uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m" -> {
+                        for (int i = 0; i < p.getAttributeCount(); i++) {
+                            if (p.getAttributeNameResource(i) == android.R.attr.name) {
+                                out.add(p.getAttributeValue(i));
+                            }
+                        }
+                    }
+                    default -> { }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Cannot read the permissions in the manifest: " + e);
+        }
+        return out;
+    }
 }

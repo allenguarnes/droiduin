@@ -127,6 +127,15 @@ public final class ContextImpl extends Context {
 
         private java.util.List<ManifestInfo.ActivityEntry> mActivities;
         private ApplicationPackageManager mPackageManager;
+        private java.util.Set<String> mPermissions;
+
+        /** The permissions the app's manifest requests, read on first use. */
+        synchronized java.util.Set<String> requestedPermissions() {
+            if (mPermissions == null) {
+                mPermissions = ManifestInfo.requestedPermissions(get());
+            }
+            return mPermissions;
+        }
 
         /** The app's activities and activity aliases, read from its manifest on first use. */
         synchronized java.util.List<ManifestInfo.ActivityEntry> activities(String packageName,
@@ -189,9 +198,24 @@ public final class ContextImpl extends Context {
         return Services.bind(p0, p1, p2, null);
     }
 
+    private int ownUid() {
+        return getApplicationInfo().uid;
+    }
+
+    /** AOSP ContextImpl.enforce: SecurityException unless granted. */
+    private static void enforce(String permission, int result, boolean selfToo, int uid,
+            String message) {
+        if (result != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            throw new SecurityException((message != null ? (message + ": ") : "")
+                    + (selfToo ? "Neither user " + uid + " nor current process has "
+                            : "uid " + uid + " does not have ")
+                    + permission + ".");
+        }
+    }
+
     @Override
     public int checkCallingOrSelfPermission(String p0) {
-        throw new droiduin.NotImplemented("android.content.Context#checkCallingOrSelfPermission(java.lang.String)");
+        return checkPermission(p0, android.os.Process.myPid(), ownUid());
     }
 
     @Override
@@ -201,7 +225,11 @@ public final class ContextImpl extends Context {
 
     @Override
     public int checkCallingPermission(String p0) {
-        throw new droiduin.NotImplemented("android.content.Context#checkCallingPermission(java.lang.String)");
+        // AOSP: denied outside an incoming IPC call, and there is none in-process.
+        if (p0 == null) {
+            throw new IllegalArgumentException("permission is null");
+        }
+        return android.content.pm.PackageManager.PERMISSION_DENIED;
     }
 
     @Override
@@ -211,12 +239,22 @@ public final class ContextImpl extends Context {
 
     @Override
     public int checkPermission(String p0, int p1, int p2) {
-        throw new droiduin.NotImplemented("android.content.Context#checkPermission(java.lang.String,int,int)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("permission is null");
+        }
+        // One app per process: this process and the app's uid hold what the manifest
+        // requests (install-time grant); any other caller holds nothing.
+        if (p1 != android.os.Process.myPid() && p2 != ownUid()) {
+            return android.content.pm.PackageManager.PERMISSION_DENIED;
+        }
+        return mResources.requestedPermissions().contains(p0)
+                ? android.content.pm.PackageManager.PERMISSION_GRANTED
+                : android.content.pm.PackageManager.PERMISSION_DENIED;
     }
 
     @Override
     public int checkSelfPermission(String p0) {
-        throw new droiduin.NotImplemented("android.content.Context#checkSelfPermission(java.lang.String)");
+        return checkPermission(p0, android.os.Process.myPid(), ownUid());
     }
 
     @Override
@@ -307,7 +345,7 @@ public final class ContextImpl extends Context {
 
     @Override
     public void enforceCallingOrSelfPermission(String p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.Context#enforceCallingOrSelfPermission(java.lang.String,java.lang.String)");
+        enforce(p0, checkCallingOrSelfPermission(p0), true, ownUid(), p1);
     }
 
     @Override
@@ -317,7 +355,7 @@ public final class ContextImpl extends Context {
 
     @Override
     public void enforceCallingPermission(String p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.Context#enforceCallingPermission(java.lang.String,java.lang.String)");
+        enforce(p0, checkCallingPermission(p0), false, ownUid(), p1);
     }
 
     @Override
@@ -327,7 +365,7 @@ public final class ContextImpl extends Context {
 
     @Override
     public void enforcePermission(String p0, int p1, int p2, String p3) {
-        throw new droiduin.NotImplemented("android.content.Context#enforcePermission(java.lang.String,int,int,java.lang.String)");
+        enforce(p0, checkPermission(p0, p1, p2), false, p2, p3);
     }
 
     @Override

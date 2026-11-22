@@ -7,8 +7,9 @@ package droiduin.app;
  * {@link HostIntents}), services and receivers, and providers by authority. Component
  * enabled states set at runtime last until the process exits. Droiduin keeps no package
  * database, so lookups of anything else by name answer {@link NameNotFoundException}, which
- * apps (AppCompat's manifest checks, for one) treat as "not declared". Other queries throw
- * {@link droiduin.NotImplemented}.
+ * apps (AppCompat's manifest checks, for one) treat as "not declared". The app holds every
+ * permission its manifest requests and no other ({@link #checkPermission}). Other queries
+ * throw {@link droiduin.NotImplemented}.
  */
 final class ApplicationPackageManager extends android.content.pm.PackageManager {
     private static final java.util.Comparator<android.content.pm.ResolveInfo> BEST_FIRST =
@@ -265,8 +266,10 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     }
 
     @Override
-    public int checkPermission(String p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#checkPermission(java.lang.String,java.lang.String)");
+    public int checkPermission(String permName, String packageName) {
+        return mPackageName.equals(packageName)
+                && mResources.requestedPermissions().contains(permName)
+                ? PERMISSION_GRANTED : PERMISSION_DENIED;
     }
 
     @Override
@@ -568,8 +571,19 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     }
 
     @Override
-    public android.content.pm.PermissionInfo getPermissionInfo(String p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException {
-        throw new NameNotFoundException(String.valueOf(p0));
+    public android.content.pm.PermissionInfo getPermissionInfo(String permName, int flags)
+            throws android.content.pm.PackageManager.NameNotFoundException {
+        // ponytail: no permission database. Platform names and the app's own requests get a
+        // bare info (normal protection, no label or group); others are unknown.
+        boolean platform = permName != null && permName.startsWith("android.permission.");
+        if (!platform && !mResources.requestedPermissions().contains(permName)) {
+            throw new NameNotFoundException(String.valueOf(permName));
+        }
+        android.content.pm.PermissionInfo info = new android.content.pm.PermissionInfo();
+        info.name = permName;
+        info.packageName = platform ? "android" : mPackageName;
+        info.protectionLevel = android.content.pm.PermissionInfo.PROTECTION_NORMAL;
+        return info;
     }
 
     @Override
