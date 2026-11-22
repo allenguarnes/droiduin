@@ -16,7 +16,7 @@
 # service (host sysfs, values only range-checked), app ops (install-time grant), RemoteCallbackList,
 # usage stats (none), UI contexts, the vibrator and camera services (none), storage stats (prefix volume, app dirs), the
 # VM system properties as ART reports them, android.system.Os and StatFs on Android paths,
-# text to speech without an engine, the default uncaught exception handler, then a framework
+# text to speech without an engine, the sync framework without accounts, the wallpaper service, the default uncaught exception handler, then a framework
 # AsyncTaskLoader through the Activity's LoaderManager (loads off the main thread, delivers on
 # it; restart, destroy) and AsyncTask (pre-execute, progress and
 # result on the main thread in order; cancel while running). A second run crashes a thread
@@ -85,6 +85,7 @@ D/System: os env=1,true,null path=true stat=5,true,true,true lstat=true dir=true
 D/System: os pid=true uid=true tid=true page=4096 cpus=true uname=Linux,x86_64,true errno=EAGAIN statfs=true,true statvfs=true
 D/System: tts init=-1 lang=-2 set=-2 speak=-1 voices=null rate=0 engines=0 speaking=false recognition=false
 D/System: packages label=System instant=false
+D/System: sync master=true auto=false active=false current=0 badExtra=IllegalArgument wallpaper same=true colors=null supported=false
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true
 D/System: loader 1 finished second@background onMain=true started=true

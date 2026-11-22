@@ -717,6 +717,8 @@ public final class ContextImpl extends Context {
                 c -> android.os.VibratorManager.get());
         service(CAMERA_SERVICE, android.hardware.camera2.CameraManager.class, false,
                 c -> android.hardware.camera2.CameraManager.get());
+        service(WALLPAPER_SERVICE, android.app.WallpaperManager.class, false,
+                android.app.WallpaperManager::getInstance);
         service(STORAGE_STATS_SERVICE, android.app.usage.StorageStatsManager.class, true,
                 android.app.usage.StorageStatsManager::create);
     }

@@ -116,6 +116,7 @@ public class MainActivity extends Activity {
         vmProperties();
         os();
         textToSpeech();
+        syncAndWallpaper();
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
@@ -347,6 +348,42 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             Log.d(TAG, "os " + e);
         }
+    }
+
+    /** No accounts or sync adapters; no wallpaper (the desktop's is not the app's). */
+    private void syncAndWallpaper() {
+        Object sync = android.content.ContentResolver.addStatusChangeListener(
+                android.content.ContentResolver.SYNC_OBSERVER_TYPE_ACTIVE,
+                new android.content.SyncStatusObserver() {
+                    @Override
+                    public void onStatusChanged(int which) {
+                        Log.d(TAG, "sync status " + which);
+                    }
+                });
+        android.content.ContentResolver.removeStatusChangeListener(sync);
+        android.accounts.Account account = null; // no accounts exist
+        android.content.ContentResolver.requestSync(account, "com.example.system",
+                new Bundle());
+        String badExtra;
+        try {
+            Bundle extras = new Bundle();
+            extras.putIntArray("x", new int[1]);
+            android.content.ContentResolver.requestSync(account, "com.example.system", extras);
+            badExtra = "accepted";
+        } catch (IllegalArgumentException e) {
+            badExtra = "IllegalArgument";
+        }
+        android.app.WallpaperManager wallpaper = android.app.WallpaperManager.getInstance(this);
+        Log.d(TAG, "sync master=" + android.content.ContentResolver.getMasterSyncAutomatically()
+                + " auto=" + android.content.ContentResolver.getSyncAutomatically(account,
+                        "com.example.system")
+                + " active=" + android.content.ContentResolver.isSyncActive(account,
+                        "com.example.system")
+                + " current=" + android.content.ContentResolver.getCurrentSyncs().size()
+                + " badExtra=" + badExtra + " wallpaper same="
+                + (wallpaper == getSystemService(Context.WALLPAPER_SERVICE)) + " colors="
+                + wallpaper.getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM)
+                + " supported=" + wallpaper.isWallpaperSupported());
     }
 
     /** No speech engine: init reports ERROR before the constructor returns; speaking fails. */
