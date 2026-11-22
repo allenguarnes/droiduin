@@ -3,8 +3,8 @@ package android.app;
 /**
  * Base class of the app's services. {@code droiduin.app.Services} creates them in this
  * process and drives their lifecycle on the main thread; there is no binder, so
- * {@link #onBind} returns the object clients get. {@link #startForeground} only records the
- * notification.
+ * {@link #onBind} returns the object clients get. {@link #startForeground} posts its
+ * notification as an ongoing one.
  */
 public abstract class Service extends android.content.ContextWrapper implements android.content.ComponentCallbacks2 {
     public static final int START_CONTINUATION_MASK = 15;
@@ -63,14 +63,22 @@ public abstract class Service extends android.content.ContextWrapper implements 
         if (p1 == null) {
             throw new IllegalArgumentException("null notification");
         }
+        if (mForegroundNotification != null && mForegroundId != p0) {
+            NotificationManager.get(this).cancel(mForegroundId);
+        }
         mForegroundId = p0;
         mForegroundNotification = p1;
         mForegroundServiceType = p2;
+        p1.flags |= Notification.FLAG_FOREGROUND_SERVICE | Notification.FLAG_ONGOING_EVENT;
+        NotificationManager.get(this).notify(p0, p1);
     }
     @Deprecated public final void stopForeground(boolean p0) {
         stopForeground(p0 ? STOP_FOREGROUND_REMOVE : STOP_FOREGROUND_LEGACY);
     }
     public final void stopForeground(int p0) {
+        if (mForegroundNotification != null && (p0 & STOP_FOREGROUND_REMOVE) != 0) {
+            NotificationManager.get(this).cancel(mForegroundId);
+        }
         mForegroundId = 0;
         mForegroundNotification = null;
         mForegroundServiceType = 0;
