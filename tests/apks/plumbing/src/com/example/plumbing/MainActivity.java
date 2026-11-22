@@ -59,6 +59,7 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.StringReader;
 import java.util.concurrent.CountDownLatch;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -66,7 +67,11 @@ import java.util.Collections;
 import java.util.List;
 import java.util.TreeSet;
 
+import org.xml.sax.Attributes;
+import org.xml.sax.InputSource;
+import org.xml.sax.helpers.DefaultHandler;
 import org.xmlpull.v1.XmlPullParser;
+import org.xmlpull.v1.sax2.Driver;
 
 /**
  * Exercises startup plumbing, one log line per area, then framework loaders (load, restart,
@@ -166,6 +171,7 @@ public class MainActivity extends Activity {
         shortcuts();
         assets();
         permissions();
+        sax();
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
     }
 
@@ -543,6 +549,58 @@ public class MainActivity extends Activity {
         boolean cancelled = task.cancel(false);
         release.countDown();
         Log.d(TAG, "async cancel=" + cancelled + " again=" + task.cancel(false));
+    }
+
+    // ---- SAX through XmlPull ----
+
+    private void sax() {
+        final StringBuilder events = new StringBuilder();
+        try {
+            Driver driver = new Driver();
+            driver.setContentHandler(new DefaultHandler() {
+                @Override
+                public void startPrefixMapping(String prefix, String uri) {
+                    events.append(" pm(").append(prefix).append('=').append(uri).append(')');
+                }
+
+                @Override
+                public void endPrefixMapping(String prefix) {
+                    events.append(" /pm(").append(prefix).append(')');
+                }
+
+                @Override
+                public void startElement(String uri, String localName, String qName,
+                        Attributes attributes) {
+                    events.append(" <").append(uri).append('|').append(qName);
+                    for (int i = 0; i < attributes.getLength(); i++) {
+                        events.append(' ').append(attributes.getQName(i)).append('=')
+                                .append(attributes.getValue(i));
+                    }
+                    events.append('>');
+                }
+
+                @Override
+                public void endElement(String uri, String localName, String qName) {
+                    events.append(" </").append(qName).append('>');
+                }
+
+                @Override
+                public void characters(char[] ch, int start, int length) {
+                    events.append(" [").append(ch, start, length).append(']');
+                }
+
+                @Override
+                public void endDocument() {
+                    events.append(" end");
+                }
+            });
+            driver.parse(new InputSource(new StringReader("<?xml version=\"1.0\"?>\n"
+                    + "<!-- c --><root xmlns:p=\"urn:p\"><p:item n=\"1\">a&amp;<![CDATA[<b>]]>"
+                    + "</p:item><item/></root>\n")));
+        } catch (Exception e) {
+            events.append(' ').append(e);
+        }
+        Log.d(TAG, "sax" + events);
     }
 
     // ---- shortcuts ----

@@ -16,6 +16,12 @@
 # asset (createFromAsset measured in a TextView against Roboto, cached, styled, Font.Builder),
 # and in-process broadcasts (normal, ordered with priorities, abort, result receivers,
 # unregister).
+# dynamic shortcuts (ShortcutManager), a framework AsyncTaskLoader through the Activity's
+# LoaderManager (loads off the main thread, delivers on it; restart, destroy), SAX through
+# org.xmlpull.v1.sax2.Driver (prefix mappings, entities, CDATA), AsyncTask (pre-execute,
+# progress and result on the main thread in order; cancel while running), IntentFilter
+# matching, and in-process broadcasts (normal, ordered with priorities, abort, result
+# receivers, unregister).
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -58,6 +64,7 @@ D/Plumbing: fonts wider=true cached=true family=null weight=400 bold=true,true b
 D/Plumbing: permissions camera=0 contacts=0 audio=-1 pm=0,-1 calling=-1 callingOrSelf=0 rationale=false info=android,NameNotFound enforce=mic: Neither user 10000 nor current process has android.permission.RECORD_AUDIO.
 D/Plumbing: permissions requested
 D/Plumbing: permissions result 42 [android.permission.CAMERA, android.permission.RECORD_AUDIO] [0, -1] onMain=true
+D/Plumbing: sax pm(p=urn:p) <|root> <urn:p|p:item n=1> [a&<b>] </p:item> <|item> </item> </root> /pm(p) end
 D/Plumbing: loader 1 finished first@background onMain=true started=true
 D/Plumbing: loader 1 finished second@background onMain=true started=true
 D/Plumbing: loader 1 reset
