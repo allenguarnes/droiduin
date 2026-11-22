@@ -287,6 +287,20 @@ public class MainActivity extends Activity {
         reportFullyDrawn();
         Log.d(TAG, "reports op=" + getOpPackageName() + ","
                 + getApplicationContext().getOpPackageName().equals(getPackageName()));
+        // A launcher's view of itself: labels fall back to the application's, then sort.
+        android.content.pm.PackageManager pm = getPackageManager();
+        java.util.List<android.content.pm.ResolveInfo> found = pm.queryIntentActivities(
+                new android.content.Intent(android.content.Intent.ACTION_MAIN)
+                        .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+                        .setPackage(getPackageName()), 0);
+        android.content.pm.ResolveInfo own = found.get(0);
+        android.content.pm.ResolveInfo named = new android.content.pm.ResolveInfo(own);
+        named.nonLocalizedLabel = "Alpha";
+        java.util.List<android.content.pm.ResolveInfo> sorted =
+                new java.util.ArrayList<>(java.util.Arrays.asList(own, named));
+        sorted.sort(new android.content.pm.ResolveInfo.DisplayNameComparator(pm));
+        Log.d(TAG, "resolve label=" + own.loadLabel(pm) + " icon=" + (own.loadIcon(pm) != null)
+                + " sorted=" + sorted.get(0).loadLabel(pm) + "," + sorted.get(1).loadLabel(pm));
     }
 
     /** The simple name of what {@code call} throws, unwrapping reflection. */
