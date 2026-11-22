@@ -352,14 +352,21 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         throw new droiduin.NotImplemented("android.content.pm.PackageManager#getXml(java.lang.String,int,android.content.pm.ApplicationInfo)");
     }
 
+    private static final java.util.Set<String> FEATURES = java.util.Set.of(
+            FEATURE_TOUCHSCREEN, FEATURE_FAKETOUCH, FEATURE_SCREEN_PORTRAIT,
+            FEATURE_SCREEN_LANDSCAPE);
+
     @Override
     public boolean hasSystemFeature(String p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#hasSystemFeature(java.lang.String)");
+        return hasSystemFeature(p0, 0);
     }
 
     @Override
     public boolean hasSystemFeature(String p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#hasSystemFeature(java.lang.String,int)");
+        // A desktop window: pointer input reported as touch (Configuration.touchscreen is
+        // finger), both orientations by resizing. No telephony, camera, sensors or other
+        // hardware, and no versioned features.
+        return p1 == 0 && FEATURES.contains(p0);
     }
 
     @Override

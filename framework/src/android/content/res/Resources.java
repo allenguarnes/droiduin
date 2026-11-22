@@ -546,7 +546,27 @@ public class Resources {
         }
     }
     public static android.content.res.Resources getSystem() {
-        throw new droiduin.NotImplemented("android.content.res.Resources#getSystem()");
+        synchronized (Resources.class) {
+            if (sSystem == null) {
+                if (sSystemLoader == null) {
+                    throw new IllegalStateException("no system resources: no app is running");
+                }
+                sSystem = sSystemLoader.get();
+            }
+            return sSystem;
+        }
+    }
+
+    private static Resources sSystem;
+    private static java.util.function.Supplier<Resources> sSystemLoader;
+
+    /** How {@link #getSystem} loads the framework-only resources on first use. */
+    @droiduin.Internal
+    public static void setSystemLoader(java.util.function.Supplier<Resources> loader) {
+        synchronized (Resources.class) {
+            sSystemLoader = loader;
+            sSystem = null;
+        }
     }
     public CharSequence getText(int p0) throws android.content.res.Resources.NotFoundException {
         final TypedValue value = obtainTempTypedValue();

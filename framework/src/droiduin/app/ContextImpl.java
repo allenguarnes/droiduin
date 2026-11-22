@@ -8,8 +8,9 @@ import java.io.File;
 /**
  * The base {@link Context} of an app: package identity, data directories under the app's
  * data dir ({@code ~/.droiduin/data/data/<pkg>/}), main looper and class loader. System
- * services other than the {@code LayoutInflater} are not available yet
- * ({@link #getSystemService} returns null). Resources load lazily on first use and are
+ * services other than the {@code LayoutInflater} and {@code WindowManager} are not available
+ * yet ({@link #getSystemService} returns null). Broadcasts stay in the process
+ * ({@link Broadcasts}). Resources load lazily on first use and are
  * shared by every context of the app. Members without a body here throw
  * {@link droiduin.NotImplemented}.
  */
@@ -26,6 +27,7 @@ public final class ContextImpl extends Context {
     private int mThemeResource;
     private android.content.res.Resources.Theme mTheme;
     private android.view.LayoutInflater mInflater;
+    private android.view.WindowManager mWindowManager;
     /** Resources for an override configuration ({@link #createConfigurationContext}). */
     private android.content.res.Resources mResourcesOverride;
 
@@ -70,6 +72,15 @@ public final class ContextImpl extends Context {
                 }
             }
             return mResources;
+        }
+
+        /** framework-res alone, for {@code Resources.getSystem()}; loaded on each call. */
+        android.content.res.Resources loadSystem() {
+            try {
+                return droiduin.res.AppResources.loadSystem(mFrameworkResPath, mMetrics);
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("loading " + mFrameworkResPath, e);
+            }
         }
 
         /**
@@ -120,6 +131,12 @@ public final class ContextImpl extends Context {
         return new File(new File(mDataDir, "shared_prefs"), name + ".xml");
     }
 
+    /** {@code <external storage>/Android/<kind>/<package>}, as on Android. */
+    private File externalAppDir(String kind) {
+        return new File(android.os.Environment.getExternalStorageDirectory(),
+                "Android/" + kind + "/" + mPackageName);
+    }
+
     /** {@code dir}, created if missing (as Android creates app directories on first use). */
     private static File ensureDir(File dir) {
         if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
@@ -131,12 +148,6 @@ public final class ContextImpl extends Context {
 
     @Override
     public boolean bindService(android.content.Intent p0, android.content.ServiceConnection p1, int p2) {
-    /** {@code <external storage>/Android/<kind>/<package>}, as on Android. */
-    private File externalAppDir(String kind) {
-        return new File(android.os.Environment.getExternalStorageDirectory(),
-                "Android/" + kind + "/" + mPackageName);
-    }
-
         throw new droiduin.NotImplemented("android.content.Context#bindService(android.content.Intent,android.content.ServiceConnection,int)");
     }
 
@@ -426,12 +437,21 @@ public final class ContextImpl extends Context {
             }
             return mInflater;
         }
+        if (WINDOW_SERVICE.equals(name)) {
+            if (mWindowManager == null) {
+                mWindowManager = new droiduin.view.WindowManagerImpl(this);
+            }
+            return mWindowManager;
+        }
         return null;
     }
 
     @Override
     public String getSystemServiceName(Class<?> serviceClass) {
-        return serviceClass == android.view.LayoutInflater.class ? LAYOUT_INFLATER_SERVICE : null;
+        if (serviceClass == android.view.LayoutInflater.class) {
+            return LAYOUT_INFLATER_SERVICE;
+        }
+        return serviceClass == android.view.WindowManager.class ? WINDOW_SERVICE : null;
     }
 
     @Override

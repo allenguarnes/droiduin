@@ -77,7 +77,8 @@ public final class Display {
         p0.setTo(mMetrics);
     }
     public android.view.Display.Mode getMode() {
-        throw new droiduin.NotImplemented("android.view.Display#getMode()");
+        // One mode: the window's current size at the nominal rate.
+        return new Mode(mMetrics.widthPixels, mMetrics.heightPixels, mRefreshRate);
     }
     public String getName() {
         return "Droiduin";
@@ -128,7 +129,7 @@ public final class Display {
         throw new droiduin.NotImplemented("android.view.Display#getSuggestedFrameRate(int)");
     }
     public android.view.Display.Mode[] getSupportedModes() {
-        throw new droiduin.NotImplemented("android.view.Display#getSupportedModes()");
+        return new Mode[] {getMode()};
     }
     public float[] getSupportedRefreshRates() {
         return new float[] {mRefreshRate};
@@ -191,25 +192,36 @@ public final class Display {
     }
     public static final class Mode implements android.os.Parcelable {
         public static final android.os.Parcelable.Creator<android.view.Display.Mode> CREATOR = null;
+        private final int mWidth;
+        private final int mHeight;
+        private final float mRefreshRate;
+
         Mode() {
+            this(0, 0, 0);
+        }
+
+        Mode(int width, int height, float refreshRate) {
+            mWidth = width;
+            mHeight = height;
+            mRefreshRate = refreshRate;
         }
         public int describeContents() {
-            throw new droiduin.NotImplemented("android.view.Display.Mode#describeContents()");
+            return 0;
         }
         public float[] getAlternativeRefreshRates() {
-            throw new droiduin.NotImplemented("android.view.Display.Mode#getAlternativeRefreshRates()");
+            return new float[0];
         }
         public int getModeId() {
-            throw new droiduin.NotImplemented("android.view.Display.Mode#getModeId()");
+            return 1;
         }
         public int getPhysicalHeight() {
-            throw new droiduin.NotImplemented("android.view.Display.Mode#getPhysicalHeight()");
+            return mHeight;
         }
         public int getPhysicalWidth() {
-            throw new droiduin.NotImplemented("android.view.Display.Mode#getPhysicalWidth()");
+            return mWidth;
         }
         public float getRefreshRate() {
-            throw new droiduin.NotImplemented("android.view.Display.Mode#getRefreshRate()");
+            return mRefreshRate;
         }
         public int[] getSupportedHdrTypes() {
             throw new droiduin.NotImplemented("android.view.Display.Mode#getSupportedHdrTypes()");

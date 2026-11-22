@@ -28,6 +28,13 @@ public final class AppResources {
         return new Resources(assets, metrics, config);
     }
 
+    /** framework-res alone ({@code Resources.getSystem()}), configured for {@code metrics}. */
+    public static Resources loadSystem(String frameworkResPath, DisplayMetrics metrics)
+            throws IOException {
+        return new Resources(AssetManager.openApks(frameworkResPath), metrics,
+                configuration(metrics));
+    }
+
     /** The device configuration of a desktop window with {@code metrics}. */
     public static Configuration configuration(DisplayMetrics metrics) {
         Configuration c = new Configuration();

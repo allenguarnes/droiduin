@@ -62,6 +62,13 @@ public final class Launcher {
 
         ContextImpl.SharedResources resources = new ContextImpl.SharedResources(apkPath,
                 System.getProperty("droiduin.framework_res"), defaultMetrics());
+        android.content.res.Resources.setSystemLoader(
+                new java.util.function.Supplier<android.content.res.Resources>() {
+                    @Override
+                    public android.content.res.Resources get() {
+                        return resources.loadSystem();
+                    }
+                });
         // The window comes first: its configure sets the density that inflation uses.
         final boolean headless = "1".equals(System.getProperty("droiduin.headless"))
                 || System.getenv("WAYLAND_DISPLAY") == null;
