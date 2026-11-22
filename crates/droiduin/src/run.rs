@@ -6,6 +6,10 @@
 //! An installed package runs from `data/app/<pkg>/base.apk`; an APK path runs in place
 //! (for development) with its translation cached in the same app dir.
 //!
+//! Intent options after the target (see `launch`) go to the Launcher. A package runs in one
+//! process: when it already runs, its intent is handed to that process and this one exits
+//! before anything else starts.
+//!
 //! Class data sharing: see `cds`.
 //!
 //! The settings (`live_settings`) resolve on their own thread while the VM starts; the

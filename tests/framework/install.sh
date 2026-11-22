@@ -17,11 +17,16 @@
 #     one whose adaptive icons use a <vector> foreground, drawn the same way (not its legacy
 #     PNG). The adaptive one is then upgraded to version 2 with another dex: data kept,
 #     retranslated, the stale CDS archive dropped.
+#     The intents test app: its VIEW filters become MimeType= handlers (myscheme:,
+#     text/plain; https: and image/* reported, not registered; a non-exported activity's
+#     filter left out) with `--view %u`, its static shortcuts desktop actions (the disabled
+#     one left out, an icon rendered like app icons); uninstall removes the shortcut icon.
 #  3. uninstall removes the app dir, desktop entry and icons, and the data dir unless
 #     --keep-data.
 #  4. --version; clear-data empties an installed app's data dir; setup (run from a copy of
 #     the binary with a fake droiduin-hub beside it and the framework at ../framework)
-#     installs both binaries, the framework and the hub's desktop entry into a fresh prefix,
+#     installs both binaries, the framework and the hub's desktop entry (opening APKs with
+#     `--install %f`) into a fresh prefix,
 #     twice (then once more from itself, framework in place), and that prefix's droiduin
 #     installs an app without --framework.
 set -eu
@@ -333,6 +338,48 @@ expect_gone "$icons_app/app.jsa"
 "$droiduin" list | grep -q '^com.example.icons	2.0 (2)	Icon Test$' ||
     fail "list after upgrade: $("$droiduin" list)"
 
+# Handlers and shortcut actions: the intents test app's VIEW filters and static shortcuts.
+sh tests/apks/intents/build.sh > /dev/null
+out=$("$droiduin" install --framework "$fw" tests/apks/intents/build/intents.apk 2>&1) ||
+    fail "install intents: $out"
+echo "$out" | grep -qx 'Opens text/plain x-scheme-handler/myscheme' || fail "handlers: $out"
+echo "$out" | grep -q '^Not registered for https image/\* (web links stay with the browser' ||
+    fail "skipped handlers: $out"
+ientry=$XDG_DATA_HOME/applications/droiduin-com.example.intents.desktop
+irun="env DROIDUIN_ROOT=$DROIDUIN_ROOT $droiduin run com.example.intents"
+want="[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Intents
+Exec=$irun --view %u
+Icon=droiduin-com.example.intents
+StartupWMClass=droiduin-com.example.intents
+Terminal=false
+MimeType=text/plain;x-scheme-handler/myscheme;
+Actions=compose;new-20note;
+
+[Desktop Action compose]
+Name=Compose
+Exec=$irun --shortcut compose
+Icon=droiduin-com.example.intents.shortcut.compose
+
+[Desktop Action new-20note]
+Name=New note
+Exec=$irun --shortcut \"new note\""
+[ "$(cat "$ientry")" = "$want" ] || {
+    printf '%s\n' "$want" > "$work/want-intents.desktop"
+    diff -u "$work/want-intents.desktop" "$ientry" >&2 || true
+    fail "intents desktop entry differs"
+}
+if command -v desktop-file-validate > /dev/null; then
+    desktop-file-validate "$ientry" || fail "desktop-file-validate intents"
+fi
+# The shortcut icon: the pink shape drawable, like app icons.
+probe check "$XDG_DATA_HOME/icons/hicolor/96x96/apps/droiduin-com.example.intents.shortcut.compose.png" \
+    96 center 48 48 '#ffe91e63'
+"$droiduin" uninstall com.example.intents > /dev/null || fail "uninstall intents"
+expect_gone "$ientry" "$XDG_DATA_HOME/icons/hicolor/96x96/apps/droiduin-com.example.intents.shortcut.compose.png"
+
 # --- 3. uninstall ----------------------------------------------------------------------
 "$droiduin" uninstall com.example.calc > /dev/null || fail "uninstall calc"
 expect_gone "$app" "$DROIDUIN_ROOT/data/data/com.example.calc" "$entry"
@@ -374,8 +421,10 @@ for i in 1 2; do
     if [ -d "$fw/fonts" ]; then
         diff -r "$fw/fonts" "$sfw/fonts" > /dev/null || fail "setup $i: fonts"
     fi
-    grep -qx "Exec=env DROIDUIN_ROOT=$DROIDUIN_ROOT $DROIDUIN_ROOT/bin/droiduin-hub" \
+    grep -qx "Exec=env DROIDUIN_ROOT=$DROIDUIN_ROOT $DROIDUIN_ROOT/bin/droiduin-hub --install %f" \
         "$hub_entry" || fail "setup $i: hub entry: $(cat "$hub_entry")"
+    grep -qx 'MimeType=application/vnd.android.package-archive;' "$hub_entry" ||
+        fail "setup $i: hub entry opens no APKs: $(cat "$hub_entry")"
     echo "$out" | grep -q "^Add $DROIDUIN_ROOT/bin to PATH" || fail "setup $i: no PATH hint: $out"
     [ -z "$(find "$DROIDUIN_ROOT" "$XDG_DATA_HOME/applications" -name '*.tmp')" ] ||
         fail "setup $i left temporary files"
