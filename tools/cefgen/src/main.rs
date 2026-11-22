@@ -43,6 +43,7 @@ const HEADERS: &[&str] = &[
 /// Structs bound with their full layout: the ones we implement (handlers, tasks) or call.
 const TYPES: &[&str] = &[
     "cef_app_t",
+    "cef_basetime_t",
     "cef_base_ref_counted_t",
     "cef_browser_host_t",
     "cef_browser_settings_t",
@@ -54,6 +55,7 @@ const TYPES: &[&str] = &[
     "cef_cookie_visitor_t",
     "cef_command_line_t",
     "cef_dev_tools_message_observer_t",
+    "cef_event_flags_t",
     "cef_display_handler_t",
     "cef_frame_t",
     "cef_key_event_t",

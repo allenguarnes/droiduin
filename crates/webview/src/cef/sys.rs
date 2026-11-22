@@ -93,7 +93,12 @@ pub type cef_string_t = cef_string_utf16_t;
 pub type cef_string_list_t = __BindgenOpaqueArray8<[u8; 8usize]>;
 pub type cef_string_map_t = __BindgenOpaqueArray8<[u8; 8usize]>;
 pub type cef_string_multimap_t = __BindgenOpaqueArray8<[u8; 8usize]>;
-pub type cef_basetime_t = __BindgenOpaqueArray8<[u8; 8usize]>;
+#[repr(C)]
+#[derive(Default)]
+pub struct _cef_basetime_t {
+    pub val: i64,
+}
+pub type cef_basetime_t = _cef_basetime_t;
 pub type cef_point_t = __BindgenOpaqueArray<[u32; 2usize]>;
 #[repr(C)]
 #[derive(Default)]
@@ -149,6 +154,49 @@ impl Default for _cef_window_info_t {
 }
 pub type cef_window_info_t = _cef_window_info_t;
 pub type cef_accelerated_paint_info_t = __BindgenOpaqueArray8<[u8; 272usize]>;
+pub const CEF_EVENTFLAG_NONE: cef_event_flags_t = 0;
+pub const CEF_EVENTFLAG_CAPS_LOCK_ON: cef_event_flags_t = 1;
+pub const CEF_EVENTFLAG_SHIFT_DOWN: cef_event_flags_t = 2;
+pub const CEF_EVENTFLAG_CONTROL_DOWN: cef_event_flags_t = 4;
+pub const CEF_EVENTFLAG_ALT_DOWN: cef_event_flags_t = 8;
+pub const CEF_EVENTFLAG_LEFT_MOUSE_BUTTON: cef_event_flags_t = 16;
+pub const CEF_EVENTFLAG_MIDDLE_MOUSE_BUTTON: cef_event_flags_t = 32;
+pub const CEF_EVENTFLAG_RIGHT_MOUSE_BUTTON: cef_event_flags_t = 64;
+pub const CEF_EVENTFLAG_COMMAND_DOWN: cef_event_flags_t = 128;
+pub const CEF_EVENTFLAG_NUM_LOCK_ON: cef_event_flags_t = 256;
+pub const CEF_EVENTFLAG_IS_KEY_PAD: cef_event_flags_t = 512;
+pub const CEF_EVENTFLAG_IS_LEFT: cef_event_flags_t = 1024;
+pub const CEF_EVENTFLAG_IS_RIGHT: cef_event_flags_t = 2048;
+pub const CEF_EVENTFLAG_ALTGR_DOWN: cef_event_flags_t = 4096;
+pub const CEF_EVENTFLAG_IS_REPEAT: cef_event_flags_t = 8192;
+pub const CEF_EVENTFLAG_PRECISION_SCROLLING_DELTA: cef_event_flags_t = 16384;
+pub const CEF_EVENTFLAG_SCROLL_BY_PAGE: cef_event_flags_t = 32768;
+pub const CEF_EVENTFLAG_BACK_MOUSE_BUTTON: cef_event_flags_t = 65536;
+pub const CEF_EVENTFLAG_FORWARD_MOUSE_BUTTON: cef_event_flags_t = 131072;
+pub const CEF_EVENTFLAG_TOUCH_ACCESSIBILITY: cef_event_flags_t = 262144;
+pub const CEF_EVENTFLAG_FROM_TOUCH: cef_event_flags_t = 524288;
+pub const CEF_EVENTFLAG_RELATIVE_MOTION: cef_event_flags_t = 1048576;
+pub const CEF_EVENTFLAG_FN_DOWN: cef_event_flags_t = 2097152;
+pub const CEF_EVENTFLAG_SYMBOL_DOWN: cef_event_flags_t = 4194304;
+pub const CEF_EVENTFLAG_SCROLL_LOCK_ON: cef_event_flags_t = 8388608;
+pub const EVENTFLAG_NONE: cef_event_flags_t = 0;
+pub const EVENTFLAG_CAPS_LOCK_ON: cef_event_flags_t = 1;
+pub const EVENTFLAG_SHIFT_DOWN: cef_event_flags_t = 2;
+pub const EVENTFLAG_CONTROL_DOWN: cef_event_flags_t = 4;
+pub const EVENTFLAG_ALT_DOWN: cef_event_flags_t = 8;
+pub const EVENTFLAG_LEFT_MOUSE_BUTTON: cef_event_flags_t = 16;
+pub const EVENTFLAG_MIDDLE_MOUSE_BUTTON: cef_event_flags_t = 32;
+pub const EVENTFLAG_RIGHT_MOUSE_BUTTON: cef_event_flags_t = 64;
+pub const EVENTFLAG_COMMAND_DOWN: cef_event_flags_t = 128;
+pub const EVENTFLAG_NUM_LOCK_ON: cef_event_flags_t = 256;
+pub const EVENTFLAG_IS_KEY_PAD: cef_event_flags_t = 512;
+pub const EVENTFLAG_IS_LEFT: cef_event_flags_t = 1024;
+pub const EVENTFLAG_IS_RIGHT: cef_event_flags_t = 2048;
+pub const EVENTFLAG_ALTGR_DOWN: cef_event_flags_t = 4096;
+pub const EVENTFLAG_IS_REPEAT: cef_event_flags_t = 8192;
+pub const EVENTFLAG_PRECISION_SCROLLING_DELTA: cef_event_flags_t = 16384;
+pub const EVENTFLAG_SCROLL_BY_PAGE: cef_event_flags_t = 32768;
+pub type cef_event_flags_t = ::std::os::raw::c_uint;
 pub const CEF_KEY_EVENT_RAWKEYDOWN: cef_key_event_type_t = 0;
 pub const CEF_KEY_EVENT_KEYDOWN: cef_key_event_type_t = 1;
 pub const CEF_KEY_EVENT_KEYUP: cef_key_event_type_t = 2;

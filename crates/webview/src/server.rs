@@ -1,0 +1,230 @@
+//! The helper's end of the connection to its app: sending events, the reader thread that
+//! turns requests into work on CEF's UI thread, replies the app owes us (override decisions,
+//! assets), and the views by id. When the app closes the socket, every browser closes and the
+//! message loop quits.
+
+use std::{
+    collections::HashMap,
+    os::{fd::BorrowedFd, unix::net::UnixStream},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+
+use webview::{
+    channel::{self, Receiver},
+    protocol::{Event, Request},
+};
+
+use crate::{
+    browser::View,
+    cef::{self, TID_UI},
+    cookies,
+};
+
+/// How long a page's navigation waits for the app's `shouldOverrideUrlLoading`.
+const OVERRIDE_TIMEOUT: Duration = Duration::from_secs(10);
+
+type Reply = Box<dyn FnOnce(Request) + Send>;
+
+pub struct Helper {
+    socket: UnixStream,
+    out: Mutex<Vec<u8>>,
+    views: Mutex<HashMap<u32, Arc<View>>>,
+    replies: Mutex<HashMap<u32, Reply>>,
+    next_id: AtomicU32,
+    closing: AtomicBool,
+}
+
+static HELPER: OnceLock<Helper> = OnceLock::new();
+
+pub fn helper() -> &'static Helper {
+    HELPER.get().expect("the helper is connected")
+}
+
+/// Sets up the connection over `socket` (before CEF starts calling us). Requests are read
+/// once [`listen`] is called.
+pub fn connect(socket: UnixStream) -> std::io::Result<(&'static Helper, Receiver)> {
+    let writer = socket.try_clone()?;
+    let helper = HELPER.get_or_init(|| Helper {
+        socket: writer,
+        out: Mutex::new(Vec::with_capacity(4096)),
+        views: Mutex::new(HashMap::new()),
+        replies: Mutex::new(HashMap::new()),
+        next_id: AtomicU32::new(1),
+        closing: AtomicBool::new(false),
+    });
+    Ok((helper, Receiver::new(socket)))
+}
+
+/// Starts reading requests (CEF is initialized).
+pub fn listen(rx: Receiver) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("webview-reader".into())
+        .spawn(move || read_loop(rx))?;
+    Ok(())
+}
+
+impl Helper {
+    pub fn send(&self, event: &Event) {
+        self.send_with(event, None);
+    }
+
+    pub fn send_fd(&self, event: &Event, fd: BorrowedFd<'_>) {
+        self.send_with(event, Some(fd));
+    }
+
+    fn send_with(&self, event: &Event, fd: Option<BorrowedFd<'_>>) {
+        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        out.clear();
+        event.encode(&mut out);
+        // A failed send means the app is gone; the reader sees the socket close and quits.
+        if let Err(e) = channel::send(&self.socket, &out, fd)
+            && !self.closing.load(Ordering::Relaxed)
+        {
+            eprintln!("webview: sending to the app failed: {e}");
+        }
+    }
+
+    /// Registers `on_reply` for the app's answer to a message with the returned id.
+    pub fn expect_reply(&self, on_reply: Reply) -> u32 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.replies.lock().unwrap().insert(id, on_reply);
+        id
+    }
+
+    /// Asks the app whether to cancel a navigation (`ShouldOverride`, its id filled in here)
+    /// and waits for the answer; proceeds if none comes in time.
+    pub fn ask_override(&self, mut event: Event) -> bool {
+        let (tx, rx) = mpsc::channel();
+        let id = self.expect_reply(Box::new(move |reply| {
+            if let Request::OverrideReply { cancel, .. } = reply {
+                _ = tx.send(cancel);
+            }
+        }));
+        if let Event::ShouldOverride { id: slot, .. } = &mut event {
+            *slot = id;
+        }
+        self.send(&event);
+        let cancel = rx.recv_timeout(OVERRIDE_TIMEOUT).unwrap_or(false);
+        self.replies.lock().unwrap().remove(&id);
+        cancel
+    }
+
+    fn view(&self, id: u32) -> Option<Arc<View>> {
+        self.views.lock().unwrap().get(&id).cloned()
+    }
+
+    /// The browser of view `id` closed (UI thread).
+    pub fn closed(&self, id: u32) {
+        let mut views = self.views.lock().unwrap();
+        views.remove(&id);
+        if self.closing.load(Ordering::Relaxed) && views.is_empty() {
+            // SAFETY: on the UI thread, inside the message loop.
+            unsafe { cef::lib().cef_quit_message_loop() };
+        }
+    }
+
+    /// The app is gone: close every browser, then quit the message loop (UI thread).
+    fn shut_down(&self) {
+        self.closing.store(true, Ordering::Relaxed);
+        let views: Vec<Arc<View>> = self.views.lock().unwrap().values().cloned().collect();
+        if views.is_empty() {
+            // SAFETY: on the UI thread, inside the message loop.
+            unsafe { cef::lib().cef_quit_message_loop() };
+        }
+        for view in views {
+            view.handle(Request::Close { view: view.id });
+        }
+    }
+}
+
+fn read_loop(mut rx: Receiver) {
+    loop {
+        let request = match rx.recv(Request::decode) {
+            Ok(Some(r)) => r,
+            Ok(None) => break,
+            Err(e) => {
+                eprintln!("webview: bad message from the app: {e}");
+                break;
+            }
+        };
+        let helper = helper();
+        match request {
+            // Replies and acknowledgements don't need the UI thread (which may be waiting
+            // for them).
+            Request::OverrideReply { id, .. } | Request::AssetReply { id, .. } => {
+                let reply = helper.replies.lock().unwrap().remove(&id);
+                if let Some(reply) = reply {
+                    reply(request);
+                }
+            }
+            Request::FrameAck { view } => {
+                if let Some(view) = helper.view(view) {
+                    view.ack();
+                }
+            }
+            request => {
+                cef::post(TID_UI, move || on_ui(request));
+            }
+        }
+    }
+    // Quit even if the browsers never finish closing.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(5));
+        std::process::exit(0);
+    });
+    if !cef::post(TID_UI, || helper().shut_down()) {
+        std::process::exit(0);
+    }
+}
+
+fn on_ui(request: Request) {
+    let helper = helper();
+    match request {
+        Request::Create {
+            view,
+            width,
+            height,
+            scale,
+            settings,
+        } => {
+            let created = View::create(view, width, height, scale, settings);
+            helper.views.lock().unwrap().insert(view, created);
+        }
+        Request::SetCookie { url, value } => cookies::set(&url, &value),
+        Request::GetCookies { id, url } => cookies::get(id, &url),
+        Request::RemoveAllCookies {} => cookies::remove_all(),
+        Request::FlushCookies {} => cookies::flush(),
+        request => {
+            let id = match &request {
+                Request::Resize { view, .. }
+                | Request::Close { view }
+                | Request::LoadUrl { view, .. }
+                | Request::LoadData { view, .. }
+                | Request::Navigate { view, .. }
+                | Request::Evaluate { view, .. }
+                | Request::Configure { view, .. }
+                | Request::Mouse { view, .. }
+                | Request::Key { view, .. }
+                | Request::Focus { view, .. } => *view,
+                _ => return,
+            };
+            match helper.view(id) {
+                Some(view) => view.handle(request),
+                None => {
+                    if let Request::Evaluate { view, id, .. } = request {
+                        helper.send(&Event::JsResult {
+                            view,
+                            id,
+                            json: "null".into(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+}

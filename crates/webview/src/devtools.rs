@@ -1,0 +1,179 @@
+//! The DevTools protocol messages the helper sends to a browser (through CEF's
+//! `send_dev_tools_message`, in the browser process, so no renderer-side code is needed):
+//! `Runtime.evaluate` for `evaluateJavascript`, and `Emulation` overrides for settings that
+//! change after creation. Plus the little JSON this takes: string escaping, and finding the
+//! evaluated value in a method result.
+
+/// `Runtime.evaluate` of `script`, returning its value as JSON.
+pub fn evaluate(id: i32, script: &str) -> String {
+    let mut out = format!(
+        "{{\"id\":{id},\"method\":\"Runtime.evaluate\",\"params\":{{\"returnByValue\":true,\"expression\":"
+    );
+    quote(script, &mut out);
+    out.push_str("}}");
+    out
+}
+
+pub fn set_script_execution_disabled(id: i32, disabled: bool) -> String {
+    format!(
+        "{{\"id\":{id},\"method\":\"Emulation.setScriptExecutionDisabled\",\"params\":{{\"value\":{disabled}}}}}"
+    )
+}
+
+pub fn set_user_agent(id: i32, user_agent: &str) -> String {
+    let mut out = format!(
+        "{{\"id\":{id},\"method\":\"Emulation.setUserAgentOverride\",\"params\":{{\"userAgent\":"
+    );
+    quote(user_agent, &mut out);
+    out.push_str("}}");
+    out
+}
+
+/// Appends `s` as a JSON string.
+fn quote(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// The value of a `Runtime.evaluate` result (`{"result":{"type":..,"value":..}}`) as JSON
+/// text, as `evaluateJavascript` reports it: `null` for `undefined`, an exception, or a value
+/// that has no JSON form.
+pub fn evaluated_value(result: &str) -> String {
+    let b = result.as_bytes();
+    let value = (|| {
+        if field(b, 0, "exceptionDetails").is_some() {
+            return None;
+        }
+        let inner = field(b, 0, "result")?;
+        let (start, end) = field(b, inner.0, "value")?;
+        Some(result[start..end].to_owned())
+    })();
+    value.unwrap_or_else(|| "null".to_owned())
+}
+
+/// The span of member `name`'s value in the object starting at `at`.
+fn field(b: &[u8], at: usize, name: &str) -> Option<(usize, usize)> {
+    let mut i = ws(b, at);
+    if b.get(i) != Some(&b'{') {
+        return None;
+    }
+    i += 1;
+    loop {
+        i = ws(b, i);
+        match b.get(i)? {
+            b'}' => return None,
+            b',' => i += 1,
+            b'"' => {
+                let key_end = skip(b, i)?;
+                let key = &b[i + 1..key_end - 1];
+                i = ws(b, key_end);
+                if b.get(i) != Some(&b':') {
+                    return None;
+                }
+                let start = ws(b, i + 1);
+                let end = skip(b, start)?;
+                if key == name.as_bytes() {
+                    return Some((start, end));
+                }
+                i = end;
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn ws(b: &[u8], mut i: usize) -> usize {
+    while matches!(b.get(i), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+        i += 1;
+    }
+    i
+}
+
+/// The end of the JSON value starting at `i`.
+fn skip(b: &[u8], i: usize) -> Option<usize> {
+    match *b.get(i)? {
+        b'"' => {
+            let mut j = i + 1;
+            loop {
+                match *b.get(j)? {
+                    b'\\' => j += 2,
+                    b'"' => return Some(j + 1),
+                    _ => j += 1,
+                }
+            }
+        }
+        open @ (b'{' | b'[') => {
+            let close = if open == b'{' { b'}' } else { b']' };
+            let mut j = i + 1;
+            loop {
+                j = ws(b, j);
+                match *b.get(j)? {
+                    c if c == close => return Some(j + 1),
+                    b',' | b':' => j += 1,
+                    _ => j = skip(b, j)?,
+                }
+            }
+        }
+        _ => {
+            let mut j = i;
+            while matches!(b.get(j), Some(c) if !matches!(c, b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t'))
+            {
+                j += 1;
+            }
+            (j > i).then_some(j)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evaluate_quotes_the_script() {
+        assert_eq!(
+            evaluate(3, "a(\"x\")\n"),
+            r#"{"id":3,"method":"Runtime.evaluate","params":{"returnByValue":true,"expression":"a(\"x\")\n"}}"#
+        );
+    }
+
+    #[test]
+    fn finds_the_evaluated_value() {
+        assert_eq!(
+            evaluated_value(r#"{"result":{"type":"number","value":2,"description":"2"}}"#),
+            "2"
+        );
+        assert_eq!(
+            evaluated_value(r#"{"result": {"type":"string", "value":"a\"}b"}}"#),
+            r#""a\"}b""#
+        );
+        assert_eq!(
+            evaluated_value(r#"{"result":{"type":"object","value":{"k":[1,{"x":null}]}}}"#),
+            r#"{"k":[1,{"x":null}]}"#
+        );
+        assert_eq!(
+            evaluated_value(r#"{"result":{"type":"undefined"}}"#),
+            "null"
+        );
+        assert_eq!(
+            evaluated_value(
+                r#"{"result":{"type":"object","subtype":"error"},"exceptionDetails":{"text":"x"}}"#
+            ),
+            "null"
+        );
+        assert_eq!(evaluated_value("garbage"), "null");
+    }
+}

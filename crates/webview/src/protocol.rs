@@ -209,15 +209,14 @@ pub mod meta {
 messages! {
     /// App to helper.
     Request {
-        /// A new browser, `width` x `height` px, showing `about:blank`.
+        /// A new browser, `width` x `height` px, showing nothing until a load.
         1 Create { view: u32, width: u32, height: u32, scale: f32, settings: Settings },
         2 Resize { view: u32, width: u32, height: u32, scale: f32 },
         3 Close { view: u32 },
         4 LoadUrl { view: u32, url: String },
         /// Shows `data` as a document of type `mime` (charset `encoding`, empty for the
-        /// default) at `base_url` (empty: a `data:` URL), with `history_url` as its history
-        /// entry (empty: the base URL).
-        5 LoadData { view: u32, data: Vec<u8>, mime: String, encoding: String, base_url: String, history_url: String },
+        /// default) at `base_url`. (Without a base URL the app loads a `data:` URL instead.)
+        5 LoadData { view: u32, data: Vec<u8>, mime: String, encoding: String, base_url: String },
         /// One of [`nav`].
         6 Navigate { view: u32, op: u8 },
         /// Runs `script` in the main frame; answered by [`Event::JsResult`] with the same `id`.
@@ -314,7 +313,6 @@ mod tests {
                 mime: "text/html".into(),
                 encoding: String::new(),
                 base_url: "https://x/".into(),
-                history_url: String::new(),
             },
             Request::Mouse {
                 view: 3,
