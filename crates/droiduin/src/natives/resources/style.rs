@@ -424,7 +424,7 @@ pub(crate) fn apply_style(
     let mut n_indices = 0;
     for (ii, (&attr, row)) in attrs
         .iter()
-        .zip(out_values.chunks_exact_mut(STYLE_NUM_ENTRIES))
+        .zip(out_values.as_chunks_mut::<STYLE_NUM_ENTRIES>().0.iter_mut())
         .enumerate()
     {
         let mut v = Selected::NULL;
@@ -481,7 +481,7 @@ pub(crate) fn retrieve_attributes(
     let mut n_indices = 0;
     for (ii, (&attr, row)) in attrs
         .iter()
-        .zip(out_values.chunks_exact_mut(STYLE_NUM_ENTRIES))
+        .zip(out_values.as_chunks_mut::<STYLE_NUM_ENTRIES>().0.iter_mut())
         .enumerate()
     {
         let mut v = Selected::NULL;
@@ -585,10 +585,7 @@ mod tests {
     }
 
     fn rows(values: &[i32]) -> Vec<[i32; STYLE_NUM_ENTRIES]> {
-        values
-            .chunks_exact(STYLE_NUM_ENTRIES)
-            .map(|r| r.try_into().unwrap())
-            .collect()
+        values.as_chunks::<STYLE_NUM_ENTRIES>().0.to_vec()
     }
 
     #[test]
@@ -859,7 +856,10 @@ mod tests {
     fn timing() {
         let start = std::time::Instant::now();
         let Some(assets) = assets() else { return };
-        eprintln!("Assets::open: {:.2} ms", start.elapsed().as_secs_f64() * 1e3);
+        eprintln!(
+            "Assets::open: {:.2} ms",
+            start.elapsed().as_secs_f64() * 1e3
+        );
         let tables = assets.tables();
         let mut theme = material_light(&tables);
         let x = open_layout(

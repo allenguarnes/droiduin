@@ -400,7 +400,9 @@ impl Parser<'_> {
         let bytes = n.checked_mul(2).ok_or_else(|| err("insns_size overflow"))?;
         let insns: Vec<u16> = r
             .bytes(bytes)?
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         let mut tries = Vec::with_capacity(tries_size as usize);

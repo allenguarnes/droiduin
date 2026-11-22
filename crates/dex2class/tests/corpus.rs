@@ -161,7 +161,7 @@ fn d8_jar_corpus() {
 /// Error groups, most frequent first, each with one full example.
 fn print_groups(groups: HashMap<String, (usize, String)>) {
     let mut g: Vec<_> = groups.into_iter().collect();
-    g.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+    g.sort_by_key(|e| std::cmp::Reverse(e.1.0));
     for (k, (n, example)) in g.iter().take(20) {
         eprintln!("{n:6}  {k}\n        e.g. {example}");
     }

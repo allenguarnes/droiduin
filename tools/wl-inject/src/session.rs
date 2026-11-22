@@ -445,7 +445,7 @@ impl Session {
                 y
             };
             let row = &raw[src_y * stride as usize..][..width as usize * 4];
-            for px in row.chunks_exact(4) {
+            for px in row.as_chunks::<4>().0 {
                 rgb.extend_from_slice(&[px[r], px[1], px[b]]);
             }
         }

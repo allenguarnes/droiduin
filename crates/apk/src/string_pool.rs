@@ -250,8 +250,12 @@ impl<'a> PoolStr<'a> {
             PoolStr::Utf8(s) => (s, &[][..]),
             PoolStr::Utf16(w) => ("", w),
         };
-        s.encode_utf16()
-            .chain(w.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])))
+        s.encode_utf16().chain(
+            w.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes([c[0], c[1]])),
+        )
     }
 
     /// Characters; unpaired surrogates become U+FFFD.

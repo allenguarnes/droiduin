@@ -78,12 +78,12 @@ fn mix(h: u64, w: u64) -> u64 {
 
 fn hash_bytes(b: &[u8]) -> u64 {
     let mut h = mix(0, b.len() as u64);
-    let mut chunks = b.chunks_exact(8);
-    for c in &mut chunks {
-        h = mix(h, u64::from_le_bytes(c.try_into().unwrap()));
+    let (chunks, rest) = b.as_chunks::<8>();
+    for c in chunks {
+        h = mix(h, u64::from_le_bytes(*c));
     }
     let mut tail = [0u8; 8];
-    tail[..chunks.remainder().len()].copy_from_slice(chunks.remainder());
+    tail[..rest.len()].copy_from_slice(rest);
     mix(h, u64::from_le_bytes(tail))
 }
 

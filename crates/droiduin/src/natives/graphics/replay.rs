@@ -461,7 +461,9 @@ impl Replayer {
                 self.units.clear();
                 self.units.extend(
                     units
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|c| u16::from_le_bytes([c[0], c[1]])),
                 );
                 if arg >= SLOTS || self.defined & (1 << arg) == 0 || !(0..=5).contains(&bidi) {
