@@ -66,6 +66,8 @@ pub enum Step {
     ExpectClipboard(String, u64),
     /// Whether an idle inhibitor holds back an idle timeout of the ms (`on`), or not.
     ExpectIdleInhibit(bool, u64),
+    /// Whether later screenshots and pixel checks include the cursor (`on`); off at start.
+    Cursor(bool),
 }
 
 /// A parsed step and the 1-based line it came from (for error messages).
@@ -176,6 +178,14 @@ fn parse_step(w: &[String]) -> Result<Step, String> {
                 _ => return Err("expect-idle-inhibit: on or off".into()),
             };
             (1, 2, Step::ExpectIdleInhibit(on, ms(1, Some(500))?))
+        }
+        "cursor" => {
+            let on = match args.first().map(String::as_str) {
+                Some("on") => true,
+                Some("off") => false,
+                _ => return Err("cursor: on or off".into()),
+            };
+            (1, 1, Step::Cursor(on))
         }
         "resize" => (2, 2, Step::Resize(n(0)?, n(1)?)),
         "scale" => (
@@ -352,6 +362,7 @@ mod tests {
             one("expect-idle-inhibit off"),
             Step::ExpectIdleInhibit(false, 500)
         ));
+        assert!(matches!(one("cursor on"), Step::Cursor(true)));
         assert!(parse("  # comment").unwrap().is_empty());
     }
 
@@ -374,6 +385,8 @@ mod tests {
             "expect-clipboard x y",
             "expect-idle-inhibit",
             "expect-idle-inhibit maybe",
+            "cursor",
+            "cursor yes",
         ] {
             assert!(parse(bad).is_err(), "accepted: {bad}");
         }

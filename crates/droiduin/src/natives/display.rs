@@ -20,7 +20,7 @@ use std::{cell::RefCell, ffi::c_void, os::fd::AsRawFd};
 
 use jni::{
     JNIEnv, NativeMethod,
-    objects::{GlobalRef, JClass, JObject, JStaticMethodID, JString, JValue},
+    objects::{GlobalRef, JClass, JIntArray, JObject, JStaticMethodID, JString, JValue},
     signature::{Primitive, ReturnType},
     sys::{jboolean, jint, jintArray, jlong, jvalue},
 };
@@ -453,6 +453,12 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "(IIIIIIIIIIIIIIII)I",
                 create_popup as *mut c_void,
             ),
+            native("nSetCursor", "(I)V", set_cursor as *mut c_void),
+            native(
+                "nSetCursorImage",
+                "(I[IIIII)V",
+                set_cursor_image as *mut c_void,
+            ),
             native("nReposition", "(IIIIIIIIIII)Z", reposition as *mut c_void),
             native("nResize", "(III)Z", resize as *mut c_void),
             native("nDestroy", "(I)V", destroy as *mut c_void),
@@ -689,10 +695,53 @@ extern "system" fn create_popup(
     let place = placement(ax, ay, aw, ah, anchor, gravity, ox, oy, width, height);
     let insets = [il, it, ir, ib].map(|v| v.max(0) as u32);
     with_display(|d| {
-        d.create_popup(parent as u32, &place, flags & 1 != 0, flags & 2 == 0, insets)
-            .map(|id| id as jint)
+        d.create_popup(
+            parent as u32,
+            &place,
+            flags & 1 != 0,
+            flags & 2 == 0,
+            insets,
+        )
+        .map(|id| id as jint)
     })
     .unwrap_or(-1)
+}
+
+/// Shows `PointerIcon` type `t` as the pointer's cursor.
+extern "system" fn set_cursor(_: JNIEnv, _: JClass, t: jint) {
+    with_display(|d| {
+        d.set_cursor_type(t);
+        Ok(())
+    });
+}
+
+/// Shows a bitmap cursor: `width` x `height` ARGB colors in window `id`'s px, hot spot
+/// `hot_x`, `hot_y`.
+#[allow(clippy::too_many_arguments)] // JNI: one parameter per Java argument
+extern "system" fn set_cursor_image(
+    env: JNIEnv,
+    _: JClass,
+    id: jint,
+    argb: JIntArray,
+    width: jint,
+    height: jint,
+    hot_x: jint,
+    hot_y: jint,
+) {
+    let len = env.get_array_length(&argb).unwrap_or(0).max(0) as usize;
+    let mut pixels = vec![0; len];
+    if env.get_int_array_region(&argb, 0, &mut pixels).is_err() {
+        return;
+    }
+    with_display(|d| {
+        d.set_cursor_image(
+            id as u32,
+            &pixels,
+            width.max(0) as u32,
+            height.max(0) as u32,
+            (hot_x.max(0) as u32, hot_y.max(0) as u32),
+        )
+    });
 }
 
 #[allow(clippy::too_many_arguments)] // JNI: one parameter per Java argument

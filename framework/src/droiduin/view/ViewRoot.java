@@ -88,8 +88,6 @@ public final class ViewRoot implements ViewParent {
     /** The app opted in to {@code OnBackInvokedCallback}s for this window; null until asked. */
     private Boolean mBackCallbacksOnly;
     private ArrayList<View> mLayoutRequesters;
-    /** The last resolved pointer icon ({@link #setPointerIcon}); null for the default. */
-    private android.view.PointerIcon mPointerIcon;
     /** The window keeps the screen on, as last told to the sink. */
     private boolean mKeepScreenOn;
     /** A view's keep-screen-on or visibility, or the window flags, changed since. */
@@ -602,15 +600,11 @@ public final class ViewRoot implements ViewParent {
     }
 
     /**
-     * Stores the pointer shape the views under the hovering pointer asked for (AOSP
-     * ViewRootImpl updatePointerIcon); null means the default arrow. Hook for the display's
-     * cursor: nothing shows it yet; the
-     * display should map {@link android.view.PointerIcon#getType()} to a
-     * {@code wp_cursor_shape_v1} shape (TYPE_HAND to pointer, TYPE_TEXT to text, ...) and a
-     * TYPE_CUSTOM bitmap to a cursor surface.
+     * Shows the pointer shape the views under the hovering pointer asked for as the cursor
+     * (AOSP ViewRootImpl updatePointerIcon); null means the default arrow.
      */
     private void setPointerIcon(android.view.PointerIcon icon) {
-        mPointerIcon = icon;
+        droiduin.display.Cursor.show(this, icon);
     }
 
     /**

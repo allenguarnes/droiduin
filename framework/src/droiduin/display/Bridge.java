@@ -97,6 +97,20 @@ final class Bridge {
                 insets.right, insets.bottom), window);
     }
 
+    /** Shows {@code PointerIcon} type {@code type} as the cursor. */
+    static void setCursor(int type) {
+        nSetCursor(type);
+    }
+
+    /**
+     * Shows a {@code width} x {@code height} ARGB image in window {@code window}'s px as the
+     * cursor, with its hot spot at {@code hotX}, {@code hotY}.
+     */
+    static void setCursorImage(int window, int[] argb, int width, int height, int hotX,
+            int hotY) {
+        nSetCursorImage(window, argb, width, height, hotX, hotY);
+    }
+
     /** Moves or resizes a popup; {@code place} as for {@link #createPopup}. */
     static boolean reposition(int id, int[] place, int width, int height) {
         return nReposition(id, place[0], place[1], place[2], place[3], place[4], place[5],
@@ -345,6 +359,11 @@ final class Bridge {
             int anchorWidth, int anchorHeight, int anchor, int gravity, int offsetX, int offsetY,
             int width, int height, int flags, int insetLeft, int insetTop, int insetRight,
             int insetBottom);
+
+    private static native void nSetCursor(int type);
+
+    private static native void nSetCursorImage(int window, int[] argb, int width, int height,
+            int hotX, int hotY);
 
     private static native boolean nReposition(int id, int anchorX, int anchorY,
             int anchorWidth, int anchorHeight, int anchor, int gravity, int offsetX, int offsetY,

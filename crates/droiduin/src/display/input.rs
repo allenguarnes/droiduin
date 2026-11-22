@@ -7,7 +7,7 @@
 use smithay_client_toolkit::seat::{
     Capability, SeatHandler, SeatState,
     keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers, RepeatInfo},
-    pointer::{AxisScroll, PointerEvent, PointerEventKind, PointerHandler},
+    pointer::{AxisScroll, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec},
     touch::TouchHandler,
 };
 use wayland_client::{
@@ -73,12 +73,15 @@ fn steps(a: &AxisScroll) -> i32 {
 impl PointerHandler for State {
     fn pointer_frame(
         &mut self,
-        _: &Connection,
+        conn: &Connection,
         _: &QueueHandle<Self>,
         _: &WlPointer,
         events: &[PointerEvent],
     ) {
         for e in events {
+            if let PointerEventKind::Enter { .. } = e.kind {
+                self.apply_cursor(conn);
+            }
             let Some(window) = self.window_of(&e.surface) else {
                 continue;
             };
@@ -288,7 +291,17 @@ impl SeatHandler for State {
                 self.keyboard = self.seat.get_keyboard(qh, &seat, None).ok();
             }
             Capability::Pointer if self.pointer.is_none() => {
-                self.pointer = self.seat.get_pointer(qh, &seat).ok();
+                let surface = self.compositor.create_surface(qh);
+                self.pointer = self
+                    .seat
+                    .get_pointer_with_theme::<_, ()>(
+                        qh,
+                        &seat,
+                        self.shm.wl_shm(),
+                        surface,
+                        ThemeSpec::System,
+                    )
+                    .ok();
             }
             Capability::Touch if self.touch.is_none() => {
                 self.touch = self.seat.get_touch(qh, &seat).ok();
@@ -306,7 +319,7 @@ impl SeatHandler for State {
     ) {
         match capability {
             Capability::Keyboard => self.keyboard.take().map(|k| k.release()),
-            Capability::Pointer => self.pointer.take().map(|p| p.release()),
+            Capability::Pointer => self.pointer.take().map(drop),
             Capability::Touch => self.touch.take().map(|t| t.release()),
             _ => None,
         };

@@ -8,12 +8,15 @@
 # third clicks links (ClickableSpan, autoLink URL), a fourth checks OnBackInvokedCallbacks, a
 # fifth selects non-editable selectable text with the mouse and keys and copies it (and
 # checks requestFocusFromTouch leaving touch mode), a sixth checks that screen wake locks and
-# keep-screen-on put a Wayland idle inhibitor on the window (and partial wake locks don't),
-# and a seventh (headless) feeds an EditText input method edits.
+# keep-screen-on put a Wayland idle inhibitor on the window (and partial wake locks don't), a
+# seventh sets the cursor from views' pointer icons, and an eighth (headless) feeds an
+# EditText input method edits.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
 export DROIDUIN_HOST=none
+# Desktop entries of installs stay under target/, never in the user's app menu.
+export XDG_DATA_HOME="$PWD/target/framework-tests/xdg"
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/interactive/build.sh > /dev/null
@@ -301,6 +304,36 @@ if [ "$created" != 3 ] || [ "$destroyed" != 3 ]; then
     grep -v '\[INFO\]' "$alog" >&2
     exit 1
 fi
+# Pointer icons: hovering rows of 100 px with a hand Button, a 16x16 magenta bitmap icon (hot
+# spot at its top-left: cage draws it right of and below the pointer when screenshots include
+# the cursor) and TYPE_NULL, then the empty space below (the arrow), sets the seat's cursor,
+# which the display layer logs. cage has no wp_cursor_shape_v1, so the shapes come from the
+# XCursor theme; the mapping to shapes is unit-tested in display/cursor.rs.
+plog=$root/cursor.log
+cat > "$root/cursor-steps" <<'EOF'
+wait-log "^I/Window: First frame on screen" 30000
+cursor on
+move 300 50
+wait-log "^I/droiduin: cursor pointer$"
+move 300 150
+wait-log "^I/droiduin: cursor image hot=0,0$"
+wait 200
+expect-pixel 305 155 #ff00ff 4
+move 300 250
+wait-log "^I/droiduin: cursor hidden$"
+move 300 600
+wait-log "^I/droiduin: cursor default$"
+key Escape
+wait-exit 10000
+EOF
+target/debug/wl-inject --log "$plog" --script "$root/cursor-steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dinteractive.cursor=1 \
+    tests/apks/interactive/build/interactive.apk || {
+    echo "FAIL: cursor phase failed; app log:" >&2
+    grep -v '\[INFO\]' "$plog" >&2 || true
+    exit 1
+}
 # Input methods: cage offers no zwp_text_input_v3, so the app (headless) feeds its focused
 # EditText the edits the display layer hands over after converting the protocol's events
 # (byte offsets to UTF-16 is unit-tested in display/text_input.rs): preedit as underlined

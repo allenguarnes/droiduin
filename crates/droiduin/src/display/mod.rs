@@ -37,9 +37,11 @@
 //! Toplevels request server-side decorations (`zxdg_decoration_manager_v1`, through sctk),
 //! and draw none themselves when the compositor refuses. Focus requests go through
 //! xdg-activation (`activation`); output modes for Android's `Display` come from `output`.
+//! The pointer's cursor (shapes, theme, bitmap icons) is in `cursor`.
 
 mod activation;
 mod clipboard;
+mod cursor;
 pub mod demo;
 mod event;
 mod idle;
@@ -79,7 +81,11 @@ use smithay_client_toolkit::{
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
-    seat::{SeatState, keyboard::Modifiers},
+    seat::{
+        SeatState,
+        keyboard::Modifiers,
+        pointer::{CursorIcon, ThemedPointer},
+    },
     shell::{
         WaylandSurface,
         xdg::{
@@ -94,8 +100,7 @@ use wayland_client::{
     backend::WaylandError,
     globals::registry_queue_init,
     protocol::{
-        wl_keyboard, wl_output, wl_pointer, wl_subcompositor::WlSubcompositor,
-        wl_surface::WlSurface, wl_touch,
+        wl_keyboard, wl_output, wl_subcompositor::WlSubcompositor, wl_surface::WlSurface, wl_touch,
     },
 };
 
@@ -141,7 +146,11 @@ struct State {
     windows: Vec<Option<Win>>,
     events: VecDeque<Event>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
-    pointer: Option<wl_pointer::WlPointer>,
+    /// With its cursor surface, or cursor-shape device (`cursor`).
+    pointer: Option<ThemedPointer>,
+    /// What the cursor shows; set again on every pointer enter.
+    cursor: cursor::Cursor,
+    custom_cursor: Option<cursor::CustomCursor>,
     touch: Option<wl_touch::WlTouch>,
     key_focus: Option<WindowId>,
     modifiers: Modifiers,
@@ -223,6 +232,8 @@ impl Display {
             events: VecDeque::with_capacity(64),
             keyboard: None,
             pointer: None,
+            cursor: cursor::Cursor::Icon(CursorIcon::Default),
+            custom_cursor: None,
             touch: None,
             key_focus: None,
             modifiers: Modifiers::default(),
