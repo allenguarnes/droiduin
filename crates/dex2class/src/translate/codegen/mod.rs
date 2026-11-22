@@ -16,8 +16,8 @@
 //!   enter through a trampoline after the body that stores or pops the
 //!   exception, then jumps to the handler instruction, so a handler that is also
 //!   a branch target sees an empty stack. See [`exceptions`].
-//! - **Size:** a straight-line method over the JVM's 64 KB code limit is split
-//!   into chained parts ([`split`]).
+//! - **Size:** a method over the JVM's 64 KB code limit is split into chained
+//!   parts where no control flow crosses ([`split`]).
 //! - **Frames** ([`frames`]) are registered after the whole method is emitted, at
 //!   every instruction the type checker needs one: branch and switch targets,
 //!   code after an unconditional transfer, handler instructions, trampolines.
@@ -75,16 +75,14 @@ pub(crate) fn method_code(
     };
     // Over 32 KB, a conditional branch may widen to `goto_w`, whose fallthrough
     // then needs a frame. Rare, so only then rebuild with one after every branch.
-    // Over 64 KB, a straight-line method is split into parts.
+    // Over 64 KB, the method is split into parts.
     let mut layout = None;
     match body.emit(cf, buf, false, None, &mut layout) {
         Err((_, e)) if e.0.contains("widened to goto_w") => {
             body.emit(cf, buf, true, None, &mut layout)
         }
         Err((at, e)) if e.0.contains(split::TOO_LONG) => match layout {
-            Some(layout) if split::straight_line(&insns, &code.tries) => {
-                split::emit_parts(&body, cf, buf, &layout)
-            }
+            Some(layout) => split::emit_parts(&body, cf, buf, &layout),
             _ => Err((at, e)),
         },
         r => r,

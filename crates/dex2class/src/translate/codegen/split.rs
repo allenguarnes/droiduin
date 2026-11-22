@@ -1,8 +1,10 @@
 //! Methods over the JVM's 64 KB code limit (JVMS §4.7.3 `code_length`), which dex does
 //! not have: big static initializers that build constant tables or `fill-array-data`.
 //!
-//! A straight-line method (no branches, switches or try blocks) is split at instruction
-//! boundaries into parts. The first part stays the method; each part ends by calling the
+//! The method is split into parts at instruction boundaries no control flow crosses: no
+//! branch, switch or try block reaches across, and the boundary is no branch target or
+//! handler ([`cuttable`]). The JVM operand stack is empty between dex instructions, so only
+//! locals are live there. The first part stays the method; each part ends by calling the
 //! next, a static synthetic method `<name>$d2c<k>`, and returning its result. The call
 //! passes every JVM local slot of the boundary's frame as an argument in slot order, so
 //! the next part's parameters land in the same slots and it is emitted with the whole
@@ -29,16 +31,56 @@ pub(super) const TOO_LONG: &str = "exceeds 65535 bytes";
 /// JVM limit on a static method's parameter slots (JVMS §4.3.3).
 const MAX_PARAM_SLOTS: usize = 255;
 
-/// Whether the method of `insns` and `tries` can be split: no control flow between parts.
-pub(super) fn straight_line(insns: &[(Addr, Insn)], tries: &[Try]) -> bool {
-    use Insn::*;
-    tries.is_empty()
-        && !insns.iter().any(|(_, i)| {
-            matches!(
-                i,
-                Goto { .. } | If { .. } | IfZ { .. } | PackedSwitch { .. } | SparseSwitch { .. }
-            )
-        })
+/// Per instruction index `m`: whether a part can start at `m` as far as control flow goes.
+/// No branch, switch or try block spans the boundary before `m` (a try also not ending
+/// there: its JVM range would end at `m`'s label), and `m` is no branch target or handler,
+/// so it is entered only by falling through from `m - 1`.
+fn cuttable(insns: &[(Addr, Insn)], tries: &[Try]) -> Vec<bool> {
+    let n = insns.len();
+    let at = |a: Addr| insns.partition_point(|(x, _)| *x < a);
+    // `spans[m]`: edges `(lo, hi)` with `lo < m <= hi`, as a difference array.
+    let mut spans = vec![0i32; n + 2];
+    let mut ok = vec![true; n];
+    let mut edge = |i: usize, j: usize, ok: &mut [bool]| {
+        if let Some(t) = ok.get_mut(j) {
+            *t = false;
+        }
+        spans[i.min(j) + 1] += 1;
+        spans[i.max(j) + 1] -= 1;
+    };
+    for (i, (_, insn)) in insns.iter().enumerate() {
+        match insn {
+            Insn::Goto { target } | Insn::If { target, .. } | Insn::IfZ { target, .. } => {
+                edge(i, at(*target), &mut ok)
+            }
+            Insn::PackedSwitch { targets, .. } => {
+                for t in targets {
+                    edge(i, at(*t), &mut ok);
+                }
+            }
+            Insn::SparseSwitch { cases, .. } => {
+                for (_, t) in cases {
+                    edge(i, at(*t), &mut ok);
+                }
+            }
+            _ => {}
+        }
+    }
+    for t in tries {
+        let (a, b) = (at(t.start), at(t.end));
+        let handlers = t.catches.iter().map(|c| c.1).chain(t.catch_all);
+        for h in handlers {
+            let h = at(h);
+            edge(a, b.max(h), &mut ok);
+            edge(a.min(h), h, &mut ok);
+        }
+    }
+    let mut open = 0;
+    for (m, o) in ok.iter_mut().enumerate() {
+        open += spans[m];
+        *o &= open == 0;
+    }
+    ok
 }
 
 /// One part of a split method.
@@ -121,13 +163,20 @@ pub(super) fn emit_parts(
     let base = dex.str(mref.name).trim_matches(['<', '>']).to_owned();
     let ret = dex.type_desc(dex.protos[mref.proto as usize].return_type);
     let interface = body.def.access & access::INTERFACE != 0;
+    let cuttable = cuttable(body.insns, &body.code.tries);
     let mut bounds = vec![0, n];
     // The part to split next: at first the whole method.
     let mut failed = 0;
     loop {
         let (a, b) = (bounds[failed], bounds[failed + 1]);
-        let Some(m) = boundary(body, layout, buf, a, b) else {
-            return Err((None, Error(format!("code {TOO_LONG} and cannot be split"))));
+        let Some(m) = boundary(body, layout, buf, &cuttable, a, b) else {
+            let at = body.insns[a].0;
+            let why = format!(
+                "code {TOO_LONG} and cannot be split: no boundary from {at:#06x} on can start a \
+                 part (each is spanned by a branch or try block, holds an uninitialized \
+                 object, or has over {MAX_PARAM_SLOTS} local slots)"
+            );
+            return Err((None, Error(why)));
         };
         bounds.insert(failed + 1, m);
 
@@ -205,11 +254,19 @@ fn part_desc(args: &[VType], ret: &str) -> String {
 }
 
 /// The instruction in `a + 1..b` nearest the middle by address that can start a part.
-fn boundary(body: &Body, layout: &Locals, buf: &mut FrameBuf, a: usize, b: usize) -> Option<usize> {
+/// `cuttable` is [`cuttable`] of the method.
+fn boundary(
+    body: &Body,
+    layout: &Locals,
+    buf: &mut FrameBuf,
+    cuttable: &[bool],
+    a: usize,
+    b: usize,
+) -> Option<usize> {
     let insns = body.insns;
     let (lo, hi) = (insns[a].0, insns[b - 1].0);
     let mid = lo + (hi - lo) / 2;
-    let mut candidates: Vec<usize> = (a + 1..b).collect();
+    let mut candidates: Vec<usize> = (a + 1..b).filter(|&i| cuttable[i]).collect();
     candidates.sort_by_key(|&i| insns[i].0.abs_diff(mid));
     candidates
         .into_iter()
