@@ -43,38 +43,6 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/widget/Space.java                   frameworks/base core/java/android/widget/Space.java
   framework/src/android/view/ViewTreeObserver.java          frameworks/base core/java/android/view/ViewTreeObserver.java
   framework/src/android/text/{TextPaint,Layout,StaticLayout,BoringLayout}.java   frameworks/base core/java/android/text/
-
-Fonts fetched at build time by framework/fonts/build.sh (not committed) are AOSP's
-Roboto (Apache-2.0, external/roboto-fonts) and Droid Sans Mono (Apache-2.0,
-frameworks/base/data/fonts); their NOTICE files are fetched alongside them and must
-ship with any distribution that includes the fonts.
-  framework/src/android/util/PathParser.java                frameworks/base core/java/android/util/PathParser.java (+ libs/hwui PathParser.cpp, VectorDrawableUtils.cpp)
-  framework/src/android/graphics/drawable/VectorDrawable.java  frameworks/base graphics/.../VectorDrawable.java (+ libs/hwui VectorDrawable.cpp, GradientColor.java)
-  framework/src/android/graphics/drawable/{AnimatedVectorDrawable,Animatable2}.java  frameworks/base graphics/java/android/graphics/drawable/
-  framework/src/android/animation/*.java                    frameworks/base core/java/android/animation/
-  framework/src/android/view/animation/*.java               frameworks/base core/java/android/view/animation/
-  framework/src/android/util/{Property,FloatProperty,IntProperty,ReflectiveProperty}.java  frameworks/base core/java/android/util/
-  framework/src/android/view/ViewPropertyAnimator.java      frameworks/base core/java/android/view/ViewPropertyAnimator.java
-  framework/src/android/graphics/PathMeasure.java           frameworks/base graphics/java/android/graphics/PathMeasure.java
-  framework/src/android/graphics/drawable/{AnimatedStateListDrawable,AnimationDrawable,TransitionDrawable}.java  frameworks/base graphics/java/android/graphics/drawable/
-  framework/src/android/graphics/drawable/RippleDrawable.java  also RippleForeground, RippleBackground, RippleComponent (same directory)
-  framework/src/android/text/{Editable,Selection,Spannable,SpannableString,SpannableStringBuilder,SpannableStringInternal,SpannedString,TextUtils}.java  frameworks/base core/java/android/text/
-  framework/src/android/util/{ArrayMap,ArraySet,ContainerHelpers,LongArray,LongSparseArray,MapCollections,SparseArray,SparseBooleanArray,SparseIntArray,SparseLongArray}.java  frameworks/base core/java/android/util/
-  framework/src/android/view/{GestureDetector,VelocityTracker}.java  frameworks/base core/java/android/view/ (VelocityTracker from libs/input VelocityTracker.cpp)
-  framework/src/android/widget/{EdgeEffect,EditText,HorizontalScrollView,ImageButton,ImageView,OverScroller,ScrollView,TableLayout,TableRow}.java  frameworks/base core/java/android/widget/
-  framework/src/android/content/res/{Configuration,ConstantState}.java  frameworks/base core/java/android/content/res/
-  framework/src/android/database/{Observable,DataSetObservable}.java  frameworks/base core/java/android/database/
-  framework/src/com/android/internal/util/GrowingArrayUtils.java  frameworks/base core/java/com/android/internal/util/
-  framework/src/android/graphics/drawable/{VectorDrawableNodes,VectorGradient}.java  split out of VectorDrawable.java (same AOSP sources; VectorGradient from content/res/GradientColor.java)
-
-This product includes software derived from Material Color Utilities
-(https://github.com/material-foundation/material-color-utilities), licensed under the
-Apache License, Version 2.0:
-
-  crates/settings/src/palette/{hct,solver,mod}.rs   (mod.rs also follows AOSP frameworks/libs/systemui monet ColorScheme/TonalPalette)
-  crates/settings/src/palette/{contrast,dynamic,roles}.rs   Material Color Utilities as shipped in AOSP external/libmonet, plus
-                                                            AOSP frameworks/libs/systemui monet DynamicColors/CustomDynamicColors and
-                                                            ThemeOverlayController (android-15.0.0_r36)
   framework/src/android/content/IntentFilter.java           frameworks/base core/java/android/content/IntentFilter.java
   framework/src/android/os/Parcel.java                      frameworks/base core/java/android/os/Parcel.java
   framework/src/android/os/PatternMatcher.java              frameworks/base core/java/android/os/PatternMatcher.java
@@ -139,6 +107,38 @@ Apache License, Version 2.0:
   framework/src/android/widget/AbsoluteLayout.java          frameworks/base core/java/android/widget/AbsoluteLayout.java
   framework/src/android/webkit/{WebViewClient,WebChromeClient}.java  frameworks/base core/java/android/webkit/
   framework/src/android/webkit/MimeTypeMap.java             frameworks/base core/java/android/webkit/MimeTypeMap.java (getFileExtensionFromUrl)
+  framework/src/android/util/PathParser.java                frameworks/base core/java/android/util/PathParser.java (+ libs/hwui PathParser.cpp, VectorDrawableUtils.cpp)
+  framework/src/android/graphics/drawable/VectorDrawable.java  frameworks/base graphics/.../VectorDrawable.java (+ libs/hwui VectorDrawable.cpp, GradientColor.java)
+  framework/src/android/graphics/drawable/{AnimatedVectorDrawable,Animatable2}.java  frameworks/base graphics/java/android/graphics/drawable/
+  framework/src/android/animation/*.java                    frameworks/base core/java/android/animation/
+  framework/src/android/view/animation/*.java               frameworks/base core/java/android/view/animation/
+  framework/src/android/util/{Property,FloatProperty,IntProperty,ReflectiveProperty}.java  frameworks/base core/java/android/util/
+  framework/src/android/view/ViewPropertyAnimator.java      frameworks/base core/java/android/view/ViewPropertyAnimator.java
+  framework/src/android/graphics/PathMeasure.java           frameworks/base graphics/java/android/graphics/PathMeasure.java
+  framework/src/android/graphics/drawable/{AnimatedStateListDrawable,AnimationDrawable,TransitionDrawable}.java  frameworks/base graphics/java/android/graphics/drawable/
+  framework/src/android/graphics/drawable/RippleDrawable.java  also RippleForeground, RippleBackground, RippleComponent (same directory)
+  framework/src/android/text/{Editable,Selection,Spannable,SpannableString,SpannableStringBuilder,SpannableStringInternal,SpannedString,TextUtils}.java  frameworks/base core/java/android/text/
+  framework/src/android/util/{ArrayMap,ArraySet,ContainerHelpers,LongArray,LongSparseArray,MapCollections,SparseArray,SparseBooleanArray,SparseIntArray,SparseLongArray}.java  frameworks/base core/java/android/util/
+  framework/src/android/view/{GestureDetector,VelocityTracker}.java  frameworks/base core/java/android/view/ (VelocityTracker from libs/input VelocityTracker.cpp)
+  framework/src/android/widget/{EdgeEffect,EditText,HorizontalScrollView,ImageButton,ImageView,OverScroller,ScrollView,TableLayout,TableRow}.java  frameworks/base core/java/android/widget/
+  framework/src/android/content/res/{Configuration,ConstantState}.java  frameworks/base core/java/android/content/res/
+  framework/src/android/database/{Observable,DataSetObservable}.java  frameworks/base core/java/android/database/
+  framework/src/com/android/internal/util/GrowingArrayUtils.java  frameworks/base core/java/com/android/internal/util/
+  framework/src/android/graphics/drawable/{VectorDrawableNodes,VectorGradient}.java  split out of VectorDrawable.java (same AOSP sources; VectorGradient from content/res/GradientColor.java)
+
+Fonts fetched at build time by framework/fonts/build.sh (not committed) are AOSP's
+Roboto (Apache-2.0, external/roboto-fonts) and Droid Sans Mono (Apache-2.0,
+frameworks/base/data/fonts); their NOTICE files are fetched alongside them and must
+ship with any distribution that includes the fonts.
+
+This product includes software derived from Material Color Utilities
+(https://github.com/material-foundation/material-color-utilities), licensed under the
+Apache License, Version 2.0:
+
+  crates/settings/src/palette/{hct,solver,mod}.rs   (mod.rs also follows AOSP frameworks/libs/systemui monet ColorScheme/TonalPalette)
+  crates/settings/src/palette/{contrast,dynamic,roles}.rs   Material Color Utilities as shipped in AOSP external/libmonet, plus
+                                                            AOSP frameworks/libs/systemui monet DynamicColors/CustomDynamicColors and
+                                                            ThemeOverlayController (android-15.0.0_r36)
 
 This product includes Rust bindings generated from the Chromium Embedded Framework
 (CEF) C API headers (https://bitbucket.org/chromiumembedded/cef), Copyright (c)
