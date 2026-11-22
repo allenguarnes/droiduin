@@ -557,6 +557,25 @@ public class MainActivity extends Activity {
                 + seat.isVirtual() + " x=" + seat.getMotionRange(android.view.MotionEvent.AXIS_X,
                         android.view.InputDevice.SOURCE_MOUSE).getMin() + " synthesized="
                 + key.getDevice().isVirtual() + " none=" + android.view.InputDevice.getDevice(7));
+        android.hardware.input.InputManager im = (android.hardware.input.InputManager)
+                getSystemService(INPUT_SERVICE);
+        android.hardware.input.InputManager.InputDeviceListener listener =
+                new android.hardware.input.InputManager.InputDeviceListener() {
+                    @Override
+                    public void onInputDeviceAdded(int id) {}
+
+                    @Override
+                    public void onInputDeviceChanged(int id) {}
+
+                    @Override
+                    public void onInputDeviceRemoved(int id) {}
+                };
+        im.registerInputDeviceListener(listener, null);
+        im.unregisterInputDeviceListener(listener);
+        Log.d(TAG, "input manager same=" + (im == getSystemService(
+                android.hardware.input.InputManager.class)) + " ids="
+                + java.util.Arrays.toString(im.getInputDeviceIds()) + " seat="
+                + (im.getInputDevice(0) == seat) + " none=" + im.getInputDevice(7));
     }
 
     /** A HandlerThread runs posted work on its own looper and ends on quitSafely(). */
