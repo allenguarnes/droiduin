@@ -110,6 +110,12 @@ pub fn run(args: &[String]) -> Result<()> {
         cds::archive_opts(base.as_ref(), jdk_base, &archive, headless, &framework)?;
     // Wall-clock launch time, for the framework's time-to-first-frame log.
     opts.push(format!("-Ddroiduin.launch_ms={}", launched.as_millis()));
+    // The app's native library directory (ApplicationInfo.nativeLibraryDir), where
+    // droiduin.runtime.ProcessLauncher runs bionic executables through exec-native.
+    opts.push(format!(
+        "-Ddroiduin.native_lib_dir={}",
+        data_dir.join("lib").display()
+    ));
     opts.extend(vm_args.opts);
     let t0 = Instant::now();
     let vm = app_vm(&framework, vm_args.lib.as_deref(), opts)?;

@@ -4,6 +4,9 @@
 //! - **Native library loads** (`System.loadLibrary`/`load`, `Runtime.loadLibrary`/`load`)
 //!   call `NativeLoader`, which loads Android (bionic) libraries with the runtime's own ELF
 //!   loader; HotSpot's would `dlopen` them.
+//! - **Process starts** (`ProcessBuilder.start`, every `Runtime.exec`) call
+//!   `ProcessLauncher`, which runs a bionic executable from the app's native library
+//!   directory through `droiduin exec-native`, and anything else unchanged.
 //! - **Hidden-API bypass libraries** call `HiddenApiBypass`, which reports success and
 //!   reflects with the plain JDK: there are no hidden-API restrictions to lift, and the
 //!   libraries' own code writes ART object offsets through `sun.misc.Unsafe`, which on
@@ -37,7 +40,9 @@ pub(super) fn call(kind: InvokeKind, owner: &str, name: &str, desc: &str) -> Opt
             native_load(owner, name, desc, false).or_else(|| bypass(owner, name, desc))
         }
         InvokeKind::Virtual => match owner {
-            "java/lang/Runtime" => native_load(owner, name, desc, true),
+            "java/lang/Runtime" => native_load(owner, name, desc, true)
+                .or_else(|| table(PROCESS_LAUNCHER, RUNTIME_EXEC, name, desc)),
+            "java/lang/ProcessBuilder" => table(PROCESS_LAUNCHER, PROCESS_BUILDER, name, desc),
             _ => None,
         },
         _ => None,
@@ -54,6 +59,8 @@ pub(crate) fn is_bypass_class(internal_name: &str) -> bool {
 
 /// The class that loads native libraries for apps.
 const NATIVE_LOADER: &str = "droiduin/runtime/NativeLoader";
+/// The class that starts processes for apps.
+const PROCESS_LAUNCHER: &str = "droiduin/runtime/ProcessLauncher";
 /// The stand-in for hidden-API bypass libraries.
 const BYPASS: &str = "droiduin/runtime/HiddenApiBypass";
 
@@ -75,6 +82,51 @@ fn native_load(owner: &str, name: &str, desc: &str, runtime: bool) -> Option<Red
 
 /// `(name, call-site descriptor, stand-in descriptor)` of redirected methods.
 type Table = &'static [(&'static str, &'static str, &'static str)];
+
+const PROCESS_BUILDER: Table = &[(
+    "start",
+    "()Ljava/lang/Process;",
+    "(Ljava/lang/ProcessBuilder;)Ljava/lang/Process;",
+)];
+
+const RUNTIME_EXEC: Table = &[
+    (
+        "exec",
+        "(Ljava/lang/String;)Ljava/lang/Process;",
+        "(Ljava/lang/Runtime;Ljava/lang/String;)Ljava/lang/Process;",
+    ),
+    (
+        "exec",
+        "(Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/Process;",
+        "(Ljava/lang/Runtime;Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/Process;",
+    ),
+    (
+        "exec",
+        "(Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;",
+        "(Ljava/lang/Runtime;Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;",
+    ),
+    (
+        "exec",
+        "([Ljava/lang/String;)Ljava/lang/Process;",
+        "(Ljava/lang/Runtime;[Ljava/lang/String;)Ljava/lang/Process;",
+    ),
+    (
+        "exec",
+        "([Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/Process;",
+        "(Ljava/lang/Runtime;[Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/Process;",
+    ),
+    (
+        "exec",
+        "([Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;",
+        "(Ljava/lang/Runtime;[Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;",
+    ),
+];
+
+fn table(owner: &'static str, t: Table, name: &str, desc: &str) -> Option<Redirect> {
+    t.iter()
+        .find(|(n, d, _)| *n == name && *d == desc)
+        .map(|&(_, _, desc)| Redirect { owner, desc })
+}
 
 /// Known hidden-API bypass library classes and their public API, as `(name, library
 /// descriptor, stand-in descriptor)`.
@@ -210,6 +262,47 @@ mod tests {
         );
         assert_eq!(call(v, "java/lang/System", "load", d), None);
         assert_eq!(call(s, "Foo", "load", d), None);
+    }
+
+    #[test]
+    fn process_starts_take_the_receiver_first() {
+        let v = InvokeKind::Virtual;
+        assert_eq!(
+            call(
+                v,
+                "java/lang/ProcessBuilder",
+                "start",
+                "()Ljava/lang/Process;"
+            ),
+            to(
+                PROCESS_LAUNCHER,
+                "(Ljava/lang/ProcessBuilder;)Ljava/lang/Process;"
+            )
+        );
+        let exec = call(
+            v,
+            "java/lang/Runtime",
+            "exec",
+            "([Ljava/lang/String;)Ljava/lang/Process;",
+        );
+        assert_eq!(
+            exec,
+            to(
+                PROCESS_LAUNCHER,
+                "(Ljava/lang/Runtime;[Ljava/lang/String;)Ljava/lang/Process;"
+            )
+        );
+        assert_eq!(exec.unwrap().return_desc(), "Ljava/lang/Process;");
+        // ProcessBuilder.command() and the like stay.
+        assert_eq!(
+            call(
+                v,
+                "java/lang/ProcessBuilder",
+                "command",
+                "()Ljava/util/List;"
+            ),
+            None
+        );
     }
 
     #[test]
