@@ -36,7 +36,25 @@ public class MainActivity extends Activity {
         xml();
         formatter();
         dateFormat();
+        urlQuery();
         finish();
+    }
+
+    // ---- UrlQuerySanitizer ----
+
+    private void urlQuery() {
+        android.net.UrlQuerySanitizer q =
+                new android.net.UrlQuerySanitizer("http://h/p?a=1+2&b=%3Cb%3E&c=x%20y&a=3#f");
+        StringBuilder sb = new StringBuilder("urlQuery");
+        sb.append(" a=").append(q.getValue("a")).append(" b=").append(q.getValue("b"))
+                .append(" c=").append(q.getValue("c")).append(" d=").append(q.getValue("d"))
+                .append(" n=").append(q.getParameterList().size());
+        android.net.UrlQuerySanitizer strict = new android.net.UrlQuerySanitizer();
+        strict.registerParameter("k", android.net.UrlQuerySanitizer.getUrlLegal());
+        strict.parseQuery("k=a%22b&skip=1");
+        sb.append(" k=").append(strict.getValue("k")).append(" skip=").append(strict.hasParameter("skip"))
+                .append(" unescape=").append(strict.unescape("a%20b+c%zz%41"));
+        Log.d(TAG, sb.toString());
     }
 
     // ---- SAX through XmlPull ----
