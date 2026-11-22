@@ -108,6 +108,8 @@ public class MainActivity extends Activity {
         settingsIntents();
         ringtones();
         storage();
+        HiddenApis.log(this);
+        accessibilityServices();
         keyboardShortcuts();
         inputMethod();
         fileObserver();
@@ -1053,6 +1055,38 @@ public class MainActivity extends Activity {
         sb.append(" silent=").append(android.media.RingtoneManager.getActualDefaultRingtoneUri(
                 this, android.media.RingtoneManager.TYPE_RINGTONE));
         Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * No assistive technology listens: no enabled services. An info built by the app keeps
+     * its fields through a Parcel; the AOSP string helpers.
+     */
+    private void accessibilityServices() {
+        android.view.accessibility.AccessibilityManager am =
+                getSystemService(android.view.accessibility.AccessibilityManager.class);
+        android.accessibilityservice.AccessibilityServiceInfo info =
+                new android.accessibilityservice.AccessibilityServiceInfo();
+        info.feedbackType = android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_SPOKEN
+                | android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_HAPTIC;
+        info.notificationTimeout = 100;
+        info.packageNames = new String[] {getPackageName()};
+        info.setInteractiveUiTimeoutMillis(7);
+        android.os.Parcel parcel = android.os.Parcel.obtain();
+        info.writeToParcel(parcel, 0);
+        parcel.setDataPosition(0);
+        android.accessibilityservice.AccessibilityServiceInfo copy =
+                android.accessibilityservice.AccessibilityServiceInfo.CREATOR.createFromParcel(parcel);
+        parcel.recycle();
+        Log.d(TAG, "a11yServices enabled=" + am.getEnabledAccessibilityServiceList(
+                android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK).size()
+                + " feedback=" + android.accessibilityservice.AccessibilityServiceInfo
+                        .feedbackTypeToString(copy.feedbackType)
+                + " timeout=" + copy.notificationTimeout + "," + copy.getInteractiveUiTimeoutMillis()
+                + " packages=" + java.util.Arrays.toString(copy.packageNames)
+                + " flag=" + android.accessibilityservice.AccessibilityServiceInfo.flagToString(
+                        android.accessibilityservice.AccessibilityServiceInfo
+                                .FLAG_REQUEST_TOUCH_EXPLORATION_MODE)
+                + " id=" + copy.getId());
     }
 
     /** One primary volume: the emulated external storage, always mounted. */

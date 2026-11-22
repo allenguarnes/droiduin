@@ -3,9 +3,13 @@
 //! over the mapping. The JDK's `ZipFile` path costs a Java central-directory parse, a
 //! stream, a `byte[]` and a copy into the VM per class; this one maps once and copies
 //! nothing (the VM reads the bytes only for the CDS checksum when the class is archived).
+//! The same name index answers the loader's resource lookups (`nativeHas`), so the jar is
+//! never opened a second time for `getResource`.
 //!
 //! Handles are `Box<ClassJar>` pointers. Translated jars are stored, not deflated; a
-//! deflated entry (an older jar) is inflated once and kept until the jar is closed.
+//! deflated entry (an older jar) is inflated once and kept until the jar is closed. Names
+//! are looked up raw (UTF-8, as the translator writes them): the zip crate's decoded lookup
+//! scans every entry on a miss, and class probes miss often.
 
 use std::ffi::c_void;
 use std::fs::File;
@@ -14,7 +18,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 
 use jni::objects::{JClass, JString};
-use jni::sys::{jlong, jobject};
+use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jlong, jobject};
 use jni::{JNIEnv, NativeMethod};
 use zip::{CompressionMethod, ZipArchive};
 
@@ -48,7 +52,17 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 fn_ptr: close as *mut c_void,
             },
         ],
-    )
+    )?;
+    // Separately: a framework.jar from before resource lookups went through here lacks it.
+    let has = NativeMethod {
+        name: "nativeHas".into(),
+        sig: "(JLjava/lang/String;)Z".into(),
+        fn_ptr: has as *mut c_void,
+    };
+    match env.register_native_methods(CLASS_JAR, &[has]) {
+        Err(jni::errors::Error::JavaException) => env.exception_clear(),
+        r => r,
+    }
 }
 
 struct ClassJar {
@@ -77,10 +91,25 @@ impl ClassJar {
         })
     }
 
+    /// Whether the jar has entry `name`, or, for a name ending in `/`, a directory of that
+    /// name (an entry of its own or the parent of one).
+    fn has(&self, name: &str) -> bool {
+        let zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
+        if zip.archive.index_for_name_raw(name.as_bytes()).is_some() {
+            return true;
+        }
+        // Directory lookups are rare (classpath scanners); a scan of the names is fine.
+        name.ends_with('/')
+            && zip
+                .archive
+                .file_names_raw()
+                .any(|n| n.starts_with(name.as_bytes()))
+    }
+
     /// The bytes of entry `name`, borrowed from the mapping or the inflated entries.
     fn find(&self, name: &str) -> Option<(*const u8, usize)> {
         let mut zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
-        let i = zip.archive.index_for_name(name)?;
+        let i = zip.archive.index_for_name_raw(name.as_bytes())?;
         let stored = {
             let raw = zip.archive.by_index_raw(i).ok()?;
             match (raw.compression(), raw.data_start()) {
@@ -119,7 +148,7 @@ extern "system" fn open<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, path: JString<'l
     }
 }
 
-/// A direct buffer over entry `name` (`a/b/C.class`), or null if there is none. Valid
+/// A direct buffer over entry `name` (`a/b/C.class`, or any resource), or null if there is none. Valid
 /// until `nativeClose`.
 extern "system" fn find<'l>(
     mut env: JNIEnv<'l>,
@@ -140,6 +169,25 @@ extern "system" fn find<'l>(
     unsafe { env.new_direct_byte_buffer(data.cast_mut(), len) }
         .map(|b| b.into_raw())
         .unwrap_or(ptr::null_mut())
+}
+
+/// Whether the jar has entry (or directory) `name`.
+extern "system" fn has<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    handle: jlong,
+    name: JString<'l>,
+) -> jboolean {
+    // SAFETY: `handle` came from `open` and Java calls `close` only after its last `has`.
+    let jar = unsafe { &*(handle as *const ClassJar) };
+    let Ok(name) = env.get_string(&name) else {
+        return JNI_FALSE;
+    };
+    if jar.has(&String::from(name)) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
 }
 
 extern "system" fn close<'l>(_: JNIEnv<'l>, _: JClass<'l>, handle: jlong) {

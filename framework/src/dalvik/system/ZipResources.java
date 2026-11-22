@@ -4,12 +4,14 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.ref.Reference;
 import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.net.URLConnection;
 import java.net.URLStreamHandler;
+import java.nio.ByteBuffer;
 import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.zip.ZipEntry;
@@ -17,9 +19,10 @@ import java.util.zip.ZipFile;
 
 /**
  * The Java resources of one zip (jar or APK) on a class loader's path, as
- * {@code jar:<zip>!/<entry>} URLs. Entries are read straight from the zip through a name
- * index built on the first lookup; nothing is extracted, and signed zips are not verified
- * (the JDK's jar: handler would).
+ * {@code jar:<zip>!/<entry>} URLs. Entries are read straight from the zip; nothing is
+ * extracted, and signed zips are not verified (the JDK's jar: handler would). The translated
+ * jar is served from its {@link ClassJar} mapping and name index (no second open); other zips
+ * through a {@link ZipFile} and a name index built on the first lookup.
  */
 final class ZipResources {
     private final File mFile;
@@ -27,15 +30,27 @@ final class ZipResources {
     /** Leaves out an APK's code, manifest and Android resources. */
     private final boolean mJavaOnly;
     private final URLStreamHandler mHandler = new Handler();
+    /** The mapped jar serving every lookup, or null to go through {@link #mZip}. */
+    private final ClassJar mJar;
     /** Opened with {@link #mIndex} on the first lookup. */
     private ZipFile mZip;
     /** Served entry names, plus their parent directories ({@code "migrations/"}). */
     private HashSet<String> mIndex;
 
     ZipResources(File file, boolean javaOnly) {
+        this(file, javaOnly, null);
+    }
+
+    /** The resources of a translated jar, from its mapping; every entry is served. */
+    ZipResources(File file, ClassJar jar) {
+        this(file, false, jar);
+    }
+
+    private ZipResources(File file, boolean javaOnly, ClassJar jar) {
         mFile = file;
         mUri = file.getAbsoluteFile().toURI().toString();
         mJavaOnly = javaOnly;
+        mJar = jar;
     }
 
     File file() {
@@ -44,7 +59,7 @@ final class ZipResources {
 
     /** {@code name}'s URL in the zip, or null. */
     URL find(String name) {
-        if (!index().contains(name)) {
+        if (mJar != null ? !mJar.has(name) : !index().contains(name)) {
             return null;
         }
         try {
@@ -104,6 +119,9 @@ final class ZipResources {
             } catch (URISyntaxException e) {
                 throw new IOException(url.toString(), e);
             }
+            if (mJar != null) {
+                return new JarEntryConnection(url, name);
+            }
             return new URLConnection(url) {
                 private ZipEntry mEntry;
 
@@ -134,6 +152,93 @@ final class ZipResources {
                     }
                 }
             };
+        }
+    }
+
+    /** An entry of the mapped jar, read from its buffer (a directory has none). */
+    private final class JarEntryConnection extends URLConnection {
+        private final String mName;
+        private ByteBuffer mBytes;
+
+        JarEntryConnection(URL url, String name) {
+            super(url);
+            mName = name;
+        }
+
+        @Override
+        public void connect() throws IOException {
+            if (mBytes == null) {
+                mBytes = mJar.entry(mName);
+                if (mBytes == null) {
+                    throw new FileNotFoundException(url.toString());
+                }
+            }
+        }
+
+        @Override
+        public InputStream getInputStream() throws IOException {
+            connect();
+            return new BufferStream(mJar, mBytes.duplicate());
+        }
+
+        @Override
+        public long getContentLengthLong() {
+            try {
+                connect();
+                return mBytes.remaining();
+            } catch (IOException e) {
+                return -1;
+            }
+        }
+    }
+
+    /** Reads a buffer over the jar's mapping, keeping the jar (and so the mapping) alive. */
+    private static final class BufferStream extends InputStream {
+        private final ClassJar mJar;
+        private final ByteBuffer mBuffer;
+
+        BufferStream(ClassJar jar, ByteBuffer buffer) {
+            mJar = jar;
+            mBuffer = buffer;
+        }
+
+        @Override
+        public int read() {
+            try {
+                return mBuffer.hasRemaining() ? mBuffer.get() & 0xff : -1;
+            } finally {
+                Reference.reachabilityFence(mJar);
+            }
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) {
+            java.util.Objects.checkFromIndexSize(off, len, b.length);
+            try {
+                if (len == 0) {
+                    return 0;
+                }
+                if (!mBuffer.hasRemaining()) {
+                    return -1;
+                }
+                int n = Math.min(len, mBuffer.remaining());
+                mBuffer.get(b, off, n);
+                return n;
+            } finally {
+                Reference.reachabilityFence(mJar);
+            }
+        }
+
+        @Override
+        public long skip(long n) {
+            int skipped = (int) Math.max(0, Math.min(n, mBuffer.remaining()));
+            mBuffer.position(mBuffer.position() + skipped);
+            return skipped;
+        }
+
+        @Override
+        public int available() {
+            return mBuffer.remaining();
         }
     }
 }

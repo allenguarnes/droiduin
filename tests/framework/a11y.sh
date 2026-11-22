@@ -6,7 +6,9 @@
 # them and checks, through the registry's desktop:
 #   - roles, names and states of the frame, heading, button, check box, entry, image, slider
 #     and list rows;
-#   - Action.DoAction click reaches the button's onClick and toggles the check box;
+#   - Action.DoAction click reaches the button's onClick (which logs the enabled accessibility
+#     services: one AccessibilityServiceInfo standing for the AT-SPI client) and toggles the
+#     check box;
 #   - Text of the entry, EditableText.SetTextContents, Value of the slider, extents;
 #   - focus, checked-state and text-changed events arrive as signals.
 # Prints the tree query time. Then, when tests/compat/survey.sh fetched it, LibreSudoku
@@ -120,6 +122,7 @@ query=$(echo "$tree" | tail -1)
 
 expect click "$("$probe" do 'push button' 'Press me' click)" 'done=true'
 wait_for "$log" '^D/A11yTest: clicked$'
+wait_for "$log" '^D/A11yTest: services droiduin/at-spi spoken=true touch=false$'
 
 expect focus "$("$probe" do 'check box' 'Wi-Fi' focus)" 'done=true'
 wait_for "$root/events.log" '^event Focus:Focus: '

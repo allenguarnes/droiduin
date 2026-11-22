@@ -3,6 +3,7 @@
 # second dex (plugin.dex, and plugin.jar with a resource), and runs it twice headless in
 # one fresh prefix. The app loads the plugin with DexClassLoader (reflection, a plugin class
 # through an interface the app defines, getResource on the jar, findLibrary, toString),
+# reads its own translated classes as resources (served from the mapped translated jar),
 # InMemoryDexClassLoader, DelegateLastClassLoader (own classes before the parent's) and
 # DexFile, and checks its own loader is a PathClassLoader. The first run translates the
 # plugin (two distinct inputs: the jar, and the dex shared by the other loaders); the second
@@ -22,6 +23,7 @@ want='D/DexLoad: app pathLoader=true path=true lib=null
 D/DexLoad: dex reflect=plugin iface=plugin greets app (app, greeter) own=true greeter=true
 D/DexLoad: resource hello from the plugin jar missing=null lib=true noLib=null
 D/DexLoad: toString dalvik.system.DexClassLoader[DexPathList[[zip file "<files>/plugin.jar"],nativeLibraryDirectories=[<files>/libs]]]
+D/DexLoad: classResource magic=cafebabe length=true jar=true dir=true noDir=null plugin=1
 D/DexLoad: memory plugin greets app (app, greeter) position=0 dalvik.system.InMemoryDexClassLoader[DexPathList[[dex file "InMemoryDexFile[0]"],nativeLibraryDirectories=[]]]
 D/DexLoad: delegateLast plugin greets app (plugin, greeter) shared=true string=true greeter=true parentFirst=app
 D/DexLoad: dexFile [com.example.dexload.Plugin, com.example.dexload.Shared] defined=true missing=null name=true'

@@ -21,10 +21,28 @@ import android.widget.TextView;
 /**
  * The accessibility test app of tests/framework/a11y.sh: a title, a button, a check box, a
  * text field, an image with a description, a seek bar and a 200-row list. Logs clicks,
- * checked changes and text under the tag A11yTest.
+ * checked changes and text under the tag A11yTest; on a click, also the enabled accessibility
+ * services (the AT-SPI listener's stand-in).
  */
 public class MainActivity extends Activity {
     private static final String TAG = "A11yTest";
+
+    /** The enabled services while an AT-SPI client listens: one, spoken, no touch exploration. */
+    private void logServices() {
+        android.view.accessibility.AccessibilityManager am =
+                getSystemService(android.view.accessibility.AccessibilityManager.class);
+        StringBuilder sb = new StringBuilder("services");
+        for (android.accessibilityservice.AccessibilityServiceInfo info
+                : am.getEnabledAccessibilityServiceList(
+                        android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)) {
+            sb.append(' ').append(info.getId())
+                    .append(" spoken=").append((info.feedbackType
+                            & android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_SPOKEN) != 0)
+                    .append(" touch=").append((info.flags & android.accessibilityservice
+                            .AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE) != 0);
+        }
+        Log.d(TAG, sb.toString());
+    }
 
     @Override
     protected void onCreate(Bundle state) {
@@ -43,6 +61,7 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 Log.d(TAG, "clicked");
+                logServices();
             }
         });
         root.addView(button);

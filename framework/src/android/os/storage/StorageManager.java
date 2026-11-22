@@ -71,6 +71,39 @@ public class StorageManager {
         }
         throw new IllegalStateException("Unknown volume for " + p0);
     }
+    // Hidden members apps reach by reflection.
+
+    /** Hidden {@code getVolumeList()}: the primary volume only. */
+    @droiduin.Internal
+    public StorageVolume[] getVolumeList() {
+        return new StorageVolume[] {getPrimaryStorageVolume()};
+    }
+    /** Hidden static {@code getVolumeList(userId, flags)}: the flags select nothing extra here. */
+    @droiduin.Internal
+    public static StorageVolume[] getVolumeList(int userId, int flags) {
+        return INSTANCE.getVolumeList();
+    }
+    /** Hidden {@code getVolumePaths()}. */
+    @droiduin.Internal
+    public String[] getVolumePaths() {
+        return new String[] {getPrimaryStorageVolume().getPath()};
+    }
+    /** Hidden {@code getVolumeState(mountPoint)}. */
+    @droiduin.Internal
+    public String getVolumeState(String mountPoint) {
+        StorageVolume vol = getStorageVolume(new java.io.File(mountPoint));
+        return vol != null ? vol.getState() : android.os.Environment.MEDIA_UNKNOWN;
+    }
+    /** Hidden {@code getPrimaryVolume()}. */
+    @droiduin.Internal
+    public StorageVolume getPrimaryVolume() {
+        return getPrimaryStorageVolume();
+    }
+    /** Hidden {@code getPrimaryStorageSize()}: the size of the filesystem holding the prefix. */
+    @droiduin.Internal
+    public long getPrimaryStorageSize() {
+        return android.os.Environment.getDataDirectory().getTotalSpace();
+    }
     public java.util.List<android.os.storage.StorageVolume> getStorageVolumes() {
         return java.util.List.of(getPrimaryStorageVolume());
     }
