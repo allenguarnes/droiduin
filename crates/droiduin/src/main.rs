@@ -13,6 +13,7 @@ mod ndk;
 mod run;
 mod setup;
 mod translate;
+mod webview;
 
 use std::{env, error::Error, process::exit};
 

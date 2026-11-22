@@ -1,0 +1,192 @@
+//! The app's side of `android.webkit.WebView`: one `droiduin-webview` helper process per app
+//! process (CEF runs there, never in this JVM), started on first use, and the connection to it
+//! (protocol: `webview::protocol`). `natives/webview.rs` is the Java face of this module.
+//!
+//! The helper binary sits next to this one (`target/<profile>/` or the prefix's `bin/`); the
+//! CEF component is the prefix's current one (`prefix::components`). The helper inherits one
+//! end of a socketpair and loses `WAYLAND_DISPLAY`/`DISPLAY`; it exits when this process
+//! closes the socket (exit included) or dies.
+//!
+//! A reader thread receives events. Frame buffers ([`frames`]) are mapped here and copied
+//! into the WebView's bitmap on the main thread; everything else goes to Java
+//! (`android.webkit.WebViewHost.onEvent`) through the `deliver` callback, which posts to the
+//! main Looper. Synchronous answers (cookies) wait here with a timeout.
+
+pub mod frames;
+
+use std::{
+    collections::HashMap,
+    io,
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::{net::UnixStream, process::CommandExt as _},
+    },
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU32, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+
+use ::webview::{
+    channel::{self, Receiver},
+    protocol::{Event, Request},
+};
+
+/// How long `CookieManager.getCookie` waits for the helper.
+const COOKIE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The CEF component's version, `None` if not installed or the helper is missing.
+pub fn installed_version() -> Option<String> {
+    helper_binary()?;
+    prefix::Prefix::from_env().ok()?.cef().current()
+}
+
+/// `droiduin-webview` beside this binary.
+fn helper_binary() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.join("droiduin-webview")).filter(|p| p.is_file())
+}
+
+struct Connection {
+    socket: UnixStream,
+    out: Vec<u8>,
+}
+
+static CONNECTION: Mutex<Option<Connection>> = Mutex::new(None);
+static COOKIE_IDS: AtomicU32 = AtomicU32::new(1);
+static COOKIE_WAITERS: OnceLock<Mutex<HashMap<u32, mpsc::Sender<String>>>> = OnceLock::new();
+
+fn cookie_waiters() -> &'static Mutex<HashMap<u32, mpsc::Sender<String>>> {
+    COOKIE_WAITERS.get_or_init(Default::default)
+}
+
+/// Starts the helper unless it runs; `deliver` gets every event Java handles (on the reader
+/// thread). Its profile goes to `data_dir`.
+pub fn start(data_dir: &Path, deliver: fn(Event)) -> Result<(), String> {
+    let mut connection = CONNECTION.lock().unwrap_or_else(|e| e.into_inner());
+    if connection.is_some() {
+        return Ok(());
+    }
+    let helper = helper_binary().ok_or("droiduin-webview is not installed next to droiduin")?;
+    let cef = prefix::Prefix::from_env()
+        .map_err(|e| e.to_string())?
+        .cef()
+        .current_dir()
+        .ok_or("the WebView component (CEF) is not installed")?;
+    let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
+    let fd = theirs.as_raw_fd();
+    let theirs = OwnedFd::from(theirs);
+    let mut command = Command::new(&helper);
+    command
+        .arg("--fd")
+        .arg(fd.to_string())
+        .arg("--data-dir")
+        .arg(data_dir)
+        .env("DROIDUIN_CEF_DIR", &cef)
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DISPLAY")
+        .stdin(Stdio::null());
+    // SAFETY: only an async-signal-safe fcntl between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            rustix::io::fcntl_setfd(
+                rustix::fd::BorrowedFd::borrow_raw(fd),
+                rustix::io::FdFlags::empty(),
+            )
+            .map_err(io::Error::from)
+        });
+    }
+    let child = command
+        .spawn()
+        .map_err(|e| format!("{}: {e}", helper.display()))?;
+    drop(theirs);
+    let reader = ours.try_clone().map_err(|e| e.to_string())?;
+    std::thread::Builder::new()
+        .name("webview-events".into())
+        .spawn(move || read_loop(Receiver::new(reader), child, deliver))
+        .map_err(|e| e.to_string())?;
+    *connection = Some(Connection {
+        socket: ours,
+        out: Vec::with_capacity(4096),
+    });
+    Ok(())
+}
+
+/// Sends `request`; false if the helper is not running.
+pub fn send(request: &Request) -> bool {
+    let mut guard = CONNECTION.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(c) = guard.as_mut() else {
+        return false;
+    };
+    c.out.clear();
+    request.encode(&mut c.out);
+    if let Err(e) = channel::send(&c.socket, &c.out, None) {
+        eprintln!("webview: sending to droiduin-webview failed: {e}");
+        *guard = None;
+        return false;
+    }
+    true
+}
+
+/// A URL's cookies as a `Cookie` header value (empty if none or no answer in time).
+pub fn cookies(url: &str) -> String {
+    let id = COOKIE_IDS.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = mpsc::channel();
+    cookie_waiters().lock().unwrap().insert(id, tx);
+    let sent = send(&Request::GetCookies {
+        id,
+        url: url.to_owned(),
+    });
+    let value = if sent {
+        rx.recv_timeout(COOKIE_TIMEOUT).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    cookie_waiters().lock().unwrap().remove(&id);
+    value
+}
+
+fn read_loop(mut rx: Receiver, mut child: std::process::Child, deliver: fn(Event)) {
+    loop {
+        let event = match rx.recv(Event::decode) {
+            Ok(Some(e)) => e,
+            Ok(None) => break,
+            Err(e) => {
+                eprintln!("webview: bad message from droiduin-webview: {e}");
+                break;
+            }
+        };
+        match event {
+            Event::Buffer {
+                view,
+                width,
+                height,
+            } => match rx.take_fd() {
+                Some(fd) => frames::set_buffer(view, fd, width, height),
+                None => eprintln!("webview: frame buffer without a descriptor"),
+            },
+            Event::Frame {
+                view, x, y, w, h, ..
+            } => {
+                frames::damage(view, x, y, w, h);
+                deliver(event);
+            }
+            Event::Cookies { id, value } => {
+                if let Some(tx) = cookie_waiters().lock().unwrap().remove(&id) {
+                    _ = tx.send(value);
+                }
+            }
+            event => deliver(event),
+        }
+    }
+    *CONNECTION.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let status = child.wait();
+    eprintln!("webview: droiduin-webview exited: {status:?}");
+    deliver(Event::Ready {
+        error: "droiduin-webview exited".into(),
+    });
+}
