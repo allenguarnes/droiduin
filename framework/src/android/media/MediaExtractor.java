@@ -44,28 +44,37 @@ public final class MediaExtractor {
         return h;
     }
 
-    /** Opens a {@code NativeAudio.nMedia} handle (consumed), replacing any previous source. */
-    private void open(long media) throws java.io.IOException {
-        long h = NativeCodec.nExtractorOpen(media);
-        java.net.HttpURLConnection c = mRef.connection;
-        mRef.connection = null;
+    /**
+     * Opens a {@code NativeAudio.nMedia} handle (consumed) read through {@code connection}
+     * (or null), replacing any previous source.
+     */
+    private void open(long media, java.net.HttpURLConnection connection)
+            throws java.io.IOException {
+        long h;
+        try {
+            h = NativeCodec.nExtractorOpen(media);
+        } catch (java.io.IOException | RuntimeException e) {
+            if (connection != null) {
+                connection.disconnect();
+            }
+            throw e;
+        }
         release();
-        mRef.connection = c;
         mRef.handle = h;
+        mRef.connection = connection;
     }
 
     private void openUrl(String url, java.util.Map<String, String> headers)
             throws java.io.IOException {
         java.net.HttpURLConnection c = MediaHttp.request(url, headers);
+        long media;
         try {
-            long media = MediaHttp.open(c);
-            mRef.connection = c;
-            open(media);
+            media = MediaHttp.open(c);
         } catch (java.io.IOException | RuntimeException e) {
             c.disconnect();
-            mRef.connection = null;
             throw e;
         }
+        open(media, c);
     }
 
     public boolean advance() {
@@ -192,7 +201,7 @@ public final class MediaExtractor {
             if (in == null) {
                 throw new java.io.IOException("cannot open " + uri);
             }
-            open(NativeAudio.nMedia(null, null, 0, -1, in));
+            open(NativeAudio.nMedia(null, null, 0, -1, in), null);
         }
     }
     public void setDataSource(String path, java.util.Map<java.lang.String, java.lang.String> headers) throws java.io.IOException {
@@ -206,7 +215,7 @@ public final class MediaExtractor {
         if (path.startsWith("file://")) {
             path = android.net.Uri.parse(path).getPath();
         }
-        open(NativeAudio.nMedia(path, null, 0, -1, null));
+        open(NativeAudio.nMedia(path, null, 0, -1, null), null);
     }
     public void setDataSource(String path) throws java.io.IOException {
         setDataSource(path, null);
@@ -222,7 +231,7 @@ public final class MediaExtractor {
         if (fd == null) {
             throw new IllegalArgumentException("null fd");
         }
-        open(NativeAudio.nMedia(null, fd, offset, length, null));
+        open(NativeAudio.nMedia(null, fd, offset, length, null), null);
     }
     public void unselectTrack(int index) {
         NativeCodec.nSelect(handle(), index, false);
