@@ -17,8 +17,10 @@
 //!     permissions. The app may answer anything but Allow; Allow for storage or location,
 //!     which open the sandbox at the next launch, only stands in for a dialog the user saw:
 //!     when new requests are asked and the group was not answered or denied;
-//!   - `pick <open|tree|save> <multiple|single> <write|read> <title> <name> <mime>...`: the
-//!     desktop's file chooser (`crate::file_chooser`); what the user picked is bound into
+//!   - `pick <open|tree|save> <multiple|single> <write|read> <title> <name> <initial>
+//!     <mime>...`: the desktop's file chooser (`crate::file_chooser`), opening in `initial`
+//!     (a host path; empty for none) only when the app holds a grant for it, else where
+//!     `file_chooser::start_folder` says; what the user picked is bound into
 //!     the sandbox by `run` (`super::attach`), and the answer is `ok` followed by each
 //!     pick's host path and path in the sandbox (nothing when cancelled), NUL-separated;
 //!   - `persist-document <path> <tree|file> <write|read>`: keeps a grant for the next
@@ -272,6 +274,7 @@ impl Host {
                 write,
                 title,
                 name,
+                initial,
                 ref mime_types @ ..,
             ] => {
                 let kind = file_chooser::Kind::from_key(kind)
@@ -283,7 +286,9 @@ impl Host {
                         title: title.to_owned(),
                         name: name.to_owned(),
                         mime_types: mime_types.iter().map(|m| (*m).to_owned()).collect(),
+                        current_folder: None,
                     },
+                    Some(Path::new(initial)).filter(|p| p.is_absolute()),
                     write == "write",
                 )
             }
@@ -306,7 +311,27 @@ impl Host {
 
     /// Shows the file chooser, binds what the user picked into the sandbox, and remembers it
     /// for `persist-document`. Each pick's host path and path in the sandbox.
-    fn pick(&self, request: file_chooser::Request, write: bool) -> io::Result<Vec<String>> {
+    fn pick(
+        &self,
+        mut request: file_chooser::Request,
+        initial: Option<&Path>,
+        write: bool,
+    ) -> io::Result<Vec<String>> {
+        // Only for where the chooser opens: never a reason not to show it.
+        let permissions =
+            Permissions::load(&settings::permissions_path(&self.prefix.root)).unwrap_or_default();
+        let kept = permissions.documents(&self.package);
+        let initial = initial.and_then(|p| {
+            let picked = self.picked.lock().unwrap_or_else(|e| e.into_inner());
+            file_chooser::granted(p, picked.iter().chain(kept))
+        });
+        request.current_folder = file_chooser::start_folder(
+            request.kind,
+            &request.mime_types,
+            initial.as_deref(),
+            kept,
+            &super::shared_storage(&self.prefix.root, &self.package, &permissions),
+        );
         let paths = file_chooser::choose(&request)?;
         if paths.is_empty() {
             return Ok(Vec::new());

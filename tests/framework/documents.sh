@@ -13,6 +13,12 @@
 #   file, a `..` id and a link out of the tree are refused;
 # - the kept tree works after a relaunch (bound in again), and after the app releases it,
 #   not, and the grant is gone from permissions.toml;
+# - the chooser opens (current_folder) in what the app sees as shared storage when it holds
+#   no grant, then in its kept tree, and in EXTRA_INITIAL_URI's folder when it holds a grant
+#   for it;
+# - document ids are `:<host path>`: the tree's display path, computed as UniFile does (what
+#   Mihon shows), is the host path, and its name the folder's; a URI with an id of the earlier
+#   form (`host:<path>`, with a trailing slash) still works;
 # - a cancelled picker gives RESULT_CANCELED; a headless run without the fake shows nothing;
 # - Full access runs use the same picker.
 set -eu
@@ -87,8 +93,9 @@ tab=$(printf '\t')
 echo "$h/Docs/a.txt" > "$answers"
 check "open" "resolves=true
 open code=-1 name=a.txt size=5 type=text/plain text=alpha" "$(run_app open --extra step=open)"
+shared=$root/data/media/private/$pkg
 check "open: portal call" "OpenFile title=Open file multiple=false directory=false \
-filters=text/plain,image/png" "$(portal)"
+filters=text/plain,image/png folder=$shared" "$(portal)"
 grep -q 'sandboxed in' "$t/run-open.log" || { echo "FAIL: open did not run sandboxed" >&2; fail=1; }
 
 echo "$h/Docs/a.txt$tab$h/Docs/b.txt" > "$answers"
@@ -97,13 +104,13 @@ multiple code=-1 data=null clip=2 texts=alpha,beta write=refused" \
     "$(run_app multiple --extra step=multiple)"
 check "multiple: read only" alpha "$(cat "$h/Docs/a.txt")"
 check "multiple: portal call" "OpenFile title=Open files multiple=true directory=false \
-filters=text/plain" "$(portal)"
+filters=text/plain folder=$shared" "$(portal)"
 
 echo "$h/Saved" > "$answers"
 check "create" "resolves=true
 create code=-1 name=saved.txt text=written" "$(run_app create --extra step=create)"
-check "create: portal call" "SaveFile title=Save file name=saved.txt filters=text/plain" \
-    "$(portal)"
+check "create: portal call" "SaveFile title=Save file name=saved.txt filters=text/plain \
+folder=$shared" "$(portal)"
 check "create: on the host" written "$(cat "$h/Saved/saved.txt" 2>&1)"
 
 echo "$h/Library" > "$answers"
@@ -114,15 +121,34 @@ tree uri=$tree
 tree isTree=true persistable=true
 tree kept=1
 tree root dir=true canWrite=true list=old.txt
+tree name=Library path=$h/Library
 tree create dir=true file=note.txt len=5 modified=true canWrite=true exists=true
 tree rename=true name=renamed.txt delete=true oldExists=false list=sub sub=renamed.txt
 tree outside parent=refused secret=refused dotdot=refused link=refused" "$got"
 check "tree: portal call" "OpenFile title=Choose folder multiple=false directory=true \
-filters=" "$(portal)"
+filters= folder=$shared" "$(portal)"
 check "tree: on the host" "escape sub
 hello" "$(ls "$h/Library" | tr '\n' ' ' | sed 's/ $//'; echo; cat "$h/Library/sub/renamed.txt")"
 grep -q "^\"$h/Library\" = \"tree write " "$perms" ||
     { echo "FAIL: the kept tree is not in permissions.toml" >&2; fail=1; }
+
+# Where the chooser opens now: the kept tree, or EXTRA_INITIAL_URI's folder when granted.
+id=${tree##*/tree/}
+docs=content://com.android.externalstorage.documents/document
+echo cancel > "$answers"
+run_app initial-kept --extra step=initial --extra "initial=$docs/$(echo "$id" |
+    sed 's/Library$/Docs/')" > /dev/null
+check "start: the kept tree, not an initial URI without a grant" "folder=$h/Library" \
+    "$(portal | sed 's/.* folder=/folder=/')"
+echo cancel > "$answers"
+run_app initial --extra step=initial --extra "initial=$docs/${id}%2Fsub" > /dev/null
+check "start: the initial URI's folder" "folder=$h/Library/sub" \
+    "$(portal | sed 's/.* folder=/folder=/')"
+
+# The earlier id form, as an app saved it (Mihon's storage folder): `host:`, trailing slash.
+legacy=$(echo "$tree" | sed 's|/tree/%3A|/tree/host%3A|')%2F
+check "earlier ids" "legacy name=Library list=sub text=hello" \
+    "$(run_app legacy --extra step=legacy --extra "tree=$legacy")"
 
 check "kept after a relaunch" "kept n=1
 kept read=true write=true list=sub text=hello
@@ -153,6 +179,7 @@ tree uri=$tree
 tree isTree=true persistable=true
 tree kept=1
 tree root dir=true canWrite=true list=old.txt
+tree name=Library path=$h/Library
 tree create dir=true file=note.txt len=5 modified=true canWrite=true exists=true
 tree rename=true name=renamed.txt delete=true oldExists=false list=sub sub=renamed.txt
 tree outside parent=refused secret=refused dotdot=refused link=refused" "$got"

@@ -7,8 +7,8 @@
 //!   suggested name (`current_name`) appended.
 //!
 //! No line left answers `cancel`. It prints `ready`, then one line per call:
-//! `OpenFile title=<t> multiple=<b> directory=<b> filters=<mime,...>` or
-//! `SaveFile title=<t> name=<current_name> filters=<mime,...>`.
+//! `OpenFile title=<t> multiple=<b> directory=<b> filters=<mime,...> folder=<current_folder>`
+//! or `SaveFile title=<t> name=<current_name> filters=<mime,...> folder=<current_folder>`.
 //!
 //! Spec: <https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html>.
 
@@ -70,13 +70,15 @@ fn main() -> io::Result<()> {
         };
         let filters = filters(option("filters"));
         let name = text("current_name");
+        let folder = folder(option("current_folder"));
         match method {
             "OpenFile" => println!(
-                "OpenFile title={title} multiple={} directory={} filters={filters}",
+                "OpenFile title={title} multiple={} directory={} filters={filters} \
+                 folder={folder}",
                 flag("multiple"),
                 flag("directory")
             ),
-            _ => println!("SaveFile title={title} name={name} filters={filters}"),
+            _ => println!("SaveFile title={title} name={name} filters={filters} folder={folder}"),
         }
         io::stdout().flush()?;
         let sender = call
@@ -128,6 +130,24 @@ fn option<'a>(call: &'a MethodCall, name: &str) -> Option<&'a Value> {
         }
         _ => None,
     })
+}
+
+/// The `current_folder` byte array without its NUL; `<no NUL>` when it lacks one.
+fn folder(value: Option<&Value>) -> String {
+    let Some(Value::Array(bytes)) = value else {
+        return String::new();
+    };
+    let bytes: Vec<u8> = bytes
+        .iter()
+        .filter_map(|b| match b {
+            Value::Uint(b) => Some(*b as u8),
+            _ => None,
+        })
+        .collect();
+    match bytes.split_last() {
+        Some((0, path)) => String::from_utf8_lossy(path).into_owned(),
+        _ => "<no NUL>".into(),
+    }
 }
 
 /// The MIME types of `a(sa(us))` filters, comma-separated, each once.

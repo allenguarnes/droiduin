@@ -146,6 +146,24 @@ pub(crate) fn attach(package: &str, paths: &[(PathBuf, bool)]) -> io::Result<Vec
     Ok(reply.split('\0').map(PathBuf::from).collect())
 }
 
+/// The host folder `package` sees as shared storage (`/sdcard`) under `prefix`, and the host
+/// folders shown there as its shared folders (`Download`, ...; storage Allow only).
+pub(crate) fn shared_storage(
+    prefix: &Path,
+    package: &str,
+    permissions: &Permissions,
+) -> (PathBuf, Vec<(&'static str, PathBuf)>) {
+    if permissions.grant(package, Group::Storage) != Some(Grant::Allow) {
+        return (prefix.join("data/media/private").join(package), Vec::new());
+    }
+    let dirs = UserDirs::load();
+    let folders = Folder::ALL
+        .into_iter()
+        .filter_map(|f| Some((f.name(), dirs.resolve(f, &permissions.folder(f))?)))
+        .collect();
+    (prefix.join("data/media/0"), folders)
+}
+
 /// Marks an attach request's path as read-only (a path is absolute, so never starts so).
 const READ_ONLY: &str = "ro:";
 
@@ -230,31 +248,15 @@ impl Sandbox {
             .collect()
     }
 
-    fn storage_grant(&self) -> Option<Grant> {
-        self.permissions.grant(&self.package, Group::Storage)
-    }
-
     fn storage(&self) -> mounts::Storage {
         let media0 = self.prefix.join("data/media/0");
         let ext_rel = PathBuf::from("Android/data").join(&self.package);
-        let allow = self.storage_grant() == Some(Grant::Allow);
-        let folders = if allow {
-            let dirs = UserDirs::load();
-            Folder::ALL
-                .into_iter()
-                .filter_map(|f| Some((f.name(), dirs.resolve(f, &self.permissions.folder(f))?)))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let (root, folders) = shared_storage(&self.prefix, &self.package, &self.permissions);
         mounts::Storage {
-            root: match allow {
-                true => media0.clone(),
-                false => self.prefix.join("data/media/private").join(&self.package),
-            },
+            hide_others: root == media0,
+            root,
             ext: media0.join(&ext_rel),
             ext_rel,
-            hide_others: allow,
             folders,
             media0,
         }

@@ -14,7 +14,9 @@ import java.util.ArrayList;
  * {@code ACTION_OPEN_DOCUMENT} and {@code ACTION_GET_CONTENT} (one file, or several with
  * {@code EXTRA_ALLOW_MULTIPLE}; the intent's type and {@code EXTRA_MIME_TYPES} as filters),
  * {@code ACTION_CREATE_DOCUMENT} (save as, {@code EXTRA_TITLE} as the suggested name) and
- * {@code ACTION_OPEN_DOCUMENT_TREE} (a folder). The chooser runs on a thread of its own while
+ * {@code ACTION_OPEN_DOCUMENT_TREE} (a folder). It opens in {@code EXTRA_INITIAL_URI} when
+ * the app holds a grant for that document, else in a folder the app already sees (the natives
+ * choose). The chooser runs on a thread of its own while
  * the app goes on; the caller then gets {@code onActivityResult}: RESULT_OK with the
  * picked document's URI ({@link HostDocumentsProvider}; a tree URI for a folder; several as
  * {@code ClipData}), or RESULT_CANCELED.
@@ -76,8 +78,11 @@ final class DocumentPicker {
         Log.i(TAG, "Asking the desktop's file chooser for " + action);
         final String fName = name;
         final String fTitle = title;
+        final String initial = HostDocuments.hostPath(
+                intent.getParcelableExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.class));
         Thread t = new Thread(() -> {
-            String[] picked = HostDocuments.pick(kind, multiple, write, fTitle, fName, mimeTypes);
+            String[] picked = HostDocuments.pick(kind, multiple, write, fTitle, fName, initial,
+                    mimeTypes);
             Intent data = result(picked, kind, write, getContent, mimeTypes);
             Log.i(TAG, data != null ? "Picked " + (data.getData() != null ? data.getData()
                     : data.getClipData().getItemCount() + " documents") : "Cancelled");

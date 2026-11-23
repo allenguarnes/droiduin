@@ -21,10 +21,15 @@ import java.util.List;
  * again, until the app releases them or the user removes them in the hub. Releasing takes
  * effect at the next launch.
  *
- * <p>Document ids keep AOSP ExternalStorageProvider's {@code <root>:<path>} form, with the one
- * root {@code host} and the host path without its leading slash ({@code host:home/me/Manga}),
- * so they stay the same across launches and say nothing about where the sandbox bound them.
- * An id with an empty, {@code .} or {@code ..} segment is refused.
+ * <p>Document ids keep AOSP ExternalStorageProvider's {@code <root>:<path>} form, with an
+ * empty root and the host path without its leading slash ({@code :home/me/Manga}), so they
+ * stay the same across launches and say nothing about where the sandbox bound them. Apps that
+ * turn such ids into file paths the common way (UniFile, and the helper many apps copied from
+ * it: the root names a volume found in the external cache dirs' paths, else nothing) then show
+ * the host path itself ({@code /home/me/Manga}) rather than the URI. Ids with the earlier
+ * root {@code host} ({@code host:home/me/Manga}, still in apps' saved URIs) name the same
+ * documents. An id with an empty, {@code .} or {@code ..} segment is refused, but for a
+ * trailing slash, which earlier picks could leave.
  */
 public final class HostDocuments {
     private static final String TAG = "HostDocuments";
@@ -32,7 +37,10 @@ public final class HostDocuments {
     public static final String AUTHORITY = "com.android.externalstorage.documents";
     /** The package its provider reports, AOSP's. */
     static final String PACKAGE = "com.android.externalstorage";
-    static final String ROOT = "host";
+    /** The root of document ids. */
+    static final String ROOT = "";
+    /** The earlier root, still accepted. */
+    private static final String LEGACY_ROOT = "host";
 
     /** One file or folder the app was given. */
     static final class Grant {
@@ -140,10 +148,15 @@ public final class HostDocuments {
 
     /** The host path a document id names; FileNotFoundException for a malformed one. */
     static String hostPath(String documentId) throws java.io.FileNotFoundException {
-        if (documentId == null || !documentId.startsWith(ROOT + ":")) {
+        int colon = documentId == null ? -1 : documentId.indexOf(':');
+        String root = colon < 0 ? null : documentId.substring(0, colon);
+        if (!ROOT.equals(root) && !LEGACY_ROOT.equals(root)) {
             throw new java.io.FileNotFoundException("No such document " + documentId);
         }
-        String rest = documentId.substring(ROOT.length() + 1);
+        String rest = documentId.substring(colon + 1);
+        while (rest.endsWith("/")) {
+            rest = rest.substring(0, rest.length() - 1);
+        }
         if (!rest.isEmpty()) {
             for (String segment : rest.split("/", -1)) {
                 if (segment.isEmpty() || segment.equals(".") || segment.equals("..")
@@ -156,7 +169,7 @@ public final class HostDocuments {
     }
 
     /** The host path a content URI of this provider names, or null. */
-    private static String hostPath(Uri uri) {
+    static String hostPath(Uri uri) {
         if (uri == null || !AUTHORITY.equals(uri.getAuthority())) {
             return null;
         }
@@ -265,21 +278,26 @@ public final class HostDocuments {
     }
 
     /**
-     * Shows the desktop's file chooser and waits (never on the main thread). Each pick's host
-     * path and the path the app reaches it at; empty when cancelled; null when no chooser
-     * could be shown.
+     * Shows the desktop's file chooser and waits (never on the main thread), opening in
+     * {@code initial} (a host path; null for the natives' choice) when the app holds a grant
+     * for it. Each pick's host path and the path the app reaches it at; empty when cancelled;
+     * null when no chooser could be shown.
      */
     static String[] pick(String kind, boolean multiple, boolean write, String title, String name,
-            String[] mimeTypes) {
+            String initial, String[] mimeTypes) {
+        if (initial != null && grantFor(initial) == null) {
+            initial = null;
+        }
         try {
-            return nativePick(kind, multiple, write, title, name, mimeTypes);
+            return nativePick(kind, multiple, write, title, name, initial != null ? initial : "",
+                    mimeTypes);
         } catch (UnsatisfiedLinkError e) {
             return null;
         }
     }
 
     private static native String[] nativePick(String kind, boolean multiple, boolean write,
-            String title, String name, String[] mimeTypes);
+            String title, String name, String initial, String[] mimeTypes);
     private static native String[] nativeKept();
     private static native boolean nativePersist(String path, boolean tree, boolean write);
     private static native boolean nativeRelease(String path);
