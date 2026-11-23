@@ -366,7 +366,11 @@ impl AppsPage {
             .icon(IconName::Play)
             .label("Launch")
             .accessibility_label(format!("Launch {}", p.label))
-            .on_click(move |_, _, _| launch_detached(&launch))
+            .on_click(move |_, _, cx| {
+                // Not the list row's click, which opens the app's page.
+                cx.stop_propagation();
+                launch_detached(&launch)
+            })
     }
 
     /// One app in the list: a click anywhere on it opens its page.

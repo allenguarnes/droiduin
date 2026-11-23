@@ -40,7 +40,7 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme as _, IconName, Root, Theme, ThemeMode, h_flex,
-    sidebar::{Sidebar, SidebarHeader, SidebarMenu, SidebarMenuItem},
+    sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
 };
 use settings::NightMode;
 
@@ -169,7 +169,7 @@ impl Render for Hub {
             .child(
                 Sidebar::new("nav")
                     .collapsible(false)
-                    .header(SidebarHeader::new().child(brand::logo(
+                    .header(div().p_2().child(brand::logo(
                         Logo::Horizontal,
                         size(px(139.), px(20.)),
                         window,

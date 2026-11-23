@@ -64,14 +64,16 @@ impl Render for AboutPage {
             .map(|(rel, _)| *rel)
             .collect();
         let framework = match missing.is_empty() {
-            true => Row::new("Android framework").control(Tag::success().child("Installed")),
+            true => {
+                Row::new("Android framework").control(Tag::success().outline().child("Installed"))
+            }
             false => Row::new("Android framework")
                 .description(format!(
                     "Apps can't start without Droiduin's Android framework. Run install.sh \
                      from the Droiduin source again to reinstall it. Not found: {}",
                     missing.join(", ")
                 ))
-                .control(Tag::danger().child("Missing")),
+                .control(Tag::danger().outline().child("Missing")),
         };
         Page::new("about-page", "About")
             .child(

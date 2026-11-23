@@ -210,7 +210,7 @@ impl Render for ComponentsPage {
         let installed = current.is_some();
         let value = |v: String| Label::new(v).text_sm();
         let status = match installed {
-            true => Tag::success().child("Installed"),
+            true => Tag::success().outline().child("Installed"),
             false => Tag::secondary().child("Not installed"),
         };
         let actions = h_flex()
