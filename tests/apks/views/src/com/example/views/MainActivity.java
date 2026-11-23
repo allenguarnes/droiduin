@@ -872,7 +872,8 @@ public class MainActivity extends Activity {
      * Dialog dim: a dialog's theme sets FLAG_DIM_BEHIND and its dim amount, and the Activity
      * window below draws a black scrim of that amount over its frame (a pixel probe of the
      * window root's content) until the dialog goes; setDimAmount changes it, and a dialog
-     * without the flag dims nothing. The dialogs are not focusable, so window focus stays.
+     * without the flag dims nothing. The dialogs are not focusable, so window focus stays. A
+ * transparent window background drops the dialog theme's inset padding from the decor.
      */
     private void dialogDim() {
         StringBuilder sb = new StringBuilder("dim");
@@ -896,6 +897,12 @@ public class MainActivity extends Activity {
         plain.setContentView(new View(this), new android.view.ViewGroup.LayoutParams(40, 40));
         plain.show();
         sb.append(" cleared=").append(probeWindow());
+        // The decor's padding is the window background's: the dialog theme's inset, none
+        // with a transparent one (as Compose dialogs set).
+        View decor = plain.getWindow().getDecorView();
+        sb.append(" inset=").append(decor.getPaddingLeft()).append(',').append(decor.getPaddingBottom());
+        plain.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+        sb.append('/').append(decor.getPaddingLeft()).append(',').append(decor.getPaddingBottom());
         plain.dismiss();
         Log.d(TAG, sb.toString());
     }

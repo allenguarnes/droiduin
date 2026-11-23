@@ -5,7 +5,9 @@
 # encodings, errors, relaxed mode), org.json round trips and errors, XmlSerializer output (namespaces,
 # escaping, indent) and Xml.parse, Formatter file sizes and IP addresses, DateFormat (Android
 # patterns, skeletons, locale formats), DateUtils.formatDateTime flags, UrlQuerySanitizer
-# (parameters, sanitizers, unescape), Base64 (flags, lenient decode), Xml.asAttributeSet over a
+# (parameters, sanitizers, unescape), Base64 (flags, lenient decode) and its streams (round
+# trips per flag, NO_CLOSE, bad input), android.util.JsonReader/JsonWriter (nesting, skipValue,
+# lenient mode, number coercion, errors), Xml.asAttributeSet over a
 # plain pull parser (number forms, references, lists) and over a resource parser, and the
 # android.icu number classes over the JDK (CompactDecimalFormat short/long in en-US, de-DE and
 # ja-JP, NumberFormat factories, DecimalFormat patterns, DecimalFormatSymbols, ULocale ids,
@@ -47,6 +49,8 @@ D/Formats: dateFormat [2024-03-05 19:08:09] [Tuesday, March 5, 24 7:08 PM at +00
 D/Formats: dateUtils [March 5, 2024] [7:08 PM] [Tue, Mar 5, 2024] [3/5/2024] [19:08] [March 5] [March 2024]
 D/Formats: urlQuery a=3#f b=_b_ c=x_y d=null n=4 k=a_b skip=false unescape=a b c%zzA
 D/Formats: base64 default=+/8+QQ==| url=-_8-QQ crlf=84 skip=1 decode=true unpadded=4 bad=bad base-64
+D/Formats: base64Streams 138=truetrue 134=truetrue 140=truetrue noClose=AQI=,false mark=false bad=Base64DataException:bad base-64
+D/Formats: jsonStream out={| "s": "a\"b\u2028</",| "n": 9007199254740993,| "d": 2.5,| "b": true,| "z": null,| "a": [|  1,|  {},|  []| ]|} read={s:"a"b<LS></";n:#9007199254740993;d:#2.5;b:true;z:null;a:[#1;{};[];];} END_DOCUMENT skip=k=v lenient={a:"b";c:"unq";d:[#1;#2;null;null;];},true numbers=12|100|-0.0|3 err=MalformedJsonException:Use JsonReader.setLenient(true) to accept malformed JSON at line 1 column 3 err=MalformedJsonException:Use JsonReader.setLenient(true) to accept malformed JSON at line 1 column 5 err=MalformedJsonException:Unterminated array at line 1 column 5 err=MalformedJsonException:Use JsonReader.setLenient(true) to accept malformed JSON at line 1 column 9 err=EOFException:End of input state=Expected an int but was BEGIN_ARRAY frac=1.5,1.5 top=JSON must start with an array or an object.
 D/Formats: attrs count=15 first=http://schemas.android.com/apk/res/android|text=@android:string/ok text=104000a id=7 style=1030005 n=16 neg=-12 oct=15 color=ff0000 big=-1 b=true f=1.5 mode=1 ref=0 theme=9 num=7f010001 missing=42 class=x.Y idAttr=@+id/none_such nameRes=0 byIndex=16 resSame=true enc=UTF_8
 D/Formats: compact en-US:SHORT=0|1.5|999|1K|1.2K|12K|123K|1.5M|-2.5K|2B|4.3K en-US:LONG=0|1.5|999|1 thousand|1.2 thousand|12 thousand|123 thousand|1.5 million|-2.5 thousand|2 billion|4.3 thousand de-DE:SHORT=0|1,5|999|1050|1234|12.345|123.456|1,5 Mio.|-2500|2 Mrd.|4321 de-DE:LONG=0|1,5|999|1 Tausend|1,2 Tausend|12 Tausend|123 Tausend|1,5 Millionen|-2,5 Tausend|2 Milliarden|4,3 Tausend ja-JP:SHORT=0|1.5|999|1050|1234|1.2万|12万|150万|-2500|20億|4321 ja-JP:LONG=0|1.5|999|1050|1234|1.2万|12万|150万|-2500|20億|4321 ulocale=99K
 D/Formats: numbers de=1.234.567,891 pct=26% pattern=1,234.50,#,##0.00 int=2,4 frac=1234,50 parsed=1234.5 ar=[٠, ١, ٢, ٣, ٤, ٥, ٦, ٧, ٨, ٩],1632 fr=,8239 us=-%
