@@ -282,6 +282,14 @@ public class MainActivity extends Activity {
                 };
         orientation.enable();
         orientation.disable();
+        // An empty EditText lays out its hint, but a position past the hint is offset 0 of the
+        // (empty) text, not an offset into the hint.
+        android.widget.EditText hinted = new android.widget.EditText(this);
+        hinted.setHint("Search");
+        int any = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        hinted.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), any);
+        hinted.layout(0, 0, 400, hinted.getMeasuredHeight());
+        int hintOffset = hinted.getOffsetForPosition(390, hinted.getMeasuredHeight() / 2f);
         // Line height becomes spacing extra: the second line starts one line height down.
         android.widget.TextView lines = new android.widget.TextView(this);
         lines.setIncludeFontPadding(false);
@@ -314,7 +322,8 @@ public class MainActivity extends Activity {
                 + "," + (info.imeOptions & android.view.inputmethod.EditorInfo.IME_MASK_ACTION));
         Log.d(TAG, "textMembers marquee=" + limit + "," + edit.getMarqueeRepeatLimit()
                 + " cursor=" + themed + "," + set + "," + edit.getTextCursorDrawable()
-                + " orientation=" + orientation.canDetectOrientation());
+                + " orientation=" + orientation.canDetectOrientation()
+                + " hintOffset=" + hintOffset);
     }
 
     /**

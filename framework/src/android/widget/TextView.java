@@ -2055,6 +2055,11 @@ public class TextView extends android.view.View implements android.view.ViewTree
         if (layout == null) {
             return -1;
         }
+        // Empty, the layout shows the hint (displayText), but offsets index the text: AOSP
+        // lays the hint out separately and answers 0 here.
+        if (mText.length() == 0) {
+            return 0;
+        }
         float y = Math.max(0, p1 - getTotalPaddingTop()) + getScrollY();
         float x = Math.max(0, p0 - getTotalPaddingLeft()) + getScrollX();
         int line = layout.getLineForVertical((int) y);
