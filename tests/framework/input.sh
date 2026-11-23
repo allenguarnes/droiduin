@@ -138,7 +138,8 @@ if grep -q 'dead thread' "$clog"; then
     exit 1
 fi
 # Links: a press on the ClickableSpan "here" selects it, the release clicks it; a click on the
-# autoLink URL starts ACTION_VIEW, handed to an opener that does nothing (never xdg-open).
+# autoLink URL, and on the link in selectable text, starts ACTION_VIEW, handed to an opener
+# that does nothing (never xdg-open).
 llog=$root/links.log
 cat > "$root/link-steps" <<'EOF'
 wait-log "^I/Window: First frame on screen" 30000
@@ -147,6 +148,8 @@ click 40 40
 wait-log "^D/Links: clicked here sel=0-4$"
 click 100 120
 wait-log "^I/HostIntents: Opening https://droiduin.test/auto with true$"
+click 40 200
+wait-log "^I/HostIntents: Opening https://droiduin.test/selectable with true$"
 click 1000 40
 key Escape
 wait-exit 10000

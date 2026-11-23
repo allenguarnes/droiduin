@@ -307,8 +307,9 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Two 60 px TextViews, each 80 px tall, from the window's top-left: a ClickableSpan on
-     * "here" plus a Linkify'd URL, and an autoLink="web" URL alone.
+     * Three 60 px TextViews, each 80 px tall, from the window's top-left: a ClickableSpan on
+     * "here" plus a Linkify'd URL, an autoLink="web" URL alone, and selectable text with an
+     * HTML link.
      */
     private void showLinks() {
         LinearLayout root = new LinearLayout(this);
@@ -341,6 +342,16 @@ public class MainActivity extends Activity {
         Log.d("Links", "autolink " + second.getUrls().length + " "
                 + (second.getMovementMethod() instanceof LinkMovementMethod));
         root.addView(second, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 80));
+        // Selectable text with an HTML link, as apps' about boxes do: the link still opens.
+        TextView third = new TextView(this);
+        third.setTextSize(TypedValue.COMPLEX_UNIT_PX, 60);
+        third.setIncludeFontPadding(false);
+        third.setTextIsSelectable(true);
+        third.setMovementMethod(LinkMovementMethod.getInstance());
+        third.setText(android.text.Html.fromHtml(
+                "<a href=\"https://droiduin.test/selectable\">site</a> text"));
+        root.addView(third, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 80));
         setContentView(root);
     }

@@ -1659,6 +1659,14 @@ public class TextView extends android.view.View implements android.view.ViewTree
     @Override
     public boolean onTouchEvent(android.view.MotionEvent event) {
         final boolean superResult = super.onTouchEvent(event);
+        // AOSP: links in selectable (non-editable) text are tapped through the movement
+        // method, before the editor's text selection sees the touch.
+        if (mEditor != null && !onCheckIsTextEditor()
+                && mMovement instanceof android.text.method.LinkMovementMethod && isEnabled()
+                && mText instanceof android.text.Spannable sp && getLayout() != null
+                && mMovement.onTouchEvent(this, sp, event)) {
+            return true;
+        }
         if (mEditor != null && mEditor.onTouchEvent(event)) {
             return true;
         }
