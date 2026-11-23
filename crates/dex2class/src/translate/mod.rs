@@ -88,6 +88,8 @@ pub struct Translator<'a> {
     defs: Vec<u32>,
     /// Class def indices sorted by type descriptor, built on first lookup by name.
     by_name: OnceLock<Vec<u32>>,
+    /// What an obfuscated hidden-API bypass library looks like in this dex, if it can have one.
+    bypass: Option<codegen::BypassMarks>,
 }
 
 impl<'a> Translator<'a> {
@@ -118,6 +120,7 @@ impl<'a> Translator<'a> {
             kinds,
             defs,
             by_name: OnceLock::new(),
+            bypass: codegen::BypassMarks::of(dex),
         }
     }
 
@@ -135,15 +138,24 @@ impl<'a> Translator<'a> {
         let mut cf = meta::class_file(self, def).map_err(in_class)?;
         let mut frames = codegen::FrameBuf::default();
         // A hidden-API bypass library's static initializer looks up `sun.misc.Unsafe`; the
-        // calls into the library are redirected, so it is never needed.
-        let bypass = codegen::is_bypass_class(&cf.this_class);
+        // calls into a known one are redirected, an obfuscated copy gets stand-in bodies.
+        let obfuscated = self.bypass.is_some_and(|b| b.matches(dex, def));
+        let bypass = obfuscated || codegen::is_bypass_class(&cf.this_class);
         for m in def.direct_methods.iter().chain(&def.virtual_methods) {
             if bypass && dex.str(dex.methods[m.method as usize].name) == "<clinit>" {
                 continue;
             }
             let mut method = meta::method(self, def, m).map_err(in_class)?;
-            method.code =
-                codegen::method_code(self, def, m, &mut cf, &mut frames).map_err(in_class)?;
+            let stub = match obfuscated {
+                true => codegen::bypass_stub_code(dex, m, &mut cf).map_err(in_class)?,
+                false => None,
+            };
+            method.code = match stub {
+                Some(code) => Some(code),
+                None => {
+                    codegen::method_code(self, def, m, &mut cf, &mut frames).map_err(in_class)?
+                }
+            };
             cf.methods.push(method);
         }
         for init in self

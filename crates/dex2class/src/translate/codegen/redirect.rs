@@ -226,6 +226,16 @@ const RESTRICTION_BYPASS: Table = &[
 /// `void`.
 fn bypass(owner: &str, name: &str, desc: &str) -> Option<Redirect> {
     let (_, api) = BYPASS_CLASSES.iter().find(|(class, _)| *class == owner)?;
+    bypass_api(api, name, desc)
+}
+
+/// The stand-in for LSPosed's HiddenApiBypass method `name` with descriptor `desc`, matched
+/// as [`bypass`] does.
+pub(super) fn lsposed(name: &str, desc: &str) -> Option<Redirect> {
+    bypass_api(LSPOSED, name, desc)
+}
+
+fn bypass_api(api: Table, name: &str, desc: &str) -> Option<Redirect> {
     let (params, ret) = desc.rsplit_once(')')?;
     api.iter()
         .find(|(n, d, _)| {
