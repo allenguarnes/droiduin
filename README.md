@@ -145,6 +145,32 @@ Everything Droiduin stores lives in `~/.droiduin`, apart from the menu entries a
 
 Droiduin is open to contributions, and the easiest place to start is an app you want to run. [CONTRIBUTING.md](CONTRIBUTING.md) covers where to start, the code layout and how to test changes.
 
+## AI disclosure
+
+Droiduin is developed with substantial help from AI, under the maintainer's direction:
+
+- **Implementation:** most of the code, tests and documentation are written by Anthropic's Claude, working in Claude Code.
+- **Planning and review:** a coordinating Claude agent splits the work into tasks, reviews each change, and merges it only after the full test suite passes.
+
+The maintainer decides what Droiduin does and how it behaves, makes the design decisions, and decides what goes into each release. Since 2026-11-23, commits written with AI carry a `Co-Authored-By` line that names the model.
+
+## Credits
+
+Created and maintained by [Allen Guarnes](https://github.com/allenguarnes).
+
+Droiduin stands on the work of these projects:
+
+- **[Android Open Source Project](https://source.android.com):** the Android API that Droiduin implements, the framework classes it ports, its system resources, and the Roboto and Droid Sans Mono fonts.
+- **[OpenJDK](https://openjdk.org):** the Java runtime every app runs on.
+- **[Skia](https://skia.org)**, through [rust-skia](https://github.com/rust-skia/rust-skia): all drawing and text.
+- **[Chromium Embedded Framework](https://bitbucket.org/chromiumembedded/cef):** the engine behind `WebView`.
+- **[FFmpeg](https://ffmpeg.org):** audio and video decoding.
+- **[GPUI](https://www.gpui.rs)** and [gpui-component](https://github.com/longbridge/gpui-component): Droiduin Hub's interface.
+- **[Smithay Client Toolkit](https://github.com/Smithay/client-toolkit)** and [wayland-rs](https://github.com/Smithay/wayland-rs): windows and input on Wayland.
+- **[PipeWire](https://pipewire.org):** audio output.
+- **[Outfit](https://github.com/Outfitio/Outfit-Fonts)** by Rodrigo Fuenzalida and the Outfit Project Authors: the typeface of the Droiduin logo.
+- The many Rust crates listed in `Cargo.lock`, and every project named in [NOTICE](NOTICE).
+
 ## License
 
 Droiduin is licensed under the [Apache License 2.0](LICENSE). It includes code derived from the Android Open Source Project and other permissively licensed projects; see [NOTICE](NOTICE).
