@@ -1,7 +1,7 @@
 //! What the launcher and the installer need from an APK's binary `AndroidManifest.xml`:
 //! the package, version, launcher activity, theme, label, icons and app category, the
-//! desktop handlers its VIEW intent filters ask for, its static shortcuts resource, and the
-//! permissions it requests.
+//! desktop handlers its VIEW intent filters ask for, its static shortcuts resource, the
+//! permissions it requests and the packages its `<queries>` name.
 //!
 //! Attribute ids are from AOSP `frameworks/base/core/res/res/values/public.xml`; an
 //! attribute is found by id first, then by name in the android namespace.
@@ -48,8 +48,9 @@ pub struct Manifest {
     /// `<application android:name>`, if set.
     pub application: Option<String>,
     /// The first enabled `<activity>` with a MAIN/LAUNCHER intent filter, or the
-    /// `targetActivity` of such an `<activity-alias>`.
-    pub activity: String,
+    /// `targetActivity` of such an `<activity-alias>`; `None` for an APK without one (a
+    /// library or an app's plugin), which can't be launched and gets no desktop entry.
+    pub activity: Option<String>,
     /// `android:theme` style id of that activity, else of the application; 0 if neither.
     pub theme: u32,
     /// `android:label` of that activity, else of the application, as the Launcher takes it:
@@ -70,6 +71,8 @@ pub struct Manifest {
     pub shortcuts: u32,
     /// `<uses-permission>` (and `-sdk-23`) names, in manifest order.
     pub permissions: Vec<String>,
+    /// `<queries><package android:name>`: the other packages it declares it looks at.
+    pub queries: Vec<String>,
 }
 
 /// The `<activity>` or `<activity-alias>` being read.
@@ -155,6 +158,8 @@ impl Manifest {
         let mut filter = Filter::default();
         let (mut handlers, mut skipped) = (Vec::new(), Vec::new());
         let mut permissions = Vec::new();
+        let mut queries = Vec::new();
+        let mut in_queries = false;
         loop {
             match p.next()? {
                 Event::EndDocument => break,
@@ -177,6 +182,10 @@ impl Manifest {
                             "uses-permission" | "uses-permission-sdk-23" | "uses-permission-sdk-m",
                         ) => {
                             permissions.extend(string_attr(&p, ATTR_NAME, "name")?);
+                        }
+                        (2, "queries") => in_queries = true,
+                        (3, "package") if in_queries => {
+                            queries.extend(string_attr(&p, ATTR_NAME, "name")?);
                         }
                         (2, "application") => {
                             application = string_attr(&p, ATTR_NAME, "name")?;
@@ -234,6 +243,7 @@ impl Manifest {
                     }
                 }
                 Event::EndTag => match (p.depth(), p.name()?.map(|n| n.to_string()).as_deref()) {
+                    (2, Some("queries")) => in_queries = false,
                     (4, Some("intent-filter")) => {
                         let Some(c) = component.as_mut() else {
                             continue;
@@ -266,8 +276,10 @@ impl Manifest {
         if !is_valid_package(&package) {
             return Err(format!("invalid package name {package:?}").into());
         }
-        let (activity, looks, shortcuts) =
-            activity.ok_or("no enabled activity with a MAIN/LAUNCHER intent filter")?;
+        let (activity, looks, shortcuts) = match activity {
+            Some((a, looks, shortcuts)) => (Some(a), looks, shortcuts),
+            None => (None, Looks::default(), 0),
+        };
         let looks = looks.or(app_looks);
         Ok(Manifest {
             version_code,
@@ -283,6 +295,7 @@ impl Manifest {
             skipped_handlers: skipped,
             shortcuts,
             permissions,
+            queries,
             package,
         })
     }

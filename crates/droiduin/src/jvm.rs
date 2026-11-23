@@ -117,6 +117,9 @@ pub struct JvmClassInfo {
     cache: Mutex<HashMap<String, Entry>>,
     /// Disk cache file for this JDK; `None` when no JDK or cache directory is found.
     path: Option<PathBuf>,
+    /// Whether an answer was [`ClassKind::Missing`]: translated code may then throw where a
+    /// loader that has the class would not.
+    saw_missing: AtomicBool,
     /// Whether `cache` holds answers the disk cache lacks.
     dirty: AtomicBool,
 }
@@ -173,6 +176,7 @@ impl JvmClassInfo {
             complete: false,
             cache: Mutex::new(cache),
             path,
+            saw_missing: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
         }
     }
@@ -213,6 +217,11 @@ impl JvmClassInfo {
         } else if new {
             prune_stale(path, "classinfo2-");
         }
+    }
+
+    /// Whether a class was missing (see [`ClassInfo::kind`]) since this was made.
+    pub fn saw_missing(&self) -> bool {
+        self.saw_missing.load(Relaxed)
     }
 
     fn vm(&self) -> Option<&JavaVM> {
@@ -351,6 +360,10 @@ impl ClassInfo for JvmClassInfo {
     fn kind(&self, internal_name: &str) -> ClassKind {
         match self.entry(internal_name).kind {
             ClassKind::Missing if !self.complete => ClassKind::Class,
+            ClassKind::Missing => {
+                self.saw_missing.store(true, Relaxed);
+                ClassKind::Missing
+            }
             k => k,
         }
     }

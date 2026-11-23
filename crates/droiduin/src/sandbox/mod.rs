@@ -92,6 +92,9 @@ pub(crate) struct Setup<'a> {
     pub ro: Vec<PathBuf>,
     /// Host paths the process writes outside its own dirs (a CDS class list).
     pub rw: Vec<PathBuf>,
+    /// App dirs of the installed packages the app sees (`crate::visibility`), bound in
+    /// read-only.
+    pub packages: Vec<PathBuf>,
     /// The VM options, for the host's openers (`droiduin.xdg_open`, `droiduin.hub`,
     /// `droiduin.desktop_settings`) and paths they name.
     pub vm_opts: &'a [String],
@@ -166,6 +169,18 @@ pub(crate) fn shared_storage(
 
 /// Marks an attach request's path as read-only (a path is absolute, so never starts so).
 const READ_ONLY: &str = "ro:";
+/// Marks an attach request for an installed package's app dir, bound at its own path.
+const PACKAGE: &str = "pkg:";
+
+/// Asks the waiting `run` of sandboxed `package` to bind the app dir of installed package
+/// `other` in, read-only, at its own path (it became visible to the app). Nothing to do
+/// when no sandboxed run answers.
+pub(crate) fn attach_package(package: &str, other: &str) -> io::Result<()> {
+    match send(&attach_socket(package), &[format!("{PACKAGE}{other}")]) {
+        Ok(reply) if reply.is_empty() => Err(io::Error::other(format!("{other} not bound in"))),
+        _ => Ok(()),
+    }
+}
 
 impl Sandbox {
     /// `prefix` must be canonical (the view binds parts of it at their paths).
@@ -411,6 +426,10 @@ impl Sandbox {
             ro,
             rw,
             shared: sandboxed.then(|| self.run_dir.join("docs")),
+            packages: match sandboxed {
+                true => setup.packages.clone(),
+                false => Vec::new(),
+            },
             storage: self.storage(),
         }
     }
@@ -561,6 +580,9 @@ impl Sandbox {
                     .unwrap_or_default()
                     .into_iter()
                     .map(|src| {
+                        if let Some(other) = src.strip_prefix(PACKAGE) {
+                            return self.bind_package(root, other);
+                        }
                         let (src, write) = match src.strip_prefix(READ_ONLY) {
                             Some(p) => (PathBuf::from(p), false),
                             None => (PathBuf::from(src), true),
@@ -585,6 +607,25 @@ impl Sandbox {
                     })
                     .collect();
                 let _ = stream.write_all(reply.join("\0").as_bytes());
+            }
+        }
+    }
+}
+
+impl Sandbox {
+    /// Binds installed package `other`'s app dir into the view at `root`, read-only; its
+    /// path, or empty when that failed.
+    fn bind_package(&self, root: &Path, other: &str) -> String {
+        let dir = self.prefix.join("data/app").join(other);
+        let bound = match crate::manifest::is_valid_package(other) {
+            true => mounts::bind_package(root, &dir),
+            false => Err(io::ErrorKind::InvalidInput.into()),
+        };
+        match bound {
+            Ok(()) => dir.display().to_string(),
+            Err(e) => {
+                eprintln!("W/droiduin: package {other} not bound in: {e}");
+                String::new()
             }
         }
     }

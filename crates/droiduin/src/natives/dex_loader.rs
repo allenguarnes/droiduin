@@ -2,7 +2,10 @@
 //! `PathClassLoader`, `InMemoryDexClassLoader`, `DexFile`) translated to a jar of JVM
 //! classes in-process, with the install-time pipeline (`crate::translate`).
 //!
-//! The jar is cached as `<cache dir>/<key>.jar`, the key a hash of the translator version
+//! An installed package's `base.apk` loaded alone (an app loading its plugin's code) uses
+//! the package's install-time jar when that is current and was translated with every class
+//! it uses at hand (no `classes.jar.partial`, see `crate::translate::AppJar`). Otherwise the
+//! jar is cached as `<cache dir>/<key>.jar`, the key a hash of the translator version
 //! and the inputs' content (for a zip, the size and CRC-32 of each `classes*.dex`; for a
 //! bare dex or a buffer, its bytes), so a second load of the same code is a jar read.
 //! Classes the dex files do not define are looked up through the new loader's parent.
@@ -27,7 +30,7 @@ use jni::{
 use crate::{
     Result,
     jvm::{JvmClassInfo, fnv1a},
-    translate::{read_dexes, stamp, translate_dexes},
+    translate::{AppJar, read_dexes, stamp, translate_dexes},
 };
 
 const DEX_TRANSLATOR: &str = "dalvik/system/DexTranslator";
@@ -142,6 +145,16 @@ fn cached_jar(
     host: impl FnOnce() -> JvmClassInfo,
 ) -> Result<PathBuf> {
     let t0 = Instant::now();
+    if let [Input::File(apk)] = inputs
+        && let Some(jar) = installed_jar(apk)
+    {
+        eprintln!(
+            "I/droiduin: dex load {} installed, {} us",
+            jar.display(),
+            t0.elapsed().as_micros()
+        );
+        return Ok(jar);
+    }
     let jar = dir.join(format!("{:016x}.jar", key(inputs)?));
     if jar.is_file() {
         eprintln!(
@@ -179,6 +192,16 @@ fn cached_jar(
         t0.elapsed().as_millis()
     );
     Ok(jar)
+}
+
+/// The install-time jar of `apk` when it is an installed package's `base.apk` and the jar is
+/// current and complete.
+fn installed_jar(apk: &Path) -> Option<PathBuf> {
+    let dir = apk
+        .parent()
+        .filter(|_| apk.file_name().is_some_and(|n| n == "base.apk"))?;
+    let jar = AppJar::check(apk, dir).ok().filter(|j| j.current)?;
+    (!jar.path.with_extension("jar.partial").exists()).then_some(jar.path)
 }
 
 /// The cache key of `inputs`: a hash of the translator version and each input's content.

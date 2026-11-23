@@ -26,7 +26,9 @@ import android.util.Log;
  * the scheme) arrives as a launch intent, which never goes to the host again, so nothing
  * loops;
  * <li>{@code ACTION_SEND} and {@code ACTION_SEND_MULTIPLE} are logged and dropped;
- * <li>{@code ACTION_CHOOSER} stands for its {@code EXTRA_INTENT};
+ * <li>{@code ACTION_CHOOSER} stands for its {@code EXTRA_INTENT}, and a PackageInstaller
+ * session's confirmation ({@code CONFIRM_INSTALL}) for the app's
+ * {@code ACTION_MANAGE_UNKNOWN_APP_SOURCES};
  * <li>{@code android.settings.*} ({@code Settings.ACTION_*}) intents open the matching page of
  * the hub ({@code droiduin-hub --page apps|app:<package>|preferences|developer|components|about})
  * for what Droiduin owns (apps, their notifications and permissions, Android settings, the
@@ -371,6 +373,15 @@ final class HostIntents {
         if (Intent.ACTION_CHOOSER.equals(intent.getAction())) {
             return intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
         }
+        if (CONFIRM_INSTALL.equals(intent.getAction())) {
+            // The app's PackageInstaller session waits for the user (see PackageInstaller):
+            // the app's page in the hub, with its "Install other apps" switch.
+            return new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.fromParts("package", android.os.Process.myProcessName(), null));
+        }
         return intent;
     }
+
+    /** AOSP hidden {@code PackageInstaller.ACTION_CONFIRM_INSTALL}. */
+    private static final String CONFIRM_INSTALL = "android.content.pm.action.CONFIRM_INSTALL";
 }

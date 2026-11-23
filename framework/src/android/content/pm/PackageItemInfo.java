@@ -66,7 +66,7 @@ public class PackageItemInfo {
         }
         final ApplicationInfo app = this instanceof ComponentInfo c ? c.applicationInfo : null;
         if (labelRes != 0) {
-            final CharSequence label = p0.getText(packageName, labelRes, app);
+            final CharSequence label = p0.getText(packageName, labelRes, owner());
             if (label != null) {
                 return app != null ? label : label.toString().trim();
             }
@@ -95,8 +95,13 @@ public class PackageItemInfo {
 
     /** The drawable {@code resid} of this package; null for 0 or a missing one. */
     private android.graphics.drawable.Drawable drawable(PackageManager pm, int resid) {
-        return resid != 0 ? pm.getDrawable(packageName, resid,
-                this instanceof ComponentInfo c ? c.applicationInfo : null) : null;
+        return resid != 0 ? pm.getDrawable(packageName, resid, owner()) : null;
+    }
+
+    /** The application this item belongs to (AOSP {@code getApplicationInfo}), or null. */
+    private ApplicationInfo owner() {
+        return this instanceof ComponentInfo c ? c.applicationInfo
+                : this instanceof ApplicationInfo a ? a : null;
     }
     public android.content.res.XmlResourceParser loadXmlMetaData(android.content.pm.PackageManager p0, String p1) {
         // AOSP: the XML resource a <meta-data android:resource> names.

@@ -1,0 +1,61 @@
+package droiduin.app;
+
+/**
+ * The installed packages other than the app (natives in
+ * crates/droiduin/src/natives/packages.rs): those it sees under Android 11+ package
+ * visibility (all of them with {@code QUERY_ALL_PACKAGES}, else those its manifest's
+ * {@code <queries>} names and those it installed), who installed a package, an APK file's
+ * signer certificates, and installs and uninstalls for its {@link
+ * android.content.pm.PackageInstaller}, which the host checks (the app's "install unknown
+ * apps" access).
+ */
+public final class InstalledPackages {
+    private InstalledPackages() {}
+
+    /** Package name to APK path of each package the app (its APK {@code ownApk}) sees. */
+    static java.util.Map<String, String> visible(String ownApk) {
+        java.util.LinkedHashMap<String, String> out = new java.util.LinkedHashMap<>();
+        String[] flat = nativeVisible(ownApk);
+        for (int i = 0; flat != null && i + 1 < flat.length; i += 2) {
+            out.put(flat[i], flat[i + 1]);
+        }
+        return out;
+    }
+
+    /** The signer certificates of APK file {@code apk} (see {@link PackageSigners}), or null. */
+    static String signers(String apk) {
+        return nativeSigners(apk);
+    }
+
+    /** The package that installed {@code packageName} through its PackageInstaller, or null. */
+    static String installer(String packageName) {
+        return nativeInstaller(packageName);
+    }
+
+    /** Whether app {@code packageName} has the "install unknown apps" access. */
+    static boolean canInstall(String packageName) {
+        return nativeCanInstall(packageName);
+    }
+
+    /** Installs APK file {@code apk} for app {@code me}: null, else why it was not. */
+    public static String install(String apk, String me) {
+        return nativeInstall(apk, me);
+    }
+
+    /** Uninstalls {@code packageName} for app {@code me}: null, else why it was not. */
+    public static String uninstall(String packageName, String me) {
+        return nativeUninstall(packageName, me);
+    }
+
+    private static native String[] nativeVisible(String ownApk);
+
+    private static native String nativeSigners(String apk);
+
+    private static native String nativeInstaller(String packageName);
+
+    private static native boolean nativeCanInstall(String packageName);
+
+    private static native String nativeInstall(String apk, String me);
+
+    private static native String nativeUninstall(String packageName, String me);
+}

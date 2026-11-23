@@ -49,6 +49,7 @@ public final class AppIcon {
 
     /**
      * Writes the icon at each of {@code sizes} (pixels) to the matching {@code paths} entry.
+     * With no sizes (a package that has no desktop entry), only resolves the label.
      *
      * @param label the manifest label as {@link Launcher#main} takes it
      * @param icon the {@code android:icon} drawable id, 0 if none
@@ -99,7 +100,11 @@ public final class AppIcon {
             sources.add(skipped.length() == 0 ? source
                     : source + " (" + skipped.substring(2) + ")");
         }
-        String source = String.join(", ", sources);
+        if (resolved == null) {
+            resolved = Launcher.resolveLabel(label, packageName,
+                    AppResources.load(apkPath, frameworkRes, metrics(ICON_DP)));
+        }
+        String source = sources.isEmpty() ? "none" : String.join(", ", sources);
         Log.i(TAG, packageName + ": " + source);
         return new String[] {resolved, source};
     }

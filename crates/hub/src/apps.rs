@@ -160,6 +160,7 @@ impl AppsPage {
             .border_color(cx.theme().border)
             .bg(cx.theme().secondary)
             .children(body)
+            .child(privacy::install_apps(&self.prefs, &p.name, cx))
             .children(documents::given(&self.prefs, &p.name, cx))
             .children(crate::links::app_links(&p.name, &self.packages, cx))
             .children(sandbox::status_note(&self.prefix, cx))

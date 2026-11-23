@@ -11,9 +11,9 @@
 # chooser takes once a file is picked; the portal chooser itself can't run here).
 # Run 3: `--install` without a file (the menu) opens the hub, and a second hub
 # started with an APK hands it to the running one (single instance) and exits.
-# Run 4: `--page app:com.example.hello` opens hello's permissions; Remove for a
-# folder it keeps from the file chooser and Don't allow for its notifications,
-# then on the Privacy page "Ask each time" for new requests and Tokyo as the
+# Run 4: `--page app:com.example.hello` opens hello's permissions; its "Install
+# other apps" switch on, Remove for a folder it keeps from the file chooser and
+# Don't allow for its notifications, then on the Privacy page "Ask each time" for new requests and Tokyo as the
 # custom location reach permissions.toml.
 # Run 5: links, in a prefix of its own: two apps whose desktop entries claim
 # examplescheme:, the first the default in mimeapps.list. Make default on the
@@ -150,8 +150,8 @@ grep -q '^com\.example\.hello	' "$root/prefix/data/system/packages.list" || {
     exit 1
 }
 # Run 4: permissions. Hello's Notifications row is the first under its app row,
-# its Don't allow at (1016,158) on the right, the kept folder's Remove below it at
-# (1018,268); on Privacy, "Ask each time" is at (287,151), Tokyo at (810,300).
+# its Don't allow at (1016,158) on the right, the "Install other apps" switch below
+# it at (1044,230), the kept folder's Remove at (1018,358); on Privacy, "Ask each time" is at (287,151), Tokyo at (810,300).
 perms=$root/prefix/data/system/permissions.toml
 mkdir -p "$root/Kept"
 printf '\n[app."com.example.hello"]\n"%s" = "tree write 1"\n' "$root/Kept" >> "$perms"
@@ -159,7 +159,9 @@ cat > "$root/permissions.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait-log "^hub: permissions of com.example.hello"
 wait 500
-click 1018 268
+click 1044 230
+wait-log "^hub: com.example.hello install packages = true"
+click 1018 358
 wait-log "^hub: com.example.hello: removed .*/Kept"
 click 1016 158
 wait-log "^hub: com.example.hello notifications = deny"
@@ -176,7 +178,7 @@ EOF
 run_hub permissions --page app:com.example.hello
 ! grep -q Kept "$perms" || { echo "FAIL: the removed folder is still kept" >&2; exit 1; }
 for line in 'new_requests = "ask"' 'stand_in_place = "Tokyo"' 'stand_in_location = "35.6812,139.7671"' \
-    'notifications = "deny"'; do
+    'notifications = "deny"' 'install_packages = "true"'; do
     grep -qF "$line" "$perms" || { echo "FAIL: permissions.toml lacks $line" >&2; cat "$perms" >&2; exit 1; }
 done
 # Run 3: the menu entry's `--install %f` without a file opens the hub; a second

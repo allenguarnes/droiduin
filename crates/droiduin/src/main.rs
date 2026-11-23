@@ -24,6 +24,7 @@ mod sandbox;
 mod setup;
 mod shortcuts;
 mod translate;
+mod visibility;
 mod webview;
 
 use std::{env, error::Error, process::exit};

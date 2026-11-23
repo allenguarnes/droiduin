@@ -5,9 +5,12 @@ package droiduin.app;
  * components from its manifest: {@link #getPackageInfo}, the {@code get*Info} lookups, and
  * the intent queries for activities (plus the intents the host handles, see
  * {@link HostIntents}), services and receivers, and providers by authority. Component
- * enabled states set at runtime last until the process exits. Droiduin keeps no package
- * database, so lookups of anything else by name answer {@link NameNotFoundException}, which
- * apps (AppCompat's manifest checks, for one) treat as "not declared". The app holds the
+ * enabled states set at runtime last until the process exits. Other installed packages are
+ * known as Android 11+ package visibility allows ({@link InstalledPackages}): their package
+ * and application info, signers and resources; lookups of anything else by name answer
+ * {@link NameNotFoundException}, which apps (AppCompat's manifest checks, for one) treat as
+ * "not declared". APK files are read with {@link #getPackageArchiveInfo}, and the app
+ * installs packages through its {@link android.content.pm.PackageInstaller}. The app holds the
  * permissions its manifest requests that its runtime permissions grant ({@link Permissions})
  * and no other ({@link #checkPermission}). Its signer
  * certificates come from the install ({@link PackageSigners}). Other queries
@@ -27,10 +30,12 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     private final String mPackageName;
     private final java.io.File mDataDir;
 
-    private java.util.List<ManifestInfo.ComponentEntry> mProviders;
-    private PackageSigners mSigners;
-    private java.util.List<ManifestInfo.ComponentEntry> mServices;
-    private java.util.List<ManifestInfo.ComponentEntry> mReceivers;
+    private final PackageRecord mSelf;
+    /** Records of other installed packages the app saw, by name. */
+    private final java.util.HashMap<String, PackageRecord> mOthers = new java.util.HashMap<>();
+    /** Records of APK files whose resources were asked for, by path. */
+    private final java.util.HashMap<String, PackageRecord> mArchives = new java.util.HashMap<>();
+    private android.content.pm.PackageInstaller mInstaller;
     /** {@code setComponentEnabledSetting} states by class name. */
     private final java.util.HashMap<String, Integer> mEnabledSettings = new java.util.HashMap<>();
     /** The manifest's {@code enabled} of components whose state was set, by class name. */
@@ -41,34 +46,96 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         mResources = resources;
         mPackageName = packageName;
         mDataDir = dataDir;
+        mSelf = new PackageRecord(packageName, PackageRecord.Kind.SELF, resources, dataDir);
     }
 
     private android.content.pm.ApplicationInfo app() {
-        return mResources.applicationInfo(mPackageName, mDataDir);
+        return mSelf.app();
     }
 
     /** The manifest's providers, read on first use. */
-    synchronized java.util.List<ManifestInfo.ComponentEntry> providers() {
-        if (mProviders == null) {
-            mProviders = ManifestInfo.components(mResources.get(), app(), "provider");
-        }
-        return mProviders;
+    java.util.List<ManifestInfo.ComponentEntry> providers() {
+        return mSelf.providers();
     }
 
     /** The manifest's services, read on first use. */
-    synchronized java.util.List<ManifestInfo.ComponentEntry> services() {
-        if (mServices == null) {
-            mServices = ManifestInfo.components(mResources.get(), app(), "service");
-        }
-        return mServices;
+    java.util.List<ManifestInfo.ComponentEntry> services() {
+        return mSelf.services();
     }
 
     /** The manifest's receivers, read on first use. */
-    synchronized java.util.List<ManifestInfo.ComponentEntry> receivers() {
-        if (mReceivers == null) {
-            mReceivers = ManifestInfo.components(mResources.get(), app(), "receiver");
+    java.util.List<ManifestInfo.ComponentEntry> receivers() {
+        return mSelf.receivers();
+    }
+
+    /**
+     * The record of {@code packageName}: the app, or an installed package it sees (re-read
+     * when its APK changed, after an update); null for anything else.
+     */
+    PackageRecord record(String packageName) {
+        if (mPackageName.equals(packageName)) {
+            return mSelf;
         }
-        return mReceivers;
+        return record(packageName, InstalledPackages.visible(app().sourceDir).get(packageName));
+    }
+
+    /** {@link #record(String)} of a package the app sees at {@code apk}, or of none (null). */
+    private synchronized PackageRecord record(String packageName, String apk) {
+        if (apk == null) {
+            mOthers.remove(packageName);
+            return null;
+        }
+        PackageRecord r = mOthers.get(packageName);
+        if (r == null || !r.resources.apkPath().equals(apk)
+                || r.apkModified != new java.io.File(apk).lastModified()) {
+            r = PackageRecord.of(mResources, apk, packageName);
+            if (r == null) {
+                return null;
+            }
+            mOthers.put(packageName, r);
+        }
+        return r;
+    }
+
+    /** The app and each installed package it sees. */
+    private java.util.List<PackageRecord> visibleRecords() {
+        java.util.ArrayList<PackageRecord> out = new java.util.ArrayList<>();
+        out.add(mSelf);
+        for (java.util.Map.Entry<String, String> e
+                : InstalledPackages.visible(app().sourceDir).entrySet()) {
+            PackageRecord r = record(e.getKey(), e.getValue());
+            if (r != null) {
+                out.add(r);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The record whose resources hold {@code resid} of {@code packageName}: the app's (and
+     * the framework's), an APK file's when {@code app} names one, else a visible package's.
+     */
+    private synchronized PackageRecord resourcesRecord(String packageName,
+            android.content.pm.ApplicationInfo app) {
+        if (mPackageName.equals(packageName) || "android".equals(packageName)) {
+            return mSelf;
+        }
+        if (app != null && app.sourceDir != null && packageName != null
+                && packageName.equals(app.packageName)) {
+            PackageRecord r = record(packageName);
+            if (r != null && r.resources.apkPath().equals(app.sourceDir)) {
+                return r;
+            }
+            r = mArchives.get(app.sourceDir);
+            if (r == null && new java.io.File(app.sourceDir).isFile()) {
+                r = PackageRecord.of(mResources, app.sourceDir, null);
+                if (r != null) {
+                    mArchives.put(app.sourceDir, r);
+                }
+            }
+            return r;
+        }
+        return record(packageName);
     }
 
     /** The entry of {@code list} that {@code component} names, or null. */
@@ -173,20 +240,6 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         return null;
     }
 
-    /** {@code info}, or null when it is disabled and {@code flags} do not ask for those. */
-    private static <T extends android.content.pm.ComponentInfo> T enabledOrNull(T info,
-            long flags) {
-        return info.isEnabled() || (flags & MATCH_DISABLED_COMPONENTS) != 0 ? info : null;
-    }
-
-    /** {@code info} as a lookup returns it: without meta-data unless {@code flags} ask. */
-    private static android.content.pm.PackageItemInfo stripped(
-            android.content.pm.PackageItemInfo info, long flags) {
-        if ((flags & GET_META_DATA) == 0) {
-            info.metaData = null;
-        }
-        return info;
-    }
 
     /** The app's activity or alias {@code component} names, or null. */
     ManifestInfo.ActivityEntry activity(android.content.ComponentName component) {
@@ -258,10 +311,15 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         throw new droiduin.NotImplemented("android.content.pm.PackageManager#addPreferredActivity(android.content.IntentFilter,int,android.content.ComponentName[],android.content.ComponentName)");
     }
 
+    /**
+     * Whether the app may install packages: it requests {@code REQUEST_INSTALL_PACKAGES} and
+     * the user turned its "Install other apps" switch on in the hub.
+     */
     @Override
     public boolean canRequestPackageInstalls() {
-        // Apps can't install packages here (no PackageInstaller yet), so the user can't grant it.
-        return false;
+        return mResources.requestedPermissions()
+                .contains(android.Manifest.permission.REQUEST_INSTALL_PACKAGES)
+                && InstalledPackages.canInstall(mPackageName);
     }
 
     @Override
@@ -276,20 +334,26 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     }
 
     /** The app's stored signer certificates, read on first use. */
-    private synchronized PackageSigners signers() {
-        if (mSigners == null) {
-            mSigners = PackageSigners.read(mPackageName, app().sourceDir);
-        }
-        return mSigners;
+    private PackageSigners signers() {
+        return mSelf.signers();
     }
 
-    /** Only this app is known: it matches itself (or is unsigned), other names are unknown. */
+    /** AOSP's comparison of the signer sets of two packages the app sees. */
     @Override
     public int checkSignatures(String p0, String p1) {
-        if (!mPackageName.equals(p0) || !mPackageName.equals(p1)) {
+        PackageRecord a = record(p0);
+        PackageRecord b = record(p1);
+        if (a == null || b == null) {
             return SIGNATURE_UNKNOWN_PACKAGE;
         }
-        return signers().signers.length == 0 ? SIGNATURE_NEITHER_SIGNED : SIGNATURE_MATCH;
+        android.content.pm.Signature[] x = a.signers().signers;
+        android.content.pm.Signature[] y = b.signers().signers;
+        if (x.length == 0 || y.length == 0) {
+            return x.length == 0 && y.length == 0 ? SIGNATURE_NEITHER_SIGNED
+                    : x.length == 0 ? SIGNATURE_FIRST_NOT_SIGNED : SIGNATURE_SECOND_NOT_SIGNED;
+        }
+        return java.util.Set.of(x).equals(java.util.Set.of(y)) ? SIGNATURE_MATCH
+                : SIGNATURE_NO_MATCH;
     }
 
     @Override
@@ -301,7 +365,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public boolean hasSigningCertificate(String p0, byte[] p1, int p2) {
-        return mPackageName.equals(p0) && signers().hasCertificate(p1, p2);
+        PackageRecord r = record(p0);
+        return r != null && r.signers().hasCertificate(p1, p2);
     }
 
     @Override
@@ -390,18 +455,23 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.graphics.drawable.Drawable getApplicationIcon(android.content.pm.ApplicationInfo p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getApplicationIcon(android.content.pm.ApplicationInfo)");
+        return p0.loadIcon(this);
     }
 
     @Override
     public android.graphics.drawable.Drawable getApplicationIcon(String p0) throws android.content.pm.PackageManager.NameNotFoundException {
-        throw new NameNotFoundException(String.valueOf(p0));
+        return getApplicationIcon(getApplicationInfo(p0, 0));
     }
 
+    /** The app's shared ApplicationInfo (a copy with meta-data when asked); others a copy. */
     @Override
     public android.content.pm.ApplicationInfo getApplicationInfo(String p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException {
-        if (mPackageName.equals(p0)) return app();
-        throw new NameNotFoundException(String.valueOf(p0));
+        if (mPackageName.equals(p0) && (p1 & GET_META_DATA) == 0) return app();
+        PackageRecord r = record(p0);
+        if (r == null) {
+            throw new NameNotFoundException(String.valueOf(p0));
+        }
+        return r.app(p1);
     }
 
     @Override
@@ -442,7 +512,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.graphics.drawable.Drawable getDrawable(String p0, int p1, android.content.pm.ApplicationInfo p2) {
-        android.content.res.Resources res = resourcesOf(p0, p1);
+        android.content.res.Resources res = p1 != 0 ? resourcesOf(p0, p2) : null;
         try {
             return res != null ? res.getDrawable(p1, null) : null;
         } catch (android.content.res.Resources.NotFoundException e) {
@@ -450,35 +520,51 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         }
     }
 
-    /** This app's (or the framework's) resources if {@code resid} can be one; else null. */
-    private android.content.res.Resources resourcesOf(String packageName, int resid) {
-        return resid != 0 && (mPackageName.equals(packageName) || "android".equals(packageName))
-                ? mResources.get() : null;
+    /**
+     * The resources of {@code packageName} (the app's and the framework's, or another
+     * package's, see {@link #resourcesRecord}); null if there are none.
+     */
+    private android.content.res.Resources resourcesOf(String packageName,
+            android.content.pm.ApplicationInfo app) {
+        PackageRecord r = resourcesRecord(packageName, app);
+        try {
+            return r != null ? r.resources.get() : null;
+        } catch (RuntimeException e) {
+            android.util.Log.w("PackageManager", "No resources of " + packageName + ": " + e);
+            return null;
+        }
     }
 
+    /** The app and the installed packages it sees (package visibility, Android 11+). */
     @Override
     public java.util.List<android.content.pm.ApplicationInfo> getInstalledApplications(int p0) {
-        // Package visibility (Android 11+): an app sees itself; other apps are separate here.
-        return new java.util.ArrayList<>(java.util.List.of(app()));
+        java.util.ArrayList<android.content.pm.ApplicationInfo> out = new java.util.ArrayList<>();
+        for (PackageRecord r : visibleRecords()) {
+            out.add(r == mSelf && (p0 & GET_META_DATA) == 0 ? app() : r.app(p0));
+        }
+        return out;
     }
 
+    /** The app and the installed packages it sees (package visibility, Android 11+). */
     @Override
     public java.util.List<android.content.pm.PackageInfo> getInstalledPackages(int p0) {
-        // Package visibility (Android 11+): an app sees itself; other apps are separate here.
-        try {
-            return new java.util.ArrayList<>(java.util.List.of(getPackageInfo(mPackageName, p0)));
-        } catch (NameNotFoundException e) {
-            return new java.util.ArrayList<>();
+        java.util.ArrayList<android.content.pm.PackageInfo> out = new java.util.ArrayList<>();
+        for (PackageRecord r : visibleRecords()) {
+            out.add(r.packageInfo(p0));
         }
+        return out;
     }
 
+    /**
+     * The app that installed the package through its PackageInstaller; null for one installed
+     * otherwise (AOSP answers null for adb and sideloading).
+     */
     @Override
     public String getInstallerPackageName(String p0) {
-        // AOSP answers null for an app nobody installed through a store (adb, sideloading).
-        if (!mPackageName.equals(p0)) {
+        if (record(p0) == null) {
             throw new IllegalArgumentException("Unknown package: " + p0);
         }
-        return null;
+        return InstalledPackages.installer(p0);
     }
 
     @Override
@@ -535,64 +621,11 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.content.pm.PackageInfo getPackageInfo(String p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException {
-        if (!mPackageName.equals(p0)) {
+        PackageRecord r = record(p0);
+        if (r == null) {
             throw new NameNotFoundException(p0);
         }
-        android.content.pm.PackageInfo info = ManifestInfo.packageInfo(mResources.get(), app());
-        if ((p1 & GET_SIGNATURES) != 0) {
-            info.signatures = signers().signatures();
-        }
-        if ((p1 & GET_SIGNING_CERTIFICATES) != 0) {
-            info.signingInfo = signers().signingInfo();
-        }
-        if ((p1 & GET_ACTIVITIES) != 0) {
-            java.util.ArrayList<android.content.pm.ActivityInfo> list = new java.util.ArrayList<>();
-            for (ManifestInfo.ActivityEntry e : mResources.activities(mPackageName, mDataDir)) {
-                if (enabledOrNull(e.info, p1) != null) {
-                    list.add((android.content.pm.ActivityInfo) stripped(
-                            new android.content.pm.ActivityInfo(e.info), p1));
-                }
-            }
-            info.activities = list.isEmpty() ? null
-                    : list.toArray(new android.content.pm.ActivityInfo[0]);
-        }
-        if ((p1 & GET_SERVICES) != 0) {
-            java.util.ArrayList<android.content.pm.ServiceInfo> list = new java.util.ArrayList<>();
-            for (ManifestInfo.ComponentEntry e : services()) {
-                if (enabledOrNull(e.info, p1) != null) {
-                    list.add((android.content.pm.ServiceInfo) stripped(
-                            new android.content.pm.ServiceInfo(
-                                    (android.content.pm.ServiceInfo) e.info), p1));
-                }
-            }
-            info.services = list.isEmpty() ? null
-                    : list.toArray(new android.content.pm.ServiceInfo[0]);
-        }
-        if ((p1 & GET_PROVIDERS) != 0) {
-            java.util.ArrayList<android.content.pm.ProviderInfo> list = new java.util.ArrayList<>();
-            for (ManifestInfo.ComponentEntry e : providers()) {
-                if (enabledOrNull(e.info, p1) != null) {
-                    list.add((android.content.pm.ProviderInfo) stripped(
-                            new android.content.pm.ProviderInfo(
-                                    (android.content.pm.ProviderInfo) e.info), p1));
-                }
-            }
-            info.providers = list.isEmpty() ? null
-                    : list.toArray(new android.content.pm.ProviderInfo[0]);
-        }
-        if ((p1 & GET_RECEIVERS) != 0) {
-            java.util.ArrayList<android.content.pm.ActivityInfo> list = new java.util.ArrayList<>();
-            for (ManifestInfo.ComponentEntry e : receivers()) {
-                if (enabledOrNull(e.info, p1) != null) {
-                    list.add((android.content.pm.ActivityInfo) stripped(
-                            new android.content.pm.ActivityInfo(
-                                    (android.content.pm.ActivityInfo) e.info), p1));
-                }
-            }
-            info.receivers = list.isEmpty() ? null
-                    : list.toArray(new android.content.pm.ActivityInfo[0]);
-        }
-        return info;
+        return r.packageInfo(p1);
     }
 
     @Override
@@ -601,8 +634,12 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     }
 
     @Override
-    public android.content.pm.PackageInstaller getPackageInstaller() {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getPackageInstaller()");
+    public synchronized android.content.pm.PackageInstaller getPackageInstaller() {
+        if (mInstaller == null) {
+            mInstaller = new android.content.pm.PackageInstaller(mPackageName, mDataDir, this,
+                    Broadcasts::send);
+        }
+        return mInstaller;
     }
 
     @Override
@@ -658,7 +695,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         if (e == null) {
             throw new NameNotFoundException(String.valueOf(p0));
         }
-        return (android.content.pm.ProviderInfo) stripped(
+        return (android.content.pm.ProviderInfo) PackageRecord.stripped(
                 new android.content.pm.ProviderInfo((android.content.pm.ProviderInfo) e.info), p1);
     }
 
@@ -668,7 +705,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         if (e == null) {
             throw new NameNotFoundException(String.valueOf(p0));
         }
-        return (android.content.pm.ActivityInfo) stripped(
+        return (android.content.pm.ActivityInfo) PackageRecord.stripped(
                 new android.content.pm.ActivityInfo((android.content.pm.ActivityInfo) e.info), p1);
     }
 
@@ -679,12 +716,43 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.content.res.Resources getResourcesForApplication(android.content.pm.ApplicationInfo p0) throws android.content.pm.PackageManager.NameNotFoundException {
-        throw new NameNotFoundException(String.valueOf(p0));
+        android.content.res.Resources res = resourcesOf(p0.packageName, p0);
+        if (res == null) {
+            throw new NameNotFoundException(p0.packageName);
+        }
+        return res;
     }
 
     @Override
     public android.content.res.Resources getResourcesForApplication(String p0) throws android.content.pm.PackageManager.NameNotFoundException {
-        throw new NameNotFoundException(String.valueOf(p0));
+        android.content.res.Resources res = resourcesOf(p0, null);
+        if (res == null) {
+            throw new NameNotFoundException(p0);
+        }
+        return res;
+    }
+
+    /**
+     * An APK file's package, as AOSP parses it: null if it can't be read. Its
+     * ApplicationInfo's {@code sourceDir} and {@code publicSourceDir} are the file.
+     */
+    @Override
+    public android.content.pm.PackageInfo getPackageArchiveInfo(String p0, int p1) {
+        return getPackageArchiveInfo(p0, PackageInfoFlags.of(p1 & 0xffffffffL));
+    }
+
+    @Override
+    public android.content.pm.PackageInfo getPackageArchiveInfo(String p0, PackageInfoFlags p1) {
+        if (p0 == null || !new java.io.File(p0).isFile()) {
+            return null;
+        }
+        PackageRecord r = PackageRecord.of(mResources, p0, null);
+        try {
+            return r != null ? r.packageInfo(p1.getValue()) : null;
+        } catch (RuntimeException e) {
+            android.util.Log.w("PackageManager", "Cannot read " + p0 + ": " + e);
+            return null;
+        }
     }
 
     @Override
@@ -693,7 +761,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         if (info == null) {
             throw new NameNotFoundException(String.valueOf(p0));
         }
-        return (android.content.pm.ServiceInfo) stripped(
+        return (android.content.pm.ServiceInfo) PackageRecord.stripped(
                 new android.content.pm.ServiceInfo(info), p1);
     }
 
@@ -721,7 +789,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public CharSequence getText(String p0, int p1, android.content.pm.ApplicationInfo p2) {
-        android.content.res.Resources res = resourcesOf(p0, p1);
+        android.content.res.Resources res = p1 != 0 ? resourcesOf(p0, p2) : null;
         try {
             return res != null ? res.getText(p1) : null;
         } catch (android.content.res.Resources.NotFoundException e) {
@@ -746,11 +814,12 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.content.res.XmlResourceParser getXml(String p0, int p1, android.content.pm.ApplicationInfo p2) {
-        if (!mPackageName.equals(p0)) {
+        android.content.res.Resources res = p1 != 0 ? resourcesOf(p0, p2) : null;
+        if (res == null) {
             return null;
         }
         try {
-            return mResources.get().getXml(p1);
+            return res.getXml(p1);
         } catch (android.content.res.Resources.NotFoundException e) {
             android.util.Log.w("PackageManager", "Failure retrieving xml 0x"
                     + Integer.toHexString(p1) + " in package " + p0, e);
@@ -810,8 +879,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         if (p0 == null || p0.equals(mPackageName)) {
             for (ManifestInfo.ComponentEntry e : providers()) {
                 android.content.pm.ProviderInfo info = (android.content.pm.ProviderInfo) e.info;
-                if (enabledOrNull(info, p2) != null) {
-                    out.add((android.content.pm.ProviderInfo) stripped(
+                if (PackageRecord.enabled(info, p2)) {
+                    out.add((android.content.pm.ProviderInfo) PackageRecord.stripped(
                             new android.content.pm.ProviderInfo(info), p2));
                 }
             }
@@ -897,8 +966,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     @Override
     public android.content.pm.ProviderInfo resolveContentProvider(String p0, int p1) {
         android.content.pm.ProviderInfo info = provider(p0);
-        return info != null && enabledOrNull(info, p1) != null
-                ? (android.content.pm.ProviderInfo) stripped(
+        return info != null && PackageRecord.enabled(info, p1)
+                ? (android.content.pm.ProviderInfo) PackageRecord.stripped(
                         new android.content.pm.ProviderInfo(info), p1)
                 : null;
     }

@@ -1,0 +1,229 @@
+package droiduin.app;
+
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * One package as the app's {@link ApplicationPackageManager} reports it: the app itself,
+ * another installed package it sees ({@link InstalledPackages}), or an APK file
+ * ({@code getPackageArchiveInfo}). Its manifest is read through its resources, its parts on
+ * first use; its signer certificates come from the install, or from the file for an APK file.
+ */
+final class PackageRecord {
+    enum Kind { SELF, INSTALLED, ARCHIVE }
+
+    final String packageName;
+    final Kind kind;
+    final ContextImpl.SharedResources resources;
+    /** The APK's modification time when this was made: a newer one is an update. */
+    final long apkModified;
+    private final File mDataDir;
+    private ApplicationInfo mApp;
+    private List<ManifestInfo.ComponentEntry> mProviders;
+    private List<ManifestInfo.ComponentEntry> mServices;
+    private List<ManifestInfo.ComponentEntry> mReceivers;
+    private PackageSigners mSigners;
+    private ClassLoader mCodeLoader;
+    private android.os.Bundle mMetaData;
+    private boolean mMetaDataRead;
+
+    PackageRecord(String packageName, Kind kind, ContextImpl.SharedResources resources,
+            File dataDir) {
+        this.packageName = packageName;
+        this.kind = kind;
+        this.resources = resources;
+        apkModified = new File(resources.apkPath()).lastModified();
+        mDataDir = dataDir;
+    }
+
+    /**
+     * The record of APK file {@code apk} (installed package {@code packageName}, or an
+     * uninstalled file when that is null), with {@code base}'s framework and display; null
+     * when the file has no readable manifest.
+     */
+    static PackageRecord of(ContextImpl.SharedResources base, String apk, String packageName) {
+        ContextImpl.SharedResources res = base.forApk(apk);
+        String name = packageName;
+        try {
+            if (name == null) {
+                name = ManifestInfo.packageName(res.get());
+            }
+        } catch (RuntimeException e) {
+            android.util.Log.w("PackageManager", "Cannot read " + apk + ": " + e);
+            return null;
+        }
+        if (name == null) {
+            return null;
+        }
+        File dataDir = new File(android.os.Environment.getDataDirectory(), "data/" + name);
+        return new PackageRecord(name, packageName != null ? Kind.INSTALLED : Kind.ARCHIVE,
+                res, dataDir);
+    }
+
+    /**
+     * The ApplicationInfo, shared (the app's is its context's), without meta-data: callers
+     * copy it before changing it. Another package's native library dir is its app dir's
+     * {@code lib}; an APK file has none.
+     */
+    synchronized ApplicationInfo app() {
+        if (mApp == null) {
+            mApp = resources.applicationInfo(packageName, mDataDir);
+            if (kind == Kind.ARCHIVE) {
+                mApp.flags &= ~ApplicationInfo.FLAG_INSTALLED;
+            }
+            if (kind != Kind.SELF) {
+                mApp.nativeLibraryDir = kind == Kind.INSTALLED
+                        ? new File(new File(resources.apkPath()).getParentFile(), "lib").getPath()
+                        : null;
+            }
+        }
+        return mApp;
+    }
+
+    /** The ApplicationInfo a lookup returns: a copy, with its meta-data only if asked. */
+    ApplicationInfo app(long flags) {
+        ApplicationInfo info = new ApplicationInfo(app());
+        if ((flags & PackageManager.GET_META_DATA) != 0) {
+            synchronized (this) {
+                if (!mMetaDataRead) {
+                    mMetaData = ManifestInfo.applicationMetaData(resources.get());
+                    mMetaDataRead = true;
+                }
+                info.metaData = mMetaData != null ? new android.os.Bundle(mMetaData) : null;
+            }
+        }
+        return info;
+    }
+
+    /** The package's data dir (another package's is not readable by the app). */
+    File dataDir() {
+        return mDataDir;
+    }
+
+    /**
+     * A loader of the package's code under the framework (Android's boot class path), made
+     * once: {@code createPackageContext} with {@code CONTEXT_INCLUDE_CODE}.
+     */
+    synchronized ClassLoader codeLoader() {
+        if (mCodeLoader == null) {
+            mCodeLoader = new dalvik.system.PathClassLoader(resources.apkPath(),
+                    app().nativeLibraryDir, null);
+        }
+        return mCodeLoader;
+    }
+
+    List<ManifestInfo.ActivityEntry> activities() {
+        return resources.activities(packageName, mDataDir);
+    }
+
+    synchronized List<ManifestInfo.ComponentEntry> providers() {
+        if (mProviders == null) {
+            mProviders = ManifestInfo.components(resources.get(), app(), "provider");
+        }
+        return mProviders;
+    }
+
+    synchronized List<ManifestInfo.ComponentEntry> services() {
+        if (mServices == null) {
+            mServices = ManifestInfo.components(resources.get(), app(), "service");
+        }
+        return mServices;
+    }
+
+    synchronized List<ManifestInfo.ComponentEntry> receivers() {
+        if (mReceivers == null) {
+            mReceivers = ManifestInfo.components(resources.get(), app(), "receiver");
+        }
+        return mReceivers;
+    }
+
+    synchronized PackageSigners signers() {
+        if (mSigners == null) {
+            mSigners = kind == Kind.ARCHIVE ? PackageSigners.ofArchive(resources.apkPath())
+                    : PackageSigners.read(packageName, resources.apkPath());
+        }
+        return mSigners;
+    }
+
+    /** {@code getPackageInfo} with {@code flags}. */
+    PackageInfo packageInfo(long flags) {
+        PackageInfo info = ManifestInfo.packageInfo(resources.get(), app());
+        info.applicationInfo = app(flags);
+        if ((flags & PackageManager.GET_SIGNATURES) != 0) {
+            info.signatures = signers().signatures();
+        }
+        if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) {
+            info.signingInfo = signers().signingInfo();
+        }
+        if ((flags & PackageManager.GET_CONFIGURATIONS) != 0) {
+            info.reqFeatures = ManifestInfo.features(resources.get());
+        }
+        if ((flags & PackageManager.GET_PERMISSIONS) != 0) {
+            java.util.Set<String> requested = ManifestInfo.requestedPermissions(resources.get());
+            info.requestedPermissions = requested.isEmpty() ? null
+                    : requested.toArray(new String[0]);
+        }
+        if ((flags & PackageManager.GET_ACTIVITIES) != 0) {
+            ArrayList<android.content.pm.ActivityInfo> list = new ArrayList<>();
+            for (ManifestInfo.ActivityEntry e : activities()) {
+                if (enabled(e.info, flags)) {
+                    list.add(stripped(new android.content.pm.ActivityInfo(e.info), flags));
+                }
+            }
+            info.activities = list.isEmpty() ? null
+                    : list.toArray(new android.content.pm.ActivityInfo[0]);
+        }
+        if ((flags & PackageManager.GET_SERVICES) != 0) {
+            ArrayList<android.content.pm.ServiceInfo> list = new ArrayList<>();
+            for (ManifestInfo.ComponentEntry e : services()) {
+                if (enabled(e.info, flags)) {
+                    list.add(stripped(new android.content.pm.ServiceInfo(
+                            (android.content.pm.ServiceInfo) e.info), flags));
+                }
+            }
+            info.services = list.isEmpty() ? null
+                    : list.toArray(new android.content.pm.ServiceInfo[0]);
+        }
+        if ((flags & PackageManager.GET_PROVIDERS) != 0) {
+            ArrayList<android.content.pm.ProviderInfo> list = new ArrayList<>();
+            for (ManifestInfo.ComponentEntry e : providers()) {
+                if (enabled(e.info, flags)) {
+                    list.add(stripped(new android.content.pm.ProviderInfo(
+                            (android.content.pm.ProviderInfo) e.info), flags));
+                }
+            }
+            info.providers = list.isEmpty() ? null
+                    : list.toArray(new android.content.pm.ProviderInfo[0]);
+        }
+        if ((flags & PackageManager.GET_RECEIVERS) != 0) {
+            ArrayList<android.content.pm.ActivityInfo> list = new ArrayList<>();
+            for (ManifestInfo.ComponentEntry e : receivers()) {
+                if (enabled(e.info, flags)) {
+                    list.add(stripped(new android.content.pm.ActivityInfo(
+                            (android.content.pm.ActivityInfo) e.info), flags));
+                }
+            }
+            info.receivers = list.isEmpty() ? null
+                    : list.toArray(new android.content.pm.ActivityInfo[0]);
+        }
+        return info;
+    }
+
+    /** Whether a lookup with {@code flags} returns {@code info}. */
+    static boolean enabled(android.content.pm.ComponentInfo info, long flags) {
+        return info.isEnabled() || (flags & PackageManager.MATCH_DISABLED_COMPONENTS) != 0;
+    }
+
+    /** {@code info} as a lookup returns it: without meta-data unless {@code flags} ask. */
+    static <T extends android.content.pm.PackageItemInfo> T stripped(T info, long flags) {
+        if ((flags & PackageManager.GET_META_DATA) == 0) {
+            info.metaData = null;
+        }
+        return info;
+    }
+}

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A source extension for Mihon (tests/compat/mihon.sh), as its extension stores ship them:
+     the tachiyomi.extension feature, the source class in meta-data, a 1.4.x version name
+     (the extension API version), no launcher activity. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.droiduin.test.source">
+    <uses-feature android:name="tachiyomi.extension" />
+    <application android:label="@string/label" android:icon="@android:drawable/sym_def_app_icon">
+        <meta-data android:name="tachiyomi.extension.class" android:value=".TestSource" />
+        <meta-data android:name="tachiyomi.extension.nsfw" android:value="0" />
+    </application>
+</manifest>

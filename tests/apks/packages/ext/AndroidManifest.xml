@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A plugin of the packages test app, shaped like a manga reader's source extension: no
+     launcher activity, a feature and meta-data naming its class. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.packages.ext">
+    <uses-feature android:name="com.example.packages.extension" android:required="false" />
+    <application android:label="@string/label" android:hasCode="true">
+        <meta-data android:name="com.example.packages.class" android:value=".Hello" />
+        <meta-data android:name="com.example.packages.nsfw" android:value="0" />
+    </application>
+</manifest>
