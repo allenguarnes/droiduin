@@ -253,6 +253,9 @@ public final class ViewRoot implements ViewParent {
         }
         mView.dispatchWindowFocusChanged(hasFocus);
         ViewAccess.get().dispatchOnWindowFocusChange(mAttachInfo.treeObserver, hasFocus);
+        if (mAttachInfo.windowId != null) {
+            mAttachInfo.windowId.dispatchFocusChanged(hasFocus);
+        }
         android.view.inputmethod.InputMethodManager.get().focusChanged(mView);
         droiduin.a11y.AtSpi.windowFocusChanged(mView, hasFocus);
     }

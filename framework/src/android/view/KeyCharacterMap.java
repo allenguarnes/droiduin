@@ -93,8 +93,49 @@ public class KeyCharacterMap implements android.os.Parcelable {
         return (char) Character.toUpperCase(KeyEvent.usChar(p0, 0));
     }
 
+    /**
+     * Key events that type {@code chars} on this keyboard: down and up of each character's
+     * key, inside a left-shift press when it needs shift (AOSP). Null if a character has no
+     * key in the map.
+     */
     public android.view.KeyEvent[] getEvents(char[] p0) {
-        throw new droiduin.NotImplemented("android.view.KeyCharacterMap#getEvents(char[])");
+        if (p0 == null) {
+            throw new IllegalArgumentException("chars must not be null.");
+        }
+        final java.util.ArrayList<KeyEvent> events = new java.util.ArrayList<>();
+        final long now = android.os.SystemClock.uptimeMillis();
+        for (char c : p0) {
+            int code = keyFor(c, 0);
+            int meta = 0;
+            if (code == KeyEvent.KEYCODE_UNKNOWN) {
+                code = keyFor(c, KeyEvent.META_SHIFT_ON);
+                if (code == KeyEvent.KEYCODE_UNKNOWN) {
+                    return null;
+                }
+                meta = KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
+                events.add(new KeyEvent(now, now, KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_SHIFT_LEFT, 0, meta, VIRTUAL_KEYBOARD, 0));
+            }
+            events.add(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta,
+                    VIRTUAL_KEYBOARD, 0));
+            events.add(new KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0, meta,
+                    VIRTUAL_KEYBOARD, 0));
+            if (meta != 0) {
+                events.add(new KeyEvent(now, now, KeyEvent.ACTION_UP,
+                        KeyEvent.KEYCODE_SHIFT_LEFT, 0, 0, VIRTUAL_KEYBOARD, 0));
+            }
+        }
+        return events.toArray(new KeyEvent[0]);
+    }
+
+    /** The first key that types {@code c} with {@code meta}, else {@code KEYCODE_UNKNOWN}. */
+    private static int keyFor(char c, int meta) {
+        for (int code = 1; code <= KeyEvent.getMaxKeyCode(); code++) {
+            if (KeyEvent.usChar(code, meta) == c) {
+                return code;
+            }
+        }
+        return KeyEvent.KEYCODE_UNKNOWN;
     }
 
     @Deprecated public boolean getKeyData(int p0, android.view.KeyCharacterMap.KeyData p1) {

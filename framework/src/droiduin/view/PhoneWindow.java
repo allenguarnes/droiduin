@@ -130,8 +130,11 @@ public final class PhoneWindow extends Window {
             }
         }
         if (mIsFloating && !hasFeature(FEATURE_NO_TITLE)) {
-            mLayoutInflater.inflate(PrivateRes.id(context.getResources(), "layout",
-                    "dialog_title_material"), decor);
+            // As AOSP DecorView.onResourcesLoaded: inflated without a parent (the layout's
+            // root has no layout_width/height) and added filling the decor.
+            decor.addView(mLayoutInflater.inflate(PrivateRes.id(context.getResources(), "layout",
+                    "dialog_title_material"), null), new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             mContentParent = decor.findViewById(android.R.id.content);
             mTitleView = decor.findViewById(android.R.id.title);
             setTitle(mTitle);

@@ -224,6 +224,49 @@ public class ListView extends android.widget.AbsListView {
         return false;
     }
 
+    /**
+     * Header and footer views are found before the list has laid them out (or while they are
+     * scrolled off), as on Android: apps fill in a header right after {@code addHeaderView}.
+     */
+    @Override
+    @droiduin.Internal
+    protected <T extends View> T findViewTraversal(int id) {
+        T v = super.findViewTraversal(id);
+        if (v == null) {
+            v = findInFixedViews(mHeaderViewInfos, id, null);
+        }
+        if (v == null) {
+            v = findInFixedViews(mFooterViewInfos, id, null);
+        }
+        return v;
+    }
+
+    @Override
+    @droiduin.Internal
+    protected <T extends View> T findViewWithTagTraversal(Object tag) {
+        T v = super.findViewWithTagTraversal(tag);
+        if (v == null) {
+            v = findInFixedViews(mHeaderViewInfos, 0, tag);
+        }
+        if (v == null) {
+            v = findInFixedViews(mFooterViewInfos, 0, tag);
+        }
+        return v;
+    }
+
+    /** The view with {@code id} (or {@code tag}, if not null) in {@code where}'s views. */
+    private static <T extends View> T findInFixedViews(ArrayList<FixedViewInfo> where, int id,
+            Object tag) {
+        for (int i = 0; i < where.size(); i++) {
+            final View fixed = where.get(i).view;
+            final T v = tag != null ? fixed.findViewWithTag(tag) : fixed.findViewById(id);
+            if (v != null) {
+                return v;
+            }
+        }
+        return null;
+    }
+
     public int getHeaderViewsCount() {
         return mHeaderViewInfos.size();
     }

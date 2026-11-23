@@ -27,6 +27,8 @@ public final class AttachInfo {
     public boolean viewScrollChanged;
     /** The window's identity ({@code View.getWindowToken}). */
     public final android.os.IBinder windowToken = new WindowToken();
+    /** The window's {@code View.getWindowId}, made on first use. */
+    public android.view.WindowId windowId;
     /** For a sub-window, the token of the Activity window it belongs to; else null. */
     public android.os.IBinder panelParentWindowToken;
     /** The window's place relative to its Activity window, px ({@code getLocationOnScreen}). */

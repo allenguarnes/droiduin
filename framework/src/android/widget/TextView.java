@@ -232,6 +232,12 @@ public class TextView extends android.view.View implements android.view.ViewTree
     /** The text layout for content width {@link #mLayoutWidth}; null until needed. */
     private Layout mLayout;
     private int mLayoutWidth = -1;
+    /** The {@link #setError} message, and what its icon and tooltip replaced. */
+    private CharSequence mError;
+    private Drawable mErrorReplacedDrawable;
+    private CharSequence mErrorReplacedTooltip;
+    /** onMeasure ran: {@link #getLayout} answers even before the view is laid out. */
+    private boolean mMeasured;
     private BoringLayout.Metrics mBoring;
 
     public TextView(android.content.Context context) {
@@ -1176,11 +1182,18 @@ public class TextView extends android.view.View implements android.view.ViewTree
 
     /**
      * The current layout, rebuilt for the current width after a text change once the view
-     * has been laid out (as AOSP keeps its DynamicLayout current); null before that.
+     * has been measured (AOSP makes it in onMeasure and remakes it on a text change); null
+     * before that. A view measured but never laid out (a GONE child of a FrameLayout that
+     * measures all children, as ViewSwitcher does) has one for its measured width.
      */
     public final Layout getLayout() {
-        if (mLayoutWidth < 0 && isLaidOut()) {
-            ensureLayout();
+        if (mLayoutWidth < 0) {
+            if (isLaidOut()) {
+                ensureLayout();
+            } else if (mMeasured) {
+                makeLayout(Math.max(0, getMeasuredWidth() - getCompoundPaddingLeft()
+                        - getCompoundPaddingRight()));
+            }
         }
         return mLayoutWidth < 0 ? null : mLayout;
     }
@@ -1333,6 +1346,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
             }
         }
         setMeasuredDimension(width, height);
+        mMeasured = true;
     }
 
     @Override
@@ -1900,7 +1914,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return mText instanceof android.text.Editable e ? e : null;
     }
     public CharSequence getError() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getError()");
+        return mError;
     }
     /** The compound padding, plus the space below the shown lines when maxLines cuts them. */
     public int getExtendedPaddingBottom() {
@@ -2518,11 +2532,39 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public void setEms(int p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setEms(int)");
     }
+    /** {@link #setError(CharSequence, Drawable)} with the framework's error icon. */
     public void setError(CharSequence p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setError(java.lang.CharSequence)");
+        if (p0 == null) {
+            setError(null, null);
+            return;
+        }
+        final Drawable icon = getContext().getDrawable(
+                droiduin.view.PrivateRes.id("drawable", "indicator_input_error"));
+        if (icon != null) {
+            icon.setBounds(0, 0, icon.getIntrinsicWidth(), icon.getIntrinsicHeight());
+        }
+        setError(p0, icon);
     }
+    /**
+     * Shows {@code icon} in place of the right compound drawable, as AOSP does, and the message
+     * as the view's tooltip (shown on hover, the desktop's way) instead of AOSP's popup below
+     * the focused field. Null clears both, restoring the drawable and tooltip it replaced.
+     */
     public void setError(CharSequence p0, android.graphics.drawable.Drawable p1) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setError(java.lang.CharSequence,android.graphics.drawable.Drawable)");
+        final CharSequence error = TextUtils.stringOrSpannedString(p0);
+        if (error != null && mError == null) {
+            mErrorReplacedDrawable = mDrawables[2];
+            mErrorReplacedTooltip = getTooltipText();
+        }
+        final Drawable right = error != null ? p1 : mErrorReplacedDrawable;
+        final CharSequence tooltip = error != null ? error : mErrorReplacedTooltip;
+        if (error == null) {
+            mErrorReplacedDrawable = null;
+            mErrorReplacedTooltip = null;
+        }
+        mError = error;
+        setCompoundDrawables(mDrawables[0], mDrawables[1], right, mDrawables[3]);
+        setTooltipText(tooltip);
     }
     public void setExtractedText(android.view.inputmethod.ExtractedText p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setExtractedText(android.view.inputmethod.ExtractedText)");

@@ -588,8 +588,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     @Override
+    @droiduin.Internal
     @SuppressWarnings("unchecked")
-    <T extends View> T findViewTraversal(int id) {
+    protected <T extends View> T findViewTraversal(int id) {
         if (id == mID) {
             return (T) this;
         }
@@ -608,8 +609,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     @Override
+    @droiduin.Internal
     @SuppressWarnings("unchecked")
-    <T extends View> T findViewWithTagTraversal(Object tag) {
+    protected <T extends View> T findViewWithTagTraversal(Object tag) {
         if (tag != null && tag.equals(getTag())) {
             return (T) this;
         }

@@ -561,6 +561,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private boolean mHapticFeedbackEnabled = true;
     private boolean mSoundEffectsEnabled = true;
     private boolean mDrawingCacheEnabled = false;
+    private android.graphics.Bitmap mDrawingCache;
+    private int mDrawingCacheBackgroundColor;
+    private int mDrawingCacheQuality = DRAWING_CACHE_QUALITY_AUTO;
     private CharSequence mStateDescription = null;
     private boolean mKeepScreenOn = false;
     private boolean mRevealOnFocusHint = true;
@@ -622,6 +625,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private int mMinHeight;
 
     private float mAlpha = 1f;
+    private float mTransitionAlpha = 1f;
+    private android.graphics.Matrix mAnimationMatrix;
     /** {@link #animate()}'s animator, created on first use. */
     private ViewPropertyAnimator mPropertyAnimator;
     private float mTranslationX;
@@ -1068,8 +1073,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return view;
     }
 
+    /** {@link #findViewById} below this view; ListView also searches its headers and footers. */
+    @droiduin.Internal
     @SuppressWarnings("unchecked")
-    <T extends View> T findViewTraversal(int id) {
+    protected <T extends View> T findViewTraversal(int id) {
         if (id == mID) {
             return (T) this;
         }
@@ -1083,8 +1090,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return findViewWithTagTraversal(tag);
     }
 
+    /** {@link #findViewWithTag} below this view, as {@link #findViewTraversal}. */
+    @droiduin.Internal
     @SuppressWarnings("unchecked")
-    <T extends View> T findViewWithTagTraversal(Object tag) {
+    protected <T extends View> T findViewWithTagTraversal(Object tag) {
         if (tag != null && tag.equals(mTag)) {
             return (T) this;
         }
@@ -1868,7 +1877,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         final int h = mBottom - mTop;
         final Animation a = mCurrentAnimation;
         boolean more = false;
-        float alpha = mAlpha;
+        float alpha = mAlpha * mTransitionAlpha;
         final int saveCount = canvas.save();
         if (a != null) {
             more = applyLegacyAnimation(parent, a);
@@ -1879,6 +1888,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             }
             canvas.translate(mTranslationX - sx, mTranslationY - sy);
             alpha *= t.getAlpha();
+        } else if (mAnimationMatrix != null) {
+            canvas.translate(mLeft, mTop);
+            canvas.concat(mAnimationMatrix);
+            canvas.translate(mTranslationX - sx, mTranslationY - sy);
         } else {
             canvas.translate(mLeft + mTranslationX - sx, mTop + mTranslationY - sy);
         }
@@ -3774,10 +3787,31 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
     }
     @Deprecated public void buildDrawingCache() {
-        throw new droiduin.NotImplemented("android.view.View#buildDrawingCache()");
+        buildDrawingCache(false);
     }
+    /**
+     * Draws the view into its drawing cache bitmap (AOSP: its content at its size, scrolled,
+     * over the cache background color). Drawn again on every call, as if always invalidated;
+     * the bitmap is reused while the size stays. Density scaling never applies.
+     */
     @Deprecated public void buildDrawingCache(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#buildDrawingCache(boolean)");
+        final int w = getWidth();
+        final int h = getHeight();
+        if (w <= 0 || h <= 0) {
+            destroyDrawingCache();
+            return;
+        }
+        android.graphics.Bitmap cache = mDrawingCache;
+        if (cache == null || cache.getWidth() != w || cache.getHeight() != h) {
+            cache = android.graphics.Bitmap.createBitmap(getResources().getDisplayMetrics(), w, h,
+                    android.graphics.Bitmap.Config.ARGB_8888);
+            mDrawingCache = cache;
+        }
+        cache.eraseColor(mDrawingCacheBackgroundColor);
+        final android.graphics.Canvas canvas = new android.graphics.Canvas(cache);
+        canvas.translate(-mScrollX, -mScrollY);
+        draw(canvas);
+        canvas.setBitmap(null);
     }
     public void buildLayer() {
         throw new droiduin.NotImplemented("android.view.View#buildLayer()");
@@ -3883,7 +3917,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
     }
     @Deprecated public void destroyDrawingCache() {
-        throw new droiduin.NotImplemented("android.view.View#destroyDrawingCache()");
+        mDrawingCache = null;
     }
     public android.view.WindowInsets dispatchApplyWindowInsets(android.view.WindowInsets p0) {
         if (mOnApplyWindowInsetsListener != null) {
@@ -4078,7 +4112,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mCurrentAnimation;
     }
     public android.graphics.Matrix getAnimationMatrix() {
-        throw new droiduin.NotImplemented("android.view.View#getAnimationMatrix()");
+        return mAnimationMatrix;
     }
     public android.os.IBinder getApplicationWindowToken() {
         final droiduin.view.AttachInfo ai = mAttachInfo;
@@ -4158,16 +4192,23 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mAttachInfo != null ? mAttachInfo.display : null;
     }
     @Deprecated public android.graphics.Bitmap getDrawingCache() {
-        throw new droiduin.NotImplemented("android.view.View#getDrawingCache()");
+        return getDrawingCache(false);
     }
+    /** AOSP: built first when the cache is enabled; else the last one built, or null. */
     @Deprecated public android.graphics.Bitmap getDrawingCache(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#getDrawingCache(boolean)");
+        if (mWillNotCacheDrawing) {
+            return null;
+        }
+        if (mDrawingCacheEnabled) {
+            buildDrawingCache(p0);
+        }
+        return mDrawingCache;
     }
     @Deprecated public int getDrawingCacheBackgroundColor() {
-        throw new droiduin.NotImplemented("android.view.View#getDrawingCacheBackgroundColor()");
+        return mDrawingCacheBackgroundColor;
     }
     @Deprecated public int getDrawingCacheQuality() {
-        throw new droiduin.NotImplemented("android.view.View#getDrawingCacheQuality()");
+        return mDrawingCacheQuality;
     }
     public int getExplicitStyle() {
         throw new droiduin.NotImplemented("android.view.View#getExplicitStyle()");
@@ -4462,8 +4503,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         addTouchables(result);
         return result;
     }
+    /** A second alpha that transitions set, multiplied into {@link #getAlpha} when drawing. */
     public float getTransitionAlpha() {
-        throw new droiduin.NotImplemented("android.view.View#getTransitionAlpha()");
+        return mTransitionAlpha;
     }
     public String getTransitionName() {
         return mTransitionName;
@@ -4493,8 +4535,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public android.view.translation.ViewTranslationResponse getViewTranslationResponse() {
         throw new droiduin.NotImplemented("android.view.View#getViewTranslationResponse()");
     }
+    /** The window's id while attached (AOSP: null when detached). */
     public android.view.WindowId getWindowId() {
-        throw new droiduin.NotImplemented("android.view.View#getWindowId()");
+        return mAttachInfo != null ? WindowId.of(mAttachInfo) : null;
     }
     public android.view.WindowInsetsController getWindowInsetsController() {
         // The decor view answers with its window's controller (AOSP asks the ViewRootImpl).
@@ -5032,8 +5075,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             animation.reset();
         }
     }
+    /**
+     * A matrix applied after the view's position and before its own transform when drawing
+     * (AOSP's render node order), as transitions set it; touch ignores it, as on Android.
+     */
     public void setAnimationMatrix(android.graphics.Matrix p0) {
-        throw new droiduin.NotImplemented("android.view.View#setAnimationMatrix(android.graphics.Matrix)");
+        mAnimationMatrix = p0 != null ? new android.graphics.Matrix(p0) : null;
+        invalidate();
     }
     public void setAutoHandwritingEnabled(boolean p0) {
 
@@ -5080,13 +5128,17 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mDefaultFocusHighlight = p0;
     }
     @Deprecated public void setDrawingCacheBackgroundColor(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setDrawingCacheBackgroundColor(int)");
+        mDrawingCacheBackgroundColor = p0;
     }
     @Deprecated public void setDrawingCacheEnabled(boolean p0) {
+        if (mDrawingCacheEnabled != p0) {
+            destroyDrawingCache();
+        }
         mDrawingCacheEnabled = p0;
     }
+    /** Stored only: the cache is always ARGB_8888. */
     @Deprecated public void setDrawingCacheQuality(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setDrawingCacheQuality(int)");
+        mDrawingCacheQuality = p0;
     }
     public void setElevation(float p0) {
         if (mElevation != p0) {
@@ -5235,7 +5287,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mLayerType = p0;
     }
     public final void setLeftTopRightBottom(int p0, int p1, int p2, int p3) {
-        throw new droiduin.NotImplemented("android.view.View#setLeftTopRightBottom(int,int,int,int)");
+        setFrame(p0, p1, p2, p3);
     }
     public void setNestedScrollingEnabled(boolean p0) {
         mNestedScrollingEnabled = p0;
@@ -5509,13 +5561,17 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mTouchDelegate = p0;
     }
     public void setTransitionAlpha(float p0) {
-        throw new droiduin.NotImplemented("android.view.View#setTransitionAlpha(float)");
+        if (mTransitionAlpha != p0) {
+            mTransitionAlpha = p0;
+            invalidate();
+        }
     }
     public final void setTransitionName(String p0) {
         mTransitionName = p0;
     }
+    /** The visibility without a layout or listeners, as transitions set it (AOSP). */
     public void setTransitionVisibility(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setTransitionVisibility(int)");
+        mViewFlags = (mViewFlags & ~F_VISIBILITY_MASK) | (p0 & F_VISIBILITY_MASK);
     }
     public void setTranslationZ(float p0) {
         if (mTranslationZ != p0) {
