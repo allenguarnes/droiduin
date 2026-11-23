@@ -1,0 +1,94 @@
+package com.example.sandbox;
+
+import android.app.Activity;
+import android.net.Uri;
+import android.os.Bundle;
+import android.util.Log;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * Probes what the app sees, from Java and from its native library (jni/probe.c), and logs
+ * one line per probe (tag Sandbox) for tests/framework/sandbox.sh, then finishes. Extras:
+ * {@code secret} (a host file), {@code home} (the host home), {@code bus} (a private bus
+ * socket outside the sandbox). The intent's data, if any, is an "open with" file.
+ */
+public class MainActivity extends Activity {
+    static final String TAG = "Sandbox";
+
+    static {
+        System.loadLibrary("sandboxprobe");
+    }
+
+    static native String nativeRead(String path);
+
+    static native String nativeWrite(String path, String text);
+
+    static native String nativeList(String dir);
+
+    static native String nativeDbus(String socket, String dest, String path, String iface,
+            String member);
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        String secret = getIntent().getStringExtra("secret");
+        String home = getIntent().getStringExtra("home");
+        String bus = getIntent().getStringExtra("bus");
+
+        Log.d(TAG, "secret java=" + javaRead(secret) + " native=" + nativeRead(secret));
+        String[] list = new File(home).list();
+        Log.d(TAG, "home java=" + (list == null ? "null" : list.length) + " native="
+                + nativeList(home));
+
+        String dl = "/sdcard/Download/";
+        new File(dl).mkdirs();
+        Log.d(TAG, "download write=" + javaWrite(dl + "java.txt", "j") + ","
+                + nativeWrite(dl + "native.txt", "n") + " read=" + javaRead(dl + "native.txt")
+                + "," + nativeRead(dl + "java.txt"));
+
+        File ext = getExternalFilesDir(null);
+        String extWrite = javaWrite(new File(ext, "ext.txt").getPath(), "x");
+        Log.d(TAG, "extfiles write=" + extWrite + " native=" + nativeRead(
+                "/sdcard/Android/data/com.example.sandbox/files/ext.txt"));
+
+        Log.d(TAG, "permission storage=" + (checkSelfPermission(
+                "android.permission.READ_EXTERNAL_STORAGE") == 0 ? "granted" : "denied"));
+
+        Uri data = getIntent().getData();
+        if (data != null) {
+            Log.d(TAG, "opened " + data.getScheme() + " java=" + javaRead(data.getPath())
+                    + " native=" + nativeRead(data.getPath()));
+        }
+
+        String proxied = System.getenv("DROIDUIN_NOTIFICATIONS_BUS");
+        String socket = proxied != null ? proxied.replace("unix:path=", "") : "";
+        String n = "org.freedesktop.Notifications";
+        Log.d(TAG, "dbus allowed=" + nativeDbus(socket, n, "/org/freedesktop/Notifications", n,
+                "GetCapabilities") + " refused=" + nativeDbus(socket, "org.example.Secret",
+                "/", "org.example.Secret", "Get") + " direct=" + nativeDbus(bus, n,
+                "/org/freedesktop/Notifications", n, "GetCapabilities"));
+        finish();
+    }
+
+    private static String javaRead(String path) {
+        try (FileInputStream in = new FileInputStream(path)) {
+            byte[] b = new byte[512];
+            int n = in.read(b);
+            return n < 0 ? "" : new String(b, 0, n, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return e.getClass().getSimpleName();
+        }
+    }
+
+    private static String javaWrite(String path, String text) {
+        try (FileOutputStream out = new FileOutputStream(path)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+            return "ok";
+        } catch (Exception e) {
+            return e.getClass().getSimpleName();
+        }
+    }
+}

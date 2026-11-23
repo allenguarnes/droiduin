@@ -295,6 +295,8 @@ impl Sandbox {
             ["systemd/resolve", "udev", "opengl-driver", "current-system"]
                 .map(|d| Path::new("/run").join(d)),
         );
+        // The resolver configuration often lives under /run (NetworkManager, resolvconf).
+        ro.extend(fs::canonicalize("/etc/resolv.conf"));
         ro.push(self.run_dir.clone());
         let mut rw = setup.rw.clone();
         rw.extend(

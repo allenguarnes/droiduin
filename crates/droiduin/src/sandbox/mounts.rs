@@ -189,6 +189,7 @@ pub(super) fn build(view: &View) -> io::Result<()> {
         libc::MS_REC | libc::MS_PRIVATE,
         None,
     )?;
+    fs::create_dir_all(root)?;
     tmpfs(root, c"mode=0755")?;
     for entry in fs::read_dir("/")? {
         let entry = entry?;
