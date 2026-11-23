@@ -19,8 +19,10 @@ import java.util.concurrent.Callable;
  * input delivered like real input, and waiting until the app is idle.
  *
  * <p>Taps are DOWN/UP touch events through {@link ViewRoot#dispatchTouch} of the topmost
- * touchable window (the entry the Wayland input path uses); Back and typed text are key
- * events to the window keys go to ({@code WindowManagerGlobal.keyTarget}).
+ * touchable window (the entry the Wayland input path uses), and so are flings (DOWN, MOVEs,
+ * UP); a wheel is one {@code ACTION_SCROLL} from the mouse through {@link
+ * ViewRoot#dispatchGenericMotion}, as {@code droiduin.display.Input} delivers it. Back and
+ * typed text are key events to the window keys go to ({@code WindowManagerGlobal.keyTarget}).
  *
  * <p>Idle means: no main-thread message due within {@link #SOON_MS}, no frame scheduled and
  * no input, animation or traversal callback due, seen twice in a row (polled every
@@ -46,6 +48,9 @@ final class Actions {
     private static final int BUSY_STREAK = 2;
     /** How long the explorer lets a crashing app's handler end the process. */
     private static final long CRASH_EXIT_MS = 3000;
+    /** A fling: this many moves this far apart, an 80 ms swipe. */
+    private static final int FLING_MOVES = 8;
+    private static final long FLING_MOVE_MS = 10;
 
     private static Handler sMain;
     private static Thread sMainThread;
@@ -62,7 +67,8 @@ final class Actions {
     /**
      * Performs a step ({@code action|x|y|...}, see {@link Explorer}): {@code tap},
      * {@code long} (held past the long-press timeout), {@code edit} (a tap, then {@code "1"}
-     * typed) or {@code back}.
+     * typed), {@code back}, {@code fling:dx:dy} (a swipe from {@code x, y} by {@code dx, dy}
+     * px) or {@code wheel:dx:dy} (detents at {@code x, y}; positive: right, down).
      */
     static void perform(String step) {
         String[] f = step.split("\\|", -1);
@@ -74,6 +80,23 @@ final class Actions {
         float x = Integer.parseInt(f[1]);
         float y = Integer.parseInt(f[2]);
         long down = SystemClock.uptimeMillis();
+        String[] scroll = action.split(":");
+        if (scroll.length == 3) {
+            int dx = Integer.parseInt(scroll[1]);
+            int dy = Integer.parseInt(scroll[2]);
+            if (scroll[0].equals("wheel")) {
+                wheel(x, y, dx, dy);
+                return;
+            }
+            touch(MotionEvent.ACTION_DOWN, down, x, y);
+            for (int i = 1; i <= FLING_MOVES; i++) {
+                sleep(FLING_MOVE_MS);
+                touch(MotionEvent.ACTION_MOVE, down, x + dx * i / FLING_MOVES,
+                        y + dy * i / FLING_MOVES);
+            }
+            touch(MotionEvent.ACTION_UP, down, x + dx, y + dy);
+            return;
+        }
         touch(MotionEvent.ACTION_DOWN, down, x, y);
         if (action.equals("long")) {
             sleep(ViewConfiguration.getLongPressTimeout() + 100);
@@ -98,6 +121,36 @@ final class Actions {
                 ev.setSource(InputDevice.SOURCE_TOUCHSCREEN);
                 try {
                     root.dispatchTouch(ev);
+                } finally {
+                    ev.recycle();
+                }
+                return null;
+            }
+        });
+    }
+
+    private static void wheel(final float x, final float y, final int dx, final int dy) {
+        onMain(new Callable<Void>() {
+            @Override
+            public Void call() {
+                ViewRoot root = WindowManagerGlobal.getInstance().topTouchable();
+                if (root == null) {
+                    return null;
+                }
+                MotionEvent.PointerProperties p = new MotionEvent.PointerProperties();
+                p.toolType = MotionEvent.TOOL_TYPE_MOUSE;
+                MotionEvent.PointerCoords c = new MotionEvent.PointerCoords();
+                c.x = x;
+                c.y = y;
+                c.setAxisValue(MotionEvent.AXIS_HSCROLL, dx);
+                c.setAxisValue(MotionEvent.AXIS_VSCROLL, -dy);
+                long now = SystemClock.uptimeMillis();
+                MotionEvent ev = MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, 1,
+                        new MotionEvent.PointerProperties[] {p},
+                        new MotionEvent.PointerCoords[] {c}, 0, 0, 1f, 1f, 0, 0,
+                        InputDevice.SOURCE_MOUSE, 0);
+                try {
+                    root.dispatchGenericMotion(ev);
                 } finally {
                     ev.recycle();
                 }

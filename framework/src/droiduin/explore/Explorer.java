@@ -35,18 +35,27 @@ import java.util.concurrent.Callable;
  * recorded taps from launch to it. When no screen has untried controls it writes {@code D}
  * and exits 0; past {@code droiduin.explore_deadline} (epoch ms) it writes {@code Q} and exits.
  *
+ * <p>Scrollable containers are controls too ({@link Screen}): a fling and a wheel, tried like
+ * taps, last. Controls a scroll brings into view join the screen ({@code scrolled}), and
+ * scrolls that brought any go into the paths recorded from there on. A fling that brought new
+ * controls is tried again, up to {@link #MAX_FLINGS} times per container and screen in a
+ * process; so is one whose screen has untried controls first seen after a scroll and not in
+ * view now (after a new launch).
+ *
  * <p>The events file is TSV, appended by every launch, one event per line, the event's letter
  * first: {@code L} launch; {@code S screen depth parent path} screen found; {@code C screen key
- * desc} control found; {@code T screen step} control tapped; {@code R screen key result busy}
- * the outcome ({@code same}, {@code new}, {@code known}, {@code deep}, {@code finished});
- * {@code P screen step} replayed step; {@code K screen} Back; {@code A screen}, {@code V screen}
+ * desc scrolled} control found ({@code scrolled} when first seen after a scroll, else {@code
+ * -}); {@code T screen step} control tapped; {@code R screen key result busy} the outcome
+ * ({@code same}, {@code new}, {@code known}, {@code deep}, {@code finished}); {@code P screen
+ * step} replayed step; {@code K screen} Back; {@code A screen}, {@code V screen}
  * replay attempted and arrived; {@code E screen intent} an intent that would leave the app,
  * blocked ({@link #blocksExternal}); {@code X exception message framework-frame
  * not-implemented-member app-frame path trail} a crash or hang ({@link #crashed}), the path
  * being the recorded path to the screen acted on plus the last step; {@code D}
  * done; {@code Q} out of time; {@code Z message} explorer failure. A step is {@code
- * action|x|y|screen-x|screen-y|key|description}, {@code x, y} in the window acted on; a path
- * or trail is steps joined by {@code " > "}, the trail being every step since launch.
+ * action|x|y|screen-x|screen-y|key|description}, {@code x, y} in the window acted on, the
+ * action one of {@link Actions#perform}'s; a path or trail is steps joined by {@code " > "},
+ * the trail being every step since launch.
  *
  * <p>{@code -Ddroiduin.explore_replay=<file>} replays the trail in that file instead (one
  * line) and exits 0 after it, so a crash it reproduces is recorded like one found exploring.
@@ -62,6 +71,7 @@ public final class Explorer {
             Long.MAX_VALUE);
     private static final int MAX_DEPTH = Integer.getInteger("droiduin.explore_depth", 4);
     private static final int MAX_ATTEMPTS = 2;
+    private static final int MAX_FLINGS = 3;
     /** Exit code asking the driver for a new launch. */
     static final int EXIT_RESTART = 75;
     private static final int EXIT_HANG = 76;
@@ -123,6 +133,9 @@ public final class Explorer {
     private final HashSet<String> mTappedGeneric = new HashSet<>();
     private final HashSet<String> mCrashed = new HashSet<>();
     private final HashMap<String, Integer> mAttempts = new HashMap<>();
+    /** Controls first seen after a scroll; flings per container and screen, this process. */
+    private final HashSet<String> mScrolled = new HashSet<>();
+    private final HashMap<String, Integer> mFlings = new HashMap<>();
     private int mLaunches;
 
     private Explorer() {}
@@ -323,6 +336,9 @@ public final class Explorer {
      */
     private Rec explore(Rec rec) {
         Rec cur = rec;
+        // The path to cur as it is now: its recorded path, then the scrolls done on it.
+        Rec at = null;
+        String here = "";
         while (true) {
             checkDeadline();
             Screen s = scan();
@@ -330,15 +346,23 @@ public final class Explorer {
                 throw new Restart();
             }
             cur.root = s.root;
+            if (at != cur) {
+                at = cur;
+                here = cur.path;
+            }
+            boolean scrolled = here.length() != cur.path.length();
             sScreen = cur.id;
-            sPath = cur.path;
+            sPath = here;
             // Untried controls in tree order, those never tried on another screen of this
             // window first; ones that crashed elsewhere in this window are skipped.
             Screen.Control c = null;
             Screen.Control seen = null;
             for (Screen.Control k : s.controls) {
                 if (cur.controls.add(k.key)) {
-                    emit("C", cur.id, k.key, k.desc);
+                    emit("C", cur.id, k.key, k.desc, scrolled ? "scrolled" : "-");
+                    if (scrolled) {
+                        mScrolled.add(k.key);
+                    }
                 }
                 if (c != null || mTapped.contains(k.key)) {
                     continue;
@@ -357,6 +381,9 @@ public final class Explorer {
                 c = seen;
             }
             if (c == null) {
+                c = dig(cur, s);
+            }
+            if (c == null) {
                 // Controls seen here before but not now are given up.
                 for (String key : cur.controls) {
                     if (mTapped.add(key)) {
@@ -368,6 +395,10 @@ public final class Explorer {
             mTapped.add(c.key);
             mTappedGeneric.add(generic(c.key));
             String step = step(c);
+            boolean fling = c.action.startsWith("fling:");
+            if (fling) {
+                mFlings.merge(c.key, 1, Integer::sum);
+            }
             emit("T", cur.id, step);
             perform(step);
             String busy = waitIdle() ? "-" : "busy";
@@ -376,11 +407,18 @@ public final class Explorer {
                 emit("R", cur.id, c.key, "finished", busy);
                 throw new Restart();
             }
+            String path = here.isEmpty() ? step : here + SEP + step;
             if (after.id.equals(cur.id)) {
                 emit("R", cur.id, c.key, "same", busy);
+                // A scroll that brought new controls into view is part of the way to them.
+                if (c.action.indexOf(':') > 0 && revealed(cur, after)) {
+                    here = path;
+                    if (fling && mFlings.get(c.key) < MAX_FLINGS) {
+                        mTapped.remove(c.key); // another page
+                    }
+                }
                 continue;
             }
-            String path = cur.path.isEmpty() ? step : cur.path + SEP + step;
             Rec known = mScreens.get(after.id);
             if (after.root == s.root) {
                 // The same window changed: go on with what it is now.
@@ -412,6 +450,39 @@ public final class Explorer {
             emit("R", cur.id, c.key, (known == null ? "deep " : "known ") + after.id, busy);
             cur = goBack(cur);
         }
+    }
+
+    /** Whether {@code after} shows controls {@code rec} has not had. */
+    private static boolean revealed(Rec rec, Screen after) {
+        for (Screen.Control k : after.controls) {
+            if (!rec.controls.contains(k.key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A fling of {@code s} with flings left when {@code rec} has untried controls, none in
+     * view, that a scroll brought into view before; else null.
+     */
+    private Screen.Control dig(Rec rec, Screen s) {
+        boolean hidden = false;
+        for (String key : rec.controls) {
+            if (!mTapped.contains(key) && mScrolled.contains(key)) {
+                hidden = true;
+                break;
+            }
+        }
+        if (!hidden) {
+            return null;
+        }
+        for (Screen.Control k : s.controls) {
+            if (k.action.startsWith("fling:") && mFlings.getOrDefault(k.key, 0) < MAX_FLINGS) {
+                return k;
+            }
+        }
+        return null;
     }
 
     /**
@@ -510,7 +581,7 @@ public final class Explorer {
                 path.isEmpty() ? "-" : path);
         for (Screen.Control k : s.controls) {
             if (r.controls.add(k.key)) {
-                emit("C", r.id, k.key, k.desc);
+                emit("C", r.id, k.key, k.desc, "-");
             }
         }
         return r;
@@ -562,6 +633,9 @@ public final class Explorer {
                     Rec r = mScreens.get(f[1]);
                     if (r != null) {
                         r.controls.add(f[2]);
+                    }
+                    if (f.length > 4 && f[4].equals("scrolled")) {
+                        mScrolled.add(f[2]);
                     }
                 }
                 case "T" -> {
