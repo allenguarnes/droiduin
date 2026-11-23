@@ -4,7 +4,7 @@ This guide is for developers who want to change Droiduin. For what Droiduin is a
 
 ## Development setup
 
-Start from the README's requirements and build steps. For development you also need:
+Start from the README's requirements. [`install.sh`](install.sh) lists the individual build steps; while developing, rerun only the ones for what you changed. You also need:
 
 - `d8` from the same Android build-tools (it builds the test APKs);
 - **cage** (a headless Wayland compositor) and `dbus-daemon`, for the end-to-end tests;

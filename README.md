@@ -104,7 +104,7 @@ Droiduin doesn't have release packages yet. Building from source is the way to i
 ### Requirements
 
 - Linux on x86_64, with a **Wayland** desktop (GNOME, KDE Plasma, Sway, Hyprland, ...).
-- **JDK 21**: `javac` and `java` on your `PATH`, or `JAVA_HOME` set.
+- **JDK 21**, with `javac` and `java` on your `PATH`.
 - **Rust**, stable, through [rustup](https://rustup.rs).
 - **Android SDK build-tools 36.0.0**, for the `aapt2` tool that builds Android's system resources. The build looks in `~/Android/Sdk/build-tools/36.0.0/`; set `ANDROID_HOME` (or `AAPT2`) if yours is elsewhere. You can get it with Android Studio or the command-line `sdkmanager "build-tools;36.0.0"`.
 - Optional: **FFmpeg** 7 or newer (libavcodec 61, 62 or 63) for audio and video, and **PipeWire** for sound.
@@ -114,19 +114,14 @@ Droiduin doesn't have release packages yet. Building from source is the way to i
 From a clone of this repository:
 
 ```sh
-cargo build --release                 # droiduin and its WebView helper
-cargo build --release -p hub          # Droiduin Hub
-sh framework/build.sh                 # Droiduin's Android framework
-sh framework/res/build.sh             # Android's system resources
-sh framework/fonts/build.sh           # bundled fonts
-target/release/droiduin setup         # install everything into ~/.droiduin
+./install.sh
 ```
+
+It builds Droiduin, installs it into `~/.droiduin`, and adds Droiduin Hub to your app menu. Add `~/.droiduin/bin` to your `PATH` to use the `droiduin` command.
 
 The first build downloads Android's API files, resources and fonts from `android.googlesource.com` and caches them, so it needs a network connection.
 
-`setup` installs the programs into `~/.droiduin/bin` and adds Droiduin Hub to your app menu. Add `~/.droiduin/bin` to your `PATH` to use the `droiduin` command.
-
-To update, pull the latest changes and run the same commands again. `setup` replaces the old installation in place; your installed apps and their data stay.
+To update, pull the latest changes and run `./install.sh` again. It replaces the old installation in place; your installed apps and their data stay.
 
 ## Using Droiduin
 
