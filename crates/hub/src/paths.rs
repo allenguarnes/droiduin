@@ -1,6 +1,7 @@
 //! Where the hub finds things outside the prefix (which is `prefix::Prefix`): the installed
-//! apps' hicolor icons under `$XDG_DATA_HOME`, the `droiduin` CLI and the `droiduin-webview`
-//! helper. These follow the CLI's own rules (`crates/droiduin/src/desktop.rs`).
+//! apps' hicolor icons and desktop entries under `$XDG_DATA_HOME`, the `droiduin` CLI and
+//! the `droiduin-webview` helper. These follow the CLI's own rules
+//! (`crates/droiduin/src/desktop.rs`).
 
 use std::{env, path::PathBuf};
 
@@ -14,17 +15,21 @@ fn home() -> PathBuf {
 /// `logical` px on a display of scale `scale`: the smallest at least that many device pixels,
 /// so the GPU shrinks it little (it samples without mipmaps; a large shrink looks jagged).
 pub fn icon(package: &str, logical: f32, scale: f32) -> PathBuf {
-    let data_home = env::var_os("XDG_DATA_HOME")
-        .filter(|d| !d.is_empty())
-        .map_or_else(|| home().join(".local/share"), PathBuf::from);
     let want = logical * scale;
     let size = [48, 96, 192, 512]
         .into_iter()
         .find(|&s| s as f32 >= want)
         .unwrap_or(512);
-    data_home.join(format!(
+    data_home().join(format!(
         "icons/hicolor/{size}x{size}/apps/droiduin-{package}.png"
     ))
+}
+
+/// `$XDG_DATA_HOME`, else `~/.local/share`: where the apps' desktop entries and icons are.
+pub fn data_home() -> PathBuf {
+    env::var_os("XDG_DATA_HOME")
+        .filter(|d| !d.is_empty())
+        .map_or_else(|| home().join(".local/share"), PathBuf::from)
 }
 
 /// The `droiduin` next to this binary (a cargo build), else the one on `PATH`.

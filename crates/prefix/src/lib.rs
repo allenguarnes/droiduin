@@ -14,9 +14,12 @@
 //! data/media/private/<pkg>/   app-only shared storage of the others
 //! log/<pkg>.log          output of the app's last run started with `run --log`; the run before: .log.1
 //! ```
+//!
+//! Also shared: the desktop's URI scheme handlers and default applications (`mimeapps`).
 
 pub mod components;
 pub mod instance;
+pub mod mimeapps;
 pub mod packages;
 
 use std::{

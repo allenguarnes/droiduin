@@ -14,7 +14,9 @@ import java.util.Collections;
 /**
  * Launcher activity (singleTop). Logs its intents; the extra {@code dyn} drives the dynamic
  * shortcuts: {@code set} publishes dyn1 and dyn2, {@code remove} removes dyn2 and disables
- * the static compose shortcut.
+ * the static compose shortcut. The extra {@code open} starts a VIEW intent of that URI, logging
+ * what the package manager resolves it to first; when no activity is found, the extra
+ * {@code fallback} is opened instead (as apps fall back from {@code market:} to the web).
  */
 public class MainActivity extends Activity {
     static final String TAG = "Intents";
@@ -35,6 +37,24 @@ public class MainActivity extends Activity {
     }
 
     private void handle(Intent intent) {
+        String open = intent.getStringExtra("open");
+        if (open != null) {
+            Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(open));
+            android.content.pm.ResolveInfo ri = getPackageManager().resolveActivity(view, 0);
+            Log.d(TAG, "open " + open + " resolves to "
+                    + (ri == null ? null : ri.activityInfo.packageName + "/" + ri.activityInfo.name));
+            try {
+                startActivity(view);
+                Log.d(TAG, "open " + open + " started");
+            } catch (android.content.ActivityNotFoundException e) {
+                Log.d(TAG, "open " + open + " not found");
+                String fallback = intent.getStringExtra("fallback");
+                if (fallback != null) {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(fallback)));
+                    Log.d(TAG, "open " + fallback + " started as the fallback");
+                }
+            }
+        }
         String dyn = intent.getStringExtra("dyn");
         ShortcutManager sm = getSystemService(ShortcutManager.class);
         if ("set".equals(dyn)) {

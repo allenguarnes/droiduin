@@ -14,6 +14,7 @@ mod file_observer;
 mod geoclue;
 mod gl;
 mod graphics;
+mod host_intents;
 mod mapping;
 mod message_queue;
 mod mpris;
@@ -45,6 +46,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     geoclue::register(env)?;
     gl::register(env)?;
     graphics::register(env)?;
+    host_intents::register(env)?;
     message_queue::register(env)?;
     mpris::register(env)?;
     ndk::register(env)?;

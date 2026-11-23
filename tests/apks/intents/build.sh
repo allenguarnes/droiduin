@@ -2,8 +2,8 @@
 # Builds build/intents.apk, the launch-intent and desktop-integration test app run by
 # tests/framework/intents.sh and installed by tests/framework/install.sh: a launcher activity
 # with static shortcuts (res/xml-v25/shortcuts.xml) that publishes dynamic ones on request, and a
-# singleTop ViewActivity whose VIEW filters (myscheme:, text/plain, https:, image/*) become
-# desktop handlers or are skipped. Unsigned.
+# singleTop ViewActivity whose VIEW filters (myscheme:, examplescheme://own, text/plain, https:,
+# image/*) become desktop handlers or are skipped. Unsigned.
 set -eu
 cd "$(dirname "$0")"
 sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
