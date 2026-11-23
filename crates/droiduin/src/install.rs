@@ -322,6 +322,8 @@ pub fn uninstall(args: &[String]) -> Result<()> {
     remove_dir(&app_dir)?;
     if !keep_data {
         remove_dir(&prefix.data_dir(package))?;
+        // Its shared storage of its own (see `sandbox`), as Android drops it with the app.
+        remove_dir(&prefix.root.join("data/media/private").join(package))?;
         settings::forget_app(&settings::permissions_path(&prefix.root), package)?;
     }
     println!("Uninstalled {package}");

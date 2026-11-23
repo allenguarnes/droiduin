@@ -250,14 +250,6 @@ impl Sandbox {
         let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         let p = &self.prefix;
         let mut ro = setup.ro.clone();
-        // Files a given directory links to elsewhere (a --framework dir of symlinks).
-        for dir in &setup.ro {
-            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-                if entry.file_type().is_ok_and(|t| t.is_symlink()) {
-                    ro.extend(entry.path().canonicalize());
-                }
-            }
-        }
         // Paths the command line names (VM properties, the frame stats file), read-write: the
         // user named them, often as output (a snapshot); a missing one gets its directory.
         let mut named: Vec<PathBuf> = setup
@@ -324,6 +316,15 @@ impl Sandbox {
             ]
             .map(|d| p.join(d)),
         );
+        // What read-only directories link to elsewhere (a --framework dir of symlinks, a CEF
+        // version linked from a cache).
+        let linked: Vec<PathBuf> = ro
+            .iter()
+            .flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten())
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_symlink()))
+            .filter_map(|e| Some(e.path().parent()?.join(fs::read_link(e.path()).ok()?)))
+            .collect();
+        ro.extend(linked);
         // Bind symlinked paths at the path the process uses and where it leads.
         for list in [&mut ro, &mut rw] {
             let canonical: Vec<PathBuf> = list
@@ -407,9 +408,10 @@ impl Sandbox {
         let mut addresses = Vec::new();
         for (var, name, bus) in PROXIED {
             let set = env::var_os(var).is_some_and(|v| !v.is_empty());
+            let host_none = env::var_os("DROIDUIN_HOST").is_some_and(|v| v == "none");
             let wanted = match bus {
                 _ if var.starts_with("DROIDUIN_") => set,
-                Bus::Accessibility => set || !setup.headless,
+                Bus::Accessibility => set || !(setup.headless || host_none),
                 _ => true,
             };
             if !wanted {
