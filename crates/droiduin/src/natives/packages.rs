@@ -101,7 +101,7 @@ extern "system" fn visible(mut env: JNIEnv, _: JClass, apk: JString) -> jobjectA
 /// or null when it is unsigned or unreadable.
 extern "system" fn signers(mut env: JNIEnv, _: JClass, apk: JString) -> jstring {
     let text = string(&mut env, &apk).and_then(|apk| {
-        install::signers_text(Path::new(&apk))
+        crate::signers::signers_text(Path::new(&apk))
             .inspect_err(|e| eprintln!("W/droiduin: {apk}: no signers: {e}"))
             .ok()
             .flatten()

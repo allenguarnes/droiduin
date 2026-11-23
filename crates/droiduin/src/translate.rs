@@ -39,7 +39,7 @@ pub fn run(args: &[String]) -> Result<()> {
 
 /// An app's translated `classes.jar` in its app dir, and whether it is current: its stamp
 /// (translator version plus the size and CRC-32 of every `classes*.dex`, read from the zip
-/// directory) matches the APK and its installed splits (`install::app_apks`), whose dex
+/// directory) matches the APK and its installed splits (`apk_set::app_apks`), whose dex
 /// (feature splits) joins the same jar: splits share one class loader, as non-isolated
 /// splits do on Android (`isolatedSplits` gets no loader of its own).
 /// `classes.jar.partial` marks a translation that used classes it could not see.
@@ -53,7 +53,7 @@ pub(crate) struct AppJar {
 impl AppJar {
     pub fn check(apk: &Path, app_dir: &Path) -> Result<AppJar> {
         let path = app_dir.join("classes.jar");
-        let apks = crate::install::app_apks(apk)?;
+        let apks = crate::apk_set::app_apks(apk)?;
         let mut stamp = stamp(apk)?;
         for split in &apks[1..] {
             let _ = writeln!(

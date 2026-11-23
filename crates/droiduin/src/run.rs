@@ -4,7 +4,7 @@
 //! own class loader and drives the lifecycle on the main Looper until the Activity finishes.
 //!
 //! An installed package runs from `data/app/<pkg>/base.apk` and its splits beside it
-//! (`install::app_apks`); an APK path runs in place (for development) with its translation
+//! (`apk_set::app_apks`); an APK path runs in place (for development) with its translation
 //! cached in the same app dir.
 //!
 //! Intent options after the target (see `launch`) go to the Launcher. A package runs in one
@@ -191,7 +191,7 @@ pub fn run(args: &[String]) -> Result<()> {
         data_dir.join("lib").display()
     ));
     let mut ro = vec![framework.clone()];
-    for apk in install::app_apks(&apk)? {
+    for apk in crate::apk_set::app_apks(&apk)? {
         ro.push(apk.canonicalize()?);
     }
     ro.extend(match &vm_args.lib {
