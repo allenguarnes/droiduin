@@ -735,6 +735,8 @@ public final class ContextImpl extends Context {
                 c -> android.app.UiModeManager.get());
         service(INPUT_SERVICE, android.hardware.input.InputManager.class, false,
                 c -> android.hardware.input.InputManager.get());
+        service(SEARCH_SERVICE, android.app.SearchManager.class, false,
+                c -> android.app.SearchManager.get());
     }
 
     /** This context's per-context services, made on first use. */

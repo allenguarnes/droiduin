@@ -10,7 +10,9 @@
 # A misc phase checks managed dialogs (created once, prepared per show, restored across
 # recreate, removed), the Window.Callback panel defaults, default key modes and key shortcut dispatch (menu shortcuts), transition overrides and the requested
 # orientation (from the manifest, then stored), window modes (never multi-window), app start
-# records (none), a notification's bubble metadata (stored) and fragment lifecycle callbacks;
+# records (none), a notification's bubble metadata (stored), fragment lifecycle callbacks,
+# fragments in a container (add, replace, remove), activity options, an action mode asked of
+# the window callback and the desktop no-ops (lock screen, backup, legacy media buttons);
 # then Main finishes and starts Second at once, and Second still starts (a trampoline).
 # Then a live phase in a headless cage (wl-inject): a click on Main starts Second in the same
 # window (its color replaces Main's), Escape goes back to Main (its color again), and Escape
@@ -201,6 +203,8 @@ transitions bad=IllegalArgument
 orientation manifest=0 requested=7
 fragments attached created resumed:headless
 modes multi=false pip=false starts=0 bubble=chat,300,true,false noTarget=NullPointer ifNeeded=false
+fragments container view:a+parent destroyView:a view:b+parent destroyView:b added=true,true,true,true replaced=false,true,1,b,true removed=0,true,null
+members options=1,1,2 display=0 actionMode=null,1 restore=-1
 onPause
 onStop
 onDestroy'

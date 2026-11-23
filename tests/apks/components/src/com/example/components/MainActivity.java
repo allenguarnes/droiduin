@@ -112,10 +112,44 @@ public class MainActivity extends Activity {
         } catch (IllegalArgumentException e) {
             unknown = "IllegalArgument";
         }
+        Log.d(TAG, "provider async " + asyncQuery(cr, names));
         Log.d(TAG, "provider unknown query=" + cr.query(Uri.parse("content://nobody/x"), null,
                 null, null, null) + " type=" + cr.getType(Uri.parse("content://nobody/x"))
                 + " insert=" + unknown + " disabled="
                 + cr.acquireContentProviderClient("com.example.components.disabled"));
+    }
+
+    /**
+     * AsyncQueryHandler: a query on its worker thread, the result on the handler's own looper
+     * (a HandlerThread here, so the main thread can wait for it).
+     */
+    private static String asyncQuery(final ContentResolver cr, final Uri names) {
+        final android.os.HandlerThread thread = new android.os.HandlerThread("async");
+        thread.start();
+        final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        final String[] result = new String[1];
+        new Handler(thread.getLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                new android.content.AsyncQueryHandler(cr) {
+                    @Override
+                    protected void onQueryComplete(int token, Object cookie, Cursor cursor) {
+                        result[0] = "token=" + token + " cookie=" + cookie + " rows="
+                                + cursor.getCount() + " looper="
+                                + (Looper.myLooper() == thread.getLooper());
+                        cursor.close();
+                        done.countDown();
+                    }
+                }.startQuery(7, "c", names, null, null, null, null);
+            }
+        });
+        try {
+            done.await(5, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            throw new RuntimeException(e);
+        }
+        thread.quit();
+        return result[0];
     }
 
     private void files() throws IOException {
@@ -233,6 +267,7 @@ public class MainActivity extends Activity {
             USER_SERVICE, android.os.UserManager.class,
             LAUNCHER_APPS_SERVICE, android.content.pm.LauncherApps.class,
             MEDIA_ROUTER_SERVICE, android.media.MediaRouter.class,
+            SEARCH_SERVICE, android.app.SearchManager.class,
         };
         Context app = getApplicationContext();
         StringBuilder bad = new StringBuilder();
@@ -246,7 +281,9 @@ public class MainActivity extends Activity {
             }
         }
         Log.d(TAG, "system services n=" + services.length / 2 + " bad=[" + bad + " ] unknown="
-                + app.getSystemService("nope") + "/" + app.getSystemServiceName(String.class));
+                + app.getSystemService("nope") + "/" + app.getSystemServiceName(String.class)
+                + " searchable=" + app.getSystemService(android.app.SearchManager.class)
+                        .getSearchableInfo(getComponentName()));
     }
 
     /** The inert launcher service: only this app, one profile, no shortcuts. */

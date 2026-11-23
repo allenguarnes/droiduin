@@ -2,7 +2,8 @@
 # End-to-end app components test: builds the components test APK, runs it headless with
 # `droiduin run` in a fresh prefix, and checks its log lines: content providers created in
 # initOrder between Application.attachBaseContext and onCreate, ContentResolver calls to the
-# app's providers (query/insert/getType/call, observers, unknown authorities), file://,
+# app's providers (query/insert/getType/call, observers, an AsyncQueryHandler query, unknown
+# authorities), file://,
 # android.resource:// and provider file streams, the app's own PackageInfo and component
 # lookups, the activity service, started/bound/intent services, a manifest receiver, an
 # alarm's PendingIntent, a JobService run, the connectivity service, every system service by
@@ -36,12 +37,13 @@ D/Components: provider attach Files order=0 appContext=true
 D/Components: provider onCreate Files context=true
 D/Components: app onCreate
 D/Components: provider insert=content://com.example.components.data/names/1 rows=1=ada 2=bob bob=1 type=vnd.android.cursor.dir/vnd.example.name changes=1 call=hi:x
+D/Components: provider async token=7 cookie=c rows=2 looper=true
 D/Components: provider unknown query=null type=null insert=IllegalArgument disabled=null
 D/Components: streams file=file text res=raw resource fd=file text size=10 provider=file text type=text/plain unknown=FileNotFound
 D/Components: package version=4.2/42 services=4 providers=3 receivers=2 activities=null resolve=com.example.components.Providers$Data meta greeting=hello count=3 flag=true label=Label text res=true
 D/Components: package other=NameNotFound receivers disabled=0 default=1 services=1
 D/Components: activity manager class>0=true large>=class=true lowRam=false mem=true processes=1 monkey=false same=true
-D/Components: system services n=20 bad=[ ] unknown=null/null
+D/Components: system services n=21 bad=[ ] unknown=null/null searchable=null
 D/Components: launcher apps=1 main=.MainActivity label=Components user=true other=0 profiles=true enabled=true/false activity=true shortcuts=0
 D/Components: media router2 routes=0 same=true features=[android.media.route.feature.LIVE_AUDIO] scan=true equal=true route=true/[android.media.route.feature.REMOTE_PLAYBACK]/10 router routes=1 default=true category=System user=null
 D/Components: importance resumed=100

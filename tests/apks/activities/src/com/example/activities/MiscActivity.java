@@ -8,7 +8,9 @@ import android.os.Bundle;
  * The misc phase's checks, one per resume: managed dialogs (showDialog creates once and
  * prepares on every show; a showing dialog comes back after recreate; removeDialog forgets
  * it), the Window.Callback panel defaults, default key modes, transition overrides (stored), the
- * requested orientation (manifest, then stored), window modes, start records and bubble metadata, then Back.
+ * requested orientation (manifest, then stored), window modes, start records and bubble metadata,
+ * fragments (headless and in a container), activity options, action modes and the desktop
+ * no-ops, then Back.
  */
 public class MiscActivity extends LoggingActivity {
     /** The phase's progress, across the recreated instances. */
@@ -133,6 +135,14 @@ public class MiscActivity extends LoggingActivity {
         getFragmentManager().executePendingTransactions();
         getFragmentManager().unregisterFragmentLifecycleCallbacks(callbacks);
         log("fragments" + events);
+        // Once the decor is attached: fragment views and action modes need the window.
+        getWindow().getDecorView().post(new Runnable() {
+            @Override
+            public void run() {
+                containerFragments();
+                members();
+            }
+        });
         log("modes multi=" + isInMultiWindowMode() + " pip=" + isInPictureInPictureMode()
                 + " starts=" + am.getHistoricalProcessStartReasons(5).size()
                 + " bubble=" + n.getBubbleMetadata().getShortcutId() + ","
@@ -141,6 +151,110 @@ public class MiscActivity extends LoggingActivity {
                 + n.getBubbleMetadata().isNotificationSuppressed() + " noTarget=" + noTarget
                 + " ifNeeded=" + startActivityIfNeeded(
                         new android.content.Intent(this, MiscActivity.class), 1));
+    }
+
+    /** A fragment with a view, as {@link #containerFragments} adds them. */
+    public static class Shown extends android.app.Fragment {
+        static final StringBuilder sEvents = new StringBuilder();
+
+        @Override
+        public android.view.View onCreateView(android.view.LayoutInflater inflater,
+                android.view.ViewGroup container, Bundle state) {
+            sEvents.append(" view:").append(getTag()).append(container != null ? "+parent" : "");
+            android.view.View v = new android.view.View(inflater.getContext());
+            v.setTag(getTag());
+            return v;
+        }
+
+        @Override
+        public void onDestroyView() {
+            super.onDestroyView();
+            sEvents.append(" destroyView:").append(getTag());
+        }
+    }
+
+    /**
+     * Fragments in a container: add puts the view in it, replace takes the old one down
+     * (onDestroyView, view out, detached) and puts the new one in, remove empties it.
+     */
+    private void containerFragments() {
+        android.widget.FrameLayout box = new android.widget.FrameLayout(this);
+        box.setId(android.view.View.generateViewId());
+        addContentView(box, new android.view.ViewGroup.LayoutParams(10, 10));
+        android.app.FragmentManager fm = getFragmentManager();
+        Shown a = new Shown();
+        fm.beginTransaction().add(box.getId(), a, "a").commit();
+        fm.executePendingTransactions();
+        String added = (a.getView().getParent() == box) + "," + (a.getId() == box.getId()) + ","
+                + (fm.findFragmentById(box.getId()) == a) + "," + a.isVisible();
+        Shown b = new Shown();
+        fm.beginTransaction().replace(box.getId(), b, "b").commit();
+        fm.executePendingTransactions();
+        String replaced = a.isAdded() + "," + (a.getView() == null) + "," + box.getChildCount()
+                + "," + box.getChildAt(0).getTag() + "," + (fm.findFragmentById(box.getId()) == b);
+        fm.beginTransaction().remove(b).commit();
+        fm.executePendingTransactions();
+        log("fragments container" + Shown.sEvents + " added=" + added + " replaced=" + replaced
+                + " removed=" + box.getChildCount() + "," + b.isRemoving() + ","
+                + fm.findFragmentById(box.getId()));
+    }
+
+    private int mModeRequests;
+
+    @Override
+    public android.view.ActionMode onWindowStartingActionMode(
+            android.view.ActionMode.Callback callback, int type) {
+        mModeRequests++;
+        return super.onWindowStartingActionMode(callback, type);
+    }
+
+    /**
+     * Activity options (recorded into their bundle), an action mode asked of the window
+     * callback, and the members a desktop has no use for (lock screen, touch outside, backup,
+     * legacy media buttons): accepted without effect.
+     */
+    private void members() {
+        Bundle custom = android.app.ActivityOptions.makeCustomAnimation(this, 1, 2).toBundle();
+        android.view.ActionMode mode = startActionMode(new android.view.ActionMode.Callback() {
+            @Override
+            public boolean onCreateActionMode(android.view.ActionMode m, android.view.Menu menu) {
+                return true;
+            }
+
+            @Override
+            public boolean onPrepareActionMode(android.view.ActionMode m, android.view.Menu menu) {
+                return false;
+            }
+
+            @Override
+            public boolean onActionItemClicked(android.view.ActionMode m,
+                    android.view.MenuItem item) {
+                return false;
+            }
+
+            @Override
+            public void onDestroyActionMode(android.view.ActionMode m) {
+            }
+        });
+        setShowWhenLocked(true);
+        setInheritShowWhenLocked(true);
+        setTurnScreenOn(true);
+        setFinishOnTouchOutside(true);
+        android.app.backup.BackupManager backup = new android.app.backup.BackupManager(this);
+        backup.dataChanged();
+        android.app.backup.BackupManager.dataChanged(getPackageName());
+        android.media.AudioManager audio = getSystemService(android.media.AudioManager.class);
+        android.content.ComponentName receiver =
+                new android.content.ComponentName(this, MiscActivity.class);
+        audio.registerMediaButtonEventReceiver(receiver);
+        audio.unregisterMediaButtonEventReceiver(receiver);
+        log("members options=" + custom.getInt("android:activity.animType") + ","
+                + custom.getInt("android:activity.animEnterRes") + ","
+                + custom.getInt("android:activity.animExitRes") + " display="
+                + android.app.ActivityOptions.makeBasic().setLaunchDisplayId(0)
+                        .getLaunchDisplayId()
+                + " actionMode=" + mode + "," + mModeRequests + " restore="
+                + backup.requestRestore(null));
     }
 
     /** Calls the panel callbacks as the window does; the options menu has one item. */
