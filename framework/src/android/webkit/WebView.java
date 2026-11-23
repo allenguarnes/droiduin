@@ -236,8 +236,13 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public android.webkit.WebChromeClient getWebChromeClient() {
         return mChromeClient;
     }
+    /**
+     * The loader of the WebView implementation's classes. Ours are the framework's; it has no
+     * Chromium support library glue, so androidx.webkit finds none and reports its extra
+     * features as unsupported, as with an old system WebView.
+     */
     public static ClassLoader getWebViewClassLoader() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#getWebViewClassLoader()");
+        return WebView.class.getClassLoader();
     }
     public android.webkit.WebViewClient getWebViewClient() {
         return mClient;

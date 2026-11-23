@@ -221,7 +221,7 @@ public abstract class Context {
         throw new droiduin.NotImplemented("android.content.Context#getAttributionSource()");
     }
     public String getAttributionTag() {
-        throw new droiduin.NotImplemented("android.content.Context#getAttributionTag()");
+        return null; // AOSP: no attribution context was created
     }
     public abstract java.io.File getCacheDir();
     public abstract ClassLoader getClassLoader();

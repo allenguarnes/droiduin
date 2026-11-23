@@ -142,7 +142,7 @@ D/Views: textMembers lineHeight=40,40,60 letterSpacing=0.5,+30 break=0 hyphenati
 D/Views: textMembers imeAction=Add,42 editorInfo=Add,42,2
 D/Views: textMembers marquee=3,-1 cursor=true,true,null orientation=false hintOffset=0
 D/Views: textMembers scrollFeedback=true
-D/Views: textMembers exclusion=[Rect(1, 2 - 3, 4)] keepClear=true,[]
+D/Views: textMembers exclusion=[Rect(1, 2 - 3, 4)] keepClear=true,[] webviewLoader=true,noGlue
 D/Views: scroll single end=true,true start=true,0 again=false scrollable=true multi y=true scrollable=false,true padding=0,0
 D/Views: searchView iconified=true expanded=true hint=Find textHint=true query=typed events=open change:abc change:abcd submit:abcd change:typed submit:typed change: close after=true searchButton=true
 D/Views: dim before=ffeeedf4 flag=true amount=0.6 dimmed=ff5f5f62 quarter=ffb2b1b7 after=ffeeedf4 cleared=ffeeedf4 inset=32,32/0,0

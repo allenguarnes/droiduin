@@ -265,6 +265,17 @@ public class MainActivity extends Activity {
      * cleared; the IME action label and id in the EditorInfo) and OrientationEventListener
      * without sensors.
      */
+    /** androidx.webkit's probe: the WebView loader exists and has no support library glue. */
+    private static String webViewGlue() {
+        ClassLoader loader = android.webkit.WebView.getWebViewClassLoader();
+        try {
+            Class.forName("org.chromium.support_lib_glue.SupportLibReflectionUtil", false, loader);
+            return "glue";
+        } catch (ClassNotFoundException e) {
+            return (loader != null) + ",noGlue";
+        }
+    }
+
     private void textMembers() {
         android.widget.EditText edit = new android.widget.EditText(this);
         int limit = edit.getMarqueeRepeatLimit();
@@ -340,7 +351,8 @@ public class MainActivity extends Activity {
                 new android.graphics.Rect(1, 2, 3, 4)));
         edit.setPreferKeepClear(true);
         Log.d(TAG, "textMembers exclusion=" + edit.getSystemGestureExclusionRects()
-                + " keepClear=" + edit.isPreferKeepClear() + "," + edit.getPreferKeepClearRects());
+                + " keepClear=" + edit.isPreferKeepClear() + "," + edit.getPreferKeepClearRects()
+                + " webviewLoader=" + webViewGlue());
     }
 
     /**
