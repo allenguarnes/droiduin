@@ -29,7 +29,7 @@ public final class WindowManagerImpl implements WindowManager {
 
     @Override
     public void addView(View view, ViewGroup.LayoutParams params) {
-        mGlobal.addView(view, params, mParentWindow, mContext);
+        mGlobal.addView(view, params, mParentWindow);
     }
 
     @Override

@@ -6,11 +6,13 @@
 //! replays it on the GPU (Vulkan, else GL) or into `wl_shm` buffers and commits. The main
 //! thread never waits for the GPU.
 //!
-//! Besides Activity toplevels there are sub-windows (`window`): dialogs (toplevels transient for
-//! a parent, optionally modal through `xdg_wm_dialog_v1`) and popups (`xdg_popup`, positioned
-//! by an `xdg_positioner` relative to the parent, with or without a grab). Every surface is a
-//! window here: it has its own id, size, scale, frame callbacks and render-thread state, and
-//! input is reported surface-local.
+//! Besides Activity toplevels there are sub-windows (`window`): dialogs (`wl_subsurface`s of
+//! their parent's surface, placed by the framework as Android places a dialog in its parent
+//! window) and popups (`xdg_popup`, positioned by an `xdg_positioner` relative to the parent,
+//! with or without a grab). Every surface is a window here: it has its own id, size, scale,
+//! frame callbacks and render-thread state, and input is reported surface-local. Keyboard
+//! focus is a toplevel's (or grabbing popup's): the framework routes keys to its topmost
+//! focusable window, a dialog included.
 //!
 //! SurfaceViews get `wl_subsurface`s of their window (`subsurface`), which app threads fill
 //! directly; reads of the socket off the main thread signal [`Display::wake_fd`].
@@ -33,7 +35,7 @@
 //! the focused editor through `zwp_text_input_v3` (`text_input`).
 //!
 //! Desktop identity: a toplevel's `app_id` is the app's desktop file id (`desktop::app_id`),
-//! so the compositor groups its windows under the launcher entry and icon; dialogs share it.
+//! so the compositor groups its windows under the launcher entry and icon.
 //! Toplevels request server-side decorations (`zxdg_decoration_manager_v1`, through sctk),
 //! and draw none themselves when the compositor refuses. Focus requests go through
 //! xdg-activation (`activation`); output modes for Android's `Display` come from `output`.
@@ -186,6 +188,9 @@ struct Win {
     idle_inhibitor: Option<ZwpIdleInhibitorV1>,
     /// A popup's surface insets around its content, px: left, top, right, bottom.
     insets: [u32; 4],
+    /// A dialog's position in its parent, px. A popup's: its parent's position in the surface
+    /// it attaches to (non-zero for a popup of a dialog).
+    pos: (i32, i32),
 }
 
 /// User data for protocol objects whose events carry nothing we use.
@@ -297,10 +302,7 @@ impl Display {
             window.set_maximized();
         }
         window.commit();
-        let shell = window::Shell::Toplevel {
-            window,
-            dialog: None,
-        };
+        let shell = window::Shell::Toplevel(window);
         let id = self.add(
             shell,
             None,
@@ -321,10 +323,10 @@ impl Display {
         Ok(id)
     }
 
-    /// Sets a toplevel's (Activity's or dialog's) title; popups have none.
+    /// Sets an Activity toplevel's title; dialogs and popups have none.
     pub fn set_title(&mut self, id: WindowId, title: &str) -> io::Result<()> {
         match self.state.win(id).map(|w| &w.shell) {
-            Some(window::Shell::Toplevel { window, .. }) => {
+            Some(window::Shell::Toplevel(window)) => {
                 window.set_title(title);
                 eprintln!("I/droiduin: window {id}: title \"{title}\"");
                 Ok(())
@@ -362,6 +364,7 @@ impl Display {
             output: None,
             idle_inhibitor: None,
             insets: [0; 4],
+            pos: (0, 0),
         }));
         id
     }
@@ -548,15 +551,24 @@ impl State {
         }
     }
 
-    /// Applies a scale the compositor named for the window's surface.
+    /// Applies a scale the compositor named for the window's surface, and to its dialogs,
+    /// which follow their parent.
     fn set_scale(&mut self, id: WindowId, scale_120: u32) {
         let Some(w) = self.win_mut(id) else {
             return;
         };
         w.scale_known = true;
         let s = w.size;
-        if s.scale_120 != scale_120 {
-            self.resize(id, (s.width_logical, s.height_logical), scale_120);
+        if s.scale_120 == scale_120 {
+            return;
+        }
+        self.resize(id, (s.width_logical, s.height_logical), scale_120);
+        for child in 0..self.windows.len() as WindowId {
+            if self.win(child).is_some_and(|c| {
+                c.parent == Some(id) && matches!(c.shell, window::Shell::Dialog { .. })
+            }) {
+                self.set_scale(child, scale_120);
+            }
         }
     }
 

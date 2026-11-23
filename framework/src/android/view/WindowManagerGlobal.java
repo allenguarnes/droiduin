@@ -1,6 +1,5 @@
 package android.view;
 
-import android.content.Context;
 import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -16,7 +15,7 @@ import java.util.ArrayList;
  * window gets a native surface ({@link SubWindow}) picked by its type: sub-window types
  * (panels, popups) become popups of their parent window, {@code TYPE_TOAST} a popup without
  * input, other system types popups without a grab, and application types (dialogs)
- * toplevels transient for the Activity window.
+ * subsurfaces inside their parent window.
  *
  * <p>A window's parent is the window whose token its attributes carry, else the window of
  * the {@link Window} its window manager belongs to (a dialog shown before its Activity is
@@ -29,8 +28,9 @@ import java.util.ArrayList;
  * that window as {@code ACTION_OUTSIDE} instead; windows with
  * {@code FLAG_WATCH_OUTSIDE_TOUCH} above the touched one get {@code ACTION_OUTSIDE} too.
  * The topmost window with {@code FLAG_DIM_BEHIND} dims every window below it by its
- * {@code dimAmount}: each such window draws a black scrim over its frame (dialogs are separate
- * surfaces here, so there is no dim layer between surfaces).
+ * {@code dimAmount}: each such window draws a black scrim over its own frame, which is the
+ * dim layer's effect without a surface of its own. A window resized re-measures and re-places
+ * the windows on top of it.
  */
 @droiduin.Internal
 public final class WindowManagerGlobal {
@@ -86,8 +86,7 @@ public final class WindowManagerGlobal {
     // ViewManager
 
     /** Adds {@code view} as a window; {@code parentWindow} is its window manager's window. */
-    public void addView(View view, ViewGroup.LayoutParams params, Window parentWindow,
-            Context context) {
+    public void addView(View view, ViewGroup.LayoutParams params, Window parentWindow) {
         if (view == null) {
             throw new IllegalArgumentException("view must not be null");
         }
@@ -134,8 +133,7 @@ public final class WindowManagerGlobal {
             kind = SubWindow.DIALOG;
         }
         root.setWindowParams(wparams, parentRoot);
-        r.surface = new SubWindow(root, parentRoot, kind, wparams,
-                context != null ? context.getPackageName() : "droiduin", new Runnable() {
+        r.surface = new SubWindow(root, parentRoot, kind, wparams, new Runnable() {
                     @Override
                     public void run() {
                         closeRequested(r, kind);
@@ -218,6 +216,17 @@ public final class WindowManagerGlobal {
                     && (r.params.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0) {
                 dimmer = true;
                 dim = r.params.dimAmount;
+            }
+        }
+    }
+
+    /** {@code root}'s window has a new size: the windows on top of it are measured and placed again. */
+    public void windowResized(ViewRoot root) {
+        for (Object o : mWindows.toArray()) {
+            Record r = (Record) o;
+            if (r.parent != null && r.parent.root == root && r.surface != null) {
+                r.root.setWindowParams(r.params, root);
+                r.surface.setParams(r.params);
             }
         }
     }

@@ -14,9 +14,9 @@ import droiduin.view.ViewRoot;
  *
  * <p>Input goes through the app's window stack ({@link WindowManagerGlobal}) first, as
  * Android's input dispatcher does: keys go to the topmost focusable window, whichever surface
- * the compositor gave keyboard focus to, and a press on a window below a touch-modal one
- * (a dialog or focusable popup) becomes an outside touch for that window and is consumed,
- * with the rest of its gesture.
+ * the compositor gave keyboard focus to (never a dialog: a subsurface gets none), and a press
+ * on a window below a touch-modal one (a dialog or focusable popup) becomes an outside touch
+ * for that window and is consumed, with the rest of its gesture.
  */
 final class Bridge {
     private static Surface[] sWindows = new Surface[0];
@@ -49,14 +49,16 @@ final class Bridge {
                 minHeightDp, maximized), window);
     }
 
-    /** Opens a dialog toplevel of window {@code parent}, sized in px; returns its id, or -1. */
-    static int createDialog(SubWindow window, int parent, String title, String packageName,
-            int width, int height, boolean modal) {
-        return register(nCreateDialog(parent, title, packageName, width, height, modal),
-                window);
+    /**
+     * Opens a dialog of window {@code parent} (a subsurface of it) at {@code frame}, px in the
+     * parent; returns its id, or -1.
+     */
+    static int createDialog(SubWindow window, int parent, android.graphics.Rect frame) {
+        return register(nCreateDialog(parent, frame.left, frame.top, frame.width(),
+                frame.height()), window);
     }
 
-    /** Retitles a toplevel (an Activity's window or a dialog). */
+    /** Retitles an Activity's toplevel. */
     static void setTitle(int id, String title) {
         nSetTitle(id, title);
     }
@@ -122,9 +124,9 @@ final class Bridge {
                 place[6], place[7], width, height);
     }
 
-    /** Resizes a dialog toplevel to {@code width} x {@code height} px. */
-    static boolean resize(int id, int width, int height) {
-        return nResize(id, width, height);
+    /** Moves and resizes a dialog to {@code frame}, px in its parent. */
+    static boolean placeDialog(int id, android.graphics.Rect frame) {
+        return nPlaceDialog(id, frame.left, frame.top, frame.width(), frame.height());
     }
 
     static boolean textInputAvailable() {
@@ -358,9 +360,7 @@ final class Bridge {
 
     private static native boolean nSubmit(int window, long picture);
 
-    private static native int nCreateDialog(int parent, String title, String packageName,
-            int width,
-            int height, boolean modal);
+    private static native int nCreateDialog(int parent, int x, int y, int width, int height);
 
     private static native int nCreatePopup(int parent, int anchorX, int anchorY,
             int anchorWidth, int anchorHeight, int anchor, int gravity, int offsetX, int offsetY,
@@ -376,7 +376,7 @@ final class Bridge {
             int anchorWidth, int anchorHeight, int anchor, int gravity, int offsetX, int offsetY,
             int width, int height);
 
-    private static native boolean nResize(int id, int width, int height);
+    private static native boolean nPlaceDialog(int id, int x, int y, int width, int height);
 
     private static native void nDestroy(int id);
 
