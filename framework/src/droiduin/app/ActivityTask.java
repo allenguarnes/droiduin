@@ -18,8 +18,9 @@ import java.util.List;
  * The app's one task: its back stack of Activities, each driven by a {@link Launcher}. All in
  * this process, with no activity manager: starting an Activity resolves the intent against the
  * app's own manifest ({@link ApplicationPackageManager}), or hands it to the host
- * ({@link HostIntents}), else throws {@link ActivityNotFoundException}, as Android does; the
- * launch itself runs from the main loop, after the caller returns.
+ * ({@link HostIntents}) or, for Android's document picker, the desktop's file chooser
+ * ({@link DocumentPicker}), else throws {@link ActivityNotFoundException}, as Android does;
+ * the launch itself runs from the main loop, after the caller returns.
  *
  * <p>Lifecycle order is Android's. Starting B from A: A.onPause, B.onCreate/onStart/onResume,
  * then A.onStop (and its state save). Finishing B: B.onPause, A.onRestart/onStart, A's
@@ -328,14 +329,13 @@ public final class ActivityTask {
                         + component.flattenToShortString()
                         + "}; have you declared this activity in your AndroidManifest.xml?");
             }
+            if (!blocked && n == 1 && DocumentPicker.handles(intent)) {
+                DocumentPicker.start(intent, caller, requestCode);
+                return;
+            }
             if (blocked || n == 1 && HostIntents.start(intent)) {
                 if (requestCode >= 0 && caller != null) {
-                    mMain.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            cancelResult(caller, requestCode);
-                        }
-                    });
+                    postResult(caller, requestCode, Activity.RESULT_CANCELED, null);
                 }
                 return;
             }
@@ -354,14 +354,32 @@ public final class ActivityTask {
         });
     }
 
-    /** An intent the host handled has no result: the caller gets RESULT_CANCELED. */
-    private void cancelResult(Activity caller, int requestCode) {
+    /**
+     * Gives {@code caller} the result of what it started for {@code requestCode} outside the
+     * app (the host, the file chooser), from any thread: it gets {@code onActivityResult}
+     * from the main loop, before it next resumes (at once if it is resumed).
+     */
+    static void postResult(final Activity caller, final int requestCode, final int resultCode,
+            final Intent data) {
+        final ActivityTask task = sCurrent;
+        if (task == null || caller == null || requestCode < 0) {
+            return;
+        }
+        task.mMain.post(new Runnable() {
+            @Override
+            public void run() {
+                task.deliverResult(caller, requestCode, resultCode, data);
+            }
+        });
+    }
+
+    private void deliverResult(Activity caller, int requestCode, int resultCode, Intent data) {
         int i = indexOf(caller);
         if (i < 0) {
             return;
         }
         Launcher r = mStack.get(i);
-        r.addResult(requestCode, Activity.RESULT_CANCELED, null);
+        r.addResult(requestCode, resultCode, data);
         if (r.isResumed()) {
             r.pause();
             r.resume();

@@ -176,7 +176,10 @@ pub(crate) fn set_grant(group: Group, grant: Grant) -> io::Result<()> {
 
 /// Makes `change`, or in the sandbox (where the prefix's `data/system` is read-only) asks
 /// the host process for `request`, which checks it.
-fn edit_permissions(request: &[&str], change: impl FnOnce(&mut Permissions)) -> io::Result<()> {
+pub(crate) fn edit_permissions(
+    request: &[&str],
+    change: impl FnOnce(&mut Permissions),
+) -> io::Result<()> {
     let path = permissions_path()?;
     let saved = if crate::sandbox::host_socket().is_some() {
         crate::sandbox::request(request)?;

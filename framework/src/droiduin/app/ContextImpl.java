@@ -246,7 +246,8 @@ public final class ContextImpl extends Context {
 
     @Override
     public int checkCallingOrSelfUriPermission(android.net.Uri p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.Context#checkCallingOrSelfUriPermission(android.net.Uri,int)");
+        return HostDocuments.allowed(p0, p1) ? android.content.pm.PackageManager.PERMISSION_GRANTED
+                : android.content.pm.PackageManager.PERMISSION_DENIED;
     }
 
     @Override
@@ -260,7 +261,8 @@ public final class ContextImpl extends Context {
 
     @Override
     public int checkCallingUriPermission(android.net.Uri p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.Context#checkCallingUriPermission(android.net.Uri,int)");
+        return HostDocuments.allowed(p0, p1) ? android.content.pm.PackageManager.PERMISSION_GRANTED
+                : android.content.pm.PackageManager.PERMISSION_DENIED;
     }
 
     @Override
@@ -283,7 +285,8 @@ public final class ContextImpl extends Context {
 
     @Override
     public int checkUriPermission(android.net.Uri p0, int p1, int p2, int p3) {
-        throw new droiduin.NotImplemented("android.content.Context#checkUriPermission(android.net.Uri,int,int,int)");
+        return HostDocuments.allowed(p0, p3) ? android.content.pm.PackageManager.PERMISSION_GRANTED
+                : android.content.pm.PackageManager.PERMISSION_DENIED;
     }
 
     @Override
@@ -453,7 +456,9 @@ public final class ContextImpl extends Context {
 
     @Override
     public void enforceCallingOrSelfUriPermission(android.net.Uri p0, int p1, String p2) {
-        throw new droiduin.NotImplemented("android.content.Context#enforceCallingOrSelfUriPermission(android.net.Uri,int,java.lang.String)");
+        if (!HostDocuments.allowed(p0, p1)) {
+            throw new SecurityException(p2 + ": no access to " + p0);
+        }
     }
 
     @Override
@@ -463,7 +468,7 @@ public final class ContextImpl extends Context {
 
     @Override
     public void enforceCallingUriPermission(android.net.Uri p0, int p1, String p2) {
-        throw new droiduin.NotImplemented("android.content.Context#enforceCallingUriPermission(android.net.Uri,int,java.lang.String)");
+        enforceCallingOrSelfUriPermission(p0, p1, p2);
     }
 
     @Override
@@ -827,7 +832,7 @@ public final class ContextImpl extends Context {
 
     @Override
     public void grantUriPermission(String p0, android.net.Uri p1, int p2) {
-        throw new droiduin.NotImplemented("android.content.Context#grantUriPermission(java.lang.String,android.net.Uri,int)");
+        // One process: there is no other app to grant to.
     }
 
     @Override
@@ -935,12 +940,12 @@ public final class ContextImpl extends Context {
 
     @Override
     public void revokeUriPermission(android.net.Uri p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.Context#revokeUriPermission(android.net.Uri,int)");
+        // One process: nothing was granted to another app.
     }
 
     @Override
     public void revokeUriPermission(String p0, android.net.Uri p1, int p2) {
-        throw new droiduin.NotImplemented("android.content.Context#revokeUriPermission(java.lang.String,android.net.Uri,int)");
+        // One process: nothing was granted to another app.
     }
 
     @Override

@@ -127,6 +127,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if !exposed {
         sandbox.expose(&mut intent);
     }
+    let document_mounts = sandbox.expose_documents();
     if log {
         let path = prefix.log_file(&manifest.package);
         match redirect_output(&path) {
@@ -202,6 +203,9 @@ pub fn run(args: &[String]) -> Result<()> {
     });
     if entered == sandbox::Entered::Host {
         opts.extend(storage_props);
+    }
+    if entered == sandbox::Entered::Sandboxed {
+        crate::natives::documents::set_mounts(document_mounts);
     }
     // Threads only from here: entering the sandbox needs a single-threaded process.
     let settings = live_settings::start(&prefix.root);

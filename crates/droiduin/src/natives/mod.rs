@@ -8,6 +8,7 @@ mod clipboard;
 mod codec;
 mod dex_loader;
 mod display;
+pub(crate) mod documents;
 mod egl;
 mod file_observer;
 mod geoclue;
@@ -38,6 +39,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     codec::register(env)?;
     dex_loader::register(env)?;
     display::register(env)?;
+    documents::register(env)?;
     egl::register(env)?;
     file_observer::register(env)?;
     geoclue::register(env)?;
