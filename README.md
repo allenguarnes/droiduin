@@ -97,16 +97,38 @@ In plain words:
 - DRM-protected video.
 - Non-Wayland sessions (X11).
 
-## Getting started
+## Building from source
 
-Droiduin doesn't have release packages yet, so for now you build it from source. You need:
+Droiduin doesn't have release packages yet. Building from source is the way to install it today, and it will stay the way to get the newest, bleeding-edge version.
 
-- Linux on x86_64, with a **Wayland** desktop (GNOME, KDE Plasma, Sway, Hyprland, ...);
-- **JDK 21** (`java` on your `PATH`, or `JAVA_HOME` set);
-- **Rust** (stable), and the Android SDK's `aapt2` tool to build Android's system resources;
-- optional: **FFmpeg** 7 or newer (libavcodec 61+) for audio and video.
+### Requirements
 
-[CONTRIBUTING.md](CONTRIBUTING.md#building) has the build steps. Once it's built and set up:
+- Linux on x86_64, with a **Wayland** desktop (GNOME, KDE Plasma, Sway, Hyprland, ...).
+- **JDK 21**: `javac` and `java` on your `PATH`, or `JAVA_HOME` set.
+- **Rust**, stable, through [rustup](https://rustup.rs).
+- **Android SDK build-tools 36.0.0**, for the `aapt2` tool that builds Android's system resources. The build looks in `~/Android/Sdk/build-tools/36.0.0/`; set `ANDROID_HOME` (or `AAPT2`) if yours is elsewhere. You can get it with Android Studio or the command-line `sdkmanager "build-tools;36.0.0"`.
+- Optional: **FFmpeg** 7 or newer (libavcodec 61, 62 or 63) for audio and video, and **PipeWire** for sound.
+
+### Build and install
+
+From a clone of this repository:
+
+```sh
+cargo build --release                 # droiduin and its WebView helper
+cargo build --release -p hub          # Droiduin Hub
+sh framework/build.sh                 # Droiduin's Android framework
+sh framework/res/build.sh             # Android's system resources
+sh framework/fonts/build.sh           # bundled fonts
+target/release/droiduin setup         # install everything into ~/.droiduin
+```
+
+The first build downloads Android's API files, resources and fonts from `android.googlesource.com` and caches them, so it needs a network connection.
+
+`setup` installs the programs into `~/.droiduin/bin` and adds Droiduin Hub to your app menu. Add `~/.droiduin/bin` to your `PATH` to use the `droiduin` command.
+
+To update, pull the latest changes and run the same commands again. `setup` replaces the old installation in place; your installed apps and their data stay.
+
+## Using Droiduin
 
 ```sh
 droiduin install SomeApp.apk     # translate the app and add it to your app menu
@@ -121,7 +143,7 @@ Everything Droiduin stores lives in `~/.droiduin`, apart from the menu entries a
 
 ## Contributing
 
-Droiduin is open to contributions. [CONTRIBUTING.md](CONTRIBUTING.md) covers building, the code layout and how to test changes.
+Droiduin is open to contributions, and the easiest place to start is an app you want to run. [CONTRIBUTING.md](CONTRIBUTING.md) covers where to start, the code layout and how to test changes.
 
 ## License
 

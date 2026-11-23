@@ -1,44 +1,57 @@
 # Contributing to Droiduin
 
-This guide is for people who want to build Droiduin, understand how it is put together, or change it. For what Droiduin is, see the [README](README.md).
+This guide is for developers who want to change Droiduin. For what Droiduin is and how to build and install it, see the [README](README.md#building-from-source).
 
-## Building
+## Development setup
 
-### Requirements
+Start from the README's requirements and build steps. For development you also need:
 
-- Linux on x86_64 with a Wayland session.
-- **Rust** stable (edition 2024), through [rustup](https://rustup.rs).
-- **JDK 21**: `javac` and `java` on `PATH`, or `JAVA_HOME` set. The runtime loads `$JAVA_HOME/lib/server/libjvm.so`.
-- **Android SDK build-tools 36.0.0**: `aapt2` builds Android's system resources, and `d8` builds the test APKs. The scripts look in `~/Android/Sdk/build-tools/36.0.0/`; set `ANDROID_HOME` or `AAPT2` to point elsewhere.
-- Optional at run time:
-  - **FFmpeg** (libavcodec 61, 62 or 63) for media decoding. It is loaded with `dlopen`, never linked.
-  - **PipeWire** for audio. Without it, audio goes to a silent sink.
-- For the end-to-end tests: **cage** (a headless Wayland compositor) and `dbus-daemon`.
-- To regenerate the CEF bindings only: `libclang`.
+- `d8` from the same Android build-tools (it builds the test APKs);
+- **cage** (a headless Wayland compositor) and `dbus-daemon`, for the end-to-end tests;
+- `libclang`, only to regenerate the CEF bindings with `tools/cefgen`.
 
-The framework build fetches Android's API files, resources and fonts from `android.googlesource.com` (tag `android-15.0.0_r36`) the first time and caches them under `target/aosp/`.
-
-### Steps
-
-```sh
-cargo build --release                 # droiduin, droiduin-webview and the libraries
-cargo build --release -p hub          # droiduin-hub (GPUI; kept out of the default build)
-sh framework/build.sh                 # target/framework/framework.jar
-sh framework/res/build.sh             # target/framework/framework-res.apk
-sh framework/fonts/build.sh           # target/framework/fonts/
-target/release/droiduin setup         # install into ~/.droiduin
-```
-
-`droiduin setup` copies `droiduin`, `droiduin-webview` and `droiduin-hub` into `~/.droiduin/bin`, and the framework into `~/.droiduin/system/framework`. It adds a desktop entry for the hub. Add `~/.droiduin/bin` to your `PATH`. Running `setup` again replaces the installation in place.
-
-For a smaller, optimized hub binary, build it with `cargo build --profile hub -p hub` (output in `target/hub/`).
-
-During development you can skip `setup`. `install` and `run` take `--framework target/framework`, and `DROIDUIN_ROOT` points them at a scratch prefix:
+You don't need `droiduin setup` while developing. `install` and `run` take `--framework target/framework`, and `DROIDUIN_ROOT` points them at a scratch prefix, so your real installation stays untouched:
 
 ```sh
 DROIDUIN_ROOT=$PWD/target/dev XDG_DATA_HOME=$PWD/target/dev/xdg \
   target/release/droiduin run --framework target/framework path/to/app.apk
 ```
+
+App logs go to stderr in logcat style (`I/Tag: message`), Java exceptions included.
+
+## Where to start
+
+The most useful contribution is **making a real app work**. Pick an app you care about (open-source apps from [F-Droid](https://f-droid.org) are the easiest), run it as above, and fix the first thing that breaks. A missing feature usually shows up in one of these ways:
+
+| Symptom | Where the fix goes |
+|---|---|
+| `droiduin.NotImplemented: not implemented: android.foo.Bar#baz(...)` | `framework/src/android/foo/Bar.java`. Implement the member. Port it from AOSP when the logic is self-contained. If the class is still only a generated stub, copy it from `framework/gen/` first. |
+| `NoClassDefFoundError` / `NoSuchMethodError` for an `android.*` or `java.*` member | For `android.*`: the framework. For a `java.*` member that Android has and the host JDK lacks: a call redirect in `crates/dex2class/src/translate/codegen/redirect.rs` to a stand-in in `framework/src/droiduin/runtime/`. |
+| `VerifyError`, or wrong behavior that looks like miscompiled code | The translator (`crates/dex2class`). Reduce it to a small Java program and add it as a case in `tests/translate/cases/`. |
+| An unresolved symbol while loading an app's `.so` | The bionic shim and NDK libraries in `crates/droiduin/src/ndk/`. |
+| Wrong drawing, layout or text | The framework's views and `android.graphics`, or the Skia natives in `crates/droiduin/src/natives/graphics/`. |
+
+To find many gaps at once, run the **compatibility survey**:
+
+```sh
+sh tests/compat/survey.sh                  # every app in tests/compat/apps.tsv
+sh tests/compat/survey.sh org.example.app  # just one
+```
+
+It writes `target/compat/report.md`: whether each app starts and draws, plus a scan of each app's translated code for calls into members that still throw `NotImplemented`. Members that many apps call are the best places to start. To cover a new app, add it to `tests/compat/apps.tsv`.
+
+Other good areas:
+
+- **Desktop integration**: anything where an app should behave like a native Linux app and doesn't (portals, file pickers, notifications, window behavior).
+- **Performance**: startup time and frame times. `tests/bench/scroll.sh` measures scrolling; `DROIDUIN_FRAMESTATS` records per-frame render times.
+- **Bug reports**: an issue with the app's name and version, where it came from, and the log of `droiduin run` is useful even without a fix.
+
+### Making a change
+
+1. Find the code (see [How the code is organized](#how-the-code-is-organized)), and look for an existing helper before writing a new one.
+2. Fix it, and add a test at the cheapest tier that catches it (see [Testing](#testing)).
+3. Rebuild what you touched: `cargo build --release`, and `sh framework/build.sh` for framework changes (its API check fails the build on mistakes in the public Android API).
+4. Run the tests for the area you changed, then open a pull request (see [Submitting changes](#submitting-changes)).
 
 ## How the code is organized
 
