@@ -34,7 +34,11 @@ fn rgb24(color: Hsla) -> u32 {
 }
 
 /// A titled block of controls.
-fn section(title: &str, detail: impl Into<gpui::SharedString>, cx: &gpui::App) -> gpui::Div {
+pub(crate) fn section(
+    title: &str,
+    detail: impl Into<gpui::SharedString>,
+    cx: &gpui::App,
+) -> gpui::Div {
     v_flex()
         .gap_2()
         .pb_4()
@@ -49,7 +53,7 @@ fn section(title: &str, detail: impl Into<gpui::SharedString>, cx: &gpui::App) -
         )
 }
 
-fn page() -> gpui::Stateful<gpui::Div> {
+pub(crate) fn page() -> gpui::Stateful<gpui::Div> {
     use gpui::{InteractiveElement as _, StatefulInteractiveElement as _};
     v_flex()
         .id("page")

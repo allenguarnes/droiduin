@@ -1,13 +1,15 @@
 //! droiduin-hub: a native window (GPUI + gpui-component) to manage installed Droiduin apps
-//! and the prefix's Android global settings. Pages: Apps (`apps`), Appearance and
-//! Developer (`preferences`), Components (`components`: the WebView engine), About (`about`). The theme follows the effective night mode
-//! and font scale.
+//! and the prefix's Android global settings. Pages: Apps (`apps`, with each app's
+//! permissions), Privacy (`privacy`: runtime permission defaults, the stand-in place, apps per
+//! permission), Appearance and Developer (`preferences`), Components (`components`: the
+//! WebView engine), About (`about`). The theme follows the effective night mode and font
+//! scale.
 //!
 //! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
 //! with "Install APK…" (for "open with" and headless tests, where the portal file chooser
-//! is unavailable). `--page apps|app:<package>|preferences|developer|components|about` opens
-//! that page
-//! (`app:<package>`: Apps, filtered to the package); apps' Android settings intents
+//! is unavailable). `--page apps|app:<package>|privacy|preferences|developer|components|about`
+//! opens that page
+//! (`app:<package>`: Apps, filtered to the package, its permissions open); apps' Android settings intents
 //! (`Settings.ACTION_*`) arrive this way. `--install` without an APK (the desktop entry's
 //! `--install %f` launched from the menu) opens the hub.
 //!
@@ -23,6 +25,7 @@ mod packages;
 mod paths;
 mod preferences;
 mod prefs;
+mod privacy;
 
 use std::{ffi::OsString, path::PathBuf};
 
@@ -43,11 +46,13 @@ use crate::{
     components::ComponentsPage,
     preferences::{AppearancePage, DeveloperPage},
     prefs::Prefs,
+    privacy::PrivacyPage,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Page {
     Apps,
+    Privacy,
     Appearance,
     Developer,
     Components,
@@ -55,8 +60,9 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 5] = [
+    const ALL: [Page; 6] = [
         Page::Apps,
+        Page::Privacy,
         Page::Appearance,
         Page::Developer,
         Page::Components,
@@ -66,6 +72,7 @@ impl Page {
     fn title(self) -> &'static str {
         match self {
             Page::Apps => "Apps",
+            Page::Privacy => "Privacy",
             Page::Appearance => "Appearance",
             Page::Developer => "Developer",
             Page::Components => "Components",
@@ -76,6 +83,7 @@ impl Page {
     fn icon(self) -> IconName {
         match self {
             Page::Apps => IconName::LayoutDashboard,
+            Page::Privacy => IconName::EyeOff,
             Page::Appearance => IconName::Palette,
             Page::Developer => IconName::SquareTerminal,
             Page::Components => IconName::Globe,
@@ -87,6 +95,7 @@ impl Page {
 struct Hub {
     page: Page,
     apps: Entity<AppsPage>,
+    privacy: Entity<PrivacyPage>,
     appearance: Entity<AppearancePage>,
     developer: Entity<DeveloperPage>,
     components: Entity<ComponentsPage>,
@@ -131,6 +140,7 @@ impl Render for Hub {
         }));
         let content = match self.page {
             Page::Apps => self.apps.clone().into_any_element(),
+            Page::Privacy => self.privacy.clone().into_any_element(),
             Page::Appearance => self.appearance.clone().into_any_element(),
             Page::Developer => self.developer.clone().into_any_element(),
             Page::Components => self.components.clone().into_any_element(),
@@ -188,7 +198,7 @@ fn apply_theme(prefs: &Entity<Prefs>, base: BaseFontSizes, cx: &mut App) {
 }
 
 const USAGE: &str = "usage: droiduin-hub [--install APK] \
-    [--page apps|app:<package>|preferences|developer|components|about]";
+    [--page apps|app:<package>|privacy|preferences|developer|components|about]";
 
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq)]
@@ -202,6 +212,7 @@ struct Args {
 fn parse_page(name: &str) -> Result<(Page, Option<String>), String> {
     Ok(match name {
         "apps" => (Page::Apps, None),
+        "privacy" => (Page::Privacy, None),
         "preferences" | "appearance" => (Page::Appearance, None),
         "developer" => (Page::Developer, None),
         "components" => (Page::Components, None),
@@ -244,6 +255,7 @@ fn message(args: &Args) -> Vec<String> {
         let name = match (page, package) {
             (_, Some(package)) => format!("app:{package}"),
             (Page::Apps, None) => "apps".into(),
+            (Page::Privacy, None) => "privacy".into(),
             (Page::Appearance, None) => "preferences".into(),
             (Page::Developer, None) => "developer".into(),
             (Page::Components, None) => "components".into(),
@@ -327,7 +339,7 @@ fn main() {
         };
         cx.open_window(options, |window, cx| {
             window.set_window_title("Droiduin Hub");
-            let apps = cx.new(|cx| AppsPage::new(prefix.clone(), window, cx));
+            let apps = cx.new(|cx| AppsPage::new(prefix.clone(), prefs.clone(), window, cx));
             let page = first_page;
             eprintln!("hub: page {}", page.title());
             let later = later.clone();
@@ -344,6 +356,8 @@ fn main() {
                 Hub {
                     page,
                     apps,
+                    privacy: cx
+                        .new(|cx| PrivacyPage::new(prefix.clone(), prefs.clone(), window, cx)),
                     appearance: cx.new(|cx| AppearancePage::new(prefs.clone(), window, cx)),
                     developer: cx.new(|cx| DeveloperPage::new(prefs.clone(), window, cx)),
                     components: cx.new(|cx| ComponentsPage::new(&prefix, cx)),
@@ -417,6 +431,7 @@ mod tests {
         for args in [
             &["--install", "/a b.apk", "--page", "app:com.x"][..],
             &["--page", "developer"],
+            &["--page", "privacy"],
             &[],
         ] {
             let parsed = parse(args).unwrap();

@@ -1,6 +1,7 @@
 //! The settings the hub edits: the prefix's `settings` store, its host-resolved effective
-//! values, and live updates from `settings::watch` (store file and desktop portal), held in
-//! one entity that the pages and the theme observe.
+//! values, the runtime permissions, and live updates from `settings::watch` (store and
+//! permission files, desktop portal), held in one entity that the pages and the theme
+//! observe.
 
 use std::path::PathBuf;
 
@@ -9,6 +10,7 @@ use settings::{Effective, Snapshot, Store, Watcher};
 
 pub struct Prefs {
     path: PathBuf,
+    permissions_path: PathBuf,
     snapshot: Snapshot,
     _watcher: Option<Watcher>,
 }
@@ -26,10 +28,9 @@ impl Prefs {
                         let store = Store::load(&path).unwrap_or_default();
                         let host = settings::Host::detect();
                         let effective = Effective::resolve(&store, &host);
-                        let permissions = settings::Permissions::load(
-                            &settings::permissions_path(root),
-                        )
-                        .unwrap_or_default();
+                        let permissions =
+                            settings::Permissions::load(&settings::permissions_path(root))
+                                .unwrap_or_default();
                         let s = Snapshot {
                             store,
                             host,
@@ -52,6 +53,7 @@ impl Prefs {
             })
             .detach();
             Prefs {
+                permissions_path: settings::permissions_path(root),
                 path,
                 snapshot,
                 _watcher: watcher,
@@ -69,6 +71,28 @@ impl Prefs {
 
     pub fn effective(&self) -> &Effective {
         &self.snapshot.effective
+    }
+
+    pub fn permissions(&self) -> &settings::Permissions {
+        &self.snapshot.permissions
+    }
+
+    /// Applies `edit` to the permissions under their lock (apps write them too) and saves
+    /// them. Running apps see the change through their own watch.
+    pub fn edit_permissions(
+        &mut self,
+        cx: &mut Context<Prefs>,
+        edit: impl FnOnce(&mut settings::Permissions),
+    ) {
+        let path = &self.permissions_path;
+        match settings::update_permissions(path, edit) {
+            Ok(saved) => {
+                eprintln!("hub: permissions saved");
+                self.snapshot.permissions = saved;
+                cx.notify();
+            }
+            Err(e) => eprintln!("hub: saving {} failed: {e}", path.display()),
+        }
     }
 
     /// Applies `edit` to the store and saves it. The page updates at once; the watcher's

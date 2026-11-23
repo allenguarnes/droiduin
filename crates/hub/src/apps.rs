@@ -1,6 +1,8 @@
 //! The Apps page: installed packages (icon, label, package, version) with a search filter,
 //! and the actions that run the `droiduin` CLI (launch, uninstall, install) or clear an
-//! app's data. The list reloads when `packages.list` changes.
+//! app's data. The list reloads when `packages.list` changes. An app's Permissions button
+//! opens its permission groups under its row, each with its answer and the app's last real
+//! access.
 
 use std::{
     cell::Cell,
@@ -16,7 +18,7 @@ use gpui::{
     div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, IconName, Sizable as _, StyledExt as _, WindowExt as _,
+    ActiveTheme as _, IconName, Selectable as _, Sizable as _, StyledExt as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
@@ -30,11 +32,15 @@ use prefix::{
     packages::{self, Package},
 };
 
-use crate::paths;
+use crate::{paths, prefs::Prefs, privacy};
 
 pub struct AppsPage {
     prefix: Prefix,
+    prefs: Entity<Prefs>,
     packages: Vec<Package>,
+    /// The app whose permissions are shown, and its last real accesses.
+    expanded: Option<String>,
+    access: settings::AccessLog,
     search: Entity<InputState>,
     /// Output of the last CLI command run from this page, and whether it is still running.
     output: Vec<SharedString>,
@@ -42,7 +48,12 @@ pub struct AppsPage {
 }
 
 impl AppsPage {
-    pub fn new(prefix: Prefix, window: &mut Window, cx: &mut Context<Self>) -> AppsPage {
+    pub fn new(
+        prefix: Prefix,
+        prefs: Entity<Prefs>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AppsPage {
         let list = prefix.packages_list();
         let packages = read(&list);
         match crate::packages::watch(&list) {
@@ -69,8 +80,12 @@ impl AppsPage {
             }
         })
         .detach();
+        cx.observe(&prefs, |_, _, cx| cx.notify()).detach();
         AppsPage {
             packages,
+            prefs,
+            expanded: None,
+            access: settings::AccessLog::default(),
             prefix,
             search,
             output: Vec::new(),
@@ -78,11 +93,72 @@ impl AppsPage {
         }
     }
 
-    /// Filters the list to `package` (`--page app:<package>`: an app's settings intent).
+    /// Filters the list to `package` and opens its permissions (`--page app:<package>`: an
+    /// app's settings intent).
     pub fn show_package(&mut self, package: &str, window: &mut Window, cx: &mut Context<Self>) {
         eprintln!("hub: showing app {package}");
         self.search
             .update(cx, |s, cx| s.set_value(package.to_owned(), window, cx));
+        self.expanded = None;
+        self.toggle_permissions(package, cx);
+    }
+
+    /// Opens `package`'s permissions (closing any other app's), or closes them.
+    fn toggle_permissions(&mut self, package: &str, cx: &mut Context<Self>) {
+        if self.expanded.as_deref() == Some(package) {
+            self.expanded = None;
+        } else {
+            eprintln!("hub: permissions of {package}");
+            self.expanded = Some(package.to_owned());
+            self.access = settings::AccessLog::load(&settings::access_log_path(&self.prefix.root))
+                .unwrap_or_default();
+        }
+        cx.notify();
+    }
+
+    /// `p`'s declared permission groups, each with its answer.
+    fn permissions(&self, p: &Package, cx: &mut Context<Self>) -> gpui::Div {
+        let perms = self.prefs.read(cx).permissions();
+        let app = perms.apps.get(&p.name).cloned().unwrap_or_default();
+        let default = perms.new_requests;
+        let access = self.access.apps.get(&p.name);
+        let muted = cx.theme().muted_foreground;
+        let body = if app.declared.is_empty() {
+            vec![
+                Label::new("No permissions recorded yet. They appear once the app has run.")
+                    .text_sm()
+                    .text_color(muted)
+                    .into_any_element(),
+            ]
+        } else {
+            app.declared
+                .iter()
+                .map(|&group| {
+                    let grant = app.grants.get(&group).copied();
+                    let note = match (grant, access.and_then(|a| a.get(&group))) {
+                        (None, _) => Some(privacy::not_asked(group, default)),
+                        (_, Some(&ms)) => Some(privacy::last_access(group, ms)),
+                        _ => None,
+                    };
+                    h_flex()
+                        .gap_4()
+                        .py_1()
+                        .child(div().w_48().child(group.label()))
+                        .child(privacy::grant_choice(&self.prefs, &p.name, group, grant))
+                        .when_some(note, |d, n| {
+                            d.child(Label::new(n).text_sm().text_color(muted))
+                        })
+                        .into_any_element()
+                })
+                .collect()
+        };
+        v_flex()
+            .px_4()
+            .py_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted)
+            .children(body)
     }
 
     fn set_packages(&mut self, packages: Vec<Package>, cx: &mut Context<Self>) {
@@ -240,6 +316,7 @@ impl AppsPage {
     fn row(&self, p: &Package, cx: &mut Context<Self>) -> gpui::Div {
         let launch = p.name.clone();
         let (clear, uninstall) = (p.clone(), p.clone());
+        let perms = p.name.clone();
         h_flex()
             .gap_3()
             .px_3()
@@ -266,6 +343,16 @@ impl AppsPage {
                     .small()
                     .primary()
                     .on_click(move |_, _, _| launch_detached(&launch)),
+            )
+            .child(
+                Button::new(SharedString::from(format!("permissions-{}", p.name)))
+                    .label("Permissions")
+                    .small()
+                    .outline()
+                    .selected(self.expanded.as_deref() == Some(p.name.as_str()))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_permissions(&perms, cx)),
+                    ),
             )
             .child(
                 Button::new(SharedString::from(format!("clear-{}", p.name)))
@@ -336,7 +423,13 @@ impl Render for AppsPage {
             .filter(|p| matches(p, &query))
             .cloned()
             .collect();
-        let rows: Vec<_> = shown.iter().map(|p| self.row(p, cx)).collect();
+        let mut rows = Vec::new();
+        for p in &shown {
+            rows.push(self.row(p, cx));
+            if self.expanded.as_deref() == Some(p.name.as_str()) {
+                rows.push(self.permissions(p, cx));
+            }
+        }
         let empty = rows.is_empty();
         v_flex()
             .size_full()
