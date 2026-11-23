@@ -8,7 +8,7 @@ use std::{ffi::c_void, path::Path, ptr, sync::OnceLock};
 
 use jni::{
     JNIEnv, NativeMethod,
-    objects::{JClass, JObject, JString},
+    objects::{JClass, JObject, JObjectArray, JString},
     sys::{jboolean, jobjectArray, jsize, jstring},
 };
 use prefix::Prefix;
@@ -46,7 +46,11 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "(Ljava/lang/String;)Z",
                 can_install as *mut c_void,
             ),
-            method("nativeInstall", SS_S, install as *mut c_void),
+            method(
+                "nativeInstall",
+                "([Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                install as *mut c_void,
+            ),
             method("nativeUninstall", SS_S, uninstall as *mut c_void),
         ],
     )
@@ -121,16 +125,34 @@ extern "system" fn can_install(mut env: JNIEnv, _: JClass, package: JString) -> 
     allowed.into()
 }
 
-/// `nativeInstall(apk, own package)`: null when installed, else why not.
-extern "system" fn install(mut env: JNIEnv, _: JClass, apk: JString, me: JString) -> jstring {
-    let (Some(apk), Some(me)) = (string(&mut env, &apk), string(&mut env, &me)) else {
-        return new_string(&mut env, Some("no APK"));
+/// `nativeInstall(apks, own package)`: null when installed, else why not.
+extern "system" fn install(mut env: JNIEnv, _: JClass, apks: JObjectArray, me: JString) -> jstring {
+    let Some(me) = string(&mut env, &me) else {
+        return new_string(&mut env, Some("no package"));
     };
+    let mut paths = Vec::new();
+    let n = env.get_array_length(&apks).unwrap_or(0);
+    for i in 0..n {
+        let Ok(s) = env.get_object_array_element(&apks, i) else {
+            break;
+        };
+        paths.extend(string(&mut env, &JString::from(s)));
+    }
+    if paths.is_empty() {
+        return new_string(&mut env, Some("no APK"));
+    }
     let result: Result<()> = match sandbox::host_socket() {
-        Some(_) => sandbox::request_values(&["install", &apk], true)
-            .map(drop)
-            .map_err(Into::into),
-        None => install::install_for(&me, Path::new(&apk)).map(drop),
+        Some(_) => {
+            let mut request = vec!["install"];
+            request.extend(paths.iter().map(String::as_str));
+            sandbox::request_values(&request, true)
+                .map(drop)
+                .map_err(Into::into)
+        }
+        None => {
+            let apks: Vec<std::path::PathBuf> = paths.iter().map(Into::into).collect();
+            install::install_for(&me, &apks).map(drop)
+        }
     };
     let error = result.err().map(|e| e.to_string());
     new_string(&mut env, error.as_deref())

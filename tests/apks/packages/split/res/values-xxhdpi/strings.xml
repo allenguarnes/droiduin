@@ -1,0 +1,4 @@
+<resources>
+    <!-- Only here: it lives in the xxhdpi config split. -->
+    <string name="density">from the xxhdpi split</string>
+</resources>

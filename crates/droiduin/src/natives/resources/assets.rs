@@ -299,26 +299,10 @@ impl Apk {
         let mut zip =
             ZipArchive::new(Cursor::new(map.clone())).map_err(|e| format!("{path}: {e}"))?;
         let err = |e: &dyn std::fmt::Display| format!("{path}: resources.arsc: {e}");
-        let i = zip
-            .index_for_name("resources.arsc")
-            .ok_or_else(|| err(&"missing"))?;
-        let raw = zip.by_index_raw(i).map_err(|e| err(&e))?;
-        let range = match (raw.compression(), raw.data_start()) {
-            (CompressionMethod::Stored, Some(start)) => usize::try_from(start)
-                .ok()
-                .and_then(|s| Some(s..s.checked_add(usize::try_from(raw.size()).ok()?)?))
-                .filter(|r| r.end <= map.as_ref().len()),
-            _ => None,
-        };
-        drop(raw);
-        let arsc = match range {
-            Some(r) => Arsc::Mapped(r),
-            None => {
-                let mut f = zip.by_index(i).map_err(|e| err(&e))?;
-                let mut bytes = Vec::with_capacity(f.size() as usize);
-                f.read_to_end(&mut bytes).map_err(|e| err(&e))?;
-                Arsc::Read(bytes.into_boxed_slice())
-            }
+        // A split may carry no resources (an ABI split): an empty table keeps its cookie.
+        let arsc = match zip.index_for_name("resources.arsc") {
+            Some(i) => Apk::read_arsc(&mut zip, i, &map).map_err(|e| err(&e))?,
+            None => Arsc::Empty,
         };
         Ok(Apk {
             path: path.into(),
@@ -331,10 +315,37 @@ impl Apk {
         })
     }
 
+    /// Entry `i` of `zip` (`resources.arsc`): its range of `map` when stored, else read out.
+    fn read_arsc(
+        zip: &mut ZipArchive<Cursor<Mapped>>,
+        i: usize,
+        map: &Mapped,
+    ) -> Result<Arsc, zip::result::ZipError> {
+        let raw = zip.by_index_raw(i)?;
+        let range = match (raw.compression(), raw.data_start()) {
+            (CompressionMethod::Stored, Some(start)) => usize::try_from(start)
+                .ok()
+                .and_then(|s| Some(s..s.checked_add(usize::try_from(raw.size()).ok()?)?))
+                .filter(|r| r.end <= map.as_ref().len()),
+            _ => None,
+        };
+        drop(raw);
+        Ok(match range {
+            Some(r) => Arsc::Mapped(r),
+            None => {
+                let mut f = zip.by_index(i)?;
+                let mut bytes = Vec::with_capacity(f.size() as usize);
+                f.read_to_end(&mut bytes)?;
+                Arsc::Read(bytes.into_boxed_slice())
+            }
+        })
+    }
+
     fn arsc(&self) -> &[u8] {
         match &self.arsc {
             Arsc::Mapped(r) => &self.map.as_ref()[r.clone()],
             Arsc::Read(b) => b,
+            Arsc::Empty => &EMPTY_TABLE,
         }
     }
 
@@ -366,7 +377,12 @@ impl Apk {
 enum Arsc {
     Mapped(std::ops::Range<usize>),
     Read(Box<[u8]>),
+    /// No `resources.arsc`: [`EMPTY_TABLE`].
+    Empty,
 }
+
+/// A `ResTable_header` of no packages: type `RES_TABLE_TYPE`, header and chunk size 12.
+static EMPTY_TABLE: [u8; 12] = [2, 0, 12, 0, 12, 0, 0, 0, 0, 0, 0, 0];
 
 impl Tables {
     pub fn table(&self) -> &ResourceTable<'_> {

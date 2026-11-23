@@ -63,19 +63,19 @@ pub fn install(args: &[String]) -> Result<()> {
         _ => (None, args),
     };
     let (vm_args, rest) = VmArgs::parse(args)?;
-    let [apk] = rest else {
+    if rest.is_empty() {
         return Err(USAGE.into());
-    };
-    let apk = Path::new(apk);
+    }
     let prefix = Prefix::from_env()?;
     let framework = prefix.framework_dir(vm_args.framework.as_deref())?;
     let data_home = desktop::data_home()?;
-    let manifest = Manifest::read(apk)?;
+    let set = ApkSet::read(&prefix, rest)?;
+    let manifest = &set.manifest;
     let package = &manifest.package;
 
     let app_dir = prefix.app_dir(package);
     if installer.is_some() {
-        check_same_signers(apk, &app_dir)?;
+        check_same_signers(&set.base, &app_dir)?;
     }
     // A first install builds the app dir under a temporary name and renames it into place
     // at the end, so a failure (say, a dex that does not translate) leaves nothing behind.
@@ -83,7 +83,7 @@ pub fn install(args: &[String]) -> Result<()> {
     let stage = (!app_dir.exists())
         .then(|| app_dir.with_file_name(format!(".{package}.staging-{}", std::process::id())));
     let work_dir = stage.as_deref().unwrap_or(&app_dir);
-    let staged = install_files(&prefix, &framework, &vm_args, &manifest, apk, work_dir);
+    let staged = install_files(&prefix, &framework, &vm_args, &set, work_dir);
     let (label, icon_source) = match (staged, &stage) {
         (Ok(done), Some(stage)) => {
             fs::rename(stage, &app_dir)?;
@@ -112,7 +112,7 @@ pub fn install(args: &[String]) -> Result<()> {
     }
     let base = app_dir.join("base.apk");
     if manifest.activity.is_some() {
-        let text = entry_text(&prefix, &data_home, &manifest, &label, &base)?;
+        let text = entry_text(&prefix, &data_home, manifest, &label, &base)?;
         desktop::write_entry(&desktop::entry_path(&data_home, package), &text)?;
         desktop::refresh(&data_home);
     } else if desktop::entry_path(&data_home, package).exists() {
@@ -148,12 +148,131 @@ pub fn install(args: &[String]) -> Result<()> {
         p.apps.entry(package.clone()).or_default().declared =
             settings::Group::declared_by(manifest.permissions.iter().map(String::as_str));
     })?;
+    let splits: Vec<&str> = set.splits.iter().map(|(name, _)| name.as_str()).collect();
+    let splits = match splits.is_empty() {
+        true => String::new(),
+        false => format!(", splits: {}", splits.join(" ")),
+    };
     println!(
-        "Installed {package} {} ({label}), icon: {icon_source}",
+        "Installed {package} {} ({label}), icon: {icon_source}{splits}",
         manifest.version_name
     );
     Ok(())
 }
+
+/// The APKs one `install` takes: a base APK and its splits, checked as Android checks a
+/// split install (`ApkLiteParseUtils.composePackageLiteFromApks`): one base, the same package
+/// and version code throughout, unique split names, the base's signers. With splits alone,
+/// the base is the installed one (of the same version code), and its other splits stay
+/// (`pm install -p`).
+struct ApkSet {
+    /// The base APK's manifest.
+    manifest: Manifest,
+    base: PathBuf,
+    /// Split name and APK, sorted by name.
+    splits: Vec<(String, PathBuf)>,
+    /// Whether the installed splits not in `splits` stay: there was no base.
+    keep_other_splits: bool,
+}
+
+impl ApkSet {
+    fn read(prefix: &Prefix, args: &[String]) -> Result<ApkSet> {
+        let mut base = None;
+        let mut splits = Vec::new();
+        for apk in args {
+            let apk = PathBuf::from(apk);
+            let manifest = Manifest::read(&apk)?;
+            match manifest.split.clone() {
+                None if base.is_some() => {
+                    return Err(format!("{}: a second base APK", apk.display()).into());
+                }
+                None => base = Some((manifest, apk)),
+                Some(name) => splits.push((name, apk, manifest)),
+            }
+        }
+        let keep_other_splits = base.is_none();
+        let (manifest, base) = match base {
+            Some(b) => b,
+            None => {
+                let package = &splits[0].2.package;
+                let installed = prefix.app_dir(package).join("base.apk");
+                if !manifest::is_valid_package(package) || !installed.is_file() {
+                    return Err(format!("no base APK, and {package} is not installed").into());
+                }
+                (Manifest::read(&installed)?, installed)
+            }
+        };
+        let base_signers = signers_text(&base)?;
+        let base_signers = base_signers.as_deref().map(signer_lines);
+        splits.sort_by(|a, b| a.0.cmp(&b.0));
+        for (i, (name, apk, split)) in splits.iter().enumerate() {
+            let at = apk.display();
+            if split.package != manifest.package {
+                return Err(format!(
+                    "{at}: a split of {}, not {}",
+                    split.package, manifest.package
+                )
+                .into());
+            }
+            if split.version_code != manifest.version_code {
+                return Err(format!(
+                    "{at}: version code {}, the base has {}",
+                    split.version_code, manifest.version_code
+                )
+                .into());
+            }
+            // The name becomes the file name `split_<name>.apk`.
+            let valid = !name.starts_with('.')
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+            if !valid {
+                return Err(format!("{at}: invalid split name {name:?}").into());
+            }
+            if i > 0 && splits[i - 1].0 == *name {
+                return Err(format!("{at}: split {name} given twice").into());
+            }
+            let signers = signers_text(apk)?;
+            if signers.as_deref().map(signer_lines) != base_signers {
+                return Err(format!("{at}: signed differently than the base APK").into());
+            }
+        }
+        Ok(ApkSet {
+            manifest,
+            base,
+            splits: splits.into_iter().map(|(n, apk, _)| (n, apk)).collect(),
+            keep_other_splits,
+        })
+    }
+}
+
+/// `apk` and, when it is an installed app's `base.apk`, the splits installed beside it
+/// (`split_<name>.apk`, by name): the APKs the app's code, resources and native libraries
+/// come from.
+pub(crate) fn app_apks(apk: &Path) -> Result<Vec<PathBuf>> {
+    let mut apks = vec![apk.to_owned()];
+    let Some(dir) = apk
+        .parent()
+        .filter(|_| apk.file_name().is_some_and(|n| n == "base.apk"))
+    else {
+        return Ok(apks);
+    };
+    let start = apks.len();
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        if name
+            .to_str()
+            .is_some_and(|n| n.starts_with(SPLIT_PREFIX) && n.ends_with(".apk"))
+        {
+            apks.push(dir.join(name));
+        }
+    }
+    apks[start..].sort();
+    Ok(apks)
+}
+
+/// Installed splits are `split_<name>.apk` beside `base.apk`, as on Android.
+const SPLIT_PREFIX: &str = "split_";
 
 /// The desktop entry of an installed app: launched through this binary with whatever
 /// framework the prefix has at launch time (`droiduin setup` updates it), never a
@@ -230,24 +349,36 @@ pub fn desktop_entry(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Fills `app_dir` (the final one, or a staging dir on a first install): `base.apk`, its
-/// translation, the native libraries; then renders the icons. Returns the label and which
-/// icon was drawn.
+/// Fills `app_dir` (the final one, or a staging dir on a first install): `base.apk` and the
+/// splits, their translation, the native libraries; then renders the icons. Returns the label
+/// and which icon was drawn.
 fn install_files(
     prefix: &Prefix,
     framework: &Path,
     vm_args: &VmArgs,
-    manifest: &Manifest,
-    apk: &Path,
+    set: &ApkSet,
     app_dir: &Path,
 ) -> Result<(String, String)> {
+    let manifest = &set.manifest;
     let package = &manifest.package;
     fs::create_dir_all(app_dir)?;
     let base = app_dir.join("base.apk");
-    if apk.canonicalize()? != base.canonicalize().unwrap_or_default() {
-        let tmp = app_dir.join("base.apk.tmp");
-        fs::copy(apk, &tmp)?;
-        fs::rename(&tmp, &base)?;
+    copy_apk(&set.base, &base)?;
+    let mut kept = Vec::new();
+    for (name, apk) in &set.splits {
+        let file = format!("{SPLIT_PREFIX}{name}.apk");
+        copy_apk(apk, &app_dir.join(&file))?;
+        kept.push(file);
+    }
+    if !set.keep_other_splits {
+        for apk in app_apks(&base)?.iter().skip(1) {
+            if !kept
+                .iter()
+                .any(|k| apk.file_name().is_some_and(|n| n == k.as_str()))
+            {
+                fs::remove_file(apk)?;
+            }
+        }
     }
     store_signers(&base, app_dir)?;
     let mut jar = AppJar::check(&base, app_dir)?;
@@ -260,10 +391,10 @@ fn install_files(
     extract_native_libs(&base, app_dir)?;
 
     let vm = app_vm(framework, vm_args.lib.as_deref(), vm_args.opts.clone())?;
-    jar.update(
-        &base,
-        &JvmClassInfo::with_vm(&vm, &framework.join("framework.jar")),
-    )?;
+    jar.update(&JvmClassInfo::with_vm(
+        &vm,
+        &framework.join("framework.jar"),
+    ))?;
 
     let data_home = desktop::data_home()?;
     // A package that is not an app gets no icons: only its label is resolved.
@@ -294,6 +425,16 @@ fn install_files(
     let done = export_icons(&mut env, &looks, &base, &legacy, sizes, &icons)?;
     export_shortcut_icons(&mut env, manifest, &base, &data_home);
     Ok(done)
+}
+
+/// Copies `apk` to `to` (through a temporary file), unless it is that file.
+fn copy_apk(apk: &Path, to: &Path) -> Result<()> {
+    if apk.canonicalize()? != to.canonicalize().unwrap_or_default() {
+        let tmp = to.with_extension("apk.tmp");
+        fs::copy(apk, &tmp)?;
+        fs::rename(&tmp, to)?;
+    }
+    Ok(())
 }
 
 /// Renders the icons of the static shortcuts like app icons (see [`shortcuts::icon_name`]),
@@ -361,10 +502,11 @@ pub fn uninstall(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Installs `apk` for app `installer` (its `PackageInstaller`), in a `droiduin install`
-/// process: only with the app's "install unknown apps" access, and never over the app itself
-/// or a package signed by someone else. Returns the installed package's name.
-pub(crate) fn install_for(installer: &str, apk: &Path) -> Result<String> {
+/// Installs `apks` (a base APK and its splits, see [`ApkSet`]) for app `installer` (its
+/// `PackageInstaller`), in a `droiduin install` process: only with the app's "install
+/// unknown apps" access, and never over the app itself or a package signed by someone else.
+/// Returns the installed package's name.
+pub(crate) fn install_for(installer: &str, apks: &[PathBuf]) -> Result<String> {
     let prefix = Prefix::from_env()?;
     let permissions = settings::Permissions::load(&settings::permissions_path(&prefix.root))?;
     let requests = Manifest::read(&prefix.app_dir(installer).join("base.apk"))
@@ -374,17 +516,21 @@ pub(crate) fn install_for(installer: &str, apk: &Path) -> Result<String> {
             format!("{installer} may not install apps (install unknown apps is off)").into(),
         );
     }
-    let package = Manifest::read(apk)?.package;
+    let [first, ..] = apks else {
+        return Err("no APK".into());
+    };
+    // `install` checks that every APK is of the same package.
+    let package = Manifest::read(first)?.package;
     if package == installer {
         return Err("an app can't replace itself this way".into());
     }
-    let apk = apk.display().to_string();
+    let apks: Vec<String> = apks.iter().map(|a| a.display().to_string()).collect();
     let mut args = vec!["install", "--installer", installer];
     let framework = env::var(FRAMEWORK_ENV).unwrap_or_default();
     if !framework.is_empty() {
         args.extend(["--framework", &framework]);
     }
-    args.push(&apk);
+    args.extend(apks.iter().map(String::as_str));
     cli(&args)?;
     Ok(package)
 }
@@ -458,24 +604,34 @@ pub fn list(args: &[String]) -> Result<()> {
 /// The ABI directory of the APK's native libraries we can load.
 const LIB_DIR: &str = "lib/x86_64/";
 
-/// Extracts the APK's `lib/x86_64/*.so` to `app_dir/lib/` unless they are current (a
-/// `.stamp` of their names, sizes and CRCs). [`link_lib_dir`] links the data dir to them.
+/// Extracts `lib/x86_64/*.so` of the APK and its installed splits ([`app_apks`]: an ABI
+/// split carries them) to `app_dir/lib/` unless they are current (a `.stamp` of their APKs,
+/// names, sizes and CRCs; a later APK's library replaces an earlier one's of the same name).
+/// [`link_lib_dir`] links the data dir to them.
 pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
-    let mut zip = ZipArchive::new(File::open(apk)?)?;
+    let apks = app_apks(apk)?;
+    let mut zips = Vec::with_capacity(apks.len());
     let mut stamp = String::new();
     let mut names = Vec::new();
     let mut other_abis = false;
-    for i in 0..zip.len() {
-        let entry = zip.by_index_raw(i)?;
-        let name = entry.name()?.into_owned();
-        if let Some(file) = name.strip_prefix(LIB_DIR) {
-            if file.ends_with(".so") && !file.contains('/') {
-                stamp += &format!("{file} size={} crc32={:08x}\n", entry.size(), entry.crc32());
-                names.push((i, file.to_owned()));
-            }
-        } else if name.starts_with("lib/") && name.ends_with(".so") {
-            other_abis = true;
+    for (a, path) in apks.iter().enumerate() {
+        let mut zip = ZipArchive::new(File::open(path)?)?;
+        if a > 0 {
+            stamp += &format!("[{}]\n", path.file_name().unwrap_or_default().display());
         }
+        for i in 0..zip.len() {
+            let entry = zip.by_index_raw(i)?;
+            let name = entry.name()?.into_owned();
+            if let Some(file) = name.strip_prefix(LIB_DIR) {
+                if file.ends_with(".so") && !file.contains('/') {
+                    stamp += &format!("{file} size={} crc32={:08x}\n", entry.size(), entry.crc32());
+                    names.push((a, i, file.to_owned()));
+                }
+            } else if name.starts_with("lib/") && name.ends_with(".so") {
+                other_abis = true;
+            }
+        }
+        zips.push(zip);
     }
     if names.is_empty() && other_abis {
         eprintln!(
@@ -493,7 +649,7 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
         return Ok(());
     }
     fs::create_dir_all(&dir)?;
-    for (i, file) in names {
+    for (a, i, file) in names {
         let tmp = dir.join(format!("{file}.tmp"));
         // 0755 as on Android: apps check `canExecute()` on helper binaries shipped as lib*.so.
         let mut out = fs::OpenOptions::new()
@@ -502,7 +658,7 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
             .truncate(true)
             .mode(0o755)
             .open(&tmp)?;
-        std::io::copy(&mut zip.by_index(i)?, &mut out)?;
+        std::io::copy(&mut zips[a].by_index(i)?, &mut out)?;
         fs::rename(&tmp, dir.join(&file))?;
     }
     fs::write(&stamp_path, stamp)?;
@@ -539,16 +695,15 @@ fn check_same_signers(apk: &Path, app_dir: &Path) -> Result<()> {
             false => Ok(()),
         };
     };
-    let signers = |text: &str| -> Vec<String> {
-        text.lines()
-            .filter(|l| l.starts_with("signer "))
-            .map(str::to_owned)
-            .collect()
-    };
     match signers_text(apk)? {
-        Some(new) if signers(&new) == signers(&installed) => Ok(()),
+        Some(new) if signer_lines(&new) == signer_lines(&installed) => Ok(()),
         _ => Err("signatures do not match the installed package (update incompatible)".into()),
     }
+}
+
+/// The `signer` lines of a [`store_signers`] text: the signer set, without the scheme.
+fn signer_lines(text: &str) -> Vec<&str> {
+    text.lines().filter(|l| l.starts_with("signer ")).collect()
 }
 
 /// The [`store_signers`] text of `apk`, `None` when it is unsigned.

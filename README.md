@@ -136,6 +136,7 @@ To update, pull the latest changes and run `./install.sh` again. It replaces the
 
 ```sh
 droiduin install SomeApp.apk     # translate the app and add it to your app menu
+droiduin install base.apk split_config.xxhdpi.apk  # an app delivered as split APKs
 droiduin run com.example.someapp # or just open it from your app menu
 droiduin list                    # installed apps
 droiduin uninstall com.example.someapp

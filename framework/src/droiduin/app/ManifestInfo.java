@@ -89,6 +89,16 @@ public final class ManifestInfo {
         info.packageName = packageName;
         info.processName = packageName;
         info.sourceDir = info.publicSourceDir = apkPath;
+        File[] splits = droiduin.res.AppResources.splitApks(apkPath);
+        if (splits.length > 0) {
+            info.splitNames = new String[splits.length];
+            info.splitSourceDirs = new String[splits.length];
+            for (int i = 0; i < splits.length; i++) {
+                info.splitNames[i] = droiduin.res.AppResources.splitName(splits[i]);
+                info.splitSourceDirs[i] = splits[i].getPath();
+            }
+            info.splitPublicSourceDirs = info.splitSourceDirs;
+        }
         info.dataDir = info.deviceProtectedDataDir = dataDir.getPath();
         info.nativeLibraryDir = new File(dataDir, "lib").getPath();
         info.enabled = true;
@@ -126,6 +136,10 @@ public final class ManifestInfo {
         android.content.pm.PackageInfo info = new android.content.pm.PackageInfo();
         info.packageName = app.packageName;
         info.applicationInfo = app;
+        if (app.splitNames != null) {
+            info.splitNames = app.splitNames.clone();
+            info.splitRevisionCodes = new int[app.splitNames.length];
+        }
         info.firstInstallTime = info.lastUpdateTime = new File(app.sourceDir).lastModified();
         long major = 0;
         try (XmlResourceParser p = res.getAssets().openXmlResourceParser("AndroidManifest.xml")) {

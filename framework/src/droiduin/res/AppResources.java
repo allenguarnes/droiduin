@@ -7,9 +7,15 @@ import android.util.DisplayMetrics;
 
 import droiduin.settings.SystemSettings;
 
+import java.io.File;
 import java.io.IOException;
+import java.util.Arrays;
 
-/** Builds an app's {@link Resources}: framework-res (package 0x01) plus the app APK (0x7f). */
+/**
+ * Builds an app's {@link Resources}: framework-res (package 0x01) plus the app APK (0x7f) and
+ * its installed splits, whose tables join the app package as AOSP's ApkAssets do (config
+ * splits add densities and languages, feature splits their own resources).
+ */
 public final class AppResources {
     private AppResources() {}
 
@@ -22,12 +28,44 @@ public final class AppResources {
         return load(apkPath, frameworkResPath, metrics, configuration(metrics));
     }
 
-    /** Loads the two APKs configured for {@code config}. */
+    /** Loads framework-res, the APK and its splits, configured for {@code config}. */
     public static Resources load(String apkPath, String frameworkResPath, DisplayMetrics metrics,
             Configuration config) throws IOException {
-        AssetManager assets = AssetManager.openApks(frameworkResPath, apkPath);
-        return new Resources(assets, metrics, config);
+        File[] splits = splitApks(apkPath);
+        String[] paths = new String[2 + splits.length];
+        paths[0] = frameworkResPath;
+        paths[1] = apkPath;
+        for (int i = 0; i < splits.length; i++) {
+            paths[2 + i] = splits[i].getPath();
+        }
+        return new Resources(AssetManager.openApks(paths), metrics, config);
     }
+
+    /**
+     * The splits installed beside {@code apkPath} when it is an installed app's
+     * {@code base.apk}: its directory's {@code split_<name>.apk}, sorted by name; none for
+     * another APK file.
+     */
+    public static File[] splitApks(String apkPath) {
+        File apk = new File(apkPath);
+        File[] splits = apk.getName().equals("base.apk") && apk.getParentFile() != null
+                ? apk.getParentFile().listFiles((dir, name) ->
+                        name.startsWith(SPLIT_PREFIX) && name.endsWith(".apk"))
+                : null;
+        if (splits == null) {
+            return new File[0];
+        }
+        Arrays.sort(splits);
+        return splits;
+    }
+
+    /** The split name of installed split APK {@code apk} ({@code split_<name>.apk}). */
+    public static String splitName(File apk) {
+        String name = apk.getName();
+        return name.substring(SPLIT_PREFIX.length(), name.length() - ".apk".length());
+    }
+
+    private static final String SPLIT_PREFIX = "split_";
 
     /** framework-res alone ({@code Resources.getSystem()}), configured for {@code metrics}. */
     public static Resources loadSystem(String frameworkResPath, DisplayMetrics metrics)
