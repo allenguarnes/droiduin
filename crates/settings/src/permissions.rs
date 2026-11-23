@@ -16,6 +16,7 @@
 //! location = "allow"
 //! notifications = "deny"
 //! full_access = "true"
+//! install_packages = "true"
 //! ```
 //!
 //! Permissions are handled per [`Group`], AOSP's runtime permission groups
@@ -25,7 +26,9 @@
 //! "not asked", and the first request then gets [`NewRequests`]' answer.
 //!
 //! `[storage]` maps the shared folders ([`crate::storage`]); `full_access` turns an app's
-//! sandbox off (no filesystem hiding, no D-Bus filter) from its next launch. Quoted keys
+//! sandbox off (no filesystem hiding, no D-Bus filter) from its next launch;
+//! `install_packages` is Android's "install unknown apps" special access
+//! (`REQUEST_INSTALL_PACKAGES`), which lets the app install other packages. Quoted keys
 //! starting with `/` in an app's table are the files and folders it keeps from the file
 //! chooser ([`crate::documents`]).
 //!
@@ -340,6 +343,8 @@ pub struct AppPermissions {
     pub grants: BTreeMap<Group, Grant>,
     /// Runs without the sandbox.
     pub full_access: bool,
+    /// May install other packages ("install unknown apps").
+    pub install_packages: bool,
     /// Files and folders it keeps from the file chooser, by path.
     pub documents: Vec<DocumentGrant>,
 }
@@ -383,6 +388,11 @@ impl Permissions {
     /// Whether `package` runs without the sandbox.
     pub fn full_access(&self, package: &str) -> bool {
         self.apps.get(package).is_some_and(|a| a.full_access)
+    }
+
+    /// Whether `package` may install other packages.
+    pub fn install_packages(&self, package: &str) -> bool {
+        self.apps.get(package).is_some_and(|a| a.install_packages)
     }
 
     /// The files and folders `package` keeps from the file chooser.
@@ -466,6 +476,8 @@ impl Permissions {
                             .collect();
                     } else if key == "full_access" {
                         app.full_access = value == "true";
+                    } else if key == "install_packages" {
+                        app.install_packages = value == "true";
                     } else if DocumentGrant::is_key(&key) {
                         if let Some(d) = DocumentGrant::parse(&key, &value) {
                             app.documents.retain(|o| o.path != d.path);
@@ -508,6 +520,7 @@ impl Permissions {
             if app.declared.is_empty()
                 && app.grants.is_empty()
                 && !app.full_access
+                && !app.install_packages
                 && app.documents.is_empty()
             {
                 continue;
@@ -522,6 +535,9 @@ impl Permissions {
             }
             if app.full_access {
                 out.push_str("full_access = \"true\"\n");
+            }
+            if app.install_packages {
+                out.push_str("install_packages = \"true\"\n");
             }
             for d in &app.documents {
                 push_quoted(&mut out, &d.path.to_string_lossy());
@@ -721,6 +737,7 @@ mod tests {
         );
         p.set_grant("org.x", Group::Contacts, Some(Grant::Private));
         p.apps.entry("org.x".into()).or_default().full_access = true;
+        p.apps.entry("org.x".into()).or_default().install_packages = true;
         p.persist_document(
             "org.x",
             DocumentGrant {
@@ -746,6 +763,7 @@ mod tests {
         assert_eq!(p.grant("org.x", Group::Contacts), Some(Grant::Private));
         assert_eq!(p.grant("org.x", Group::Location), None);
         assert!(p.full_access("org.x") && !p.full_access("com.example.maps"));
+        assert!(p.install_packages("org.x") && !p.install_packages("com.example.maps"));
         assert_eq!(p.folder(Folder::Movies), Mapping::Default);
         assert!(
             text.contains("\"/home/u/Manga \\\"x\\\"\" = \"tree write 5\"\n"),

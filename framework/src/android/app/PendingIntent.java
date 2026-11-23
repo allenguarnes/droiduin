@@ -63,7 +63,7 @@ public final class PendingIntent implements android.os.Parcelable {
         return get(KIND_FOREGROUND_SERVICE, p0, p1, new android.content.Intent[] {p2}, p3);
     }
     public android.content.IntentSender getIntentSender() {
-        throw new droiduin.NotImplemented("android.app.PendingIntent#getIntentSender()");
+        return new android.content.IntentSender(this);
     }
     public static android.app.PendingIntent getService(android.content.Context p0, int p1, android.content.Intent p2, int p3) {
         return get(KIND_SERVICE, p0, p1, new android.content.Intent[] {p2}, p3);

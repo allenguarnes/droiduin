@@ -3,7 +3,7 @@
 //! card per permission. The sandbox's parts of the page (status, Storage) live in
 //! `crate::sandbox`. The answer control ([`grant_choice`]), the row layout
 //! ([`permission_row`]) and the recent-access line ([`last_access`]) are shared with the Apps
-//! page.
+//! page, which also shows each app's "Install other apps" switch ([`install_apps`]).
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -18,6 +18,7 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
     label::Label,
     radio::{Radio, RadioGroup},
+    switch::Switch,
     v_flex,
 };
 use settings::{Grant, Group, NewRequests, Place};
@@ -100,7 +101,7 @@ pub fn permission_row(
     icon: Option<Img>,
     name: impl Into<SharedString>,
     note: Option<String>,
-    control: ButtonGroup,
+    control: impl IntoElement,
     cx: &App,
 ) -> Div {
     h_flex()
@@ -125,6 +126,36 @@ pub fn permission_row(
                 }),
         )
         .child(div().flex_shrink_0().child(control))
+}
+
+/// The "Install other apps" switch of `package` (Android's "install unknown apps" special
+/// access), as a permission row with what it means.
+pub fn install_apps(prefs: &Entity<Prefs>, package: &str, cx: &App) -> Div {
+    let on = prefs.read(cx).permissions().install_packages(package);
+    let (prefs, owned) = (prefs.clone(), package.to_owned());
+    let switch = Switch::new(SharedString::from(format!("install-apps-{package}")))
+        .checked(on)
+        .on_click(move |on: &bool, _: &mut Window, cx: &mut App| {
+            let on = *on;
+            eprintln!("hub: {owned} install packages = {on}");
+            prefs.update(cx, |p, cx| {
+                p.edit_permissions(cx, |ps| {
+                    ps.apps.entry(owned.clone()).or_default().install_packages = on
+                })
+            });
+        });
+    permission_row(
+        None,
+        "Install other apps",
+        Some(
+            "Lets the app add apps of its own choosing, such as its plugins, without asking \
+             you each time. Apps from unknown sources can harm your data: turn this on only \
+             for an app you trust."
+                .to_owned(),
+        ),
+        switch,
+        cx,
+    )
 }
 
 /// What allowing `group` privately (or, without a private answer, allowing it) gives apps.

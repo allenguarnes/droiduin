@@ -1,0 +1,152 @@
+//! Natives of `droiduin.app.InstalledPackages`: the other installed packages an app sees
+//! (`crate::visibility`), the signer certificates of an APK file (as `droiduin install`
+//! stores them, for `getPackageArchiveInfo`), and installs and uninstalls for the app's
+//! `PackageInstaller`, through the sandbox host when sandboxed (which checks them), else
+//! with the same checks here (`crate::install::install_for`).
+
+use std::{ffi::c_void, path::Path, ptr, sync::OnceLock};
+
+use jni::{
+    JNIEnv, NativeMethod,
+    objects::{JClass, JObject, JString},
+    sys::{jboolean, jobjectArray, jsize, jstring},
+};
+use prefix::Prefix;
+
+use crate::{Result, install, live_settings, manifest::Manifest, sandbox, visibility};
+
+const INSTALLED_PACKAGES: &str = "droiduin/app/InstalledPackages";
+
+/// Binds the natives; skipped on a class path without the framework (launcher smoke test).
+pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    match env.find_class(INSTALLED_PACKAGES) {
+        Ok(_) => {}
+        Err(jni::errors::Error::JavaException) => return env.exception_clear(),
+        Err(e) => return Err(e),
+    }
+    let method = |name: &str, sig: &str, fn_ptr: *mut c_void| NativeMethod {
+        name: name.into(),
+        sig: sig.into(),
+        fn_ptr,
+    };
+    const S_S: &str = "(Ljava/lang/String;)Ljava/lang/String;";
+    const SS_S: &str = "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;";
+    env.register_native_methods(
+        INSTALLED_PACKAGES,
+        &[
+            method(
+                "nativeVisible",
+                "(Ljava/lang/String;)[Ljava/lang/String;",
+                visible as *mut c_void,
+            ),
+            method("nativeSigners", S_S, signers as *mut c_void),
+            method("nativeInstaller", S_S, installer as *mut c_void),
+            method(
+                "nativeCanInstall",
+                "(Ljava/lang/String;)Z",
+                can_install as *mut c_void,
+            ),
+            method("nativeInstall", SS_S, install as *mut c_void),
+            method("nativeUninstall", SS_S, uninstall as *mut c_void),
+        ],
+    )
+}
+
+fn string(env: &mut JNIEnv, s: &JString) -> Option<String> {
+    if s.is_null() {
+        return None;
+    }
+    env.get_string(s).ok().map(String::from)
+}
+
+fn new_string(env: &mut JNIEnv, s: Option<&str>) -> jstring {
+    s.and_then(|s| env.new_string(s).ok())
+        .map_or(ptr::null_mut(), |s| s.into_raw())
+}
+
+/// `nativeVisible(own apk)`: name and APK path of each package the app sees, flattened.
+extern "system" fn visible(mut env: JNIEnv, _: JClass, apk: JString) -> jobjectArray {
+    // The app's own manifest, read once: it does not change while the app runs.
+    static MANIFEST: OnceLock<Option<Manifest>> = OnceLock::new();
+    let apk = string(&mut env, &apk).unwrap_or_default();
+    let manifest = MANIFEST.get_or_init(|| {
+        Manifest::read(Path::new(&apk))
+            .inspect_err(|e| eprintln!("W/droiduin: package visibility: {e}"))
+            .ok()
+    });
+    let found = manifest
+        .as_ref()
+        .and_then(|m| visibility::visible(&Prefix::from_env().ok()?, m).ok())
+        .unwrap_or_default();
+    let flat: Vec<&str> = found
+        .iter()
+        .flat_map(|p| [p.name.as_str(), p.apk.as_str()])
+        .collect();
+    let result = (|| {
+        let out = env.new_object_array(flat.len() as jsize, "java/lang/String", JObject::null())?;
+        for (i, s) in flat.iter().enumerate() {
+            let s = env.new_string(s)?;
+            env.set_object_array_element(&out, i as jsize, s)?;
+        }
+        jni::errors::Result::Ok(out.into_raw())
+    })();
+    result.unwrap_or(ptr::null_mut())
+}
+
+/// `nativeSigners(apk)`: the APK's signer certificates in the installed `signatures` format,
+/// or null when it is unsigned or unreadable.
+extern "system" fn signers(mut env: JNIEnv, _: JClass, apk: JString) -> jstring {
+    let text = string(&mut env, &apk).and_then(|apk| {
+        install::signers_text(Path::new(&apk))
+            .inspect_err(|e| eprintln!("W/droiduin: {apk}: no signers: {e}"))
+            .ok()
+            .flatten()
+    });
+    new_string(&mut env, text.as_deref())
+}
+
+/// `nativeInstaller(package)`: the package that installed it, or null.
+extern "system" fn installer(mut env: JNIEnv, _: JClass, package: JString) -> jstring {
+    let found = string(&mut env, &package)
+        .and_then(|p| visibility::installer(&Prefix::from_env().ok()?, &p));
+    new_string(&mut env, found.as_deref())
+}
+
+/// `nativeCanInstall(package)`: whether the app has the "install unknown apps" access, from
+/// the live permissions (the hub's switch reaches a running app).
+extern "system" fn can_install(mut env: JNIEnv, _: JClass, package: JString) -> jboolean {
+    let allowed = string(&mut env, &package)
+        .and_then(|p| live_settings::with(|s| s.permissions.install_packages(&p)))
+        .unwrap_or(false);
+    allowed.into()
+}
+
+/// `nativeInstall(apk, own package)`: null when installed, else why not.
+extern "system" fn install(mut env: JNIEnv, _: JClass, apk: JString, me: JString) -> jstring {
+    let (Some(apk), Some(me)) = (string(&mut env, &apk), string(&mut env, &me)) else {
+        return new_string(&mut env, Some("no APK"));
+    };
+    let result: Result<()> = match sandbox::host_socket() {
+        Some(_) => sandbox::request_values(&["install", &apk], true)
+            .map(drop)
+            .map_err(Into::into),
+        None => install::install_for(&me, Path::new(&apk)).map(drop),
+    };
+    let error = result.err().map(|e| e.to_string());
+    new_string(&mut env, error.as_deref())
+}
+
+/// `nativeUninstall(package, own package)`: null when uninstalled, else why not.
+extern "system" fn uninstall(mut env: JNIEnv, _: JClass, package: JString, me: JString) -> jstring {
+    let (Some(package), Some(me)) = (string(&mut env, &package), string(&mut env, &me)) else {
+        return new_string(&mut env, Some("no package"));
+    };
+    let result: Result<()> = match sandbox::host_socket() {
+        Some(_) => sandbox::request_values(&["uninstall", &package], true)
+            .map(drop)
+            .map_err(Into::into),
+        None => install::uninstall_for(&me, &package),
+    };
+    let error = result.err().map(|e| e.to_string());
+    new_string(&mut env, error.as_deref())
+}

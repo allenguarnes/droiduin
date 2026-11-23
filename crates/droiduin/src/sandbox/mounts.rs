@@ -7,7 +7,9 @@
 //! - sandboxed: tmpfs over [`View::hide`] (the home, `/mnt`, `/media`, the runtime dir, the
 //!   prefix, ...), a private `/tmp`, a `/dev` with only the basic and GPU nodes, a fresh
 //!   `/proc` (mounted from inside the app's PID namespace), and [`View::ro`]/[`View::rw`]
-//!   bound back at their own paths;
+//!   bound back at their own paths; the prefix's `data/app` is a shared tmpfs holding the
+//!   app's own app dir and, read-only, those of the packages it sees ([`View::packages`],
+//!   [`bind_package`]), so packages it installs later can be bound in from outside;
 //! - the app's shared storage ([`Storage`]) at `<prefix>/data/media/0`, which `/sdcard`,
 //!   `/storage/emulated/0` and `/storage/self/primary` show, and `/data` and `/system` from
 //!   the prefix (as the view sees it, so other apps' data stays hidden).
@@ -60,6 +62,8 @@ pub(super) struct View {
     /// A directory bound read-write and made a shared mount, so files bound under it later
     /// (from outside the app) reach the app.
     pub shared: Option<PathBuf>,
+    /// App dirs of other installed packages the app sees (sandboxed only).
+    pub packages: Vec<PathBuf>,
     pub storage: Storage,
 }
 
@@ -219,6 +223,10 @@ pub(super) fn build(view: &View) -> io::Result<()> {
                 tmpfs(&dst, c"mode=0755")?;
             }
         }
+        let apps = at(root, &view.prefix.join("data/app"));
+        fs::create_dir_all(&apps)?;
+        tmpfs(&apps, c"mode=0755")?;
+        mount(None, &apps, None, libc::MS_SHARED, None)?;
         let mut back: Vec<(&PathBuf, bool)> = view.ro.iter().map(|p| (p, false)).collect();
         back.extend(view.rw.iter().map(|p| (p, true)));
         // Parents before children, so a child isn't covered by its parent's bind.
@@ -234,6 +242,9 @@ pub(super) fn build(view: &View) -> io::Result<()> {
                 false => bind_ro(path, &dst)?,
             }
         }
+    }
+    for dir in &view.packages {
+        bind_package(root, dir)?;
     }
     if let Some(shared) = &view.shared {
         let dst = at(root, shared);
@@ -259,6 +270,22 @@ pub(super) fn build(view: &View) -> io::Result<()> {
             true => bind(&src, &dst)?,
             false => bind_ro(&src, &dst)?,
         }
+    }
+    Ok(())
+}
+
+/// Binds another installed package's app dir `dir` (missing: nothing) at its own path in
+/// the view at `root`, read-only, with its process's cache dir (`host-cache`) covered.
+pub(super) fn bind_package(root: &Path, dir: &Path) -> io::Result<()> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let dst = at(root, dir);
+    fs::create_dir_all(&dst)?;
+    bind_ro(dir, &dst)?;
+    let cache = dst.join("host-cache");
+    if cache.is_dir() {
+        tmpfs(&cache, c"mode=0755")?;
     }
     Ok(())
 }

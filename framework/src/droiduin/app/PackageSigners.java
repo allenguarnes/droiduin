@@ -14,11 +14,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 
 /**
- * The app's signer certificates as {@code droiduin install} stored them beside the APK, in
+ * A package's signer certificates as {@code droiduin install} stored them beside the APK, in
  * {@code signatures}: a {@code scheme <n>} line, {@code signer <hex DER>} lines and, after a
  * v3 key rotation, {@code history <hex DER>} lines (original first). Nothing was verified;
  * the installed APK is trusted. An APK run in place (never installed) or unsigned has none:
- * {@link #scheme} is 0 and the lists are empty.
+ * {@link #scheme} is 0 and the lists are empty. An APK file's ({@link #ofArchive}) are read
+ * from it in the same format.
  */
 final class PackageSigners {
     private static final String TAG = "PackageManager";
@@ -37,27 +38,42 @@ final class PackageSigners {
     /** Reads the store beside {@code apkPath}. */
     static PackageSigners read(String packageName, String apkPath) {
         File file = new File(new File(apkPath).getParentFile(), "signatures");
-        int scheme = 0;
-        ArrayList<Signature> signers = new ArrayList<>();
-        ArrayList<Signature> history = new ArrayList<>();
         try {
-            for (String line : Files.readAllLines(file.toPath())) {
-                int space = line.indexOf(' ');
-                String kind = space < 0 ? line : line.substring(0, space);
-                String value = line.substring(space + 1);
-                switch (kind) {
-                    case "scheme" -> scheme = Integer.parseInt(value);
-                    case "signer" -> signers.add(new Signature(value));
-                    case "history" -> history.add(new Signature(value));
-                    default -> { }
-                }
-            }
+            return parse(Files.readAllLines(file.toPath()));
         } catch (IOException | IllegalArgumentException e) {
             Log.w(TAG, packageName + ": no signer certificates (" + file
                     + "; APKs run in place and unsigned ones have none): " + e);
-            scheme = 0;
-            signers.clear();
-            history.clear();
+            return parse(java.util.List.of());
+        }
+    }
+
+    /** The signers of APK file {@code path}, read from its signing block or v1 signature. */
+    static PackageSigners ofArchive(String path) {
+        String text = InstalledPackages.signers(path);
+        try {
+            return parse(text != null ? java.util.List.of(text.split("\n"))
+                    : java.util.List.of());
+        } catch (IllegalArgumentException e) {
+            Log.w(TAG, path + ": unreadable signer certificates: " + e);
+            return parse(java.util.List.of());
+        }
+    }
+
+    /** The store's lines. */
+    private static PackageSigners parse(java.util.List<String> lines) {
+        int scheme = 0;
+        ArrayList<Signature> signers = new ArrayList<>();
+        ArrayList<Signature> history = new ArrayList<>();
+        for (String line : lines) {
+            int space = line.indexOf(' ');
+            String kind = space < 0 ? line : line.substring(0, space);
+            String value = line.substring(space + 1);
+            switch (kind) {
+                case "scheme" -> scheme = Integer.parseInt(value);
+                case "signer" -> signers.add(new Signature(value));
+                case "history" -> history.add(new Signature(value));
+                default -> { }
+            }
         }
         return new PackageSigners(scheme, signers.toArray(new Signature[0]),
                 history.toArray(new Signature[0]));

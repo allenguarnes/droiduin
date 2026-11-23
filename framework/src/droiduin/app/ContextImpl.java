@@ -78,6 +78,16 @@ public final class ContextImpl extends Context {
             return mResources;
         }
 
+        /** Resources of another APK ({@code apkPath}) with the same framework and display. */
+        SharedResources forApk(String apkPath) {
+            return new SharedResources(apkPath, mFrameworkResPath, mMetrics);
+        }
+
+        /** The APK these resources are read from. */
+        String apkPath() {
+            return mApkPath;
+        }
+
         /** framework-res alone, for {@code Resources.getSystem()}; loaded on each call. */
         android.content.res.Resources loadSystem() {
             try {
@@ -397,8 +407,8 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.Context createPackageContext(String p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException {
-        // Only this app's own package exists in its process; AOSP answers NameNotFoundException
-        // for a package that isn't installed (apps probe WebView providers this way).
+        // AOSP answers NameNotFoundException for a package that isn't installed (apps probe
+        // WebView providers this way) or that the app doesn't see.
         if (getPackageName().equals(p0)) {
             return this;
         }
@@ -421,7 +431,25 @@ public final class ContextImpl extends Context {
                 }
             };
         }
-        throw new android.content.pm.PackageManager.NameNotFoundException(p0);
+        // Another installed package the app sees: its resources and, with
+        // CONTEXT_INCLUDE_CODE (which needs CONTEXT_IGNORE_SECURITY, as on Android for another
+        // uid), a loader of its code under the framework.
+        PackageRecord r = mResources.packageManager(mPackageName, mDataDir).record(p0);
+        if (r == null) {
+            throw new android.content.pm.PackageManager.NameNotFoundException(p0);
+        }
+        ClassLoader loader = ContextImpl.class.getClassLoader();
+        if ((p1 & CONTEXT_INCLUDE_CODE) != 0) {
+            if ((p1 & CONTEXT_IGNORE_SECURITY) == 0) {
+                throw new SecurityException("Requesting code from " + p0
+                        + " to be run in process " + mPackageName);
+            }
+            loader = r.codeLoader();
+        }
+        ContextImpl c = new ContextImpl(p0, r.resources.apkPath(), r.dataDir(), loader,
+                mMainLooper, r.resources);
+        c.mApplication = c;
+        return c;
     }
 
     @Override

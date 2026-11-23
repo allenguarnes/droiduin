@@ -14,7 +14,8 @@ import java.io.File;
  * Android's package manager would report: the {@link ApplicationInfo} (SDK levels, application
  * flags, class, theme, label and icon, plus the install paths), the activities with their
  * intent filters, and the providers, services and receivers ({@link #components}), with the
- * {@code <meta-data>} of each component.
+ * {@code <meta-data>} of the application and each component, and the {@code <uses-feature>}s
+ * ({@link #features}).
  */
 public final class ManifestInfo {
     private static final String TAG = "ManifestInfo";
@@ -97,9 +98,19 @@ public final class ManifestInfo {
         info.minSdkVersion = 1;
         info.targetSdkVersion = 0; // set from <uses-sdk>; 0 if absent, as Android reads it
         try (XmlResourceParser p = res.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+            boolean inApplication = false;
             int type;
             while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
-                if (type != XmlPullParser.START_TAG || p.getDepth() > 2) {
+                if (type != XmlPullParser.START_TAG) {
+                    continue;
+                }
+                if (p.getDepth() == 2) {
+                    inApplication = p.getName().equals("application");
+                }
+                if (p.getDepth() == 3 && inApplication && p.getName().equals("meta-data")) {
+                    metaData(p, res, info);
+                }
+                if (p.getDepth() > 2) {
                     continue;
                 }
                 switch (p.getName()) {
@@ -154,6 +165,55 @@ public final class ManifestInfo {
         }
         info.setLongVersionCode(major << 32 | (info.versionCode & 0xffffffffL));
         return info;
+    }
+
+    /** The {@code <manifest package>}, or null if unreadable. */
+    static String packageName(Resources res) {
+        try (XmlResourceParser p = res.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+            int type;
+            while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
+                if (type == XmlPullParser.START_TAG) {
+                    return p.getAttributeValue(null, "package");
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Cannot read the manifest: " + e);
+        }
+        return null;
+    }
+
+    /** The {@code <uses-feature>}s ({@code PackageInfo.reqFeatures}), or null if none. */
+    static android.content.pm.FeatureInfo[] features(Resources res) {
+        java.util.ArrayList<android.content.pm.FeatureInfo> out = new java.util.ArrayList<>();
+        try (XmlResourceParser p = res.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+            int type;
+            while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
+                if (type != XmlPullParser.START_TAG || p.getDepth() != 2
+                        || !p.getName().equals("uses-feature")) {
+                    continue;
+                }
+                android.content.pm.FeatureInfo f = new android.content.pm.FeatureInfo();
+                f.flags = android.content.pm.FeatureInfo.FLAG_REQUIRED;
+                for (int i = 0; i < p.getAttributeCount(); i++) {
+                    switch (p.getAttributeNameResource(i)) {
+                        case android.R.attr.name -> f.name = p.getAttributeValue(i);
+                        case android.R.attr.version -> f.version = p.getAttributeIntValue(i, 0);
+                        case android.R.attr.glEsVersion ->
+                                f.reqGlEsVersion = p.getAttributeIntValue(i, 0);
+                        case android.R.attr.required -> {
+                            if (!p.getAttributeBooleanValue(i, true)) {
+                                f.flags = 0;
+                            }
+                        }
+                        default -> { }
+                    }
+                }
+                out.add(f);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Cannot read the features in the manifest: " + e);
+        }
+        return out.isEmpty() ? null : out.toArray(new android.content.pm.FeatureInfo[0]);
     }
 
     private static void usesSdk(XmlResourceParser p, ApplicationInfo info) {

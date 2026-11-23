@@ -20,6 +20,7 @@ mod mpris;
 mod ndk;
 mod notifications;
 mod os;
+mod packages;
 mod permissions;
 mod resources;
 mod settings;
@@ -50,6 +51,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     ndk::register(env)?;
     notifications::register(env)?;
     os::register(env)?;
+    packages::register(env)?;
     permissions::register(env)?;
     resources::register(env)?;
     class_jar::register(env)?;

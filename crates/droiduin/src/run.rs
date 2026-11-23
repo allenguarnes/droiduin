@@ -108,6 +108,13 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     let apk = resolve_target(&prefix, target)?;
     let manifest = Manifest::read(&apk)?;
+    let Some(activity) = manifest.activity.clone() else {
+        return Err(format!(
+            "{}: no launcher activity: it is not an app",
+            manifest.package
+        )
+        .into());
+    };
     let data_dir = prefix.data_dir(&manifest.package);
     if let Some(id) = &intent.shortcut {
         intent.args = shortcuts::intent(&apk, &data_dir, id)?;
@@ -195,9 +202,15 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
     let storage_props = sandbox.storage_props();
+    let packages = crate::visibility::visible(&prefix, &manifest)
+        .unwrap_or_default()
+        .iter()
+        .map(|p| prefix.app_dir(&p.name))
+        .collect();
     let entered = sandbox.enter(sandbox::Setup {
         ro,
         rw,
+        packages,
         vm_opts: &vm_args.opts,
         headless,
     });
@@ -239,7 +252,7 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let mut launcher_args = vec![
         manifest.package,
-        manifest.activity,
+        activity,
         apk.canonicalize()?.display().to_string(),
         data_dir.display().to_string(),
         manifest.application.unwrap_or_default(),

@@ -24,7 +24,12 @@
 //!   - `persist-document <path> <tree|file> <write|read>`: keeps a grant for the next
 //!     launches (`takePersistableUriPermission`), only for what the user picked in this
 //!     run or the app already keeps, and never wider;
-//!   - `release-document <path>`: forgets one.
+//!   - `release-document <path>`: forgets one;
+//!   - `install <path>`: installs an APK of the app's own files (`PackageInstaller`), only
+//!     with its "install unknown apps" access (`crate::install::install_for`), then binds
+//!     the new package's app dir into the sandbox (it installed it, so it sees it); the
+//!     answer is `ok` and the package name;
+//!   - `uninstall <package>`: uninstalls a package the app installed.
 //! - Watches the permissions: when storage or location stops being Allow, or the folder
 //!   mapping changes while storage is Allow, it signals `run` (SIGUSR1), which ends the app.
 
@@ -291,6 +296,18 @@ impl Host {
                 self.persist(Path::new(path), kind == "tree", write == "write")?;
                 Ok(Vec::new())
             }
+            ["install", path] => {
+                let apk = self.own_file(Path::new(path))?;
+                let package = crate::install::install_for(&self.package, &apk)
+                    .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
+                super::attach_package(&self.package, &package)?;
+                Ok(vec![package])
+            }
+            ["uninstall", package] => {
+                crate::install::uninstall_for(&self.package, package)
+                    .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
+                Ok(Vec::new())
+            }
             ["release-document", path] => {
                 settings::update_permissions(
                     &settings::permissions_path(&self.prefix.root),
@@ -301,6 +318,28 @@ impl Host {
                 Ok(Vec::new())
             }
             _ => self.handle_simple(&strs).map(|()| Vec::new()),
+        }
+    }
+
+    /// `path` (as the app sees it) on the host, when it is a file of the app's own: in its
+    /// data dir or app dir, symlinks resolved.
+    fn own_file(&self, path: &Path) -> io::Result<PathBuf> {
+        let root = self.prefix.root.canonicalize()?;
+        let host = match path.strip_prefix("/data") {
+            Ok(rest) if !path.starts_with(&root) => root.join("data").join(rest),
+            _ => path.to_owned(),
+        };
+        let host = host.canonicalize()?;
+        let own = [
+            root.join("data/data").join(&self.package),
+            root.join("data/app").join(&self.package),
+        ];
+        match host.is_file() && own.iter().any(|d| host.starts_with(d)) {
+            true => Ok(host),
+            false => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "not a file of the app's own",
+            )),
         }
     }
 

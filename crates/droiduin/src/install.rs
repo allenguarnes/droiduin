@@ -10,6 +10,13 @@
 //! The APK's signer certificates go to `data/app/<pkg>/signatures` ([`store_signers`]), where
 //! the framework's PackageManager reads them; signatures are parsed, never verified.
 //!
+//! An APK without a launcher activity (an app's plugin or a library, such as a manga
+//! reader's source extension) is installed the same way but gets no desktop entry or icons.
+//! `--installer <pkg>` (internal: an app's `PackageInstaller` session, through the sandbox
+//! host) records the installing app in `data/app/<pkg>/installer`, which lets that app see
+//! the package (package visibility, see `crate::visibility`), and refuses to replace an
+//! installed package signed by someone else, as Android does.
+//!
 //! `droiduin desktop-entry <pkg>` (internal: the framework runs it when the app's dynamic
 //! shortcuts change) rewrites an installed app's desktop entry, if it has one.
 
@@ -45,8 +52,13 @@ use crate::{
 };
 
 const ICON_CLASS: &str = "droiduin/app/AppIcon";
+const REQUEST_INSTALL_PACKAGES: &str = "android.permission.REQUEST_INSTALL_PACKAGES";
 
 pub fn install(args: &[String]) -> Result<()> {
+    let (installer, args) = match args {
+        [flag, pkg, rest @ ..] if flag == "--installer" => (Some(pkg.as_str()), rest),
+        _ => (None, args),
+    };
     let (vm_args, rest) = VmArgs::parse(args)?;
     let [apk] = rest else {
         return Err(USAGE.into());
@@ -59,6 +71,9 @@ pub fn install(args: &[String]) -> Result<()> {
     let package = &manifest.package;
 
     let app_dir = prefix.app_dir(package);
+    if installer.is_some() {
+        check_same_signers(apk, &app_dir)?;
+    }
     // A first install builds the app dir under a temporary name and renames it into place
     // at the end, so a failure (say, a dex that does not translate) leaves nothing behind.
     // An upgrade works in place: its translation and CDS archive may still be current.
@@ -89,10 +104,18 @@ pub fn install(args: &[String]) -> Result<()> {
             prefix.root.display()
         );
     }
+    if let Some(installer) = installer {
+        fs::write(app_dir.join("installer"), installer)?;
+    }
     let base = app_dir.join("base.apk");
-    let text = entry_text(&prefix, &data_home, &manifest, &label, &base)?;
-    desktop::write_entry(&desktop::entry_path(&data_home, package), &text)?;
-    desktop::refresh(&data_home);
+    if manifest.activity.is_some() {
+        let text = entry_text(&prefix, &data_home, &manifest, &label, &base)?;
+        desktop::write_entry(&desktop::entry_path(&data_home, package), &text)?;
+        desktop::refresh(&data_home);
+    } else if desktop::entry_path(&data_home, package).exists() {
+        // Not an app: no menu entry (an upgrade drops the one an earlier version had).
+        desktop::uninstall(&data_home, package)?;
+    }
     if !manifest.handlers.is_empty() {
         println!("Opens {}", manifest.handlers.join(" "));
     }
@@ -240,7 +263,12 @@ fn install_files(
     )?;
 
     let data_home = desktop::data_home()?;
-    let icons: Vec<PathBuf> = desktop::ICON_SIZES
+    // A package that is not an app gets no icons: only its label is resolved.
+    let sizes: &[u32] = match manifest.activity {
+        Some(_) => &desktop::ICON_SIZES,
+        None => &[],
+    };
+    let icons: Vec<PathBuf> = sizes
         .iter()
         .map(|&s| desktop::icon_path(&data_home, package, s))
         .collect();
@@ -260,7 +288,7 @@ fn install_files(
         icon: manifest.icon,
         round_icon: manifest.round_icon,
     };
-    let done = export_icons(&mut env, &looks, &base, &legacy, &icons)?;
+    let done = export_icons(&mut env, &looks, &base, &legacy, sizes, &icons)?;
     export_shortcut_icons(&mut env, manifest, &base, &data_home);
     Ok(done)
 }
@@ -284,7 +312,7 @@ fn export_shortcut_icons(env: &mut JNIEnv, manifest: &Manifest, apk: &Path, data
             icon: s.icon,
             round_icon: 0,
         };
-        if let Err(e) = export_icons(env, &looks, apk, &[], &paths) {
+        if let Err(e) = export_icons(env, &looks, apk, &[], &desktop::ICON_SIZES, &paths) {
             eprintln!("W/droiduin: shortcut {}: no icon: {e}", s.id);
         }
     }
@@ -328,6 +356,62 @@ pub fn uninstall(args: &[String]) -> Result<()> {
     }
     println!("Uninstalled {package}");
     Ok(())
+}
+
+/// Installs `apk` for app `installer` (its `PackageInstaller`), in a `droiduin install`
+/// process: only with the app's "install unknown apps" access, and never over the app itself
+/// or a package signed by someone else. Returns the installed package's name.
+pub(crate) fn install_for(installer: &str, apk: &Path) -> Result<String> {
+    let prefix = Prefix::from_env()?;
+    let permissions = settings::Permissions::load(&settings::permissions_path(&prefix.root))?;
+    let requests = Manifest::read(&prefix.app_dir(installer).join("base.apk"))
+        .is_ok_and(|m| m.permissions.iter().any(|p| p == REQUEST_INSTALL_PACKAGES));
+    if !requests || !permissions.install_packages(installer) {
+        return Err(
+            format!("{installer} may not install apps (install unknown apps is off)").into(),
+        );
+    }
+    let package = Manifest::read(apk)?.package;
+    if package == installer {
+        return Err("an app can't replace itself this way".into());
+    }
+    let apk = apk.display().to_string();
+    cli(&["install", "--installer", installer, &apk])?;
+    Ok(package)
+}
+
+/// Uninstalls `package` for app `installer`, which must be the one that installed it.
+pub(crate) fn uninstall_for(installer: &str, package: &str) -> Result<()> {
+    let prefix = Prefix::from_env()?;
+    if !manifest::is_valid_package(package)
+        || crate::visibility::installer(&prefix, package).as_deref() != Some(installer)
+    {
+        return Err(format!("{package} was not installed by {installer}").into());
+    }
+    cli(&["uninstall", package])
+}
+
+/// Runs this binary with `args`; on failure, its last output line is the error.
+fn cli(args: &[&str]) -> Result<()> {
+    let out = std::process::Command::new(env::current_exe()?)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&out.stderr);
+    let last = text
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("");
+    Err(format!(
+        "droiduin {}: {}",
+        args[0],
+        last.trim_start_matches("droiduin: ")
+    )
+    .into())
 }
 
 pub fn clear_data(args: &[String]) -> Result<()> {
@@ -423,6 +507,43 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
 /// the installed APK is trusted. An unsigned APK gets no file.
 pub(crate) fn store_signers(apk: &Path, app_dir: &Path) -> Result<()> {
     let path = app_dir.join("signatures");
+    let Some(out) = signers_text(apk)? else {
+        eprintln!("W/droiduin: {}: unsigned APK", apk.display());
+        return match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        };
+    };
+    let tmp = app_dir.join("signatures.tmp");
+    fs::write(&tmp, out)?;
+    fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+/// Refuses to replace the package installed in `app_dir` with `apk` when its signer
+/// certificates differ (Android's `INSTALL_FAILED_UPDATE_INCOMPATIBLE`): an app installing
+/// packages must not take over another app's data with code of its own.
+fn check_same_signers(apk: &Path, app_dir: &Path) -> Result<()> {
+    let Ok(installed) = fs::read_to_string(app_dir.join("signatures")) else {
+        return match app_dir.join("base.apk").exists() {
+            true => Err("the installed package is unsigned: it can't be replaced".into()),
+            false => Ok(()),
+        };
+    };
+    let signers = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| l.starts_with("signer "))
+            .map(str::to_owned)
+            .collect()
+    };
+    match signers_text(apk)? {
+        Some(new) if signers(&new) == signers(&installed) => Ok(()),
+        _ => Err("signatures do not match the installed package (update incompatible)".into()),
+    }
+}
+
+/// The [`store_signers`] text of `apk`, `None` when it is unsigned.
+pub(crate) fn signers_text(apk: &Path) -> Result<Option<String>> {
     let mut file = File::open(apk)?;
     let signers = match apk::signing::find_signing_block(&mut file)? {
         Some(block) => apk::signing::block_signers(&block)
@@ -461,11 +582,7 @@ pub(crate) fn store_signers(apk: &Path, app_dir: &Path) -> Result<()> {
         }
     };
     if signers.certs.is_empty() {
-        eprintln!("W/droiduin: {}: unsigned APK", apk.display());
-        return match fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        };
+        return Ok(None);
     }
     let mut out = format!("scheme {}\n", signers.scheme);
     let lines = signers.certs.iter().map(|c| ("signer", c));
@@ -477,10 +594,7 @@ pub(crate) fn store_signers(apk: &Path, app_dir: &Path) -> Result<()> {
         }
         out.push('\n');
     }
-    let tmp = app_dir.join("signatures.tmp");
-    fs::write(&tmp, out)?;
-    fs::rename(&tmp, &path)?;
-    Ok(())
+    Ok(Some(out))
 }
 
 /// Makes `data_dir/lib` a symlink to `lib`, unless something is there already.
@@ -503,12 +617,14 @@ fn remove_dir(dir: &Path) -> Result<()> {
 }
 
 /// Calls `droiduin.app.AppIcon.export`, which writes the icon PNGs to `icons` (one per
-/// [`desktop::ICON_SIZES`] entry). Returns the resolved label and which icon it drew.
+/// `sizes` entry; none only resolves the label). Returns the resolved label and which icon
+/// it drew.
 fn export_icons(
     env: &mut JNIEnv,
     looks: &Icon,
     apk: &Path,
     legacy: &[u8],
+    sizes: &[u32],
     icons: &[PathBuf],
 ) -> Result<(String, String)> {
     let result = (|| -> jni::errors::Result<(String, String)> {
@@ -517,8 +633,8 @@ fn export_icons(
         let apk = JObject::from(env.new_string(apk.display().to_string())?);
         let label = JObject::from(env.new_string(looks.label)?);
         let legacy = JObject::from(env.byte_array_from_slice(legacy)?);
+        let sizes_vec: Vec<i32> = sizes.iter().map(|&s| s as i32).collect();
         let sizes = env.new_int_array(icons.len() as jsize)?;
-        let sizes_vec: Vec<i32> = desktop::ICON_SIZES.iter().map(|&s| s as i32).collect();
         env.set_int_array_region(&sizes, 0, &sizes_vec)?;
         let paths =
             env.new_object_array(icons.len() as jsize, "java/lang/String", JObject::null())?;

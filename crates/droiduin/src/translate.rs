@@ -40,6 +40,7 @@ pub fn run(args: &[String]) -> Result<()> {
 /// An app's translated `classes.jar` in its app dir, and whether it is current: its stamp
 /// (translator version plus the size and CRC-32 of every `classes*.dex`, read from the zip
 /// directory) matches the APK.
+/// `classes.jar.partial` marks a translation that used classes it could not see.
 pub(crate) struct AppJar {
     pub path: PathBuf,
     pub current: bool,
@@ -75,6 +76,15 @@ impl AppJar {
         let result = translate(apk, &tmp, host);
         host.save();
         result.map_err(|e| format!("translating {}: {e}", apk.display()))?;
+        // Code that used classes the translation could not see (a plugin's host app's)
+        // throws there; `crate::natives::dex_loader` then translates it again for its loader.
+        let partial = self.path.with_extension("jar.partial");
+        match host.saw_missing() {
+            true => fs::write(&partial, "")?,
+            false => {
+                let _ = fs::remove_file(&partial);
+            }
+        }
         fs::rename(&tmp, &self.path)?;
         fs::write(&stamp_path, &self.stamp)?;
         self.current = true;
