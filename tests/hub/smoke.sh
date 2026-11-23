@@ -15,6 +15,13 @@
 # folder it keeps from the file chooser and Don't allow for its notifications,
 # then on the Privacy page "Ask each time" for new requests and Tokyo as the
 # custom location reach permissions.toml.
+# Run 5: links, in a prefix of its own: two apps whose desktop entries claim
+# examplescheme:, the first the default in mimeapps.list. Make default on the
+# second's page writes it to $XDG_CONFIG_HOME/mimeapps.list, and the Links page
+# then shows it as the default.
+#
+# XDG_CONFIG_HOME and XDG_CONFIG_DIRS are under target/ too: the user's
+# mimeapps.list is never read or written.
 #
 # When python3-gi and at-spi2-registryd are available, both runs use a private
 # D-Bus session with accessibility on (tests/hub/a11y-bus.py), so the debug build
@@ -44,7 +51,9 @@ mkdir -p "$root/prefix/data/app/org.example.one"
 ln -s "$PWD/target/framework" "$root/prefix/system/framework"
 
 # wl-inject drops the inherited session bus; the hub gets the private one only.
-hub_env="DROIDUIN_HOST=none DROIDUIN_ROOT=$root/prefix XDG_DATA_HOME=$root/xdg"
+mkdir -p "$root/config" "$root/config-dirs"
+hub_env="DROIDUIN_HOST=none DROIDUIN_ROOT=$root/prefix XDG_DATA_HOME=$root/xdg \
+    XDG_CONFIG_HOME=$root/config XDG_CONFIG_DIRS=$root/config-dirs"
 pids=
 trap 'kill $pids 2> /dev/null || true' EXIT
 # wait_for FILE PATTERN: waits up to 10 s for a line matching PATTERN in FILE.
@@ -85,8 +94,8 @@ run_hub() {
 }
 
 # Coordinates: rows are 66 px tall from y=61 (no icons in this prefix); the
-# sidebar items (Apps, Privacy, Appearance, Developer, Components, About) sit at
-# y=74/110/146/182/218/254. The wait lets the closed dialog finish
+# sidebar items (Apps, Privacy, Links, Appearance, Developer, Components, About)
+# sit at y=74/110/146/182/218/254/290. The wait lets the closed dialog finish
 # fading out (it still takes clicks inside its box meanwhile); the Appearance
 # click then follows the page switch with no wait on purpose.
 cat > "$root/ui.steps" << EOF
@@ -98,7 +107,7 @@ click 351 151
 click 718 192
 wait-log "^hub: packages.list reloaded [(]1 apps[)]" 20000
 wait 500
-click 82 146
+click 82 182
 click 420 98
 wait-log "^hub: settings saved: .*night_mode: Light"
 wait 500
@@ -110,9 +119,9 @@ click 490 98
 wait-log "^hub: settings saved: .*night_mode: Dark"
 wait 500
 expect-pixel 700 600 #0a0a0a 8
-click 75 182
+click 75 218
 wait-log "^hub: page Developer"
-click 62 254
+click 62 290
 wait-log "^hub: page About"
 screenshot $root/about.png
 EOF
@@ -196,6 +205,45 @@ echo "$out" | grep -q '^hub: already running: ok$' || {
 wait "$again"
 grep -q '^com\.example\.intents	' "$root/prefix/data/system/packages.list" || {
     echo "FAIL: intents not installed through the running hub" >&2
+    exit 1
+}
+# Run 5: links. On Link B's page, examplescheme's Make default is at (1010,227);
+# on the Links page, the Default button of the first app's row covers (1055,190),
+# the second's (1055,235).
+links=$root/links
+mkdir -p "$links/prefix/data/system" "$links/xdg/applications" "$links/config"
+for p in A B; do
+    id=droiduin-org.example.link$p.desktop
+    printf 'org.example.link%s\t1\t1.0\tLink %s\t/nonexistent.apk\t1\n' "$p" "$p" \
+        >> "$links/prefix/data/system/packages.list"
+    printf '[Desktop Entry]\nType=Application\nName=Link %s\nExec=true --view %%u\nMimeType=x-scheme-handler/examplescheme;\n' \
+        "$p" > "$links/xdg/applications/$id"
+done
+printf '[Added Associations]\ntext/plain=other.desktop;\n\n[Default Applications]\nx-scheme-handler/examplescheme=droiduin-org.example.linkA.desktop\n' \
+    > "$links/config/mimeapps.list"
+cat > "$root/links.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: permissions of org.example.linkB"
+wait 500
+click 1010 227
+wait-log "^hub: links: examplescheme now opened by Some..droiduin-org.example.linkB.desktop"
+click 82 146
+wait-log "^hub: page Links"
+wait 500
+expect-pixel 1055 235 #0a0a0a 8
+expect-pixel 1055 190 #ffffff 8
+screenshot $root/links.png
+EOF
+hub_env="$hub_env DROIDUIN_ROOT=$links/prefix XDG_DATA_HOME=$links/xdg XDG_CONFIG_HOME=$links/config"
+run_hub links --page app:org.example.linkB
+want="[Added Associations]
+text/plain=other.desktop;
+
+[Default Applications]
+x-scheme-handler/examplescheme=droiduin-org.example.linkB.desktop"
+[ "$(cat "$links/config/mimeapps.list")" = "$want" ] || {
+    echo "FAIL: mimeapps.list:" >&2
+    cat "$links/config/mimeapps.list" >&2
     exit 1
 }
 echo "ok: hub smoke"

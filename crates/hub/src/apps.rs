@@ -161,6 +161,7 @@ impl AppsPage {
             .bg(cx.theme().secondary)
             .children(body)
             .children(documents::given(&self.prefs, &p.name, cx))
+            .children(crate::links::app_links(&p.name, &self.packages, cx))
             .children(sandbox::status_note(&self.prefix, cx))
             .child(sandbox::full_access(&self.prefs, &p.name, cx))
     }

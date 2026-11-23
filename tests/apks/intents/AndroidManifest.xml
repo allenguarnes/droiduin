@@ -19,6 +19,12 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="myscheme" />
             </intent-filter>
+            <!-- Only examplescheme://own: other examplescheme links leave the app. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="examplescheme" android:host="own" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

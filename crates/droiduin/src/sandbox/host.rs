@@ -7,8 +7,9 @@
 //! - Answers requests on `host=<fd>` (see [`super::request`]; each answer is `ok` or why
 //!   not):
 //!   - `desktop-entry`: rewrites the app's desktop entry (`droiduin desktop-entry`);
-//!   - `open <uri>`: an `http`, `https`, `mailto` or `tel` URI, with `xdg-open` (or the
-//!     `droiduin.xdg_open` property);
+//!   - `open <uri>`: a URI of any well-formed scheme but local data and scripts (`file`,
+//!     `content`, `android.resource`, `javascript`, `data`), with `xdg-open` (or the
+//!     `droiduin.xdg_open` property), so links reach the browser, mail or another app;
 //!   - `hub <page>`: the hub at a page (`droiduin.hub`, else the prefix's, else `PATH`'s);
 //!   - `settings <program> <module>`: the desktop's settings app (`systemsettings`,
 //!     `gnome-control-center` or `droiduin.desktop_settings`);
@@ -385,11 +386,8 @@ impl Host {
                 }
             }
             ["open", uri] => {
-                let scheme = uri.split_once(':').map_or("", |(s, _)| s);
-                if !["http", "https", "mailto", "tel"]
-                    .contains(&scheme.to_ascii_lowercase().as_str())
-                {
-                    return refuse("only http, https, mailto and tel URIs open on the host");
+                if !openable(uri) {
+                    return refuse("not a URI that opens on the host");
                 }
                 detach(self.prop("droiduin.xdg_open").unwrap_or("xdg-open"), &[uri])
             }
@@ -494,6 +492,23 @@ fn now_ms() -> u64 {
 }
 
 /// Starts `program` detached on the host, without the app's activation token, and reaps it.
+/// Whether the app may open `uri` with the desktop's opener: its scheme is well formed
+/// (RFC 3986: a letter, then letters, digits, `+`, `-` or `.`, so it never reads as an
+/// option) and names neither local data (`file`, `content`, `android.resource`) nor a
+/// script (`javascript`, `data`). The framework's `HostIntents` sends only these.
+fn openable(uri: &str) -> bool {
+    let Some((scheme, _)) = uri.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    let well_formed = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+    let local = ["file", "content", "android.resource", "javascript", "data"]
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(scheme));
+    well_formed && !local
+}
+
 fn detach(program: &str, args: &[&str]) -> io::Result<()> {
     let mut child = Command::new(program)
         .args(args)
@@ -510,6 +525,34 @@ fn detach(program: &str, args: &[&str]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opens_any_scheme_but_local_data_and_scripts() {
+        for uri in [
+            "https://a.b/c",
+            "mailto:x@y",
+            "mihon://add-repo?u=1",
+            "Tel:123",
+            "a+b.c-d:e",
+        ] {
+            assert!(openable(uri), "{uri}");
+        }
+        for uri in [
+            "file:///etc/passwd",
+            "FILE:///x",
+            "content://a/b",
+            "android.resource://p/1",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "-x:y",
+            "1a:b",
+            ":x",
+            "no-scheme",
+            "a b:c",
+        ] {
+            assert!(!openable(uri), "{uri}");
+        }
+    }
 
     #[test]
     fn taking_back_allow_narrows() {

@@ -9,11 +9,17 @@ import android.util.Log;
 
 /**
  * Activity intents for other apps or the system that the host desktop answers, since no
- * other Android app runs here:
+ * other Android app runs in this process:
  * <ul>
- * <li>{@code ACTION_VIEW} of an {@code http}, {@code https}, {@code mailto} or {@code tel} URI
- * (and {@code ACTION_SENDTO mailto:}, {@code ACTION_DIAL tel:}) opens it with
- * {@code xdg-open} (the {@code droiduin.xdg_open} property names another opener, for tests);
+ * <li>{@code ACTION_VIEW} of a URI the app's own filters don't take (they win first) opens it
+ * with {@code xdg-open} (the {@code droiduin.xdg_open} property names another opener, for
+ * tests), and so does {@code ACTION_SENDTO mailto:} and {@code ACTION_DIAL tel:}. The desktop
+ * routes it to whatever handles the scheme: the browser for {@code http}, the mail program,
+ * or another installed Droiduin app (whose desktop entry claims {@code x-scheme-handler/}
+ * its schemes). Schemes naming the app's own data ({@code file}, {@code content},
+ * {@code android.resource}) or a script ({@code javascript}, {@code data}) never leave the
+ * app. A link that comes back to this app (it is the desktop's default for the scheme)
+ * arrives as a launch intent, which never goes to the host again, so nothing loops;
  * <li>{@code ACTION_SEND} and {@code ACTION_SEND_MULTIPLE} are logged and dropped;
  * <li>{@code ACTION_CHOOSER} stands for its {@code EXTRA_INTENT};
  * <li>{@code android.settings.*} ({@code Settings.ACTION_*}) intents open the matching page of
@@ -25,7 +31,8 @@ import android.util.Log;
  * KDE, {@code gnome-control-center} on GNOME, when installed), and do nothing otherwise.
  * </ul>
  * Programs start detached from the app, without the app's activation token (in the sandbox,
- * from its host process), and never in headless runs ({@code droiduin.headless}). Tests replace
+ * from its host process), and never in headless runs ({@code droiduin.headless}), except an
+ * opener the {@code droiduin.xdg_open} property names: the test's own stand-in. Tests replace
  * them with properties: {@code droiduin.xdg_open} (the URI opener),
  * {@code droiduin.hub} (the hub binary; default {@code <prefix>/bin/droiduin-hub}, else
  * {@code droiduin-hub} on {@code PATH}) and {@code droiduin.desktop_settings} (the desktop's
@@ -74,9 +81,10 @@ final class HostIntents {
             return true;
         }
         String uri = target.getData().toString();
-        String opener = System.getProperty("droiduin.xdg_open", "xdg-open");
+        String standIn = System.getProperty("droiduin.xdg_open");
+        String opener = standIn != null ? standIn : "xdg-open";
         Log.i(TAG, "Opening " + uri + " with " + opener);
-        run(new String[] {"open", uri}, opener, uri);
+        run(new String[] {"open", uri}, standIn != null, opener, uri);
         return true;
     }
 
@@ -93,7 +101,7 @@ final class HostIntents {
                 return;
             }
             Log.i(TAG, "Opening hub page " + page + " with " + hub);
-            run(new String[] {"hub", page}, hub, "--page", page);
+            run(new String[] {"hub", page}, false, hub, "--page", page);
             return;
         }
         String[] desktop = desktopSettings(action);
@@ -102,7 +110,7 @@ final class HostIntents {
             return;
         }
         Log.i(TAG, "Opening desktop settings " + desktop[1] + " with " + desktop[0]);
-        run(new String[] {"settings", desktop[0], desktop[1]}, desktop);
+        run(new String[] {"settings", desktop[0], desktop[1]}, false, desktop);
     }
 
     /** The hub page for a settings action (without its prefix), or null. */
@@ -225,12 +233,13 @@ final class HostIntents {
     /**
      * Starts {@code command} detached: output discarded, errors to ours, and without the
      * app's launch activation token, which is spent (the child's window gets none).
-     * Headless runs ({@code droiduin.headless}: tests, the survey) start nothing. In the
+     * Headless runs ({@code droiduin.headless}: tests, the survey) start nothing unless it is
+     * a test's {@code standIn}. In the
      * sandbox the host process ({@code DROIDUIN_HOST_SOCKET}) starts it instead, from
      * {@code hostRequest}, so it runs with the user's access rather than the app's.
      */
-    private static void run(String[] hostRequest, String... command) {
-        if ("1".equals(System.getProperty("droiduin.headless"))) {
+    private static void run(String[] hostRequest, boolean standIn, String... command) {
+        if (!standIn && "1".equals(System.getProperty("droiduin.headless"))) {
             Log.i(TAG, "Headless: not running " + String.join(" ", command));
             return;
         }
@@ -288,15 +297,38 @@ final class HostIntents {
         if (scheme == null || action == null) {
             return false;
         }
+        scheme = scheme.toLowerCase(java.util.Locale.ROOT);
         return switch (action) {
-            case Intent.ACTION_VIEW -> switch (scheme) {
-                case "http", "https", "mailto", "tel" -> true;
-                default -> false;
-            };
+            case Intent.ACTION_VIEW -> leavesApp(scheme);
             case Intent.ACTION_SENDTO -> scheme.equals("mailto");
             case Intent.ACTION_DIAL -> scheme.equals("tel");
             default -> false;
         };
+    }
+
+    /**
+     * Whether a URI of {@code scheme} (lower case) may go to the desktop: a well-formed scheme
+     * (RFC 3986: a letter, then letters, digits, {@code +}, {@code -} or {@code .}) that names
+     * neither the app's own data nor a script. The sandbox's host process applies the same rule.
+     */
+    private static boolean leavesApp(String scheme) {
+        switch (scheme) {
+            case "file", "content", "android.resource", "javascript", "data":
+                return false;
+            default:
+                break;
+        }
+        if (scheme.isEmpty() || scheme.charAt(0) < 'a' || scheme.charAt(0) > 'z') {
+            return false;
+        }
+        for (int i = 1; i < scheme.length(); i++) {
+            char c = scheme.charAt(i);
+            if (!(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '-'
+                    || c == '.')) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** {@code intent}, or what an {@code ACTION_CHOOSER} intent chooses for; null if none. */
