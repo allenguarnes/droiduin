@@ -33,7 +33,8 @@ import android.widget.Toast;
  * A long-press on the Dialog button opens a dialog with an EditText, whose text OK logs, and a
  * Spinner, whose dropdown (a popup of the dialog) logs the picked item. With
  * -Dpopup.dialog=1 the dialog opens from onCreate (for headless
- * snapshots). With -Dpopup.actionbar=1 the Activity runs on Theme.Material.Light, whose window
+ * snapshots). With -Dpopup.crash=1 the PopupMenu's Gamma item throws (for the explorer
+ * check). With -Dpopup.actionbar=1 the Activity runs on Theme.Material.Light, whose window
  * decor has the framework action bar: the label as title, a subtitle, the up button and an
  * options menu with one action item and two overflow items.
  */
@@ -226,6 +227,10 @@ public class MainActivity extends Activity {
             @Override
             public boolean onMenuItemClick(MenuItem item) {
                 Log.d(TAG, "menu " + item.getTitle());
+                if (System.getProperty("popup.crash") != null
+                        && item.getItemId() == R.id.gamma) {
+                    throw new IllegalStateException("planted crash");
+                }
                 return true;
             }
         });

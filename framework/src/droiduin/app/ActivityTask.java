@@ -321,12 +321,14 @@ public final class ActivityTask {
                 continue;
             }
             ComponentName component = intent.getComponent();
-            if (component != null) {
+            // The explorer keeps the app in its process: what would leave it is recorded.
+            final boolean blocked = n == 1 && droiduin.explore.Explorer.blocksExternal(intents[i]);
+            if (component != null && !blocked) {
                 throw new ActivityNotFoundException("Unable to find explicit activity class {"
                         + component.flattenToShortString()
                         + "}; have you declared this activity in your AndroidManifest.xml?");
             }
-            if (n == 1 && HostIntents.start(intent)) {
+            if (blocked || n == 1 && HostIntents.start(intent)) {
                 if (requestCode >= 0 && caller != null) {
                     mMain.post(new Runnable() {
                         @Override

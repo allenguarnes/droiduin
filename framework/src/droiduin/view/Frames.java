@@ -114,6 +114,14 @@ public final class Frames {
         }
     }
 
+    /**
+     * Whether no frame is scheduled or running and no callback (input, animation, traversal)
+     * is due: nothing will draw or lay out until something new asks for it.
+     */
+    public boolean isIdle() {
+        return !mFrameScheduled && !mInFrame && !hasDue(SystemClock.uptimeMillis());
+    }
+
     /** Time of the frame being run, or of the last one. */
     public long getFrameTimeNanos() {
         return mLastFrameTimeNanos;

@@ -225,10 +225,13 @@ public final class Window extends Surface implements FrameSink {
         return w;
     }
 
-    /** A window with no display, for {@code droiduin.snapshot}; null when that is not set. */
+    /**
+     * A window with no display, for {@code droiduin.snapshot} or the explorer
+     * ({@code droiduin.explore}), which needs frames drawn; null when neither is set.
+     */
     public static Window headless(Resources resources) {
         Window w = new Window(resources);
-        return w.mSnapshot != null ? w : null;
+        return w.mSnapshot != null || droiduin.explore.Explorer.ENABLED ? w : null;
     }
 
     /**

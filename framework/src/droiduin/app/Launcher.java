@@ -36,7 +36,9 @@ import java.io.File;
  *
  * <p>The Activity gets a Wayland window ({@link droiduin.display.Window}) unless
  * {@code -Ddroiduin.headless=1} is set or there is no {@code WAYLAND_DISPLAY}; then nothing is
- * shown, and frames are drawn only for {@code -Ddroiduin.snapshot=<png>}.
+ * shown, and frames are drawn only for {@code -Ddroiduin.snapshot=<png>} or the UI explorer
+ * ({@code -Ddroiduin.explore}, {@link droiduin.explore.Explorer}), which starts once the first
+ * Activity is up.
  */
 public final class Launcher {
     private static final String TAG = "Launcher";
@@ -406,6 +408,7 @@ public final class Launcher {
             // Without a handler of its own, the thread's group hands over to the default one.
             final Thread.UncaughtExceptionHandler effective = handler instanceof ThreadGroup
                     ? Thread.getDefaultUncaughtExceptionHandler() : handler;
+            droiduin.explore.Explorer.crashed(t);
             if (!(effective instanceof KillApplicationHandler)) {
                 // App crash handlers often exit without logging: keep the cause visible.
                 Log.w("droiduin", "uncaught exception on the main thread, handed to "
@@ -432,6 +435,7 @@ public final class Launcher {
                     return;
                 }
                 mCrashing = true;
+                droiduin.explore.Explorer.crashed(e);
                 Log.e("AndroidRuntime", "FATAL EXCEPTION: " + t.getName() + "\nProcess: "
                         + android.os.Process.myProcessName() + ", PID: "
                         + android.os.Process.myPid(), e);
@@ -503,7 +507,7 @@ public final class Launcher {
         droiduin.display.Window window = headless ? null
                 : droiduin.display.Window.open(title(label, packageName, resources),
                         packageName, resources.get());
-        if (window == null && System.getProperty("droiduin.snapshot") != null) {
+        if (window == null) {
             window = droiduin.display.Window.headless(resources.get());
         }
         ContextImpl appContext =
@@ -556,6 +560,9 @@ public final class Launcher {
                 mainLooper, resources, app, window, task, info, intent, null, -1);
         task.start(launcher);
         startLaunches(packageName, task, mainLooper);
+        if (droiduin.explore.Explorer.ENABLED) {
+            droiduin.explore.Explorer.start(mainLooper);
+        }
         if (launcher.isResumed()) {
             Log.i(TAG, new StringBuilder("Resumed ")
                     .append(launcher.mComponent.flattenToShortString()).append(" in ")

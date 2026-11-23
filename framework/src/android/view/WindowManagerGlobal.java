@@ -343,6 +343,21 @@ public final class WindowManagerGlobal {
         return null;
     }
 
+    /**
+     * The topmost window that takes touches (not a toast, not {@code FLAG_NOT_TOUCHABLE}, not
+     * being removed); null when there is none.
+     */
+    public ViewRoot topTouchable() {
+        for (int i = mWindows.size() - 1; i >= 0; i--) {
+            Record r = mWindows.get(i);
+            if (!r.removing && r.params.type != WindowManager.LayoutParams.TYPE_TOAST
+                    && (r.params.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0) {
+                return r.root;
+            }
+        }
+        return null;
+    }
+
     /** Where a key the compositor delivered to {@code received} goes. */
     public ViewRoot keyTarget(ViewRoot received) {
         if (recordOf(received) == null) {
