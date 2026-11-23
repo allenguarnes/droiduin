@@ -1,0 +1,396 @@
+//! The hub's visual system, shared by every page: the scrolling [`Page`] with its title, a
+//! [`section`] (heading and a short description), a [`Card`] of setting [`Row`]s, the
+//! [`segmented`] choice, and the [`AppIcon`]. Pages build from these instead of styling their
+//! own, so spacing, type sizes and colors (all from the theme) match across pages and themes.
+//!
+//! The rules:
+//! - type: page title `text_2xl` semibold; section heading `text_base` semibold; row label
+//!   `text_sm` medium; descriptions `text_sm` in the muted color;
+//! - spacing: pages are a column at most [`CONTENT_WIDTH`] wide, padded 32 px on the sides;
+//!   32 px between sections, 12 px between a section's heading and its card; rows are padded
+//!   16 px across and 12 px down, with a divider between them;
+//! - a row is a label with an optional description on the left and its control on the
+//!   right edge; when the window is too narrow for both, the control wraps under the label.
+
+use gpui::{
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, Pixels,
+    RenderOnce, SharedString, Styled as _, Window, div, img, prelude::FluentBuilder as _, px,
+};
+use gpui_component::{
+    ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _,
+    button::{Button, ButtonGroup, ButtonVariants as _},
+    h_flex,
+    scroll::ScrollableElement as _,
+    v_flex,
+};
+
+use crate::paths;
+
+/// The widest a page's content gets; wider windows leave the rest empty, so lines stay
+/// readable.
+const CONTENT_WIDTH: Pixels = px(760.);
+
+/// A page: a scrolling column with the page's title (and optionally an icon, a tag, a
+/// description, an action on the right and a back button above), then its sections.
+#[derive(IntoElement)]
+pub struct Page {
+    id: ElementId,
+    title: SharedString,
+    description: Option<SharedString>,
+    icon: Option<AnyElement>,
+    tag: Option<AnyElement>,
+    action: Option<AnyElement>,
+    back: Option<AnyElement>,
+    children: Vec<AnyElement>,
+}
+
+impl Page {
+    /// `id` keeps each page's scroll position its own.
+    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Page {
+        Page {
+            id: id.into(),
+            title: title.into(),
+            description: None,
+            icon: None,
+            tag: None,
+            action: None,
+            back: None,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn description(mut self, description: impl Into<SharedString>) -> Page {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// An image before the title (an app's icon).
+    pub fn icon(mut self, icon: impl IntoElement) -> Page {
+        self.icon = Some(icon.into_any_element());
+        self
+    }
+
+    /// A tag after the title.
+    pub fn tag(mut self, tag: impl IntoElement) -> Page {
+        self.tag = Some(tag.into_any_element());
+        self
+    }
+
+    /// The page's main action, at the title's right.
+    pub fn action(mut self, action: impl IntoElement) -> Page {
+        self.action = Some(action.into_any_element());
+        self
+    }
+
+    /// A button back to the page this one was opened from, above the title.
+    pub fn back(mut self, back: impl IntoElement) -> Page {
+        self.back = Some(back.into_any_element());
+        self
+    }
+}
+
+impl ParentElement for Page {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Page {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let header = h_flex()
+            .gap_4()
+            .flex_wrap()
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(240.))
+                    .gap_4()
+                    .children(self.icon)
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_2xl()
+                                            .font_semibold()
+                                            .child(self.title),
+                                    )
+                                    .children(self.tag),
+                            )
+                            .when_some(self.description, |d, text| d.child(muted(text, cx))),
+                    ),
+            )
+            .children(self.action);
+        div()
+            .id(self.id)
+            .size_full()
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(CONTENT_WIDTH)
+                    .mx_auto()
+                    .px_8()
+                    .pt_6()
+                    .pb_10()
+                    .gap_8()
+                    .child(
+                        v_flex()
+                            .gap_3()
+                            .children(self.back.map(|b| h_flex().child(b)))
+                            .child(header),
+                    )
+                    .children(self.children),
+            )
+            .overflow_y_scrollbar()
+    }
+}
+
+/// Text in the muted color at the description size.
+pub fn muted(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
+    div()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+}
+
+/// A section: its heading and short description; its content (usually a [`Card`]) goes in
+/// as children.
+pub fn section(
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    cx: &App,
+) -> gpui::Div {
+    v_flex().gap_3().child(
+        v_flex()
+            .gap_1()
+            .child(div().text_base().font_semibold().child(title.into()))
+            .child(muted(description, cx)),
+    )
+}
+
+/// A bordered list of rows, with a divider between them and an optional header (a title
+/// and a note, on a tinted strip).
+#[derive(IntoElement, Default)]
+pub struct Card {
+    header: Option<(SharedString, Option<SharedString>)>,
+    children: Vec<AnyElement>,
+}
+
+impl Card {
+    pub fn new() -> Card {
+        Card::default()
+    }
+
+    pub fn header(mut self, title: impl Into<SharedString>, note: Option<SharedString>) -> Card {
+        self.header = Some((title.into(), note));
+        self
+    }
+}
+
+impl ParentElement for Card {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Card {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let border = cx.theme().border;
+        v_flex()
+            .w_full()
+            .border_1()
+            .border_color(border)
+            .rounded(cx.theme().radius_lg)
+            .bg(cx.theme().background)
+            .overflow_hidden()
+            .when_some(self.header, |d, (title, note)| {
+                d.child(
+                    v_flex()
+                        .px_4()
+                        .py_3()
+                        .gap_0p5()
+                        .bg(cx.theme().secondary.opacity(0.5))
+                        .border_b_1()
+                        .border_color(border)
+                        .child(div().text_sm().font_semibold().child(title))
+                        .when_some(note, |d, n| d.child(muted(n, cx))),
+                )
+            })
+            .children(self.children.into_iter().enumerate().map(|(i, child)| {
+                div()
+                    .when(i > 0, |d| d.border_t_1().border_color(border))
+                    .child(child)
+            }))
+    }
+}
+
+/// Content padded like a row, for a card's part that is not a setting (a group of radio
+/// buttons, a note).
+pub fn block(content: impl IntoElement) -> gpui::Div {
+    div().px_4().py_3().child(content)
+}
+
+/// A setting row: an optional leading image, a label with an optional description, and
+/// the control on the right; optionally content under it all (a preview).
+#[derive(IntoElement)]
+pub struct Row {
+    label: SharedString,
+    description: Option<SharedString>,
+    leading: Option<AnyElement>,
+    control: Option<AnyElement>,
+    below: Option<AnyElement>,
+}
+
+impl Row {
+    pub fn new(label: impl Into<SharedString>) -> Row {
+        Row {
+            label: label.into(),
+            description: None,
+            leading: None,
+            control: None,
+            below: None,
+        }
+    }
+
+    pub fn description(mut self, description: impl Into<SharedString>) -> Row {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn description_opt(mut self, description: Option<impl Into<SharedString>>) -> Row {
+        self.description = description.map(Into::into);
+        self
+    }
+
+    pub fn leading(mut self, leading: impl IntoElement) -> Row {
+        self.leading = Some(leading.into_any_element());
+        self
+    }
+
+    pub fn control(mut self, control: impl IntoElement) -> Row {
+        self.control = Some(control.into_any_element());
+        self
+    }
+
+    pub fn below(mut self, below: impl IntoElement) -> Row {
+        self.below = Some(below.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for Row {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        v_flex()
+            .px_4()
+            .py_3()
+            .gap_3()
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_x_6()
+                    .gap_y_2()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w(px(220.))
+                            .gap_3()
+                            .children(self.leading)
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(div().text_sm().font_medium().child(self.label))
+                                    .when_some(self.description, |d, text| {
+                                        d.child(muted(text, cx))
+                                    }),
+                            ),
+                    )
+                    .when_some(self.control, |d, control| {
+                        d.child(h_flex().ml_auto().flex_shrink_0().gap_2().child(control))
+                    }),
+            )
+            .children(self.below)
+    }
+}
+
+/// A segmented choice: one button per option, the selected one in the accent color and the
+/// others outlined. `on_click` gets the clicked option's index.
+pub fn segmented(
+    id: impl Into<ElementId>,
+    options: impl IntoIterator<Item = (&'static str, &'static str)>,
+    selected: Option<usize>,
+    on_click: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> ButtonGroup {
+    ButtonGroup::new(id)
+        .small()
+        .children(options.into_iter().enumerate().map(|(i, (key, label))| {
+            let on = selected == Some(i);
+            let button = Button::new(key).label(label).selected(on);
+            if on {
+                button.primary()
+            } else {
+                button.outline()
+            }
+        }))
+        .on_click(move |clicked: &Vec<usize>, window, cx| {
+            if let Some(&i) = clicked.first() {
+                on_click(i, window, cx);
+            }
+        })
+}
+
+/// An installed app's icon at `size` px, or, when it has none (an add-on), its label's
+/// first letter on a tinted square.
+#[derive(IntoElement)]
+pub struct AppIcon {
+    package: String,
+    label: String,
+    size: f32,
+}
+
+impl AppIcon {
+    pub fn new(package: &str, label: &str, size: f32) -> AppIcon {
+        AppIcon {
+            package: package.to_owned(),
+            label: label.to_owned(),
+            size,
+        }
+    }
+}
+
+impl RenderOnce for AppIcon {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let size = px(self.size);
+        let path = paths::icon(&self.package, self.size, window.scale_factor());
+        if path.is_file() {
+            return img(path).size(size).flex_shrink_0().into_any_element();
+        }
+        let initial = self
+            .label
+            .chars()
+            .next()
+            .map_or_else(String::new, |c| c.to_uppercase().collect());
+        div()
+            .size(size)
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(size * 0.25)
+            .bg(cx.theme().secondary)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_color(cx.theme().muted_foreground)
+            .font_semibold()
+            .text_size(size * 0.45)
+            .child(initial)
+            .into_any_element()
+    }
+}
