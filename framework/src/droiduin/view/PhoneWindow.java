@@ -510,7 +510,14 @@ public final class PhoneWindow extends Window {
     @Override
     public void setBackgroundDrawable(android.graphics.drawable.Drawable drawable) {
         installDecor();
+        // As AOSP DecorView.setWindowBackground: the decor's padding is the background's, so
+        // a transparent background drops a dialog theme's inset (Compose dialogs and sheets).
+        android.graphics.Rect padding = new android.graphics.Rect();
+        if (drawable == null || !drawable.getPadding(padding)) {
+            padding.setEmpty();
+        }
         mDecor.setBackground(drawable);
+        mDecor.setPadding(padding.left, padding.top, padding.right, padding.bottom);
     }
 
     @Override
