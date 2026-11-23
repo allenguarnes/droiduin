@@ -40,6 +40,17 @@ sh tests/compat/survey.sh org.example.app  # just one
 
 It writes `target/compat/report.md`: whether each app starts and draws, plus a scan of each app's translated code for calls into members that still throw `NotImplemented`. Members that many apps call are the best places to start. To cover a new app, add it to `tests/compat/apps.tsv`.
 
+To find crashes that only happen when you use an app, run the **UI explorer**. It runs each survey app headless, taps every control it can reach, and records each crash with the steps that cause it (about 6 minutes for all apps, 4 at a time):
+
+```sh
+sh tests/compat/explore.sh                             # every app; report in target/compat/explore/report.md
+sh tests/compat/explore.sh org.example.app             # just one
+sh tests/compat/explore.sh --replay org.example.app 3  # rerun crash 3 after a fix, in about a second
+sh tests/compat/explore.sh --confirm org.example.app 3 # the same with real Wayland input in a headless cage
+```
+
+The report ranks crash causes by how many apps they affect.
+
 Other good areas:
 
 - **Desktop integration**: anything where an app should behave like a native Linux app and doesn't (portals, file pickers, notifications, window behavior).
@@ -139,6 +150,7 @@ sh tests/gate.sh [--corpus]                  # everything: lints, all tests, fra
 - **Translator semantics** go in `tests/translate/cases/`, not in new Rust end-to-end tests.
 - **End-to-end tests** build small test APKs from `tests/apks/<app>/` and run them headless. Tests that need real pointer and keyboard input, or pixels, run the app inside a headless `cage` driven by `tools/wl-inject` (see `tests/framework/input.sh`).
 - **Compatibility survey** (`tests/compat/survey.sh`): runs a list of real F-Droid apps and classifies each one. It measures and never fails, so it isn't part of the gate.
+- **UI explorer** (`tests/compat/explore.sh`): taps through the same apps and ranks the crashes it finds. Like the survey, it isn't part of the gate; `tests/framework/explore.sh` checks the explorer itself.
 - **Fixtures** are small (under 100 KB) and checked in with a script that regenerates them. Large generated inputs are built under `target/`.
 - **Update tests with behavior.** When behavior changes, update or delete its tests in the same commit. Delete duplicate tests and tests that only pin implementation details.
 
