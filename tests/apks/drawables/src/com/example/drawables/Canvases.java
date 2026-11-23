@@ -36,6 +36,7 @@ final class Canvases {
         canvasBatch();
         longColors();
         pathOp();
+        pathShapes();
         colorMatrix();
     }
 
@@ -282,6 +283,62 @@ final class Canvases {
                 + " linear=" + String.format(java.util.Locale.ROOT, "%.4f", lin[0])
                 + " paint=" + paint + " shadow=" + shadow + " cleared="
                 + p.getShadowLayerRadius());
+    }
+
+    /**
+     * Path.isConvex (a rect, a concave L, two contours), a gradient of long colors (as their
+     * sRGB values) and text drawn along a vertical path (its glyphs turned to the right of it,
+     * none on the left).
+     */
+    private static void pathShapes() {
+        Path rect = new Path();
+        rect.addRect(0, 0, 10, 10, Path.Direction.CW);
+        Path l = new Path();
+        l.moveTo(0, 0);
+        l.lineTo(10, 0);
+        l.lineTo(10, 5);
+        l.lineTo(5, 5);
+        l.lineTo(5, 10);
+        l.lineTo(0, 10);
+        l.close();
+        Path two = new Path(rect);
+        two.addRect(20, 0, 30, 10, Path.Direction.CW);
+        Bitmap bm = Bitmap.createBitmap(40, 120, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bm);
+        Paint p = new Paint();
+        p.setShader(new android.graphics.LinearGradient(0, 0, 40, 0,
+                new long[] {android.graphics.Color.pack(0xffff0000),
+                        android.graphics.Color.pack(0xff0000ff)}, null,
+                android.graphics.Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, 40, 4, p);
+        String gradient = Integer.toHexString(bm.getPixel(0, 2)) + ","
+                + Integer.toHexString(bm.getPixel(39, 2));
+        Paint text = new Paint();
+        text.setColor(0xff000000);
+        text.setTextSize(16);
+        Path down = new Path();
+        down.moveTo(20, 10);
+        down.lineTo(20, 110);
+        c.drawTextOnPath("IIII", down, 0, 0, text);
+        boolean along = false;
+        boolean beside = false;
+        for (int y = 10; y < 110; y++) {
+            along |= ink(bm, 18, 34, y);
+            beside |= ink(bm, 0, 14, y);
+        }
+        Log.d(TAG, "pathShapes convex=" + rect.isConvex() + "," + l.isConvex() + ","
+                + two.isConvex() + " longGradient=" + gradient + " textOnPath=" + along + ","
+                + beside + "," + text.getTextAlign());
+    }
+
+    /** Whether any pixel of row {@code y} in [{@code x0}, {@code x1}) has ink. */
+    private static boolean ink(Bitmap bm, int x0, int x1, int y) {
+        for (int x = x0; x < x1; x++) {
+            if (bm.getPixel(x, y) != 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Path.op bounds and a drawn difference. */

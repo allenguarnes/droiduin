@@ -90,6 +90,13 @@ pub(in super::super) fn read_two_paths(buf: &[u8]) -> Option<(Path, Path)> {
     (rd.pos == buf.len()).then_some((a, b))
 }
 
+/// Decodes one path record (`Path.write`), as `Path.isConvex` sends it.
+pub(in super::super) fn read_one_path(buf: &[u8]) -> Option<Path> {
+    let mut rd = Reader { buf, pos: 0 };
+    let path = read_path(&mut rd).ok()?;
+    (rd.pos == buf.len()).then_some(path)
+}
+
 /// Decodes a path record (`Path.write`).
 pub(super) fn read_path(rd: &mut Reader) -> R<Path> {
     let fill = pick(

@@ -51,8 +51,8 @@ use paint::{
     BLEND_MODES, STRIKE_THRU_TEXT_FLAG, Slot, UNDERLINE_TEXT_FLAG, read_color_filter, read_effect,
     sampling,
 };
-pub(super) use reader::read_two_paths;
 use reader::{Bad, R, Reader, pick, read_path};
+pub(super) use reader::{read_one_path, read_two_paths};
 
 /// Paint slots a list may use (`DisplayList.PAINT_SLOTS`).
 const SLOTS: usize = 16;

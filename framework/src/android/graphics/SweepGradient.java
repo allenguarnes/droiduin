@@ -27,11 +27,12 @@ public class SweepGradient extends Shader {
                 mPositions);
     }
 
-    // Not implemented yet.
-    public SweepGradient(float p0, float p1, long[] p2, float[] p3) {
-        throw new droiduin.NotImplemented("android.graphics.SweepGradient#<init>(float,float,long[],float[])");
+    /** Long colors are drawn as their sRGB values ({@link Shader#toArgb}). */
+    public SweepGradient(float cx, float cy, long[] colors, float[] positions) {
+        this(cx, cy, toArgb(colors), positions);
     }
-    public SweepGradient(float p0, float p1, long p2, long p3) {
-        throw new droiduin.NotImplemented("android.graphics.SweepGradient#<init>(float,float,long,long)");
+
+    public SweepGradient(float cx, float cy, long color0, long color1) {
+        this(cx, cy, toArgb(new long[] {color0, color1}), null);
     }
 }

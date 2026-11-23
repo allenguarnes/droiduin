@@ -30,14 +30,17 @@ public class RadialGradient extends Shader {
                 mPositions);
     }
 
-    // Not implemented yet.
-    public RadialGradient(float p0, float p1, float p2, long[] p3, float[] p4, android.graphics.Shader.TileMode p5) {
-        throw new droiduin.NotImplemented("android.graphics.RadialGradient#<init>(float,float,float,long[],float[],android.graphics.Shader.TileMode)");
+    /** Long colors are drawn as their sRGB values ({@link Shader#toArgb}). */
+    public RadialGradient(float centerX, float centerY, float radius, long[] colors, float[] positions, TileMode tile) {
+        this(centerX, centerY, radius, toArgb(colors), positions, tile);
     }
+
+    public RadialGradient(float centerX, float centerY, float radius, long color0, long color1, TileMode tile) {
+        this(centerX, centerY, radius, toArgb(new long[] {color0, color1}), null, tile);
+    }
+
+    // Not implemented yet.
     public RadialGradient(float p0, float p1, float p2, float p3, float p4, float p5, long[] p6, float[] p7, android.graphics.Shader.TileMode p8) {
         throw new droiduin.NotImplemented("android.graphics.RadialGradient#<init>(float,float,float,float,float,float,long[],float[],android.graphics.Shader.TileMode)");
-    }
-    public RadialGradient(float p0, float p1, float p2, long p3, long p4, android.graphics.Shader.TileMode p5) {
-        throw new droiduin.NotImplemented("android.graphics.RadialGradient#<init>(float,float,float,long,long,android.graphics.Shader.TileMode)");
     }
 }
