@@ -7,13 +7,12 @@
 use std::fs;
 
 use gpui::{
-    App, Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
-    img,
+    App, Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
+    prelude::FluentBuilder as _,
 };
 use gpui_component::{
-    ActiveTheme as _, IconName, Selectable as _, Sizable as _, StyledExt as _,
-    button::{Button, ButtonGroup, ButtonVariants as _},
-    label::Label,
+    IconName, Selectable as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
     v_flex,
 };
 use prefix::{
@@ -24,16 +23,13 @@ use prefix::{
 
 use crate::{
     paths,
-    preferences::{page, section},
-    privacy,
+    ui::{self, AppIcon, Card, Page, Row},
 };
 
 /// The schemes `package`'s desktop entry claims; none without an entry.
 fn schemes(package: &str) -> Vec<String> {
-    let entry = paths::data_home()
-        .join("applications")
-        .join(desktop_id(package));
-    fs::read_to_string(entry).map_or_else(|_| Vec::new(), |t| mimeapps::entry_schemes(&t))
+    fs::read_to_string(paths::desktop_entry(package))
+        .map_or_else(|_| Vec::new(), |t| mimeapps::entry_schemes(&t))
 }
 
 /// Who opens `scheme` links: the default's desktop file id and name (an installed app's
@@ -62,10 +58,9 @@ fn opened_by(opener: &Option<(String, String)>, package: Option<&str>) -> String
 
 /// "Default" (selected) when `package` opens `scheme` links, else "Make default", which
 /// makes it the desktop's default.
-fn make_default(scheme: &str, package: &str, is_default: bool) -> ButtonGroup {
-    let key = format!("link-{scheme}-{package}");
-    let button = Button::new(SharedString::from(key.clone())).small();
-    let button = match is_default {
+fn make_default(scheme: &str, package: &str, is_default: bool) -> Button {
+    let button = Button::new(SharedString::from(format!("link-{scheme}-{package}"))).small();
+    match is_default {
         true => button
             .label("Default")
             .icon(IconName::Check)
@@ -89,8 +84,7 @@ fn make_default(scheme: &str, package: &str, is_default: bool) -> ButtonGroup {
                     window.refresh();
                 })
         }
-    };
-    ButtonGroup::new(SharedString::from(format!("{key}-group"))).child(button)
+    }
 }
 
 /// `package`'s link schemes on its page, each with the desktop's default for it; nothing
@@ -106,27 +100,18 @@ pub fn app_links(package: &str, packages: &[Package], cx: &App) -> Option<impl I
         let is_default = opener
             .as_ref()
             .is_some_and(|(id, _)| *id == desktop_id(package));
-        privacy::permission_row(
-            None,
-            format!("{scheme}: links"),
-            Some(opened_by(&opener, Some(package))),
-            make_default(scheme, package, is_default),
-            cx,
-        )
+        Row::new(format!("{scheme}: links"))
+            .description(opened_by(&opener, Some(package)))
+            .control(make_default(scheme, package, is_default))
     });
     Some(
-        v_flex()
-            .pt_2()
-            .child(Label::new("Links").text_sm().font_semibold())
-            .child(
-                Label::new(
-                    "Links this app can open, from other apps and your desktop. The default \
-                     opens them when you click one.",
-                )
-                .text_sm()
-                .text_color(cx.theme().muted_foreground),
-            )
-            .children(rows),
+        ui::section(
+            "Links",
+            "Links this app can open, from other apps and your desktop. The default opens them \
+             when you click one.",
+            cx,
+        )
+        .child(Card::new().children(rows)),
     )
 }
 
@@ -164,12 +149,12 @@ fn shared(
 }
 
 impl Render for LinksPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Read on each render (renders follow clicks and page switches), like the Privacy
         // page's package list.
         let packages = prefix::packages::read(&self.prefix.packages_list()).unwrap_or_default();
         let dirs = Dirs::from_env();
-        let cards = shared(&packages, schemes)
+        let cards: Vec<_> = shared(&packages, schemes)
             .into_iter()
             .map(|(scheme, apps)| {
                 let opener = opener(&dirs, &scheme, &packages);
@@ -177,51 +162,30 @@ impl Render for LinksPage {
                     let is_default = opener
                         .as_ref()
                         .is_some_and(|(id, _)| *id == desktop_id(&p.name));
-                    privacy::permission_row(
-                        Some(img(paths::icon(&p.name, 28., window.scale_factor()))),
-                        p.label.clone(),
-                        None,
-                        make_default(&scheme, &p.name, is_default),
-                        cx,
-                    )
+                    Row::new(p.label.clone())
+                        .leading(AppIcon::new(&p.name, &p.label, 32.))
+                        .control(make_default(&scheme, &p.name, is_default))
                 });
-                v_flex()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .rounded(cx.theme().radius)
-                    .overflow_hidden()
-                    .child(
-                        v_flex()
-                            .px_3()
-                            .py_2()
-                            .bg(cx.theme().secondary)
-                            .child(div().font_semibold().child(format!("{scheme}: links")))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(opened_by(&opener, None)),
-                            ),
+                Card::new()
+                    .header(
+                        format!("{scheme}: links"),
+                        Some(opened_by(&opener, None).into()),
                     )
                     .children(rows)
-            });
-        let cards: Vec<_> = cards.collect();
+            })
+            .collect();
         let empty = cards.is_empty();
-        page().child(
-            section(
-                "Links between apps",
+        Page::new("links-page", "Links")
+            .description(
                 "Kinds of links that more than one installed app can open, and which one your \
-                 desktop opens them with. Each app's own links are under its permissions on \
-                 the Apps page.",
-                cx,
+                 desktop opens them with. Each app's own links are on its page in Apps.",
             )
-            .child(v_flex().gap_3().children(cards))
-            .children(empty.then(|| {
-                Label::new("No two apps open the same kind of link.")
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-            })),
-        )
+            .child(v_flex().gap_4().children(cards).when(empty, |d| {
+                d.child(Card::new().child(ui::block(ui::muted(
+                    "No two apps open the same kind of link.",
+                    cx,
+                ))))
+            }))
     }
 }
 

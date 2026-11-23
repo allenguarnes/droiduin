@@ -9,8 +9,7 @@
 //! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
 //! with "Install APK…" (for "open with" and headless tests, where the portal file chooser
 //! is unavailable). `--page apps|app:<package>|privacy|links|preferences|developer|components|about`
-//! opens that page
-//! (`app:<package>`: Apps, filtered to the package, its permissions open); apps' Android settings intents
+//! opens that page (`app:<package>`: the app's own page under Apps); apps' Android settings intents
 //! (`Settings.ACTION_*`) arrive this way. `--install` without an APK (the desktop entry's
 //! `--install %f` launched from the menu) opens the hub.
 //!
@@ -31,6 +30,7 @@ mod preferences;
 mod prefs;
 mod privacy;
 mod sandbox;
+mod ui;
 
 use std::{ffi::OsString, path::PathBuf};
 
@@ -115,7 +115,7 @@ struct Hub {
 
 impl Hub {
     /// What a command line asks for: install an APK, then show a page (and an app).
-    fn apply(&mut self, args: Args, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply(&mut self, args: Args, cx: &mut Context<Self>) {
         if let Some(apk) = &args.install {
             self.apps.update(cx, |p, cx| p.install_apk(apk, cx));
         }
@@ -123,8 +123,7 @@ impl Hub {
             return;
         };
         if let Some(package) = package {
-            self.apps
-                .update(cx, |p, cx| p.show_package(&package, window, cx));
+            self.apps.update(cx, |p, cx| p.show_package(&package, cx));
         }
         if self.page != page {
             eprintln!("hub: page {}", page.title());
@@ -141,6 +140,11 @@ impl Render for Hub {
                 .icon(page.icon())
                 .active(self.page == page)
                 .on_click(cx.listener(move |hub, _, window, cx| {
+                    // Apps again, from an app's page: back to the list.
+                    if hub.page == page && page == Page::Apps {
+                        hub.apps.update(cx, |p, cx| p.show_list(cx));
+                        draw_now(window, cx);
+                    }
                     if hub.page != page {
                         eprintln!("hub: page {}", page.title());
                         hub.page = page;
@@ -363,7 +367,7 @@ fn main() {
                 cx.spawn_in(window, async move |hub: gpui::WeakEntity<Hub>, cx| {
                     while let Ok(args) = later.recv().await {
                         _ = hub.update_in(cx, |hub, window, cx| {
-                            hub.apply(args, window, cx);
+                            hub.apply(args, cx);
                             window.activate_window();
                         });
                     }
@@ -382,7 +386,7 @@ fn main() {
                 }
             });
             let first = std::mem::take(&mut *pending.borrow_mut());
-            hub.update(cx, |hub, cx| hub.apply(first, window, cx));
+            hub.update(cx, |hub, cx| hub.apply(first, cx));
             window.on_next_frame(move |_, _| {
                 eprintln!("hub: first frame after {:?}", started.elapsed());
             });

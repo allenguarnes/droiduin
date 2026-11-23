@@ -7,19 +7,19 @@ use gpui::{
     Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::{
-    ActiveTheme as _, StyledExt as _,
+    ActiveTheme as _, Sizable as _,
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     h_flex,
-    label::Label,
-    radio::{Radio, RadioGroup},
-    scroll::{Scrollable, ScrollableElement as _},
     slider::{Slider, SliderEvent, SliderState},
     switch::Switch,
     v_flex,
 };
 use settings::{Effective, NightMode, Pref, Renderer, Store};
 
-use crate::prefs::Prefs;
+use crate::{
+    prefs::Prefs,
+    ui::{self, Card, Page, Row},
+};
 
 /// Fallback accent for the picker when neither the store nor the host has one.
 const DEFAULT_ACCENT: u32 = 0x4285f4;
@@ -32,36 +32,6 @@ fn rgb24(color: Hsla) -> u32 {
     let c = Rgba::from(color);
     let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u32;
     byte(c.r) << 16 | byte(c.g) << 8 | byte(c.b)
-}
-
-/// A titled block of controls.
-pub(crate) fn section(
-    title: &str,
-    detail: impl Into<gpui::SharedString>,
-    cx: &gpui::App,
-) -> gpui::Div {
-    v_flex()
-        .gap_2()
-        .pb_4()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .child(div().font_semibold().child(title.to_owned()))
-        .child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(detail.into()),
-        )
-}
-
-pub(crate) fn page() -> Scrollable<gpui::Stateful<gpui::Div>> {
-    use gpui::InteractiveElement as _;
-    v_flex()
-        .id("page")
-        .size_full()
-        .p_6()
-        .gap_4()
-        .overflow_y_scrollbar()
 }
 
 /// A slider writing a `Pref<f32>`-like value to the store on release.
@@ -90,12 +60,35 @@ fn slider<T: 'static>(
     (state, sub)
 }
 
-/// The night mode radio buttons, in order.
-const NIGHT_OPTIONS: [(Pref<NightMode>, &str); 3] = [
-    (Pref::FollowHost, "Match desktop"),
-    (Pref::Set(NightMode::Light), "Light"),
-    (Pref::Set(NightMode::Dark), "Dark"),
+/// The night mode choices, in order: value, id, label.
+const NIGHT_OPTIONS: [(Pref<NightMode>, &str, &str); 3] = [
+    (Pref::FollowHost, "night-follow", "Match desktop"),
+    (Pref::Set(NightMode::Light), "night-light", "Light"),
+    (Pref::Set(NightMode::Dark), "night-dark", "Dark"),
 ];
+
+/// How wide a slider in a row is.
+const SLIDER_WIDTH: f32 = 200.;
+
+/// A slider in a row, with its value after it.
+fn slider_control(state: &Entity<SliderState>, label: &'static str, value: String) -> gpui::Div {
+    h_flex()
+        .gap_3()
+        .child(
+            Slider::new(state)
+                .accessibility_label(label)
+                .w(px(SLIDER_WIDTH)),
+        )
+        .child(div().w(px(44.)).text_sm().child(value))
+}
+
+/// A "Match desktop" switch.
+fn follow_switch(id: &'static str, label: &'static str, on: bool) -> Switch {
+    Switch::new(id)
+        .label("Match desktop")
+        .accessibility_label(format!("{label}: match desktop"))
+        .checked(on)
+}
 
 /// How a page shows a desktop setting the host doesn't report.
 const NOT_DETECTED: &str = "not detected";
@@ -156,105 +149,118 @@ impl Render for AppearancePage {
             Some(NightMode::Light) => "light",
             None => NOT_DETECTED,
         };
-        let palette = eff.palette();
+        let palette = match eff.palette() {
+            Some(palette) => v_flex()
+                .w_full()
+                .border_1()
+                .border_color(cx.theme().border)
+                .rounded(cx.theme().radius)
+                .overflow_hidden()
+                .children(palette.colors.iter().map(|tones| {
+                    h_flex().w_full().children(
+                        tones
+                            .iter()
+                            .map(|&argb| div().h(px(16.)).flex_1().bg(hsla(argb & 0xff_ffff))),
+                    )
+                }))
+                .into_any_element(),
+            None => ui::muted("No accent color: apps use their own default colors.", cx)
+                .into_any_element(),
+        };
+        let this = cx.entity();
+        let theme = ui::segmented(
+            "night",
+            NIGHT_OPTIONS.map(|(_, id, l)| (id, l)),
+            NIGHT_OPTIONS.iter().position(|(v, ..)| *v == night),
+            move |i, _, cx| {
+                let v = NIGHT_OPTIONS[i].0;
+                this.update(cx, |this, cx| this.edit(cx, |s| s.set_night_mode(v)));
+            },
+        );
 
-        page()
+        Page::new("appearance-page", "Appearance")
+            .description("How apps look. Each setting can follow your desktop's.")
             .child(
-                section(
-                    "Theme",
-                    format!("Light or dark look for apps. Your desktop: {host_night}."),
-                    cx,
-                )
-                .child(
-                    RadioGroup::horizontal("night")
-                        .children(NIGHT_OPTIONS.map(|(_, l)| Radio::new(l).label(l)))
-                        .selected_index(NIGHT_OPTIONS.iter().position(|(v, _)| *v == night))
-                        .on_click(cx.listener(|this, i: &usize, _, cx| {
-                            let v = NIGHT_OPTIONS[*i].0;
-                            this.edit(cx, |s| s.set_night_mode(v));
-                        })),
-                ),
-            )
-            .child(
-                section(
-                    "Accent color",
-                    format!(
-                        "Apps that use dynamic colors (Material You) build their colors from it. \
-                         Your desktop: {}.",
-                        host.accent
-                            .map_or(NOT_DETECTED.into(), |a| format!("#{a:06x}"))
+                Card::new()
+                    .child(
+                        Row::new("Theme")
+                            .description(format!(
+                                "Light or dark look for apps. Your desktop: {host_night}."
+                            ))
+                            .control(theme),
+                    )
+                    .child(
+                        Row::new("Accent color")
+                            .description(format!(
+                                "Apps that use dynamic colors (Material You) build their colors \
+                                 from it. Your desktop: {}.",
+                                host.accent
+                                    .map_or(NOT_DETECTED.into(), |a| format!("#{a:06x}"))
+                            ))
+                            .control(
+                                h_flex()
+                                    .gap_4()
+                                    .when(!accent_follow, |d| {
+                                        d.child(ColorPicker::new(&self.accent).small())
+                                    })
+                                    .child(
+                                        follow_switch(
+                                            "accent-follow",
+                                            "Accent color",
+                                            accent_follow,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, on: &bool, _, cx| {
+                                                let v = if *on {
+                                                    Pref::FollowHost
+                                                } else {
+                                                    Pref::Set(rgb24(
+                                                        this.accent
+                                                            .read(cx)
+                                                            .value()
+                                                            .unwrap_or(hsla(DEFAULT_ACCENT)),
+                                                    ))
+                                                };
+                                                this.edit(cx, |s| s.set_accent(v));
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .below(palette),
+                    )
+                    .child(
+                        Row::new("Font size")
+                            .description(format!(
+                                "Size of text in apps: {:.2}×. Your desktop: {}.",
+                                eff.font_scale,
+                                host.font_scale
+                                    .map_or(NOT_DETECTED.into(), |s| format!("{s:.2}×"))
+                            ))
+                            .control(
+                                h_flex()
+                                    .gap_4()
+                                    .when(!font_follow, |d| {
+                                        d.child(
+                                            Slider::new(&self.font_scale)
+                                                .accessibility_label("Font size")
+                                                .w(px(SLIDER_WIDTH)),
+                                        )
+                                    })
+                                    .child(
+                                        follow_switch("font-follow", "Font size", font_follow)
+                                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                                let v = if *on {
+                                                    Pref::FollowHost
+                                                } else {
+                                                    Pref::Set(
+                                                        this.font_scale.read(cx).value().start(),
+                                                    )
+                                                };
+                                                this.edit(cx, |s| s.set_font_scale(v));
+                                            })),
+                                    ),
+                            ),
                     ),
-                    cx,
-                )
-                .child(
-                    h_flex()
-                        .gap_4()
-                        .child(
-                            Switch::new("accent-follow")
-                                .label("Match desktop")
-                                .checked(accent_follow)
-                                .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                    let v = if *on {
-                                        Pref::FollowHost
-                                    } else {
-                                        Pref::Set(rgb24(
-                                            this.accent
-                                                .read(cx)
-                                                .value()
-                                                .unwrap_or(hsla(DEFAULT_ACCENT)),
-                                        ))
-                                    };
-                                    this.edit(cx, |s| s.set_accent(v));
-                                })),
-                        )
-                        .when(!accent_follow, |d| {
-                            d.child(ColorPicker::new(&self.accent).label("Custom"))
-                        }),
-                )
-                .child(match palette {
-                    Some(palette) => {
-                        v_flex()
-                            .w_full()
-                            .gap_1()
-                            .children(palette.colors.iter().map(|tones| {
-                                h_flex().w_full().children(tones.iter().map(|&argb| {
-                                    div().h(px(20.)).flex_1().bg(hsla(argb & 0xff_ffff))
-                                }))
-                            }))
-                            .into_any_element()
-                    }
-                    None => Label::new("No accent color: apps use their own default colors.")
-                        .text_sm()
-                        .into_any_element(),
-                }),
-            )
-            .child(
-                section(
-                    "Font size",
-                    format!(
-                        "Size of text in apps: {:.2}×. Your desktop: {}.",
-                        eff.font_scale,
-                        host.font_scale
-                            .map_or(NOT_DETECTED.into(), |s| format!("{s:.2}×"))
-                    ),
-                    cx,
-                )
-                .child(
-                    Switch::new("font-follow")
-                        .label("Match desktop")
-                        .checked(font_follow)
-                        .on_click(cx.listener(|this, on: &bool, _, cx| {
-                            let v = if *on {
-                                Pref::FollowHost
-                            } else {
-                                Pref::Set(this.font_scale.read(cx).value().start())
-                            };
-                            this.edit(cx, |s| s.set_font_scale(v));
-                        })),
-                )
-                .when(!font_follow, |d| {
-                    d.child(Slider::new(&self.font_scale).w(px(320.)))
-                }),
             )
     }
 }
@@ -320,6 +326,14 @@ impl DeveloperPage {
     }
 }
 
+/// The renderer choices, in order: value, id, label.
+const RENDERERS: [(Renderer, &str, &str); 4] = [
+    (Renderer::Auto, "renderer-auto", "Auto"),
+    (Renderer::Vulkan, "renderer-vulkan", "Vulkan"),
+    (Renderer::Gl, "renderer-gl", "OpenGL"),
+    (Renderer::Raster, "renderer-raster", "Software"),
+];
+
 impl Render for DeveloperPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.prefs.read(cx);
@@ -330,48 +344,53 @@ impl Render for DeveloperPage {
             .map_or(NOT_DETECTED.into(), |s| format!("{s:.1}×"));
         let renderer = eff.renderer;
         let density = eff.density_factor;
-        let renderers = [
-            (Renderer::Auto, "Auto"),
-            (Renderer::Vulkan, "Vulkan"),
-            (Renderer::Gl, "OpenGL"),
-            (Renderer::Raster, "Software"),
-        ];
-        page()
-            .children(SCALES.iter().zip(&self.scales).map(|(scale, state)| {
-                section(
-                    scale.title,
-                    format!(
-                        "{:.1}×. 0 turns animations off. Your desktop: {host_anim}.",
-                        (scale.value)(eff)
-                    ),
-                    cx,
-                )
-                .child(Slider::new(state).w(px(320.)))
-            }))
+        let scales = SCALES.iter().zip(&self.scales).map(|(scale, state)| {
+            Row::new(scale.title).control(slider_control(
+                state,
+                scale.title,
+                format!("{:.1}×", (scale.value)(eff)),
+            ))
+        });
+        let prefs = self.prefs.clone();
+        let renderers = ui::segmented(
+            "renderer",
+            RENDERERS.map(|(_, id, l)| (id, l)),
+            RENDERERS.iter().position(|(r, ..)| *r == renderer),
+            move |i, _, cx| {
+                let r = RENDERERS[i].0;
+                prefs.update(cx, |p, cx| p.edit(cx, |s| s.set_renderer(r)));
+            },
+        );
+        Page::new("developer-page", "Developer")
+            .description("Settings for testing and debugging apps.")
             .child(
-                section(
-                    "Renderer",
-                    "How apps draw. Auto uses Vulkan when it can, then OpenGL, then software.",
+                ui::section(
+                    "Animations",
+                    format!("0 turns animations off. Your desktop: {host_anim}."),
                     cx,
                 )
-                .child(
-                    RadioGroup::horizontal("renderer")
-                        .children(renderers.map(|(_, l)| Radio::new(l).label(l)))
-                        .selected_index(renderers.iter().position(|(r, _)| *r == renderer))
-                        .on_click(cx.listener(move |this, i: &usize, _, cx| {
-                            let r = renderers[*i].0;
-                            this.prefs
-                                .update(cx, |p, cx| p.edit(cx, |s| s.set_renderer(r)));
-                        })),
-                ),
+                .child(Card::new().children(scales)),
             )
             .child(
-                section(
-                    "Display size",
-                    format!("{density:.2}×. Larger values make everything in apps bigger."),
-                    cx,
-                )
-                .child(Slider::new(&self.density).w(px(320.))),
+                ui::section("Display", "How apps draw, and how big.", cx).child(
+                    Card::new()
+                        .child(
+                            Row::new("Renderer")
+                                .description(
+                                    "Auto uses Vulkan when it can, then OpenGL, then software.",
+                                )
+                                .control(renderers),
+                        )
+                        .child(
+                            Row::new("Display size")
+                                .description("Larger values make everything in apps bigger.")
+                                .control(slider_control(
+                                    &self.density,
+                                    "Display size",
+                                    format!("{density:.2}×"),
+                                )),
+                        ),
+                ),
             )
     }
 }
@@ -412,7 +431,7 @@ mod tests {
             store.set_night_mode(pref);
             let hits = NIGHT_OPTIONS
                 .iter()
-                .filter(|(v, _)| *v == store.night_mode());
+                .filter(|(v, ..)| *v == store.night_mode());
             assert_eq!(hits.count(), 1, "{pref:?}");
         }
     }

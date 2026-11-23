@@ -2,8 +2,8 @@
 # Opt-in smoke test of droiduin-hub inside a headless cage (tools/wl-inject),
 # 1100x700, in a prefix under target/ with host settings off (DROIDUIN_HOST=none).
 #
-# Run 1: uninstalls a listed package through the confirm dialog (the CLI rewrites
-# packages.list and the hub reloads it), clicks a control right after a page
+# Run 1: opens a listed package's page and uninstalls it through the confirm dialog
+# (the CLI rewrites packages.list and the hub reloads it), clicks a control right after a page
 # switch (a click that arrives before the next frame must hit the new page),
 # turns off "follow host" for the accent color and switches night mode, checking
 # the log, the window background and settings.toml, then visits every page.
@@ -11,10 +11,10 @@
 # chooser takes once a file is picked; the portal chooser itself can't run here).
 # Run 3: `--install` without a file (the menu) opens the hub, and a second hub
 # started with an APK hands it to the running one (single instance) and exits.
-# Run 4: `--page app:com.example.hello` opens hello's permissions; its "Install
-# other apps" switch on, Remove for a folder it keeps from the file chooser and
-# Don't allow for its notifications, then on the Privacy page "Ask each time" for new requests and Tokyo as the
-# custom location reach permissions.toml.
+# Run 4: `--page app:com.example.hello` opens hello's page; its "Install other
+# apps" switch on, Don't allow for its notifications and Remove for a folder it
+# keeps from the file chooser, then on the Privacy page "Ask each time" for new
+# requests and Tokyo as the custom location reach permissions.toml.
 # Run 5: links, in a prefix of its own: two apps whose desktop entries claim
 # examplescheme:, the first the default in mimeapps.list. Make default on the
 # second's page writes it to $XDG_CONFIG_HOME/mimeapps.list, and the Links page
@@ -93,29 +93,37 @@ run_hub() {
     }
 }
 
-# Coordinates: rows are 66 px tall from y=61 (no icons in this prefix); the
-# sidebar items (Apps, Privacy, Links, Appearance, Developer, Components, About)
-# sit at y=74/110/146/182/218/254/290. The wait lets the closed dialog finish
-# fading out (it still takes clicks inside its box meanwhile); the Appearance
-# click then follows the page switch with no wait on purpose.
+# Coordinates: the sidebar items (Apps, Privacy, Links, Appearance, Developer,
+# Components, About) sit at y=74/110/146/182/218/254/290. Page content is a
+# column 696 px wide from x=329, controls at its right edge (x≈1008). The first
+# app row is centered at y=204; One (an add-on: no desktop entry in this prefix)
+# has its Uninstall… at (963,433) on its page; the dialog's "Keep app data" is
+# at (351,151), its Uninstall at (718,192). The wait lets the closed dialog
+# finish fading out (it still takes clicks inside its box meanwhile); the
+# Appearance click then follows the page switch with no wait on purpose. On
+# Appearance, the theme's Light and Dark are at (934,158) and (982,158), the
+# accent's "Match desktop" switch at (883,243).
 cat > "$root/ui.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait 300
-click 1058 94
+click 600 204
+wait-log "^hub: app page org.example.one"
+wait 500
+click 963 433
 wait 500
 click 351 151
 click 718 192
 wait-log "^hub: packages.list reloaded [(]1 apps[)]" 20000
 wait 500
 click 82 182
-click 420 98
+click 934 158
 wait-log "^hub: settings saved: .*night_mode: Light"
 wait 500
 expect-pixel 700 600 #ffffff 8
 screenshot $root/appearance.png
-click 297 214
+click 883 243
 wait-log "^hub: settings saved: .*accent: Some[(]4359668[)]"
-click 490 98
+click 982 158
 wait-log "^hub: settings saved: .*night_mode: Dark"
 wait 500
 expect-pixel 700 600 #0a0a0a 8
@@ -149,28 +157,32 @@ grep -q '^com\.example\.hello	' "$root/prefix/data/system/packages.list" || {
     echo "FAIL: hello not in packages.list" >&2
     exit 1
 }
-# Run 4: permissions. Hello's Notifications row is the first under its app row,
-# its Don't allow at (1016,158) on the right, the "Install other apps" switch below
-# it at (1044,230), the kept folder's Remove at (1018,358); on Privacy, "Ask each time" is at (287,151), Tokyo at (810,300).
+# Run 4: permissions. On hello's page, the "Install other apps" switch is at
+# (990,454), its only permission (Notifications) has Don't allow at (961,259);
+# answering it drops the "Not asked yet" note, so the kept folder's Remove is
+# clicked scrolled to the page's end, at (971,367). On Privacy, "Ask each time"
+# is at (416,239), Tokyo at (878,413).
 perms=$root/prefix/data/system/permissions.toml
 mkdir -p "$root/Kept"
 printf '\n[app."com.example.hello"]\n"%s" = "tree write 1"\n' "$root/Kept" >> "$perms"
 cat > "$root/permissions.steps" << EOF
 wait-log "^hub: first frame" 20000
-wait-log "^hub: permissions of com.example.hello"
+wait-log "^hub: app page com.example.hello"
 wait 500
-click 1044 230
+click 990 454
 wait-log "^hub: com.example.hello install packages = true"
-click 1018 358
-wait-log "^hub: com.example.hello: removed .*/Kept"
-click 1016 158
+click 961 259
 wait-log "^hub: com.example.hello notifications = deny"
+scroll 600 400 0 30
+wait 500
+click 971 367
+wait-log "^hub: com.example.hello: removed .*/Kept"
 click 82 110
 wait-log "^hub: page Privacy"
 wait 300
-click 287 151
+click 416 239
 wait-log "^hub: new requests ask"
-click 810 300
+click 878 413
 wait-log "^hub: custom location .*Tokyo"
 wait 300
 screenshot $root/privacy.png
@@ -209,9 +221,9 @@ grep -q '^com\.example\.intents	' "$root/prefix/data/system/packages.list" || {
     echo "FAIL: intents not installed through the running hub" >&2
     exit 1
 }
-# Run 5: links. On Link B's page, examplescheme's Make default is at (1010,307);
-# on the Links page, the Default button of the first app's row covers (1055,190),
-# the second's (1055,235).
+# Run 5: links. On Link B's page scrolled to its end, examplescheme's Make
+# default is at (955,378); on the Links page, the Default button of the first
+# app's row covers (1003,247), the second's (1003,304).
 links=$root/links
 mkdir -p "$links/prefix/data/system" "$links/xdg/applications" "$links/config"
 for p in A B; do
@@ -225,15 +237,17 @@ printf '[Added Associations]\ntext/plain=other.desktop;\n\n[Default Applications
     > "$links/config/mimeapps.list"
 cat > "$root/links.steps" << EOF
 wait-log "^hub: first frame" 20000
-wait-log "^hub: permissions of org.example.linkB"
+wait-log "^hub: app page org.example.linkB"
 wait 500
-click 1010 307
+scroll 600 400 0 30
+wait 500
+click 955 378
 wait-log "^hub: links: examplescheme now opened by Some..droiduin-org.example.linkB.desktop"
 click 82 146
 wait-log "^hub: page Links"
 wait 500
-expect-pixel 1055 235 #0a0a0a 8
-expect-pixel 1055 190 #ffffff 8
+expect-pixel 1003 304 #0a0a0a 8
+expect-pixel 1003 247 #ffffff 8
 screenshot $root/links.png
 EOF
 hub_env="$hub_env DROIDUIN_ROOT=$links/prefix XDG_DATA_HOME=$links/xdg XDG_CONFIG_HOME=$links/config"

@@ -1,11 +1,16 @@
 //! The Apps page: installed packages (icon, label, package, version) with a search filter,
-//! and the actions that run the `droiduin` CLI (launch, uninstall, install) or clear an
-//! app's data. The list reloads when `packages.list` changes. An app's Permissions button
-//! opens its permission groups under its row, each with its answer and the app's last real
-//! access, then its sandbox switch (`sandbox`).
+//! and each app's own page: its permission answers, special access (Install other apps,
+//! Full access, see `sandbox`), links, kept files and folders, and its data. Actions run the
+//! `droiduin` CLI (launch, uninstall, install) or clear an app's data; their progress shows
+//! in an output card. The list reloads when `packages.list` changes.
+//!
+//! A package without a desktop entry has no launcher activity (`droiduin install` writes
+//! entries for apps only): it is an add-on, such as a plugin its app installed through its
+//! `PackageInstaller` (`data/app/<pkg>/installer` names that app). Add-ons can't be launched.
 
 use std::{
     cell::Cell,
+    fs,
     io::{BufRead as _, BufReader},
     path::Path,
     process::{Command, Stdio},
@@ -14,38 +19,71 @@ use std::{
 
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, SharedString, Styled as _, Window, div, img,
-    prelude::FluentBuilder as _, px,
+    PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, IconName, Selectable as _, Sizable as _, StyledExt as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
+    WindowExt as _,
+    alert::Alert,
+    button::{Button, ButtonVariant, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
     input::{Input, InputEvent, InputState},
-    label::Label,
     scroll::ScrollableElement as _,
+    spinner::Spinner,
+    tag::Tag,
     v_flex,
 };
+use gpui_kit_assets::IconName as Lucide;
 
 use prefix::{
     Prefix,
     packages::{self, Package},
 };
 
-use crate::{documents, paths, prefs::Prefs, privacy, sandbox};
+use crate::{
+    documents, paths,
+    prefs::Prefs,
+    privacy, sandbox,
+    ui::{self, AppIcon, Card, Page, Row},
+};
+
+/// What an installed package is.
+#[derive(Debug, Clone, PartialEq)]
+enum Kind {
+    /// An app: it has a launcher activity.
+    App,
+    /// An add-on, with the label of the app that installed it, if one did.
+    AddOn(Option<String>),
+}
+
+/// How the last CLI command (or data clearing) went.
+#[derive(Clone, Copy, PartialEq)]
+enum Outcome {
+    Running,
+    Done,
+    Failed,
+}
+
+/// The output card: what ran, how it went, and the command's output when it failed.
+struct Output {
+    title: SharedString,
+    outcome: Outcome,
+    /// "Done.", "Failed (…).", or nothing while running.
+    status: Option<SharedString>,
+    log: Vec<SharedString>,
+}
 
 pub struct AppsPage {
     prefix: Prefix,
     prefs: Entity<Prefs>,
     packages: Vec<Package>,
-    /// The app whose permissions are shown, and its last real accesses.
-    expanded: Option<String>,
+    /// The app whose page is open (the list when none), and its last real accesses.
+    selected: Option<String>,
     access: settings::AccessLog,
     search: Entity<InputState>,
-    /// Output of the last CLI command run from this page, and whether it is still running.
-    output: Vec<SharedString>,
-    running: bool,
+    output: Option<Output>,
 }
 
 impl AppsPage {
@@ -85,86 +123,44 @@ impl AppsPage {
         AppsPage {
             packages,
             prefs,
-            expanded: None,
+            selected: None,
             access: settings::AccessLog::default(),
             prefix,
             search,
-            output: Vec::new(),
-            running: false,
+            output: None,
         }
     }
 
-    /// Filters the list to `package` and opens its permissions (`--page app:<package>`: an
-    /// app's settings intent).
-    pub fn show_package(&mut self, package: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens `package`'s page (`--page app:<package>`: an app's settings intent).
+    pub fn show_package(&mut self, package: &str, cx: &mut Context<Self>) {
         eprintln!("hub: showing app {package}");
-        self.search
-            .update(cx, |s, cx| s.set_value(package.to_owned(), window, cx));
-        self.expanded = None;
-        self.toggle_permissions(package, cx);
+        self.open(package, cx);
     }
 
-    /// Opens `package`'s permissions (closing any other app's), or closes them.
-    fn toggle_permissions(&mut self, package: &str, cx: &mut Context<Self>) {
-        if self.expanded.as_deref() == Some(package) {
-            self.expanded = None;
-        } else {
-            eprintln!("hub: permissions of {package}");
-            self.expanded = Some(package.to_owned());
-            self.access = settings::AccessLog::load(&settings::access_log_path(&self.prefix.root))
-                .unwrap_or_default();
-        }
+    /// Opens `package`'s page.
+    fn open(&mut self, package: &str, cx: &mut Context<Self>) {
+        eprintln!("hub: app page {package}");
+        self.selected = Some(package.to_owned());
+        self.access = settings::AccessLog::load(&settings::access_log_path(&self.prefix.root))
+            .unwrap_or_default();
         cx.notify();
     }
 
-    /// `p`'s declared permission groups, each with its answer.
-    fn permissions(&self, p: &Package, cx: &mut Context<Self>) -> gpui::Div {
-        let perms = self.prefs.read(cx).permissions();
-        let app = perms.apps.get(&p.name).cloned().unwrap_or_default();
-        let default = perms.new_requests;
-        let access = self.access.apps.get(&p.name);
-        let muted = cx.theme().muted_foreground;
-        let body = if app.declared.is_empty() {
-            vec![
-                Label::new("No permissions recorded yet. They appear once the app has run.")
-                    .text_sm()
-                    .text_color(muted)
-                    .into_any_element(),
-            ]
-        } else {
-            app.declared
-                .iter()
-                .map(|&group| {
-                    let grant = app.grants.get(&group).copied();
-                    let note = match (grant, access.and_then(|a| a.get(&group))) {
-                        (None, _) => Some(privacy::not_asked(group, default)),
-                        (_, Some(&ms)) => Some(privacy::last_access(group, ms)),
-                        _ => None,
-                    };
-                    privacy::permission_row(
-                        None,
-                        group.label(),
-                        note,
-                        privacy::grant_choice(&self.prefs, &p.name, group, grant),
-                        cx,
-                    )
-                    .into_any_element()
-                })
-                .collect()
-        };
-        v_flex()
-            .pl_12()
-            .pr_2()
-            .pb_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().secondary)
-            .children(body)
-            .child(privacy::install_apps(&self.prefs, &p.name, cx))
-            .children(documents::given(&self.prefs, &p.name, cx))
-            .children(crate::links::app_links(&p.name, &self.packages, cx))
-            .children(sandbox::status_note(&self.prefix, cx))
-            .child(sandbox::full_access(&self.prefs, &p.name, cx))
+    /// Back to the list from an app's page.
+    pub fn show_list(&mut self, cx: &mut Context<Self>) {
+        if self.selected.take().is_some() {
+            eprintln!("hub: app list");
+            cx.notify();
+        }
+    }
+
+    fn kind(&self, p: &Package) -> Kind {
+        let installer = fs::read_to_string(self.prefix.app_dir(&p.name).join("installer")).ok();
+        kind(
+            paths::desktop_entry(&p.name).is_file(),
+            installer.as_deref(),
+            &self.packages,
+        )
     }
 
     fn set_packages(&mut self, packages: Vec<Package>, cx: &mut Context<Self>) {
@@ -176,13 +172,17 @@ impl AppsPage {
     /// Runs `droiduin <args>`, showing `title` (what is happening, in words) meanwhile, then
     /// "Done." or, when it fails, the command's whole output so the user can see why.
     fn run_cli(&mut self, title: String, args: Vec<String>, cx: &mut Context<Self>) {
-        if self.running {
+        if self.running() {
             return;
         }
-        self.running = true;
-        self.output = vec![title.into()];
+        self.output = Some(Output {
+            title: title.into(),
+            outcome: Outcome::Running,
+            status: None,
+            log: Vec::new(),
+        });
         cx.notify();
-        let (tx, rx) = async_channel::bounded::<Vec<SharedString>>(1);
+        let (tx, rx) = async_channel::bounded::<(Outcome, String, Vec<SharedString>)>(1);
         std::thread::spawn(move || {
             let mut lines = Vec::new();
             let result = (|| {
@@ -198,27 +198,45 @@ impl AppsPage {
                 }
                 child.wait()
             })();
-            let (outcome, shown) = match result {
+            let (outcome, logged, shown) = match result {
                 Ok(status) if status.success() => {
                     lines.clear();
-                    ("done".into(), "Done.".into())
+                    (Outcome::Done, "done".into(), "Done.".into())
                 }
-                Ok(status) => (format!("failed: {status}"), format!("Failed ({status}).")),
-                Err(e) => (format!("failed: {e}"), format!("Failed: {e}")),
+                Ok(status) => (
+                    Outcome::Failed,
+                    format!("failed: {status}"),
+                    format!("Failed ({status})."),
+                ),
+                Err(e) => (
+                    Outcome::Failed,
+                    format!("failed: {e}"),
+                    format!("Failed: {e}"),
+                ),
             };
-            eprintln!("hub: droiduin {}: {outcome}", args[0]);
-            lines.push(shown.into());
-            _ = tx.send_blocking(lines);
+            eprintln!("hub: droiduin {}: {logged}", args[0]);
+            _ = tx.send_blocking((outcome, shown, lines));
         });
         cx.spawn(async move |this, cx| {
-            let lines = rx.recv().await.unwrap_or_default();
+            let Ok((outcome, shown, lines)) = rx.recv().await else {
+                return;
+            };
             _ = this.update(cx, |p, cx| {
-                p.output.extend(lines);
-                p.running = false;
+                if let Some(out) = &mut p.output {
+                    out.outcome = outcome;
+                    out.status = Some(shown.into());
+                    out.log = lines;
+                }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn running(&self) -> bool {
+        self.output
+            .as_ref()
+            .is_some_and(|o| o.outcome == Outcome::Running)
     }
 
     fn pick_and_install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -250,19 +268,30 @@ impl AppsPage {
         );
     }
 
-    fn confirm_uninstall(&mut self, p: &Package, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_uninstall(
+        &mut self,
+        p: &Package,
+        add_on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let this = cx.entity();
         let keep_data = Rc::new(Cell::new(false));
         let (name, label) = (p.name.clone(), p.label.clone());
+        let what = match add_on {
+            true => "Removes the add-on.",
+            false => "Removes the app and its entry in your app menu.",
+        };
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, keep_data, name) = (this.clone(), keep_data.clone(), name.clone());
             let label = label.clone();
             let keep = keep_data.clone();
             alert
                 .title(format!("Uninstall {label}?"))
-                .description("Removes the app and its entry in your app menu.")
+                .description(what)
                 .confirm()
                 .ok_text("Uninstall")
+                .ok_variant(ButtonVariant::Danger)
                 .child(
                     Checkbox::new("keep-data")
                         .label("Keep app data")
@@ -303,15 +332,26 @@ impl AppsPage {
                 )
                 .confirm()
                 .ok_text("Clear data")
+                .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     let dir = prefix.data_dir(&name);
                     let result = prefix.clear_data(&name);
                     eprintln!("hub: cleared {}: {result:?}", dir.display());
                     this.update(cx, |p, cx| {
-                        p.output = vec![match result {
-                            Ok(()) => format!("Cleared {label}'s data.").into(),
-                            Err(e) => format!("Couldn't clear {label}'s data: {e}").into(),
-                        }];
+                        p.output = Some(match result {
+                            Ok(()) => Output {
+                                title: format!("Cleared {label}'s data.").into(),
+                                outcome: Outcome::Done,
+                                status: None,
+                                log: Vec::new(),
+                            },
+                            Err(e) => Output {
+                                title: format!("Couldn't clear {label}'s data: {e}").into(),
+                                outcome: Outcome::Failed,
+                                status: None,
+                                log: Vec::new(),
+                            },
+                        });
                         cx.notify();
                     });
                     true
@@ -319,71 +359,294 @@ impl AppsPage {
         });
     }
 
-    fn row(&self, p: &Package, scale: f32, cx: &mut Context<Self>) -> gpui::Div {
+    /// The Launch button of an app (add-ons have nothing to launch).
+    fn launch(p: &Package) -> Button {
         let launch = p.name.clone();
-        let (clear, uninstall) = (p.clone(), p.clone());
-        let perms = p.name.clone();
+        Button::new(SharedString::from(format!("launch-{}", p.name)))
+            .icon(IconName::Play)
+            .label("Launch")
+            .accessibility_label(format!("Launch {}", p.label))
+            .on_click(move |_, _, _| launch_detached(&launch))
+    }
+
+    /// One app in the list: a click anywhere on it opens its page.
+    fn list_row(&self, p: &Package, kind: &Kind, cx: &mut Context<Self>) -> impl IntoElement {
+        let (open, open_too) = (p.name.clone(), p.name.clone());
         h_flex()
+            .id(SharedString::from(format!("app-{}", p.name)))
+            .px_4()
+            .py_3()
             .gap_3()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                img(paths::icon(&p.name, 40., scale))
-                    .size(px(40.))
-                    .flex_shrink_0(),
-            )
+            .hover(|d| d.bg(cx.theme().list_hover))
+            .on_click(cx.listener(move |this, _, _, cx| this.open(&open, cx)))
+            .child(AppIcon::new(&p.name, &p.label, 40.))
             .child(
                 v_flex()
                     .flex_1()
-                    .overflow_hidden()
-                    .child(div().font_semibold().child(p.label.clone()))
+                    .min_w_0()
+                    .gap_0p5()
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(details(p)),
-                    ),
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_medium()
+                                    .child(p.label.clone()),
+                            )
+                            .when(*kind != Kind::App, |d| d.child(add_on_tag())),
+                    )
+                    .child(ui::muted(details(p, kind), cx).truncate()),
             )
+            .when(*kind == Kind::App, |d| {
+                d.child(Self::launch(p).small().outline())
+            })
             .child(
-                Button::new(SharedString::from(format!("launch-{}", p.name)))
-                    .icon(IconName::Play)
-                    .label("Launch")
+                Button::new(SharedString::from(format!("open-{}", p.name)))
+                    .icon(Icon::new(Lucide::ChevronRight))
                     .small()
-                    .primary()
-                    .on_click(move |_, _, _| launch_detached(&launch)),
-            )
-            .child(
-                Button::new(SharedString::from(format!("permissions-{}", p.name)))
-                    .label("Permissions")
-                    .small()
-                    .outline()
-                    .selected(self.expanded.as_deref() == Some(p.name.as_str()))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.toggle_permissions(&perms, cx)),
-                    ),
-            )
-            .child(
-                Button::new(SharedString::from(format!("clear-{}", p.name)))
-                    .label("Clear data")
-                    .small()
-                    .outline()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.confirm_clear_data(&clear, window, cx)
-                    })),
-            )
-            .child(
-                Button::new(SharedString::from(format!("uninstall-{}", p.name)))
-                    .icon(IconName::Delete)
-                    .tooltip("Uninstall")
-                    .small()
-                    .danger()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.confirm_uninstall(&uninstall, window, cx)
-                    })),
+                    .ghost()
+                    .accessibility_label(format!("{} settings", p.label))
+                    .tooltip("Settings")
+                    .on_click(cx.listener(move |this, _, _, cx| this.open(&open_too, cx))),
             )
     }
+
+    fn list(&self, cx: &mut Context<Self>) -> Page {
+        let query = self.search.read(cx).value();
+        let rows: Vec<_> = self
+            .packages
+            .iter()
+            .filter(|p| matches(p, &query))
+            .map(|p| self.list_row(p, &self.kind(p), cx).into_any_element())
+            .collect();
+        let list = if rows.is_empty() {
+            Card::new().child(ui::block(ui::muted(
+                if self.packages.is_empty() {
+                    "No apps installed yet. Install an APK to get started."
+                } else {
+                    "No apps match your search."
+                },
+                cx,
+            )))
+        } else {
+            Card::new().children(rows)
+        };
+        Page::new("apps-page", "Apps")
+            .description("Android apps installed in Droiduin.")
+            .action(
+                Button::new("install")
+                    .icon(IconName::Plus)
+                    .label("Install APK…")
+                    .primary()
+                    .loading(self.running())
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_and_install(window, cx))),
+            )
+            .children(self.output_card(cx))
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(Input::new(&self.search).cleanable(true))
+                    .child(list),
+            )
+    }
+
+    /// `p`'s page: its settings, grouped.
+    fn app_page(&self, p: &Package, kind: Kind, cx: &mut Context<Self>) -> Page {
+        let add_on = kind != Kind::App;
+        let (clear, uninstall) = (p.clone(), p.clone());
+        Page::new(
+            SharedString::from(format!("app-page-{}", p.name)),
+            p.label.clone(),
+        )
+        .back(
+            Button::new("back")
+                .icon(Icon::new(Lucide::ArrowLeft))
+                .label("Apps")
+                .small()
+                .ghost()
+                .on_click(cx.listener(|this, _, _, cx| this.show_list(cx))),
+        )
+        .icon(AppIcon::new(&p.name, &p.label, 56.))
+        .when(add_on, |page| page.tag(add_on_tag()))
+        .description(details(p, &kind))
+        .when(!add_on, |page| page.action(Self::launch(p).primary()))
+        .children(self.output_card(cx))
+        .when(add_on, |page| {
+            page.child(Alert::info(
+                "add-on",
+                "An add-on extends another app, which runs its code: it has nothing to \
+                     launch and no access of its own to set.",
+            ))
+        })
+        .children(self.permissions(p, add_on, cx))
+        .when(!add_on, |page| {
+            page.child(
+                ui::section("Special access", "Access beyond the usual permissions.", cx)
+                    .children(sandbox::status_note(&self.prefix))
+                    .child(
+                        Card::new()
+                            .child(privacy::install_apps(&self.prefs, &p.name, cx))
+                            .child(sandbox::full_access(&self.prefs, &p.name, cx)),
+                    ),
+            )
+        })
+        .children(crate::links::app_links(&p.name, &self.packages, cx))
+        .children(documents::given(&self.prefs, &p.name, cx))
+        .child(
+            ui::section(
+                "Storage and data",
+                "The app's own files, and the app itself.",
+                cx,
+            )
+            .child(
+                Card::new()
+                    .child(
+                        Row::new("Clear data")
+                            .description("Deletes the app's files, databases and settings.")
+                            .control(
+                                Button::new(SharedString::from(format!("clear-{}", p.name)))
+                                    .label("Clear data…")
+                                    .small()
+                                    .outline()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.confirm_clear_data(&clear, window, cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        Row::new("Uninstall")
+                            .description(match add_on {
+                                true => "Removes the add-on.",
+                                false => "Removes the app and its entry in your app menu.",
+                            })
+                            .control(
+                                Button::new(SharedString::from(format!("uninstall-{}", p.name)))
+                                    .label("Uninstall…")
+                                    .small()
+                                    .danger()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.confirm_uninstall(&uninstall, add_on, window, cx)
+                                    })),
+                            ),
+                    ),
+            ),
+        )
+    }
+
+    /// `p`'s declared permission groups, each with its answer; for an add-on, only when it
+    /// declares some.
+    fn permissions(&self, p: &Package, add_on: bool, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let perms = self.prefs.read(cx).permissions();
+        let app = perms.apps.get(&p.name).cloned().unwrap_or_default();
+        if add_on && app.declared.is_empty() {
+            return None;
+        }
+        let default = perms.new_requests;
+        let access = self.access.apps.get(&p.name);
+        let card = if app.declared.is_empty() {
+            Card::new().child(ui::block(ui::muted(
+                "No permissions recorded yet. They appear once the app has run.",
+                cx,
+            )))
+        } else {
+            Card::new().children(app.declared.iter().map(|&group| {
+                let grant = app.grants.get(&group).copied();
+                let note = match (grant, access.and_then(|a| a.get(&group))) {
+                    (None, _) => Some(privacy::not_asked(group, default)),
+                    (_, Some(&ms)) => Some(privacy::last_access(group, ms)),
+                    _ => None,
+                };
+                Row::new(group.label())
+                    .description_opt(note)
+                    .control(privacy::grant_choice(&self.prefs, &p.name, group, grant))
+            }))
+        };
+        Some(
+            ui::section(
+                "Permissions",
+                "What the app may use. Allowed privately, it sees made-up data instead of yours.",
+                cx,
+            )
+            .child(card),
+        )
+    }
+
+    /// The last command's output, as a card with a button to dismiss it.
+    fn output_card(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let out = self.output.as_ref()?;
+        let theme = cx.theme();
+        let icon = match out.outcome {
+            Outcome::Running => Spinner::new().small().into_any_element(),
+            Outcome::Done => Icon::new(Lucide::CircleCheck)
+                .small()
+                .text_color(theme.success)
+                .into_any_element(),
+            Outcome::Failed => Icon::new(Lucide::TriangleAlert)
+                .small()
+                .text_color(theme.danger)
+                .into_any_element(),
+        };
+        let header = h_flex()
+            .px_4()
+            .py_3()
+            .gap_3()
+            .child(icon)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(div().text_sm().font_medium().child(out.title.clone()))
+                    .when_some(out.status.clone(), |d, s| d.child(ui::muted(s, cx))),
+            )
+            .child(
+                Button::new("output-dismiss")
+                    .icon(IconName::Close)
+                    .small()
+                    .ghost()
+                    .disabled(out.outcome == Outcome::Running)
+                    .accessibility_label("Dismiss")
+                    .tooltip("Dismiss")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.output = None;
+                        cx.notify();
+                    })),
+            );
+        let log = (!out.log.is_empty()).then(|| {
+            div()
+                .id("output")
+                .max_h(px(160.))
+                .px_4()
+                .py_2()
+                .bg(theme.muted)
+                .font_family(theme.mono_font_family.clone())
+                .text_xs()
+                .children(out.log.iter().map(|l| div().child(l.clone())))
+                .overflow_y_scrollbar()
+        });
+        Some(Card::new().child(header).children(log))
+    }
+}
+
+/// What a package is: an app when it has a desktop entry, else an add-on, named after the
+/// app that installed it (`installer`, a package name) when that is listed.
+fn kind(has_entry: bool, installer: Option<&str>, packages: &[Package]) -> Kind {
+    if has_entry {
+        return Kind::App;
+    }
+    let by = installer.map(str::trim).filter(|i| !i.is_empty()).map(|i| {
+        packages
+            .iter()
+            .find(|p| p.name == i)
+            .map_or_else(|| i.to_owned(), |p| p.label.clone())
+    });
+    Kind::AddOn(by)
+}
+
+fn add_on_tag() -> Tag {
+    Tag::secondary().small().child("Add-on")
 }
 
 /// Starts `droiduin run --log <package>` (its output goes to the prefix's log/) in its own process group, so it outlives the hub. A
@@ -412,9 +675,14 @@ fn read(list: &Path) -> Vec<Package> {
     })
 }
 
-/// The second line of an app's row: package name and version.
-fn details(p: &Package) -> String {
-    format!("{}  ·  Version {}", p.name, p.version_name)
+/// The line under an app's name: package name, version, and for an add-on the app that
+/// installed it.
+fn details(p: &Package, kind: &Kind) -> String {
+    let base = format!("{}  ·  Version {}", p.name, p.version_name);
+    match kind {
+        Kind::AddOn(Some(by)) => format!("{base}  ·  Installed by {by}"),
+        _ => base,
+    }
 }
 
 /// Whether `p` matches the search box: its label or package name contains `query`,
@@ -425,84 +693,20 @@ fn matches(p: &Package, query: &str) -> bool {
 }
 
 impl Render for AppsPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let query = self.search.read(cx).value();
-        let shown: Vec<Package> = self
-            .packages
-            .iter()
-            .filter(|p| matches(p, &query))
-            .cloned()
-            .collect();
-        let mut rows = Vec::new();
-        for p in &shown {
-            rows.push(self.row(p, window.scale_factor(), cx));
-            if self.expanded.as_deref() == Some(p.name.as_str()) {
-                rows.push(self.permissions(p, cx));
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self
+            .selected
+            .as_ref()
+            .and_then(|name| self.packages.iter().find(|p| p.name == *name))
+            .cloned();
+        match selected {
+            Some(p) => {
+                let kind = self.kind(&p);
+                self.app_page(&p, kind, cx)
             }
+            // An uninstalled app's page closes.
+            None => self.list(cx),
         }
-        let empty = rows.is_empty();
-        v_flex()
-            .size_full()
-            .p_4()
-            .gap_3()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(Input::new(&self.search).cleanable(true)),
-                    )
-                    .child(
-                        Button::new("install")
-                            .icon(IconName::Plus)
-                            .label("Install APK…")
-                            .primary()
-                            .loading(self.running)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.pick_and_install(window, cx)
-                                }),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .id("apps")
-                    .flex_1()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .rounded(cx.theme().radius)
-                    .when_else(
-                        empty,
-                        |d| {
-                            d.p_4().child(
-                                Label::new(if self.packages.is_empty() {
-                                    "No apps installed yet. Install an APK to get started."
-                                } else {
-                                    "No apps match your search."
-                                })
-                                .text_color(cx.theme().muted_foreground),
-                            )
-                        },
-                        |d| d.children(rows),
-                    )
-                    .overflow_y_scrollbar(),
-            )
-            .when(!self.output.is_empty(), |d| {
-                d.child(
-                    div()
-                        .id("output")
-                        .max_h(px(160.))
-                        .p_2()
-                        .rounded(cx.theme().radius)
-                        .bg(cx.theme().muted)
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_xs()
-                        .children(self.output.iter().map(|l| div().child(l.clone())))
-                        .overflow_y_scrollbar(),
-                )
-            })
     }
 }
 
@@ -534,10 +738,33 @@ mod tests {
     }
 
     #[test]
-    fn details_show_package_and_version() {
+    fn details_show_package_version_and_installer() {
+        let one = package("org.example.one", "One");
         assert_eq!(
-            details(&package("org.example.one", "One")),
+            details(&one, &Kind::App),
             "org.example.one  ·  Version 1.2.3"
         );
+        assert_eq!(
+            details(&one, &Kind::AddOn(Some("Mihon".into()))),
+            "org.example.one  ·  Version 1.2.3  ·  Installed by Mihon"
+        );
+        assert_eq!(details(&one, &Kind::AddOn(None)), details(&one, &Kind::App));
+    }
+
+    #[test]
+    fn packages_without_a_desktop_entry_are_add_ons_of_their_installer() {
+        let packages = [package("app.mihon", "Mihon")];
+        assert_eq!(kind(true, Some("app.mihon"), &packages), Kind::App);
+        assert_eq!(
+            kind(false, Some("app.mihon\n"), &packages),
+            Kind::AddOn(Some("Mihon".into()))
+        );
+        // An installer since uninstalled shows by its package name.
+        assert_eq!(
+            kind(false, Some("org.gone"), &packages),
+            Kind::AddOn(Some("org.gone".into()))
+        );
+        assert_eq!(kind(false, None, &packages), Kind::AddOn(None));
+        assert_eq!(kind(false, Some(""), &packages), Kind::AddOn(None));
     }
 }

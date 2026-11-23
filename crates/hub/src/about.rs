@@ -4,16 +4,17 @@
 use std::process::Command;
 
 use gpui::{
-    Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px, size,
+    Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, px,
+    size,
 };
-use gpui_component::{ActiveTheme as _, h_flex, label::Label, v_flex};
+use gpui_component::{tag::Tag, v_flex};
 
 use prefix::Prefix;
 
 use crate::{
     brand::{Logo, logo},
     paths,
+    ui::{self, Card, Page, Row},
 };
 
 pub struct AboutPage {
@@ -46,8 +47,8 @@ impl AboutPage {
         AboutPage {
             version: format!("Version {version}").into(),
             rows: vec![
-                ("Data folder", root.display().to_string()),
-                ("Command-line tool", droiduin.display().to_string()),
+                ("Data folder", paths::tilde(root)),
+                ("Command-line tool", paths::tilde(&droiduin)),
             ],
             framework,
         }
@@ -56,83 +57,55 @@ impl AboutPage {
 
 impl Render for AboutPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
         let missing: Vec<&str> = self
             .framework
             .iter()
             .filter(|(_, ok)| !ok)
             .map(|(rel, _)| *rel)
             .collect();
-        v_flex()
-            .size_full()
-            .p_6()
-            .gap_4()
-            .items_center()
-            .child(
-                div()
-                    .mt_4()
-                    .child(logo(Logo::Vertical, size(px(160.), px(135.)), window, cx)),
-            )
+        let framework = match missing.is_empty() {
+            true => Row::new("Android framework").control(Tag::success().child("Installed")),
+            false => Row::new("Android framework")
+                .description(format!(
+                    "Apps can't start without Droiduin's Android framework. Run install.sh \
+                     from the Droiduin source again to reinstall it. Not found: {}",
+                    missing.join(", ")
+                ))
+                .control(Tag::danger().child("Missing")),
+        };
+        Page::new("about-page", "About")
             .child(
                 v_flex()
                     .items_center()
-                    .gap_1()
-                    .child(Label::new(self.version.clone()).text_color(muted))
-                    .child(Label::new(
-                        "Run Android apps on Linux as if they were Linux apps.",
-                    )),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(640.))
-                    .gap_1()
-                    .children(self.rows.iter().map(|(k, v)| {
-                        h_flex()
-                            .gap_2()
-                            .child(div().w_40().flex_shrink_0().text_color(muted).child(*k))
-                            .child(div().min_w_0().truncate().child(v.clone()))
-                    }))
+                    .gap_3()
+                    .child(logo(Logo::Vertical, size(px(160.), px(135.)), window, cx))
                     .child(
-                        h_flex()
-                            .gap_2()
+                        v_flex()
+                            .items_center()
+                            .gap_1()
                             .child(
                                 div()
-                                    .w_40()
-                                    .flex_shrink_0()
-                                    .text_color(muted)
-                                    .child("Android framework"),
+                                    .text_base()
+                                    .child("Run Android apps on Linux as if they were Linux apps."),
                             )
-                            .child(if missing.is_empty() {
-                                div().text_color(cx.theme().success).child("Installed")
-                            } else {
-                                div().text_color(cx.theme().danger).child("Missing")
-                            }),
+                            .child(ui::muted(self.version.clone(), cx)),
                     ),
             )
-            .when(!missing.is_empty(), |d| {
-                d.child(
-                    v_flex()
-                        .w_full()
-                        .max_w(px(640.))
-                        .gap_1()
-                        .child(Label::new(
-                            "Apps can't start without Droiduin's Android framework. Run \
-                             install.sh from the Droiduin source again to reinstall it.",
-                        ))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(muted)
-                                .child(format!("Not found: {}", missing.join(", "))),
-                        ),
-                )
-            })
+            .child(
+                Card::new()
+                    .children(
+                        self.rows
+                            .iter()
+                            .map(|(k, v)| Row::new(*k).description(v.clone())),
+                    )
+                    .child(framework),
+            )
             .child(
                 div()
-                    .text_sm()
-                    .text_color(muted)
-                    .child("Free software under the Apache License 2.0."),
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(ui::muted("Free software under the Apache License 2.0.", cx)),
             )
     }
 }

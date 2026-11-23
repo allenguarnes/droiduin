@@ -13,16 +13,18 @@ mod install;
 use std::path::PathBuf;
 
 use gpui::{
-    Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
+    Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
     prelude::FluentBuilder as _,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, IconName, StyledExt as _,
+    Disableable as _, IconName, Sizable as _,
+    alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
     label::Label,
+    spinner::Spinner,
     switch::Switch,
-    v_flex,
+    tag::Tag,
 };
 use prefix::{Prefix, components::Component};
 
@@ -30,7 +32,10 @@ use self::{
     index::Build,
     install::{Progress, UpdateState},
 };
-use crate::paths;
+use crate::{
+    paths,
+    ui::{self, Card, Page, Row},
+};
 
 pub struct ComponentsPage {
     cef: Component,
@@ -199,98 +204,84 @@ fn ago(checked: u64) -> String {
 
 impl Render for ComponentsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
         let current = self.cef.current();
         let previous = self.cef.previous();
         let busy = self.busy.is_some();
         let installed = current.is_some();
-        let row = |k: &'static str, v: String| {
-            h_flex()
-                .gap_2()
-                .child(div().w_32().flex_shrink_0().text_color(muted).child(k))
-                .child(div().min_w_0().truncate().child(v))
+        let value = |v: String| Label::new(v).text_sm();
+        let status = match installed {
+            true => Tag::success().child("Installed"),
+            false => Tag::secondary().child("Not installed"),
         };
-        v_flex()
-            .size_full()
-            .p_6()
-            .gap_4()
-            .child(Label::new("Components").text_xl().font_semibold())
+        let actions = h_flex()
+            .gap_2()
+            .flex_wrap()
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().font_semibold().child("WebView (Chromium)"))
-                    .child(div().text_sm().text_color(muted).child(
-                        "Apps that show web pages need the Chromium web engine (CEF). Droiduin \
-                         downloads it from cef-builds.spotifycdn.com and can keep it up to date.",
-                    )),
+                Button::new("cef-install")
+                    .icon(IconName::ArrowDown)
+                    .label(if installed { "Update now" } else { "Install" })
+                    .primary()
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.run(Job::Install, cx))),
             )
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(row(
-                        "Status",
-                        if installed {
-                            "Installed"
-                        } else {
-                            "Not installed"
-                        }
-                        .into(),
-                    ))
-                    .child(row(
-                        "Version",
-                        current.clone().unwrap_or_else(|| "–".into()),
-                    ))
-                    .when_some(previous.clone(), |d, p| d.child(row("Previous version", p)))
-                    .child(row("Last checked", ago(self.state.checked))),
+                Button::new("cef-rollback")
+                    .label("Roll back")
+                    .outline()
+                    .disabled(busy || previous.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| this.roll_back(cx))),
             )
-            .when_some(self.available.clone().filter(|_| installed), |d, b| {
-                d.child(
-                    div()
-                        .p_3()
-                        .rounded_md()
-                        .bg(cx.theme().accent)
-                        .text_color(cx.theme().accent_foreground)
-                        .child(format!(
-                            "Update available: {} (Chromium {})",
-                            b.version, b.chromium
-                        )),
+            .child(
+                Button::new("cef-uninstall")
+                    .label("Uninstall")
+                    .outline()
+                    .disabled(busy || !installed)
+                    .on_click(cx.listener(|this, _, _, cx| this.uninstall(cx))),
+            );
+        let section = ui::section(
+            "WebView (Chromium)",
+            "Apps that show web pages need the Chromium web engine (CEF). Droiduin downloads it \
+             from cef-builds.spotifycdn.com and can keep it up to date.",
+            cx,
+        )
+        .when_some(self.available.clone().filter(|_| installed), |d, b| {
+            d.child(Alert::info(
+                "cef-update",
+                format!("Update available: {} (Chromium {})", b.version, b.chromium),
+            ))
+        })
+        .child(
+            Card::new()
+                .child(Row::new("Status").control(status))
+                .child(
+                    Row::new("Version")
+                        .control(value(current.clone().unwrap_or_else(|| "–".into()))),
                 )
-            })
-            .child(
+                .when_some(previous.clone(), |d, p| {
+                    d.child(Row::new("Previous version").control(value(p)))
+                })
+                .child(Row::new("Last checked").control(value(ago(self.state.checked))))
+                .child(
+                    Row::new("Update automatically").control(
+                        Switch::new("cef-auto")
+                            .checked(self.state.auto)
+                            .accessibility_label("Update automatically")
+                            .on_click(cx.listener(|this, on: &bool, _, cx| this.set_auto(*on, cx))),
+                    ),
+                ),
+        )
+        .child(actions)
+        .when_some(self.busy.clone(), |d, b| {
+            d.child(
                 h_flex()
                     .gap_2()
-                    .child(
-                        Button::new("cef-install")
-                            .icon(IconName::ArrowDown)
-                            .label(if installed { "Update now" } else { "Install" })
-                            .primary()
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.run(Job::Install, cx))),
-                    )
-                    .child(
-                        Button::new("cef-rollback")
-                            .label("Roll back")
-                            .disabled(busy || previous.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.roll_back(cx))),
-                    )
-                    .child(
-                        Button::new("cef-uninstall")
-                            .icon(IconName::Delete)
-                            .label("Uninstall")
-                            .danger()
-                            .disabled(busy || !installed)
-                            .on_click(cx.listener(|this, _, _, cx| this.uninstall(cx))),
-                    ),
+                    .child(Spinner::new().small())
+                    .child(Label::new(b).text_sm()),
             )
-            .child(
-                Switch::new("cef-auto")
-                    .label("Update automatically")
-                    .checked(self.state.auto)
-                    .on_click(cx.listener(|this, on: &bool, _, cx| this.set_auto(*on, cx))),
-            )
-            .when_some(self.busy.clone(), |d, b| d.child(Label::new(b).text_sm()))
-            .when_some(self.message.clone(), |d, m| {
-                d.child(Label::new(m).text_sm().text_color(muted))
-            })
+        })
+        .when_some(self.message.clone(), |d, m| d.child(ui::muted(m, cx)));
+        Page::new("components-page", "Components")
+            .description("Parts that some apps need, downloaded separately.")
+            .child(section)
     }
 }
