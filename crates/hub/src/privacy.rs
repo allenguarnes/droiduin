@@ -1,6 +1,6 @@
 //! The Privacy page: what new permission requests get, the stand-in place that apps allowed
 //! privately see as their location, and each permission with the apps that declare it. The
-//! per-group answer control ([`grant_choice`]) and the recent-access line ([`last_access`])
+//! sandbox's parts of the page (status, Storage) live in `crate::sandbox`. The per-group answer control ([`grant_choice`]) and the recent-access line ([`last_access`])
 //! are shared with the Apps page.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -23,6 +23,7 @@ use settings::{Grant, Group, NewRequests, Place};
 use crate::{
     preferences::{page, section},
     prefs::Prefs,
+    sandbox,
 };
 
 /// The default's options, in order.
@@ -258,6 +259,7 @@ impl Render for PrivacyPage {
         });
 
         page()
+            .children(sandbox::status_note(&self.prefix, cx))
             .child(
                 section(
                     "New permission requests",
@@ -321,6 +323,7 @@ impl Render for PrivacyPage {
                 )
                 .children(groups),
             )
+            .child(sandbox::storage_section(&self.prefs, cx))
     }
 }
 

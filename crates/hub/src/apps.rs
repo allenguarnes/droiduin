@@ -2,7 +2,7 @@
 //! and the actions that run the `droiduin` CLI (launch, uninstall, install) or clear an
 //! app's data. The list reloads when `packages.list` changes. An app's Permissions button
 //! opens its permission groups under its row, each with its answer and the app's last real
-//! access.
+//! access, then its sandbox switch (`sandbox`).
 
 use std::{
     cell::Cell,
@@ -32,7 +32,7 @@ use prefix::{
     packages::{self, Package},
 };
 
-use crate::{paths, prefs::Prefs, privacy};
+use crate::{paths, prefs::Prefs, privacy, sandbox};
 
 pub struct AppsPage {
     prefix: Prefix,
@@ -159,6 +159,8 @@ impl AppsPage {
             .border_color(cx.theme().border)
             .bg(cx.theme().muted)
             .children(body)
+            .children(sandbox::status_note(&self.prefix, cx))
+            .child(sandbox::full_access(&self.prefs, &p.name, cx))
     }
 
     fn set_packages(&mut self, packages: Vec<Package>, cx: &mut Context<Self>) {

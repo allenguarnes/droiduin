@@ -26,6 +26,7 @@ mod paths;
 mod preferences;
 mod prefs;
 mod privacy;
+mod sandbox;
 
 use std::{ffi::OsString, path::PathBuf};
 
