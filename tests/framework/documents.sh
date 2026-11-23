@@ -6,13 +6,13 @@
 # no service activation) that DROIDUIN_PORTAL_BUS names. Each pick comes from the fake's
 # answers file; every picked path lies in the fake home, which the sandbox hides. Checks:
 # - OPEN_DOCUMENT returns a readable URI with its name, size and type (the portal got the
-#   MIME filters); GET_CONTENT with EXTRA_ALLOW_MULTIPLE returns ClipData;
+#   MIME filters); GET_CONTENT with EXTRA_ALLOW_MULTIPLE returns ClipData, read-only;
 # - CREATE_DOCUMENT (suggested name) writes a file that lands on the host;
 # - OPEN_DOCUMENT_TREE returns a tree; DocumentFile lists, creates a folder and a file,
 #   writes, renames and deletes, with the results on the host; the tree's parent, a host
 #   file, a `..` id and a link out of the tree are refused;
 # - the kept tree works after a relaunch (bound in again), and after the app releases it,
-#   not; uninstall-free: the grant is gone from permissions.toml;
+#   not, and the grant is gone from permissions.toml;
 # - a cancelled picker gives RESULT_CANCELED; a headless run without the fake shows nothing;
 # - Full access runs use the same picker.
 set -eu
@@ -93,7 +93,9 @@ grep -q 'sandboxed in' "$t/run-open.log" || { echo "FAIL: open did not run sandb
 
 echo "$h/Docs/a.txt$tab$h/Docs/b.txt" > "$answers"
 check "multiple" "resolves=true
-multiple code=-1 data=null clip=2 texts=alpha,beta" "$(run_app multiple --extra step=multiple)"
+multiple code=-1 data=null clip=2 texts=alpha,beta write=refused" \
+    "$(run_app multiple --extra step=multiple)"
+check "multiple: read only" alpha "$(cat "$h/Docs/a.txt")"
 check "multiple: portal call" "OpenFile title=Open files multiple=true directory=false \
 filters=text/plain" "$(portal)"
 

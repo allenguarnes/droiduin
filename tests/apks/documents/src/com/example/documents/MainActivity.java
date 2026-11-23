@@ -91,8 +91,16 @@ public class MainActivity extends Activity {
                 for (int i = 0; i < clip.getItemCount(); i++) {
                     texts.add(read(clip.getItemAt(i).getUri()));
                 }
+                String write;
+                try {
+                    write(clip.getItemAt(0).getUri(), "changed");
+                    write = "ok";
+                } catch (Exception e) {
+                    write = "refused";
+                }
                 Log.d(TAG, "multiple code=" + resultCode + " data=" + data.getData() + " clip="
-                        + clip.getItemCount() + " texts=" + String.join(",", texts));
+                        + clip.getItemCount() + " texts=" + String.join(",", texts) + " write="
+                        + write);
             } else if (step.equals("create")) {
                 Uri uri = data.getData();
                 write(uri, "written");
