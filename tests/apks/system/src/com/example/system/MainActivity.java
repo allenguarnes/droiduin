@@ -578,7 +578,8 @@ public class MainActivity extends Activity {
         Log.d(TAG, "packages installed=" + pm.getInstalledPackages(0).size() + ","
                 + pm.getInstalledPackages(0).get(0).packageName + " apps="
                 + pm.getInstalledApplications(0).size() + " installer=" + installer
-                + " android=" + frameworkOk + " webview=" + other);
+                + " android=" + frameworkOk + " webview=" + other + " installs="
+                + pm.canRequestPackageInstalls());
         // A ParcelFileDescriptor's number, a dup of it, and detaching.
         try {
             java.io.File f = new java.io.File(getCacheDir(), "pfd");

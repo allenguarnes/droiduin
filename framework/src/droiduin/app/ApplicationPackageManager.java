@@ -260,7 +260,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public boolean canRequestPackageInstalls() {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#canRequestPackageInstalls()");
+        // Apps can't install packages here (no PackageInstaller yet), so the user can't grant it.
+        return false;
     }
 
     @Override
