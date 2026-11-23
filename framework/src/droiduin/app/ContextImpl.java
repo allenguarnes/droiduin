@@ -664,7 +664,7 @@ public final class ContextImpl extends Context {
         service(LAYOUT_INFLATER_SERVICE, android.view.LayoutInflater.class, true,
                 droiduin.view.PhoneLayoutInflater::new);
         service(WINDOW_SERVICE, android.view.WindowManager.class, true,
-                droiduin.view.WindowManagerImpl::new);
+                android.view.WindowManagerImpl::new);
         service(ACCESSIBILITY_SERVICE, android.view.accessibility.AccessibilityManager.class,
                 false, c -> android.view.accessibility.AccessibilityManager.getInstance());
         service(CLIPBOARD_SERVICE, android.content.ClipboardManager.class, true,
