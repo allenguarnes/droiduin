@@ -15,6 +15,9 @@ import android.view.MenuItem;
 import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.Spinner;
 import android.widget.ListView;
 import android.widget.PopupMenu;
 import android.widget.PopupWindow;
@@ -26,7 +29,10 @@ import android.widget.Toast;
  * Toast, and a list's rows and the Toast button have a context menu (long-press, or a right
  * click); every outcome is logged with tag
  * "Popup" (dismissals numbered, the toast's time on screen in ms). A long-press on the Popup
- * button opens an elevated, non-focusable PopupWindow whose shadow lies over the Menu button. With -Dpopup.dialog=1 the dialog opens from onCreate (for headless
+ * button opens an elevated, non-focusable PopupWindow whose shadow lies over the Menu button.
+ * A long-press on the Dialog button opens a dialog with an EditText, whose text OK logs, and a
+ * Spinner, whose dropdown (a popup of the dialog) logs the picked item. With
+ * -Dpopup.dialog=1 the dialog opens from onCreate (for headless
  * snapshots). With -Dpopup.actionbar=1 the Activity runs on Theme.Material.Light, whose window
  * decor has the framework action bar: the label as title, a subtitle, the up button and an
  * options menu with one action item and two overflow items.
@@ -55,6 +61,13 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 showDialog();
+            }
+        });
+        findViewById(R.id.dialog).setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                showEditDialog();
+                return true;
             }
         });
         findViewById(R.id.menu).setOnClickListener(new View.OnClickListener() {
@@ -170,6 +183,40 @@ public class MainActivity extends Activity {
                 .create();
         dialog.show();
         Log.d(TAG, "dialog shown");
+    }
+
+    /** A dialog with an EditText (focused), whose text OK logs, and a Spinner. */
+    private void showEditDialog() {
+        final EditText edit = new EditText(this);
+        edit.setSingleLine();
+        Spinner spinner = new Spinner(this, Spinner.MODE_DROPDOWN);
+        spinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                new String[] {"Red", "Green", "Blue"}));
+        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                Log.d(TAG, "spinner " + parent.getItemAtPosition(position));
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.addView(edit);
+        content.addView(spinner);
+        new AlertDialog.Builder(this)
+                .setTitle("Name")
+                .setView(content)
+                .setPositiveButton("OK", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        Log.d(TAG, "edit OK text=" + edit.getText());
+                    }
+                })
+                .show();
+        edit.requestFocus();
+        Log.d(TAG, "edit dialog shown");
     }
 
     private void showMenu(View anchor) {

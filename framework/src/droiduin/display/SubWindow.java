@@ -14,20 +14,33 @@ import java.util.ArrayList;
 
 /**
  * The native surface of a window added through {@code WindowManager.addView} on top of
- * another one (its parent): {@link #DIALOG} is a toplevel transient for the parent,
+ * another one (its parent): {@link #DIALOG} is a subsurface of the parent's surface,
  * {@link #POPUP} an {@code xdg_popup}, {@link #TOAST} a popup without grab or input.
  *
- * <p>The surface opens once the root has measured its content ({@link #contentSize}): a
- * dialog is a toplevel of that size, a popup is placed by a positioner that mirrors how
- * Android places sub-windows, {@code Gravity.apply(gravity, size, parentFrame, x, y)}: the
- * anchor rect is the parent's bounds, the anchor and gravity edges come from the window
- * gravity and the offset from {@code x}/{@code y}. A popup grabs the seat when it is
- * focusable, touchable and touch-modal. Content size or placement changes resize or
- * reposition it. Without a display, or while the parent has no surface, the window is laid
- * out and drawn into a display list only, and {@link #drawAll} composites it into the
- * Activity's headless snapshot at the place Android would put it. xdg-shell wants a parent
- * mapped before its children, so a surface opens only once its parent has a frame on screen
- * (a dialog shown in {@code onCreate} waits for the Activity's first frame).
+ * <p>The surface opens once the root has measured its content ({@link #contentSize}). Both
+ * kinds are placed the way Android's window manager places a window in its parent,
+ * {@code Gravity.apply(gravity, size, parentFrame, x, y)}, computed once here
+ * ({@link #place}) for the live surface and the headless snapshot alike. A dialog lives inside
+ * the parent: its frame is that place, its size clamped to the parent's and moved inside it
+ * ({@code Gravity.applyDisplay}), and the subsurface goes exactly there; no compositor
+ * decorations, no taskbar entry, and it moves with the parent. Positions are parent state in
+ * Wayland, so the parent redraws (and commits) after a dialog opens or moves. A popup is
+ * placed by a positioner that mirrors the same rule: the anchor rect is the parent's bounds,
+ * the anchor and gravity edges come from the window gravity and the offset from
+ * {@code x}/{@code y}; the compositor may slide it to keep it on screen. A popup grabs the
+ * seat when it is focusable, touchable and touch-modal. Content size, attribute or parent size
+ * changes re-measure and re-place the window. Without a display, or while the parent has no
+ * surface, the window is laid out and drawn into a display list only, and {@link #drawAll}
+ * composites it into the Activity's headless snapshot at the same place. xdg-shell wants a
+ * parent mapped before its children, so a surface opens only once its parent has a frame on
+ * screen (a dialog shown in {@code onCreate} waits for the Activity's first frame).
+ *
+ * <p>A dialog's dim ({@code FLAG_DIM_BEHIND}) is drawn by the windows below it, each a black
+ * scrim over its own frame ({@code ViewRoot.setDimAmount}): the parent's surface already
+ * covers the whole parent, so no extra scrim surface is needed. Touch-modality and key focus
+ * are the window manager's ({@code WindowManagerGlobal}): presses on the parent outside a
+ * touch-modal dialog reach the dialog as {@code ACTION_OUTSIDE}, and keys and the input
+ * method, which the compositor sends to the toplevel, go to the topmost focusable window.
  *
  * <p>Popups and toasts get AOSP's surface insets
  * ({@code WindowManager.LayoutParams.surfaceInsets}): the root's Z, twice, on every side
@@ -37,11 +50,10 @@ import java.util.ArrayList;
  * geometry, so it is placed (and kept on screen) as without insets, and its input region, so
  * the pointer goes through the shadow to the window below; input is surface-local minus the
  * insets. No opaque region is set (the content may have rounded or translucent edges).
- * Dialogs are toplevels with server-side decorations: the compositor draws their frame and
- * shadow, so they get no insets.
+ * Dialogs draw their own background and get no insets.
  *
- * <p>The compositor closing the surface (popup_done, or a dialog's close button) runs the
- * close action the window manager supplies (an outside touch, or Back).
+ * <p>The compositor closing a popup (popup_done) runs the close action the window manager
+ * supplies (an outside touch); losing the connection closes every window (Back for a dialog).
  */
 public final class SubWindow extends Surface {
     public static final int POPUP = 0;
@@ -61,7 +73,6 @@ public final class SubWindow extends Surface {
     /** The window this one is on top of; null when there is none (laid out headless). */
     private ViewRoot mParent;
     private final int mKind;
-    private final String mPackageName;
     private final Runnable mOnClose;
     private final DisplayList mList = DisplayList.forWindow();
     private final Input mInput = new Input();
@@ -100,12 +111,11 @@ public final class SubWindow extends Surface {
      * compositor closes it. Call {@link #attach} to start drawing into it.
      */
     public SubWindow(ViewRoot root, ViewRoot parent, int kind, WindowManager.LayoutParams params,
-            String packageName, Runnable onClose) {
+            Runnable onClose) {
         mRoot = root;
         mParent = parent;
         mKind = kind;
         mParams = params;
-        mPackageName = packageName;
         mOnClose = onClose;
     }
 
@@ -122,7 +132,10 @@ public final class SubWindow extends Surface {
         mRoot.setFrameSink(this);
     }
 
-    /** New attributes from {@code updateViewLayout}: moves the popup if its place changed. */
+    /**
+     * New attributes from {@code updateViewLayout}, or the parent was resized: moves the window
+     * if its place changed.
+     */
     public void setParams(WindowManager.LayoutParams params) {
         mParams = params;
         // ponytail: new insets apply only before the surface opens (they would need a new
@@ -203,7 +216,11 @@ public final class SubWindow extends Surface {
         place();
     }
 
-    /** Computes the frame in the parent and opens, moves or resizes the surface to match. */
+    /**
+     * Computes the frame in the parent, as Android's window manager does, and opens, moves or
+     * resizes the surface to match. A dialog stays inside the parent: its size is at most the
+     * parent's, and it is moved in when its place sticks out.
+     */
     private void place() {
         final int pw = mParent != null ? mParent.getWidth() : mWidth;
         final int ph = mParent != null ? mParent.getHeight() : mHeight;
@@ -212,9 +229,14 @@ public final class SubWindow extends Surface {
             gravity = mKind == DIALOG ? Gravity.CENTER : Gravity.TOP | Gravity.LEFT;
         }
         gravity = Gravity.getAbsoluteGravity(gravity, android.view.View.LAYOUT_DIRECTION_LTR);
-        Rect old = new Rect(mFrame);
-        Gravity.apply(gravity, mWidth, mHeight, new Rect(0, 0, pw, ph), mParams.x, mParams.y,
-                mFrame);
+        final Rect old = new Rect(mFrame);
+        final Rect parent = new Rect(0, 0, pw, ph);
+        final boolean dialog = mKind == DIALOG;
+        Gravity.apply(gravity, dialog ? Math.min(mWidth, pw) : mWidth,
+                dialog ? Math.min(mHeight, ph) : mHeight, parent, mParams.x, mParams.y, mFrame);
+        if (dialog) {
+            Gravity.applyDisplay(gravity, parent, mFrame);
+        }
         placement(gravity, mParams.x, mParams.y, pw, ph, mPlace);
         updateWindowPosition();
         if (mClosed) {
@@ -222,9 +244,12 @@ public final class SubWindow extends Surface {
         }
         if (mId < 0) {
             open();
-        } else if (mKind == DIALOG) {
-            Bridge.resize(mId, mWidth, mHeight);
-        } else if (!old.equals(mFrame)) {
+        } else if (old.equals(mFrame)) {
+            return;
+        } else if (dialog) {
+            Bridge.placeDialog(mId, mFrame);
+            mParent.invalidate(); // commits the new position
+        } else {
             Bridge.reposition(mId, mPlace, mWidth, mHeight);
         }
     }
@@ -243,12 +268,8 @@ public final class SubWindow extends Surface {
         }
         final int flags = mParams.flags;
         if (mKind == DIALOG) {
-            final boolean modal = (flags & (WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                    | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)) == 0;
-            CharSequence title = mParams.getTitle();
-            mId = Bridge.createDialog(this, parentId, title != null && title.length() > 0
-                    ? title.toString() : Window.appLabel(), mPackageName, mWidth, mHeight,
-                    modal);
+            mId = Bridge.createDialog(this, parentId, mFrame);
+            mParent.invalidate(); // a new subsurface shows with the parent's next commit
         } else {
             final boolean touchable =
                     (flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0;

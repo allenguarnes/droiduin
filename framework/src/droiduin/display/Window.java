@@ -276,11 +276,6 @@ public final class Window extends Surface implements FrameSink {
         }
     }
 
-    /** The app's label, for dialogs without a title. */
-    static String appLabel() {
-        return sAppLabel;
-    }
-
     /** The task's window id, or -1 when headless. */
     static int mainId() {
         Window w = sMain;
@@ -289,8 +284,8 @@ public final class Window extends Surface implements FrameSink {
 
     /**
      * {@code decor}'s window has a new title ({@code Window.setTitle}, which
-     * {@code Activity.setTitle} calls): the toplevel or dialog it is shown in, now or once it
-     * is attached, takes it. Empty titles fall back to the app label.
+     * {@code Activity.setTitle} calls): the toplevel it is shown in, now or once it is
+     * attached, takes it (dialogs have no title bar). Empty titles fall back to the app label.
      */
     public static void titleChanged(android.view.View decor, CharSequence title) {
         if (decor == null) {
@@ -301,8 +296,6 @@ public final class Window extends Surface implements FrameSink {
         Surface s = Bridge.surfaceOfView(decor);
         if (s instanceof Window w) {
             w.showTitle(text);
-        } else if (s != null) {
-            Bridge.setTitle(Bridge.idOf(s), text);
         }
     }
 

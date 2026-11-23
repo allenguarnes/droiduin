@@ -167,6 +167,7 @@ public final class ViewRoot implements ViewParent {
             mApplyInsetsRequested = true; // the insets carry the frame size
             mView.forceLayout();
             requestLayout();
+            WindowManagerGlobal.getInstance().windowResized(this);
         }
     }
 

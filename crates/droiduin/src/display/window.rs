@@ -1,33 +1,42 @@
 //! Sub-windows: dialogs and popups opened on top of another window, and window teardown.
 //!
-//! - **Dialog:** an `xdg_toplevel` with `set_parent` (transient for its parent) and a fixed
-//!   size (min = max), marked modal through `xdg_wm_dialog_v1` when the compositor has it.
-//!   The client picks the size: the framework measures the content first.
+//! - **Dialog:** a desynchronized `wl_subsurface` of its parent window's surface, placed and
+//!   sized by the framework the way Android's window manager places a dialog in its parent
+//!   (gravity, x/y, measured content clamped to the parent). It has no shell role: no
+//!   decorations, no taskbar entry, it moves with the parent, and the compositor never
+//!   configures it, so its size is the one the client asks for. Position and stacking are
+//!   parent state: they apply with the parent's next commit (the framework redraws the parent
+//!   after placing a dialog). A later dialog stacks above earlier ones, and a dialog of a
+//!   dialog is a subsurface of that dialog. Keyboard and text-input focus stay on the
+//!   toplevel's surface; the framework routes keys to the topmost focusable window, and the
+//!   text input maps an editor in a dialog to its toplevel ([`State::surface_root`]).
 //! - **Popup:** an `xdg_popup` placed by an `xdg_positioner` relative to the parent's window
 //!   geometry ([`Placement`]), with constraint adjustment (slide, then resize) so it stays on
-//!   screen. A grabbing popup takes the seat's pointer and keyboard until dismissed
+//!   screen. A popup needs an `xdg_surface` parent, which a dialog is not: a popup of a dialog
+//!   is attached to the dialog's toplevel (or popup), its positioner shifted by the dialog's
+//!   position there. A grabbing popup takes the seat's pointer and keyboard until dismissed
 //!   (`popup_done` becomes [`Event::Close`]). A popup with an elevation shadow has a surface
 //!   larger than its content by the framework's surface insets: its window geometry is the
 //!   content, so placement and constraints ignore the shadow, and so is its input region, so
 //!   the pointer goes through the shadow to the window below, as it does through a popup
 //!   without input (a toast, with an empty region).
 //!
-//! The parent's buffer scale is the popup's first guess; the compositor's own scale events
-//! then apply as for any window. Popup configures report the final position as
-//! [`Event::Position`] (px, relative to the parent).
+//! A sub-window's first scale is its parent's. Dialogs follow the parent's scale changes;
+//! popups take the compositor's own scale events as any window. Popup configures report the
+//! final position as [`Event::Position`] (px, relative to the parent).
 //!
-//! Spec: xdg-shell (`xdg_positioner`, `xdg_popup` v3 `reposition`), xdg-dialog-v1.
+//! Spec: wayland.xml (`wl_subsurface`), xdg-shell (`xdg_positioner`, `xdg_popup` v3
+//! `reposition`).
 
 use std::io;
 
 use smithay_client_toolkit::{
     compositor::Region,
-    globals::ProvidesBoundGlobal,
     reexports::protocols::{
         wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
-        xdg::{
-            dialog::v1::client::{xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1},
-            shell::client::xdg_positioner::{Anchor, ConstraintAdjustment, Gravity},
+        xdg::shell::client::{
+            xdg_positioner::{Anchor, ConstraintAdjustment, Gravity},
+            xdg_surface::XdgSurface as XdgSurfaceProxy,
         },
     },
     shell::{
@@ -35,23 +44,27 @@ use smithay_client_toolkit::{
         xdg::{
             XdgPositioner, XdgSurface,
             popup::{Popup, PopupConfigure, PopupHandler},
-            window::{Window, WindowDecorations},
+            window::Window,
         },
     },
 };
-use wayland_client::{Connection, QueueHandle, protocol::wl_surface::WlSurface};
+use wayland_client::{
+    Connection, QueueHandle,
+    protocol::{wl_subsurface::WlSubsurface, wl_surface::WlSurface},
+};
 
 use super::{
     Display, Event, NoEvents, State, WindowId,
     metrics::{SCALE_DENOM, px_to_logical},
 };
 
-/// The shell role of a window's surface.
+/// The role of a window's surface.
 pub(super) enum Shell {
-    Toplevel {
-        window: Window,
-        /// `xdg_dialog_v1` of a modal dialog; destroyed before the toplevel.
-        dialog: Option<XdgDialogV1>,
+    Toplevel(Window),
+    /// A dialog: a subsurface of its parent window's surface.
+    Dialog {
+        surface: WlSurface,
+        role: WlSubsurface,
     },
     Popup(Popup),
 }
@@ -59,7 +72,8 @@ pub(super) enum Shell {
 impl Shell {
     pub(super) fn wl_surface(&self) -> &WlSurface {
         match self {
-            Shell::Toplevel { window, .. } => window.wl_surface(),
+            Shell::Toplevel(window) => window.wl_surface(),
+            Shell::Dialog { surface, .. } => surface,
             Shell::Popup(p) => p.wl_surface(),
         }
     }
@@ -90,57 +104,46 @@ impl Drop for Retired {
         if let Some(s) = self.fractional_scale.take() {
             s.destroy();
         }
-        if let Shell::Toplevel {
-            dialog: Some(d), ..
-        } = &self.shell
-        {
-            d.destroy();
+        if let Shell::Dialog { surface, role } = &self.shell {
+            role.destroy();
+            surface.destroy();
         }
-        // Dropping the sctk role object destroys it, its xdg_surface and the wl_surface.
+        // Dropping an sctk role object destroys it, its xdg_surface and the wl_surface.
     }
 }
 
 impl Display {
-    /// Opens a dialog of `parent`: a toplevel transient for it, `width` x `height` px at the
-    /// parent's scale and fixed at that size, modal (for the compositor) if `modal`.
+    /// Opens a dialog of `parent`: a subsurface of its surface at `x`, `y` px in it, `width` x
+    /// `height` px at the parent's scale. It is configured at once: the size is the client's.
     pub fn create_dialog(
         &mut self,
         parent: WindowId,
-        title: &str,
-        app_id: &str,
-        width: u32,
-        height: u32,
-        modal: bool,
+        (x, y): (i32, i32),
+        (width, height): (u32, u32),
     ) -> io::Result<WindowId> {
         let scale_120 = self.parent_scale(parent)?;
-        let toplevel = self.state.toplevel_of(parent);
         let qh = self.queue.handle();
-        let (surface, fractional_scale, viewport) = self.state.new_surface(&qh);
         let s = &self.state;
-        let window = s
-            .xdg
-            .create_window(surface, WindowDecorations::RequestServer, &qh);
+        let Some(sub) = &s.subcompositor else {
+            return Err(io::Error::other("compositor has no wl_subcompositor"));
+        };
+        let parent_surface = s
+            .win(parent)
+            .ok_or_else(|| io::Error::other("dialog parent is gone"))?
+            .shell
+            .wl_surface();
+        let (surface, fractional_scale, viewport) = s.new_surface(&qh);
+        let role = sub.get_subsurface(&surface, parent_surface, &qh, NoEvents);
+        role.set_desync();
+        role.set_position(
+            px_to_logical_signed(x, scale_120),
+            px_to_logical_signed(y, scale_120),
+        );
         let logical = (
             px_to_logical(width, scale_120),
             px_to_logical(height, scale_120),
         );
-        window.set_title(title);
-        window.set_app_id(app_id);
-        window.set_parent(toplevel);
-        window.set_min_size(Some(logical));
-        window.set_max_size(Some(logical));
-        let dialog = match (modal, toplevel) {
-            (true, Some(_)) => ProvidesBoundGlobal::<XdgWmDialogV1, 1>::bound_global(&s.xdg)
-                .ok()
-                .map(|wm| {
-                    let d = wm.get_xdg_dialog(window.xdg_toplevel(), &qh, NoEvents);
-                    d.set_modal();
-                    d
-                }),
-            _ => None,
-        };
-        window.commit();
-        let shell = Shell::Toplevel { window, dialog };
+        let shell = Shell::Dialog { surface, role };
         let id = self.add(
             shell,
             Some(parent),
@@ -149,7 +152,13 @@ impl Display {
             logical,
             scale_120,
         );
-        eprintln!("I/droiduin: window {id}: dialog of {parent} app_id={app_id} title=\"{title}\"");
+        let w = self.state.win_mut(id).expect("window just added");
+        w.pos = (x, y);
+        w.configured = true;
+        self.state.resize(id, logical, scale_120);
+        eprintln!(
+            "I/droiduin: window {id}: dialog in {parent} at {x},{y} size {width}x{height} px"
+        );
         Ok(id)
     }
 
@@ -168,12 +177,10 @@ impl Display {
         let scale_120 = self.parent_scale(parent)?;
         let qh = self.queue.handle();
         let s = &self.state;
-        let parent_surface = match &s.win(parent).map(|w| &w.shell) {
-            Some(Shell::Toplevel { window, .. }) => window.xdg_surface().clone(),
-            Some(Shell::Popup(p)) => p.xdg_surface().clone(),
-            None => return Err(io::Error::other("popup parent is gone")),
-        };
-        let positioner = s.positioner(place, scale_120)?;
+        let (parent_surface, shift) = s
+            .xdg_parent(parent)
+            .ok_or_else(|| io::Error::other("popup parent is gone"))?;
+        let positioner = s.positioner(place, shift, scale_120)?;
         let (surface, fractional_scale, viewport) = s.new_surface(&qh);
         let popup = Popup::from_surface(Some(&parent_surface), &positioner, &qh, surface, &s.xdg)
             .map_err(io::Error::other)?;
@@ -212,6 +219,7 @@ impl Display {
         );
         if let Some(w) = self.state.win_mut(id) {
             w.insets = insets;
+            w.pos = shift;
         }
         Ok(id)
     }
@@ -226,27 +234,36 @@ impl Display {
         let Shell::Popup(popup) = &w.shell else {
             return Err(io::Error::other("not a popup"));
         };
-        let positioner = s.positioner(place, w.size.scale_120)?;
+        let positioner = s.positioner(place, w.pos, w.size.scale_120)?;
         popup.reposition(&positioner, id);
         Ok(())
     }
 
-    /// Resizes a dialog to `width` x `height` px (min = max size). The framework sees the new
-    /// size as a configure right away; the compositor may override it with its own.
-    pub fn resize_dialog(&mut self, id: WindowId, width: u32, height: u32) -> io::Result<()> {
-        let Some(w) = self.state.win(id) else {
+    /// Moves a dialog to `x`, `y` px in its parent and resizes it to `width` x `height` px. The
+    /// framework sees the size as a configure right away; the position applies with the
+    /// parent's next commit.
+    pub fn place_dialog(
+        &mut self,
+        id: WindowId,
+        (x, y): (i32, i32),
+        (width, height): (u32, u32),
+    ) -> io::Result<()> {
+        let Some(w) = self.state.win_mut(id) else {
             return Err(io::Error::other("no such window"));
         };
-        let Shell::Toplevel { window, .. } = &w.shell else {
-            return Err(io::Error::other("not a toplevel"));
+        let Shell::Dialog { role, .. } = &w.shell else {
+            return Err(io::Error::other("not a dialog"));
         };
         let scale_120 = w.size.scale_120;
+        role.set_position(
+            px_to_logical_signed(x, scale_120),
+            px_to_logical_signed(y, scale_120),
+        );
+        w.pos = (x, y);
         let logical = (
             px_to_logical(width, scale_120),
             px_to_logical(height, scale_120),
         );
-        window.set_min_size(Some(logical));
-        window.set_max_size(Some(logical));
         self.state.resize(id, logical, scale_120);
         Ok(())
     }
@@ -290,25 +307,54 @@ impl Display {
 }
 
 impl State {
-    /// The toplevel `id` is or belongs to.
-    fn toplevel_of(&self, mut id: WindowId) -> Option<&Window> {
+    /// The `xdg_surface` a popup of `id` attaches to: `id`'s own, or for a dialog that of the
+    /// nearest toplevel or popup below it, with `id`'s position in it (px).
+    fn xdg_parent(&self, mut id: WindowId) -> Option<(XdgSurfaceProxy, (i32, i32))> {
+        let mut shift = (0, 0);
         loop {
             let w = self.win(id)?;
-            match (&w.shell, w.parent) {
-                (Shell::Toplevel { window, .. }, _) => return Some(window),
-                (Shell::Popup(_), Some(parent)) => id = parent,
-                (Shell::Popup(_), None) => return None,
+            match &w.shell {
+                Shell::Toplevel(window) => return Some((window.xdg_surface().clone(), shift)),
+                Shell::Popup(p) => return Some((p.xdg_surface().clone(), shift)),
+                Shell::Dialog { .. } => {
+                    shift = (shift.0 + w.pos.0, shift.1 + w.pos.1);
+                    id = w.parent?;
+                }
             }
         }
     }
 
-    fn positioner(&self, place: &Placement, scale_120: u32) -> io::Result<XdgPositioner> {
+    /// The window whose surface has the seat's focus while `id` is shown: `id` itself, or for
+    /// a dialog the window it is a subsurface of (through nested dialogs), with `id`'s position
+    /// in that window (px).
+    pub(super) fn surface_root(&self, mut id: WindowId) -> Option<(WindowId, (i32, i32))> {
+        let mut shift = (0, 0);
+        loop {
+            let w = self.win(id)?;
+            match (&w.shell, w.parent) {
+                (Shell::Dialog { .. }, Some(parent)) => {
+                    shift = (shift.0 + w.pos.0, shift.1 + w.pos.1);
+                    id = parent;
+                }
+                _ => return Some((id, shift)),
+            }
+        }
+    }
+
+    /// The positioner for `place`, its anchor rect moved by `shift` px (the popup's parent
+    /// position in the surface the popup attaches to).
+    fn positioner(
+        &self,
+        place: &Placement,
+        shift: (i32, i32),
+        scale_120: u32,
+    ) -> io::Result<XdgPositioner> {
         let p = XdgPositioner::new(&self.xdg).map_err(io::Error::other)?;
         let anchor = Anchor::try_from(place.anchor).unwrap_or(Anchor::TopLeft);
         let gravity = Gravity::try_from(place.gravity).unwrap_or(Gravity::BottomRight);
-        let [x, y, w, h] = place
-            .anchor_rect
-            .map(|v| px_to_logical_signed(v, scale_120));
+        let [x, y, w, h] = place.anchor_rect;
+        let [x, y, w, h] =
+            [x + shift.0, y + shift.1, w, h].map(|v| px_to_logical_signed(v, scale_120));
         p.set_anchor_rect(x, y, w.max(1), h.max(1));
         p.set_anchor(anchor);
         p.set_gravity(gravity);
@@ -376,10 +422,11 @@ impl PopupHandler for State {
         let logical = (content.0 + l + r, content.1 + t + b);
         w.configured = true;
         let (x, y) = config.position;
+        let shift = w.pos;
         self.events.push_back(Event::Position {
             window: id,
-            x: s.to_px(x as f64).round() as i32,
-            y: s.to_px(y as f64).round() as i32,
+            x: s.to_px(x as f64).round() as i32 - shift.0,
+            y: s.to_px(y as f64).round() as i32 - shift.1,
         });
         let scale_120 = s.scale_120;
         self.resize(id, logical, scale_120);

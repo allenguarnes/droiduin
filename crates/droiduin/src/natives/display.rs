@@ -8,7 +8,7 @@
 //! `nativePollOnce`; key codes are mapped evdev to Android here ([`android_keycode`]).
 //! Frames arrive as `Box<Picture>` handles from `DisplayList.recordPicture` (`nSubmit`).
 //! Sub-windows (dialogs, popups) are opened, moved and destroyed through `nCreateDialog`,
-//! `nCreatePopup`, `nReposition`, `nResize` and `nDestroy`; their events use the same upcalls,
+//! `nCreatePopup`, `nReposition`, `nPlaceDialog` and `nDestroy`; their events use the same upcalls,
 //! plus `onPosition` for where the compositor placed a popup, and `onSelection` when another
 //! client set the clipboard. Toplevels take the app's package and get its desktop file id as
 //! `app_id`; `nSetTitle` retitles them, `nActivate` asks for focus, and `nOutput` reads the
@@ -448,11 +448,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nOutput", "(I)[I", output as *mut c_void),
             native("nPoll", "(I)V", poll as *mut c_void),
             native("nSubmit", "(IJ)Z", submit as *mut c_void),
-            native(
-                "nCreateDialog",
-                "(ILjava/lang/String;Ljava/lang/String;IIZ)I",
-                create_dialog as *mut c_void,
-            ),
+            native("nCreateDialog", "(IIIII)I", create_dialog as *mut c_void),
             native(
                 "nCreatePopup",
                 "(IIIIIIIIIIIIIIII)I",
@@ -465,7 +461,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 set_cursor_image as *mut c_void,
             ),
             native("nReposition", "(IIIIIIIIIII)Z", reposition as *mut c_void),
-            native("nResize", "(III)Z", resize as *mut c_void),
+            native("nPlaceDialog", "(IIIII)Z", place_dialog as *mut c_void),
             native("nDestroy", "(I)V", destroy as *mut c_void),
             native("nIdleInhibit", "(IZ)V", idle_inhibit as *mut c_void),
             native(
@@ -633,31 +629,20 @@ extern "system" fn output(env: JNIEnv, _: JClass, id: jint) -> jintArray {
     array.into_raw()
 }
 
-#[allow(clippy::too_many_arguments)] // JNI: one parameter per Java argument
+/// A dialog of window `parent` at `x`, `y` px in it, `width` x `height` px.
 extern "system" fn create_dialog(
-    mut env: JNIEnv,
+    _: JNIEnv,
     _: JClass,
     parent: jint,
-    title: JString,
-    package: JString,
+    x: jint,
+    y: jint,
     width: jint,
     height: jint,
-    modal: jboolean,
 ) -> jint {
-    let (Ok(title), Ok(package)) = (env.get_string(&title), env.get_string(&package)) else {
-        return -1;
-    };
-    let (title, app_id) = (String::from(title), desktop::app_id(&String::from(package)));
+    let size = (width.max(1) as u32, height.max(1) as u32);
     with_display(|d| {
-        d.create_dialog(
-            parent as u32,
-            &title,
-            &app_id,
-            width.max(1) as u32,
-            height.max(1) as u32,
-            modal != 0,
-        )
-        .map(|id| id as jint)
+        d.create_dialog(parent as u32, (x, y), size)
+            .map(|id| id as jint)
     })
     .unwrap_or(-1)
 }
@@ -782,8 +767,17 @@ extern "system" fn reposition(
         .into()
 }
 
-extern "system" fn resize(_: JNIEnv, _: JClass, id: jint, width: jint, height: jint) -> jboolean {
-    with_display(|d| d.resize_dialog(id as u32, width.max(1) as u32, height.max(1) as u32))
+extern "system" fn place_dialog(
+    _: JNIEnv,
+    _: JClass,
+    id: jint,
+    x: jint,
+    y: jint,
+    width: jint,
+    height: jint,
+) -> jboolean {
+    let size = (width.max(1) as u32, height.max(1) as u32);
+    with_display(|d| d.place_dialog(id as u32, (x, y), size))
         .is_some()
         .into()
 }

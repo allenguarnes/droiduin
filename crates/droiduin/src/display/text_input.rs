@@ -3,10 +3,12 @@
 //! The framework names the editor being served ([`Editor`]: its window, Android `inputType`
 //! and `imeOptions`, surrounding text and cursor rectangle) with
 //! [`Display::set_text_input`], or `None` when no editor has focus. While the seat's
-//! text-input focus (`enter`) is on that editor's window, the object is enabled and kept up to
+//! text-input focus (`enter`) is on that editor's window, or on the toplevel a dialog holding
+//! it is a subsurface of (`State::surface_root`), the object is enabled and kept up to
 //! date: content type and purpose from the input type, surrounding text (UTF-8, at most
-//! [`MAX_SURROUNDING`] bytes around the selection) and the cursor rectangle (surface-local
-//! logical units). Only what changed is sent, then committed.
+//! [`MAX_SURROUNDING`] bytes around the selection) and the cursor rectangle (logical units,
+//! local to the focused surface: a dialog's position is added). Only what changed is sent,
+//! then committed. Edits go to the editor's window.
 //!
 //! Input method events accumulate until `done`, which becomes one [`Event::TextInput`] in
 //! UTF-16 terms: the preedit with its cursor, the text to commit, and how much text to delete
@@ -60,6 +62,10 @@ struct Sent {
     surrounding: Option<Surrounding>,
     rect: Option<[i32; 4]>,
 }
+
+/// Where the served editor's window is: the window whose surface takes the seat's focus for
+/// it, that window's scale, and the editor window's position in it (px).
+type At = (WindowId, u32, (i32, i32));
 
 /// A `zwp_text_input_v3` request, as [`TextInput::plan`] decides them.
 #[derive(Debug, PartialEq)]
@@ -124,14 +130,15 @@ impl TextInput {
     }
 
     /// The requests that bring the compositor's view in line with the served editor, given
-    /// the scale of its window (for the cursor rectangle), and records them as sent.
-    fn plan(&mut self, scale_120: Option<u32>) -> Vec<Request> {
+    /// where its window is (`at`), and records them as sent.
+    fn plan(&mut self, at: Option<At>) -> Vec<Request> {
         let mut out = Vec::new();
         let editor = self
             .editor
             .as_ref()
-            .filter(|e| Some(e.window) == self.focus);
-        let Some(editor) = editor else {
+            .zip(at)
+            .filter(|(_, at)| Some(at.0) == self.focus);
+        let Some((editor, (_, scale, (dx, dy)))) = editor else {
             if self.sent.take().is_some() {
                 out.extend([Request::Disable, Request::Commit]);
             }
@@ -162,9 +169,9 @@ impl TextInput {
                 out.push(Request::Surrounding(s, cause));
             }
         }
-        if let (Some([x, y, w, h]), Some(scale)) = (editor.cursor, scale_120) {
+        if let Some([x, y, w, h]) = editor.cursor {
             let l = |v: i32| px_to_logical_signed(v, scale);
-            let rect = [l(x), l(y), l(w).max(1), l(h).max(1)];
+            let rect = [l(x + dx), l(y + dy), l(w).max(1), l(h).max(1)];
             if sent.rect != Some(rect) {
                 out.push(Request::Cursor(rect));
                 sent.rect = Some(rect);
@@ -221,12 +228,8 @@ impl State {
         let Some(input) = ti.input.clone() else {
             return;
         };
-        let scale = ti
-            .editor
-            .as_ref()
-            .and_then(|e| self.win(e.window))
-            .map(|w| w.size.scale_120);
-        for request in self.text_input.plan(scale) {
+        let at = self.editor_at();
+        for request in self.text_input.plan(at) {
             match request {
                 Request::Enable(window, input_type) => {
                     input.enable();
@@ -250,11 +253,24 @@ impl State {
         }
     }
 
+    /// Where the served editor's window is (see [`At`]).
+    fn editor_at(&self) -> Option<At> {
+        let editor = self.text_input.editor.as_ref()?;
+        let (root, shift) = self.surface_root(editor.window)?;
+        Some((root, self.win(root)?.size.scale_120, shift))
+    }
+
     fn text_input_done(&mut self) {
+        let at = self.editor_at();
         let ti = &mut self.text_input;
         let pending = std::mem::take(&mut ti.pending);
-        let Some(window) = ti.focus else {
+        let Some(focus) = ti.focus else {
             return;
+        };
+        // The edit is for the served editor when its window is shown in the focused surface.
+        let window = match (&ti.editor, at) {
+            (Some(e), Some((root, ..))) if root == focus => e.window,
+            _ => focus,
         };
         let (delete_before, delete_after) = match &ti.surrounding {
             Some(s) => delete_units(s, pending.delete.0, pending.delete.1),
@@ -507,11 +523,12 @@ mod tests {
     fn requests_follow_focus_and_editor() {
         use Request as Q;
         let mut ti = TextInput::new(None);
-        let scale = Some(240); // 2x: px halve to logical units
+        // Window 1 is a toplevel at 2x: px halve to logical units.
+        let scale = Some((1, 240, (0, 0)));
         // Text-input focus on window 0 without an editor: nothing to say.
         ti.focus = Some(0);
         assert_eq!(ti.plan(scale), []);
-        // An editor on window 1 while focus is on window 0: still nothing.
+        // An editor in window 1 while focus is on window 0: still nothing.
         ti.editor = Some(editor(1, "hi", 2));
         assert_eq!(ti.plan(scale), []);
         // Focus on its window: enable with everything, then commit.
@@ -552,6 +569,18 @@ mod tests {
         assert_eq!(ti.plan(scale), []);
         ti.focus = Some(1);
         assert_eq!(ti.plan(scale).first(), Some(&Q::Enable(1, 0x1)));
+        // An editor in dialog 2, a subsurface of window 1 at (100, 40) px: served while window
+        // 1 has focus, its cursor in window 1's coordinates.
+        ti.editor = Some(editor(2, "hi", 2));
+        let rect = ti.plan(Some((1, 240, (100, 40))));
+        let s = surrounding("hi", 2, 2);
+        assert_eq!(
+            rect[..2],
+            [
+                Q::Surrounding(s, ChangeCause::Other),
+                Q::Cursor([55, 30, 1, 8])
+            ]
+        );
         // The editor goes: disable.
         ti.editor = None;
         assert_eq!(ti.plan(scale), [Q::Disable, Q::Commit]);

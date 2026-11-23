@@ -4,8 +4,13 @@
 # 1. Headless: the AlertDialog opens from onCreate (-Dpopup.dialog=1) and the snapshot
 #    composites it over the Activity; its card and title text are probed.
 # 2. Live, inside a headless cage through tools/wl-inject (420x900 output, density 1), with
-#    real pointer and keyboard input: the AlertDialog (a toplevel transient for the Activity)
-#    opens, OK is clicked, it opens again and Escape cancels it; the PopupMenu (an xdg_popup
+#    real pointer and keyboard input: the AlertDialog (a subsurface inside the Activity
+#    window) opens centered with the whole window dimmed behind it, OK is clicked, it opens
+#    again and Escape cancels it, then again and a click outside it cancels it; a long-press
+#    on Dialog opens a dialog with an EditText, where typed text arrives (keys go to the
+#    dialog though the compositor focuses the Activity's surface), and a Spinner whose
+#    dropdown (a popup of the dialog, attached to the Activity's toplevel) opens over it and
+#    picks an item; the PopupMenu (an xdg_popup
 #    with a grab) opens below its anchor and an item is clicked, then it opens again and
 #    Escape dismisses it; the PopupWindow (rounded, translucent, redrawn over several frames)
 #    opens, its color and transparent corners are probed, and a click outside dismisses it; a
@@ -83,7 +88,9 @@ java "$root/Probe.java" "$root/dialog-headless.png" 60 380 "#ffffff" 4 51 393 "#
 
 # ---- 2. live sub-windows with real input ----
 # Buttons (200x56 dp at density 1, inset 4 dp): Dialog (124,52), Menu (124,132),
-# Popup (124,212), Toast (124,292). Dialog OK is at (347,500). The menu opens below the
+# Popup (124,212), Toast (124,292). Dialog OK is at (347,500). The edit dialog (y 345..555)
+# has its Spinner at y 465 (dropdown rows Red, Green, Blue at y 464, 486, 508 over it) and OK
+# at (347,507). The menu opens below the
 # Menu button with Alpha, Beta, Gamma at y 185, 232, 280. The PopupWindow (200x100 dp at
 # x 24, y 240; half-transparent green, #2e7d32 at alpha 0x80 over #fafafa, with 16 dp rounded
 # corners showing the Activity behind) opens below the Popup button. The list's rows Two and Three are at y 416 and 466; a
@@ -100,6 +107,13 @@ wait 1000
 screenshot $root/dialog.png
 expect-pixel 60 380 #ffffff 4
 expect-pixel 51 393 #212121 40
+# Centered in the window (card x 26..393), and the dim covers the window's corners.
+expect-pixel 27 450 #ffffff 4
+expect-pixel 24 450 #646464 4
+expect-pixel 392 450 #ffffff 4
+expect-pixel 395 450 #646464 4
+expect-pixel 1 1 #646464 4
+expect-pixel 418 898 #646464 4
 click 347 500
 wait-log "^D/Popup: dialog OK"
 wait-log "^D/Popup: dialog dismissed 1"
@@ -112,6 +126,31 @@ key Escape
 wait-log "^D/Popup: dialog canceled"
 wait-log "^D/Popup: dialog dismissed 2"
 wait 300
+click 124 52
+wait-log "^D/Popup: dialog shown"
+wait 500
+click 350 750
+wait-log "^D/Popup: dialog canceled"
+wait-log "^D/Popup: dialog dismissed 3"
+wait 300
+down 124 52
+wait 900
+up
+wait-log "^D/Popup: edit dialog shown"
+wait 500
+type abc
+wait 300
+click 200 465
+wait 500
+screenshot $root/spinner.png
+expect-pixel 300 486 #fafafa 4
+click 50 508
+wait-log "^D/Popup: spinner Blue"
+wait 300
+click 347 507
+wait-log "^D/Popup: edit OK text=abc"
+wait 300
+expect-pixel 60 380 #fafafa 4
 click 124 132
 wait-log "^D/Popup: menu shown"
 wait 500
@@ -262,6 +301,6 @@ fi
 # LENGTH_SHORT is 2 s; allow for the frame and log latency.
 shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
 [ "$shown" -ge 1900 ] && [ "$shown" -le 2600 ] || fail "toast shown for $shown ms" "$log"
-echo "ok: popup (headless dialog snapshot; dialog OK/Escape, menu item/Escape, popup outside" \
+echo "ok: popup (headless dialog snapshot; dialog centered/dim/OK/Escape/outside click, dialog typing and Spinner popup, menu item/Escape, popup outside" \
     "click, context menu item/Escape, right-click context menu, toast ${shown} ms; dialog from onCreate; action bar" \
     "snapshot, up/action/overflow item)"
