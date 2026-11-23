@@ -197,6 +197,43 @@ public class MiscActivity extends LoggingActivity {
         log("fragments container" + Shown.sEvents + " added=" + added + " replaced=" + replaced
                 + " removed=" + box.getChildCount() + "," + b.isRemoving() + ","
                 + fm.findFragmentById(box.getId()));
+        // A fragment with an options menu adds its items to the Activity's menu and gets
+        // their clicks; with its menu hidden it adds none.
+        WithMenu m = new WithMenu();
+        fm.beginTransaction().add(m, "menu").commit();
+        fm.executePendingTransactions();
+        android.view.Menu menu = new android.widget.PopupMenu(this, box).getMenu();
+        boolean shown = onCreatePanelMenu(android.view.Window.FEATURE_OPTIONS_PANEL, menu);
+        boolean selected = onMenuItemSelected(android.view.Window.FEATURE_OPTIONS_PANEL,
+                menu.findItem(4242));
+        m.setMenuVisibility(false);
+        android.view.Menu hidden = new android.widget.PopupMenu(this, box).getMenu();
+        onCreatePanelMenu(android.view.Window.FEATURE_OPTIONS_PANEL, hidden);
+        log("fragments menu shown=" + shown + " item=" + (menu.findItem(4242) != null)
+                + " selected=" + selected + " picked=" + m.picked + " hidden="
+                + (hidden.findItem(4242) == null));
+    }
+
+    /** A fragment adding one options-menu item, id 4242. */
+    public static class WithMenu extends android.app.Fragment {
+        boolean picked;
+
+        @Override
+        public void onCreate(Bundle state) {
+            super.onCreate(state);
+            setHasOptionsMenu(true);
+        }
+
+        @Override
+        public void onCreateOptionsMenu(android.view.Menu menu, android.view.MenuInflater inflater) {
+            menu.add(0, 4242, 0, "Fragment item");
+        }
+
+        @Override
+        public boolean onOptionsItemSelected(android.view.MenuItem item) {
+            picked = item.getItemId() == 4242;
+            return picked;
+        }
     }
 
     private int mModeRequests;
@@ -328,6 +365,9 @@ public class MiscActivity extends LoggingActivity {
 
     @Override
     public boolean onOptionsItemSelected(android.view.MenuItem item) {
+        if (item.getItemId() == 4242) {
+            return false; // the fragment's item: left to the fragment
+        }
         log("onOptionsItemSelected " + item.getItemId());
         return true;
     }

@@ -200,7 +200,6 @@ package android.app;
         throw new droiduin.NotImplemented("android.app.Fragment#onCreateContextMenu(android.view.ContextMenu,android.view.View,android.view.ContextMenu.ContextMenuInfo)");
     }
     @Deprecated public void onCreateOptionsMenu(android.view.Menu p0, android.view.MenuInflater p1) {
-        throw new droiduin.NotImplemented("android.app.Fragment#onCreateOptionsMenu(android.view.Menu,android.view.MenuInflater)");
     }
     @Deprecated public android.view.View onCreateView(android.view.LayoutInflater p0, android.view.ViewGroup p1, android.os.Bundle p2) {
         return null;
@@ -209,7 +208,6 @@ package android.app;
         mCalled = true;
     }
     @Deprecated public void onDestroyOptionsMenu() {
-        throw new droiduin.NotImplemented("android.app.Fragment#onDestroyOptionsMenu()");
     }
     @Deprecated public void onDestroyView() {
         mCalled = true;
@@ -247,10 +245,9 @@ package android.app;
         throw new droiduin.NotImplemented("android.app.Fragment#onMultiWindowModeChanged(boolean)");
     }
     @Deprecated public boolean onOptionsItemSelected(android.view.MenuItem p0) {
-        throw new droiduin.NotImplemented("android.app.Fragment#onOptionsItemSelected(android.view.MenuItem)");
+        return false;
     }
     @Deprecated public void onOptionsMenuClosed(android.view.Menu p0) {
-        throw new droiduin.NotImplemented("android.app.Fragment#onOptionsMenuClosed(android.view.Menu)");
     }
     @Deprecated public void onPause() {
         mCalled = true;
@@ -262,7 +259,6 @@ package android.app;
         throw new droiduin.NotImplemented("android.app.Fragment#onPictureInPictureModeChanged(boolean)");
     }
     @Deprecated public void onPrepareOptionsMenu(android.view.Menu p0) {
-        throw new droiduin.NotImplemented("android.app.Fragment#onPrepareOptionsMenu(android.view.Menu)");
     }
     @Deprecated public void onRequestPermissionsResult(int p0, String[] p1, int[] p2) {
         throw new droiduin.NotImplemented("android.app.Fragment#onRequestPermissionsResult(int,java.lang.String[],int[])");
@@ -319,14 +315,40 @@ package android.app;
     @Deprecated public void setExitTransition(android.transition.Transition p0) {
         throw new droiduin.NotImplemented("android.app.Fragment#setExitTransition(android.transition.Transition)");
     }
+    /**
+     * AOSP: the fragment adds items to the Activity's options menu (its option-menu callbacks
+     * are called through the fragment manager); the menu is rebuilt when this changes.
+     */
     @Deprecated public void setHasOptionsMenu(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Fragment#setHasOptionsMenu(boolean)");
+        if (mHasMenu != p0) {
+            mHasMenu = p0;
+            invalidateHostMenu();
+        }
     }
     @Deprecated public void setInitialSavedState(android.app.Fragment.SavedState p0) {
         throw new droiduin.NotImplemented("android.app.Fragment#setInitialSavedState(android.app.Fragment.SavedState)");
     }
     @Deprecated public void setMenuVisibility(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Fragment#setMenuVisibility(boolean)");
+        if (mMenuVisible != p0) {
+            mMenuVisible = p0;
+            if (mHasMenu) {
+                invalidateHostMenu();
+            }
+        }
+    }
+
+    private boolean mHasMenu;
+    private boolean mMenuVisible = true;
+
+    /** It contributes to the options menu now (AOSP: has a menu, visible, not hidden). */
+    boolean hasVisibleMenu() {
+        return mHasMenu && mMenuVisible && !isHidden();
+    }
+
+    private void invalidateHostMenu() {
+        if (isAdded() && !isHidden()) {
+            mActivity.invalidateOptionsMenu();
+        }
     }
     @Deprecated public void setReenterTransition(android.transition.Transition p0) {
         throw new droiduin.NotImplemented("android.app.Fragment#setReenterTransition(android.transition.Transition)");

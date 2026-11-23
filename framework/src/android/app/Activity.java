@@ -401,7 +401,13 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return true;
     }
     public boolean onCreatePanelMenu(int p0, android.view.Menu p1) {
-        return p0 == android.view.Window.FEATURE_OPTIONS_PANEL && onCreateOptionsMenu(p1);
+        if (p0 != android.view.Window.FEATURE_OPTIONS_PANEL) {
+            return false;
+        }
+        // AOSP: the Activity's items, then those of fragments with an options menu.
+        boolean show = onCreateOptionsMenu(p1);
+        show |= mFragments.dispatchCreateOptionsMenu(p1, getMenuInflater());
+        return show;
     }
     public android.view.View onCreatePanelView(int featureId) {
         return null;
@@ -509,7 +515,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public boolean onMenuItemSelected(int p0, android.view.MenuItem p1) {
         switch (p0) {
             case android.view.Window.FEATURE_OPTIONS_PANEL: {
-                if (onOptionsItemSelected(p1)) {
+                if (onOptionsItemSelected(p1) || mFragments.dispatchOptionsItemSelected(p1)) {
                     return true;
                 }
                 // AOSP: an unhandled Home with DISPLAY_HOME_AS_UP navigates up.
@@ -571,6 +577,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     }
     public void onPanelClosed(int p0, android.view.Menu p1) {
         if (p0 == android.view.Window.FEATURE_OPTIONS_PANEL) {
+            mFragments.dispatchOptionsMenuClosed(p1);
             onOptionsMenuClosed(p1);
         } else if (p0 == android.view.Window.FEATURE_CONTEXT_MENU) {
             onContextMenuClosed(p1);
@@ -615,7 +622,12 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return true;
     }
     public boolean onPreparePanel(int p0, android.view.View p1, android.view.Menu p2) {
-        return p0 != android.view.Window.FEATURE_OPTIONS_PANEL || onPrepareOptionsMenu(p2);
+        if (p0 != android.view.Window.FEATURE_OPTIONS_PANEL) {
+            return true;
+        }
+        boolean goodToGo = onPrepareOptionsMenu(p2);
+        goodToGo |= mFragments.dispatchPrepareOptionsMenu(p2);
+        return goodToGo;
     }
     public void onProvideAssistContent(android.app.assist.AssistContent p0) {
         throw new droiduin.NotImplemented("android.app.Activity#onProvideAssistContent(android.app.assist.AssistContent)");

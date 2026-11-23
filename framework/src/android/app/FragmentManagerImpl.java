@@ -104,6 +104,9 @@ final class FragmentManagerImpl extends FragmentManager {
         op.fragment.attachTo(mActivity, this, op.tag, op.containerId);
         mAdded.add(op.fragment);
         op.fragment.moveToState(mState);
+        if (op.fragment.hasVisibleMenu()) {
+            mActivity.invalidateOptionsMenu();
+        }
     }
 
     /** Takes {@code f} down to detached (AOSP, without the back stack keeping it created). */
@@ -113,6 +116,52 @@ final class FragmentManagerImpl extends FragmentManager {
         }
         f.setRemoving();
         f.moveToState(INITIALIZING);
+        if (f.hasVisibleMenu()) {
+            mActivity.invalidateOptionsMenu();
+        }
+    }
+
+    // Options menu items of added fragments (AOSP FragmentManagerImpl's dispatch*OptionsMenu).
+
+    /** Lets fragments with a visible menu add their items; whether any did. */
+    boolean dispatchCreateOptionsMenu(android.view.Menu menu, android.view.MenuInflater inflater) {
+        boolean show = false;
+        for (Fragment f : new ArrayList<>(mAdded)) {
+            if (f.hasVisibleMenu()) {
+                show = true;
+                f.onCreateOptionsMenu(menu, inflater);
+            }
+        }
+        return show;
+    }
+
+    boolean dispatchPrepareOptionsMenu(android.view.Menu menu) {
+        boolean show = false;
+        for (Fragment f : new ArrayList<>(mAdded)) {
+            if (f.hasVisibleMenu()) {
+                show = true;
+                f.onPrepareOptionsMenu(menu);
+            }
+        }
+        return show;
+    }
+
+    /** The first fragment that handles {@code item}. */
+    boolean dispatchOptionsItemSelected(android.view.MenuItem item) {
+        for (Fragment f : new ArrayList<>(mAdded)) {
+            if (f.hasVisibleMenu() && f.onOptionsItemSelected(item)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void dispatchOptionsMenuClosed(android.view.Menu menu) {
+        for (Fragment f : new ArrayList<>(mAdded)) {
+            if (f.hasVisibleMenu()) {
+                f.onOptionsMenuClosed(menu);
+            }
+        }
     }
 
     @Override
