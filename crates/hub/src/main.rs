@@ -1,6 +1,6 @@
 //! droiduin-hub: a native window (GPUI + gpui-component) to manage installed Droiduin apps
 //! and the prefix's Android global settings. Pages: Apps (`apps`, with each app's
-//! permissions), Privacy (`privacy`: runtime permission defaults, the stand-in place, apps per
+//! permissions), Privacy (`privacy`: runtime permission defaults, the custom location, apps per
 //! permission), Appearance and Developer (`preferences`), Components (`components`: the
 //! WebView engine), About (`about`). The theme follows the effective night mode and font
 //! scale.
@@ -18,6 +18,7 @@
 //! started with them, raises its window, and exits.
 
 mod about;
+mod ago;
 mod apps;
 mod brand;
 mod components;
@@ -31,7 +32,7 @@ use std::{ffi::OsString, path::PathBuf};
 
 use gpui::{
     App, AppContext as _, Application, Context, Entity, IntoElement, ParentElement as _, Pixels,
-    Render, Styled as _, Window, WindowOptions, div, px,
+    Render, Styled as _, Window, WindowOptions, div, px, size,
 };
 use gpui_component::{
     ActiveTheme as _, IconName, Root, Theme, ThemeMode, h_flex,
@@ -124,7 +125,7 @@ impl Hub {
 }
 
 impl Render for Hub {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let menu = SidebarMenu::new().children(Page::ALL.map(|page| {
             SidebarMenuItem::new(page.title())
                 .icon(page.icon())
@@ -153,10 +154,12 @@ impl Render for Hub {
             .child(
                 Sidebar::new("nav")
                     .collapsible(false)
-                    .header(
-                        SidebarHeader::new()
-                            .child(brand::logo(Logo::Horizontal, cx).w(px(139.)).h(px(20.))),
-                    )
+                    .header(SidebarHeader::new().child(brand::logo(
+                        Logo::Horizontal,
+                        size(px(139.), px(20.)),
+                        window,
+                        cx,
+                    )))
                     .child(menu),
             )
             .child(div().flex_1().h_full().overflow_hidden().child(content))

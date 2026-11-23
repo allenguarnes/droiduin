@@ -194,18 +194,7 @@ fn ago(checked: u64) -> String {
     if checked == 0 {
         return "never".into();
     }
-    let secs = install::now().saturating_sub(checked);
-    match secs {
-        0..60 => "just now".into(),
-        60..3600 => plural(secs / 60, "minute"),
-        3600..86400 => plural(secs / 3600, "hour"),
-        _ => plural(secs / 86400, "day"),
-    }
-}
-
-/// "1 hour ago", "3 hours ago".
-fn plural(n: u64, unit: &str) -> String {
-    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+    crate::ago::ago(install::now().saturating_sub(checked))
 }
 
 impl Render for ComponentsPage {

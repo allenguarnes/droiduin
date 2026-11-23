@@ -139,7 +139,7 @@ droiduin list                    # installed apps
 droiduin uninstall com.example.someapp
 ```
 
-Or open **Droiduin Hub** from your app menu to install apps (double-click an `.apk` works too), manage them and their permissions (allow, allow privately, don't allow), choose what new permission requests get and the stand-in place apps allowed privately see, change Android settings such as dark mode and font size, and install the WebView engine.
+Or open **Droiduin Hub** from your app menu to install apps (double-click an `.apk` works too), manage them and their permissions (allow, allow privately, don't allow), choose what new permission requests get and the custom location that apps allowed privately see, change Android settings such as dark mode and font size, and install the WebView engine.
 
 Everything Droiduin stores lives in `~/.droiduin`, apart from the menu entries and icons it adds to `~/.local/share`.
 

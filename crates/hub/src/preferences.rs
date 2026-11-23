@@ -12,6 +12,7 @@ use gpui_component::{
     h_flex,
     label::Label,
     radio::{Radio, RadioGroup},
+    scroll::{Scrollable, ScrollableElement as _},
     slider::{Slider, SliderEvent, SliderState},
     switch::Switch,
     v_flex,
@@ -53,14 +54,14 @@ pub(crate) fn section(
         )
 }
 
-pub(crate) fn page() -> gpui::Stateful<gpui::Div> {
-    use gpui::{InteractiveElement as _, StatefulInteractiveElement as _};
+pub(crate) fn page() -> Scrollable<gpui::Stateful<gpui::Div>> {
+    use gpui::InteractiveElement as _;
     v_flex()
         .id("page")
         .size_full()
         .p_6()
         .gap_4()
-        .overflow_y_scroll()
+        .overflow_y_scrollbar()
 }
 
 /// A slider writing a `Pref<f32>`-like value to the store on release.

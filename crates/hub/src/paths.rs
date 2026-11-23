@@ -10,12 +10,21 @@ fn home() -> PathBuf {
     env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
-/// The 96 px icon `droiduin install` exported for `package`.
-pub fn icon(package: &str) -> PathBuf {
+/// The icon `droiduin install` exported for `package` (48, 96, 192 and 512 px) to show at
+/// `logical` px on a display of scale `scale`: the smallest at least that many device pixels,
+/// so the GPU shrinks it little (it samples without mipmaps; a large shrink looks jagged).
+pub fn icon(package: &str, logical: f32, scale: f32) -> PathBuf {
     let data_home = env::var_os("XDG_DATA_HOME")
         .filter(|d| !d.is_empty())
         .map_or_else(|| home().join(".local/share"), PathBuf::from);
-    data_home.join(format!("icons/hicolor/96x96/apps/droiduin-{package}.png"))
+    let want = logical * scale;
+    let size = [48, 96, 192, 512]
+        .into_iter()
+        .find(|&s| s as f32 >= want)
+        .unwrap_or(512);
+    data_home.join(format!(
+        "icons/hicolor/{size}x{size}/apps/droiduin-{package}.png"
+    ))
 }
 
 /// The `droiduin` next to this binary (a cargo build), else the one on `PATH`.

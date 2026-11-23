@@ -14,8 +14,8 @@ use std::{
 
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, img, prelude::FluentBuilder as _, px,
+    PathPromptOptions, Render, SharedString, Styled as _, Window, div, img,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, IconName, Selectable as _, Sizable as _, StyledExt as _, WindowExt as _,
@@ -24,6 +24,7 @@ use gpui_component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     label::Label,
+    scroll::ScrollableElement as _,
     v_flex,
 };
 
@@ -140,24 +141,24 @@ impl AppsPage {
                         (_, Some(&ms)) => Some(privacy::last_access(group, ms)),
                         _ => None,
                     };
-                    h_flex()
-                        .gap_4()
-                        .py_1()
-                        .child(div().w_48().child(group.label()))
-                        .child(privacy::grant_choice(&self.prefs, &p.name, group, grant))
-                        .when_some(note, |d, n| {
-                            d.child(Label::new(n).text_sm().text_color(muted))
-                        })
-                        .into_any_element()
+                    privacy::permission_row(
+                        None,
+                        group.label(),
+                        note,
+                        privacy::grant_choice(&self.prefs, &p.name, group, grant),
+                        cx,
+                    )
+                    .into_any_element()
                 })
                 .collect()
         };
         v_flex()
-            .px_4()
-            .py_2()
+            .pl_12()
+            .pr_2()
+            .pb_2()
             .border_b_1()
             .border_color(cx.theme().border)
-            .bg(cx.theme().muted)
+            .bg(cx.theme().secondary)
             .children(body)
     }
 
@@ -313,7 +314,7 @@ impl AppsPage {
         });
     }
 
-    fn row(&self, p: &Package, cx: &mut Context<Self>) -> gpui::Div {
+    fn row(&self, p: &Package, scale: f32, cx: &mut Context<Self>) -> gpui::Div {
         let launch = p.name.clone();
         let (clear, uninstall) = (p.clone(), p.clone());
         let perms = p.name.clone();
@@ -323,7 +324,11 @@ impl AppsPage {
             .py_2()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(img(paths::icon(&p.name)).size(px(40.)).flex_shrink_0())
+            .child(
+                img(paths::icon(&p.name, 40., scale))
+                    .size(px(40.))
+                    .flex_shrink_0(),
+            )
             .child(
                 v_flex()
                     .flex_1()
@@ -415,7 +420,7 @@ fn matches(p: &Package, query: &str) -> bool {
 }
 
 impl Render for AppsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).value();
         let shown: Vec<Package> = self
             .packages
@@ -425,7 +430,7 @@ impl Render for AppsPage {
             .collect();
         let mut rows = Vec::new();
         for p in &shown {
-            rows.push(self.row(p, cx));
+            rows.push(self.row(p, window.scale_factor(), cx));
             if self.expanded.as_deref() == Some(p.name.as_str()) {
                 rows.push(self.permissions(p, cx));
             }
@@ -460,7 +465,6 @@ impl Render for AppsPage {
                 div()
                     .id("apps")
                     .flex_1()
-                    .overflow_y_scroll()
                     .border_1()
                     .border_color(cx.theme().border)
                     .rounded(cx.theme().radius)
@@ -477,20 +481,21 @@ impl Render for AppsPage {
                             )
                         },
                         |d| d.children(rows),
-                    ),
+                    )
+                    .overflow_y_scrollbar(),
             )
             .when(!self.output.is_empty(), |d| {
                 d.child(
                     div()
                         .id("output")
                         .max_h(px(160.))
-                        .overflow_y_scroll()
                         .p_2()
                         .rounded(cx.theme().radius)
                         .bg(cx.theme().muted)
                         .font_family(cx.theme().mono_font_family.clone())
                         .text_xs()
-                        .children(self.output.iter().map(|l| div().child(l.clone()))),
+                        .children(self.output.iter().map(|l| div().child(l.clone())))
+                        .overflow_y_scrollbar(),
                 )
             })
     }

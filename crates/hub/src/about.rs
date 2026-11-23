@@ -5,7 +5,7 @@ use std::process::Command;
 
 use gpui::{
     Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::{ActiveTheme as _, h_flex, label::Label, v_flex};
 
@@ -55,7 +55,7 @@ impl AboutPage {
 }
 
 impl Render for AboutPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let missing: Vec<&str> = self
             .framework
@@ -68,7 +68,11 @@ impl Render for AboutPage {
             .p_6()
             .gap_4()
             .items_center()
-            .child(logo(Logo::Vertical, cx).w(px(160.)).h(px(135.)).mt_4())
+            .child(
+                div()
+                    .mt_4()
+                    .child(logo(Logo::Vertical, size(px(160.), px(135.)), window, cx)),
+            )
             .child(
                 v_flex()
                     .items_center()

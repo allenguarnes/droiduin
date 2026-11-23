@@ -13,7 +13,7 @@
 # started with an APK hands it to the running one (single instance) and exits.
 # Run 4: `--page app:com.example.hello` opens hello's permissions; Don't allow
 # for its notifications, then on the Privacy page "Ask each time" for new
-# requests and Tokyo as the stand-in place reach permissions.toml.
+# requests and Tokyo as the custom location reach permissions.toml.
 #
 # When python3-gi and at-spi2-registryd are available, both runs use a private
 # D-Bus session with accessibility on (tests/hub/a11y-bus.py), so the debug build
@@ -139,14 +139,14 @@ grep -q '^com\.example\.hello	' "$root/prefix/data/system/packages.list" || {
     echo "FAIL: hello not in packages.list" >&2
     exit 1
 }
-# Run 4: permissions. Hello's Notifications row is at y=152 under its app row,
-# Don't allow at x=577; on Privacy, "Ask each time" is at (287,151), Tokyo at
-# (810,300).
+# Run 4: permissions. Hello's Notifications row is the first under its app row,
+# its Don't allow at (1016,158) on the right; on Privacy, "Ask each time" is at
+# (287,151), Tokyo at (810,300).
 cat > "$root/permissions.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait-log "^hub: permissions of com.example.hello"
 wait 500
-click 577 152
+click 1016 158
 wait-log "^hub: com.example.hello notifications = deny"
 click 82 110
 wait-log "^hub: page Privacy"
@@ -154,7 +154,7 @@ wait 300
 click 287 151
 wait-log "^hub: new requests ask"
 click 810 300
-wait-log "^hub: stand-in place .*Tokyo"
+wait-log "^hub: custom location .*Tokyo"
 wait 300
 screenshot $root/privacy.png
 EOF

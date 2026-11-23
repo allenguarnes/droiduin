@@ -1,17 +1,18 @@
-//! The Privacy page: what new permission requests get, the stand-in place that apps allowed
-//! privately see as their location, and each permission with the apps that declare it. The
-//! per-group answer control ([`grant_choice`]) and the recent-access line ([`last_access`])
-//! are shared with the Apps page.
+//! The Privacy page: what new permission requests get, the custom location that apps allowed
+//! privately see instead of yours, and each permission with the apps that declare it, as one
+//! card per permission. The answer control ([`grant_choice`]), the row layout
+//! ([`permission_row`]) and the recent-access line ([`last_access`]) are shared with the Apps
+//! page.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
+    App, AppContext as _, Context, Div, Entity, Img, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
     label::Label,
@@ -21,6 +22,7 @@ use gpui_component::{
 use settings::{Grant, Group, NewRequests, Place};
 
 use crate::{
+    paths,
     preferences::{page, section},
     prefs::Prefs,
 };
@@ -35,8 +37,8 @@ const NEW_REQUESTS: [(NewRequests, &str); 3] = [
     (NewRequests::Deny, "Don't allow without asking"),
 ];
 
-/// City centers offered as the stand-in place.
-const PLACES: [(&str, f64, f64); 8] = [
+/// City centers offered as the custom location.
+const PLACES: [(&str, f64, f64); 10] = [
     ("Paris", 48.8566, 2.3522),
     ("London", 51.5072, -0.1276),
     ("Berlin", 52.5200, 13.4050),
@@ -44,36 +46,103 @@ const PLACES: [(&str, f64, f64); 8] = [
     ("San Francisco", 37.7749, -122.4194),
     ("São Paulo", -23.5505, -46.6333),
     ("Tokyo", 35.6812, 139.7671),
+    ("Singapore", 1.2903, 103.8520),
+    ("Manila", 14.5995, 120.9842),
     ("Sydney", -33.8688, 151.2093),
 ];
 
-/// The radio buttons that set `package`'s answer for `group`: the group's choices, the
+/// The segmented control that sets `package`'s answer for `group`: the group's choices, the
 /// stored one selected (none while not asked).
 pub fn grant_choice(
     prefs: &Entity<Prefs>,
     package: &str,
     group: Group,
     grant: Option<Grant>,
-) -> RadioGroup {
+) -> ButtonGroup {
     let choices = group.choices();
     let selected = grant.map(|g| match g {
         Grant::DenyFixed => Grant::Deny,
         g => g,
     });
     let (prefs, owned) = (prefs.clone(), package.to_owned());
-    RadioGroup::horizontal(SharedString::from(format!(
+    ButtonGroup::new(SharedString::from(format!(
         "perm-{package}-{}",
         group.key()
     )))
-    .children(choices.iter().map(|c| Radio::new(c.key()).label(c.label())))
-    .selected_index(selected.and_then(|s| choices.iter().position(|c| *c == s)))
-    .on_click(move |i: &usize, _, cx| {
-        let grant = choices[*i];
+    .small()
+    .children(choices.iter().map(|c| {
+        let on = selected == Some(*c);
+        let button = Button::new(c.key()).label(c.label()).selected(on);
+        // The stored answer in the accent color, the others outlined.
+        if on {
+            button.primary()
+        } else {
+            button.outline()
+        }
+    }))
+    .on_click(move |clicked: &Vec<usize>, _, cx| {
+        let Some(&i) = clicked.first() else {
+            return;
+        };
+        let grant = choices[i];
         eprintln!("hub: {owned} {} = {}", group.key(), grant.key());
         prefs.update(cx, |p, cx| {
             p.edit_permissions(cx, |ps| ps.set_grant(&owned, group, Some(grant)))
         });
     })
+}
+
+/// One answer row: an optional app icon, a name with an optional note under it, and the
+/// answer control on the right.
+pub fn permission_row(
+    icon: Option<Img>,
+    name: impl Into<SharedString>,
+    note: Option<String>,
+    control: ButtonGroup,
+    cx: &App,
+) -> Div {
+    h_flex()
+        .gap_3()
+        .px_3()
+        .py_2()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .when_some(icon, |d, icon| d.child(icon.size(px(28.)).flex_shrink_0()))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().truncate().child(name.into()))
+                .when_some(note, |d, n| {
+                    d.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(n),
+                    )
+                }),
+        )
+        .child(div().flex_shrink_0().child(control))
+}
+
+/// What allowing `group` privately (or, without a private answer, allowing it) gives apps.
+fn grant_meaning(group: Group) -> &'static str {
+    match group {
+        Group::Location => "Allowed privately, apps see your custom location instead of yours.",
+        Group::Contacts => "Allowed privately, apps see an empty address book.",
+        Group::Calendar => "Allowed privately, apps see an empty calendar.",
+        Group::CallLog => "Allowed privately, apps see no calls.",
+        Group::Phone => "This computer has no phone: apps see none.",
+        Group::Sms => "Allowed privately, apps see no messages.",
+        Group::Camera => "Allowed privately, apps see no camera.",
+        Group::Microphone => "Allowed privately, apps see no microphone.",
+        Group::NearbyDevices => "Allowed privately, apps find no devices nearby.",
+        Group::BodySensors | Group::PhysicalActivity => {
+            "Allowed privately, apps get no sensor readings."
+        }
+        Group::Notifications => "Allowed, the app's notifications show on your desktop.",
+        Group::Storage => "Allowed privately, apps get storage of their own, not your files.",
+    }
 }
 
 /// What the default gives a group nobody answered, as a note beside its controls.
@@ -87,17 +156,15 @@ pub fn not_asked(group: Group, default: NewRequests) -> String {
 /// "Used your real location 5 minutes ago", from the access log.
 pub fn last_access(group: Group, ms: u64) -> String {
     let at = UNIX_EPOCH + Duration::from_millis(ms);
-    let ago = SystemTime::now()
+    let secs = SystemTime::now()
         .duration_since(at)
         .unwrap_or_default()
         .as_secs();
-    let when = match ago {
-        0..60 => "just now".to_owned(),
-        60..3600 => format!("{} min ago", ago / 60),
-        3600..86400 => format!("{} h ago", ago / 3600),
-        _ => format!("{} days ago", ago / 86400),
-    };
-    format!("Used your real {} {when}.", group.label().to_lowercase())
+    format!(
+        "Used your real {} {}.",
+        group.label().to_lowercase(),
+        crate::ago::ago(secs)
+    )
 }
 
 pub struct PrivacyPage {
@@ -152,7 +219,7 @@ impl PrivacyPage {
     }
 
     fn set_place(&mut self, place: Place, cx: &mut Context<Self>) {
-        eprintln!("hub: stand-in place {place:?}");
+        eprintln!("hub: custom location {place:?}");
         self.place_error = None;
         self.prefs
             .update(cx, |p, cx| p.edit_permissions(cx, |ps| ps.stand_in = place));
@@ -187,7 +254,7 @@ impl PrivacyPage {
 }
 
 impl Render for PrivacyPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let perms = self.prefs.read(cx).permissions().clone();
         let place = perms.stand_in.clone();
         // ponytail: read on each render (renders follow clicks and store changes only); a
@@ -236,23 +303,35 @@ impl Render for PrivacyPage {
             }
             let rows = apps.into_iter().map(|(pkg, app)| {
                 let grant = app.grants.get(&group).copied();
-                h_flex()
-                    .gap_4()
-                    .py_1()
-                    .child(div().w_48().overflow_hidden().child(label(pkg)))
-                    .child(grant_choice(&self.prefs, pkg, group, grant))
-                    .when(grant.is_none(), |d| {
-                        d.child(
-                            Label::new(not_asked(group, perms.new_requests))
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground),
-                        )
-                    })
+                permission_row(
+                    Some(img(paths::icon(pkg, 28., window.scale_factor()))),
+                    label(pkg),
+                    grant
+                        .is_none()
+                        .then(|| not_asked(group, perms.new_requests)),
+                    grant_choice(&self.prefs, pkg, group, grant),
+                    cx,
+                )
             });
             Some(
                 v_flex()
-                    .gap_1()
-                    .child(div().font_semibold().child(group.label()))
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded(cx.theme().radius)
+                    .overflow_hidden()
+                    .child(
+                        v_flex()
+                            .px_3()
+                            .py_2()
+                            .bg(cx.theme().secondary)
+                            .child(div().font_semibold().child(group.label()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(grant_meaning(group)),
+                            ),
+                    )
                     .children(rows),
             )
         });
@@ -263,7 +342,7 @@ impl Render for PrivacyPage {
                     "New permission requests",
                     "What an app gets the first time it asks for a permission such as your \
                      location or contacts. Allowed privately, the app works as if allowed, but \
-                     sees stand-in data you control instead of yours.",
+                     sees made-up data you control instead of yours.",
                     cx,
                 )
                 .child(
@@ -285,7 +364,7 @@ impl Render for PrivacyPage {
             )
             .child(
                 section(
-                    "Stand-in location",
+                    "Custom location",
                     format!(
                         "Apps you allow privately see this place instead of where you are: \
                          {} ({:.4}, {:.4}).",
@@ -319,7 +398,7 @@ impl Render for PrivacyPage {
                      privately.",
                     cx,
                 )
-                .children(groups),
+                .child(v_flex().gap_3().children(groups)),
             )
     }
 }
@@ -358,7 +437,7 @@ mod tests {
         );
         assert_eq!(
             last_access(Group::Location, now - 5 * 60_000),
-            "Used your real location 5 min ago."
+            "Used your real location 5 minutes ago."
         );
     }
 }
