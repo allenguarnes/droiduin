@@ -29,6 +29,8 @@ final class PackageRecord {
     private List<ManifestInfo.ComponentEntry> mReceivers;
     private PackageSigners mSigners;
     private ClassLoader mCodeLoader;
+    private android.os.Bundle mMetaData;
+    private boolean mMetaDataRead;
 
     PackageRecord(String packageName, Kind kind, ContextImpl.SharedResources resources,
             File dataDir) {
@@ -64,8 +66,9 @@ final class PackageRecord {
     }
 
     /**
-     * The ApplicationInfo, shared: callers copy it before changing it. Another package's
-     * native library dir is its app dir's {@code lib}; an APK file has none.
+     * The ApplicationInfo, shared (the app's is its context's), without meta-data: callers
+     * copy it before changing it. Another package's native library dir is its app dir's
+     * {@code lib}; an APK file has none.
      */
     synchronized ApplicationInfo app() {
         if (mApp == null) {
@@ -85,8 +88,14 @@ final class PackageRecord {
     /** The ApplicationInfo a lookup returns: a copy, with its meta-data only if asked. */
     ApplicationInfo app(long flags) {
         ApplicationInfo info = new ApplicationInfo(app());
-        if ((flags & PackageManager.GET_META_DATA) == 0) {
-            info.metaData = null;
+        if ((flags & PackageManager.GET_META_DATA) != 0) {
+            synchronized (this) {
+                if (!mMetaDataRead) {
+                    mMetaData = ManifestInfo.applicationMetaData(resources.get());
+                    mMetaDataRead = true;
+                }
+                info.metaData = mMetaData != null ? new android.os.Bundle(mMetaData) : null;
+            }
         }
         return info;
     }

@@ -98,19 +98,9 @@ public final class ManifestInfo {
         info.minSdkVersion = 1;
         info.targetSdkVersion = 0; // set from <uses-sdk>; 0 if absent, as Android reads it
         try (XmlResourceParser p = res.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
-            boolean inApplication = false;
             int type;
             while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
-                if (type != XmlPullParser.START_TAG) {
-                    continue;
-                }
-                if (p.getDepth() == 2) {
-                    inApplication = p.getName().equals("application");
-                }
-                if (p.getDepth() == 3 && inApplication && p.getName().equals("meta-data")) {
-                    metaData(p, res, info);
-                }
-                if (p.getDepth() > 2) {
+                if (type != XmlPullParser.START_TAG || p.getDepth() > 2) {
                     continue;
                 }
                 switch (p.getName()) {
@@ -165,6 +155,29 @@ public final class ManifestInfo {
         }
         info.setLongVersionCode(major << 32 | (info.versionCode & 0xffffffffL));
         return info;
+    }
+
+    /** The {@code <application>}'s {@code <meta-data>} ({@code GET_META_DATA}), or null. */
+    static android.os.Bundle applicationMetaData(Resources res) {
+        ApplicationInfo holder = new ApplicationInfo();
+        try (XmlResourceParser p = res.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+            boolean inApplication = false;
+            int type;
+            while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
+                if (type != XmlPullParser.START_TAG) {
+                    continue;
+                }
+                if (p.getDepth() == 2) {
+                    inApplication = p.getName().equals("application");
+                } else if (p.getDepth() == 3 && inApplication
+                        && p.getName().equals("meta-data")) {
+                    metaData(p, res, holder);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Cannot read the application's meta-data: " + e);
+        }
+        return holder.metaData;
     }
 
     /** The {@code <manifest package>}, or null if unreadable. */

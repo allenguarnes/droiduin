@@ -72,11 +72,15 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
      * The record of {@code packageName}: the app, or an installed package it sees (re-read
      * when its APK changed, after an update); null for anything else.
      */
-    synchronized PackageRecord record(String packageName) {
+    PackageRecord record(String packageName) {
         if (mPackageName.equals(packageName)) {
             return mSelf;
         }
-        String apk = InstalledPackages.visible(app().sourceDir).get(packageName);
+        return record(packageName, InstalledPackages.visible(app().sourceDir).get(packageName));
+    }
+
+    /** {@link #record(String)} of a package the app sees at {@code apk}, or of none (null). */
+    private synchronized PackageRecord record(String packageName, String apk) {
         if (apk == null) {
             mOthers.remove(packageName);
             return null;
@@ -97,8 +101,9 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     private java.util.List<PackageRecord> visibleRecords() {
         java.util.ArrayList<PackageRecord> out = new java.util.ArrayList<>();
         out.add(mSelf);
-        for (String name : InstalledPackages.visible(app().sourceDir).keySet()) {
-            PackageRecord r = record(name);
+        for (java.util.Map.Entry<String, String> e
+                : InstalledPackages.visible(app().sourceDir).entrySet()) {
+            PackageRecord r = record(e.getKey(), e.getValue());
             if (r != null) {
                 out.add(r);
             }
@@ -458,10 +463,10 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         return getApplicationIcon(getApplicationInfo(p0, 0));
     }
 
-    /** The app itself is its shared ApplicationInfo, as before; others get a copy. */
+    /** The app's shared ApplicationInfo (a copy with meta-data when asked); others a copy. */
     @Override
     public android.content.pm.ApplicationInfo getApplicationInfo(String p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException {
-        if (mPackageName.equals(p0)) return app();
+        if (mPackageName.equals(p0) && (p1 & GET_META_DATA) == 0) return app();
         PackageRecord r = record(p0);
         if (r == null) {
             throw new NameNotFoundException(String.valueOf(p0));
@@ -535,7 +540,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     public java.util.List<android.content.pm.ApplicationInfo> getInstalledApplications(int p0) {
         java.util.ArrayList<android.content.pm.ApplicationInfo> out = new java.util.ArrayList<>();
         for (PackageRecord r : visibleRecords()) {
-            out.add(r == mSelf ? app() : r.app(p0));
+            out.add(r == mSelf && (p0 & GET_META_DATA) == 0 ? app() : r.app(p0));
         }
         return out;
     }

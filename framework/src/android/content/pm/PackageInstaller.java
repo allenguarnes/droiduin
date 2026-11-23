@@ -388,8 +388,12 @@ public class PackageInstaller {
     }
     public void abandonSession(int p0) {
         State s = state(p0);
+        boolean committed = s.committed();
         s.abandon();
-        finished(s, false);
+        // A committed session's install thread finishes it.
+        if (!committed) {
+            finished(s, false);
+        }
     }
     public void checkInstallConstraints(java.util.List<java.lang.String> p0, android.content.pm.PackageInstaller.InstallConstraints p1, java.util.concurrent.Executor p2, java.util.function.Consumer<android.content.pm.PackageInstaller.InstallConstraintsResult> p3) {
         throw new droiduin.NotImplemented("android.content.pm.PackageInstaller#checkInstallConstraints(java.util.List,android.content.pm.PackageInstaller.InstallConstraints,java.util.concurrent.Executor,java.util.function.Consumer)");
