@@ -22,8 +22,11 @@
 #            every app (or those listed), <n> at a time (default 4), <s> seconds each
 #            (default 60) after its install
 #        tests/compat/explore.sh --apk <file> <package> [--out <dir>] [--arg <jvm-arg>]...
+#                [--seed <dir>]
 #            one local APK, into <dir> (default target/compat/explore), with extra JVM
-#            arguments for the app (tests)
+#            arguments for the app (tests); the files under the seed <dir> are copied into
+#            the app's data dir after every data clear (e.g. shared_prefs/<name>.xml that
+#            marks an onboarding flow done)
 #        tests/compat/explore.sh --report
 #            rewrites report.md from the last run's outputs
 #        tests/compat/explore.sh --replay <package> [<crash>]
@@ -40,6 +43,14 @@ cd "$(dirname "$0")/../.."
 out=${EXPLORE_OUT:-target/compat/explore}
 jobs=4
 budget=${EXPLORE_BUDGET:-60}
+seed=
+
+# clear_data: clears the data of $pkg, then copies the run's seed ($dir/seed, from --seed) into
+# its data dir, so every launch starts alike past what the seed skips (an onboarding flow).
+clear_data() {
+    "$droiduin" clear-data "$pkg" > /dev/null 2>&1 || true
+    [ ! -d "$dir/seed" ] || { mkdir -p "$DROIDUIN_ROOT/data/data/$pkg" && cp -R "$dir/seed/." "$DROIDUIN_ROOT/data/data/$pkg/"; }
+}
 
 # explore_one <apk> <pkg> [<jvm-arg>...]: explores one app into $out/<pkg>.tsv and appends
 # its line to $out/results/<pkg>.
@@ -55,14 +66,15 @@ explore_one() {
         result "$pkg" "$start" 0 translate-fail
         return
     fi
-    # Extra app arguments, for replays.
+    # Extra app arguments and the seed, for replays.
     printf '%s\n' "$@" > "$dir/args"
+    [ -z "$seed" ] || cp -R "$seed" "$dir/seed"
     deadline=$(( $(date +%s) + budget ))
     launches=0 stalls=0 end=out-of-time
     while [ "$(date +%s)" -lt "$deadline" ]; do
         launches=$((launches + 1))
         before=$(lines "$events")
-        "$droiduin" clear-data "$pkg" > /dev/null 2>&1 || true
+        clear_data
         set +e
         timeout -k 5 $((deadline - $(date +%s) + 15)) env -u WAYLAND_DISPLAY -u DISPLAY \
             -u DBUS_SESSION_BUS_ADDRESS "$droiduin" run --framework "$fw" \
@@ -168,7 +180,7 @@ replay() {
         for field in 7 8; do
             printf '%s\n' "$x" | cut -f$field > "$dir/replay-$n.steps"
             rm -f "$dir/replay-$n.tsv"
-            "$droiduin" clear-data "$pkg" > /dev/null 2>&1 || true
+            clear_data
             t0=$(date +%s%N)
             timeout -k 5 60 env -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
                 "$droiduin" run --framework "$fw" -J-Ddroiduin.headless=1 \
@@ -218,7 +230,7 @@ confirm() {
         }
         END { print "wait-log \"FATAL EXCEPTION|uncaught exception on the main thread\" 10000" }
     ' > "$script"
-    "$droiduin" clear-data "$pkg" > /dev/null 2>&1 || true
+    clear_data
     log=$dir/confirm-$n.log
     # The script ends early when the app (and with it cage) goes down: the log tells.
     target/debug/wl-inject --size 420x900 --scale 1 --log "$log" --script "$script" -- \
@@ -311,6 +323,7 @@ EOF
             case $1 in
                 --out) out=$2 ;;
                 --arg) args="$args $2" ;;
+                --seed) seed=$2 ;;
                 *) echo "unknown option $1" >&2; exit 2 ;;
             esac
             shift 2

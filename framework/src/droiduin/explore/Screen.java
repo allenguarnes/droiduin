@@ -274,7 +274,7 @@ final class Screen {
     /**
      * A provider's virtual node {@code vid} of {@code host} and its descendants: their classes
      * into the signature, actionable ones as controls, and of a collection only the first
-     * visible item. Returns whether the node is visible.
+     * visible item of a scrollable one. Returns whether the node is visible.
      */
     private boolean nodes(View host, AccessibilityNodeProvider p, int vid, String path,
             int depth, TreeSet<String> sig) {
@@ -283,7 +283,9 @@ final class Screen {
             return false;
         }
         String cls = String.valueOf(n.getClassName());
-        boolean list = n.getCollectionInfo() != null;
+        // Only a scrollable collection counts as a list: Compose reports selectable groups
+        // (navigation bars, tab rows) as collections too, and each of their items matters.
+        boolean list = n.getCollectionInfo() != null && n.isScrollable();
         sig.add("node" + depth + ":" + cls + (list ? "[]" : ""));
         String action = vid == AccessibilityNodeProvider.HOST_VIEW_ID || !n.isEnabled() ? null
                 : n.isEditable() ? "edit" : n.isClickable() || n.isCheckable() ? "tap"
