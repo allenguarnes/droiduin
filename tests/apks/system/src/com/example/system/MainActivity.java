@@ -475,6 +475,26 @@ public class MainActivity extends Activity {
                     + " statfs=" + (new android.os.StatFs("/data").getTotalBytes() > 0) + ","
                     + (new android.os.StatFs("/storage/emulated/0").getAvailableBytes() > 0)
                     + " statvfs=" + (android.system.Os.statvfs("/data").f_bsize > 0));
+            // A connected pair: what one end writes, the other reads.
+            java.io.FileDescriptor a = new java.io.FileDescriptor();
+            java.io.FileDescriptor b = new java.io.FileDescriptor();
+            android.system.Os.socketpair(android.system.OsConstants.AF_UNIX,
+                    android.system.OsConstants.SOCK_STREAM, 0, a, b);
+            new java.io.FileOutputStream(a).write(new byte[] {'h', 'i'});
+            byte[] got = new byte[2];
+            int n = new java.io.FileInputStream(b).read(got);
+            String badDomain;
+            try {
+                android.system.Os.socketpair(-1, android.system.OsConstants.SOCK_STREAM, 0,
+                        new java.io.FileDescriptor(), new java.io.FileDescriptor());
+                badDomain = "made";
+            } catch (android.system.ErrnoException e) {
+                badDomain = android.system.OsConstants.errnoName(e.errno);
+            }
+            Log.d(TAG, "os socketpair valid=" + a.valid() + "," + b.valid() + " read="
+                    + new String(got, 0, n, "UTF-8") + " bad=" + badDomain);
+            android.system.Os.close(a);
+            android.system.Os.close(b);
             file.delete();
         } catch (Exception e) {
             Log.d(TAG, "os " + e);

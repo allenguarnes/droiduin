@@ -18,6 +18,7 @@ mod message_queue;
 mod mpris;
 mod ndk;
 mod notifications;
+mod os;
 mod resources;
 mod settings;
 mod sqlite;
@@ -45,6 +46,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     mpris::register(env)?;
     ndk::register(env)?;
     notifications::register(env)?;
+    os::register(env)?;
     resources::register(env)?;
     class_jar::register(env)?;
     settings::register(env)?;

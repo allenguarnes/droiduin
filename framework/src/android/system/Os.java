@@ -6,14 +6,15 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 
 /**
- * Linux system calls, without natives: through the JDK's file system and process APIs.
+ * Linux system calls, through the JDK's file system and process APIs; natives only for what
+ * the JDK cannot do ({@link #socketpair}).
  * Android paths ({@code /data}, {@code /storage/emulated/0}) are the prefix's directories
  * ({@code Environment.hostPath}). Files owned by the host user report the app's uid and gid,
  * as an app's own files do on Android; {@code st_blksize} is 4096 and {@code st_blocks} is
  * rounded up from the size (the JDK gives neither). The environment is the process's with
  * {@link #setenv}/{@link #unsetenv} applied on top; native code does not see those changes.
- * Descriptor calls other than {@link #close} and {@link #lseek}, sockets, memory maps and
- * process control are not implemented.
+ * Descriptor calls other than {@link #close} and {@link #lseek}, sockets other than
+ * {@link #socketpair}, memory maps and process control are not implemented.
  */
 public final class Os {
     private static final int PAGE_SIZE = 4096;
@@ -398,9 +399,18 @@ public final class Os {
     public static java.io.FileDescriptor socket(int p0, int p1, int p2) throws android.system.ErrnoException {
         throw new droiduin.NotImplemented("android.system.Os#socket(int,int,int)");
     }
+    /** socketpair(2), natively: the JDK makes no socket pairs. */
     public static void socketpair(int p0, int p1, int p2, java.io.FileDescriptor p3, java.io.FileDescriptor p4) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#socketpair(int,int,int,java.io.FileDescriptor,java.io.FileDescriptor)");
+        java.util.Objects.requireNonNull(p3, "fd1");
+        java.util.Objects.requireNonNull(p4, "fd2");
+        final int errno = nSocketpair(p0, p1, p2, p3, p4);
+        if (errno != 0) {
+            throw new ErrnoException("socketpair", errno);
+        }
     }
+
+    private static native int nSocketpair(int domain, int type, int protocol,
+            java.io.FileDescriptor fd1, java.io.FileDescriptor fd2);
     public static android.system.StructStat stat(String p0) throws android.system.ErrnoException {
         return stat("stat", p0);
     }
