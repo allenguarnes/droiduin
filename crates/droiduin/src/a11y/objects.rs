@@ -201,7 +201,10 @@ fn accessible(
         "GetState" => {
             let parent = n.parent;
             tree.ensure(&[parent]);
-            let n = tree.cached(id).unwrap();
+            // ensure() may refresh the cache and drop a node the app just removed.
+            let Some(n) = tree.cached(id) else {
+                return conn.reply_error(call, UNKNOWN_OBJECT, "the object is gone");
+            };
             let set = roles::states(n, tree.cached(parent));
             conn.reply(
                 call,
@@ -255,7 +258,10 @@ fn properties(
         "Get" => {
             let name = string(call, 1).unwrap_or("");
             let label = accessible_name(tree, id);
-            let n = tree.cached(id).unwrap();
+            // ensure() may refresh the cache and drop a node the app just removed.
+            let Some(n) = tree.cached(id) else {
+                return conn.reply_error(call, UNKNOWN_OBJECT, "the object is gone");
+            };
             let parent = parent_of(n, app);
             match property(n, app, &parent, &label, interface, name) {
                 Some(value) => conn.reply(call, &[Arg::Variant(Box::new(value))]),
@@ -264,7 +270,10 @@ fn properties(
         }
         "GetAll" => {
             let label = accessible_name(tree, id);
-            let n = tree.cached(id).unwrap();
+            // ensure() may refresh the cache and drop a node the app just removed.
+            let Some(n) = tree.cached(id) else {
+                return conn.reply_error(call, UNKNOWN_OBJECT, "the object is gone");
+            };
             let parent = parent_of(n, app);
             let names: &[&str] = match interface {
                 ACCESSIBLE => &[

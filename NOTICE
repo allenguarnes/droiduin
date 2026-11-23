@@ -22,6 +22,7 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/content/res/ColorStateList.java     frameworks/base core/java/android/content/res/ColorStateList.java (+ StateSet)
   framework/src/android/graphics/Color.java                 frameworks/base graphics/java/android/graphics/Color.java (int helpers, parseColor)
   framework/src/android/graphics/Insets.java                frameworks/base graphics/java/android/graphics/Insets.java
+  framework/src/android/graphics/ImageDecoder.java          frameworks/base graphics/java/android/graphics/ImageDecoder.java
   framework/src/android/view/View.java                      frameworks/base core/java/android/view/View.java (selected logic)
   framework/src/android/view/ViewGroup.java                 frameworks/base core/java/android/view/ViewGroup.java (selected logic)
   framework/src/android/view/LayoutInflater.java            frameworks/base core/java/android/view/LayoutInflater.java

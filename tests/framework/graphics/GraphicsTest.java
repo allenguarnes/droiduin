@@ -1,14 +1,17 @@
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ComposePathEffect;
 import android.graphics.CornerPathEffect;
 import android.graphics.DashPathEffect;
 import android.graphics.DiscretePathEffect;
+import android.graphics.ImageDecoder;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PathDashPathEffect;
+import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
@@ -18,14 +21,17 @@ import android.graphics.Typeface;
 import droiduin.graphics.Debug;
 import droiduin.graphics.DisplayList;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
 import javax.imageio.ImageIO;
 
 /**
  * Records shapes, a path, a gradient, clipped content and text through android.graphics.Canvas,
  * renders the list to a PNG through the debug entry, and probes pixels at known coordinates.
- * Also checks Picture recording and replay, Java-side canvas state and text measurement, and
- * prints timings.
+ * Also checks Picture recording and replay, Java-side canvas state, text measurement and
+ * ImageDecoder, and prints timings.
  * Args: output directory.
  */
 public class GraphicsTest {
@@ -144,6 +150,7 @@ public class GraphicsTest {
         checkHelpers();
         pathEffects(new File(args[0], "patheffects.png"));
         picture(new File(args[0], "picture.png"));
+        imageDecoder(new File(args[0], "decoder.webp"));
         bench();
 
         if (failures > 0) {
@@ -359,6 +366,62 @@ public class GraphicsTest {
         }
         System.out.printf("measureText(12 chars): %.0f ns (%s)%n",
                 (System.nanoTime() - t3) / 1e6, sink > 0 ? "ok" : "?");
+    }
+
+    /**
+     * ImageDecoder on PNG, JPEG and WebP from each kind of in-memory or file source: header
+     * info, a target size with a HARDWARE allocator (as image loaders ask), crop, a post
+     * processor, and malformed data.
+     */
+    static void imageDecoder(File file) throws Exception {
+        Bitmap src = Bitmap.createBitmap(40, 60, Bitmap.Config.ARGB_8888);
+        src.eraseColor(0xff3050d0);
+        Bitmap.CompressFormat[] formats = {Bitmap.CompressFormat.PNG,
+                Bitmap.CompressFormat.JPEG, Bitmap.CompressFormat.WEBP_LOSSY};
+        String[] mimes = {"image/png", "image/jpeg", "image/webp"};
+        for (int i = 0; i < formats.length; i++) {
+            ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+            src.compress(formats[i], 95, encoded);
+            byte[] data = encoded.toByteArray();
+            Files.write(file.toPath(), data);
+            ImageDecoder.Source[] sources = {ImageDecoder.createSource(data),
+                    ImageDecoder.createSource(ByteBuffer.wrap(data)),
+                    ImageDecoder.createSource(file)};
+            for (ImageDecoder.Source source : sources) {
+                String[] mime = new String[1];
+                Bitmap bm = ImageDecoder.decodeBitmap(source, (decoder, info, s) -> {
+                    mime[0] = info.getMimeType() + " " + info.getSize();
+                    decoder.setAllocator(ImageDecoder.ALLOCATOR_HARDWARE);
+                    decoder.setTargetSize(15, 25);
+                });
+                int px = bm.getPixel(7, 12);
+                check("ImageDecoder " + mime[0] + " " + bm.getWidth() + "x" + bm.getHeight()
+                        + " " + hex(px), mime[0].equals(mimes[i] + " 40x60")
+                        && bm.getWidth() == 15 && bm.getHeight() == 25
+                        && Math.abs(Color.red(px) - 0x30) < 8
+                        && Math.abs(Color.green(px) - 0x50) < 8
+                        && Math.abs(Color.blue(px) - 0xd0) < 8);
+            }
+        }
+        Bitmap cropped = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file), (d, i, s) -> {
+            d.setTargetSampleSize(2);
+            d.setCrop(new Rect(5, 5, 15, 25));
+            d.setPostProcessor(canvas -> {
+                canvas.drawColor(Color.RED);
+                return PixelFormat.OPAQUE;
+            });
+        });
+        check("ImageDecoder crop + post processor " + cropped.getWidth() + "x"
+                + cropped.getHeight() + " " + hex(cropped.getPixel(3, 3)),
+                cropped.getWidth() == 10 && cropped.getHeight() == 20
+                        && cropped.getPixel(3, 3) == Color.RED && !cropped.hasAlpha());
+        try {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(new byte[] {1, 2, 3, 4}));
+            check("ImageDecoder rejects malformed data", false);
+        } catch (ImageDecoder.DecodeException e) {
+            check("ImageDecoder malformed error " + e.getError(),
+                    e.getError() == ImageDecoder.DecodeException.SOURCE_MALFORMED_DATA);
+        }
     }
 
     /** A Rect, even while android.graphics.Rect is still a generated stub. */

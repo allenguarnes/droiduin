@@ -2,15 +2,18 @@
 # Mihon (manga reader) and its source extensions, end to end, offline and opt-in (not part
 # of tests/gate.sh): a local extension store on 127.0.0.1 (repo.json, index.min.json and
 # apk/source.apk: tests/apks/packages' Mihon source, the store's signing key fingerprint
-# its signer's) and Mihon driven with real Wayland input in a headless cage (tools/wl-inject,
-# 420x900, density 1; screenshots in target/compat/mihon/).
+# its signer's; icon/<pkg>.png and covers/ from tests/compat/mihon/) and Mihon driven with
+# real Wayland input in a headless cage (tools/wl-inject, 420x900, density 1; screenshots in
+# target/compat/mihon/).
 # - Run 1: the mihon://extension-store link opens "Add extension store"; Add, then Browse >
-#   Extensions lists the store's extension; Install downloads it and commits a
-#   PackageInstaller session, which waits for the user (the app has no "install unknown
-#   apps" access); the test turns the access on as the hub's switch does, and the session
-#   installs the extension, which Mihon lists as installed (trusted: the store's key).
+#   Extensions lists the store's extension with the store's icon; Install downloads it and
+#   commits a PackageInstaller session, which waits for the user (the app has no "install
+#   unknown apps" access); the test turns the access on as the hub's switch does, and the
+#   session installs the extension, which Mihon lists as installed (trusted: the store's key).
 # - Run 2: Browse > Sources lists the extension's source; opening it loads its Popular page
-#   from the extension's code (an empty page).
+#   from the extension's code: one manga per cover (PNG, JPEG, WebP; the URLs reach the
+#   source through droiduin.test.covers), each cover drawn in the grid. NotImplemented
+#   members are logged (droiduin.trace_not_implemented), as image loaders swallow errors.
 # Mihon's install (and its translation) is kept between runs; its data, the store and the
 # extension are not.
 #
@@ -30,6 +33,7 @@ pkg=app.mihon
 ext=org.droiduin.test.source
 root=$PWD/target/compat/mihon
 export DROIDUIN_ROOT=$root/prefix XDG_DATA_HOME=$root/xdg
+mkdir -p "$root"
 d=$PWD/target/debug/droiduin
 fw=$PWD/target/framework
 $d install --framework "$fw" "$apk" > "$root.install.log" 2>&1 || {
@@ -53,6 +57,10 @@ EOF2
 
 source=tests/apks/packages/build/source.apk
 cp "$source" "$root/www/apk/source.apk"
+mkdir -p "$root/www/covers" "$root/www/icon"
+cp tests/compat/mihon/cover.png tests/compat/mihon/cover.jpg tests/compat/mihon/cover.webp \
+    "$root/www/covers/"
+cp tests/compat/mihon/icon.png "$root/www/icon/$ext.png"
 fingerprint=$("$HOME/Android/Sdk/build-tools/${BUILD_TOOLS:-36.0.0}/apksigner" verify \
     --print-certs "$source" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
 printf '{"meta":{"name":"Droiduin Test","shortName":"droiduin","website":"http://127.0.0.1","signingKeyFingerprint":"%s"}}\n' \
@@ -80,9 +88,12 @@ until [ -s "$root/port" ]; do
     [ $i -lt 100 ] || { echo "FAIL: no store server" >&2; exit 1; }
     sleep 0.05
 done
-store=http://127.0.0.1:$(cat "$root/port")/index.min.json
+base=http://127.0.0.1:$(cat "$root/port")
+store=$base/index.min.json
 
-# mihon <name> [run args...]: runs Mihon in the cage with the steps in $root/<name>.steps.
+# mihon <name> [run args...]: runs Mihon in the cage with the steps in $root/<name>.steps,
+# with the JVM options in $jvm (no spaces).
+jvm=
 mihon() {
     name=$1
     shift
@@ -90,7 +101,7 @@ mihon() {
         --script "$root/$name.steps" -- \
         env DROIDUIN_HOST=none DROIDUIN_AUDIO=null "DROIDUIN_ROOT=$DROIDUIN_ROOT" \
         "XDG_DATA_HOME=$XDG_DATA_HOME" "$d" run --framework "$fw" -J-Ddroiduin.density=1 \
-        "$pkg" "$@" || {
+        $jvm "$pkg" "$@" || {
         echo "FAIL: Mihon run $name; log: $root/$name.log" >&2
         exit 1
     }
@@ -112,6 +123,7 @@ wait 3000
 click 209 88
 wait 6000
 screenshot $root/available.png
+expect-pixel 40 262 #c040c0 20
 click 380 263
 wait-log "^I/PackageInstaller: Session .* waits for the user" 60000
 wait 2000
@@ -139,7 +151,11 @@ click 125 188
 wait-log "^D/DroiduinTestSource: popular page 1" 60000
 wait 3000
 screenshot $root/popular.png
+expect-pixel 74 180 #d03030 20
+expect-pixel 210 180 #30a040 20
+expect-pixel 346 180 #3050d0 20
 EOF2
+jvm="-J-Ddroiduin.trace_not_implemented=1 -J-Ddroiduin.test.covers=$base/covers/cover.png,$base/covers/cover.jpg,$base/covers/cover.webp"
 mihon source
 
 fail=0
