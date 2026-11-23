@@ -839,8 +839,32 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     }
 
     @Override
+    /**
+     * The app's providers whose filters match, and for
+     * {@code DocumentsContract.PROVIDER_INTERFACE} the built-in documents provider of files
+     * picked from the desktop ({@link HostDocuments}), as ExternalStorageProvider.
+     */
     public java.util.List<android.content.pm.ResolveInfo> queryIntentContentProviders(android.content.Intent p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#queryIntentContentProviders(android.content.Intent,int)");
+        java.util.List<android.content.pm.ResolveInfo> out = queryComponents(providers(), p0);
+        String pkg = p0.getPackage();
+        if (android.provider.DocumentsContract.PROVIDER_INTERFACE.equals(p0.getAction())
+                && p0.getComponent() == null
+                && (pkg == null || pkg.equals(HostDocuments.PACKAGE))) {
+            android.content.pm.ProviderInfo info = new android.content.pm.ProviderInfo();
+            info.authority = HostDocuments.AUTHORITY;
+            info.packageName = HostDocuments.PACKAGE;
+            info.name = HostDocuments.PACKAGE + ".ExternalStorageProvider";
+            info.exported = true;
+            info.grantUriPermissions = true;
+            info.readPermission = android.Manifest.permission.MANAGE_DOCUMENTS;
+            info.writePermission = android.Manifest.permission.MANAGE_DOCUMENTS;
+            info.applicationInfo = new android.content.pm.ApplicationInfo();
+            info.applicationInfo.packageName = HostDocuments.PACKAGE;
+            android.content.pm.ResolveInfo ri = new android.content.pm.ResolveInfo();
+            ri.providerInfo = info;
+            out.add(ri);
+        }
+        return out;
     }
 
     @Override

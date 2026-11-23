@@ -30,6 +30,8 @@ public final class HostDocuments {
     private static final String TAG = "HostDocuments";
     /** AOSP ExternalStorageProvider's authority. */
     public static final String AUTHORITY = "com.android.externalstorage.documents";
+    /** The package its provider reports, AOSP's. */
+    static final String PACKAGE = "com.android.externalstorage";
     static final String ROOT = "host";
 
     /** One file or folder the app was given. */
