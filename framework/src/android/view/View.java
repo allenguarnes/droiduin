@@ -4412,7 +4412,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mPointerIcon;
     }
     public final java.util.List<android.graphics.Rect> getPreferKeepClearRects() {
-        throw new droiduin.NotImplemented("android.view.View#getPreferKeepClearRects()");
+        return mKeepClear.rects();
     }
     public String[] getReceiveContentMimeTypes() {
         return mReceiveContentMimeTypes;
@@ -4481,7 +4481,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getSupplementalDescription()");
     }
     public java.util.List<android.graphics.Rect> getSystemGestureExclusionRects() {
-        throw new droiduin.NotImplemented("android.view.View#getSystemGestureExclusionRects()");
+        return mGestureExclusion.rects();
     }
     @Deprecated public int getSystemUiVisibility() {
         return mSystemUiVisibility;
@@ -4667,7 +4667,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#isPivotSet()");
     }
     public final boolean isPreferKeepClear() {
-        throw new droiduin.NotImplemented("android.view.View#isPreferKeepClear()");
+        return mKeepClear.whole;
     }
     public boolean isSaveEnabled() {
         return mSaveEnabled;
@@ -5437,10 +5437,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mPointerIcon = p0;
     }
     public final void setPreferKeepClear(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setPreferKeepClear(boolean)");
+        mKeepClear.whole = p0;
     }
     public final void setPreferKeepClearRects(java.util.List<android.graphics.Rect> p0) {
-        throw new droiduin.NotImplemented("android.view.View#setPreferKeepClearRects(java.util.List)");
+        mKeepClear.set(p0);
     }
     /** Draws this view through a layer filtered by {@code p0} (see RenderEffect). */
     public void setRenderEffect(android.graphics.RenderEffect p0) {
@@ -5539,7 +5539,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#setSupplementalDescription(java.lang.CharSequence)");
     }
     public void setSystemGestureExclusionRects(java.util.List<android.graphics.Rect> p0) {
-
+        mGestureExclusion.set(p0);
     }
     @Deprecated public void setSystemUiVisibility(int p0) {
         mSystemUiVisibility = p0;
@@ -5792,4 +5792,32 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public static interface OnUnhandledKeyEventListener {
         public boolean onUnhandledKeyEvent(android.view.View p0, android.view.KeyEvent p1);
     }
+
+    /**
+     * Rects a view asks the system to keep its gestures away from (gesture exclusion) or to keep
+     * clear of floating windows (keep-clear). A desktop has neither edge-swipe gestures nor
+     * floating system windows, so they are only stored and returned, as Compose and AndroidX
+     * expect.
+     */
+    private static final class Rects {
+        private java.util.List<android.graphics.Rect> mRects = java.util.Collections.emptyList();
+        boolean whole;
+
+        void set(java.util.List<android.graphics.Rect> rects) {
+            java.util.ArrayList<android.graphics.Rect> copy = new java.util.ArrayList<>();
+            if (rects != null) {
+                for (android.graphics.Rect r : rects) {
+                    copy.add(new android.graphics.Rect(r));
+                }
+            }
+            mRects = copy;
+        }
+
+        java.util.List<android.graphics.Rect> rects() {
+            return mRects;
+        }
+    }
+
+    private final Rects mGestureExclusion = new Rects();
+    private final Rects mKeepClear = new Rects();
 }

@@ -335,6 +335,12 @@ public class MainActivity extends Activity {
                 true);
         feedback.onSnapToItem(0, android.view.InputDevice.SOURCE_MOUSE, MotionEvent.AXIS_SCROLL);
         Log.d(TAG, "textMembers scrollFeedback=" + (feedback != null));
+        // Compose reads and sets these while laying out scrolling lists; a desktop only stores them.
+        edit.setSystemGestureExclusionRects(java.util.Collections.singletonList(
+                new android.graphics.Rect(1, 2, 3, 4)));
+        edit.setPreferKeepClear(true);
+        Log.d(TAG, "textMembers exclusion=" + edit.getSystemGestureExclusionRects()
+                + " keepClear=" + edit.isPreferKeepClear() + "," + edit.getPreferKeepClearRects());
     }
 
     /**
