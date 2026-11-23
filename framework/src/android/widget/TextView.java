@@ -2007,8 +2007,15 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public float getLetterSpacing() {
         return mLetterSpacing;
     }
-    public int getLineBounds(int p0, android.graphics.Rect p1) {
-        throw new droiduin.NotImplemented("android.widget.TextView#getLineBounds(int,android.graphics.Rect)");
+    public int getLineBounds(int line, android.graphics.Rect bounds) {
+        ensureLayout();
+        final int baseline = mLayout.getLineBounds(line, bounds);
+        // The text origin, as getBaseline and onDraw place it.
+        final int voffset = getCompoundPaddingTop() + verticalOffset();
+        if (bounds != null) {
+            bounds.offset(getCompoundPaddingLeft(), voffset);
+        }
+        return baseline + voffset;
     }
     public int getLineBreakStyle() {
         throw new droiduin.NotImplemented("android.widget.TextView#getLineBreakStyle()");
