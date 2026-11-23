@@ -109,6 +109,9 @@ public class Environment {
         return dir;
     }
     public static java.io.File getExternalStoragePublicDirectory(String p0) {
+        // TODO(shared storage mapping): when the storage permission is Allow
+        // (droiduin.app.Permissions.STORAGE answered "allow"), map the shared folder to the
+        // user's real one; Allow privately keeps it in the prefix, as both do for now.
         return new File(getExternalStorageDirectory(), p0);
     }
     public static String getExternalStorageState() {
