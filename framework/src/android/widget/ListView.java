@@ -368,6 +368,10 @@ public class ListView extends android.widget.AbsListView {
             recycleAllChildren();
             mFirstPosition = Math.max(0, Math.min(mFirstPosition, mItemCount - 1));
             fillDown(mFirstPosition, top);
+            // Items above a first child placed below the top (setSelectionFromTop).
+            if (getChildCount() > 0) {
+                fillUp(mFirstPosition - 1, getChildAt(0).getTop() - mDividerHeight);
+            }
             correctGaps(childrenTop, childrenBottom);
             mLayoutMode = LAYOUT_NORMAL;
             mDataChanged = false;

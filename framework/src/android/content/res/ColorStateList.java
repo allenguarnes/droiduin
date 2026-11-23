@@ -158,7 +158,10 @@ public class ColorStateList implements android.os.Parcelable {
             final TypedArray a = theme == null
                     ? r.obtainAttributes(attrs, ITEM_ATTRS)
                     : theme.obtainStyledAttributes(attrs, ITEM_ATTRS, 0, 0);
-            final int baseColor = a.getColor(ITEM_COLOR, MAGENTA);
+            // A theme attribute the theme doesn't resolve keeps the default, as Android's
+            // extractThemeAttrs leaves it (for an applyTheme Droiduin doesn't do).
+            final int baseColor = a.getType(ITEM_COLOR) == android.util.TypedValue.TYPE_ATTRIBUTE
+                    ? MAGENTA : a.getColor(ITEM_COLOR, MAGENTA);
             final float alphaMod = a.getFloat(ITEM_ALPHA, 1.0f);
 
             changingConfigurations |= a.getChangingConfigurations();
@@ -248,6 +251,19 @@ public class ColorStateList implements android.os.Parcelable {
     public int getChangingConfigurations() {
         return mChangingConfigurations;
     }
+    /** Whether any of the state specs names {@code state} (as required or excluded). */
+    @droiduin.Internal
+    public boolean hasState(int state) {
+        for (int[] stateSpec : mStateSpecs) {
+            for (int spec : stateSpec) {
+                if (spec == state || spec == ~state) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     public int getColorForState(int[] stateSet, int defaultColor) {
         final int setLength = mStateSpecs.length;
         for (int i = 0; i < setLength; i++) {

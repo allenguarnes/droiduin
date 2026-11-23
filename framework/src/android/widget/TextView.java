@@ -184,6 +184,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private java.util.Locale mTextLocale;
     private boolean mShowSoftInputOnFocus = true;
     private int mImeOptions;
+    private android.os.LocaleList mImeHintLocales;
     /** {@link #setImeActionLabel}: the custom IME action reported in the EditorInfo. */
     private CharSequence mImeActionLabel;
     private int mImeActionId;
@@ -754,6 +755,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
             outAttrs.imeOptions |= android.view.inputmethod.EditorInfo.IME_FLAG_NO_ENTER_ACTION;
         }
         outAttrs.actionLabel = mImeActionLabel;
+        outAttrs.hintLocales = mImeHintLocales;
         outAttrs.actionId = mImeActionId;
         outAttrs.hintText = getHint();
         outAttrs.initialSelStart = getSelectionStart();
@@ -1977,7 +1979,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return mImeActionLabel;
     }
     public android.os.LocaleList getImeHintLocales() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getImeHintLocales()");
+        return mImeHintLocales;
     }
     public int getImeOptions() {
         return mImeOptions;
@@ -2005,8 +2007,15 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public float getLetterSpacing() {
         return mLetterSpacing;
     }
-    public int getLineBounds(int p0, android.graphics.Rect p1) {
-        throw new droiduin.NotImplemented("android.widget.TextView#getLineBounds(int,android.graphics.Rect)");
+    public int getLineBounds(int line, android.graphics.Rect bounds) {
+        ensureLayout();
+        final int baseline = mLayout.getLineBounds(line, bounds);
+        // The text origin, as getBaseline and onDraw place it.
+        final int voffset = getCompoundPaddingTop() + verticalOffset();
+        if (bounds != null) {
+            bounds.offset(getCompoundPaddingLeft(), voffset);
+        }
+        return baseline + voffset;
     }
     public int getLineBreakStyle() {
         throw new droiduin.NotImplemented("android.widget.TextView#getLineBreakStyle()");
@@ -2585,7 +2594,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         mImeActionId = actionId;
     }
     public void setImeHintLocales(android.os.LocaleList p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setImeHintLocales(android.os.LocaleList)");
+        mImeHintLocales = p0;
     }
     public void setImeOptions(int p0) {
         mImeOptions = p0;

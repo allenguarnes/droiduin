@@ -116,9 +116,38 @@ public class DateFormat {
             template.repeat(f, f == 'y' ? (counts[i] == 2 ? 2 : Math.min(counts[i], 1))
                     : f == 'w' ? counts[i] : Math.min(counts[i], max));
         }
-        final String pattern = localizedPattern(template.toString(), locale);
+        String pattern;
+        try {
+            pattern = localizedPattern(template.toString(), locale);
+        } catch (java.time.DateTimeException e) {
+            // The JDK resolves some "dd" templates (as "yMMMdd") only as "d": match that, then
+            // widen the day as ICU does.
+            if (counts[order.indexOf('d')] != 2) {
+                throw e;
+            }
+            pattern = twoDigitDays(localizedPattern(template.toString().replace("dd", "d"),
+                    locale));
+        }
         return adjustFieldWidths(pattern, counts[order.indexOf('y')],
                 counts[order.indexOf('M')], counts[order.indexOf('E')]);
+    }
+
+    /** {@code pattern} with each unquoted one-letter day field {@code d} as {@code dd}. */
+    private static String twoDigitDays(String pattern) {
+        final StringBuilder sb = new StringBuilder(pattern.length() + 2);
+        boolean quoted = false;
+        for (int i = 0; i < pattern.length(); i++) {
+            final char c = pattern.charAt(i);
+            if (c == QUOTE) {
+                quoted = !quoted;
+            }
+            sb.append(c);
+            if (c == 'd' && !quoted && (i == 0 || pattern.charAt(i - 1) != 'd')
+                    && (i + 1 == pattern.length() || pattern.charAt(i + 1) != 'd')) {
+                sb.append('d');
+            }
+        }
+        return sb.toString();
     }
 
     /** JDK skeleton matches by locale tag and template; filled under {@link #sPatterns}. */
@@ -205,7 +234,9 @@ public class DateFormat {
         throw new AssertionError("!(df instanceof SimpleDateFormat)");
     }
 
-    private static char[] getDateFormatOrder(String pattern) {
+    /** The order of day, month and year in {@code pattern}. */
+    @droiduin.Internal
+    public static char[] getDateFormatOrder(String pattern) {
         char[] result = new char[3];
         int resultIndex = 0;
         boolean sawDay = false;
@@ -421,7 +452,8 @@ public class DateFormat {
      * @param index        index of the first quote
      * @return the length of the quoted text that was appended.
      */
-    private static int appendQuotedText(SpannableStringBuilder formatString, int index) {
+    @droiduin.Internal
+    public static int appendQuotedText(SpannableStringBuilder formatString, int index) {
         int length = formatString.length();
         if (index + 1 < length && formatString.charAt(index + 1) == QUOTE) {
             formatString.delete(index, index + 1);

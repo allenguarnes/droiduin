@@ -808,7 +808,7 @@ public class Paint {
 
     /** Slot key version: this paint's state plus its shader's. */
     int version() {
-        return mVersion * 31 + (mShader == null ? 0 : mShader.mVersion);
+        return mVersion * 31 + (mShader == null ? 0 : mShader.version());
     }
 
     /**

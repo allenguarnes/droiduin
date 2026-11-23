@@ -55,7 +55,8 @@ package droiduin.graphics;
  * shader: i kind (0 none, SHADER_*), then for gradients i tile, i n, f[4] geometry (linear
  *         x0 y0 x1 y1, radial cx cy r -, sweep cx cy - -), i hasMatrix [f[9]], i[n] colors,
  *         i hasPos [f[n]]; for SHADER_IMAGE i object, i tileX, i tileY, i filter,
- *         i hasMatrix [f[9]]
+ *         i hasMatrix [f[9]]; for SHADER_COMPOSE i blendMode (SkBlendMode), i hasMatrix
+ *         [f[9]], shader A (dst), shader B (src), nested at most 16 deep
  * colorFilter: i kind (0 none, 1 blend), then i argb, i blendMode
  * effect: i kind (RenderEffect.write): 0 the layer's content; 1 blur f radiusX radiusY,
  *         i tile (Shader.TileMode), effect input; 2 offset f dx dy, effect input; 3 color
@@ -117,4 +118,5 @@ public final class Op {
     public static final int SHADER_RADIAL = 2;
     public static final int SHADER_SWEEP = 3;
     public static final int SHADER_IMAGE = 4;
+    public static final int SHADER_COMPOSE = 5;
 }

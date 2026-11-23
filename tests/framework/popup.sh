@@ -28,6 +28,11 @@
 #    action item and the overflow button; live, the up button reports android.R.id.home, the
 #    action item and an overflow item (popup over the overflow button) reach
 #    onOptionsItemSelected.
+# 5. Picker dialogs, live: the DatePickerDialog (calendar) takes a tapped day, the next month,
+#    another day and a year from its year list, and OK delivers that date; the TimePickerDialog
+#    takes an hour and a minute tapped on its clock and PM, then (again) an hour and minute
+#    typed in its text input mode, and OK delivers each time. Screenshots are probed for the
+#    header and the selected day and clock value.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -292,6 +297,108 @@ target/debug/wl-inject --size 420x900 --log "$bar" --script "$root/steps-actionb
     -J-Ddroiduin.density=1 -J-Dpopup.actionbar=1 "$apk" || fail "live action bar" "$bar"
 cat "$bar" >> "$log"
 
+# ---- 5. date and time picker dialogs ----
+# The DatePickerDialog (opened on 2025-03-14) is a card x 36..383, y 200..700: the header
+# (#008577) with the year at (78,226); the month grid with next month at (342,335), day 14 at
+# (298,499), 21 at (298,539); OK at (340,668). April 2025 has day 10 at (254,459). The year
+# list centers the selected year at y 412, 2027 at y 518.
+dates=$root/dates.log
+cat > "$root/steps-date" <<STEPS
+wait-log "^I/Window: First frame on screen" 30000
+wait-log "^D/Popup: date picker shown"
+wait 1000
+screenshot $root/date.png
+expect-pixel 100 250 #008577 6
+expect-pixel 285 499 #008577 6
+expect-pixel 241 499 #ffffff 4
+click 298 539
+wait 600
+expect-pixel 285 539 #008577 6
+expect-pixel 285 499 #ffffff 4
+click 342 335
+wait 1000
+click 254 459
+wait 600
+screenshot $root/date-april.png
+expect-pixel 241 459 #008577 6
+click 78 226
+wait 1000
+screenshot $root/date-years.png
+expect-pixel 210 356 #ffffff 4
+click 210 518
+wait 1000
+click 340 668
+wait-log "^D/Popup: date set 2027-4-10" 5000
+wait 300
+key Escape
+wait-exit 10000
+STEPS
+target/debug/wl-inject --size 420x900 --log "$dates" --script "$root/steps-date" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dpopup.picker=date "$apk" || fail "date picker dialog" "$dates"
+cat "$dates" >> "$log"
+
+# The TimePickerDialog (9:30 AM, 12-hour) is a card x 16..403, y 250..650: the header
+# (#008577) with PM at (310,311), the clock centered at (210,477) with hour 3 at (299,477)
+# (then minutes: 45 at (120,477)), the keyboard toggle at (52,619), OK at (360,618). In text
+# input mode the hour field is at (80,481), the minute field at (130,481) and OK at (360,559).
+times=$root/times.log
+cat > "$root/steps-time" <<STEPS
+wait-log "^I/Window: First frame on screen" 30000
+wait-log "^D/Popup: time picker shown"
+wait 1000
+screenshot $root/time.png
+expect-pixel 385 270 #008577 6
+expect-pixel 107 477 #008577 6
+click 299 477
+wait 1000
+click 120 477
+wait 600
+click 310 311
+wait 600
+screenshot $root/time-set.png
+expect-pixel 107 477 #008577 6
+expect-pixel 286 477 #eeeeee 6
+click 360 618
+wait-log "^D/Popup: time set 15:45" 5000
+wait 300
+key Escape
+wait-exit 10000
+STEPS
+target/debug/wl-inject --size 420x900 --log "$times" --script "$root/steps-time" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dpopup.picker=time "$apk" || fail "time picker dialog" "$times"
+cat "$times" >> "$log"
+cat > "$root/steps-time-input" <<STEPS
+wait-log "^I/Window: First frame on screen" 30000
+wait-log "^D/Popup: time picker shown"
+wait 1000
+click 52 619
+wait 1000
+click 80 481
+wait 300
+key BackSpace
+key BackSpace
+type 11
+wait 300
+click 130 481
+wait 300
+key BackSpace
+key BackSpace
+type 05
+wait 600
+screenshot $root/time-input.png
+click 360 559
+wait-log "^D/Popup: time set 11:5" 5000
+wait 300
+key Escape
+wait-exit 10000
+STEPS
+target/debug/wl-inject --size 420x900 --log "$times" --script "$root/steps-time-input" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dpopup.picker=time "$apk" || fail "time picker text input" "$times"
+cat "$times" >> "$log"
+
 if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
     grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log" >&2
@@ -303,4 +410,4 @@ shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
 [ "$shown" -ge 1900 ] && [ "$shown" -le 2600 ] || fail "toast shown for $shown ms" "$log"
 echo "ok: popup (headless dialog snapshot; dialog centered/dim/OK/Escape/outside click, dialog typing and Spinner popup, menu item/Escape, popup outside" \
     "click, context menu item/Escape, right-click context menu, toast ${shown} ms; dialog from onCreate; action bar" \
-    "snapshot, up/action/overflow item)"
+    "snapshot, up/action/overflow item; date picker day/month/year, time picker clock and text input)"
