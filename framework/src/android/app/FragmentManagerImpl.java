@@ -8,7 +8,8 @@ import java.util.ArrayList;
  * view), replace a container's fragments and remove fragments; they run at the next loop turn
  * or {@code executePendingTransactions}. Fragments follow the Activity's lifecycle state and
  * are reported to lifecycle callbacks. The back stack, hide/show, attach/detach, animations,
- * state saving and child managers are not implemented.
+ * state saving and child managers are not implemented: the back stack stays empty (popping it
+ * does nothing, its listeners never fire) and transitions are ignored.
  */
 final class FragmentManagerImpl extends FragmentManager {
     static final int INITIALIZING = 0;
@@ -116,7 +117,7 @@ final class FragmentManagerImpl extends FragmentManager {
 
     @Override
     public void addOnBackStackChangedListener(android.app.FragmentManager.OnBackStackChangedListener p0) {
-        throw new droiduin.NotImplemented("android.app.FragmentManager#addOnBackStackChangedListener(android.app.FragmentManager.OnBackStackChangedListener)");
+        // The back stack never changes, so its listeners are never called.
     }
 
     @Override
@@ -211,32 +212,35 @@ final class FragmentManagerImpl extends FragmentManager {
 
     @Override
     public void popBackStack() {
-        throw new droiduin.NotImplemented("android.app.FragmentManager#popBackStack()");
+        // The back stack is always empty.
     }
 
     @Override
     public void popBackStack(String p0, int p1) {
-        throw new droiduin.NotImplemented("android.app.FragmentManager#popBackStack(java.lang.String,int)");
+        // The back stack is always empty.
     }
 
     @Override
     public void popBackStack(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.app.FragmentManager#popBackStack(int,int)");
+        // The back stack is always empty.
     }
 
     @Override
     public boolean popBackStackImmediate() {
-        throw new droiduin.NotImplemented("android.app.FragmentManager#popBackStackImmediate()");
+        // The back stack is always empty.
+        return false;
     }
 
     @Override
     public boolean popBackStackImmediate(String p0, int p1) {
-        throw new droiduin.NotImplemented("android.app.FragmentManager#popBackStackImmediate(java.lang.String,int)");
+        // The back stack is always empty.
+        return false;
     }
 
     @Override
     public boolean popBackStackImmediate(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.app.FragmentManager#popBackStackImmediate(int,int)");
+        // The back stack is always empty.
+        return false;
     }
 
     @Override
@@ -252,7 +256,7 @@ final class FragmentManagerImpl extends FragmentManager {
 
     @Override
     public void removeOnBackStackChangedListener(android.app.FragmentManager.OnBackStackChangedListener p0) {
-        throw new droiduin.NotImplemented("android.app.FragmentManager#removeOnBackStackChangedListener(android.app.FragmentManager.OnBackStackChangedListener)");
+        // Never called (see addOnBackStackChangedListener).
     }
 
     @Override
@@ -457,12 +461,12 @@ final class FragmentManagerImpl extends FragmentManager {
 
         @Override
         public android.app.FragmentTransaction setTransition(int p0) {
-            throw new droiduin.NotImplemented("android.app.FragmentTransaction#setTransition(int)");
+            return this; // transitions are not played
         }
 
         @Override
         public android.app.FragmentTransaction setTransitionStyle(int p0) {
-            throw new droiduin.NotImplemented("android.app.FragmentTransaction#setTransitionStyle(int)");
+            return this; // transitions are not played
         }
 
         @Override

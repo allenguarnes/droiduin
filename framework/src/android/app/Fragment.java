@@ -111,10 +111,34 @@ package android.app;
         return super.hashCode();
     }
     @Deprecated public static android.app.Fragment instantiate(android.content.Context p0, String p1) {
-        throw new droiduin.NotImplemented("android.app.Fragment#instantiate(android.content.Context,java.lang.String)");
+        return instantiate(p0, p1, null);
     }
+    /** The class {@code p1}, from the context's class loader, made with its empty constructor. */
     @Deprecated public static android.app.Fragment instantiate(android.content.Context p0, String p1, android.os.Bundle p2) {
-        throw new droiduin.NotImplemented("android.app.Fragment#instantiate(android.content.Context,java.lang.String,android.os.Bundle)");
+        final Class<?> c;
+        try {
+            c = p0.getClassLoader().loadClass(p1);
+        } catch (ClassNotFoundException e) {
+            throw new InstantiationException("Unable to instantiate fragment " + p1
+                    + ": make sure class name exists", e);
+        }
+        if (!Fragment.class.isAssignableFrom(c)) {
+            throw new InstantiationException("Trying to instantiate a class " + p1
+                    + " that is not a Fragment", new ClassCastException());
+        }
+        final Fragment f;
+        try {
+            f = (Fragment) c.getConstructor().newInstance();
+        } catch (ReflectiveOperationException e) {
+            throw new InstantiationException("Unable to instantiate fragment " + p1
+                    + ": make sure class name exists, is public, and has an empty constructor"
+                    + " that is public", e);
+        }
+        if (p2 != null) {
+            p2.setClassLoader(c.getClassLoader());
+            f.setArguments(p2);
+        }
+        return f;
     }
     @Deprecated public final boolean isAdded() {
         return mActivity != null;
@@ -146,7 +170,6 @@ package android.app;
         mCalled = true;
     }
     @Deprecated public void onActivityResult(int p0, int p1, android.content.Intent p2) {
-        throw new droiduin.NotImplemented("android.app.Fragment#onActivityResult(int,int,android.content.Intent)");
     }
     @Deprecated public void onAttach(android.content.Context p0) {
         mCalled = true;
@@ -248,7 +271,6 @@ package android.app;
         mCalled = true;
     }
     @Deprecated public void onSaveInstanceState(android.os.Bundle p0) {
-        throw new droiduin.NotImplemented("android.app.Fragment#onSaveInstanceState(android.os.Bundle)");
     }
     @Deprecated public void onStart() {
         mCalled = true;

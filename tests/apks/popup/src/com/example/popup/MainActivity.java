@@ -42,7 +42,8 @@ import android.widget.Toast;
  * decor has the framework action bar: the label as title, a subtitle, the up button and an
  * options menu with one action item and two overflow items. With -Dpopup.picker=date or =time
  * a DatePickerDialog (on 2025-03-14) or a 12-hour TimePickerDialog (at 9:30) opens from
- * onCreate; the date or time OK delivers is logged.
+ * onCreate; the date or time OK delivers is logged. With -Dpopup.prefs=probe or =live it
+ * starts {@link PrefsActivity} instead and finishes.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Popup";
@@ -57,6 +58,11 @@ public class MainActivity extends Activity {
             setTheme(android.R.style.Theme_Material_Light);
         }
         super.onCreate(savedInstanceState);
+        if (System.getProperty("popup.prefs") != null) {
+            startActivity(new android.content.Intent(this, PrefsActivity.class));
+            finish();
+            return;
+        }
         setContentView(R.layout.activity_main);
         if (actionBar) {
             getActionBar().setSubtitle("Sub");

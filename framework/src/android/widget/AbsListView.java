@@ -402,10 +402,16 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
         }
     }
 
-    /** Scrap views by view type, reused for positions scrolled into view. */
+    /**
+     * Scrap views by view type, reused for positions scrolled into view, and during a layout
+     * whose data has not changed the active views: the children of the last layout, put back
+     * as they are without {@code getView}, so a binding that requests a layout cannot loop.
+     */
     final class RecycleBin {
         private ArrayList<View>[] mScrap = newScrap(1);
         private RecyclerListener mListener;
+        private View[] mActiveViews = new View[0];
+        private int mFirstActivePosition;
 
         @SuppressWarnings("unchecked")
         private ArrayList<View>[] newScrap(int types) {
@@ -443,6 +449,46 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
             mScrap[type].add(scrap);
             if (mListener != null) {
                 mListener.onMovedToScrapHeap(scrap);
+            }
+        }
+
+        /** Keeps the first {@code count} children as the active views and marks them detached. */
+        void fillActiveViews(int count, int firstPosition) {
+            if (mActiveViews.length < count) {
+                mActiveViews = new View[count];
+            }
+            mFirstActivePosition = firstPosition;
+            for (int i = 0; i < count; i++) {
+                final View child = getChildAt(i);
+                markDetached(child);
+                mActiveViews[i] = child;
+            }
+        }
+
+        /** The active view of {@code position}, taken out of the active views; null if none. */
+        View getActiveView(int position) {
+            final int index = position - mFirstActivePosition;
+            if (index < 0 || index >= mActiveViews.length) {
+                return null;
+            }
+            final View view = mActiveViews[index];
+            mActiveViews[index] = null;
+            return view;
+        }
+
+        /** Moves the active views the layout did not take back to the scrap views. */
+        void scrapActiveViews() {
+            for (int i = 0; i < mActiveViews.length; i++) {
+                final View view = mActiveViews[i];
+                if (view == null) {
+                    continue;
+                }
+                mActiveViews[i] = null;
+                final ViewGroup.LayoutParams lp = view.getLayoutParams();
+                if (mAdapter != null && !(lp instanceof LayoutParams
+                        && ((LayoutParams) lp).viewType < 0)) {
+                    addScrapView(view, mFirstActivePosition + i);
+                }
             }
         }
 

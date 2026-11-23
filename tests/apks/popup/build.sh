@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds build/popup.apk, the sub-window test app run by tests/framework/popup.sh:
 # buttons that open an AlertDialog, a PopupMenu, a PopupWindow and a Toast, a list with
-# context menus, and (with -Dpopup.actionbar=1) the framework action bar.
+# context menus, (with -Dpopup.actionbar=1) the framework action bar, and (with
+# -Dpopup.prefs) a PreferenceActivity.
 set -eu
 cd "$(dirname "$0")"
 sdk=${ANDROID_HOME:-$HOME/Android/Sdk}

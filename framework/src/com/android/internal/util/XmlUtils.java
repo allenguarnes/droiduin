@@ -112,4 +112,15 @@ public final class XmlUtils {
         }
         return (int) Long.parseLong(value.substring(index), base);
     }
+
+    /** Skips the rest of the current element, its children included, to its end tag. */
+    public static void skipCurrentTag(org.xmlpull.v1.XmlPullParser parser)
+            throws org.xmlpull.v1.XmlPullParserException, java.io.IOException {
+        int outerDepth = parser.getDepth();
+        int type;
+        while ((type = parser.next()) != org.xmlpull.v1.XmlPullParser.END_DOCUMENT
+                && (type != org.xmlpull.v1.XmlPullParser.END_TAG
+                        || parser.getDepth() > outerDepth)) {
+        }
+    }
 }
