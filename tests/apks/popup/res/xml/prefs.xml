@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+    <PreferenceCategory android:key="general" android:title="General">
+        <CheckBoxPreference android:key="sync" android:title="Sync"
+            android:summaryOn="Syncing" android:summaryOff="Not syncing"
+            android:defaultValue="true" />
+        <EditTextPreference android:key="name" android:title="Name"
+            android:dependency="sync" android:defaultValue="Ann" />
+        <ListPreference android:key="color" android:title="Color"
+            android:summary="Color: %s" android:dialogTitle="Pick a color"
+            android:entries="@array/colors" android:entryValues="@array/color_values"
+            android:defaultValue="g" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="more" android:title="More">
+        <SwitchPreference android:key="wifi" android:title="Wi-Fi" android:defaultValue="false" />
+        <MultiSelectListPreference android:key="days" android:title="Days"
+            android:entries="@array/days" android:entryValues="@array/day_values"
+            android:defaultValue="@array/default_days" />
+        <PreferenceScreen android:key="nested" android:title="Advanced"
+            android:summary="Nested screen">
+            <CheckBoxPreference android:key="debug" android:title="Debug"
+                android:defaultValue="false" />
+        </PreferenceScreen>
+    </PreferenceCategory>
+</PreferenceScreen>

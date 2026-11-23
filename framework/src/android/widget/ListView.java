@@ -408,7 +408,12 @@ public class ListView extends android.widget.AbsListView {
                         + "from the UI thread. [in ListView(" + getId() + ", " + getClass()
                         + ") with Adapter(" + mAdapter.getClass() + ")]");
             }
-            recycleAllChildren();
+            if (mDataChanged) {
+                recycleAllChildren();
+            } else {
+                mRecycler.fillActiveViews(getChildCount(), mFirstPosition);
+                detachAllViewsFromParent();
+            }
             mFirstPosition = Math.max(0, Math.min(mFirstPosition, mItemCount - 1));
             fillDown(mFirstPosition, top);
             // Items above a first child placed below the top (setSelectionFromTop).
@@ -416,6 +421,7 @@ public class ListView extends android.widget.AbsListView {
                 fillUp(mFirstPosition - 1, getChildAt(0).getTop() - mDividerHeight);
             }
             correctGaps(childrenTop, childrenBottom);
+            mRecycler.scrapActiveViews();
             mLayoutMode = LAYOUT_NORMAL;
             mDataChanged = false;
             mNeedSync = false;
@@ -510,7 +516,10 @@ public class ListView extends android.widget.AbsListView {
 
     /** Adds the view for {@code position} with its top (or bottom, if not down) at {@code y}. */
     private View makeAndAddView(int position, int y, boolean flowDown) {
-        final View child = obtainView(position, mIsScrap);
+        View child = mDataChanged ? null : mRecycler.getActiveView(position);
+        if (child == null) {
+            child = obtainView(position, mIsScrap);
+        }
         final LayoutParams p = (LayoutParams) child.getLayoutParams();
         if (p.detached) {
             // A child this list detached (recycled, or a header kept by its adapter).

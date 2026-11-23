@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<preference-headers xmlns:android="http://schemas.android.com/apk/res/android">
+    <header android:fragment="com.example.popup.PrefsActivity$GeneralFragment"
+        android:title="General" android:summary="Sync, name and color">
+        <extra android:name="from" android:value="header" />
+    </header>
+    <header android:title="Website">
+        <intent android:action="android.intent.action.VIEW" android:data="https://example.org" />
+    </header>
+</preference-headers>

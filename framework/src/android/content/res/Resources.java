@@ -838,8 +838,42 @@ public class Resources {
         }
         return value.string.toString();
     }
+    /**
+     * AOSP's {@code <extra android:name android:value>} parsing: a string, boolean, integer
+     * (or color) or float value into the bundle under its name.
+     */
     public void parseBundleExtra(String p0, android.util.AttributeSet p1, android.os.Bundle p2) throws org.xmlpull.v1.XmlPullParserException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#parseBundleExtra(java.lang.String,android.util.AttributeSet,android.os.Bundle)");
+        // com.android.internal.R.styleable.Extra: name, value (ascending ids).
+        TypedArray sa = obtainAttributes(p1, new int[] {android.R.attr.name, android.R.attr.value});
+        try {
+            String name = sa.getString(0);
+            if (name == null) {
+                throw new org.xmlpull.v1.XmlPullParserException("<" + p0
+                        + "> requires an android:name attribute at "
+                        + p1.getPositionDescription());
+            }
+            TypedValue v = sa.peekValue(1);
+            if (v == null) {
+                throw new org.xmlpull.v1.XmlPullParserException("<" + p0
+                        + "> requires an android:value or android:resource attribute at "
+                        + p1.getPositionDescription());
+            }
+            if (v.type == TypedValue.TYPE_STRING) {
+                p2.putCharSequence(name, v.coerceToString());
+            } else if (v.type == TypedValue.TYPE_INT_BOOLEAN) {
+                p2.putBoolean(name, v.data != 0);
+            } else if (v.type >= TypedValue.TYPE_FIRST_INT && v.type <= TypedValue.TYPE_LAST_INT) {
+                p2.putInt(name, v.data);
+            } else if (v.type == TypedValue.TYPE_FLOAT) {
+                p2.putFloat(name, v.getFloat());
+            } else {
+                throw new org.xmlpull.v1.XmlPullParserException("<" + p0
+                        + "> only supports string, integer, float, color, and boolean at "
+                        + p1.getPositionDescription());
+            }
+        } finally {
+            sa.recycle();
+        }
     }
     public void parseBundleExtras(android.content.res.XmlResourceParser p0, android.os.Bundle p1) throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
         throw new droiduin.NotImplemented("android.content.res.Resources#parseBundleExtras(android.content.res.XmlResourceParser,android.os.Bundle)");

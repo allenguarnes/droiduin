@@ -33,6 +33,17 @@
 #    takes an hour and a minute tapped on its clock and PM, then (again) an hour and minute
 #    typed in its text input mode, and OK delivers each time. Screenshots are probed for the
 #    header and the selected day and clock value.
+# 6. android.preference (-Dpopup.prefs, PrefsActivity, Theme.Material.Light). Headless probe:
+#    setDefaultValues fills the XML defaults once (a changed value survives), the hierarchy
+#    inflates, list clicks toggle the checkbox through its change listener (stored, its
+#    dependent disabled and enabled again), values set from code are stored and summarized,
+#    and every store reaches the OnSharedPreferenceChangeListener; the snapshot shows the
+#    checked box and the switch thumb moved on. Live, with headers: the General header opens
+#    its fragment in place (single pane, header extra as argument), a click unchecks Sync (its
+#    dependent Name greys out), the Color list dialog opens with the stored entry checked, a
+#    refused pick (Red) keeps the value and Blue is stored, the Wi-Fi switch turns on, the nested
+#    Advanced screen opens and Escape closes it, Escape returns to the headers and Escape
+#    finishes; the stored file holds the values.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -399,6 +410,147 @@ target/debug/wl-inject --size 420x900 --log "$times" --script "$root/steps-time-
     -J-Ddroiduin.density=1 -J-Dpopup.picker=time "$apk" || fail "time picker text input" "$times"
 cat "$times" >> "$log"
 
+# ---- 6. android.preference ----
+prefs=$root/prefs.log
+DROIDUIN_ROOT="$root/prefs-probe" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.prefs=probe \
+    -J-Ddroiduin.snapshot="$PWD/$root/prefs-headless.png" "$apk" > "$prefs" 2>&1 ||
+    fail "headless preference probe" "$prefs"
+want='stored sync=true
+stored days=[wed, mon]
+stored name=Ann
+stored color=g
+stored debug=false
+stored wifi=false
+defaults {color=g, days=[mon, wed], debug=false, name=Ann, sync=true, wifi=false}
+stored name=Zed
+defaults again name=Zed
+stored name=Ann
+inflated root=2 rows=8 nested=1,CheckBoxPreference sync=true,Syncing/Not syncing name=Ann,true color=g,Color: Green days=[mon, wed] file=com.example.popup_preferences
+change sync=false
+stored sync=false
+click sync
+sync clicked checked=false stored=false nameEnabled=false
+change sync=true
+stored sync=true
+click sync
+sync clicked checked=true nameEnabled=true
+stored wifi=true
+stored color=b
+stored name=Bob
+stored days=[tue]
+set wifi=true color=b,Color: Blue,Blue name=Bob days=[tue]
+destroyed'
+got=$(sed -n 's/^D\/Prefs: //p' "$prefs")
+[ "$got" = "$want" ] || {
+    printf '%s\n' "$want" > "$root/prefs-want.txt"
+    printf '%s\n' "$got" > "$root/prefs-got.txt"
+    diff -u "$root/prefs-want.txt" "$root/prefs-got.txt" >&2 || true
+    fail "preference probe log" "$prefs"
+}
+# Action bar, the checked Sync box, the Wi-Fi switch thumb on the right of its track.
+java "$root/Probe.java" "$root/prefs-headless.png" 300 40 "#f5f5f5" 1 382 122 "#008577" 4 \
+    395 357 "#008275" 4 376 357 "#b9dbd8" 4 || fail "preference snapshot" "$prefs"
+
+# Rows (density 1): header General at y 83; in the fragment Sync (box at 382,122) y 128, Name
+# y 193, Color y 258 (its dialog: Red, Green, Blue at y 398, 446, 494), Wi-Fi y 358 (thumb at
+# 395 when on), Advanced y 478; the nested screen's Debug box at (380,83).
+cat > "$root/steps-prefs" <<STEPS
+wait-log "^I/Window: First frame on screen" 30000
+wait 500
+expect-pixel 30 73 #212121 40
+click 100 83
+wait-log "^D/Prefs: fragment from=header"
+wait 800
+screenshot $root/prefs-fragment.png
+expect-pixel 382 122 #008577 4
+expect-pixel 20 190 #535353 40
+expect-pixel 376 357 #ececec 4
+click 100 128
+wait-log "^D/Prefs: click sync"
+wait 800
+expect-pixel 382 122 #fafafa 4
+expect-pixel 20 190 #c8c8c8 40
+click 100 258
+wait-log "^D/Prefs: click color"
+wait 800
+screenshot $root/prefs-list.png
+expect-pixel 60 380 #ffffff 4
+expect-pixel 52 446 #008577 4
+expect-pixel 300 700 #646464 4
+click 90 398
+wait-log "^D/Prefs: change color=r refused"
+wait 800
+expect-pixel 300 700 #fafafa 4
+click 100 258
+wait-log "^D/Prefs: click color"
+wait 800
+click 90 494
+wait-log "^D/Prefs: stored color=b"
+wait 800
+click 100 358
+wait-log "^D/Prefs: stored wifi=true"
+wait 800
+expect-pixel 395 357 #008275 4
+click 100 478
+wait-log "^D/Prefs: click nested"
+wait 1000
+screenshot $root/prefs-nested.png
+expect-pixel 380 83 #646464 30
+expect-pixel 30 128 #fafafa 4
+key Escape
+wait 1000
+expect-pixel 395 357 #008275 4
+key Escape
+wait-log "^D/Prefs: back headers=false"
+wait 1000
+expect-pixel 30 73 #212121 40
+key Escape
+wait-log "^D/Prefs: back headers=true"
+wait-exit 10000
+STEPS
+prefs=$root/prefs-live.log
+target/debug/wl-inject --size 420x900 --log "$prefs" --script "$root/steps-prefs" -- \
+    env DROIDUIN_ROOT="$root/prefs-live" target/debug/droiduin run \
+    --framework target/framework -J-Ddroiduin.density=1 -J-Dpopup.prefs=live "$apk" ||
+    fail "live preferences" "$prefs"
+want='headers 2 General multiPane=false
+stored sync=true
+stored days=[wed, mon]
+stored name=Ann
+stored color=g
+stored debug=false
+stored wifi=false
+fragment from=header prefs=2
+change sync=false
+stored sync=false
+click sync
+click color
+change color=r refused
+click color
+change color=b
+stored color=b
+change wifi=true
+stored wifi=true
+click wifi
+click nested
+back headers=false
+back headers=true
+destroyed'
+got=$(sed -n 's/^D\/Prefs: //p' "$prefs")
+[ "$got" = "$want" ] || {
+    printf '%s\n' "$want" > "$root/prefs-want.txt"
+    printf '%s\n' "$got" > "$root/prefs-got.txt"
+    diff -u "$root/prefs-want.txt" "$root/prefs-got.txt" >&2 || true
+    fail "live preference log" "$prefs"
+}
+stored=$root/prefs-live/data/data/com.example.popup/shared_prefs/com.example.popup_preferences.xml
+for value in '<boolean name="sync" value="false" />' '<string name="color">b</string>' \
+    '<boolean name="wifi" value="true" />' '<string name="name">Ann</string>'; do
+    grep -qF "$value" "$stored" || fail "stored preferences lack $value" "$prefs"
+done
+cat "$prefs" >> "$log"
+
 if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
     grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log" >&2
@@ -410,4 +562,5 @@ shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
 [ "$shown" -ge 1900 ] && [ "$shown" -le 2600 ] || fail "toast shown for $shown ms" "$log"
 echo "ok: popup (headless dialog snapshot; dialog centered/dim/OK/Escape/outside click, dialog typing and Spinner popup, menu item/Escape, popup outside" \
     "click, context menu item/Escape, right-click context menu, toast ${shown} ms; dialog from onCreate; action bar" \
-    "snapshot, up/action/overflow item; date picker day/month/year, time picker clock and text input)"
+    "snapshot, up/action/overflow item; date picker day/month/year, time picker clock and text input;" \
+    "preferences: defaults, inflation, listeners, dependency, headers, list dialog, nested screen, Back)"
