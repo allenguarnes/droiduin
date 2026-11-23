@@ -41,7 +41,8 @@ public class Process {
         throw new droiduin.NotImplemented("android.os.Process#getAppUidForSdkSandboxUid(int)");
     }
     public static final long getElapsedCpuTime() {
-        throw new droiduin.NotImplemented("android.os.Process#getElapsedCpuTime()");
+        return ProcessHandle.current().info().totalCpuDuration()
+                .map(java.time.Duration::toMillis).orElse(0L);
     }
     public static final int[] getExclusiveCores() {
         throw new droiduin.NotImplemented("android.os.Process#getExclusiveCores()");
@@ -53,40 +54,45 @@ public class Process {
         throw new droiduin.NotImplemented("android.os.Process#getSdkSandboxUidForAppUid(int)");
     }
     public static long getStartElapsedRealtime() {
-        throw new droiduin.NotImplemented("android.os.Process#getStartElapsedRealtime()");
+        return getStartUptimeMillis();
     }
     public static long getStartRequestedElapsedRealtime() {
-        throw new droiduin.NotImplemented("android.os.Process#getStartRequestedElapsedRealtime()");
+        return getStartUptimeMillis();
     }
     public static long getStartRequestedUptimeMillis() {
-        throw new droiduin.NotImplemented("android.os.Process#getStartRequestedUptimeMillis()");
+        return getStartUptimeMillis();
     }
     public static long getStartUptimeMillis() {
-        throw new droiduin.NotImplemented("android.os.Process#getStartUptimeMillis()");
+        // The JVM start, on the uptimeMillis clock (elapsedRealtime is the same clock here).
+        return SystemClock.uptimeMillis()
+                - java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime();
     }
     public static final int getThreadPriority(int p0) throws java.lang.IllegalArgumentException {
-        throw new droiduin.NotImplemented("android.os.Process#getThreadPriority(int)");
+        return THREAD_PRIORITY_DEFAULT; // setThreadPriority is ignored (see below)
     }
     public static final int getUidForName(String p0) {
         throw new droiduin.NotImplemented("android.os.Process#getUidForName(java.lang.String)");
     }
     public static final boolean is64Bit() {
-        throw new droiduin.NotImplemented("android.os.Process#is64Bit()");
+        return System.getProperty("os.arch").contains("64");
     }
     public static boolean isApplicationUid(int p0) {
-        throw new droiduin.NotImplemented("android.os.Process#isApplicationUid(int)");
+        int appId = p0 % 100000; // UserHandle.PER_USER_RANGE
+        return appId >= FIRST_APPLICATION_UID && appId <= LAST_APPLICATION_UID;
     }
     public static final boolean isIsolated() {
-        throw new droiduin.NotImplemented("android.os.Process#isIsolated()");
+        return false; // apps never run as isolated processes here
     }
     public static final boolean isIsolatedUid(int p0) {
-        throw new droiduin.NotImplemented("android.os.Process#isIsolatedUid(int)");
+        int appId = p0 % 100000; // isolated and app-zygote isolated uids, as in AOSP
+        return appId >= 90000 && appId <= 99999;
     }
     public static final boolean isSdkSandbox() {
-        throw new droiduin.NotImplemented("android.os.Process#isSdkSandbox()");
+        return false;
     }
     public static final boolean isSdkSandboxUid(int p0) {
-        throw new droiduin.NotImplemented("android.os.Process#isSdkSandboxUid(int)");
+        int appId = p0 % 100000; // AOSP FIRST_SDK_SANDBOX_UID..LAST_SDK_SANDBOX_UID
+        return appId >= 20000 && appId <= 29999;
     }
     public static final void killProcess(int p0) {
         sendSignal(p0, SIGNAL_KILL);
@@ -147,6 +153,6 @@ public class Process {
         setThreadPriority(0, priority);
     }
     @Deprecated public static final boolean supportsProcesses() {
-        throw new droiduin.NotImplemented("android.os.Process#supportsProcesses()");
+        return true;
     }
 }

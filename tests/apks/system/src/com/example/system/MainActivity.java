@@ -87,7 +87,8 @@ public class MainActivity extends Activity {
         }
         Log.d(TAG, "process " + Application.getProcessName() + " "
                 + Process.myProcessName() + " pid=" + (Process.myPid() > 0)
-                + " tid=" + (Process.myTid() > 0));
+                + " tid=" + (Process.myTid() > 0) + " isolated=" + Process.isIsolated()
+                + " app=" + Process.isApplicationUid(Process.myUid()));
         handlerThread();
         overrideConfiguration();
         transitions();
