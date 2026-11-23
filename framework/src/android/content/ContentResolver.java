@@ -10,7 +10,9 @@ package android.content;
  * ancestors' changes, and (with {@code notifyForDescendants}) its descendants';
  * {@code android.provider.Settings} notifies {@code content://settings/<ns>/<key>}. There
  * are no accounts or sync adapters: sync requests are checked and dropped, nothing is ever
- * syncing, and status listeners never hear a change.
+ * syncing, and status listeners never hear a change. Persisted URI permissions are kept for
+ * the files and folders picked from the desktop ({@code droiduin.app.HostDocuments}); for
+ * other providers, all in this app, they are accepted and not recorded.
  */
 public abstract class ContentResolver {
     /** Registered observers of every resolver in the process. */
@@ -152,9 +154,9 @@ public abstract class ContentResolver {
     public static java.util.List<android.content.PeriodicSync> getPeriodicSyncs(android.accounts.Account p0, String p1) {
         throw new droiduin.NotImplemented("android.content.ContentResolver#getPeriodicSyncs(android.accounts.Account,java.lang.String)");
     }
-    /** Empty: URI grants are not tracked (see {@link #takePersistableUriPermission}). */
+    /** The files and folders picked from the desktop that the app kept. */
     public java.util.List<android.content.UriPermission> getPersistedUriPermissions() {
-        return java.util.Collections.emptyList();
+        return droiduin.app.HostDocuments.persisted();
     }
     public String[] getStreamTypes(android.net.Uri p0, String p1) {
         ContentProvider provider = droiduin.app.Providers.get(p0.getAuthority());
@@ -317,7 +319,10 @@ public abstract class ContentResolver {
             sObservers.add(new Registration(p0.toString(), p1, p2));
         }
     }
+    /** Forgets a kept file or folder picked from the desktop (from the next launch on). */
     public void releasePersistableUriPermission(android.net.Uri uri, int modeFlags) {
+        java.util.Objects.requireNonNull(uri, "uri");
+        droiduin.app.HostDocuments.release(uri);
     }
     public static void removePeriodicSync(android.accounts.Account p0, String p1, android.os.Bundle p2) {
         throw new droiduin.NotImplemented("android.content.ContentResolver#removePeriodicSync(android.accounts.Account,java.lang.String,android.os.Bundle)");
@@ -344,10 +349,13 @@ public abstract class ContentResolver {
         throw new droiduin.NotImplemented("android.content.ContentResolver#startSync(android.net.Uri,android.os.Bundle)");
     }
     /**
-     * Accepted and not recorded: one process per app and no URI permission checks, so a URI
-     * the app could open once stays openable.
+     * Keeps a file or folder picked from the desktop for the next launches (a
+     * {@code SecurityException} when it wasn't picked, as on Android). Other URIs are accepted
+     * and not recorded: one process per app, so a URI the app could open once stays openable.
      */
     public void takePersistableUriPermission(android.net.Uri uri, int modeFlags) {
+        java.util.Objects.requireNonNull(uri, "uri");
+        droiduin.app.HostDocuments.persist(uri, modeFlags);
     }
     public final android.net.Uri uncanonicalize(android.net.Uri p0) {
         ContentProvider provider = droiduin.app.Providers.get(p0.getAuthority());

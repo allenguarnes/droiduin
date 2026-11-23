@@ -19,10 +19,12 @@
 package android.provider;
 
 /**
- * Documents provider contract: the pure URI helpers (build, parse, classify). A URI belongs to a
- * documents provider when it names one of the app's own {@link DocumentsProvider}s, the only
- * providers in this process. The calls into a provider ({@code createDocument} and the like)
- * are not implemented yet.
+ * Documents provider contract: the URI helpers (build, parse, classify), and the calls into a
+ * provider ({@code createDocument}, {@code renameDocument}, ...), which go through
+ * {@link android.content.ContentResolver#call} as on Android. A URI belongs to a documents
+ * provider when it names one of the app's own {@link DocumentsProvider}s or the built-in one
+ * for files and folders picked from the desktop ({@code com.android.externalstorage.documents},
+ * {@code droiduin.app.HostDocumentsProvider}). Thumbnails and web links are not implemented.
  */
 public final class DocumentsContract {
     private static final String PATH_ROOT = "root";
@@ -32,6 +34,54 @@ public final class DocumentsContract {
     private static final String PATH_SEARCH = "search";
     private static final String PATH_TREE = "tree";
     private static final String PARAM_QUERY = "query";
+    private static final String TAG = "DocumentsContract";
+
+    // Provider calls and their extras (hidden on Android).
+    static final String EXTRA_RESULT = "result";
+    static final String METHOD_CREATE_DOCUMENT = "android:createDocument";
+    static final String METHOD_RENAME_DOCUMENT = "android:renameDocument";
+    static final String METHOD_DELETE_DOCUMENT = "android:deleteDocument";
+    static final String METHOD_COPY_DOCUMENT = "android:copyDocument";
+    static final String METHOD_MOVE_DOCUMENT = "android:moveDocument";
+    static final String METHOD_IS_CHILD_DOCUMENT = "android:isChildDocument";
+    static final String METHOD_REMOVE_DOCUMENT = "android:removeDocument";
+    static final String METHOD_EJECT_ROOT = "android:ejectRoot";
+    static final String METHOD_FIND_DOCUMENT_PATH = "android:findDocumentPath";
+    static final String METHOD_CREATE_WEB_LINK_INTENT = "android:createWebLinkIntent";
+    static final String METHOD_GET_DOCUMENT_METADATA = "android:getDocumentMetadata";
+    static final String EXTRA_PARENT_URI = "parentUri";
+    static final String EXTRA_URI = "uri";
+    static final String EXTRA_TARGET_URI = "android.content.extra.TARGET_URI";
+    static final String EXTRA_OPTIONS = "options";
+
+    static android.net.Uri buildDocumentUriMaybeUsingTree(android.net.Uri baseUri,
+            String documentId) {
+        return isTreeUri(baseUri) ? buildDocumentUriUsingTree(baseUri, documentId)
+                : buildDocumentUri(baseUri.getAuthority(), documentId);
+    }
+
+    /** Calls {@code method} of the provider of {@code uri} with {@code in}. */
+    private static android.os.Bundle call(android.content.ContentResolver content,
+            android.net.Uri uri, String method, android.os.Bundle in) {
+        return content.call(uri.getAuthority(), method, null, in);
+    }
+
+    /** A provider's failure as Android reports it to apps targeting O or later. */
+    private static void rethrowIfNecessary(Exception e) throws java.io.FileNotFoundException {
+        if (e instanceof DocumentsProvider.NotFound
+                && e.getCause() instanceof java.io.FileNotFoundException) {
+            throw (java.io.FileNotFoundException) e.getCause();
+        }
+        if (e instanceof RuntimeException) {
+            throw (RuntimeException) e;
+        }
+    }
+
+    private static android.os.Bundle uriBundle(android.net.Uri uri) {
+        android.os.Bundle in = new android.os.Bundle();
+        in.putParcelable(EXTRA_URI, uri);
+        return in;
+    }
 
     private static android.net.Uri.Builder base(String authority) {
         return new android.net.Uri.Builder().scheme(android.content.ContentResolver.SCHEME_CONTENT)
@@ -102,22 +152,59 @@ public final class DocumentsContract {
         return base(p0).appendPath(PATH_TREE).appendPath(p1).build();
     }
     public static android.net.Uri copyDocument(android.content.ContentResolver p0, android.net.Uri p1, android.net.Uri p2) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.provider.DocumentsContract#copyDocument(android.content.ContentResolver,android.net.Uri,android.net.Uri)");
+        try {
+            android.os.Bundle in = uriBundle(p1);
+            in.putParcelable(EXTRA_TARGET_URI, p2);
+            return call(p0, p1, METHOD_COPY_DOCUMENT, in).getParcelable(EXTRA_URI,
+                    android.net.Uri.class);
+        } catch (Exception e) {
+            android.util.Log.w(TAG, "Failed to copy document: " + e);
+            rethrowIfNecessary(e);
+            return null;
+        }
     }
     public static android.net.Uri createDocument(android.content.ContentResolver p0, android.net.Uri p1, String p2, String p3) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.provider.DocumentsContract#createDocument(android.content.ContentResolver,android.net.Uri,java.lang.String,java.lang.String)");
+        try {
+            android.os.Bundle in = uriBundle(p1);
+            in.putString(Document.COLUMN_MIME_TYPE, p2);
+            in.putString(Document.COLUMN_DISPLAY_NAME, p3);
+            return call(p0, p1, METHOD_CREATE_DOCUMENT, in).getParcelable(EXTRA_URI,
+                    android.net.Uri.class);
+        } catch (Exception e) {
+            android.util.Log.w(TAG, "Failed to create document: " + e);
+            rethrowIfNecessary(e);
+            return null;
+        }
     }
     public static android.content.IntentSender createWebLinkIntent(android.content.ContentResolver p0, android.net.Uri p1, android.os.Bundle p2) throws java.io.FileNotFoundException {
         throw new droiduin.NotImplemented("android.provider.DocumentsContract#createWebLinkIntent(android.content.ContentResolver,android.net.Uri,android.os.Bundle)");
     }
     public static boolean deleteDocument(android.content.ContentResolver p0, android.net.Uri p1) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.provider.DocumentsContract#deleteDocument(android.content.ContentResolver,android.net.Uri)");
+        try {
+            call(p0, p1, METHOD_DELETE_DOCUMENT, uriBundle(p1));
+            return true;
+        } catch (Exception e) {
+            android.util.Log.w(TAG, "Failed to delete document: " + e);
+            rethrowIfNecessary(e);
+            return false;
+        }
     }
     public static void ejectRoot(android.content.ContentResolver p0, android.net.Uri p1) {
-        throw new droiduin.NotImplemented("android.provider.DocumentsContract#ejectRoot(android.content.ContentResolver,android.net.Uri)");
+        try {
+            call(p0, p1, METHOD_EJECT_ROOT, uriBundle(p1));
+        } catch (Exception e) {
+            android.util.Log.w(TAG, "Failed to eject: " + e);
+        }
     }
     public static android.provider.DocumentsContract.Path findDocumentPath(android.content.ContentResolver p0, android.net.Uri p1) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.provider.DocumentsContract#findDocumentPath(android.content.ContentResolver,android.net.Uri)");
+        try {
+            return call(p0, p1, METHOD_FIND_DOCUMENT_PATH, uriBundle(p1)).getParcelable(
+                    EXTRA_RESULT, Path.class);
+        } catch (Exception e) {
+            android.util.Log.w(TAG, "Failed to find path: " + e);
+            rethrowIfNecessary(e);
+            return null;
+        }
     }
     public static String getDocumentId(android.net.Uri p0) {
         java.util.List<String> paths = p0.getPathSegments();
@@ -131,7 +218,15 @@ public final class DocumentsContract {
         throw new IllegalArgumentException("Invalid URI: " + p0);
     }
     public static android.os.Bundle getDocumentMetadata(android.content.ContentResolver p0, android.net.Uri p1) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.provider.DocumentsContract#getDocumentMetadata(android.content.ContentResolver,android.net.Uri)");
+        java.util.Objects.requireNonNull(p0, "content can not be null");
+        java.util.Objects.requireNonNull(p1, "documentUri can not be null");
+        try {
+            return call(p0, p1, METHOD_GET_DOCUMENT_METADATA, uriBundle(p1));
+        } catch (Exception e) {
+            android.util.Log.w(TAG, "Failed to get document metadata");
+            rethrowIfNecessary(e);
+            return null;
+        }
     }
     public static android.graphics.Bitmap getDocumentThumbnail(android.content.ContentResolver p0, android.net.Uri p1, android.graphics.Point p2, android.os.CancellationSignal p3) throws java.io.FileNotFoundException {
         throw new droiduin.NotImplemented("android.provider.DocumentsContract#getDocumentThumbnail(android.content.ContentResolver,android.net.Uri,android.graphics.Point,android.os.CancellationSignal)");
@@ -154,7 +249,22 @@ public final class DocumentsContract {
         throw new IllegalArgumentException("Invalid URI: " + p0);
     }
     public static boolean isChildDocument(android.content.ContentResolver p0, android.net.Uri p1, android.net.Uri p2) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.provider.DocumentsContract#isChildDocument(android.content.ContentResolver,android.net.Uri,android.net.Uri)");
+        java.util.Objects.requireNonNull(p0, "content can not be null");
+        java.util.Objects.requireNonNull(p1, "parentDocumentUri can not be null");
+        java.util.Objects.requireNonNull(p2, "childDocumentUri can not be null");
+        try {
+            android.os.Bundle in = uriBundle(p1);
+            in.putParcelable(EXTRA_TARGET_URI, p2);
+            android.os.Bundle out = call(p0, p1, METHOD_IS_CHILD_DOCUMENT, in);
+            if (out == null || !out.containsKey(EXTRA_RESULT)) {
+                throw new IllegalStateException("No result from isChildDocument");
+            }
+            return out.getBoolean(EXTRA_RESULT);
+        } catch (Exception e) {
+            android.util.Log.w(TAG, "Failed to check child document: " + e);
+            rethrowIfNecessary(e);
+            return false;
+        }
     }
     public static boolean isDocumentUri(android.content.Context p0, android.net.Uri p1) {
         if (isDocumentsProvider(p1)) {
@@ -180,13 +290,42 @@ public final class DocumentsContract {
         return paths.size() >= 2 && PATH_TREE.equals(paths.get(0));
     }
     public static android.net.Uri moveDocument(android.content.ContentResolver p0, android.net.Uri p1, android.net.Uri p2, android.net.Uri p3) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.provider.DocumentsContract#moveDocument(android.content.ContentResolver,android.net.Uri,android.net.Uri,android.net.Uri)");
+        try {
+            android.os.Bundle in = uriBundle(p1);
+            in.putParcelable(EXTRA_PARENT_URI, p2);
+            in.putParcelable(EXTRA_TARGET_URI, p3);
+            return call(p0, p1, METHOD_MOVE_DOCUMENT, in).getParcelable(EXTRA_URI,
+                    android.net.Uri.class);
+        } catch (Exception e) {
+            android.util.Log.w(TAG, "Failed to move document: " + e);
+            rethrowIfNecessary(e);
+            return null;
+        }
     }
     public static boolean removeDocument(android.content.ContentResolver p0, android.net.Uri p1, android.net.Uri p2) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.provider.DocumentsContract#removeDocument(android.content.ContentResolver,android.net.Uri,android.net.Uri)");
+        try {
+            android.os.Bundle in = uriBundle(p1);
+            in.putParcelable(EXTRA_PARENT_URI, p2);
+            call(p0, p1, METHOD_REMOVE_DOCUMENT, in);
+            return true;
+        } catch (Exception e) {
+            android.util.Log.w(TAG, "Failed to remove document: " + e);
+            rethrowIfNecessary(e);
+            return false;
+        }
     }
     public static android.net.Uri renameDocument(android.content.ContentResolver p0, android.net.Uri p1, String p2) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.provider.DocumentsContract#renameDocument(android.content.ContentResolver,android.net.Uri,java.lang.String)");
+        try {
+            android.os.Bundle in = uriBundle(p1);
+            in.putString(Document.COLUMN_DISPLAY_NAME, p2);
+            android.net.Uri out = call(p0, p1, METHOD_RENAME_DOCUMENT, in).getParcelable(
+                    EXTRA_URI, android.net.Uri.class);
+            return out != null ? out : p1;
+        } catch (Exception e) {
+            android.util.Log.w(TAG, "Failed to rename document: " + e);
+            rethrowIfNecessary(e);
+            return null;
+        }
     }
     public static final class Document {
         public static final String COLUMN_DISPLAY_NAME = "_display_name";

@@ -25,7 +25,9 @@
 //! "not asked", and the first request then gets [`NewRequests`]' answer.
 //!
 //! `[storage]` maps the shared folders ([`crate::storage`]); `full_access` turns an app's
-//! sandbox off (no filesystem hiding, no D-Bus filter) from its next launch.
+//! sandbox off (no filesystem hiding, no D-Bus filter) from its next launch. Quoted keys
+//! starting with `/` in an app's table are the files and folders it keeps from the file
+//! chooser ([`crate::documents`]).
 //!
 //! The hub and apps both write the file, through [`update`], which holds an exclusive `flock`
 //! on `permissions.toml.lock` for the read-modify-write. Running apps see changes through
@@ -43,6 +45,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::documents::DocumentGrant;
 use crate::storage::{Folder, Mapping};
 use crate::store::{
     is_bare_key, is_blank_or_comment, parse_entry, parse_string, push_quoted, write_atomic,
@@ -337,6 +340,8 @@ pub struct AppPermissions {
     pub grants: BTreeMap<Group, Grant>,
     /// Runs without the sandbox.
     pub full_access: bool,
+    /// Files and folders it keeps from the file chooser, by path.
+    pub documents: Vec<DocumentGrant>,
 }
 
 /// The runtime permissions of one prefix.
@@ -378,6 +383,29 @@ impl Permissions {
     /// Whether `package` runs without the sandbox.
     pub fn full_access(&self, package: &str) -> bool {
         self.apps.get(package).is_some_and(|a| a.full_access)
+    }
+
+    /// The files and folders `package` keeps from the file chooser.
+    pub fn documents(&self, package: &str) -> &[DocumentGrant] {
+        self.apps.get(package).map_or(&[], |a| &a.documents)
+    }
+
+    /// Keeps `grant` for `package`, replacing one for the same path.
+    pub fn persist_document(&mut self, package: &str, grant: DocumentGrant) {
+        let docs = &mut self.apps.entry(package.to_owned()).or_default().documents;
+        docs.retain(|d| d.path != grant.path);
+        docs.push(grant);
+        docs.sort_by(|a, b| a.path.cmp(&b.path));
+    }
+
+    /// Forgets `package`'s grant for `path`; whether it had one.
+    pub fn release_document(&mut self, package: &str, path: &Path) -> bool {
+        let Some(app) = self.apps.get_mut(package) else {
+            return false;
+        };
+        let before = app.documents.len();
+        app.documents.retain(|d| d.path != path);
+        app.documents.len() != before
     }
 
     /// Where shared `folder` maps.
@@ -438,6 +466,12 @@ impl Permissions {
                             .collect();
                     } else if key == "full_access" {
                         app.full_access = value == "true";
+                    } else if DocumentGrant::is_key(&key) {
+                        if let Some(d) = DocumentGrant::parse(&key, &value) {
+                            app.documents.retain(|o| o.path != d.path);
+                            app.documents.push(d);
+                            app.documents.sort_by(|a, b| a.path.cmp(&b.path));
+                        }
                     } else if let (Some(g), Some(grant)) =
                         (Group::from_key(&key), Grant::from_key(&value))
                     {
@@ -471,7 +505,11 @@ impl Permissions {
             }
         }
         for (package, app) in &self.apps {
-            if app.declared.is_empty() && app.grants.is_empty() && !app.full_access {
+            if app.declared.is_empty()
+                && app.grants.is_empty()
+                && !app.full_access
+                && app.documents.is_empty()
+            {
                 continue;
             }
             app_header(&mut out, package);
@@ -484,6 +522,12 @@ impl Permissions {
             }
             if app.full_access {
                 out.push_str("full_access = \"true\"\n");
+            }
+            for d in &app.documents {
+                push_quoted(&mut out, &d.path.to_string_lossy());
+                out.push_str(" = ");
+                push_quoted(&mut out, &d.value());
+                out.push('\n');
             }
         }
         out
@@ -677,6 +721,15 @@ mod tests {
         );
         p.set_grant("org.x", Group::Contacts, Some(Grant::Private));
         p.apps.entry("org.x".into()).or_default().full_access = true;
+        p.persist_document(
+            "org.x",
+            DocumentGrant {
+                path: "/home/u/Manga \"x\"".into(),
+                tree: true,
+                write: true,
+                time_ms: 5,
+            },
+        );
         p.set_folder(
             Folder::Download,
             Mapping::Folder("/home/u/Down \"x\"".into()),
@@ -694,6 +747,15 @@ mod tests {
         assert_eq!(p.grant("org.x", Group::Location), None);
         assert!(p.full_access("org.x") && !p.full_access("com.example.maps"));
         assert_eq!(p.folder(Folder::Movies), Mapping::Default);
+        assert!(
+            text.contains("\"/home/u/Manga \\\"x\\\"\" = \"tree write 5\"\n"),
+            "{text}"
+        );
+        assert_eq!(p.documents("org.x").len(), 1);
+        assert!(
+            p.clone()
+                .release_document("org.x", Path::new("/home/u/Manga \"x\""))
+        );
     }
 
     #[test]

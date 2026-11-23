@@ -16,7 +16,15 @@
 //!   - `declare <group>...`, `grant <group> <answer>`, `access <group>`: the app's
 //!     permissions. The app may answer anything but Allow; Allow for storage or location,
 //!     which open the sandbox at the next launch, only stands in for a dialog the user saw:
-//!     when new requests are asked and the group was not answered or denied.
+//!     when new requests are asked and the group was not answered or denied;
+//!   - `pick <open|tree|save> <multiple|single> <write|read> <title> <name> <mime>...`: the
+//!     desktop's file chooser (`crate::file_chooser`); what the user picked is bound into
+//!     the sandbox by `run` (`super::attach`), and the answer is `ok` followed by each
+//!     pick's host path and path in the sandbox (nothing when cancelled), NUL-separated;
+//!   - `persist-document <path> <tree|file> <write|read>`: keeps a grant for the next
+//!     launches (`takePersistableUriPermission`), only for what the user picked in this
+//!     run or the app already keeps, and never wider;
+//!   - `release-document <path>`: forgets one.
 //! - Watches the permissions: when storage or location stops being Allow, or the folder
 //!   mapping changes while storage is Allow, it signals `run` (SIGUSR1), which ends the app.
 
@@ -29,16 +37,18 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{Arc, Mutex},
     thread,
 };
 
 use prefix::Prefix;
 use settings::{
-    AccessLog, Folder, Grant, Group, Namespace, NewRequests, Permissions, Store, UserDirs,
+    AccessLog, DocumentGrant, Folder, Grant, Group, Namespace, NewRequests, Permissions, Store,
+    UserDirs,
 };
 
 use super::PROXIED;
-use crate::{Result, USAGE, dbus_proxy};
+use crate::{Result, USAGE, dbus_proxy, file_chooser};
 
 /// First descriptor number the host process gets its sockets at.
 const FD_BASE: i32 = 100;
@@ -119,6 +129,8 @@ struct Host {
     package: String,
     prefix: Prefix,
     props: Vec<(String, String)>,
+    /// What the user picked in the file chooser during this run.
+    picked: Mutex<Vec<DocumentGrant>>,
 }
 
 pub(crate) fn run(args: &[String]) -> Result<()> {
@@ -159,6 +171,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         package: package.clone(),
         prefix,
         props,
+        picked: Mutex::new(Vec::new()),
     };
     if let Some(listener) = host_fd {
         thread::Builder::new()
@@ -213,18 +226,30 @@ fn upstream(var: &str) -> io::Result<String> {
     }
 }
 
+/// Answers each connection on a thread of its own: a file chooser waits on the user.
 fn serve(listener: UnixListener, host: Host) {
+    let host = Arc::new(host);
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else { continue };
-        let request = super::receive(&mut stream).unwrap_or_default();
-        let reply = match host.handle(&request) {
-            Ok(()) => "ok".to_owned(),
-            Err(e) => {
-                eprintln!("W/droiduin: sandbox host refused {request:?}: {e}");
-                e.to_string()
-            }
-        };
-        let _ = stream.write_all(reply.as_bytes());
+        let host = host.clone();
+        thread::spawn(move || {
+            let request = super::receive(&mut stream).unwrap_or_default();
+            let reply = match host.handle(&request) {
+                Ok(values) => {
+                    let mut reply = "ok".to_owned();
+                    for v in values {
+                        reply.push('\0');
+                        reply.push_str(&v);
+                    }
+                    reply
+                }
+                Err(e) => {
+                    eprintln!("W/droiduin: sandbox host refused {request:?}: {e}");
+                    e.to_string()
+                }
+            };
+            let _ = stream.write_all(reply.as_bytes());
+        });
     }
 }
 
@@ -236,8 +261,112 @@ impl Host {
             .map(|(_, v)| v.as_str())
     }
 
-    fn handle(&self, request: &[String]) -> io::Result<()> {
+    /// Answers `request`: the values to reply with after `ok`.
+    fn handle(&self, request: &[String]) -> io::Result<Vec<String>> {
         let strs: Vec<&str> = request.iter().map(String::as_str).collect();
+        match strs[..] {
+            [
+                "pick",
+                kind,
+                multiple,
+                write,
+                title,
+                name,
+                ref mime_types @ ..,
+            ] => {
+                let kind = file_chooser::Kind::from_key(kind)
+                    .ok_or_else(|| io::Error::other("unknown file chooser kind"))?;
+                self.pick(
+                    file_chooser::Request {
+                        kind,
+                        multiple: multiple == "multiple",
+                        title: title.to_owned(),
+                        name: name.to_owned(),
+                        mime_types: mime_types.iter().map(|m| (*m).to_owned()).collect(),
+                    },
+                    write == "write",
+                )
+            }
+            ["persist-document", path, kind, write] => {
+                self.persist(Path::new(path), kind == "tree", write == "write")?;
+                Ok(Vec::new())
+            }
+            ["release-document", path] => {
+                settings::update_permissions(
+                    &settings::permissions_path(&self.prefix.root),
+                    |p| {
+                        p.release_document(&self.package, Path::new(path));
+                    },
+                )?;
+                Ok(Vec::new())
+            }
+            _ => self.handle_simple(&strs).map(|()| Vec::new()),
+        }
+    }
+
+    /// Shows the file chooser, binds what the user picked into the sandbox, and remembers it
+    /// for `persist-document`. Each pick's host path and path in the sandbox.
+    fn pick(&self, request: file_chooser::Request, write: bool) -> io::Result<Vec<String>> {
+        let paths = file_chooser::choose(&request)?;
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wanted: Vec<(PathBuf, bool)> = paths.iter().map(|p| (p.clone(), write)).collect();
+        let inside = super::attach(&self.package, &wanted)?;
+        let mut out = Vec::new();
+        let mut picked = self.picked.lock().unwrap_or_else(|e| e.into_inner());
+        for (path, inside) in paths.into_iter().zip(inside) {
+            if inside.as_os_str().is_empty() {
+                continue;
+            }
+            out.push(path.display().to_string());
+            out.push(inside.display().to_string());
+            picked.push(DocumentGrant {
+                path,
+                tree: request.kind == file_chooser::Kind::Tree,
+                write,
+                time_ms: 0,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Keeps a grant the app holds: picked in this run, or kept already; never wider.
+    fn persist(&self, path: &Path, tree: bool, write: bool) -> io::Result<()> {
+        let permissions = settings::permissions_path(&self.prefix.root);
+        let held = |g: &DocumentGrant| g.path == path && g.tree == tree && (g.write || !write);
+        let picked = self
+            .picked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(held);
+        let mut refused = false;
+        settings::update_permissions(&permissions, |p| {
+            if !picked && !p.documents(&self.package).iter().any(held) {
+                refused = true;
+                return;
+            }
+            p.persist_document(
+                &self.package,
+                DocumentGrant {
+                    path: path.to_owned(),
+                    tree,
+                    write,
+                    time_ms: now_ms(),
+                },
+            );
+        })?;
+        match refused {
+            true => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "not picked by the user",
+            )),
+            false => Ok(()),
+        }
+    }
+
+    fn handle_simple(&self, strs: &[&str]) -> io::Result<()> {
         let refuse = |why: &str| {
             Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -325,14 +454,11 @@ impl Host {
             ["access", group] => {
                 let group =
                     Group::from_key(group).ok_or_else(|| io::Error::other("unknown group"))?;
-                let ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as u64);
                 AccessLog::record(
                     &settings::access_log_path(&self.prefix.root),
                     &self.package,
                     group,
-                    ms,
+                    now_ms(),
                 )
             }
             _ => refuse("unknown request"),
@@ -359,6 +485,12 @@ impl Host {
         }
         store.save(&path)
     }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Starts `program` detached on the host, without the app's activation token, and reaps it.

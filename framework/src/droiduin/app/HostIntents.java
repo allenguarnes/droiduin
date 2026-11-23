@@ -30,8 +30,9 @@ import android.util.Log;
  * {@code droiduin.hub} (the hub binary; default {@code <prefix>/bin/droiduin-hub}, else
  * {@code droiduin-hub} on {@code PATH}) and {@code droiduin.desktop_settings} (the desktop's
  * settings program, for the desktop {@code XDG_CURRENT_DESKTOP} names).
- * The package manager reports such intents as resolving to Android's chooser activity, so
- * apps that check {@code resolveActivity} before starting one keep the feature.
+ * The package manager reports such intents, and the document picker's
+ * ({@link DocumentPicker}), as resolving to Android's chooser activity, so apps that check
+ * {@code resolveActivity} before starting one keep the feature.
  */
 final class HostIntents {
     private static final String TAG = "HostIntents";
@@ -40,7 +41,8 @@ final class HostIntents {
 
     /** What {@code intent} resolves to on the host, or null if it handles no such intent. */
     static ResolveInfo resolve(Intent intent) {
-        if (!handles(intent)) {
+        Intent target = unwrap(intent);
+        if (!handles(intent) && (target == null || !DocumentPicker.handles(target))) {
             return null;
         }
         ApplicationInfo app = new ApplicationInfo();

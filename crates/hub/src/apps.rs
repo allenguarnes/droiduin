@@ -33,7 +33,7 @@ use prefix::{
     packages::{self, Package},
 };
 
-use crate::{paths, prefs::Prefs, privacy, sandbox};
+use crate::{documents, paths, prefs::Prefs, privacy, sandbox};
 
 pub struct AppsPage {
     prefix: Prefix,
@@ -160,6 +160,7 @@ impl AppsPage {
             .border_color(cx.theme().border)
             .bg(cx.theme().secondary)
             .children(body)
+            .children(documents::given(&self.prefs, &p.name, cx))
             .children(sandbox::status_note(&self.prefix, cx))
             .child(sandbox::full_access(&self.prefs, &p.name, cx))
     }

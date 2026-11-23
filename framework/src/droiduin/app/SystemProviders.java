@@ -21,7 +21,8 @@ import java.util.Map;
  * reports it ({@code insert} returns null, {@code update}/{@code delete}/{@code bulkInsert}
  * return 0) rather than throwing, since apps that hold the permission do not expect a
  * {@code SecurityException}. Files are never found. {@link Providers#get} falls back to these
- * after the app's own providers.
+ * after the app's own providers. Documents picked from the desktop have a real provider,
+ * {@link HostDocumentsProvider}, under ExternalStorageProvider's authority.
  */
 final class SystemProviders {
     private SystemProviders() {}
@@ -289,5 +290,6 @@ final class SystemProviders {
             "mms", new EmptyProvider(
                     new Table("", "vnd.android-dir/mms", null, MMS)),
             "mms-sms", new EmptyProvider(
-                    new Table("", "vnd.android-dir/mms-sms", null, THREAD)));
+                    new Table("", "vnd.android-dir/mms-sms", null, THREAD)),
+            HostDocuments.AUTHORITY, new HostDocumentsProvider());
 }

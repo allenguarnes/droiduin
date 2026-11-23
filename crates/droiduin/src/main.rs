@@ -9,6 +9,7 @@ mod desktop;
 mod display;
 mod exec;
 mod ffmpeg;
+mod file_chooser;
 mod geoclue;
 mod install;
 mod jvm;

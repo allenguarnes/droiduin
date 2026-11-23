@@ -10,7 +10,8 @@
 //! - [`Permissions`]: runtime permissions, `data/system/permissions.toml`
 //!   ([`permissions_path`]): each app's answer per permission [`Group`], the default for new
 //!   requests and the stand-in location, the shared folder mappings ([`Folder`], [`Mapping`],
-//!   resolved against the XDG [`UserDirs`]) and each app's sandbox switch; written with
+//!   resolved against the XDG [`UserDirs`]), each app's sandbox switch and the files and
+//!   folders it keeps from the file chooser ([`DocumentGrant`]); written with
 //!   [`update_permissions`].
 //! - [`watch`]: a background thread that reports each new [`Snapshot`] after the store or
 //!   the host changes.
@@ -68,6 +69,7 @@
 //! The GUI hub uses the same API: [`Store`] typed setters plus [`Store::save`] to edit,
 //! [`Snapshot::host`] to show what `follow_host` resolves to, and [`watch`] to stay current.
 
+mod documents;
 mod effective;
 mod host;
 mod palette;
@@ -76,6 +78,7 @@ mod storage;
 mod store;
 mod watch;
 
+pub use documents::DocumentGrant;
 pub use effective::{Effective, UI_MODE_NIGHT_NO, UI_MODE_NIGHT_YES};
 pub use host::Host;
 pub use palette::{DynamicColors, NAMES as PALETTE_NAMES, Palette, SHADES as PALETTE_SHADES};

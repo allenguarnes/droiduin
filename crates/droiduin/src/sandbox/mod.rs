@@ -21,7 +21,11 @@
 //! `/dev`. The per-run dir (`<runtime>/droiduin/<pkg>/`) holds the proxy sockets, which the
 //! bus environment variables point at, the host socket (`DROIDUIN_HOST_SOCKET`), and
 //! `docs/<n>/<name>`: "open with" files, each bound in alone, with the intent's URI
-//! rewritten to it (Flatpak's document portal does the same).
+//! rewritten to it (Flatpak's document portal does the same). Files and folders the app
+//! gets from the desktop's file chooser are bound there the same way: at pick time by the
+//! waiting `run` (the host process asks it), and at later launches from the grants the app
+//! kept (`settings::DocumentGrant`), read-only unless the grant allows writing. Only what
+//! was picked is bound, never its folder.
 //!
 //! Shared storage follows the storage permission: Allow shows `data/media/0` with the
 //! mapped host folders over `Download`, `Pictures`, ...; anything else an app-only
@@ -102,26 +106,61 @@ pub(crate) struct Sandbox {
     permissions: Permissions,
     run_dir: PathBuf,
     attach: PathBuf,
-    /// "Open with" files to bind at launch: host path, path in the sandbox.
-    docs: Vec<(PathBuf, PathBuf)>,
+    /// Files to bind at launch: "open with" files and kept document grants.
+    docs: Vec<Doc>,
 }
+
+/// A host file or folder bound alone into the sandbox.
+struct Doc {
+    src: PathBuf,
+    /// Its path in the sandbox (in the per-run dir).
+    dst: PathBuf,
+    write: bool,
+}
+
+/// `$XDG_RUNTIME_DIR/droiduin` (else a per-user dir in `/tmp`).
+fn runtime_dir() -> PathBuf {
+    match env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+        Some(dir) => PathBuf::from(dir).join("droiduin"),
+        // SAFETY: getuid cannot fail.
+        None => PathBuf::from(format!("/tmp/droiduin-{}", unsafe { libc::getuid() })),
+    }
+}
+
+/// The socket of `package`'s waiting `run`, which binds files into its sandbox.
+fn attach_socket(package: &str) -> PathBuf {
+    runtime_dir().join(format!("{package}.attach"))
+}
+
+/// Asks the waiting `run` of sandboxed `package` to bind each host path in (read-write when
+/// its flag says so); returns each one's path in the sandbox, empty where binding failed.
+pub(crate) fn attach(package: &str, paths: &[(PathBuf, bool)]) -> io::Result<Vec<PathBuf>> {
+    let request: Vec<String> = paths
+        .iter()
+        .map(|(p, write)| match write {
+            true => p.display().to_string(),
+            false => format!("{READ_ONLY}{}", p.display()),
+        })
+        .collect();
+    let reply = send(&attach_socket(package), &request)?;
+    Ok(reply.split('\0').map(PathBuf::from).collect())
+}
+
+/// Marks an attach request's path as read-only (a path is absolute, so never starts so).
+const READ_ONLY: &str = "ro:";
 
 impl Sandbox {
     /// `prefix` must be canonical (the view binds parts of it at their paths).
     pub(crate) fn new(prefix: &Prefix, package: &str) -> io::Result<Sandbox> {
         let permissions = Permissions::load(&settings::permissions_path(&prefix.root))?;
-        let runtime = match env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
-            Some(dir) => PathBuf::from(dir).join("droiduin"),
-            // SAFETY: getuid cannot fail.
-            None => PathBuf::from(format!("/tmp/droiduin-{}", unsafe { libc::getuid() })),
-        };
+        let runtime = runtime_dir();
         Ok(Sandbox {
             package: package.to_owned(),
             prefix: prefix.root.clone(),
             full_access: permissions.full_access(package),
             permissions,
             run_dir: runtime.join(package),
-            attach: runtime.join(format!("{package}.attach")),
+            attach: attach_socket(package),
             docs: Vec::new(),
         })
     }
@@ -155,16 +194,40 @@ impl Sandbox {
         if !self.sandboxed() {
             return;
         }
-        let run_dir = self.run_dir.clone();
-        let docs = &mut self.docs;
-        intent.map_files(|p| {
-            let dst = run_dir
-                .join("docs")
-                .join(docs.len().to_string())
-                .join(p.file_name()?);
-            docs.push((p.to_owned(), dst.clone()));
-            Some(dst)
+        intent.map_files(|p| self.plan_doc(p, true));
+    }
+
+    /// Plans binding host `src` in at launch; returns its path in the sandbox.
+    fn plan_doc(&mut self, src: &Path, write: bool) -> Option<PathBuf> {
+        let dst = self
+            .run_dir
+            .join("docs")
+            .join(self.docs.len().to_string())
+            .join(src.file_name()?);
+        self.docs.push(Doc {
+            src: src.to_owned(),
+            dst: dst.clone(),
+            write,
         });
+        Some(dst)
+    }
+
+    /// For the app's first process: plans the files and folders the app kept from the file
+    /// chooser (those that still exist). Returns each one's host path and path in the
+    /// sandbox; nothing when the app won't run sandboxed (it sees host paths as they are).
+    pub(crate) fn expose_documents(&mut self) -> Vec<(PathBuf, PathBuf)> {
+        if !self.sandboxed() {
+            return Vec::new();
+        }
+        let grants = self.permissions.documents(&self.package).to_vec();
+        grants
+            .into_iter()
+            .filter(|g| match g.tree {
+                true => g.path.is_dir(),
+                false => g.path.is_file(),
+            })
+            .filter_map(|g| Some((g.path.clone(), self.plan_doc(&g.path, g.write)?)))
+            .collect()
     }
 
     fn storage_grant(&self) -> Option<Grant> {
@@ -359,8 +422,8 @@ impl Sandbox {
         self.start_host(setup)?;
         mounts::unshare_user(libc::CLONE_NEWNS | libc::CLONE_NEWPID)?;
         mounts::build(&view)?;
-        for (src, dst) in &self.docs {
-            bind_doc(&view.root, src, dst)?;
+        for doc in &self.docs {
+            bind_doc(&view.root, &doc.src, &doc.dst, doc.write)?;
         }
         let cwd = cwd();
         // SAFETY: fork(2) in a single-threaded process.
@@ -389,14 +452,8 @@ impl Sandbox {
         }
         fs::DirBuilder::new().mode(0o700).create(&self.run_dir)?;
         fs::create_dir(self.run_dir.join("docs"))?;
-        for (src, dst) in &self.docs {
-            if let Some(dir) = dst.parent() {
-                fs::create_dir_all(dir)?;
-            }
-            match src.is_dir() {
-                true => fs::create_dir(dst)?,
-                false => drop(fs::File::create(dst)?),
-            }
+        for doc in &self.docs {
+            mount_point(&doc.src, &doc.dst)?;
         }
         Ok(())
     }
@@ -502,21 +559,21 @@ impl Sandbox {
                     .unwrap_or_default()
                     .into_iter()
                     .map(|src| {
-                        let src = PathBuf::from(src);
+                        let (src, write) = match src.strip_prefix(READ_ONLY) {
+                            Some(p) => (PathBuf::from(p), false),
+                            None => (PathBuf::from(src), true),
+                        };
                         let dst = self
                             .run_dir
                             .join("docs")
                             .join(next.to_string())
                             .join(src.file_name().unwrap_or_default());
                         next += 1;
-                        let made = dst
-                            .parent()
-                            .map_or(Ok(()), fs::create_dir_all)
-                            .and_then(|()| match src.is_dir() {
-                                true => fs::create_dir(&dst),
-                                false => fs::File::create(&dst).map(drop),
-                            });
-                        match made.and_then(|()| bind_doc(root, &src, &dst)) {
+                        let made = match src.is_absolute() {
+                            true => mount_point(&src, &dst),
+                            false => Err(io::ErrorKind::InvalidInput.into()),
+                        };
+                        match made.and_then(|()| bind_doc(root, &src, &dst, write)) {
                             Ok(()) => dst.display().to_string(),
                             Err(e) => {
                                 eprintln!("W/droiduin: {} not passed in: {e}", src.display());
@@ -602,24 +659,43 @@ fn close_dir_fds() {
     }
 }
 
-/// Binds host `src` at `dst` (a path in the per-run dir) inside the view at `root`.
-fn bind_doc(root: &Path, src: &Path, dst: &Path) -> io::Result<()> {
+/// Makes the empty file or directory (as `src` is one) to bind `src` at.
+fn mount_point(src: &Path, dst: &Path) -> io::Result<()> {
+    if let Some(dir) = dst.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    match src.is_dir() {
+        true => fs::create_dir(dst),
+        false => fs::File::create(dst).map(drop),
+    }
+}
+
+/// Binds host `src` at `dst` (a path in the per-run dir) inside the view at `root`,
+/// read-only unless `write`.
+fn bind_doc(root: &Path, src: &Path, dst: &Path, write: bool) -> io::Result<()> {
     let inside = root.join(dst.strip_prefix("/").unwrap_or(dst));
     let (s, d) = (cstr(src), cstr(&inside));
-    // SAFETY: mount(2) with NUL-terminated paths.
-    let r = unsafe {
-        libc::mount(
-            s.as_ptr(),
-            d.as_ptr(),
-            std::ptr::null(),
-            libc::MS_BIND,
-            std::ptr::null(),
-        )
+    let mount = |flags| {
+        // SAFETY: mount(2) with NUL-terminated paths.
+        let r = unsafe {
+            libc::mount(
+                s.as_ptr(),
+                d.as_ptr(),
+                std::ptr::null(),
+                flags,
+                std::ptr::null(),
+            )
+        };
+        match r {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
     };
-    match r {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
+    mount(libc::MS_BIND)?;
+    if !write {
+        mount(libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY)?;
     }
+    Ok(())
 }
 
 fn cstr(p: &Path) -> std::ffi::CString {
@@ -684,24 +760,42 @@ pub(crate) fn host_socket() -> Option<PathBuf> {
 
 /// Asks the host process for `request` (see [`host`]); `Err` when it refuses.
 pub(crate) fn request(request: &[&str]) -> io::Result<()> {
+    request_values(request, false).map(drop)
+}
+
+/// [`request`], for one that answers with values (`ok`, then each value after a NUL);
+/// `wait_user` for one that waits on the user (a file chooser), with no timeout.
+pub(crate) fn request_values(request: &[&str], wait_user: bool) -> io::Result<Vec<String>> {
     let socket = host_socket().ok_or_else(|| io::Error::other("not sandboxed"))?;
     let request: Vec<String> = request.iter().map(|s| (*s).to_owned()).collect();
-    match send(&socket, &request)?.as_str() {
-        "ok" => Ok(()),
-        why => Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            why.to_owned(),
-        )),
+    let timeout = (!wait_user).then_some(SEND_TIMEOUT);
+    let reply = send_with(&socket, &request, timeout)?;
+    let mut parts = reply.split('\0');
+    match parts.next() {
+        Some("ok") => Ok(parts.map(str::to_owned).collect()),
+        _ => Err(io::Error::new(io::ErrorKind::PermissionDenied, reply)),
     }
 }
 
+/// How long a request may take to answer.
+const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Sends strings (each followed by a NUL, then end of stream) and returns the reply text.
 fn send(socket: &Path, strings: &[String]) -> io::Result<String> {
+    send_with(socket, strings, Some(SEND_TIMEOUT))
+}
+
+/// [`send`] with a reply timeout (`None`: wait for good).
+fn send_with(
+    socket: &Path,
+    strings: &[String],
+    timeout: Option<std::time::Duration>,
+) -> io::Result<String> {
     if !fs::metadata(socket)?.file_type().is_socket() {
         return Err(io::ErrorKind::NotFound.into());
     }
     let mut stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+    stream.set_read_timeout(timeout)?;
     for s in strings {
         stream.write_all(s.as_bytes())?;
         stream.write_all(b"\0")?;
