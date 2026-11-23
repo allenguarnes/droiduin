@@ -270,7 +270,8 @@ public class MainActivity extends Activity {
                 Log.d(TAG, "finished " + (data ? "data" : url)
                         + " progress=" + view.getProgress());
                 if (data) {
-                    view.evaluateJavascript("6*7", value -> Log.d(TAG, "js " + value));
+                    view.evaluateJavascript("6*7", value -> Log.d(TAG, "js " + value
+                            + " contentHeight>0=" + (view.getContentHeight() > 0)));
                     if (blocked && server != null) {
                         // An app page at a file: URL (Chromium lets only pages it considers
                         // local, as file: ones, reach 127.0.0.1) opens a WebSocket to the

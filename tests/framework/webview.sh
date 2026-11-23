@@ -220,7 +220,7 @@ watch_renderers() {
 # link text at y 120..160, input at y 200..240, select at y 260..290 (its popup opens below).
 log=$root/cef.log
 cat > "$root/steps" <<'EOF'
-wait-log "^D/WebTest: js 42$" 60000
+wait-log "^D/WebTest: js 42 contentHeight>0=true$" 60000
 wait 300
 expect-pixel 50 50 #ff0000 4
 expect-pixel 200 50 #ffffff 4

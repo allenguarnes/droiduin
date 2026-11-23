@@ -176,8 +176,13 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public android.net.http.SslCertificate getCertificate() {
         throw new droiduin.NotImplemented("android.webkit.WebView#getCertificate()");
     }
+    /**
+     * The page's height in CSS pixels, as last measured: asked of the page after each load and
+     * at most every {@link #CONTENT_HEIGHT_MS} while it draws (AOSP's value also arrives from
+     * the renderer asynchronously); 0 before the first measurement.
+     */
     public int getContentHeight() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#getContentHeight()");
+        return mContentHeight;
     }
     public static android.content.pm.PackageInfo getCurrentWebViewPackage() {
         String chromium = WebViewHost.chromiumVersion();
@@ -482,6 +487,13 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     private String mUrl;
     private String mTitle;
     private int mProgress = 100;
+    /** {@link #getContentHeight}, CSS px, and when it was last asked for (ms, uptime). */
+    private int mContentHeight;
+    private long mContentHeightAsked;
+    private static final long CONTENT_HEIGHT_MS = 250;
+    private static final String CONTENT_HEIGHT_SCRIPT = "Math.max("
+            + "document.documentElement ? document.documentElement.scrollHeight : 0,"
+            + "document.body ? document.body.scrollHeight : 0)";
     private int mRendererPriority = RENDERER_PRIORITY_IMPORTANT;
     private boolean mRendererWaivedWhenNotVisible;
     private boolean mCanGoBack;
@@ -646,6 +658,22 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         }
     }
 
+    /** Asks the page for its height; while drawing, at most every {@link #CONTENT_HEIGHT_MS}. */
+    private void measureContentHeight(boolean now) {
+        long t = android.os.SystemClock.uptimeMillis();
+        if (!now && t - mContentHeightAsked < CONTENT_HEIGHT_MS) {
+            return;
+        }
+        mContentHeightAsked = t;
+        evaluateJavascript(CONTENT_HEIGHT_SCRIPT, value -> {
+            try {
+                mContentHeight = (int) Double.parseDouble(value);
+            } catch (NumberFormatException | NullPointerException e) {
+                // No document yet: keep the last height.
+            }
+        });
+    }
+
     private long showFrame(Bitmap target) {
         return target == null ? WebViewHost.nShowFrame(mId, 0, 0, 0)
                 : WebViewHost.nShowFrame(mId, target.nativeHandle(), target.getWidth(),
@@ -660,6 +688,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         switch (kind) {
             case WebViewHost.EV_FRAME:
                 showFrame();
+                measureContentHeight(false);
                 break;
             case WebViewHost.EV_PAGE_STARTED:
                 mUrl = s1;
@@ -669,6 +698,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                 break;
             case WebViewHost.EV_PAGE_FINISHED:
                 mProgress = 100;
+                measureContentHeight(true);
                 if (mClient != null) {
                     mClient.onPageFinished(this, s1);
                 }
