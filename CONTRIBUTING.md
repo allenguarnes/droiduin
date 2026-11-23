@@ -47,6 +47,7 @@ sh tests/compat/explore.sh                             # every app; report in ta
 sh tests/compat/explore.sh org.example.app             # just one
 sh tests/compat/explore.sh --replay org.example.app 3  # rerun crash 3 after a fix, in about a second
 sh tests/compat/explore.sh --confirm org.example.app 3 # the same with real Wayland input in a headless cage
+sh tests/compat/explore.sh --apk app.apk org.example.app --seed <dir>  # one APK, with files copied into its data dir (e.g. preferences to skip onboarding)
 ```
 
 The report ranks crash causes by how many apps they affect.
