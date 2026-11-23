@@ -13,7 +13,9 @@ import java.nio.charset.StandardCharsets;
  * Probes what the app sees, from Java and from its native library (jni/probe.c), and logs
  * one line per probe (tag Sandbox) for tests/framework/sandbox.sh, then finishes. Extras:
  * {@code secret} (a host file), {@code home} (the host home), {@code bus} (a private bus
- * socket outside the sandbox). The intent's data, if any, is an "open with" file.
+ * socket outside the sandbox). The intent's data, if any, is an "open with" file. With
+ * the {@code stay} extra it waits for a second "open with" (onNewIntent), logs that file
+ * and finishes then.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Sandbox";
@@ -70,6 +72,17 @@ public class MainActivity extends Activity {
                 "GetCapabilities") + " refused=" + nativeDbus(socket, "org.example.Secret",
                 "/", "org.example.Secret", "Get") + " direct=" + nativeDbus(bus, n,
                 "/org/freedesktop/Notifications", n, "GetCapabilities"));
+        if (getIntent().getStringExtra("stay") == null) {
+            finish();
+        }
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        Uri data = intent.getData();
+        String path = data != null ? data.getPath() : "";
+        Log.d(TAG, "reopened java=" + javaRead(path) + " native=" + nativeRead(path));
         finish();
     }
 

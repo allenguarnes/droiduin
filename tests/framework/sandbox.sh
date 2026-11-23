@@ -6,13 +6,14 @@
 # a fake XDG user-dirs whose Download folder lies under target/. Per storage permission:
 # - Allow: Java and native code can't read the secret or list the home; /sdcard/Download is
 #   the mapped host folder (files land there); getExternalFilesDir works; the opened file
-#   reaches the app; D-Bus through the proxy allows notifications, refuses another name,
-#   and the real bus socket is out of reach;
+#   reaches the app, also when the app already runs; D-Bus through the proxy allows
+#   notifications, refuses another name, and the real bus socket is out of reach;
 # - Allow privately: app-only storage, the host folder untouched;
 # - Don't allow: the same storage, the permission check says denied;
 # - Full access: nothing hidden, no proxy;
-#   (the bus socket lives in a dir of its own in $XDG_RUNTIME_DIR, also hidden inside);
 # - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file.
+# The bus socket lives in a dir of its own in $XDG_RUNTIME_DIR (a path under the fake home
+# would pass the sun_path limit), which the sandbox hides as well.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
@@ -30,8 +31,6 @@ mkdir -p "$t/home/.config" "$t/Downloads"
 printf s3cret > "$t/home/secret.txt"
 printf 'opened-doc' > "$t/home/doc.txt"
 echo "XDG_DOWNLOAD_DIR=\"$t/Downloads\"" > "$t/home/.config/user-dirs.dirs"
-# A socket path under the fake home would pass the sun_path limit; the runtime dir is hidden
-# from the app as well.
 rt=${XDG_RUNTIME_DIR:?}/droiduin-sandbox-test-$$
 mkdir -m 700 "$rt"
 bus=$rt/bus
@@ -111,6 +110,20 @@ for answer in private deny; do
         { echo "FAIL: $answer: no app-only storage" >&2; fail=1; }
     [ -f "$ext" ] || { echo "FAIL: $answer: no $ext" >&2; fail=1; }
 done
+
+# "Open with" while the app runs: the second run hands the file to the running sandbox.
+printf 'second-doc' > "$t/home/doc2.txt"
+target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 "$apk" \
+    --view "$t/home/doc.txt" --extra "secret=$t/home/secret.txt" --extra "home=$t/home" \
+    --extra "bus=$bus" --extra stay=1 > "$t/run-stay.log" 2>&1 &
+first=$!
+for _ in $(seq 300); do grep -q '^D/Sandbox: dbus' "$t/run-stay.log" && break; sleep 0.1; done
+target/debug/droiduin run --framework target/framework "$apk" --view "$t/home/doc2.txt" \
+    > "$t/run-second.log" 2>&1 || { echo "FAIL: second run:" >&2; cat "$t/run-second.log" >&2; fail=1; }
+for _ in $(seq 100); do kill -0 $first 2> /dev/null || break; sleep 0.1; done
+kill $first 2> /dev/null && { echo "FAIL: the running app did not finish" >&2; fail=1; }
+check "open with, running" "D/Sandbox: reopened java=second-doc native=second-doc" \
+    "$(grep '^D/Sandbox: reopened' "$t/run-stay.log" || true)"
 
 got=$(run_app allow 'full_access = "true"')
 home_count=$(ls -A "$t/home" | wc -l)
