@@ -43,10 +43,13 @@ use wayland_client::{
 
 use super::{State, WindowId, WindowSize, metrics::SCALE_DENOM, window::Retired};
 
+/// How long the render thread waits before retrying a frame that found no free buffer.
+const RETRY: Duration = Duration::from_millis(4);
+
 /// One way to put pixels on a window. Three implementations, picked at runtime.
 trait Backend {
     /// A canvas over the next buffer of `window` at `width × height` px, resizing the swapchain
-    /// if needed. `None`: no buffer is free right now; skip this frame.
+    /// if needed. `None`: no buffer is free right now; the frame is retried shortly.
     fn canvas(
         &mut self,
         window: usize,
@@ -301,13 +304,43 @@ impl Ctx {
             let start = Instant::now();
             let start_ns = trace.as_ref().map_or(0, |_| monotonic_ns());
             let win = &mut wins[id];
-            while let Err(e) = self.draw(&mut *backend, win, id, &picture, size, &damage) {
-                if next == kinds.len() {
-                    eprintln!("droiduin: raster render failed: {e}");
-                    break;
+            let drawn = loop {
+                match self.draw(&mut *backend, win, id, &picture, size, &damage) {
+                    Ok(drawn) => break drawn,
+                    Err(e) if next == kinds.len() => {
+                        eprintln!("droiduin: raster render failed: {e}");
+                        break true;
+                    }
+                    Err(e) => {
+                        eprintln!("droiduin: render failed ({e}); trying the next renderer");
+                        backend = self.select(kinds, &mut next);
+                    }
                 }
-                eprintln!("droiduin: render failed ({e}); trying the next renderer");
-                backend = self.select(kinds, &mut next);
+            };
+            if !drawn {
+                // Every buffer is still held by the compositor. Put the frame back (unless a
+                // newer one replaced it, which then also covers this one's damage) and retry
+                // shortly: it may be the last frame of an animation, with nothing after it.
+                // ponytail: polls every RETRY; a wl_buffer.release wakeup would need a hook
+                // in the main thread's shm pool dispatch.
+                let mut q = self.shared.lock();
+                let slot = &mut q.windows[id];
+                if slot.frame.is_none() {
+                    if let Ok(picture) = picture.wrap_send() {
+                        slot.frame = Some(picture);
+                        slot.size = Some(size);
+                        std::mem::swap(&mut slot.damage, &mut damage);
+                    }
+                } else if !slot.damage.is_empty() {
+                    // Empty damage means everything; keep it that way.
+                    if damage.is_empty() {
+                        slot.damage.clear();
+                    } else {
+                        slot.damage.extend_from_slice(&damage);
+                    }
+                }
+                let _ = self.shared.wake.wait_timeout(q, RETRY);
+                continue;
             }
             // The GPU WSIs flush their own commits; the shm path and bare commits need this.
             // The main thread may already be asleep in epoll. A full socket (WouldBlock) is
@@ -371,6 +404,7 @@ impl Ctx {
         unreachable!("raster always initializes")
     }
 
+    /// Draws and presents `picture`. `false`: no buffer was free, nothing was committed.
     fn draw(
         &self,
         backend: &mut dyn Backend,
@@ -379,7 +413,7 @@ impl Ctx {
         picture: &Picture,
         size: WindowSize,
         damage: &[[i32; 4]],
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let (w, h) = (size.width_px as i32, size.height_px as i32);
         // Second pass only after the swapchain went out of date at present.
         for _ in 0..2 {
@@ -390,19 +424,15 @@ impl Ctx {
                 }
                 None => false,
             };
-            self.apply(win, size);
-            let surface = &win.target.surface;
             if !drawn {
-                // ponytail: every shm buffer is held; commit just the frame request so pacing
-                // continues and the next frame retries. Add a buffer-release wakeup if this shows.
-                surface.commit();
-                return Ok(());
+                return Ok(false);
             }
-            if backend.present(id, surface, damage)? {
-                return Ok(());
+            self.apply(win, size);
+            if backend.present(id, &win.target.surface, damage)? {
+                return Ok(true);
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Requests the next frame callback and maps the buffer to the logical size. Pending state:
