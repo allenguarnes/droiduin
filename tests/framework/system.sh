@@ -56,6 +56,7 @@ log=$(XDG_CURRENT_DESKTOP=KDE DROIDUIN_ROOT=$root target/debug/droiduin run \
 
 got=$(echo "$log" | grep '^D/System: ' || true)
 want='D/System: process com.example.system com.example.system pid=true tid=true isolated=false app=true
+D/System: transition running=false
 D/System: handlerThread before=true prepared=true own=true ran=Worker tid=true quit=true alive=false after=true
 D/System: override wrapper=true base=false created=true again=IllegalState
 D/System: transitions feature=true return=Fade reenter=Slide auto=3 sequential

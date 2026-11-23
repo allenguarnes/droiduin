@@ -192,6 +192,10 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         android.content.pm.PackageInfo info = new android.content.pm.PackageInfo();
         info.packageName = "com.google.android.webview";
         info.versionName = chromium;
+        android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
+        app.packageName = info.packageName;
+        app.nonLocalizedLabel = "Chromium";
+        info.applicationInfo = app;
         return info;
     }
     public android.graphics.Bitmap getFavicon() {

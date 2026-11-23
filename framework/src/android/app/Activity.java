@@ -284,7 +284,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         }
     }
     public boolean isActivityTransitionRunning() {
-        throw new droiduin.NotImplemented("android.app.Activity#isActivityTransitionRunning()");
+        return false;
     }
     public boolean isChangingConfigurations() {
         return mChangingConfigurations;
@@ -799,7 +799,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mPendingTransition = new int[] {enterAnim, exitAnim, backgroundColor};
     }
     public void postponeEnterTransition() {
-        throw new droiduin.NotImplemented("android.app.Activity#postponeEnterTransition()");
+        // No activity transitions here: the window shows at once.
     }
     /** Relaunches this Activity with its saved state, as a configuration change would. */
     public void recreate() {
@@ -925,10 +925,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         }
     }
     public void setEnterSharedElementCallback(android.app.SharedElementCallback p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setEnterSharedElementCallback(android.app.SharedElementCallback)");
+        // No shared-element transitions run, so the callback is never called.
     }
     public void setExitSharedElementCallback(android.app.SharedElementCallback p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setExitSharedElementCallback(android.app.SharedElementCallback)");
+        // See setEnterSharedElementCallback.
     }
     public final void setFeatureDrawable(int p0, android.graphics.drawable.Drawable p1) {
         throw new droiduin.NotImplemented("android.app.Activity#setFeatureDrawable(int,android.graphics.drawable.Drawable)");
@@ -1176,7 +1176,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#startNextMatchingActivity(android.content.Intent,android.os.Bundle)");
     }
     public void startPostponedEnterTransition() {
-        throw new droiduin.NotImplemented("android.app.Activity#startPostponedEnterTransition()");
+        // See postponeEnterTransition.
     }
     public void startSearch(String p0, boolean p1, android.os.Bundle p2, boolean p3) {
         throw new droiduin.NotImplemented("android.app.Activity#startSearch(java.lang.String,boolean,android.os.Bundle,boolean)");

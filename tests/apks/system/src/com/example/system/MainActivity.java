@@ -89,6 +89,9 @@ public class MainActivity extends Activity {
                 + Process.myProcessName() + " pid=" + (Process.myPid() > 0)
                 + " tid=" + (Process.myTid() > 0) + " isolated=" + Process.isIsolated()
                 + " app=" + Process.isApplicationUid(Process.myUid()));
+        postponeEnterTransition();
+        startPostponedEnterTransition();
+        Log.d(TAG, "transition running=" + isActivityTransitionRunning());
         handlerThread();
         overrideConfiguration();
         transitions();
