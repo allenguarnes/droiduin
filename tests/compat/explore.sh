@@ -4,16 +4,19 @@
 #
 # Each app is installed into a fresh prefix under target/compat/explore/run/<pkg>/ and run
 # headless with the in-process explorer (droiduin.explore.Explorer, -Ddroiduin.explore):
-# it taps every control it reaches, depth-first, and records screens, taps, blocked intents
-# that would leave the app, and crashes with the steps from launch that led to them. A crash,
-# or a Back that does not return, ends the process; it is started again (app data cleared, so
-# every launch starts alike) and replays its way to the next screen with untried controls,
-# until none is left or the app's time budget is spent. Animators run at duration scale 0.
+# it taps every control it reaches, depth-first, scrolls every scrollable container (a touch
+# fling and a mouse wheel, then taps what came into view), and records screens, steps, blocked
+# intents that would leave the app, and crashes with the steps from launch that led to them.
+# A crash, or a Back that does not return, ends the process; it is started again (app data
+# cleared, so every launch starts alike) and replays its way to the next screen with untried
+# controls, until none is left or the app's time budget is spent. Animators run at duration
+# scale 0.
 #
 # Outputs (target/compat/explore/): <pkg>.tsv (the explorer's events, format in Explorer.java),
-# results.tsv (one line per app), report.md (per-app numbers, crash causes and NotImplemented
-# members ranked by apps affected, each crash with its steps), run/<pkg>/ (prefix,
-# install.log, last.log of the last launch, crash-<launch>.log of launches that crashed).
+# results.tsv (one line per app; scrolls: scroll steps, revealed: controls first seen after a
+# scroll), report.md (per-app numbers, crash causes and NotImplemented members ranked by apps
+# affected, each crash with its steps), run/<pkg>/ (prefix, install.log, last.log of the last
+# launch, crash-<launch>.log of launches that crashed).
 #
 # usage: tests/compat/explore.sh [--jobs <n>] [--budget <s>] [<package>...]
 #            every app (or those listed), <n> at a time (default 4), <s> seconds each
@@ -28,7 +31,8 @@
 #            in the installed prefix and says whether the same crash happens again
 #        tests/compat/explore.sh --confirm <package> [<crash>]
 #            replays them with real Wayland input in a headless cage (tools/wl-inject, 420x900,
-#            density 1) at the recorded screen coordinates, waiting 500 ms between steps
+#            density 1) at the recorded screen coordinates, waiting 500 ms between steps (a
+#            fling is a 100 ms drag, a wheel step wheel detents)
 # DROIDUIN_BIN and DROIDUIN_SURVEY_FW as for survey.sh (tests/compat/lib.sh).
 set -eu
 cd "$(dirname "$0")/../.."
@@ -127,9 +131,11 @@ result() {
     [ -f "$f" ] || : > "$f"
     awk -F'\t' -v pkg="$1" -v secs="$(( $(date +%s) - $2 ))" -v launches="$3" -v end="$4" '
         $1 == "S" { screens++ } $1 == "T" { taps++ } $1 == "X" { crashes++ }
+        $1 == "T" && $3 ~ /^(fling|wheel):/ { scrolls++ }
+        $1 == "C" && $5 == "scrolled" { revealed++ }
         $1 == "E" { externals++ } $1 == "R" && $5 == "busy" { busy++ }
-        END { printf "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\n", pkg, secs, launches, screens,
-                taps, crashes, externals, busy, end }
+        END { printf "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%d\t%d\n", pkg, secs, launches, screens,
+                taps, crashes, externals, busy, end, scrolls, revealed }
     ' "$f" > "$out/results/$1"
 }
 
@@ -200,7 +206,10 @@ confirm() {
             for (i = 1; i <= n; i++) {
                 if (steps[i] == "-") continue
                 split(steps[i], f, "|")
+                split(f[1], a, ":")
                 if (f[1] == "back") print "key Escape"
+                else if (a[1] == "fling") print "drag " f[4] " " f[5] " " f[4] + a[2] " " f[5] + a[3] " 100"
+                else if (a[1] == "wheel") print "scroll " f[4] " " f[5] " " a[2] " " a[3]
                 else if (f[1] == "long") { print "down " f[4] " " f[5]; print "wait 700"; print "up" }
                 else { print "click " f[4] " " f[5] }
                 if (f[1] == "edit") { print "wait 300"; print "type \"1\"" }
@@ -238,8 +247,8 @@ report() {
         { s[NR] = $1; t += $1 }
         END { if (NR) printf "Per app (install included): median %d s, max %d s, total %d s.\n", s[int((NR + 1) / 2)], s[NR], t }'
     echo
-    echo "| app | seconds | launches | screens | taps | crashes | externals | busy | end |"
-    echo "|---|---|---|---|---|---|---|---|---|"
+    echo "| app | seconds | launches | screens | taps | crashes | externals | busy | end | scrolls | revealed |"
+    echo "|---|---|---|---|---|---|---|---|---|---|---|"
     tail -n +2 "$out/results.tsv" | awk -F'\t' -v OFS=' | ' '{ $1 = $1; print "| " $0 " |" }'
     echo
     # Crashes: app, number, exception, message, framework frame, member, app frame, trail.
@@ -346,7 +355,7 @@ if [ $# -gt 0 ]; then printf '%s\n' "$@"; else grep -v '^#' tests/compat/apps.ts
     xargs -P "$jobs" -I{} sh tests/compat/explore.sh --app {}
 wall=$(( $(date +%s) - t0 ))
 
-printf 'package\tseconds\tlaunches\tscreens\ttaps\tcrashes\texternals\tbusy\tend\n' > "$out/results.tsv"
+printf 'package\tseconds\tlaunches\tscreens\ttaps\tcrashes\texternals\tbusy\tend\tscrolls\trevealed\n' > "$out/results.tsv"
 cat "$out"/results/* >> "$out/results.tsv"
 report > "$out/report.md"
 echo "report: $out/report.md (wall time $wall s)" >&2

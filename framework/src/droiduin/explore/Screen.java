@@ -10,6 +10,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.WindowManagerGlobal;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
 import android.view.accessibility.AccessibilityNodeProvider;
 import android.widget.AbsSpinner;
 import android.widget.AdapterView;
@@ -38,12 +39,19 @@ import java.util.TreeSet;
  * the item), except in sub-windows, where every visible item is one (menus, choice lists), up
  * to {@link #MAX_SUB_ITEMS}. A control's key (screen, resource id or tree path, class) names
  * it across launches.
+ *
+ * <p>Scrollable containers (enabled visible views that can scroll either way, and scrollable
+ * virtual nodes) are two controls each, after all the others: a {@code fling} (a touch drag
+ * over two thirds of the container, fast enough to fling) and a {@code wheel} ({@link
+ * #WHEEL_DETENTS} mouse-wheel detents), down (right) while the container can scroll that way,
+ * else back. Vertical when it scrolls vertically, else horizontal.
  */
 final class Screen {
     /** Sub-window collections with more items than this are treated like Activity ones. */
     private static final int MAX_SUB_ITEMS = 16;
     private static final int MAX_TEXT = 24;
     private static final int MAX_NODE_DEPTH = 64;
+    static final int WHEEL_DETENTS = 3;
 
     final ViewRoot root;
     final String id;
@@ -76,6 +84,8 @@ final class Screen {
     private final int[] mLoc = new int[2];
     /** Controls found while hashing: key without the screen prefix, center, action, desc. */
     private final ArrayList<Object[]> mFound = new ArrayList<>();
+    /** Scroll controls found, likewise; they follow the others. */
+    private final ArrayList<Object[]> mScrolls = new ArrayList<>();
     /** The window's offset on the screen (sub-windows), and its size. */
     private final int mWindowX;
     private final int mWindowY;
@@ -102,6 +112,7 @@ final class Screen {
         mHeight = root.getHeight();
         TreeSet<String> sig = new TreeSet<>();
         walk(top, "0", sig);
+        mFound.addAll(mScrolls);
         StringBuilder all = new StringBuilder(1024);
         for (String v : sig) {
             all.append(v).append(';');
@@ -141,6 +152,14 @@ final class Screen {
         // A Spinner is one control (it opens its list); other collections offer their items.
         String action = collection && !(v instanceof AbsSpinner) ? null : actionOf(v);
         String name = id != null ? id : "@" + path;
+        if (v.isEnabled() && v.getGlobalVisibleRect(mRect)) {
+            boolean vertical = v.canScrollVertically(1) || v.canScrollVertically(-1);
+            if (vertical || v.canScrollHorizontally(1) || v.canScrollHorizontally(-1)) {
+                scroll(name + "/" + v.getClass().getName(), mRect, vertical,
+                        vertical ? v.canScrollVertically(1) : v.canScrollHorizontally(1),
+                        describe(v));
+            }
+        }
         AccessibilityNodeProvider provider = v.getAccessibilityNodeProvider();
         if (provider != null) {
             // Virtual nodes (Compose, touch helpers).
@@ -232,6 +251,27 @@ final class Screen {
     }
 
     /**
+     * A scrollable container's {@code fling} and {@code wheel} controls ({@code action:dx:dy}:
+     * the finger's move in px, or detents, positive right and down), forward or back.
+     */
+    private void scroll(String key, Rect r, boolean vertical, boolean forward, String desc) {
+        int sign = forward ? 1 : -1;
+        // Forward moves the finger up (left): the content follows it.
+        int d = -sign * (vertical ? r.height() : r.width()) * 2 / 3;
+        int dx = vertical ? 0 : d;
+        int dy = vertical ? d : 0;
+        int w = sign * WHEEL_DETENTS;
+        if (mKeys.add(key + "/fling")) {
+            mScrolls.add(new Object[] {key + "/fling", r.centerX() - dx / 2,
+                    r.centerY() - dy / 2, "fling:" + dx + ":" + dy, desc});
+        }
+        if (mKeys.add(key + "/wheel")) {
+            mScrolls.add(new Object[] {key + "/wheel", r.centerX(), r.centerY(),
+                    "wheel:" + (vertical ? 0 : w) + ":" + (vertical ? w : 0), desc});
+        }
+    }
+
+    /**
      * A provider's virtual node {@code vid} of {@code host} and its descendants: their classes
      * into the signature, actionable ones as controls, and of a collection only the first
      * visible item. Returns whether the node is visible.
@@ -257,6 +297,25 @@ final class Screen {
                     text = n.getText();
                 }
                 add(path + "/" + cls, mRect, action, describe(cls, null, text));
+            }
+        }
+        if (vid != AccessibilityNodeProvider.HOST_VIEW_ID && n.isScrollable()) {
+            boolean forward = false;
+            boolean vertical = false;
+            boolean horizontal = false;
+            for (AccessibilityAction a : n.getActionList()) {
+                int aid = a.getId();
+                forward |= aid == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+                vertical |= aid == android.R.id.accessibilityActionScrollUp
+                        || aid == android.R.id.accessibilityActionScrollDown;
+                horizontal |= aid == android.R.id.accessibilityActionScrollLeft
+                        || aid == android.R.id.accessibilityActionScrollRight;
+            }
+            n.getBoundsInScreen(mRect);
+            mRect.offset(-mWindowX, -mWindowY);
+            if (mRect.intersect(0, 0, mWidth, mHeight)) {
+                scroll(path + "/" + cls, mRect, vertical || !horizontal, forward,
+                        describe(cls, null, n.getContentDescription()));
             }
         }
         int self = host.getAccessibilityViewId();
