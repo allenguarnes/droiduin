@@ -133,6 +133,33 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/widget/SearchView.java              frameworks/base core/java/android/widget/SearchView.java
   framework/src/android/view/TouchDelegate.java             frameworks/base core/java/android/view/TouchDelegate.java
   framework/src/android/text/format/DateUtilsBridge.java    frameworks/base core/java/android/text/format/DateUtilsBridge.java
+  framework/src/android/widget/DatePicker.java             frameworks/base core/java/android/widget/DatePicker.java
+  framework/src/android/widget/DatePickerCalendarDelegate.java frameworks/base core/java/android/widget/DatePickerCalendarDelegate.java
+  framework/src/android/widget/DatePickerSpinnerDelegate.java frameworks/base core/java/android/widget/DatePickerSpinnerDelegate.java
+  framework/src/android/widget/DayPickerView.java          frameworks/base core/java/android/widget/DayPickerView.java
+  framework/src/android/widget/DayPickerViewPager.java     frameworks/base core/java/android/widget/DayPickerViewPager.java
+  framework/src/android/widget/DayPickerPagerAdapter.java  frameworks/base core/java/android/widget/DayPickerPagerAdapter.java
+  framework/src/android/widget/SimpleMonthView.java        frameworks/base core/java/android/widget/SimpleMonthView.java
+  framework/src/android/widget/YearPickerView.java         frameworks/base core/java/android/widget/YearPickerView.java
+  framework/src/android/widget/TimePicker.java             frameworks/base core/java/android/widget/TimePicker.java
+  framework/src/android/widget/TimePickerClockDelegate.java frameworks/base core/java/android/widget/TimePickerClockDelegate.java
+  framework/src/android/widget/RadialTimePickerView.java   frameworks/base core/java/android/widget/RadialTimePickerView.java
+  framework/src/android/widget/TimePickerSpinnerDelegate.java frameworks/base core/java/android/widget/TimePickerSpinnerDelegate.java
+  framework/src/android/widget/TextInputTimePickerView.java frameworks/base core/java/android/widget/TextInputTimePickerView.java
+  framework/src/android/widget/NumberPicker.java           frameworks/base core/java/android/widget/NumberPicker.java
+  framework/src/android/widget/CalendarView.java           frameworks/base core/java/android/widget/CalendarView.java
+  framework/src/android/widget/CalendarViewLegacyDelegate.java frameworks/base core/java/android/widget/CalendarViewLegacyDelegate.java
+  framework/src/android/widget/CalendarViewMaterialDelegate.java frameworks/base core/java/android/widget/CalendarViewMaterialDelegate.java
+  framework/src/android/app/DatePickerDialog.java          frameworks/base core/java/android/app/DatePickerDialog.java
+  framework/src/android/app/TimePickerDialog.java          frameworks/base core/java/android/app/TimePickerDialog.java
+  framework/src/com/android/internal/widget/ViewPager.java frameworks/base core/java/com/android/internal/widget/ViewPager.java
+  framework/src/com/android/internal/widget/PagerAdapter.java frameworks/base core/java/com/android/internal/widget/PagerAdapter.java
+  framework/src/com/android/internal/widget/ExploreByTouchHelper.java frameworks/base core/java/com/android/internal/widget/ExploreByTouchHelper.java
+  framework/src/com/android/internal/widget/NumericTextView.java frameworks/base core/java/com/android/internal/widget/NumericTextView.java
+  framework/src/com/android/internal/widget/DialogViewAnimator.java frameworks/base core/java/com/android/internal/widget/DialogViewAnimator.java
+  framework/src/android/util/MathUtils.java                frameworks/base core/java/android/util/MathUtils.java (subset)
+  framework/src/android/util/IntArray.java                 frameworks/base core/java/android/util/IntArray.java (subset)
+  framework/src/android/graphics/ComposeShader.java        frameworks/base graphics/java/android/graphics/ComposeShader.java
   framework/src/android/util/Base64.java                    frameworks/base core/java/android/util/Base64.java
   framework/src/android/location/{Criteria,Address,LocationListener,GnssStatus}.java  frameworks/base location/java/android/location/
   framework/src/android/location/Location.java              frameworks/base core/java/android/location/Location.java
