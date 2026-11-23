@@ -3,12 +3,13 @@ package org.droiduin.test.source;
 import eu.kanade.tachiyomi.source.CatalogueSource;
 import eu.kanade.tachiyomi.source.model.FilterList;
 import eu.kanade.tachiyomi.source.model.MangasPage;
+import android.util.Log;
 import java.util.ArrayList;
 import kotlin.coroutines.Continuation;
 
 /**
  * A catalogue with no manga: its browse lists answer an empty page at once (a suspend
- * function may return its result directly).
+ * function may return its result directly), logged for the test.
  */
 public class TestSource implements CatalogueSource {
     @Override
@@ -33,6 +34,7 @@ public class TestSource implements CatalogueSource {
 
     @Override
     public Object getPopularManga(int page, Continuation<? super MangasPage> c) {
+        Log.d("DroiduinTestSource", "popular page " + page);
         return new MangasPage(new ArrayList<>(), false);
     }
 
