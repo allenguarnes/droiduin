@@ -209,7 +209,7 @@ grep -q '^com\.example\.intents	' "$root/prefix/data/system/packages.list" || {
     echo "FAIL: intents not installed through the running hub" >&2
     exit 1
 }
-# Run 5: links. On Link B's page, examplescheme's Make default is at (1010,227);
+# Run 5: links. On Link B's page, examplescheme's Make default is at (1010,307);
 # on the Links page, the Default button of the first app's row covers (1055,190),
 # the second's (1055,235).
 links=$root/links
@@ -227,7 +227,7 @@ cat > "$root/links.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait-log "^hub: permissions of org.example.linkB"
 wait 500
-click 1010 227
+click 1010 307
 wait-log "^hub: links: examplescheme now opened by Some..droiduin-org.example.linkB.desktop"
 click 82 146
 wait-log "^hub: page Links"
