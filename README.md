@@ -1,0 +1,130 @@
+# Droiduin
+
+**Run Android apps on Linux as if they were Linux apps.**
+
+Droiduin takes an Android app (an `.apk` file) and runs it directly on your Linux desktop. Each app gets its own window, its own entry in your app menu, and its own icon in your taskbar. Nothing in between: no virtual machine, no Android system running in the background, no container to start first.
+
+Under the hood, Droiduin converts the app once, when you install it, into something your computer already knows how to run. After that, starting the app is as quick as starting any other desktop program.
+
+> **Status: early development.** Droiduin runs many real apps today, but it is not finished. Expect missing features and apps that don't start yet. See [What works today](#what-works-today).
+
+## Why Droiduin?
+
+Most ways of running Android apps on Linux run a *whole Android phone* inside your computer, then show its screen in a window. Droiduin doesn't. It rebuilds just the part of Android that apps talk to, and connects it straight to your Linux desktop.
+
+That means an Android app under Droiduin:
+
+- **opens in a normal window** you can resize, tile and move between workspaces;
+- **shows up in your app menu**, opens the file types and links it says it handles, and lists its shortcuts as menu actions;
+- **uses your desktop's services**: notifications in your notification center, your media keys and media controls, your input method for typing, your screen reader, your dark mode, accent color and font size;
+- **starts fast**, because the app was translated once at install time and the Java runtime keeps a ready-made snapshot of it;
+- **draws with your GPU** (Vulkan, or OpenGL as a fallback);
+- **needs no root, no kernel modules and no system image**.
+
+### How it compares
+
+| | Droiduin | Waydroid / Anbox | Emulators (Android Studio, Genymotion) |
+|---|---|---|---|
+| What runs | Just the app, as a Linux process | A full Android system in a container | A full Android system in a virtual machine |
+| Setup | Install a program | Kernel modules (binder), an Android image, a background service | A VM image, hardware virtualization |
+| Windows | One native window per app | Android's own windows, or one window for the whole system | One phone-shaped window |
+| Desktop integration | App menu, file types, notifications, media keys, input methods, screen readers, theme | Partial, through Android's bridge | Minimal |
+| Memory when idle | Nothing runs until you open an app | The Android system stays running | The VM stays running |
+| Apps with ARM-only native code | Not supported | Supported with an extra ARM translation layer | Supported |
+| Google Play Services | Not supported | Possible with extra setup | Supported with Google images |
+
+Waydroid and emulators run *real Android*, so more apps work on them today. Droiduin trades that for apps that feel native and start fast. It is the right tool if the apps you care about are ordinary apps (for example, most open-source apps on F-Droid), and you want them to behave like the rest of your desktop.
+
+Other projects, such as Android Translation Layer, share this "no Android system" idea. Droiduin's own spin is to translate apps to standard Java bytecode at install time and run them on the regular OpenJDK runtime, with the rest written in Rust.
+
+## How it works
+
+```mermaid
+flowchart TB
+    apk["📦 Android app (.apk)"]
+
+    install["<b>Install</b>, once per app<br/><i>translate Android bytecode to Java bytecode,<br/>unpack resources and native libraries,<br/>add to the app menu and file handlers</i>"]
+
+    subgraph run["One Linux process per app"]
+        direction TB
+        app["The app's code"]
+        fw["Droiduin's Android framework<br/><i>android.* APIs, in Java</i>"]
+        jvm["OpenJDK runtime<br/><i>with a pre-built startup snapshot</i>"]
+        natives["Droiduin runtime, in Rust<br/><i>graphics · windows · input · audio · media<br/>native-code loader · desktop services</i>"]
+        app --> fw --> natives
+        app -. runs on .-> jvm
+        fw -. runs on .-> jvm
+    end
+
+    web["WebView helper<br/><i>Chromium, in its own process</i>"]
+    hub["Droiduin Hub<br/><i>install and manage apps, settings,<br/>WebView engine updates</i>"]
+
+    subgraph desktop["Your Linux desktop"]
+        direction LR
+        wl["Wayland<br/>compositor"]
+        gpu["GPU<br/>(Vulkan / OpenGL)"]
+        snd["PipeWire<br/>(audio)"]
+        dbus["Notifications, media controls,<br/>location, screen reader"]
+    end
+
+    apk --> install --> run
+    hub -. installs .-> install
+    fw <-->|web pages| web
+    natives --> wl & gpu & snd & dbus
+```
+
+In plain words:
+
+1. **Install.** Android apps are written for Android's own virtual machine. Droiduin's translator rewrites the app's code into standard Java bytecode, once, and saves the result. It also unpacks the app's resources and icons and adds the app to your desktop's menu.
+2. **Run.** Droiduin starts the regular OpenJDK Java runtime, loads the translated app, and loads Droiduin's own version of Android's framework, the `android.*` APIs every app is built on. A startup snapshot made the first time the app runs makes later starts quick.
+3. **Draw, listen, play.** When the app draws a button, plays a sound or shows a notification, the framework hands the work to Droiduin's runtime, written in Rust. The runtime draws with Skia (the same graphics engine Android and Chrome use) on your GPU, opens Wayland windows, reads your keyboard, mouse and touch input, plays audio through PipeWire, decodes video with your system's FFmpeg, and talks to your desktop's services over D-Bus.
+4. **Native code.** Many apps ship parts written in C or C++. Droiduin has its own loader that runs these x86_64 libraries directly, translating Android's C library calls to Linux's.
+5. **Web pages.** Apps that show web content get a real Chromium engine (CEF), kept in its own sandboxed process so a crash there can't take the app down. The Hub downloads it and keeps it up to date.
+
+## What works today
+
+- **Real apps:** in our compatibility test of 49 open-source apps from F-Droid, 47 start and draw their main screen. Calculators, note-taking apps, music players, podcast and radio apps, file managers and more.
+- **Android 15 (API level 35)** is the target. Apps built with classic Android views and with Jetpack Compose both run.
+- **Graphics:** GPU drawing, animations, vector graphics, custom fonts, OpenGL ES and Vulkan games through the native-code loader.
+- **Media:** audio playback, video and audio decoding through your system's FFmpeg, media controls on your desktop.
+- **Desktop:** notifications, clipboard, input methods (IBus, Fcitx), screen readers (AT-SPI), location (GeoClue), dark mode and accent color sync, file and link handlers, app shortcuts.
+- **Web content:** `WebView` through Chromium, with a sandbox and a JavaScript bridge.
+
+**Not supported (yet or by design):**
+
+- Apps whose native code exists only for ARM. Droiduin runs native code for x86_64 only.
+- Google Play Services, and apps that require it (Google sign-in, Google Maps, Firebase push messages).
+- DRM-protected video.
+- Non-Wayland sessions (X11).
+
+## Getting started
+
+Droiduin doesn't have release packages yet, so for now you build it from source. You need:
+
+- Linux on x86_64, with a **Wayland** desktop (GNOME, KDE Plasma, Sway, Hyprland, ...);
+- **JDK 21** (`java` on your `PATH`, or `JAVA_HOME` set);
+- **Rust** (stable), and the Android SDK's `aapt2` tool to build Android's system resources;
+- optional: **FFmpeg** 7 or newer (libavcodec 61+) for audio and video.
+
+[CONTRIBUTING.md](CONTRIBUTING.md#building) has the build steps. Once it's built and set up:
+
+```sh
+droiduin install SomeApp.apk     # translate the app and add it to your app menu
+droiduin run com.example.someapp # or just open it from your app menu
+droiduin list                    # installed apps
+droiduin uninstall com.example.someapp
+```
+
+Or open **Droiduin Hub** from your app menu to install apps (double-click an `.apk` works too), manage them, change Android settings such as dark mode and font size, and install the WebView engine.
+
+Everything Droiduin stores lives in `~/.droiduin`, apart from the menu entries and icons it adds to `~/.local/share`.
+
+## Contributing
+
+Droiduin is open to contributions. [CONTRIBUTING.md](CONTRIBUTING.md) covers building, the code layout and how to test changes.
+
+## License
+
+Droiduin is licensed under the [Apache License 2.0](LICENSE). It includes code derived from the Android Open Source Project and other permissively licensed projects; see [NOTICE](NOTICE).
+
+Android is a trademark of Google LLC. Droiduin is not affiliated with or endorsed by Google.
