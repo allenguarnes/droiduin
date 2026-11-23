@@ -3,10 +3,12 @@ package android.app;
 import java.util.ArrayList;
 
 /**
- * The Activity's framework {@link FragmentManager}, for headless fragments only: fragments
- * added by tag without a container (as Jetpack Lifecycle's {@code ReportFragment} is). They
- * follow the Activity's lifecycle state and are reported to lifecycle callbacks. Containers, the back stack, state saving and child
- * managers are not implemented.
+ * The Activity's framework {@link FragmentManager}. Transactions add fragments (by tag
+ * without a container, as Jetpack Lifecycle's {@code ReportFragment} is, or into a container
+ * view), replace a container's fragments and remove fragments; they run at the next loop turn
+ * or {@code executePendingTransactions}. Fragments follow the Activity's lifecycle state and
+ * are reported to lifecycle callbacks. The back stack, hide/show, attach/detach, animations,
+ * state saving and child managers are not implemented.
  */
 final class FragmentManagerImpl extends FragmentManager {
     static final int INITIALIZING = 0;
@@ -38,8 +40,8 @@ final class FragmentManagerImpl extends FragmentManager {
 
     /** A fragment lifecycle event, for {@link #dispatchLifecycle}. */
     enum Event {
-        PRE_ATTACHED, ATTACHED, PRE_CREATED, CREATED, ACTIVITY_CREATED, STARTED, RESUMED, PAUSED,
-        STOPPED, DESTROYED, DETACHED
+        PRE_ATTACHED, ATTACHED, PRE_CREATED, CREATED, VIEW_CREATED, ACTIVITY_CREATED, STARTED,
+        RESUMED, PAUSED, STOPPED, VIEW_DESTROYED, DESTROYED, DETACHED
     }
 
     /** Tells the registered lifecycle callbacks that {@code f} reached {@code event}. */
@@ -51,6 +53,8 @@ final class FragmentManagerImpl extends FragmentManager {
                 case ATTACHED -> c.onFragmentAttached(this, f, mActivity);
                 case PRE_CREATED -> c.onFragmentPreCreated(this, f, null);
                 case CREATED -> c.onFragmentCreated(this, f, null);
+                case VIEW_CREATED -> c.onFragmentViewCreated(this, f, f.getView(), null);
+                case VIEW_DESTROYED -> c.onFragmentViewDestroyed(this, f);
                 case ACTIVITY_CREATED -> c.onFragmentActivityCreated(this, f, null);
                 case STARTED -> c.onFragmentStarted(this, f);
                 case RESUMED -> c.onFragmentResumed(this, f);
@@ -70,16 +74,44 @@ final class FragmentManagerImpl extends FragmentManager {
     private void execPending() {
         while (!mPending.isEmpty()) {
             Transaction t = mPending.remove(0);
-            for (int i = 0; i < t.mAdds.size(); i++) {
-                Fragment f = t.mAdds.get(i);
-                f.attachTo(mActivity, this, t.mTags.get(i));
-                mAdded.add(f);
-                f.moveToState(mState);
+            for (Op op : t.mOps) {
+                switch (op.cmd) {
+                    case OP_ADD -> add(op);
+                    case OP_REPLACE -> {
+                        for (Fragment f : new ArrayList<>(mAdded)) {
+                            if (f.getId() == op.containerId && f != op.fragment) {
+                                remove(f);
+                            }
+                        }
+                        if (!mAdded.contains(op.fragment)) {
+                            add(op);
+                        }
+                    }
+                    default -> remove(op.fragment);
+                }
             }
             for (Runnable r : t.mOnCommit) {
                 r.run();
             }
         }
+    }
+
+    private void add(Op op) {
+        if (mAdded.contains(op.fragment)) {
+            throw new IllegalStateException("Fragment already added: " + op.fragment);
+        }
+        op.fragment.attachTo(mActivity, this, op.tag, op.containerId);
+        mAdded.add(op.fragment);
+        op.fragment.moveToState(mState);
+    }
+
+    /** Takes {@code f} down to detached (AOSP, without the back stack keeping it created). */
+    private void remove(Fragment f) {
+        if (!mAdded.remove(f)) {
+            return;
+        }
+        f.setRemoving();
+        f.moveToState(INITIALIZING);
     }
 
     @Override
@@ -104,22 +136,39 @@ final class FragmentManagerImpl extends FragmentManager {
         return any;
     }
 
+    /** The last added fragment in container {@code p0}, then pending adds (AOSP order). */
     @Override
     public android.app.Fragment findFragmentById(int p0) {
-        throw new droiduin.NotImplemented("android.app.FragmentManager#findFragmentById(int)");
+        for (int i = mAdded.size() - 1; i >= 0; i--) {
+            if (mAdded.get(i).getId() == p0) {
+                return mAdded.get(i);
+            }
+        }
+        for (Transaction t : mPending) {
+            for (Op op : t.mOps) {
+                if (op.cmd != OP_REMOVE && op.containerId == p0) {
+                    return op.fragment;
+                }
+            }
+        }
+        return null;
     }
 
     @Override
     public android.app.Fragment findFragmentByTag(String p0) {
-        for (Transaction t : mPending) {
-            int i = t.mTags.indexOf(p0);
-            if (p0 != null && i >= 0) {
-                return t.mAdds.get(i);
-            }
+        if (p0 == null) {
+            return null;
         }
         for (int i = mAdded.size() - 1; i >= 0; i--) {
-            if (p0 != null && p0.equals(mAdded.get(i).getTag())) {
+            if (p0.equals(mAdded.get(i).getTag())) {
                 return mAdded.get(i);
+            }
+        }
+        for (Transaction t : mPending) {
+            for (Op op : t.mOps) {
+                if (op.cmd != OP_REMOVE && p0.equals(op.tag)) {
+                    return op.fragment;
+                }
             }
         }
         return null;
@@ -217,10 +266,17 @@ final class FragmentManagerImpl extends FragmentManager {
     }
 
 
-    /** Adds of headless fragments; runs at the next loop turn or executePendingTransactions. */
+    private static final int OP_ADD = 1;
+    private static final int OP_REPLACE = 2;
+    private static final int OP_REMOVE = 3;
+
+    /** One step of a transaction; {@code containerId} 0 for a headless fragment. */
+    private record Op(int cmd, Fragment fragment, int containerId, String tag) {
+    }
+
+    /** Adds, replaces and removes; runs at the next loop turn or executePendingTransactions. */
     private final class Transaction extends FragmentTransaction {
-        final ArrayList<Fragment> mAdds = new ArrayList<>();
-        final ArrayList<String> mTags = new ArrayList<>();
+        final ArrayList<Op> mOps = new ArrayList<>();
         final ArrayList<Runnable> mOnCommit = new ArrayList<>();
         private boolean mCommitted;
 
@@ -240,21 +296,37 @@ final class FragmentManagerImpl extends FragmentManager {
             return -1;
         }
 
-        @Override
-        public android.app.FragmentTransaction add(android.app.Fragment p0, String p1) {
-            mAdds.add(p0);
-            mTags.add(p1);
+        /** AOSP's checks: a fragment keeps its tag and container once it has them. */
+        private FragmentTransaction op(int cmd, int containerId, Fragment f, String tag) {
+            if (tag != null && f.getTag() != null && !tag.equals(f.getTag())) {
+                throw new IllegalStateException("Can't change tag of fragment " + f
+                        + ": was " + f.getTag() + " now " + tag);
+            }
+            if (containerId == android.view.View.NO_ID) {
+                throw new IllegalArgumentException("Can't add fragment " + f
+                        + " with tag " + tag + " to container view with no id");
+            }
+            if (containerId != 0 && f.getId() != 0 && f.getId() != containerId) {
+                throw new IllegalStateException("Can't change container ID of fragment " + f
+                        + ": was " + f.getId() + " now " + containerId);
+            }
+            mOps.add(new Op(cmd, f, containerId, tag != null ? tag : f.getTag()));
             return this;
         }
 
         @Override
+        public android.app.FragmentTransaction add(android.app.Fragment p0, String p1) {
+            return op(OP_ADD, 0, p0, p1);
+        }
+
+        @Override
         public android.app.FragmentTransaction add(int p0, android.app.Fragment p1) {
-            throw new droiduin.NotImplemented("android.app.FragmentTransaction#add(int,android.app.Fragment)");
+            return op(OP_ADD, p0, p1, null);
         }
 
         @Override
         public android.app.FragmentTransaction add(int p0, android.app.Fragment p1, String p2) {
-            throw new droiduin.NotImplemented("android.app.FragmentTransaction#add(int,android.app.Fragment,java.lang.String)");
+            return op(OP_ADD, p0, p1, p2);
         }
 
         @Override
@@ -315,22 +387,26 @@ final class FragmentManagerImpl extends FragmentManager {
 
         @Override
         public boolean isEmpty() {
-            return mAdds.isEmpty();
+            return mOps.isEmpty();
         }
 
         @Override
         public android.app.FragmentTransaction remove(android.app.Fragment p0) {
-            throw new droiduin.NotImplemented("android.app.FragmentTransaction#remove(android.app.Fragment)");
+            mOps.add(new Op(OP_REMOVE, p0, 0, null));
+            return this;
         }
 
         @Override
         public android.app.FragmentTransaction replace(int p0, android.app.Fragment p1) {
-            throw new droiduin.NotImplemented("android.app.FragmentTransaction#replace(int,android.app.Fragment)");
+            return replace(p0, p1, null);
         }
 
         @Override
         public android.app.FragmentTransaction replace(int p0, android.app.Fragment p1, String p2) {
-            throw new droiduin.NotImplemented("android.app.FragmentTransaction#replace(int,android.app.Fragment,java.lang.String)");
+            if (p0 == 0) {
+                throw new IllegalArgumentException("Must use non-zero containerViewId");
+            }
+            return op(OP_REPLACE, p0, p1, p2);
         }
 
         @Override

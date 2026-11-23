@@ -357,7 +357,9 @@ public class MainActivity extends Activity {
     }
 
     private void showToast() {
-        Toast toast = Toast.makeText(this, R.string.toast, Toast.LENGTH_SHORT);
+        // The application context, as apps often use: its own window service shows it.
+        Toast toast = Toast.makeText(getApplicationContext(), R.string.toast,
+                Toast.LENGTH_SHORT);
         toast.addCallback(new Toast.Callback() {
             @Override
             public void onToastShown() {

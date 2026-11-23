@@ -19,7 +19,7 @@
 # usage stats (none), ART's hidden VMRuntime by reflection (exemptions a no-op, raw
 # addresses refused), the hidden ServiceManager and Context.getThemeResId by reflection, the op package, memory callbacks and reportFullyDrawn (one line), ResolveInfo labels, icons and order, system UI visibility listeners, the uimode service (normal type, night mode from the store), UI
 # contexts, the vibrator and camera services (none), storage stats (prefix volume, app dirs),
-# the VM system properties as ART reports them, android.system.Os and StatFs on Android
+# the VM system properties as ART reports them, android.system.Os (a socketpair too) and StatFs on Android
 # paths, text to speech without an engine, the sync framework without accounts, the
 # wallpaper service, a widget host without bound widgets (the app's own provider listed;
 # generated widget previews stored per category), a service bound through one Context wrapper
@@ -104,6 +104,7 @@ D/System: storageStats total=true free=true app=true cache=true data=true uid=tr
 D/System: vm Dalvik 2.1.0 The Android Project spec=0.9 runtime=Android Runtime arch=x86_64 agent=Dalvik/2.1.0 (Linux; U; Android 15; Droiduin Build/AP4A) jdk=ok cleartext=true
 D/System: os env=1,true,null path=true stat=5,true,true,true lstat=true dir=true,700 link=os.txt access=true missing=2 stat failed: ENOENT (No such file or directory)
 D/System: os pid=true uid=true tid=true page=4096 cpus=true uname=Linux,x86_64,true errno=EAGAIN statfs=true,true statvfs=true
+D/System: os socketpair valid=true,true read=hi bad=EAFNOSUPPORT
 D/System: tts init=-1 lang=-2 set=-2 speak=-1 voices=null rate=0 engines=0 speaking=false recognition=false
 D/System: packages label=System instant=false
 D/System: sync master=true auto=false active=false current=0 badExtra=IllegalArgument wallpaper same=true colors=null supported=false

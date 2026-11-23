@@ -58,6 +58,18 @@ public class Shader {
         }
     }
 
+    /**
+     * Long colors as sRGB ints: gradients are drawn in sRGB, so a wide-gamut color is clamped
+     * to its nearest sRGB value.
+     */
+    static int[] toArgb(long[] colors) {
+        final int[] argb = new int[colors.length];
+        for (int i = 0; i < colors.length; i++) {
+            argb[i] = Color.toArgb(colors[i]);
+        }
+        return argb;
+    }
+
     static void checkColors(int[] colors, float[] positions) {
         if (colors.length < 2) {
             throw new IllegalArgumentException("needs >= 2 number of colors");

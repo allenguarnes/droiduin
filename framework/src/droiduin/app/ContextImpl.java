@@ -664,7 +664,7 @@ public final class ContextImpl extends Context {
         service(LAYOUT_INFLATER_SERVICE, android.view.LayoutInflater.class, true,
                 droiduin.view.PhoneLayoutInflater::new);
         service(WINDOW_SERVICE, android.view.WindowManager.class, true,
-                droiduin.view.WindowManagerImpl::new);
+                android.view.WindowManagerImpl::new);
         service(ACCESSIBILITY_SERVICE, android.view.accessibility.AccessibilityManager.class,
                 false, c -> android.view.accessibility.AccessibilityManager.getInstance());
         service(CLIPBOARD_SERVICE, android.content.ClipboardManager.class, true,
@@ -735,6 +735,8 @@ public final class ContextImpl extends Context {
                 c -> android.app.UiModeManager.get());
         service(INPUT_SERVICE, android.hardware.input.InputManager.class, false,
                 c -> android.hardware.input.InputManager.get());
+        service(SEARCH_SERVICE, android.app.SearchManager.class, false,
+                c -> android.app.SearchManager.get());
     }
 
     /** This context's per-context services, made on first use. */

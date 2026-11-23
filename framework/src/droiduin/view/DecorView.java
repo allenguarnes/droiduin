@@ -147,6 +147,55 @@ public final class DecorView extends FrameLayout {
     }
 
     @Override
+    public android.view.ActionMode startActionMode(android.view.ActionMode.Callback callback) {
+        return startActionModeForChild(this, callback, android.view.ActionMode.TYPE_PRIMARY);
+    }
+
+    @Override
+    public android.view.ActionMode startActionMode(android.view.ActionMode.Callback callback,
+            int type) {
+        return startActionModeForChild(this, callback, type);
+    }
+
+    @Override
+    public android.view.ActionMode startActionModeForChild(android.view.View originalView,
+            android.view.ActionMode.Callback callback) {
+        return startActionModeForChild(originalView, callback,
+                android.view.ActionMode.TYPE_PRIMARY);
+    }
+
+    /**
+     * Action modes start through the window callback (AOSP DecorView), whose
+     * {@code onWindowStartingActionMode} may start one: AppCompat's callback starts its own in
+     * its toolbar. The framework's own (the action bar's context bar, the floating toolbar) are
+     * not implemented, so without the callback's none starts: null, which callers handle.
+     */
+    @Override
+    public android.view.ActionMode startActionModeForChild(android.view.View originalView,
+            android.view.ActionMode.Callback callback, int type) {
+        final Window.Callback cb = mWindow.getCallback();
+        if (cb == null) {
+            return null;
+        }
+        android.view.ActionMode mode;
+        try {
+            mode = cb.onWindowStartingActionMode(callback, type);
+        } catch (AbstractMethodError e) {
+            // A callback written before API 23 has only the one-argument method.
+            mode = type == android.view.ActionMode.TYPE_PRIMARY
+                    ? cb.onWindowStartingActionMode(callback) : null;
+        }
+        if (mode != null) {
+            try {
+                cb.onActionModeStarted(mode);
+            } catch (AbstractMethodError e) {
+                // Pre-API 11 callback.
+            }
+        }
+        return mode;
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasWindowFocus) {
         super.onWindowFocusChanged(hasWindowFocus);
         final Window.Callback cb = mWindow.getCallback();

@@ -335,11 +335,13 @@ public class AudioManager {
     public void registerAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback p0, android.os.Handler p1) {
         throw new droiduin.NotImplemented("android.media.AudioManager#registerAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback,android.os.Handler)");
     }
+    /**
+     * No-op: desktop media keys reach the app's active MediaSession over MPRIS
+     * ({@code droiduin.media.Mpris}); a receiver without a session has no player to show there.
+     */
     @Deprecated public void registerMediaButtonEventReceiver(android.content.ComponentName p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#registerMediaButtonEventReceiver(android.content.ComponentName)");
     }
     @Deprecated public void registerMediaButtonEventReceiver(android.app.PendingIntent p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#registerMediaButtonEventReceiver(android.app.PendingIntent)");
     }
     @Deprecated public void registerRemoteControlClient(android.media.RemoteControlClient p0) {
         throw new droiduin.NotImplemented("android.media.AudioManager#registerRemoteControlClient(android.media.RemoteControlClient)");
@@ -455,10 +457,8 @@ public class AudioManager {
         throw new droiduin.NotImplemented("android.media.AudioManager#unregisterAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback)");
     }
     @Deprecated public void unregisterMediaButtonEventReceiver(android.content.ComponentName p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#unregisterMediaButtonEventReceiver(android.content.ComponentName)");
     }
     @Deprecated public void unregisterMediaButtonEventReceiver(android.app.PendingIntent p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#unregisterMediaButtonEventReceiver(android.app.PendingIntent)");
     }
     @Deprecated public void unregisterRemoteControlClient(android.media.RemoteControlClient p0) {
         throw new droiduin.NotImplemented("android.media.AudioManager#unregisterRemoteControlClient(android.media.RemoteControlClient)");

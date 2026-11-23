@@ -27,11 +27,12 @@ public class LinearGradient extends Shader {
                 mPositions);
     }
 
-    // Not implemented yet.
-    public LinearGradient(float p0, float p1, float p2, float p3, long[] p4, float[] p5, android.graphics.Shader.TileMode p6) {
-        throw new droiduin.NotImplemented("android.graphics.LinearGradient#<init>(float,float,float,float,long[],float[],android.graphics.Shader.TileMode)");
+    /** Long colors are drawn as their sRGB values ({@link Shader#toArgb}). */
+    public LinearGradient(float x0, float y0, float x1, float y1, long[] colors, float[] positions, TileMode tile) {
+        this(x0, y0, x1, y1, toArgb(colors), positions, tile);
     }
-    public LinearGradient(float p0, float p1, float p2, float p3, long p4, long p5, android.graphics.Shader.TileMode p6) {
-        throw new droiduin.NotImplemented("android.graphics.LinearGradient#<init>(float,float,float,float,long,long,android.graphics.Shader.TileMode)");
+
+    public LinearGradient(float x0, float y0, float x1, float y1, long color0, long color1, TileMode tile) {
+        this(x0, y0, x1, y1, toArgb(new long[] {color0, color1}), null, tile);
     }
 }

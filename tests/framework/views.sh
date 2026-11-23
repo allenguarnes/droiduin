@@ -21,7 +21,11 @@
 # callback; TimePicker in clock and spinner mode: hour, minute, 24-hour mode, the callback;
 # NumberPicker value clamping/wrapping and displayed values; CalendarView), a ComposeShader
 # of two gradients (SRC_OVER, MODULATE, an Xfermode) as pixel probes, RemoteViews applied
-# in-process (actions, nested views, reapply, a pixel probe, a click PendingIntent), mouse hover exit (moving
+# in-process (actions, nested views, reapply, a pixel probe, a click PendingIntent), view
+# members (window ids, transition alpha/visibility and the animation matrix as drawing cache
+# pixels, ListView headers found before layout, getLayout of a measured TextView not laid out,
+# TextView errors, key events for characters, the circular reveal's outline clip, the
+# magnifier never shown, a floating window's title layout and pixel format), mouse hover exit (moving
 # off a view, leaving the window), SeekBar (arrow keys,
 # a synthetic drag, listener order), RatingBar (star tints), a synthetic
 # tap on a plain view (not handled) and on the Button (click), window focus, Tab and Enter
@@ -148,6 +152,15 @@ D/Views: numberPicker value=5 clamped=6,12 wrap=true,false shortWrap=false displ
 D/Views: calendarView date=2024-7-14 firstDay=1 drawn=true
 D/Views: composeShader topLeft=fffb0202 topRight=ff0202fb middle=ff3e8140 bottom=ff02fd00 multiply=ff0000ff dst=fffd0002
 D/Views: remote parent=null title=Hello,ff00ff00,2,false,0.5 hidden=Tap,8 image=true,60 res=true icon=true progress=10,4 padding=1234 box=1,nested probe=ffff0000 reapplied=Again clone=true bad=ActionException click=true
+D/Views: windowId same=true detached=null
+D/Views: transitions cache=ffff0000 alpha0=0 alpha=1.0 matrix=0,ffff0000 visibility=4,false reused=true disabled=null
+D/Views: listHeaders byId=true,true byTag=true
+D/Views: measuredLayout before=null laidOut=false text=two words lines=3
+D/Views: error set=Bad,true,Bad cleared=null,null,null
+D/Views: keyEvents aB=29d 29u 59ds 30ds 30us 59u none=null
+D/Views: reveal clip=true,false start=Rect(0, 0 - 0, 0) provider=true
+D/Views: magnifier position=null size=80x40 zoom=1.25 source=64
+D/Views: dialogTitle title=Titled format=-3
 D/Views: hover enter=true moved=false back=true leave=false
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true

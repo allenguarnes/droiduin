@@ -397,8 +397,15 @@ public abstract class Window {
     public abstract void setFeatureDrawableResource(int p0, int p1);
     public abstract void setFeatureDrawableUri(int p0, android.net.Uri p1);
     public abstract void setFeatureInt(int p0, int p1);
+    /**
+     * Recorded in the attributes, as on Android. The surface's pixel format does not follow it:
+     * windows are always 32-bit with alpha, which covers every format an app asks for.
+     * {@code UNKNOWN} goes back to the default, opaque.
+     */
     public void setFormat(int p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setFormat(int)");
+        mWindowAttributes.format = p0 != android.graphics.PixelFormat.UNKNOWN ? p0
+                : android.graphics.PixelFormat.OPAQUE;
+        dispatchWindowAttributesChanged(mWindowAttributes);
     }
     public void setFrameRateBoostOnTouchEnabled(boolean p0) {
         throw new droiduin.NotImplemented("android.view.Window#setFrameRateBoostOnTouchEnabled(boolean)");

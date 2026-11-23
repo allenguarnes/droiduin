@@ -1259,10 +1259,62 @@ public class Canvas {
     }
 
     public void drawTextOnPath(char[] p0, int p1, int p2, android.graphics.Path p3, float p4, float p5, android.graphics.Paint p6) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawTextOnPath(char[],int,int,android.graphics.Path,float,float,android.graphics.Paint)");
+        if ((p1 | p2 | (p1 + p2) | (p0.length - p1 - p2)) < 0) {
+            throw new ArrayIndexOutOfBoundsException();
+        }
+        drawTextOnPath(new String(p0, p1, p2), p3, p4, p5, p6);
     }
+
+    /**
+     * Each character upright on the path at its advance (as Android places glyphs): centered at
+     * {@code hOffset} plus the advance so far along the path (shifted by the paint's alignment
+     * against the path's length), turned to the path's tangent there and moved {@code vOffset}
+     * along its normal. Characters past either end of the path are not drawn. Characters are
+     * drawn one by one, so there is no shaping across them.
+     */
     public void drawTextOnPath(String p0, android.graphics.Path p1, float p2, float p3, android.graphics.Paint p4) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawTextOnPath(java.lang.String,android.graphics.Path,float,float,android.graphics.Paint)");
+        if (p0.isEmpty()) {
+            return;
+        }
+        final float[] widths = new float[p0.length()];
+        p4.getTextWidths(p0, widths);
+        float total = 0;
+        for (float w : widths) {
+            total += w;
+        }
+        final PathMeasure measure = new PathMeasure(p1, false);
+        final float length = measure.getLength();
+        float x = p2;
+        final Paint.Align align = p4.getTextAlign();
+        if (align == Paint.Align.CENTER) {
+            x += (length - total) / 2;
+        } else if (align == Paint.Align.RIGHT) {
+            x += length - total;
+        }
+        final float[] pos = new float[2];
+        final float[] tan = new float[2];
+        p4.setTextAlign(Paint.Align.CENTER);
+        try {
+            for (int i = 0; i < p0.length(); ) {
+                final int n = Character.charCount(p0.codePointAt(i));
+                float w = 0;
+                for (int j = i; j < i + n; j++) {
+                    w += widths[j];
+                }
+                final float mid = x + w / 2;
+                if (mid >= 0 && mid <= length && measure.getPosTan(mid, pos, tan)) {
+                    final int save = save();
+                    translate(pos[0], pos[1]);
+                    rotate((float) Math.toDegrees(Math.atan2(tan[1], tan[0])));
+                    drawText(p0, i, i + n, 0, p3, p4);
+                    restoreToCount(save);
+                }
+                x += w;
+                i += n;
+            }
+        } finally {
+            p4.setTextAlign(align);
+        }
     }
     public void drawTextRun(android.graphics.text.MeasuredText p0, int p1, int p2, int p3, int p4, float p5, float p6, boolean p7, android.graphics.Paint p8) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#drawTextRun(android.graphics.text.MeasuredText,int,int,int,int,float,float,boolean,android.graphics.Paint)");

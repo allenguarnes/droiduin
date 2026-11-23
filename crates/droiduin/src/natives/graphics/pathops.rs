@@ -1,12 +1,13 @@
-//! `android.graphics.Path.op` through Skia's PathOps. Both operands arrive in the display list
-//! path layout (`Path.write`) and the result goes back to Java in the same layout, so paths
-//! stay Java-side verb lists and only an op crosses JNI.
+//! `android.graphics.Path.op` through Skia's PathOps, and `Path.isConvex` through Skia's
+//! convexity check. Operands arrive in the display list path layout (`Path.write`) and an op's
+//! result goes back to Java in the same layout, so paths stay Java-side verb lists and only an
+//! op or a query crosses JNI.
 
 use std::ptr::null_mut;
 
 use jni::JNIEnv;
 use jni::objects::{JByteBuffer, JClass};
-use jni::sys::{jbyteArray, jint};
+use jni::sys::{jboolean, jbyteArray, jint};
 use skia_safe::{Path, PathOp, PathVerb};
 
 use super::{IAE, ops, replay, throw};
@@ -44,6 +45,24 @@ pub(super) extern "system" fn op<'l>(
     env.byte_array_from_slice(&encode(&result))
         .map(|a| a.into_raw())
         .unwrap_or(null_mut())
+}
+
+/// `Path.nIsConvex(buf, size)`: whether the path is one convex contour, as Skia (and so
+/// Android) decides it.
+pub(super) extern "system" fn is_convex<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    buf: JByteBuffer<'l>,
+    size: jint,
+) -> jboolean {
+    let Some(bytes) = ops(&mut env, &buf, size) else {
+        return 0;
+    };
+    let Some(path) = replay::read_one_path(bytes) else {
+        throw(&mut env, IAE, "malformed path");
+        return 0;
+    };
+    path.is_convex().into()
 }
 
 /// `path` in the `Path.write` layout: fill type, verb count, coordinate count, verbs (padded

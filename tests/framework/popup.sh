@@ -17,7 +17,7 @@
 #    long-press on a list row opens its context menu at the pointer, an item is picked
 #    (AdapterContextMenuInfo of the row), then another row's menu is dismissed by Escape; a
 #    right click on the Toast button opens its context menu (and doesn't click it); the
-#    Toast appears near the bottom and goes away after LENGTH_SHORT (2 s); a long-press on
+#    Toast (shown through the application context) appears near the bottom and goes away after LENGTH_SHORT (2 s); a long-press on
 #    Popup opens an elevated (16 dp), non-focusable PopupWindow at the top: its shadow is
 #    drawn around it (surface insets), and a click on the shadow reaches the Menu button
 #    below. Each step is checked in the app's log and in screenshots by pixel probes.

@@ -253,6 +253,22 @@ final class Icu {
                 .append(" decimal=").append(us.precision(Precision.fixedFraction(1)).format(2.25)
                         .toBigDecimal())
                 .append(" id=").append(MeasureUnit.forIdentifier("kilometer-per-hour").getType());
+        android.icu.text.MeasureFormat wide = android.icu.text.MeasureFormat.getInstance(Locale.US,
+                android.icu.text.MeasureFormat.FormatWidth.WIDE);
+        android.icu.text.MeasureFormat short_ = android.icu.text.MeasureFormat.getInstance(
+                Locale.US, android.icu.text.MeasureFormat.FormatWidth.SHORT);
+        sb.append(" measure=").append(wide.format(new android.icu.util.Measure(5,
+                        MeasureUnit.KILOMETER)))
+                .append('|').append(wide.formatMeasurePerUnit(
+                        new android.icu.util.Measure(12.3456, MeasureUnit.KILOMETER),
+                        MeasureUnit.HOUR, new StringBuilder(), new java.text.FieldPosition(0)))
+                .append('|').append(short_.formatMeasurePerUnit(
+                        new android.icu.util.Measure(3, MeasureUnit.KILOMETER), MeasureUnit.HOUR,
+                        new StringBuilder(), new java.text.FieldPosition(0)))
+                .append('|').append(short_.formatMeasures(
+                        new android.icu.util.Measure(2, MeasureUnit.HOUR),
+                        new android.icu.util.Measure(5, MeasureUnit.MINUTE)))
+                .append('|').append(wide.getWidth());
         return sb.toString();
     }
 }

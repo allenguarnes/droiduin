@@ -933,14 +933,17 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public final void setFeatureDrawableUri(int p0, android.net.Uri p1) {
         throw new droiduin.NotImplemented("android.app.Activity#setFeatureDrawableUri(int,android.net.Uri)");
     }
+    /**
+     * No-op: a dialog-themed Activity is its own desktop window, so there is no outside of it
+     * within the app to touch.
+     */
     public void setFinishOnTouchOutside(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setFinishOnTouchOutside(boolean)");
     }
     public void setImmersive(boolean p0) {
         throw new droiduin.NotImplemented("android.app.Activity#setImmersive(boolean)");
     }
+    /** No-op, as {@link #setShowWhenLocked}. */
     public void setInheritShowWhenLocked(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setInheritShowWhenLocked(boolean)");
     }
     public void setIntent(android.content.Intent newIntent) {
         mIntent = newIntent;
@@ -990,8 +993,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void setShouldDockBigOverlays(boolean p0) {
         throw new droiduin.NotImplemented("android.app.Activity#setShouldDockBigOverlays(boolean)");
     }
+    /** No-op: the desktop's lock screen never shows app windows. */
     public void setShowWhenLocked(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setShowWhenLocked(boolean)");
     }
     /** Kept for the task's window; nothing shows it yet (no recents). */
     public void setTaskDescription(android.app.ActivityManager.TaskDescription p0) {
@@ -1011,8 +1014,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public boolean setTranslucent(boolean p0) {
         throw new droiduin.NotImplemented("android.app.Activity#setTranslucent(boolean)");
     }
+    /** No-op: an app does not wake the desktop's screen. */
     public void setTurnScreenOn(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setTurnScreenOn(boolean)");
     }
     public void setVisible(boolean p0) {
         throw new droiduin.NotImplemented("android.app.Activity#setVisible(boolean)");
@@ -1079,11 +1082,12 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void showLockTaskEscapeMessage() {
         throw new droiduin.NotImplemented("android.app.Activity#showLockTaskEscapeMessage()");
     }
+    /** Through the window's decor and so the window callback (AOSP). */
     public android.view.ActionMode startActionMode(android.view.ActionMode.Callback p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#startActionMode(android.view.ActionMode.Callback)");
+        return mWindow.getDecorView().startActionMode(p0);
     }
     public android.view.ActionMode startActionMode(android.view.ActionMode.Callback p0, int p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#startActionMode(android.view.ActionMode.Callback,int)");
+        return mWindow.getDecorView().startActionMode(p0, p1);
     }
     public void startActivityForResult(android.content.Intent intent, int requestCode) {
         startActivityForResult(intent, requestCode, null);

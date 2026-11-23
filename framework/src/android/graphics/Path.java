@@ -612,8 +612,13 @@ public class Path {
         throw new droiduin.NotImplemented("android.graphics.Path#isRect(android.graphics.RectF)");
     }
 
-    // Not implemented yet.
+    /** Whether this is one convex contour, decided by Skia as on Android. */
     @Deprecated public boolean isConvex() {
-        throw new droiduin.NotImplemented("android.graphics.Path#isConvex()");
+        DisplayList dl = sOpBuffer.get();
+        dl.reset();
+        write(dl);
+        return nIsConvex(dl.buffer(), dl.size());
     }
+
+    private static native boolean nIsConvex(java.nio.ByteBuffer buf, int size);
 }
