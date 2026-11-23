@@ -8,7 +8,8 @@
 #     process: the app's pid stays the same, and the later runs never start a JVM):
 #     `--view myscheme://y --ei n=5` reaches ViewActivity.onNewIntent (singleTop); a run
 #     without an intent raises the window, with the launcher's XDG_ACTIVATION_TOKEN; a host
-#     file path becomes a file:// URI typed by its extension, which the app reads;
+#     file path becomes a file:// URI typed by its extension (of the file as the sandbox
+#     passes it in), which the app reads;
 #  3. dynamic shortcuts: the app publishes two (MainActivity, extra dyn=set), and the
 #     desktop entry gets them as actions after the static ones; `run --shortcut dyn1`
 #     delivers that shortcut's intent (a new ViewActivity over MainActivity); removing one and disabling the static compose
@@ -88,7 +89,8 @@ wait_for "$log" '^I/ActivityTask: activation token tok-raise$'
 printf 'first line\nsecond\n' > "$work/note one.txt"
 later --view "$work/note one.txt"
 wait_for "$log" 'text=first line$'
-grep -qx "D/Intents: View.onNewIntent pid=$pid data=file://$work/note%20one.txt type=text/plain n=-1 s=null text=first line" "$log" ||
+# The sandbox passes the file in alone, under its per-run dir.
+grep -qx "D/Intents: View.onNewIntent pid=$pid data=file:///.*/droiduin/com.example.intents/docs/[0-9]*/note%20one.txt type=text/plain n=-1 s=null text=first line" "$log" ||
     fail "the file URI did not arrive typed: $(grep 'text=' "$log")"
 
 # --- 3. dynamic shortcuts ------------------------------------------------------------------

@@ -250,6 +250,30 @@ impl Sandbox {
         let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         let p = &self.prefix;
         let mut ro = setup.ro.clone();
+        // Files a given directory links to elsewhere (a --framework dir of symlinks).
+        for dir in &setup.ro {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                if entry.file_type().is_ok_and(|t| t.is_symlink()) {
+                    ro.extend(entry.path().canonicalize());
+                }
+            }
+        }
+        // Paths the command line names (VM properties, the frame stats file), read-write: the
+        // user named them, often as output (a snapshot); a missing one gets its directory.
+        let mut named: Vec<PathBuf> = setup
+            .vm_opts
+            .iter()
+            .filter_map(|o| o.split_once('=').map(|(_, v)| PathBuf::from(v)))
+            .collect();
+        named.extend(env::var_os("DROIDUIN_FRAMESTATS").map(PathBuf::from));
+        let mut outputs = Vec::new();
+        for path in named.into_iter().filter(|p| p.is_absolute()) {
+            if path.exists() {
+                outputs.push(path);
+            } else if let Some(dir) = path.parent().filter(|d| d.is_dir()) {
+                outputs.push(dir.to_owned());
+            }
+        }
         ro.extend(
             [
                 "system",
@@ -277,13 +301,6 @@ impl Sandbox {
             ]
             .map(|d| home.join(d)),
         );
-        for opt in setup.vm_opts {
-            if let Some((_, value)) = opt.split_once('=')
-                && value.starts_with('/')
-            {
-                ro.push(value.into());
-            }
-        }
         let runtime = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
         if let Some(rt) = &runtime {
             let wayland = env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
@@ -299,6 +316,7 @@ impl Sandbox {
         ro.extend(fs::canonicalize("/etc/resolv.conf"));
         ro.push(self.run_dir.clone());
         let mut rw = setup.rw.clone();
+        rw.extend(outputs);
         rw.extend(
             [
                 format!("data/data/{}", self.package),
