@@ -165,7 +165,7 @@ Tests must never touch the desktop session they run in:
 - **Use a private D-Bus bus.** Tests that need D-Bus start their own bus with a config that allows no service activation (copy `tests/hub/bus.conf`), never the session bus.
 - **Kill only what you started.** Kill processes by the PIDs your test started, never by name pattern.
 
-Apps run sandboxed in tests too: a path an app reads or writes outside the prefix must be named on the command line (`-J-D…` options are bound read-write) or live outside your home. `tests/framework/sandbox.sh` checks the sandbox itself.
+Apps run sandboxed in tests too: a path an app reads or writes outside the prefix must be named on the command line (`-J-D…` options are bound read-write) or live outside your home. `tests/framework/sandbox.sh` checks the sandbox itself, and `tests/framework/documents.sh` the document picker.
 
 ### Useful environment variables
 
@@ -177,6 +177,7 @@ Apps run sandboxed in tests too: a path an app reads or writes outside the prefi
 | `DROIDUIN_RENDERER=vulkan\|gl\|raster` | force a renderer |
 | `DROIDUIN_FRAMESTATS=<file>` | write per-frame render timings to a file |
 | `DROIDUIN_NO_USERNS=1` | run apps unsandboxed, as on a system without unprivileged user namespaces |
+| `DROIDUIN_PORTAL_BUS=<address>` | the file chooser portal's bus (tests run a fake one, `crates/dbus-lite/examples/fake_file_chooser`); headless runs show no chooser without it |
 
 ## Submitting changes
 
