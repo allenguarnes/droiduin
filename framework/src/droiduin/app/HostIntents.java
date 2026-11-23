@@ -24,8 +24,8 @@ import android.util.Log;
  * Bluetooth, display, language, sound, keyboard, power, location: {@code systemsettings} on
  * KDE, {@code gnome-control-center} on GNOME, when installed), and do nothing otherwise.
  * </ul>
- * Programs start detached from the app, without the app's activation token, and never in
- * headless runs ({@code droiduin.headless}). Tests replace
+ * Programs start detached from the app, without the app's activation token (in the sandbox,
+ * from its host process), and never in headless runs ({@code droiduin.headless}). Tests replace
  * them with properties: {@code droiduin.xdg_open} (the URI opener),
  * {@code droiduin.hub} (the hub binary; default {@code <prefix>/bin/droiduin-hub}, else
  * {@code droiduin-hub} on {@code PATH}) and {@code droiduin.desktop_settings} (the desktop's
@@ -74,7 +74,7 @@ final class HostIntents {
         String uri = target.getData().toString();
         String opener = System.getProperty("droiduin.xdg_open", "xdg-open");
         Log.i(TAG, "Opening " + uri + " with " + opener);
-        run(opener, uri);
+        run(new String[] {"open", uri}, opener, uri);
         return true;
     }
 
@@ -91,7 +91,7 @@ final class HostIntents {
                 return;
             }
             Log.i(TAG, "Opening hub page " + page + " with " + hub);
-            run(hub, "--page", page);
+            run(new String[] {"hub", page}, hub, "--page", page);
             return;
         }
         String[] desktop = desktopSettings(action);
@@ -100,7 +100,7 @@ final class HostIntents {
             return;
         }
         Log.i(TAG, "Opening desktop settings " + desktop[1] + " with " + desktop[0]);
-        run(desktop);
+        run(new String[] {"settings", desktop[0], desktop[1]}, desktop);
     }
 
     /** The hub page for a settings action (without its prefix), or null. */
@@ -223,11 +223,18 @@ final class HostIntents {
     /**
      * Starts {@code command} detached: output discarded, errors to ours, and without the
      * app's launch activation token, which is spent (the child's window gets none).
-     * Headless runs ({@code droiduin.headless}: tests, the survey) start nothing.
+     * Headless runs ({@code droiduin.headless}: tests, the survey) start nothing. In the
+     * sandbox the host process ({@code DROIDUIN_HOST_SOCKET}) starts it instead, from
+     * {@code hostRequest}, so it runs with the user's access rather than the app's.
      */
-    private static void run(String... command) {
+    private static void run(String[] hostRequest, String... command) {
         if ("1".equals(System.getProperty("droiduin.headless"))) {
             Log.i(TAG, "Headless: not running " + String.join(" ", command));
+            return;
+        }
+        String socket = System.getenv("DROIDUIN_HOST_SOCKET");
+        if (socket != null && !socket.isEmpty()) {
+            askHost(socket, hostRequest);
             return;
         }
         ProcessBuilder pb = new ProcessBuilder(command)
@@ -240,6 +247,27 @@ final class HostIntents {
             pb.start();
         } catch (java.io.IOException e) {
             Log.w(TAG, "Cannot run " + command[0] + ": " + e);
+        }
+    }
+
+    /** Sends {@code request} to the sandbox's host process (NUL-separated strings). */
+    private static void askHost(String socket, String[] request) {
+        try (java.nio.channels.SocketChannel ch = java.nio.channels.SocketChannel.open(
+                java.net.UnixDomainSocketAddress.of(socket))) {
+            StringBuilder sb = new StringBuilder();
+            for (String s : request) {
+                sb.append(s).append('\0');
+            }
+            ch.write(java.nio.ByteBuffer.wrap(
+                    sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            ch.shutdownOutput();
+            String reply = new String(java.nio.channels.Channels.newInputStream(ch).readAllBytes(),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            if (!reply.equals("ok")) {
+                Log.w(TAG, "The host refused " + request[0] + ": " + reply);
+            }
+        } catch (java.io.IOException e) {
+            Log.w(TAG, "Cannot reach the host for " + request[0] + ": " + e);
         }
     }
 

@@ -22,7 +22,7 @@ That means an Android app under Droiduin:
 - **opens in a normal window** you can resize, tile and move between workspaces;
 - **shows up in your app menu**, opens the file types and links it says it handles, and lists its shortcuts as menu actions;
 - **uses your desktop's services**: notifications in your notification center, your media keys and media controls, your input method for typing, your screen reader, your dark mode, accent color and font size;
-- **keeps your personal data to itself**: Android's permissions, with an extra answer, **Allow privately**: the app works as if allowed but gets stand-in data you control instead of yours (a place you pick instead of your location, empty contacts and calendar);
+- **keeps your personal data to itself**: each app runs in a sandbox that hides your home folder and other personal files, and lets it reach only the desktop services it needs. Android's permissions come with an extra answer, **Allow privately**: the app works as if allowed but gets stand-in data you control instead of yours (a place you pick instead of your location, empty contacts and calendar, storage of its own instead of your folders);
 - **starts fast**, because the app was translated once at install time and the Java runtime keeps a ready-made snapshot of it;
 - **draws with your GPU** (Vulkan, or OpenGL as a fallback);
 - **needs no root, no kernel modules and no system image**.
@@ -95,6 +95,7 @@ In plain words:
 - **Media:** audio playback, video and audio decoding through your system's FFmpeg, media controls on your desktop.
 - **Desktop:** notifications, clipboard, input methods (IBus, Fcitx), screen readers (AT-SPI), location (GeoClue), dark mode and accent color sync, file and link handlers, app shortcuts.
 - **Privacy:** Android's runtime permissions, managed in Droiduin Hub per app and per permission. New requests are allowed privately by default (stand-in data instead of yours); you can choose to be asked each time or to deny them. Taking a permission back stops the app, as on Android.
+- **Sandbox:** each app sees only its own files, not your home folder, and talks over D-Bus only to the services it uses (notifications, media controls, accessibility, the settings portal; location only when you allow it). Apps you allow to use photos, media and files see the folders you share, by default your Downloads, Documents, Pictures, Music and Videos; the Hub lets you pick other folders or none. A file you open with an app is passed in on its own. The sandbox needs unprivileged user namespaces; where the system turns them off (for example Ubuntu's AppArmor restriction), apps run without it and the Hub says so. It doesn't cover the network, the Wayland display or audio (an app can record from the microphone through PipeWire), and doesn't filter system calls yet. A per-app **Full access** switch turns it off.
 - **Web content:** `WebView` through Chromium, with a sandbox and a JavaScript bridge.
 
 **Not supported (yet or by design):**

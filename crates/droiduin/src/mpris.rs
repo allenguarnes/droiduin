@@ -201,7 +201,7 @@ fn run(inbox: &Inbox<Request>, on_command: impl Fn(Command)) {
 
 /// The bus name of `package`'s player. Android package segments start with a letter and
 /// hold only `[A-Za-z0-9_]`, so they are valid bus name elements as they are.
-fn bus_name(package: &str) -> String {
+pub(crate) fn bus_name(package: &str) -> String {
     format!("{ROOT}.droiduin_{package}")
 }
 

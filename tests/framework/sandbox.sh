@@ -1,0 +1,148 @@
+#!/bin/sh
+# End-to-end app sandbox test: builds the sandbox test APK (tests/apks/sandbox: probes in
+# Java and in its JNI library) and runs it headless with a fake HOME under target/ holding
+# a secret file, an "open with" document and the socket of a private D-Bus bus
+# (tests/hub/bus.conf: no service activation) with a fake notifications service on it, and
+# a fake XDG user-dirs whose Download folder lies under target/. Per storage permission:
+# - Allow: Java and native code can't read the secret or list the home; /sdcard/Download is
+#   the mapped host folder (files land there); getExternalFilesDir works; the opened file
+#   reaches the app, also when the app already runs; D-Bus through the proxy allows
+#   notifications, refuses another name, and the real bus socket is out of reach;
+# - Allow privately: app-only storage, the host folder untouched;
+# - Don't allow: the same storage, the permission check says denied;
+# - Full access: nothing hidden, no proxy;
+# - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file.
+# The bus socket lives in a dir of its own in $XDG_RUNTIME_DIR (a path under the fake home
+# would pass the sun_path limit), which the sandbox hides as well.
+set -eu
+cd "$(dirname "$0")/../.."
+export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+sh tests/apks/sandbox/build.sh > /dev/null
+cargo build -q -p droiduin
+cargo build -q -p dbus-lite --example fake_notifications
+
+t=$PWD/target/framework-tests/sandbox
+apk=$PWD/tests/apks/sandbox/build/sandbox.apk
+pkg=com.example.sandbox
+rm -rf "$t"
+mkdir -p "$t/home/.config" "$t/Downloads"
+printf s3cret > "$t/home/secret.txt"
+printf 'opened-doc' > "$t/home/doc.txt"
+echo "XDG_DOWNLOAD_DIR=\"$t/Downloads\"" > "$t/home/.config/user-dirs.dirs"
+rt=${XDG_RUNTIME_DIR:?}/droiduin-sandbox-test-$$
+mkdir -m 700 "$rt"
+bus=$rt/bus
+
+dbus-daemon --config-file=tests/hub/bus.conf --address="unix:path=$bus" --nofork \
+    > /dev/null 2>&1 &
+daemon=$!
+fake=
+trap 'kill $daemon $fake 2>/dev/null || true; rm -rf "$rt"' EXIT
+for _ in $(seq 50); do [ -S "$bus" ] && break; sleep 0.1; done
+DBUS_SESSION_BUS_ADDRESS=unix:path=$bus target/debug/examples/fake_notifications \
+    > "$t/fake.log" &
+fake=$!
+for _ in $(seq 50); do grep -q ready "$t/fake.log" 2>/dev/null && break; sleep 0.1; done
+
+root=$t/prefix
+export HOME="$t/home" XDG_DATA_HOME="$t/xdg-data" DROIDUIN_ROOT="$root"
+export DROIDUIN_NOTIFICATIONS_BUS="unix:path=$bus"
+unset XDG_CONFIG_HOME
+
+fail=0
+# run_app <storage answer> [permissions.toml app lines] -- runs the app, prints its lines
+run_app() {
+    mkdir -p "$root/data/system"
+    printf '[app."%s"]\nstorage = "%s"\n%s\n' "$pkg" "$1" "${2:-}" \
+        > "$root/data/system/permissions.toml"
+    log=$(target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
+        "$apk" --view "$t/home/doc.txt" --extra "secret=$t/home/secret.txt" \
+        --extra "home=$t/home" --extra "bus=$bus" 2>&1) || {
+        echo "FAIL: droiduin run ($1) exited nonzero:" >&2
+        echo "$log" >&2
+        exit 1
+    }
+    echo "$log" > "$t/run-$1${2:+-full}.log"
+    echo "$log" | grep '^D/Sandbox: ' || true
+}
+check() { # check <name> <want> <got>
+    if [ "$2" != "$3" ]; then
+        echo "FAIL: $1" >&2
+        printf '%s\n' "$2" > "$t/want.txt"
+        printf '%s\n' "$3" > "$t/got.txt"
+        diff -u "$t/want.txt" "$t/got.txt" >&2 || true
+        fail=1
+    fi
+}
+sandboxed() { # sandboxed <storage permission>
+    echo "D/Sandbox: secret java=FileNotFoundException native=E2
+D/Sandbox: home java=0 native=0
+D/Sandbox: download write=ok,ok read=n,j
+D/Sandbox: extfiles write=ok native=x
+D/Sandbox: permission storage=$1
+D/Sandbox: opened file java=opened-doc native=opened-doc
+D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.AccessDenied direct=E2"
+}
+ext=$root/data/media/0/Android/data/$pkg/files/ext.txt
+
+got=$(run_app allow)
+check "storage Allow" "$(sandboxed granted)" "$got"
+[ "$(cat "$t/Downloads/java.txt" "$t/Downloads/native.txt" 2>&1)" = jn ] ||
+    { echo "FAIL: Allow: files did not land in the mapped Download folder" >&2; fail=1; }
+[ -f "$ext" ] || { echo "FAIL: Allow: no $ext" >&2; fail=1; }
+grep -q '^GetCapabilities' "$t/fake.log" ||
+    { echo "FAIL: the allowed call did not reach the notifications service" >&2; fail=1; }
+grep -q 'sandboxed in' "$t/run-allow.log" || { echo "FAIL: no sandbox log line" >&2; fail=1; }
+[ "$(cat "$root/data/system/sandbox_status")" = ok ] ||
+    { echo "FAIL: sandbox_status is not ok" >&2; fail=1; }
+
+for answer in private deny; do
+    rm -f "$t/Downloads/"* "$ext"
+    want=granted
+    [ $answer = deny ] && want=denied
+    got=$(run_app $answer)
+    check "storage $answer" "$(sandboxed $want)" "$got"
+    [ -z "$(ls "$t/Downloads")" ] ||
+        { echo "FAIL: $answer: the host Download folder was written" >&2; fail=1; }
+    [ -f "$root/data/media/private/$pkg/Download/java.txt" ] ||
+        { echo "FAIL: $answer: no app-only storage" >&2; fail=1; }
+    [ -f "$ext" ] || { echo "FAIL: $answer: no $ext" >&2; fail=1; }
+done
+
+# "Open with" while the app runs: the second run hands the file to the running sandbox.
+printf 'second-doc' > "$t/home/doc2.txt"
+target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 "$apk" \
+    --view "$t/home/doc.txt" --extra "secret=$t/home/secret.txt" --extra "home=$t/home" \
+    --extra "bus=$bus" --extra stay=1 > "$t/run-stay.log" 2>&1 &
+first=$!
+for _ in $(seq 300); do grep -q '^D/Sandbox: dbus' "$t/run-stay.log" && break; sleep 0.1; done
+target/debug/droiduin run --framework target/framework "$apk" --view "$t/home/doc2.txt" \
+    > "$t/run-second.log" 2>&1 || { echo "FAIL: second run:" >&2; cat "$t/run-second.log" >&2; fail=1; }
+for _ in $(seq 100); do kill -0 $first 2> /dev/null || break; sleep 0.1; done
+kill $first 2> /dev/null && { echo "FAIL: the running app did not finish" >&2; fail=1; }
+check "open with, running" "D/Sandbox: reopened java=second-doc native=second-doc" \
+    "$(grep '^D/Sandbox: reopened' "$t/run-stay.log" || true)"
+
+got=$(run_app allow 'full_access = "true"')
+home_count=$(ls -A "$t/home" | wc -l)
+check "Full access" "D/Sandbox: secret java=s3cret native=s3cret
+D/Sandbox: home java=$home_count native=$home_count
+D/Sandbox: download write=ok,ok read=n,j
+D/Sandbox: extfiles write=ok native=x
+D/Sandbox: permission storage=granted
+D/Sandbox: opened file java=opened-doc native=opened-doc
+D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.ServiceUnknown direct=reply" \
+    "$got"
+
+got=$(DROIDUIN_NO_USERNS=1 run_app private)
+echo "$got" | grep -q '^D/Sandbox: secret java=s3cret' ||
+    { echo "FAIL: no-userns run did not run on the host: $got" >&2; fail=1; }
+grep -q '^W/droiduin: not sandboxed on this system' "$t/run-private.log" ||
+    { echo "FAIL: no-userns run logged no warning" >&2; fail=1; }
+grep -q '^unavailable: ' "$root/data/system/sandbox_status" ||
+    { echo "FAIL: sandbox_status does not say unavailable" >&2; fail=1; }
+
+[ $fail = 0 ] && echo "sandbox: all checks passed"
+exit $fail

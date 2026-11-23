@@ -4,6 +4,7 @@ mod a11y;
 mod audio;
 mod bus_thread;
 mod cds;
+mod dbus_proxy;
 mod desktop;
 mod display;
 mod exec;
@@ -18,6 +19,7 @@ mod mpris;
 mod natives;
 mod ndk;
 mod run;
+mod sandbox;
 mod setup;
 mod shortcuts;
 mod translate;
@@ -73,6 +75,8 @@ fn main() {
         Some("install") => install::install(&args[1..]),
         Some("list") => install::list(&args[1..]),
         Some("run") => run::run(&args[1..]),
+        // Internal: `run` starts it for a sandboxed app.
+        Some("sandbox-host") => sandbox::host_main(&args[1..]),
         Some("setup") => setup::run(&args[1..]),
         Some("translate") => translate::run(&args[1..]),
         Some("uninstall") => install::uninstall(&args[1..]),

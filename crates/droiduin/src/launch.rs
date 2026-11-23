@@ -6,7 +6,7 @@
 //! `--el`, `--ez` (int, long, boolean extras)). `--view <uri>` stands for `--action VIEW --data
 //! <uri>` (what desktop entries run for `%u`; nothing when the URI is missing), action names
 //! without a dot get `android.intent.action.`, and data that is a host path becomes a
-//! `file://` URI. `--shortcut <id>` is expanded by the caller (see `shortcuts`).
+//! `file://` URI (which `sandbox` may point at a copy of the file's mount inside the sandbox). `--shortcut <id>` is expanded by the caller (see `shortcuts`).
 //!
 //! One process per package (`prefix::instance` in the data dir): a later `run` of a running
 //! app sends its intent, with its `XDG_ACTIVATION_TOKEN`, to the running process, whose
@@ -62,6 +62,28 @@ impl Intent {
         Ok(out)
     }
 
+    /// The host paths of `--data` file URIs that name an existing file or directory.
+    pub fn file_paths(&self) -> Vec<std::path::PathBuf> {
+        self.args
+            .chunks(2)
+            .filter(|kv| kv[0] == "--data")
+            .filter_map(|kv| uri_path(kv.get(1)?))
+            .filter(|p| p.exists())
+            .collect()
+    }
+
+    /// Replaces each `--data` file URI whose path `f` maps with the mapped path's URI.
+    pub fn map_files(&mut self, mut f: impl FnMut(&Path) -> Option<std::path::PathBuf>) {
+        for kv in self.args.chunks_mut(2) {
+            if kv[0] == "--data"
+                && let Some(path) = kv.get(1).and_then(|v| uri_path(v)).filter(|p| p.exists())
+                && let Some(new) = f(&path)
+            {
+                kv[1] = file_uri(&new);
+            }
+        }
+    }
+
     fn push(&mut self, opt: &str, value: String) {
         self.args.push(opt.to_owned());
         self.args.push(value);
@@ -101,6 +123,32 @@ fn file_uri(path: &Path) -> String {
         }
     }
     out
+}
+
+/// The path of a `file://` URI (no host part), percent-decoded.
+fn uri_path(uri: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let rest = uri.strip_prefix("file://")?;
+    let bytes = rest.as_bytes();
+    if bytes.first() != Some(&b'/') {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(b) = rest
+                .get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    Some(std::ffi::OsString::from_vec(out).into())
 }
 
 /// Serves later `run`s of this package: each message (activation token, then intent args)
@@ -196,6 +244,20 @@ mod tests {
                 .args,
             ["--action", "com.x.GO", "--component", ".Main"]
         );
+    }
+
+    #[test]
+    fn file_uris_map_to_other_paths() {
+        let dir = std::path::absolute(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+        let mut i = parse(&["--view", dir.to_str().unwrap(), "--data", "file:///no/such"]).unwrap();
+        assert_eq!(i.file_paths(), std::slice::from_ref(&dir));
+        assert_eq!(
+            uri_path("file:///tmp/a%20b%25.pdf").unwrap(),
+            Path::new("/tmp/a b%.pdf")
+        );
+        i.map_files(|p| Some(Path::new("/run/d/0").join(p.file_name()?)));
+        assert_eq!(i.args[3], "file:///run/d/0/Cargo.toml");
+        assert_eq!(i.args[5], "file:///no/such");
     }
 
     #[test]

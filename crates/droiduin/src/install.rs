@@ -182,6 +182,10 @@ pub fn desktop_entry(args: &[String]) -> Result<()> {
     if !manifest::is_valid_package(package) {
         return Err(format!("invalid package name {package:?}").into());
     }
+    // A sandboxed app's desktop entries are written by its host process.
+    if crate::sandbox::host_socket().is_some() {
+        return Ok(crate::sandbox::request(&["desktop-entry"])?);
+    }
     let prefix = Prefix::from_env()?;
     let data_home = desktop::data_home()?;
     let path = desktop::entry_path(&data_home, package);
@@ -318,6 +322,8 @@ pub fn uninstall(args: &[String]) -> Result<()> {
     remove_dir(&app_dir)?;
     if !keep_data {
         remove_dir(&prefix.data_dir(package))?;
+        // Its shared storage of its own (see `sandbox`), as Android drops it with the app.
+        remove_dir(&prefix.root.join("data/media/private").join(package))?;
         settings::forget_app(&settings::permissions_path(&prefix.root), package)?;
     }
     println!("Uninstalled {package}");

@@ -9,6 +9,9 @@
 //! data/data/<pkg>/       the app's own files
 //! data/dalvik-cache/     the shared framework CDS archive and its class list (see droiduin `run`)
 //! data/system/packages.list   installed packages (see `packages`)
+//! data/system/sandbox_status  whether the app sandbox works on this system
+//! data/media/0/          shared storage (`/sdcard`) of apps whose storage permission is Allow
+//! data/media/private/<pkg>/   app-only shared storage of the others
 //! log/<pkg>.log          output of the app's last run started with `run --log`; the run before: .log.1
 //! ```
 
@@ -99,6 +102,12 @@ impl Prefix {
     /// `data/dalvik-cache`: archives shared by all apps (the framework CDS base archive).
     pub fn dalvik_cache(&self) -> PathBuf {
         self.root.join("data/dalvik-cache")
+    }
+
+    /// `data/system/sandbox_status`: `ok`, or `unavailable: <why>` when the last launch
+    /// found no usable user namespaces (apps then run unsandboxed).
+    pub fn sandbox_status(&self) -> PathBuf {
+        self.root.join("data/system/sandbox_status")
     }
 
     pub fn packages_list(&self) -> PathBuf {

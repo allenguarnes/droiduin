@@ -5,10 +5,16 @@ import java.io.File;
 /**
  * Android's storage layout inside the Droiduin prefix: {@code /data} is the prefix's
  * {@code data/}, {@code /system} its {@code system/}, and the primary external storage
- * ({@code /sdcard}, {@code /storage/emulated/0}) is {@code data/media/0/}, shared by the
- * prefix's apps as on Android. Nothing maps to the user's home directory. External storage is
- * always mounted, emulated and not removable, and every app manages it (no storage
- * permissions are enforced).
+ * ({@code /sdcard}, {@code /storage/emulated/0}) is {@code data/media/0/}. External storage is
+ * always mounted, emulated and not removable.
+ *
+ * <p>What {@code data/media/0} holds follows the app's storage permission, set up at launch by
+ * {@code droiduin run}: with Allow, the shared storage with the user's folders (Download,
+ * Pictures, ...) mapped in; otherwise storage of the app's own. Inside the sandbox the mounts
+ * do this, so Java and native code see the same files. Without it (no user namespaces) the
+ * launcher passes {@code droiduin.storage} (the directory backing external storage) and
+ * {@code droiduin.storage.<Folder>} (a mapped folder), which this class and
+ * {@link #hostPath} follow.
  */
 public class Environment {
     public static String DIRECTORY_ALARMS = "Alarms";
@@ -68,7 +74,8 @@ public class Environment {
     /**
      * The host file for an absolute Android path: {@code /data} is the prefix's data
      * directory, the primary external storage ({@code /storage/emulated/0}, {@code /sdcard})
-     * the prefix's {@code data/media/0} and {@code /system} its system directory. Other paths,
+     * the prefix's {@code data/media/0} (or the folders and storage the launcher's properties
+     * name, see the class docs) and {@code /system} its system directory. Other paths,
      * and paths already inside the prefix, are returned as they are.
      */
     @droiduin.Internal
@@ -87,6 +94,15 @@ public class Environment {
                     default -> getExternalStorageDirectory();
                 };
                 String rest = norm.substring(android.length());
+                if (!android.equals("/data") && !android.equals("/system") && !rest.isEmpty()) {
+                    int slash = rest.indexOf('/', 1);
+                    String folder = slash < 0 ? rest.substring(1) : rest.substring(1, slash);
+                    String mapped = mappedFolder(folder);
+                    if (mapped != null) {
+                        return slash < 0 ? new File(mapped)
+                                : new File(mapped, rest.substring(slash + 1));
+                    }
+                }
                 return rest.isEmpty() ? dir : new File(dir, rest.substring(1));
             }
         }
@@ -104,15 +120,20 @@ public class Environment {
         return new File(data(), "cache");
     }
     public static java.io.File getExternalStorageDirectory() {
-        File dir = new File(data(), "media/0");
+        String storage = System.getProperty("droiduin.storage");
+        File dir = storage != null ? new File(storage) : new File(data(), "media/0");
         dir.mkdirs();
         return dir;
     }
     public static java.io.File getExternalStoragePublicDirectory(String p0) {
-        // TODO(shared storage mapping): when the storage permission is Allow
-        // (droiduin.app.Permissions.STORAGE answered "allow"), map the shared folder to the
-        // user's real one; Allow privately keeps it in the prefix, as both do for now.
-        return new File(getExternalStorageDirectory(), p0);
+        String mapped = mappedFolder(p0);
+        return mapped != null ? new File(mapped) : new File(getExternalStorageDirectory(), p0);
+    }
+
+    /** The host folder a shared folder maps to without the sandbox's mounts, or null. */
+    private static String mappedFolder(String name) {
+        return name == null || name.isEmpty() ? null
+                : System.getProperty("droiduin.storage." + name);
     }
     public static String getExternalStorageState() {
         return MEDIA_MOUNTED;

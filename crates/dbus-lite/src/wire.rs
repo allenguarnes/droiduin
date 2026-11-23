@@ -123,6 +123,7 @@ pub(crate) struct Message {
     pub member: Option<String>,
     pub error_name: Option<String>,
     pub sender: Option<String>,
+    pub destination: Option<String>,
     pub body: Vec<Value>,
 }
 
@@ -136,6 +137,7 @@ pub(crate) struct Header<'a> {
     pub member: Option<&'a str>,
     pub destination: Option<&'a str>,
     pub error_name: Option<&'a str>,
+    pub sender: Option<&'a str>,
     pub reply_serial: Option<u32>,
 }
 
@@ -259,6 +261,7 @@ pub(crate) fn encode(header: &Header, args: &[Arg]) -> Vec<u8> {
     let strings = [
         (PATH, "o", header.path),
         (DESTINATION, "s", header.destination),
+        (SENDER, "s", header.sender),
         (INTERFACE, "s", header.interface),
         (MEMBER, "s", header.member),
         (ERROR_NAME, "s", header.error_name),
@@ -312,6 +315,15 @@ pub(crate) fn message_len(buf: &[u8]) -> io::Result<Option<usize>> {
 
 /// Decodes one complete message.
 pub(crate) fn decode(buf: &[u8]) -> io::Result<Message> {
+    decode_parts(buf, true)
+}
+
+/// Like [`decode`], without the body (left empty): for routing messages it passes on.
+pub(crate) fn decode_header(buf: &[u8]) -> io::Result<Message> {
+    decode_parts(buf, false)
+}
+
+fn decode_parts(buf: &[u8], with_body: bool) -> io::Result<Message> {
     let mut r = Reader {
         buf,
         pos: 0,
@@ -332,6 +344,7 @@ pub(crate) fn decode(buf: &[u8]) -> io::Result<Message> {
         member: None,
         error_name: None,
         sender: None,
+        destination: None,
         body: Vec::new(),
     };
     let mut signature = String::new();
@@ -346,12 +359,16 @@ pub(crate) fn decode(buf: &[u8]) -> io::Result<Message> {
                 (PATH, Value::Str(s)) => msg.path = Some(s.clone()),
                 (INTERFACE, Value::Str(s)) => msg.interface = Some(s.clone()),
                 (SENDER, Value::Str(s)) => msg.sender = Some(s.clone()),
+                (DESTINATION, Value::Str(s)) => msg.destination = Some(s.clone()),
                 (MEMBER, Value::Str(s)) => msg.member = Some(s.clone()),
                 (ERROR_NAME, Value::Str(s)) => msg.error_name = Some(s.clone()),
                 (SIGNATURE, Value::Str(s)) => signature = s.clone(),
                 _ => {}
             }
         }
+    }
+    if !with_body {
+        return Ok(msg);
     }
     r.align(8)?;
     let mut sig = signature.as_bytes();

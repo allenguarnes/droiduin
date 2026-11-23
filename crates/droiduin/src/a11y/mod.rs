@@ -103,7 +103,7 @@ impl Bridge {
 
 /// The accessibility bus address: never looked up through the desktop's session bus under
 /// `DROIDUIN_HOST=none`, and never by starting the bus launcher.
-fn address() -> io::Result<String> {
+pub(crate) fn address() -> io::Result<String> {
     if let Some(address) = env::var("AT_SPI_BUS_ADDRESS")
         .ok()
         .filter(|a| !a.is_empty())

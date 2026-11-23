@@ -7,10 +7,15 @@
 //! stand_in_place = "Paris"
 //! stand_in_location = "48.8566,2.3522"
 //!
+//! [storage]
+//! download = "/home/me/Downloads"
+//! music = "none"
+//!
 //! [app."com.example.maps"]
 //! declared = "location notifications"
 //! location = "allow"
 //! notifications = "deny"
+//! full_access = "true"
 //! ```
 //!
 //! Permissions are handled per [`Group`], AOSP's runtime permission groups
@@ -18,6 +23,9 @@
 //! [`Group::Storage`]. A permission outside every group is a normal one: granted when the
 //! manifest declares it. An app's group holds one [`Grant`] once answered; a missing one is
 //! "not asked", and the first request then gets [`NewRequests`]' answer.
+//!
+//! `[storage]` maps the shared folders ([`crate::storage`]); `full_access` turns an app's
+//! sandbox off (no filesystem hiding, no D-Bus filter) from its next launch.
 //!
 //! The hub and apps both write the file, through [`update`], which holds an exclusive `flock`
 //! on `permissions.toml.lock` for the read-modify-write. Running apps see changes through
@@ -35,6 +43,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::storage::{Folder, Mapping};
 use crate::store::{
     is_bare_key, is_blank_or_comment, parse_entry, parse_string, push_quoted, write_atomic,
 };
@@ -326,6 +335,8 @@ pub struct AppPermissions {
     /// The groups its manifest declares (recorded at install and launch), in [`Group`] order.
     pub declared: Vec<Group>,
     pub grants: BTreeMap<Group, Grant>,
+    /// Runs without the sandbox.
+    pub full_access: bool,
 }
 
 /// The runtime permissions of one prefix.
@@ -333,6 +344,8 @@ pub struct AppPermissions {
 pub struct Permissions {
     pub new_requests: NewRequests,
     pub stand_in: Place,
+    /// Shared folder mappings; a missing folder has the default one.
+    pub folders: BTreeMap<Folder, Mapping>,
     pub apps: BTreeMap<String, AppPermissions>,
 }
 
@@ -360,6 +373,24 @@ impl Permissions {
     /// The stored answer of `package` for `group`; `None` when not asked.
     pub fn grant(&self, package: &str, group: Group) -> Option<Grant> {
         self.apps.get(package)?.grants.get(&group).copied()
+    }
+
+    /// Whether `package` runs without the sandbox.
+    pub fn full_access(&self, package: &str) -> bool {
+        self.apps.get(package).is_some_and(|a| a.full_access)
+    }
+
+    /// Where shared `folder` maps.
+    pub fn folder(&self, folder: Folder) -> Mapping {
+        self.folders.get(&folder).cloned().unwrap_or_default()
+    }
+
+    /// Sets the mapping of `folder` (the default is not stored).
+    pub fn set_folder(&mut self, folder: Folder, mapping: Mapping) {
+        match mapping {
+            Mapping::Default => self.folders.remove(&folder),
+            m => self.folders.insert(folder, m),
+        };
     }
 
     /// Sets (or with `None`, forgets) the answer of `package` for `group`.
@@ -393,6 +424,11 @@ impl Permissions {
                     }
                     _ => {}
                 },
+                Table::Storage => {
+                    if let (Some(f), Some(m)) = (Folder::from_key(&key), Mapping::parse(&value)) {
+                        out.set_folder(f, m);
+                    }
+                }
                 Table::App(package) => {
                     let app = out.apps.entry(package).or_default();
                     if key == "declared" {
@@ -400,6 +436,8 @@ impl Permissions {
                             .into_iter()
                             .filter(|g| value.split_whitespace().any(|k| k == g.key()))
                             .collect();
+                    } else if key == "full_access" {
+                        app.full_access = value == "true";
                     } else if let (Some(g), Some(grant)) =
                         (Group::from_key(&key), Grant::from_key(&value))
                     {
@@ -422,8 +460,18 @@ impl Permissions {
         );
         push_quoted(&mut out, &self.stand_in.name);
         out.push('\n');
+        if !self.folders.is_empty() {
+            out.push_str("\n[storage]\n");
+            for (folder, mapping) in &self.folders {
+                if let Some(v) = mapping.key() {
+                    let _ = write!(out, "{} = ", folder.key());
+                    push_quoted(&mut out, &v);
+                    out.push('\n');
+                }
+            }
+        }
         for (package, app) in &self.apps {
-            if app.declared.is_empty() && app.grants.is_empty() {
+            if app.declared.is_empty() && app.grants.is_empty() && !app.full_access {
                 continue;
             }
             app_header(&mut out, package);
@@ -433,6 +481,9 @@ impl Permissions {
             }
             for (group, grant) in &app.grants {
                 let _ = writeln!(out, "{} = \"{}\"", group.key(), grant.key());
+            }
+            if app.full_access {
+                out.push_str("full_access = \"true\"\n");
             }
         }
         out
@@ -543,50 +594,51 @@ fn read(path: &Path) -> io::Result<String> {
     }
 }
 
+#[derive(Clone)]
 enum Table {
     Default,
+    Storage,
     App(String),
 }
 
 /// `[default]` and `[app."<package>"]` entries; other tables and bad lines are skipped.
 fn entries(text: &str) -> Vec<(Table, String, String)> {
     let mut out = Vec::new();
-    let mut table: Option<String> = None;
-    let mut is_default = false;
+    let mut table: Option<Table> = None;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         if let Some(rest) = line.strip_prefix('[') {
-            (table, is_default) = (None, false);
+            table = None;
             if let Some(name) = rest.strip_suffix(']').or_else(|| {
                 rest.split_once(']')
                     .filter(|(_, t)| is_blank_or_comment(t))
                     .map(|(n, _)| n)
             }) {
-                let name = name.trim();
-                if name == "default" {
-                    is_default = true;
-                } else if let Some(pkg) = name.strip_prefix("app.") {
-                    table = if pkg.starts_with('"') {
-                        parse_string(pkg)
-                            .filter(|(_, tail)| tail.trim().is_empty())
-                            .map(|(p, _)| p)
-                    } else {
-                        is_bare_key(pkg).then(|| pkg.to_owned())
-                    };
-                }
+                table = match name.trim() {
+                    "default" => Some(Table::Default),
+                    "storage" => Some(Table::Storage),
+                    name => name.strip_prefix("app.").and_then(|pkg| {
+                        if pkg.starts_with('"') {
+                            parse_string(pkg)
+                                .filter(|(_, tail)| tail.trim().is_empty())
+                                .map(|(p, _)| p)
+                        } else {
+                            is_bare_key(pkg).then(|| pkg.to_owned())
+                        }
+                        .map(Table::App)
+                    }),
+                };
             }
             continue;
         }
         let Some((key, value)) = parse_entry(line) else {
             continue;
         };
-        if is_default {
-            out.push((Table::Default, key, value));
-        } else if let Some(pkg) = &table {
-            out.push((Table::App(pkg.clone()), key, value));
+        if let Some(t) = &table {
+            out.push((t.clone(), key, value));
         }
     }
     out
@@ -624,11 +676,24 @@ mod tests {
             Some(Grant::DenyFixed),
         );
         p.set_grant("org.x", Group::Contacts, Some(Grant::Private));
+        p.apps.entry("org.x".into()).or_default().full_access = true;
+        p.set_folder(
+            Folder::Download,
+            Mapping::Folder("/home/u/Down \"x\"".into()),
+        );
+        p.set_folder(Folder::Music, Mapping::Unmapped);
+        p.set_folder(Folder::Movies, Mapping::Default);
         let text = p.format();
+        assert!(
+            text.contains("[storage]\ndownload = \"/home/u/Down \\\"x\\\"\"\nmusic = \"none\"\n"),
+            "{text}"
+        );
         assert!(text.contains("[app.\"com.example.maps\"]\ndeclared = \"location notifications\"\nlocation = \"allow\"\nnotifications = \"deny_fixed\"\n"), "{text}");
         assert_eq!(Permissions::parse(&text), p);
         assert_eq!(p.grant("org.x", Group::Contacts), Some(Grant::Private));
         assert_eq!(p.grant("org.x", Group::Location), None);
+        assert!(p.full_access("org.x") && !p.full_access("com.example.maps"));
+        assert_eq!(p.folder(Folder::Movies), Mapping::Default);
     }
 
     #[test]

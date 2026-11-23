@@ -1,6 +1,7 @@
 //! The Privacy page: what new permission requests get, the custom location that apps allowed
 //! privately see instead of yours, and each permission with the apps that declare it, as one
-//! card per permission. The answer control ([`grant_choice`]), the row layout
+//! card per permission. The sandbox's parts of the page (status, Storage) live in
+//! `crate::sandbox`. The answer control ([`grant_choice`]), the row layout
 //! ([`permission_row`]) and the recent-access line ([`last_access`]) are shared with the Apps
 //! page.
 
@@ -25,6 +26,7 @@ use crate::{
     paths,
     preferences::{page, section},
     prefs::Prefs,
+    sandbox,
 };
 
 /// The default's options, in order.
@@ -337,6 +339,7 @@ impl Render for PrivacyPage {
         });
 
         page()
+            .children(sandbox::status_note(&self.prefix, cx))
             .child(
                 section(
                     "New permission requests",
@@ -400,6 +403,7 @@ impl Render for PrivacyPage {
                 )
                 .child(v_flex().gap_3().children(groups)),
             )
+            .child(sandbox::storage_section(&self.prefs, cx))
     }
 }
 
