@@ -40,7 +40,7 @@ sh tests/compat/survey.sh org.example.app  # just one
 
 It writes `target/compat/report.md`: whether each app starts and draws, plus a scan of each app's translated code for calls into members that still throw `NotImplemented`. Members that many apps call are the best places to start. To cover a new app, add it to `tests/compat/apps.tsv`.
 
-To find crashes that only happen when you use an app, run the **UI explorer**. It runs each survey app headless, taps every control it can reach, and records each crash with the steps that cause it (about 6 minutes for all apps, 4 at a time):
+To find crashes that only happen when you use an app, run the **UI explorer**. It runs each survey app headless, taps every control it can reach, scrolls each list and scroll view (a touch fling and a mouse wheel) and taps what comes into view, and records each crash with the steps that cause it (about 6 minutes for all apps, 4 at a time):
 
 ```sh
 sh tests/compat/explore.sh                             # every app; report in target/compat/explore/report.md
