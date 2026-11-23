@@ -289,13 +289,13 @@ impl AppsPage {
     }
 }
 
-/// Starts `droiduin run <package>` in its own process group, so it outlives the hub. A
+/// Starts `droiduin run --log <package>` (its output goes to the prefix's log/) in its own process group, so it outlives the hub. A
 /// thread reaps it.
 fn launch_detached(package: &str) {
     use std::os::unix::process::CommandExt as _;
     eprintln!("hub: launch {package}");
     let child = Command::new(paths::droiduin())
-        .args(["run", package])
+        .args(["run", "--log", package])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

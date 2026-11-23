@@ -6,6 +6,9 @@
 //! `droiduin-webview` (the WebView helper, which the runtime finds next to `droiduin`) goes
 //! to `bin/droiduin-webview`.
 //!
+//! Installed apps' desktop entries are then rewritten by the installed binary
+//! (`desktop-entry`), so they pick up this version's launch options.
+//!
 //! The framework comes from `--framework <dir>`, else `../framework` beside this binary
 //! (`target/framework` for a cargo build). Every file is written under a temporary name and
 //! renamed, so running setup again replaces an install in place.
@@ -13,9 +16,10 @@
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
+    process::Command,
 };
 
-use prefix::Prefix;
+use prefix::{Prefix, packages};
 
 use crate::{Result, USAGE, desktop};
 
@@ -80,6 +84,19 @@ pub fn run(args: &[String]) -> Result<()> {
 
     for path in &installed {
         println!("Installed {}", path.display());
+    }
+    // The installed binary writes them, so they launch it (`entry_text` uses its own path).
+    let droiduin = bin.join("droiduin");
+    for package in packages::read(&prefix.packages_list()).unwrap_or_default() {
+        let updated = Command::new(&droiduin)
+            .args(["desktop-entry", &package.name])
+            .status();
+        if !matches!(updated, Ok(s) if s.success()) {
+            eprintln!(
+                "droiduin: the desktop entry of {} was not updated",
+                package.name
+            );
+        }
     }
     let on_path = env::var_os("PATH").is_some_and(|p| env::split_paths(&p).any(|d| d == bin));
     if !on_path {

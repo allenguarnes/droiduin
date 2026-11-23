@@ -163,7 +163,7 @@ want="[Desktop Entry]
 Type=Application
 Version=1.5
 Name=Calculator
-Exec=env DROIDUIN_ROOT=$DROIDUIN_ROOT $droiduin run com.example.calc
+Exec=env DROIDUIN_ROOT=$DROIDUIN_ROOT $droiduin run --log com.example.calc
 Icon=droiduin-com.example.calc
 StartupWMClass=droiduin-com.example.calc
 Terminal=false"
@@ -222,6 +222,16 @@ wait_base "$fw/framework.jar"
 expect_gone "$base"
 [ "$(find "$cache" -name '*.jsa' | wc -l)" = 1 ] || fail "base archives: $(ls "$cache")"
 run_calc 'app on framework base'
+
+# --log: the output goes to log/<pkg>.log (nothing on stderr), the run before to .log.1.
+applog=$DROIDUIN_ROOT/log/com.example.calc.log
+for i in 1 2; do
+    out=$("$droiduin" run --log --framework "$fw" -J-Ddroiduin.headless=1 \
+        "-J-Ddroiduin.snapshot=$work/calc.png" com.example.calc 2>&1) || fail "run --log: $out"
+    [ -z "$out" ] || fail "run --log printed: $out"
+done
+grep -q '^I/droiduin: com.example.calc log, started' "$applog" || fail "log: $(cat "$applog")"
+grep -q '^I/droiduin: JVM start' "$applog.1" || fail "previous log: $(cat "$applog.1")"
 
 # Reinstall the same APK: data kept, translation and CDS archive still current.
 echo kept > "$DROIDUIN_ROOT/data/data/com.example.calc/marker"
@@ -346,7 +356,7 @@ echo "$out" | grep -qx 'Opens text/plain x-scheme-handler/myscheme' || fail "han
 echo "$out" | grep -q '^Not registered for https image/\* (web links stay with the browser' ||
     fail "skipped handlers: $out"
 ientry=$XDG_DATA_HOME/applications/droiduin-com.example.intents.desktop
-irun="env DROIDUIN_ROOT=$DROIDUIN_ROOT $droiduin run com.example.intents"
+irun="env DROIDUIN_ROOT=$DROIDUIN_ROOT $droiduin run --log com.example.intents"
 want="[Desktop Entry]
 Type=Application
 Version=1.5

@@ -10,6 +10,11 @@
 //! process: when it already runs, its intent is handed to that process and this one exits
 //! before anything else starts.
 //!
+//! `--log` (desktop entries and the hub launch apps with it) sends the process's stdout and
+//! stderr, Java, Rust and native code alike, to `log/<pkg>.log` in the prefix, keeping the run
+//! before as `.log.1`, so a crash leaves a trace. Only the app process does: a run that hands
+//! its intent to a running one leaves that process's log alone.
+//!
 //! Class data sharing: see `cds`.
 //!
 //! The settings (`live_settings`) resolve on their own thread while the VM starts; the
@@ -85,6 +90,10 @@ pub fn run(args: &[String]) -> Result<()> {
     let launched = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
+    let (log, args) = match args {
+        [flag, rest @ ..] if flag == "--log" => (true, rest),
+        _ => (false, args),
+    };
     let (vm_args, rest) = VmArgs::parse(args)?;
     let [target, intent_opts @ ..] = rest else {
         return Err(USAGE.into());
@@ -107,6 +116,17 @@ pub fn run(args: &[String]) -> Result<()> {
             return Ok(());
         }
     };
+    if log {
+        let path = prefix.log_file(&manifest.package);
+        match redirect_output(&path) {
+            Ok(()) => eprintln!(
+                "I/droiduin: {} log, started at {} (Unix time)",
+                manifest.package,
+                launched.as_secs()
+            ),
+            Err(e) => eprintln!("W/droiduin: no log at {}: {e}", path.display()),
+        }
+    }
     let t0 = Instant::now();
     match android_paths(&prefix.root) {
         Ok(()) => eprintln!(
@@ -203,6 +223,23 @@ pub fn run(args: &[String]) -> Result<()> {
 }
 
 /// The APK `target` names: an installed package's `base.apk`, else a path to an APK.
+/// Points stdout and stderr at a new `path`, after renaming the previous log to `.log.1`.
+fn redirect_output(path: &Path) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let _ = fs::rename(path, path.with_extension("log.1"));
+    let file = fs::File::create(path)?;
+    for fd in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+        // SAFETY: dup2 of an open descriptor onto a standard stream; `file` is still open.
+        if unsafe { libc::dup2(file.as_raw_fd(), fd) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 fn resolve_target(prefix: &Prefix, target: &str) -> Result<PathBuf> {
     let path = Path::new(target);
     if target.ends_with(".apk") || path.is_file() || !manifest::is_valid_package(target) {

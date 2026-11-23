@@ -34,7 +34,7 @@ const USAGE: &str = "usage:
   droiduin exec [--vm <libjvm.so>] [-J<vm-option>]... <main-class> [args...]
   droiduin install [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <app.apk>
   droiduin list
-  droiduin run [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <package|app.apk>
+  droiduin run [--log] [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <package|app.apk>
       [--action <A>] [--data <uri|path>] [--type <mime>] [--component <class>]
       [--extra|--ei|--el|--ez <key>=<value>]... [--view <uri|path>] [--shortcut <id>]
   droiduin setup [--framework <dir>]
@@ -43,7 +43,8 @@ const USAGE: &str = "usage:
 
 run starts the app with that intent (an action without a dot is android.intent.action.<A>;
 --view is --action VIEW --data; --ei/--el/--ez are int/long/boolean extras), or hands it to
-the app's running process; with no intent, a running app's window is raised.
+the app's running process; with no intent, a running app's window is raised. --log writes
+the app's output to log/<package>.log in the prefix instead (the previous run's: .log.1).
 
 The prefix is $DROIDUIN_ROOT (default ~/.droiduin); desktop entries and icons go to
 $XDG_DATA_HOME (default ~/.local/share).

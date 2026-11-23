@@ -141,6 +141,8 @@ Or open **Droiduin Hub** from your app menu to install apps (double-click an `.a
 
 Everything Droiduin stores lives in `~/.droiduin`, apart from the menu entries and icons it adds to `~/.local/share`.
 
+If an app misbehaves or closes, its output is in `~/.droiduin/log/<package>.log` (the run before that in `<package>.log.1`). Attach it when you report a problem.
+
 ## Contributing
 
 Droiduin is open to contributions, and the easiest place to start is an app you want to run. [CONTRIBUTING.md](CONTRIBUTING.md) covers where to start, the code layout and how to test changes.

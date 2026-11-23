@@ -17,7 +17,7 @@ DROIDUIN_ROOT=$PWD/target/dev XDG_DATA_HOME=$PWD/target/dev/xdg \
   target/release/droiduin run --framework target/framework path/to/app.apk
 ```
 
-App logs go to stderr in logcat style (`I/Tag: message`), Java exceptions included.
+App logs go to stderr in logcat style (`I/Tag: message`), Java exceptions included. Apps started from the app menu or the Hub run with `run --log`, which writes the same output to `~/.droiduin/log/<package>.log` instead (the run before: `.log.1`).
 
 ## Where to start
 

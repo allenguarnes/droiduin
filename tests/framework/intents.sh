@@ -104,7 +104,7 @@ until [ "$(actions)" = 'compose;new-20note;dyn1;dyn2;' ]; do
     [ $i -le 100 ] || fail "dynamic actions not in the entry: $(cat "$entry")"
     sleep 0.1
 done
-grep -qx "Exec=env DROIDUIN_ROOT=$DROIDUIN_ROOT $droiduin run $pkg --shortcut dyn1" "$entry" ||
+grep -qx "Exec=env DROIDUIN_ROOT=$DROIDUIN_ROOT $droiduin run --log $pkg --shortcut dyn1" "$entry" ||
     fail "dyn1 action: $(cat "$entry")"
 grep -qx 'Name=Dynamic two' "$entry" || fail "dyn2 label: $(cat "$entry")"
 if command -v desktop-file-validate > /dev/null; then

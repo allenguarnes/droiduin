@@ -137,7 +137,7 @@ fn entry_text(
 ) -> Result<String> {
     let package = &manifest.package;
     let mut exec = desktop::launcher(&env::current_exe()?)?;
-    exec.extend(["run".to_owned(), package.clone()]);
+    exec.extend(["run".to_owned(), "--log".to_owned(), package.clone()]);
     let found = shortcuts::all(base, manifest, &prefix.data_dir(package));
     let found = found.unwrap_or_else(|e| {
         eprintln!("W/droiduin: {package}: no shortcuts: {e}");

@@ -9,6 +9,7 @@
 //! data/data/<pkg>/       the app's own files
 //! data/dalvik-cache/     the shared framework CDS archive and its class list (see droiduin `run`)
 //! data/system/packages.list   installed packages (see `packages`)
+//! log/<pkg>.log          output of the app's last run started with `run --log`; the run before: .log.1
 //! ```
 
 pub mod components;
@@ -88,6 +89,11 @@ impl Prefix {
     /// `data/data/<pkg>`: the app's own files.
     pub fn data_dir(&self, package: &str) -> PathBuf {
         self.root.join("data/data").join(package)
+    }
+
+    /// Where `run --log` writes the app's output.
+    pub fn log_file(&self, package: &str) -> PathBuf {
+        self.root.join("log").join(format!("{package}.log"))
     }
 
     /// `data/dalvik-cache`: archives shared by all apps (the framework CDS base archive).
