@@ -28,7 +28,13 @@ import java.util.List;
  * <li>{@code kept}: no picker; list a kept tree with DocumentFile ({@code release=1}: then
  * release it);
  * <li>{@code released}: the kept grants, and listing the {@code tree} URI.
+ * <li>{@code initial}: {@code OPEN_DOCUMENT} with the {@code initial} URI as
+ * {@code EXTRA_INITIAL_URI}, cancelled (the test checks where the chooser opened);
+ * <li>{@code legacy}: list the {@code tree} URI (an id of the earlier form) and read
+ * {@code sub/renamed.txt} in it.
  * </ul>
+ * Each tree's display path is computed as UniFile's {@code getFilePath} does (Mihon shows it
+ * for its storage folder; see {@link #filePath}).
  */
 public class MainActivity extends Activity {
     static final String TAG = "Documents";
@@ -57,6 +63,15 @@ public class MainActivity extends Activity {
             case "cancel":
                 pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
                 break;
+            case "initial":
+                pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").putExtra(
+                        DocumentsContract.EXTRA_INITIAL_URI,
+                        Uri.parse(getIntent().getStringExtra("initial")));
+                break;
+            case "legacy":
+                legacy();
+                finish();
+                return;
             case "kept":
                 kept();
                 finish();
@@ -127,6 +142,7 @@ public class MainActivity extends Activity {
         DocumentFile root = DocumentFile.fromTreeUri(this, tree);
         Log.d(TAG, "tree root dir=" + root.isDirectory() + " canWrite=" + root.canWrite()
                 + " list=" + names(root));
+        Log.d(TAG, "tree name=" + root.getName() + " path=" + filePath(root.getUri()));
         DocumentFile sub = root.createDirectory("sub");
         DocumentFile note = sub.createFile("text/plain", "note");
         write(note.getUri(), "hello");
@@ -145,7 +161,7 @@ public class MainActivity extends Activity {
         Log.d(TAG, "tree outside parent="
                 + refused(DocumentsContract.buildDocumentUriUsingTree(tree, parent))
                 + " secret=" + refused(DocumentsContract.buildDocumentUri(tree.getAuthority(),
-                        "host:" + secret.substring(1)))
+                        ":" + secret.substring(1)))
                 + " dotdot=" + refused(DocumentsContract.buildDocumentUriUsingTree(tree,
                         treeId + "/../secret.txt"))
                 + " link=" + refused(DocumentsContract.buildDocumentUriUsingTree(tree,
@@ -182,6 +198,43 @@ public class MainActivity extends Activity {
         Log.d(TAG, "released n=" + getContentResolver().getPersistedUriPermissions().size()
                 + " list=" + refused(DocumentsContract.buildChildDocumentsUriUsingTree(tree,
                         DocumentsContract.getTreeDocumentId(tree))));
+    }
+
+    private void legacy() {
+        Uri tree = Uri.parse(getIntent().getStringExtra("tree"));
+        DocumentFile root = DocumentFile.fromTreeUri(this, tree);
+        DocumentFile sub = root.findFile("sub");
+        String text;
+        try {
+            text = read(sub.findFile("renamed.txt").getUri());
+        } catch (Exception e) {
+            text = e.toString();
+        }
+        Log.d(TAG, "legacy name=" + root.getName() + " list=" + names(root) + " text=" + text);
+    }
+
+    /**
+     * The file path of an ExternalStorageProvider document, as UniFile
+     * ({@code DocumentsContractApi19.getFilePath}) and many apps copying it compute it: the id
+     * is {@code <volume>:<path>}; {@code primary} is the external storage directory, another
+     * volume is found by name in the external cache dirs' paths; else null.
+     */
+    private String filePath(Uri uri) {
+        String[] split = DocumentsContract.getDocumentId(uri).split(":");
+        String type = split[0];
+        String path = split[1];
+        if ("primary".equalsIgnoreCase(type)) {
+            return android.os.Environment.getExternalStorageDirectory() + "/" + path;
+        }
+        String volume = null;
+        for (java.io.File dir : getExternalCacheDirs()) {
+            String p = dir.getPath();
+            int i = p.indexOf(type);
+            if (i >= 0) {
+                volume = p.substring(0, i + type.length());
+            }
+        }
+        return volume != null ? volume + "/" + path : null;
     }
 
     /** "refused" when querying and opening {@code uri} both fail, else what worked. */

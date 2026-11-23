@@ -233,9 +233,12 @@ final class HostDocumentsProvider extends DocumentsProvider {
     @Override
     public boolean isChildDocument(String parentDocumentId, String documentId) {
         try {
+            // As AOSP's FileSystemProvider: a document counts as its own child (an id of the
+            // earlier form and its current one name the same document).
             String parent = HostDocuments.hostPath(parentDocumentId);
             String child = HostDocuments.hostPath(documentId);
-            return child.startsWith(parent.equals("/") ? "/" : parent + "/");
+            return child.equals(parent)
+                    || child.startsWith(parent.equals("/") ? "/" : parent + "/");
         } catch (FileNotFoundException e) {
             return false;
         }

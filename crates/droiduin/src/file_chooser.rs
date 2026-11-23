@@ -4,6 +4,9 @@
 //! unsandboxed app; in the sandbox the host process does (`sandbox::host`), since the app
 //! never reaches the desktop's bus.
 //!
+//! The chooser opens in a folder the app can already see ([`start_folder`]); the user may
+//! still go anywhere.
+//!
 //! The portal runs on the session bus, or on the bus `DROIDUIN_PORTAL_BUS` names (tests run a
 //! fake one on a private bus); under `DROIDUIN_HOST=none` only on the latter.
 //!
@@ -14,11 +17,12 @@ use std::{
     env, fs,
     io::{self, ErrorKind},
     os::{fd::AsRawFd as _, unix::ffi::OsStrExt as _},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU32, Ordering},
 };
 
 use dbus_lite::{Arg, Connection, Value};
+use settings::DocumentGrant;
 
 const DESTINATION: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -63,6 +67,78 @@ pub(crate) struct Request {
     pub name: String,
     /// MIME types the files may have; none (or `*/*`) for any.
     pub mime_types: Vec<String>,
+    /// The folder the dialog opens in; the desktop's choice when `None`.
+    pub current_folder: Option<PathBuf>,
+}
+
+/// Where the chooser opens for `kind` and `mime_types`, the first of these that is a folder:
+/// 1. `initial` (the intent's `EXTRA_INITIAL_URI`), which the caller checked the app holds a
+///    grant for, or a file's folder;
+/// 2. the latest of the app's `kept` grants, or a file's folder;
+/// 3. what the app sees as shared storage (`shared`: its host folder, and the host folders
+///    mapped over its shared folders); to open or save files, the mapped `Documents` or
+///    `Download` when every MIME type suggests the same one.
+pub(crate) fn start_folder(
+    kind: Kind,
+    mime_types: &[String],
+    initial: Option<&Path>,
+    kept: &[DocumentGrant],
+    shared: &(PathBuf, Vec<(&'static str, PathBuf)>),
+) -> Option<PathBuf> {
+    let folder = |p: &Path| match p.is_dir() {
+        true => Some(p.to_owned()),
+        false => p.parent().filter(|d| d.is_dir()).map(Path::to_owned),
+    };
+    let latest = kept.iter().max_by_key(|g| g.time_ms);
+    let suggested = match kind {
+        Kind::Tree => None,
+        Kind::Open | Kind::Save => suggested_folder(mime_types),
+    }
+    .and_then(|name| shared.1.iter().find(|(n, _)| *n == name))
+    .map(|(_, path)| path.as_path());
+    initial
+        .and_then(folder)
+        .or_else(|| latest.and_then(|g| folder(&g.path)))
+        .or_else(|| suggested.filter(|p| p.is_dir()).map(Path::to_owned))
+        .or_else(|| Some(shared.0.clone()).filter(|p| p.is_dir()))
+}
+
+/// `path` with symbolic links resolved, when one of `grants` covers it there: what an app may
+/// name as the chooser's start (`initial` of [`start_folder`]).
+pub(crate) fn granted<'a>(
+    path: &Path,
+    mut grants: impl Iterator<Item = &'a DocumentGrant>,
+) -> Option<PathBuf> {
+    let path = fs::canonicalize(path).ok()?;
+    grants
+        .any(|g| {
+            fs::canonicalize(&g.path)
+                .is_ok_and(|root| path == root || (g.tree && path.starts_with(&root)))
+        })
+        .then_some(path)
+}
+
+/// The shared folder that files of `mime_types` usually go in: `Documents` for documents,
+/// `Download` for other `application/` types; `None` for anything else, or a mix.
+fn suggested_folder(mime_types: &[String]) -> Option<&'static str> {
+    let mut wanted = None;
+    for m in mime_types.iter().filter(|m| !m.is_empty() && *m != "*/*") {
+        let document = m.starts_with("text/")
+            || m.starts_with("application/vnd.oasis.opendocument")
+            || m.starts_with("application/vnd.openxmlformats-officedocument")
+            || m.starts_with("application/vnd.ms-")
+            || ["application/pdf", "application/rtf", "application/msword"].contains(&m.as_str());
+        let name = match document {
+            true => "Documents",
+            false if m.starts_with("application/") => "Download",
+            false => return None,
+        };
+        if wanted.is_some_and(|w| w != name) {
+            return None;
+        }
+        wanted = Some(name);
+    }
+    wanted
 }
 
 /// Shows the dialog and waits for the user. The chosen paths, absolute and existing (a file
@@ -100,6 +176,15 @@ pub(crate) fn choose(request: &Request) -> io::Result<Vec<PathBuf>> {
         ("handle_token", Arg::Str(&token)),
         ("modal", Arg::Bool(true)),
     ];
+    // A NUL-terminated byte array.
+    let folder = request.current_folder.as_ref().map(|f| {
+        let mut bytes = f.as_os_str().as_bytes().to_vec();
+        bytes.push(0);
+        bytes
+    });
+    if let Some(folder) = &folder {
+        options.push(("current_folder", Arg::Bytes(folder)));
+    }
     if !filter_args.is_empty() {
         // A list of the types too, so one choice shows every allowed file.
         let all: Vec<Arg> = filters
@@ -271,7 +356,8 @@ fn file_path(uri: &str) -> Option<PathBuf> {
         }
     }
     let path = PathBuf::from(std::ffi::OsStr::from_bytes(&bytes));
-    (path.is_absolute() && !bytes.contains(&0)).then_some(path)
+    // Without a trailing slash or `.` segments: the same folder always has the same path.
+    (path.is_absolute() && !bytes.contains(&0)).then(|| path.components().collect())
 }
 
 #[cfg(test)]
@@ -292,5 +378,102 @@ mod tests {
         assert_eq!(file_path("https://example.com/x"), None);
         assert_eq!(file_path("file:///a%00b"), None);
         assert_eq!(file_path("file:///a%2"), None);
+        assert_eq!(
+            file_path("file:///home/u/Manga/./"),
+            Some(PathBuf::from("/home/u/Manga"))
+        );
+        assert_eq!(
+            file_path("file:///home/u/Manga/")
+                .unwrap()
+                .display()
+                .to_string(),
+            "/home/u/Manga"
+        );
+    }
+
+    #[test]
+    fn start_folder_order() {
+        let t = std::env::temp_dir().join(format!("droiduin-chooser-{}", std::process::id()));
+        let dir = |p: &str| {
+            let d = t.join(p);
+            fs::create_dir_all(&d).unwrap();
+            d
+        };
+        let (shared, docs, down, kept_dir, picked) = (
+            dir("sdcard"),
+            dir("Documents"),
+            dir("Downloads"),
+            dir("Manga"),
+            dir("Picked/sub"),
+        );
+        fs::write(picked.join("a.txt"), "").unwrap();
+        let storage = (
+            shared.clone(),
+            vec![("Documents", docs.clone()), ("Download", down.clone())],
+        );
+        let grant = |path: &Path, time_ms| DocumentGrant {
+            path: path.to_owned(),
+            tree: true,
+            write: true,
+            time_ms,
+        };
+        let kept = [grant(&shared, 1), grant(&kept_dir, 2)];
+        let m = |types: &[&str]| types.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let start = |kind, types: &[&str], initial: Option<&Path>, kept: &[DocumentGrant]| {
+            start_folder(kind, &m(types), initial, kept, &storage)
+        };
+        // The initial URI's folder, or a file's folder.
+        assert_eq!(
+            start(Kind::Open, &[], Some(&picked), &kept),
+            Some(picked.clone())
+        );
+        assert_eq!(
+            start(Kind::Open, &[], Some(&picked.join("a.txt")), &kept),
+            Some(picked.clone())
+        );
+        // The latest kept grant.
+        assert_eq!(start(Kind::Tree, &[], None, &kept), Some(kept_dir.clone()));
+        assert_eq!(
+            start(Kind::Tree, &[], Some(&t.join("gone/x")), &kept),
+            Some(kept_dir.clone())
+        );
+        // Shared storage, or the folder the MIME types suggest.
+        assert_eq!(
+            start(Kind::Tree, &["text/plain"], None, &[]),
+            Some(shared.clone())
+        );
+        assert_eq!(
+            start(Kind::Save, &["application/pdf"], None, &[]),
+            Some(docs.clone())
+        );
+        assert_eq!(start(Kind::Open, &["text/plain"], None, &[]), Some(docs));
+        assert_eq!(
+            start(Kind::Save, &["application/zip"], None, &[]),
+            Some(down)
+        );
+        assert_eq!(
+            start(Kind::Open, &["text/plain", "application/zip"], None, &[]),
+            Some(shared.clone())
+        );
+        assert_eq!(start(Kind::Open, &["image/png"], None, &[]), Some(shared));
+        let unmapped = (t.join("sdcard"), Vec::new());
+        assert_eq!(
+            start_folder(Kind::Save, &m(&["application/pdf"]), None, &[], &unmapped),
+            Some(t.join("sdcard"))
+        );
+        assert_eq!(
+            start_folder(Kind::Open, &[], None, &[], &(t.join("none"), Vec::new())),
+            None
+        );
+
+        // Only what a grant covers, after links.
+        std::os::unix::fs::symlink(t.join("Documents"), kept_dir.join("out")).unwrap();
+        assert_eq!(
+            granted(&kept_dir.join("."), kept.iter()),
+            Some(kept_dir.clone())
+        );
+        assert_eq!(granted(&kept_dir.join("out"), kept[1..].iter()), None);
+        assert_eq!(granted(&kept_dir.join(".."), kept[1..].iter()), None);
+        fs::remove_dir_all(&t).unwrap();
     }
 }

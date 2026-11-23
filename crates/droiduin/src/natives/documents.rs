@@ -48,8 +48,8 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         &[
             method(
                 "nativePick",
-                "(Ljava/lang/String;ZZLjava/lang/String;Ljava/lang/String;[Ljava/lang/String;)\
-                 [Ljava/lang/String;",
+                "(Ljava/lang/String;ZZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;\
+                 [Ljava/lang/String;)[Ljava/lang/String;",
                 pick as *mut _,
             ),
             method("nativeKept", "()[Ljava/lang/String;", kept as *mut _),
@@ -97,9 +97,11 @@ fn string_array(env: &mut JNIEnv, values: &[String]) -> jobjectArray {
     result.unwrap_or(ptr::null_mut())
 }
 
-/// `nativePick(kind, multiple, write, title, name, mimeTypes)`: shows the file chooser and
-/// waits for the user (call it off the main thread). Each pick's host path and the path the
-/// app reaches it at; empty when cancelled; null when no chooser could be shown.
+/// `nativePick(kind, multiple, write, title, name, initial, mimeTypes)`: shows the file
+/// chooser and waits for the user (call it off the main thread). `initial` is a host path the
+/// app holds a grant for, to open in (empty for none; checked again by the sandbox's host
+/// process). Each pick's host path and the path the app reaches it at; empty when cancelled;
+/// null when no chooser could be shown.
 extern "system" fn pick(
     mut env: JNIEnv,
     _: JClass,
@@ -108,11 +110,13 @@ extern "system" fn pick(
     write: jboolean,
     title: JString,
     name: JString,
+    initial: JString,
     mime_types: JObjectArray,
 ) -> jobjectArray {
     let kind = string(&mut env, &kind);
     let title = string(&mut env, &title);
     let name = string(&mut env, &name);
+    let initial = string(&mut env, &initial);
     let mime_types = strings(&mut env, &mime_types);
     let multiple = multiple != 0;
     let write = write != 0;
@@ -124,6 +128,7 @@ extern "system" fn pick(
             if write { "write" } else { "read" },
             &title,
             &name,
+            &initial,
         ];
         request.extend(mime_types.iter().map(String::as_str));
         sandbox::request_values(&request, true)
@@ -131,12 +136,14 @@ extern "system" fn pick(
         file_chooser::Kind::from_key(&kind)
             .ok_or_else(|| std::io::Error::other("unknown file chooser kind"))
             .and_then(|kind| {
+                let current_folder = start_folder(kind, &mime_types, &initial);
                 file_chooser::choose(&file_chooser::Request {
                     kind,
                     multiple,
                     title,
                     name,
                     mime_types,
+                    current_folder,
                 })
             })
             .map(|paths| {
@@ -153,6 +160,21 @@ extern "system" fn pick(
             ptr::null_mut()
         }
     }
+}
+
+/// Where the chooser opens for an app outside the sandbox, which checked `initial` itself.
+fn start_folder(kind: file_chooser::Kind, mime_types: &[String], initial: &str) -> Option<PathBuf> {
+    let package = live_settings::package()?;
+    let prefix = prefix::Prefix::from_env().ok()?;
+    live_settings::with(|s| {
+        file_chooser::start_folder(
+            kind,
+            mime_types,
+            Some(Path::new(initial)).filter(|p| p.is_absolute()),
+            s.permissions.documents(package),
+            &sandbox::shared_storage(&prefix.root, package, &s.permissions),
+        )
+    })?
 }
 
 /// Where the app reaches kept `path`: as it is outside the sandbox, where `run` bound it
