@@ -555,6 +555,48 @@ public class MainActivity extends Activity {
                 + " recognition=" + android.speech.SpeechRecognizer.isRecognitionAvailable(this));
         Log.d(TAG, "packages label=" + getPackageManager().getApplicationLabel(
                 getApplicationInfo()) + " instant=" + getPackageManager().isInstantApp());
+        // Package visibility: an app sees itself; sideloaded, it has no installer; the
+        // framework package's context has the system resources; others don't exist.
+        android.content.pm.PackageManager pm = getPackageManager();
+        String installer;
+        try {
+            installer = String.valueOf(pm.getInstallerPackageName(getPackageName()));
+        } catch (IllegalArgumentException e) {
+            installer = "IllegalArgument";
+        }
+        String frameworkOk = "?";
+        String other;
+        try {
+            android.content.Context system = createPackageContext("android", 0);
+            frameworkOk = system.getPackageName() + ","
+                    + system.getResources().getString(android.R.string.ok);
+            createPackageContext("com.google.android.webview", 0);
+            other = "found";
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            other = "NameNotFound";
+        }
+        Log.d(TAG, "packages installed=" + pm.getInstalledPackages(0).size() + ","
+                + pm.getInstalledPackages(0).get(0).packageName + " apps="
+                + pm.getInstalledApplications(0).size() + " installer=" + installer
+                + " android=" + frameworkOk + " webview=" + other);
+        // A ParcelFileDescriptor's number, a dup of it, and detaching.
+        try {
+            java.io.File f = new java.io.File(getCacheDir(), "pfd");
+            f.createNewFile();
+            android.os.ParcelFileDescriptor p = android.os.ParcelFileDescriptor.open(f,
+                    android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+            android.os.ParcelFileDescriptor copy = android.os.ParcelFileDescriptor.fromFd(
+                    p.getFd());
+            boolean distinct = p.getFd() >= 0 && copy.getFd() >= 0 && copy.getFd() != p.getFd();
+            int detached = copy.detachFd();
+            copy.close(); // detached: leaves the descriptor open
+            boolean stillOpen = android.os.ParcelFileDescriptor.adoptFd(detached)
+                    .getFileDescriptor().valid();
+            p.close();
+            Log.d(TAG, "pfd distinct=" + distinct + " detachedOpen=" + stillOpen);
+        } catch (java.io.IOException e) {
+            Log.d(TAG, "pfd " + e);
+        }
         tts.shutdown();
     }
 

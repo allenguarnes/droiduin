@@ -394,7 +394,31 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.Context createPackageContext(String p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException {
-        throw new droiduin.NotImplemented("android.content.Context#createPackageContext(java.lang.String,int)");
+        // Only this app's own package exists in its process; AOSP answers NameNotFoundException
+        // for a package that isn't installed (apps probe WebView providers this way).
+        if (getPackageName().equals(p0)) {
+            return this;
+        }
+        if ("android".equals(p0)) {
+            // The framework package: its resources are the system ones.
+            return new android.content.ContextWrapper(this) {
+                @Override
+                public String getPackageName() {
+                    return "android";
+                }
+
+                @Override
+                public android.content.res.Resources getResources() {
+                    return android.content.res.Resources.getSystem();
+                }
+
+                @Override
+                public android.content.res.AssetManager getAssets() {
+                    return android.content.res.Resources.getSystem().getAssets();
+                }
+            };
+        }
+        throw new android.content.pm.PackageManager.NameNotFoundException(p0);
     }
 
     @Override

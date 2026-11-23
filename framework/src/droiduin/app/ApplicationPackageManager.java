@@ -457,17 +457,27 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public java.util.List<android.content.pm.ApplicationInfo> getInstalledApplications(int p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getInstalledApplications(int)");
+        // Package visibility (Android 11+): an app sees itself; other apps are separate here.
+        return new java.util.ArrayList<>(java.util.List.of(app()));
     }
 
     @Override
     public java.util.List<android.content.pm.PackageInfo> getInstalledPackages(int p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getInstalledPackages(int)");
+        // Package visibility (Android 11+): an app sees itself; other apps are separate here.
+        try {
+            return new java.util.ArrayList<>(java.util.List.of(getPackageInfo(mPackageName, p0)));
+        } catch (NameNotFoundException e) {
+            return new java.util.ArrayList<>();
+        }
     }
 
     @Override
     public String getInstallerPackageName(String p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getInstallerPackageName(java.lang.String)");
+        // AOSP answers null for an app nobody installed through a store (adb, sideloading).
+        if (!mPackageName.equals(p0)) {
+            throw new IllegalArgumentException("Unknown package: " + p0);
+        }
+        return null;
     }
 
     @Override

@@ -107,6 +107,8 @@ D/System: os pid=true uid=true tid=true page=4096 cpus=true uname=Linux,x86_64,t
 D/System: os socketpair valid=true,true read=hi bad=EAFNOSUPPORT
 D/System: tts init=-1 lang=-2 set=-2 speak=-1 voices=null rate=0 engines=0 speaking=false recognition=false
 D/System: packages label=System instant=false
+D/System: packages installed=1,com.example.system apps=1 installer=null android=android,OK webview=NameNotFound
+D/System: pfd distinct=true detachedOpen=true
 D/System: sync master=true auto=false active=false current=0 badExtra=IllegalArgument wallpaper same=true colors=null supported=false
 D/System: widgetHost ids=1,true bound=false providers=1 provider=true min=110x40 period=1800000 resize=3 category=1 configure=.MainActivity label=Widget view=2,true,0 padding=8 forPackage=0 afterDelete=0
 D/System: widgetPreview set=true both=true listed=3 afterRemove=true empty=0

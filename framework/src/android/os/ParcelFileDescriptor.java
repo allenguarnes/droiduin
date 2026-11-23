@@ -21,7 +21,10 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         mFile = p0.mFile;
     }
     public static android.os.ParcelFileDescriptor adoptFd(int p0) {
-        throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#adoptFd(int)");
+        java.io.FileDescriptor fd = new java.io.FileDescriptor();
+        nSetFd(fd, p0);
+        // A stream on the descriptor closes it with the ParcelFileDescriptor.
+        return new ParcelFileDescriptor(fd, new java.io.FileInputStream(fd), null);
     }
     public boolean canDetectErrors() {
         return false;
@@ -29,7 +32,7 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
     public void checkError() throws java.io.IOException {
     }
     public void close() throws java.io.IOException {
-        if (mOwner != null) {
+        if (mOwner != null && !mDetached) {
             mOwner.close();
         }
     }
@@ -52,7 +55,9 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         return android.os.Parcelable.CONTENTS_FILE_DESCRIPTOR;
     }
     public int detachFd() {
-        throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#detachFd()");
+        // The caller owns the descriptor now: this object no longer closes it.
+        mDetached = true;
+        return nFd(mFd);
     }
     public static android.os.ParcelFileDescriptor dup(java.io.FileDescriptor p0) throws java.io.IOException {
         return new ParcelFileDescriptor(p0, null, null);
@@ -64,13 +69,17 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#fromDatagramSocket(java.net.DatagramSocket)");
     }
     public static android.os.ParcelFileDescriptor fromFd(int p0) throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#fromFd(int)");
+        int copy = nDup(p0);
+        if (copy < 0) {
+            throw new java.io.IOException("dup(" + p0 + ") failed: errno " + -copy);
+        }
+        return adoptFd(copy);
     }
     public static android.os.ParcelFileDescriptor fromSocket(java.net.Socket p0) {
         throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#fromSocket(java.net.Socket)");
     }
     public int getFd() {
-        throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#getFd()");
+        return nFd(mFd);
     }
     public java.io.FileDescriptor getFileDescriptor() {
         return mFd;
@@ -185,4 +194,14 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         mOwner = owner;
         mFile = file;
     }
+
+    /** Set by {@link #detachFd}: closing no longer closes the descriptor. */
+    private boolean mDetached;
+
+    /** The JDK descriptor's number (its {@code fd} field). */
+    private static native int nFd(java.io.FileDescriptor fd);
+    /** A JDK descriptor for the number {@code fd}. */
+    private static native void nSetFd(java.io.FileDescriptor target, int fd);
+    /** dup(2): the copy, or minus errno. */
+    private static native int nDup(int fd);
 }
