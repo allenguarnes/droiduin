@@ -99,7 +99,7 @@ tests/              end-to-end tests (see Testing)
 
 ### Life of an app
 
-1. **Install** (`crates/droiduin/src/install.rs`). The APK is parsed, `dex2class` translates every class in parallel to JVM bytecode in `classes.jar`, x86_64 native libraries are extracted, and a desktop entry plus icons are written. Translation is cached per APK and translator version.
+1. **Install** (`crates/droiduin/src/install.rs`). The APK is parsed, `dex2class` translates every class in parallel to JVM bytecode in `classes.jar`, x86_64 native libraries are extracted, and, for an APK with a launcher activity, a desktop entry plus icons are written. Translation is cached per APK and translator version. `--installer <pkg>` (internal) records the app that installed a package through its PackageInstaller.
 2. **Run** (`run.rs`, `sandbox/`, `jvm.rs`, `cds.rs`). Before the JVM starts, `run` enters the app sandbox (user, mount and PID namespaces, `sandbox/mounts.rs`) and starts `droiduin sandbox-host`, which holds the real D-Bus connections behind a filter (`dbus_proxy.rs`) and does the app's few host requests. The launcher then creates a HotSpot JVM through the JNI invocation API, with the framework and app jars. Startup uses a shared class-data archive (CDS) for the framework and a per-app dynamic archive, created on the first run.
 3. **Framework** (`framework/src`). `android.*` classes are ours. They start from stubs that `apigen` generates from AOSP's public API files, so the full public API exists. Members we haven't implemented throw `droiduin.NotImplemented`.
 4. **Natives** (`crates/droiduin/src/natives`). The framework calls into Rust for drawing (Skia), windows and input (Wayland), resources, audio, media, SQLite, D-Bus services and the NDK loader. Drawing is recorded on the app's thread and replayed on a render thread, on the GPU when available.
@@ -166,7 +166,7 @@ Tests must never touch the desktop session they run in:
 - **Use a private D-Bus bus.** Tests that need D-Bus start their own bus with a config that allows no service activation (copy `tests/hub/bus.conf`), never the session bus.
 - **Kill only what you started.** Kill processes by the PIDs your test started, never by name pattern.
 
-Apps run sandboxed in tests too: a path an app reads or writes outside the prefix must be named on the command line (`-J-D…` options are bound read-write) or live outside your home. `tests/framework/sandbox.sh` checks the sandbox itself, and `tests/framework/documents.sh` the document picker.
+Apps run sandboxed in tests too: a path an app reads or writes outside the prefix must be named on the command line (`-J-D…` options are bound read-write) or live outside your home. `tests/framework/sandbox.sh` checks the sandbox itself, `tests/framework/documents.sh` the document picker, and `tests/framework/packages.sh` package archives, PackageInstaller sessions and package visibility. `tests/compat/mihon.sh` (opt-in) runs Mihon against a local extension store.
 
 ### Useful environment variables
 
