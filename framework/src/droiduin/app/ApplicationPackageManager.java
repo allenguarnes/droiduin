@@ -783,8 +783,9 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     }
 
     @Override
+    /** None: the framework provides no optional {@code <uses-library>} libraries. */
     public String[] getSystemSharedLibraryNames() {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getSystemSharedLibraryNames()");
+        return new String[0];
     }
 
     @Override

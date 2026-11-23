@@ -241,8 +241,9 @@ public final class AssetManager implements java.lang.AutoCloseable {
         return output;
     }
 
+    /** The BCP-47 tags of every locale the loaded APKs have resources for, sorted. */
     public String[] getLocales() {
-        throw new droiduin.NotImplemented("android.content.res.AssetManager#getLocales()");
+        return nativeGetLocales(handle());
     }
     /** The files and directories in {@code assets/<path>} of every APK; empty if none. */
     public String[] list(String p0) throws java.io.IOException {
@@ -349,6 +350,7 @@ public final class AssetManager implements java.lang.AutoCloseable {
     private static native String nativeOpenFd(long ptr, int cookie, String path, long[] outRange)
             throws IOException;
     private static native String[] nativeList(long ptr, String dir);
+    private static native String[] nativeGetLocales(long ptr);
     private static native long nativeCreate(String[] apkPaths) throws IOException;
     private static native void nativeDestroy(long ptr);
     private static native void nativeSetConfiguration(long ptr, int mcc, int mnc, String locale,

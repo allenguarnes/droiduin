@@ -796,6 +796,31 @@ public final class ContextImpl extends Context {
                 c -> android.hardware.input.InputManager.get());
         service(SEARCH_SERVICE, android.app.SearchManager.class, false,
                 c -> android.app.SearchManager.get());
+        service(DOMAIN_VERIFICATION_SERVICE,
+                android.content.pm.verify.domain.DomainVerificationManager.class, false,
+                c -> android.content.pm.verify.domain.DomainVerificationManager.create(
+                        c.mPackageName, c::webHosts));
+    }
+
+    /**
+     * The hosts of the app's web links: the http and https authorities of its activities'
+     * browsable VIEW filters (AOSP DomainVerificationCollector, without autoVerify).
+     */
+    private java.util.Set<String> webHosts() {
+        java.util.LinkedHashSet<String> hosts = new java.util.LinkedHashSet<>();
+        for (ManifestInfo.ActivityEntry a : mResources.activities(mPackageName, mDataDir)) {
+            for (android.content.IntentFilter f : a.filters) {
+                if (!f.hasAction(android.content.Intent.ACTION_VIEW)
+                        || !f.hasCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                        || !(f.hasDataScheme("http") || f.hasDataScheme("https"))) {
+                    continue;
+                }
+                for (int i = 0; i < f.countDataAuthorities(); i++) {
+                    hosts.add(f.getDataAuthority(i).getHost());
+                }
+            }
+        }
+        return hosts;
     }
 
     /** This context's per-context services, made on first use. */
