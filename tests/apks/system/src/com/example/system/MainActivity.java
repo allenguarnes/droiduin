@@ -64,7 +64,9 @@ import java.util.concurrent.CountDownLatch;
  * window metrics) and settings intents (handed to the host, never thrown). Then
  * framework loaders (load, restart, destroy), then AsyncTasks, then finishes. With
  * {@code -Dsystem.crash=1} it crashes a thread through the default handler instead; with
- * {@code -Dsystem.kill=1} it kills its own process.
+ * {@code -Dsystem.kill=1} it kills its own process; with {@code -Dsystem.build=1} it logs
+ * the device identity (Build, the hidden SystemProperties, the user agents) and finishes
+ * ({@code =wait}: stays open).
  */
 public class MainActivity extends Activity {
     static final String TAG = "System";
@@ -77,6 +79,14 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         if (System.getProperty("system.crash") != null) {
             crash();
+            return;
+        }
+        if (System.getProperty("system.build") != null) {
+            logIdentity();
+            // "wait": stay open until the hub's change of identity stops the process.
+            if (!"wait".equals(System.getProperty("system.build"))) {
+                finish();
+            }
             return;
         }
         if (System.getProperty("system.kill") != null) {
@@ -1817,5 +1827,48 @@ public class MainActivity extends Activity {
             throw new IllegalStateException("system crash");
         }, "crasher");
         crasher.start();
+    }
+
+    /** What an app reads as the device: Build, system properties, the user agents. */
+    private void logIdentity() {
+        Log.d(TAG, "build model=" + android.os.Build.MODEL
+                + " maker=" + android.os.Build.MANUFACTURER + " brand=" + android.os.Build.BRAND
+                + " device=" + android.os.Build.DEVICE + " product=" + android.os.Build.PRODUCT
+                + " board=" + android.os.Build.BOARD + " hardware=" + android.os.Build.HARDWARE
+                + " bootloader=" + android.os.Build.BOOTLOADER
+                + " display=" + android.os.Build.DISPLAY + " id=" + android.os.Build.ID
+                + " tags=" + android.os.Build.TAGS + " type=" + android.os.Build.TYPE
+                + " soc=" + android.os.Build.SOC_MANUFACTURER + "," + android.os.Build.SOC_MODEL
+                + " abi=" + android.os.Build.SUPPORTED_ABIS[0]);
+        Log.d(TAG, "build fingerprint=" + android.os.Build.FINGERPRINT
+                + " release=" + android.os.Build.VERSION.RELEASE
+                + " sdk=" + android.os.Build.VERSION.SDK_INT
+                + " incremental=" + android.os.Build.VERSION.INCREMENTAL
+                + " patch=" + android.os.Build.VERSION.SECURITY_PATCH);
+        String props;
+        try {
+            Class<?> c = Class.forName("android.os.SystemProperties");
+            java.lang.reflect.Method get = c.getMethod("get", String.class);
+            java.lang.reflect.Method getInt = c.getMethod("getInt", String.class, int.class);
+            props = "model=" + get.invoke(null, "ro.product.model")
+                    + " vendor=" + get.invoke(null, "ro.product.vendor.model")
+                    + " fingerprint=" + android.os.Build.FINGERPRINT.equals(
+                            get.invoke(null, "ro.build.fingerprint"))
+                    + " sdk=" + getInt.invoke(null, "ro.build.version.sdk", 0)
+                    + " unset=" + get.invoke(null, "ro.nope").toString().isEmpty();
+            try {
+                c.getMethod("set", String.class, String.class)
+                        .invoke(null, "ro.product.model", "x");
+                props += " set=ok";
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                props += " set=" + e.getCause().getClass().getSimpleName();
+            }
+        } catch (ReflectiveOperationException e) {
+            props = e.toString();
+        }
+        Log.d(TAG, "build props " + props);
+        String web = android.webkit.WebSettings.getDefaultUserAgent(this);
+        Log.d(TAG, "build agent=" + System.getProperty("http.agent")
+                + " web=" + web.substring(web.indexOf('(') + 1, web.indexOf(')')));
     }
 }

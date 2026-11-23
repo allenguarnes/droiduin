@@ -16,7 +16,9 @@
 //! takes back a group the app held (Allow or Allow privately before, anything else after),
 //! the watcher calls `droiduin.app.Permissions.onRevoked(String)`, which stops the process
 //! as Android does. Storage or location going from Allow to Allow privately counts as taken
-//! back: the sandbox was opened for them at launch.
+//! back: the sandbox was opened for them at launch. A change of the app's device identity
+//! (`crate::device`, fixed at launch) stops it the same way, through
+//! `Permissions.onIdentityChanged()`.
 //!
 //! In the sandbox the store and the permissions are read-only; the app's writes go through
 //! the host process (`crate::sandbox::request`), which checks them.
@@ -227,15 +229,16 @@ fn revoked(prev: &Permissions, next: &Permissions) -> Vec<Group> {
 
 /// Watcher-thread callback: swap in `next`, then tell the framework.
 fn on_change(next: &Snapshot) {
-    let (settings, revoked) = {
+    let (settings, revoked, identity) = {
         let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
         let out = match current.as_ref() {
             Some(prev) => (
                 next.settings_differ(prev)
                     .then(|| next.changed_settings(prev)),
                 revoked(&prev.permissions, &next.permissions),
+                package().is_some_and(|p| prev.permissions.device(p) != next.permissions.device(p)),
             ),
-            None => (Some(Vec::new()), Vec::new()),
+            None => (Some(Vec::new()), Vec::new(), false),
         };
         *current = Some(next.clone());
         out
@@ -248,24 +251,37 @@ fn on_change(next: &Snapshot) {
     {
         eprintln!("W/droiduin: settings change not delivered: {e}");
     }
-    if let Some(group) = revoked.first()
-        && let Err(e) = notify_revoked(vm, *group)
+    // A revoked group or a new identity: either stops the app.
+    let stop = match revoked.first() {
+        Some(&group) => Some(Some(group)),
+        None => identity.then_some(None),
+    };
+    if let Some(group) = stop
+        && let Err(e) = notify_stop(vm, group)
     {
-        eprintln!("W/droiduin: permission revoke not delivered: {e}");
+        eprintln!("W/droiduin: stopping the app after a change: {e}");
     }
 }
 
-/// Calls `Permissions.onRevoked(group)` on this (attached) thread.
-fn notify_revoked(vm: &JavaVM, group: Group) -> jni::errors::Result<()> {
+/// Calls `Permissions.onRevoked(group)`, or without a group
+/// `Permissions.onIdentityChanged()`, on this (attached) thread: both stop the app.
+fn notify_stop(vm: &JavaVM, group: Option<Group>) -> jni::errors::Result<()> {
     let mut env = vm.attach_current_thread_permanently()?;
     let result = (|| {
-        let key = env.new_string(group.key())?;
-        env.call_static_method(
-            PERMISSIONS,
-            "onRevoked",
-            "(Ljava/lang/String;)V",
-            &[JValue::Object(&key)],
-        )?;
+        match group {
+            Some(group) => {
+                let key = env.new_string(group.key())?;
+                env.call_static_method(
+                    PERMISSIONS,
+                    "onRevoked",
+                    "(Ljava/lang/String;)V",
+                    &[JValue::Object(&key)],
+                )?;
+            }
+            None => {
+                env.call_static_method(PERMISSIONS, "onIdentityChanged", "()V", &[])?;
+            }
+        }
         Ok(())
     })();
     if env.exception_check()? {

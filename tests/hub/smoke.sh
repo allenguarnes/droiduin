@@ -12,7 +12,8 @@
 # Run 3: `--install` without a file (the menu) opens the hub, and a second hub
 # started with an APK hands it to the running one (single instance) and exits.
 # Run 4: `--page app:com.example.hello` opens hello's page; its "Install other
-# apps" switch on, Don't allow for its notifications and Remove for a folder it
+# apps" switch on, the Samsung Galaxy S24 as its device identity, Don't allow
+# for its notifications and Remove for a folder it
 # keeps from the file chooser, then on the Privacy page "Ask each time" for new
 # requests and Tokyo as the custom location reach permissions.toml.
 # Run 5: links, in a prefix of its own: two apps whose desktop entries claim
@@ -158,7 +159,8 @@ grep -q '^com\.example\.hello	' "$root/prefix/data/system/packages.list" || {
     exit 1
 }
 # Run 4: permissions. On hello's page, the "Install other apps" switch is at
-# (990,454), its only permission (Notifications) has Don't allow at (961,259);
+# (990,454), the Device identity menu button at (916,669), whose menu opens
+# upward to fit, with Samsung Galaxy S24 at (920,646); its only permission (Notifications) has Don't allow at (961,259);
 # answering it drops the "Not asked yet" note, so the kept folder's Remove is
 # clicked scrolled to the page's end, at (971,367). On Privacy, "Ask each time"
 # is at (416,239), Tokyo at (878,413).
@@ -171,6 +173,10 @@ wait-log "^hub: app page com.example.hello"
 wait 500
 click 990 454
 wait-log "^hub: com.example.hello install packages = true"
+click 916 669
+wait 500
+click 920 646
+wait-log "^hub: com.example.hello device = galaxy_s24"
 click 961 259
 wait-log "^hub: com.example.hello notifications = deny"
 scroll 600 400 0 30
@@ -190,7 +196,7 @@ EOF
 run_hub permissions --page app:com.example.hello
 ! grep -q Kept "$perms" || { echo "FAIL: the removed folder is still kept" >&2; exit 1; }
 for line in 'new_requests = "ask"' 'stand_in_place = "Tokyo"' 'stand_in_location = "35.6812,139.7671"' \
-    'notifications = "deny"' 'install_packages = "true"'; do
+    'notifications = "deny"' 'install_packages = "true"' 'device = "galaxy_s24"'; do
     grep -qF "$line" "$perms" || { echo "FAIL: permissions.toml lacks $line" >&2; cat "$perms" >&2; exit 1; }
 done
 # Run 3: the menu entry's `--install %f` without a file opens the hub; a second

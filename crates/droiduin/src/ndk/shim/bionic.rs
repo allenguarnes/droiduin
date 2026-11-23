@@ -316,30 +316,13 @@ unsafe extern "C" fn wcstold(s: *const i32, end: *mut *mut i32) -> LongDouble {
     long_double(unsafe { wcstod(s, end) })
 }
 
-/// The system properties apps read (`PROP_VALUE_MAX` is 92).
-const PROPERTIES: &[(&[u8], &[u8])] = &[
-    (b"ro.build.version.sdk", b"35"),
-    (b"ro.build.version.release", b"15"),
-    (b"ro.build.version.codename", b"REL"),
-    (b"ro.product.cpu.abi", b"x86_64"),
-    (b"ro.product.cpu.abilist", b"x86_64"),
-    (b"ro.product.cpu.abilist64", b"x86_64"),
-    (b"ro.product.manufacturer", b"Droiduin"),
-    (b"ro.product.model", b"Droiduin"),
-    (b"ro.product.brand", b"Droiduin"),
-    (b"ro.debuggable", b"0"),
-];
-
 /// # Safety
 /// `name` is NUL-terminated; `value` holds 92 bytes.
 unsafe extern "C" fn system_property_get(name: *const c_char, value: *mut c_char) -> c_int {
     // SAFETY: per the contract.
-    let name = unsafe { CStr::from_ptr(name) }.to_bytes();
-    let v = PROPERTIES
-        .iter()
-        .find(|(k, _)| *k == name)
-        .map_or(&b""[..], |(_, v)| v);
-    // SAFETY: every value is shorter than 92 bytes, plus the NUL.
+    let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap_or("");
+    let v = crate::device::property(name).unwrap_or("").as_bytes();
+    // SAFETY: every value is shorter than 92 bytes, plus the NUL (`crate::device`).
     unsafe {
         std::ptr::copy_nonoverlapping(v.as_ptr(), value.cast(), v.len());
         *value.add(v.len()) = 0;
@@ -387,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn properties_answer_from_the_table() {
+    fn properties_answer_from_the_device() {
         let mut v = [0 as c_char; 92];
         // SAFETY: a NUL-terminated name and a 92-byte buffer.
         let n = unsafe { system_property_get(c"ro.build.version.sdk".as_ptr(), v.as_mut_ptr()) };

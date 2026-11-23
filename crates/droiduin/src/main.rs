@@ -6,6 +6,7 @@ mod bus_thread;
 mod cds;
 mod dbus_proxy;
 mod desktop;
+mod device;
 mod display;
 mod exec;
 mod ffmpeg;

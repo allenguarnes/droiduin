@@ -32,6 +32,8 @@
 # it; restart, destroy) and AsyncTask (pre-execute, progress and
 # result on the main thread in order; cancel while running). A second run crashes a thread
 # through the app's handler into the framework's default one; a third kills its own process.
+# Then the device identity: Droiduin's own, a phone profile chosen in permissions.toml, and a
+# change of it stopping the running app.
 # Add checks here for: system services, jobs, alarms, users, telephony, threads, loaders,
 # configuration, window, small android.util/android.os classes. Synchronous lines log from
 # onCreate before the loader chain; keep new checks there so the async order stays stable.
@@ -201,4 +203,52 @@ if [ $code -ne 137 ] || [ "$got" != 'D/System: killing myself' ]; then
     echo "$kill" >&2
     exit 1
 fi
-echo "ok: system ($lines lines, crash, kill)"
+
+# Device identity: Droiduin's own by default; the profile chosen for the app (over the
+# default's) in permissions.toml, as the hub writes it, in Build, the hidden
+# SystemProperties and both user agents. Changing it while the app runs stops the app.
+identity() {
+    DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+        -J-Ddroiduin.headless=1 -J-Dsystem.build="$1" "$apk" 2>&1
+}
+check_identity() {
+    got=$(echo "$2" | grep '^D/System: build')
+    if [ "$got" != "$3" ]; then
+        echo "FAIL: identity ($1) differs" >&2
+        printf '%s\n' "$3" > "$root/want.txt"
+        printf '%s\n' "$got" > "$root/got.txt"
+        diff -u "$root/want.txt" "$root/got.txt" >&2 || true
+        echo "$2" >&2
+        exit 1
+    fi
+}
+check_identity droiduin "$(identity 1)" 'D/System: build model=Droiduin maker=Droiduin brand=droiduin device=droiduin product=droiduin board=droiduin hardware=droiduin bootloader=unknown display=droiduin id=AP4A tags=release-keys type=user soc=unknown,unknown abi=x86_64
+D/System: build fingerprint=droiduin/droiduin/droiduin:15/AP4A/0:user/release-keys release=15 sdk=35 incremental=0 patch=2026-11-01
+D/System: build props model=Droiduin vendor=Droiduin fingerprint=true sdk=35 unset=true set=RuntimeException
+D/System: build agent=Dalvik/2.1.0 (Linux; U; Android 15; Droiduin Build/AP4A) web=Linux; Android 15; Droiduin; wv'
+perms=$root/data/system/permissions.toml
+printf '\n[default]\ndevice = "galaxy_s24"\n\n[app."com.example.system"]\ndevice = "pixel_9"\n' >> "$perms"
+check_identity pixel_9 "$(identity 1)" 'D/System: build model=Pixel 9 maker=Google brand=google device=tokay product=tokay board=tokay hardware=tokay bootloader=unknown display=BP1A.250505.005 id=BP1A.250505.005 tags=release-keys type=user soc=Google,Tensor G4 abi=x86_64
+D/System: build fingerprint=google/tokay/tokay:15/BP1A.250505.005/13277524:user/release-keys release=15 sdk=35 incremental=13277524 patch=2025-05-05
+D/System: build props model=Pixel 9 vendor=Pixel 9 fingerprint=true sdk=35 unset=true set=RuntimeException
+D/System: build agent=Dalvik/2.1.0 (Linux; U; Android 15; Pixel 9 Build/BP1A.250505.005) web=Linux; Android 15; Pixel 9; wv'
+out=$root/identity.log
+identity wait > "$out" &
+app=$!
+i=0
+until grep -q '^D/System: build agent' "$out"; do
+    i=$((i + 1))
+    [ $i -lt 600 ] || { kill $app; echo "FAIL: identity wait run never logged" >&2; cat "$out" >&2; exit 1; }
+    sleep 0.05
+done
+sed -i 's/^device = "pixel_9"$/device = "droiduin"/' "$perms"
+set +e
+wait $app
+code=$?
+set -e
+if [ $code -ne 137 ] || ! grep -q '^I/Permissions: Device identity changed; stopping the app$' "$out"; then
+    echo "FAIL: identity change: exit $code (want 137), log:" >&2
+    cat "$out" >&2
+    exit 1
+fi
+echo "ok: system ($lines lines, crash, kill, identity)"

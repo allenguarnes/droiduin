@@ -1,0 +1,85 @@
+# Phone profiles an app can see instead of Droiduin's own identity (`device.rs`).
+#
+# Each table is one profile: `name` is what the hub shows, every other key is an Android
+# system property the app reads (through android.os.Build, SystemProperties or
+# __system_property_get). Only Android 15 builds, so Build.VERSION.SDK_INT (35) matches
+# the fingerprint. Properties left out keep Droiduin's value; the ABI list always stays the
+# host's.
+#
+# Written by hand from public facts about each device, not copied from other projects:
+# - Pixel 9: Google's binary transparency log
+#   (developers.google.com/android/binary_transparency/image_info.txt), May 2025 build,
+#   the last Android 15 one; the SoC is the published Tensor G4.
+# - Galaxy S24 (SM-S921B, Exynos 2400 = s5e9945): Samsung's Android 15 (One UI 7) firmware
+#   S921BXXU6BYE7, build ID AP3A.240905.015.A2, as public firmware listings name it.
+# - OnePlus 13 (CPH2653, Snapdragon 8 Elite = SM8750, platform "sun"): OxygenOS 15
+#   fingerprint as published in public firmware dumps.
+#   Its display ID is the build ID and its security patch an estimate: the dumps
+#   don't give them.
+# Build user and host are generic.
+
+[pixel_9]
+name = "Google Pixel 9"
+"ro.product.brand" = "google"
+"ro.product.manufacturer" = "Google"
+"ro.product.model" = "Pixel 9"
+"ro.product.device" = "tokay"
+"ro.product.name" = "tokay"
+"ro.product.board" = "tokay"
+"ro.hardware" = "tokay"
+"ro.bootloader" = "unknown"
+"ro.soc.manufacturer" = "Google"
+"ro.soc.model" = "Tensor G4"
+"ro.build.id" = "BP1A.250505.005"
+"ro.build.display.id" = "BP1A.250505.005"
+"ro.build.version.incremental" = "13277524"
+"ro.build.version.security_patch" = "2025-05-05"
+"ro.build.fingerprint" = "google/tokay/tokay:15/BP1A.250505.005/13277524:user/release-keys"
+"ro.build.type" = "user"
+"ro.build.tags" = "release-keys"
+"ro.build.user" = "android-build"
+"ro.build.host" = "abfarm"
+
+[galaxy_s24]
+name = "Samsung Galaxy S24"
+"ro.product.brand" = "samsung"
+"ro.product.manufacturer" = "samsung"
+"ro.product.model" = "SM-S921B"
+"ro.product.device" = "e1s"
+"ro.product.name" = "e1sxxx"
+"ro.product.board" = "s5e9945"
+"ro.hardware" = "s5e9945"
+"ro.bootloader" = "S921BXXU6BYE7"
+"ro.soc.manufacturer" = "Samsung"
+"ro.soc.model" = "s5e9945"
+"ro.build.id" = "AP3A.240905.015.A2"
+"ro.build.display.id" = "AP3A.240905.015.A2.S921BXXU6BYE7"
+"ro.build.version.incremental" = "S921BXXU6BYE7"
+"ro.build.version.security_patch" = "2025-05-01"
+"ro.build.fingerprint" = "samsung/e1sxxx/e1s:15/AP3A.240905.015.A2/S921BXXU6BYE7:user/release-keys"
+"ro.build.type" = "user"
+"ro.build.tags" = "release-keys"
+"ro.build.user" = "dpi"
+"ro.build.host" = "localhost"
+
+[oneplus_13]
+name = "OnePlus 13"
+"ro.product.brand" = "OnePlus"
+"ro.product.manufacturer" = "OnePlus"
+"ro.product.model" = "CPH2653"
+"ro.product.device" = "OP5D55L1"
+"ro.product.name" = "CPH2653"
+"ro.product.board" = "sun"
+"ro.hardware" = "qcom"
+"ro.bootloader" = "unknown"
+"ro.soc.manufacturer" = "QTI"
+"ro.soc.model" = "SM8750"
+"ro.build.id" = "AP3A.240617.008"
+"ro.build.display.id" = "AP3A.240617.008"
+"ro.build.version.incremental" = "V.R4T3.1a82ef6_37d57d_37d57b"
+"ro.build.version.security_patch" = "2025-01-01"
+"ro.build.fingerprint" = "OnePlus/CPH2653/OP5D55L1:15/AP3A.240617.008/V.R4T3.1a82ef6_37d57d_37d57b:user/release-keys"
+"ro.build.type" = "user"
+"ro.build.tags" = "release-keys"
+"ro.build.user" = "root"
+"ro.build.host" = "localhost"

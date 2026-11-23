@@ -380,6 +380,7 @@ impl Render for PrivacyPage {
                 .child(v_flex().gap_4().children(groups)),
             )
             .child(sandbox::storage_section(&self.prefs, cx))
+            .child(crate::device::default_section(&self.prefs, cx))
     }
 }
 
