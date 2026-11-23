@@ -25,7 +25,8 @@ import java.util.TreeSet;
 /**
  * The android.preference test: res/xml/prefs.xml (a checkbox with on/off summaries, an
  * EditTextPreference depending on it, a ListPreference with a %s summary, a switch, a
- * multi-select list and a nested PreferenceScreen), logged with tag "Prefs".
+ * multi-select list and a nested PreferenceScreen with a RingtonePreference), logged with tag
+ * "Prefs".
  *
  * <p>With -Dpopup.prefs=probe (no input): the legacy single-list mode. setDefaultValues fills
  * the defaults from the XML (once: a second call without readAgain keeps a changed value),

@@ -42,8 +42,10 @@
 #    its fragment in place (single pane, header extra as argument), a click unchecks Sync (its
 #    dependent Name greys out), the Color list dialog opens with the stored entry checked, a
 #    refused pick (Red) keeps the value and Blue is stored, the Wi-Fi switch turns on, the nested
-#    Advanced screen opens and Escape closes it, Escape returns to the headers and Escape
-#    finishes; the stored file holds the values.
+#    Advanced screen opens, its RingtonePreference's picker (a dialog here, "None" checked) stores
+#    the default notification sound, Escape closes the nested screen, Escape returns to the
+#    headers and Escape finishes; the stored file holds the values. In a large window the
+#    headers and the fragment (under a bread crumb title) show side by side.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -426,7 +428,7 @@ defaults {color=g, days=[mon, wed], debug=false, name=Ann, sync=true, wifi=false
 stored name=Zed
 defaults again name=Zed
 stored name=Ann
-inflated root=2 rows=8 nested=1,CheckBoxPreference sync=true,Syncing/Not syncing name=Ann,true color=g,Color: Green days=[mon, wed] file=com.example.popup_preferences
+inflated root=2 rows=8 nested=2,CheckBoxPreference sync=true,Syncing/Not syncing name=Ann,true color=g,Color: Green days=[mon, wed] file=com.example.popup_preferences
 change sync=false
 stored sync=false
 click sync
@@ -454,7 +456,8 @@ java "$root/Probe.java" "$root/prefs-headless.png" 300 40 "#f5f5f5" 1 382 122 "#
 
 # Rows (density 1): header General at y 83; in the fragment Sync (box at 382,122) y 128, Name
 # y 193, Color y 258 (its dialog: Red, Green, Blue at y 398, 446, 494), Wi-Fi y 358 (thumb at
-# 395 when on), Advanced y 478; the nested screen's Debug box at (380,83).
+# 395 when on), Advanced y 478; the nested screen's Debug box at (380,83), its Ringtone y 138
+# (the picker dialog: Default ringtone y 422, None y 470).
 cat > "$root/steps-prefs" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000
 wait 500
@@ -497,7 +500,17 @@ wait-log "^D/Prefs: click nested"
 wait 1000
 screenshot $root/prefs-nested.png
 expect-pixel 380 83 #646464 30
-expect-pixel 30 128 #fafafa 4
+expect-pixel 30 160 #fafafa 4
+click 100 138
+wait-log "^D/Prefs: click tone"
+wait 800
+screenshot $root/prefs-ringtone.png
+expect-pixel 52 470 #008577 4
+expect-pixel 300 700 #646464 4
+click 100 422
+wait-log "^D/Prefs: stored tone="
+wait 800
+expect-pixel 300 700 #fafafa 4
 key Escape
 wait 1000
 expect-pixel 395 357 #008275 4
@@ -534,6 +547,9 @@ change wifi=true
 stored wifi=true
 click wifi
 click nested
+click tone
+change tone=content://settings/system/notification_sound
+stored tone=content://settings/system/notification_sound
 back headers=false
 back headers=true
 destroyed'
@@ -546,9 +562,36 @@ got=$(sed -n 's/^D\/Prefs: //p' "$prefs")
 }
 stored=$root/prefs-live/data/data/com.example.popup/shared_prefs/com.example.popup_preferences.xml
 for value in '<boolean name="sync" value="false" />' '<string name="color">b</string>' \
-    '<boolean name="wifi" value="true" />' '<string name="name">Ann</string>'; do
+    '<boolean name="wifi" value="true" />' '<string name="name">Ann</string>' \
+    '<string name="tone">content://settings/system/notification_sound</string>'; do
     grep -qF "$value" "$stored" || fail "stored preferences lack $value" "$prefs"
 done
+cat "$prefs" >> "$log"
+# Two panes in a large window (1400x1000 dp: smallest width 720 dp and xlarge): the headers on
+# the left with General selected, its fragment on the right under a bread crumb title; a click
+# unchecks Sync (box at 1354,202) and Escape finishes.
+cat > "$root/steps-prefs-wide" <<STEPS
+wait-log "^D/Prefs: fragment from=header"
+wait-log "^I/Window: First frame on screen" 30000
+wait 800
+screenshot $root/prefs-wide.png
+expect-pixel 300 98 #008577 4
+expect-pixel 1354 202 #008577 4
+expect-pixel 700 500 #fafafa 4
+click 700 208
+wait-log "^D/Prefs: stored sync=false"
+wait 800
+expect-pixel 1354 202 #fafafa 4
+key Escape
+wait-log "^D/Prefs: back headers=true"
+wait-exit 10000
+STEPS
+prefs=$root/prefs-wide.log
+target/debug/wl-inject --size 1400x1000 --log "$prefs" --script "$root/steps-prefs-wide" -- \
+    env DROIDUIN_ROOT="$root/prefs-wide" target/debug/droiduin run \
+    --framework target/framework -J-Ddroiduin.density=1 -J-Dpopup.prefs=live "$apk" ||
+    fail "two-pane preferences" "$prefs"
+grep -q '^D/Prefs: headers 2 General multiPane=true$' "$prefs" || fail "not two panes" "$prefs"
 cat "$prefs" >> "$log"
 
 if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
@@ -563,4 +606,4 @@ shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
 echo "ok: popup (headless dialog snapshot; dialog centered/dim/OK/Escape/outside click, dialog typing and Spinner popup, menu item/Escape, popup outside" \
     "click, context menu item/Escape, right-click context menu, toast ${shown} ms; dialog from onCreate; action bar" \
     "snapshot, up/action/overflow item; date picker day/month/year, time picker clock and text input;" \
-    "preferences: defaults, inflation, listeners, dependency, headers, list dialog, nested screen, Back)"
+    "preferences: defaults, inflation, listeners, dependency, headers, list dialog, nested screen, ringtone, Back, two panes)"

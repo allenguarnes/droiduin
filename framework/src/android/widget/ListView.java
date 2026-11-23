@@ -408,7 +408,9 @@ public class ListView extends android.widget.AbsListView {
                         + "from the UI thread. [in ListView(" + getId() + ", " + getClass()
                         + ") with Adapter(" + mAdapter.getClass() + ")]");
             }
-            if (mDataChanged) {
+            // A jump (setSelectionFromTop, restored state) moved mFirstPosition away from the
+            // children's positions, so only a layout in place reuses them.
+            if (mDataChanged || mLayoutMode == LAYOUT_SPECIFIC) {
                 recycleAllChildren();
             } else {
                 mRecycler.fillActiveViews(getChildCount(), mFirstPosition);

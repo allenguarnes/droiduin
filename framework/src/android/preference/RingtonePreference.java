@@ -149,12 +149,47 @@ public class RingtonePreference extends Preference implements
         // Launch the ringtone picker
         Intent intent = new Intent(RingtoneManager.ACTION_RINGTONE_PICKER);
         onPrepareRingtonePickerIntent(intent);
-        PreferenceFragment owningFragment = getPreferenceManager().getFragment();
-        if (owningFragment != null) {
-            owningFragment.startActivityForResult(intent, mRequestCode);
-        } else {
-            getPreferenceManager().getActivity().startActivityForResult(intent, mRequestCode);
+        showPickerDialog(intent);
+    }
+
+    /**
+     * The ringtone picker. No picker activity exists here (there is no media library of
+     * sounds), so it is a dialog over the preference listing what the picker intent's extras
+     * ask for: the default sound and silence ("None"), the current one checked. A pick goes
+     * through the change listener to {@link #onSaveRingtone}, as a picker result does in
+     * {@link #onActivityResult}.
+     */
+    private void showPickerDialog(Intent intent) {
+        final android.content.res.Resources res = getContext().getResources();
+        final java.util.ArrayList<CharSequence> labels = new java.util.ArrayList<>();
+        final java.util.ArrayList<Uri> uris = new java.util.ArrayList<>();
+        if (intent.getBooleanExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)) {
+            labels.add(res.getText(droiduin.view.PrivateRes.id("string", "ringtone_default")));
+            uris.add(intent.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI,
+                    Uri.class));
         }
+        if (intent.getBooleanExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)) {
+            labels.add(res.getText(droiduin.view.PrivateRes.id("string", "ringtone_silent")));
+            uris.add(null);
+        }
+        final Uri existing = intent.getParcelableExtra(
+                RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.class);
+        CharSequence title = intent.getCharSequenceExtra(RingtoneManager.EXTRA_RINGTONE_TITLE);
+        if (title == null) {
+            title = res.getText(droiduin.view.PrivateRes.id("string", "ringtone_picker_title"));
+        }
+        new android.app.AlertDialog.Builder(getContext())
+                .setTitle(title)
+                .setSingleChoiceItems(labels.toArray(new CharSequence[0]),
+                        uris.indexOf(existing), (dialog, which) -> {
+                            dialog.dismiss();
+                            final Uri uri = uris.get(which);
+                            if (callChangeListener(uri != null ? uri.toString() : "")) {
+                                onSaveRingtone(uri);
+                            }
+                        })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
     }
 
     /**
