@@ -2,18 +2,30 @@
 //! Specification 1.0.1 keeps them in `mimeapps.list` files: which installed program opens a
 //! MIME type (for links, `x-scheme-handler/<scheme>`), and setting one as `xdg-mime default`
 //! does on generic desktops (a `[Default Applications]` line in
-//! `$XDG_CONFIG_HOME/mimeapps.list`). Also the parts of desktop entries (Desktop Entry
-//! Specification 1.5) this needs: an entry's `Name=` and the schemes in its `MimeType=`.
+//! `$XDG_CONFIG_HOME/mimeapps.list`); and whether any program but a given one can open a
+//! URI scheme at all, which decides whether an app's link goes to the desktop or fails as on
+//! Android. Also the parts of desktop entries (Desktop Entry Specification 1.5) this needs:
+//! an entry's `Name=`, `Hidden=` and the types in its `MimeType=`.
 //!
-//! Reading the files instead of running `xdg-mime` keeps the hub from starting host
-//! programs, and tests point it at directories of their own.
+//! Reading the files instead of running `xdg-mime` keeps the hub and apps from starting
+//! host programs, and tests point it at directories of their own.
 
 use std::{
+    collections::HashSet,
     env, fs, io,
     path::{Path, PathBuf},
 };
 
-use crate::paths;
+/// The desktop file id of a Droiduin app's entry, which `droiduin install` writes to
+/// `$XDG_DATA_HOME/applications/`.
+pub fn desktop_id(package: &str) -> String {
+    format!("droiduin-{package}.desktop")
+}
+
+/// `x-scheme-handler/<scheme>`, the MIME type of a URI scheme's handlers.
+pub fn scheme_type(scheme: &str) -> String {
+    format!("x-scheme-handler/{scheme}")
+}
 
 /// Where the specification looks, most important first within each list.
 pub struct Dirs {
@@ -37,10 +49,20 @@ impl Dirs {
                 .map(PathBuf::from)
                 .collect()
         };
+        let home = |var: &str, default: &str| {
+            env::var_os(var)
+                .filter(|d| !d.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    env::var_os("HOME")
+                        .map_or_else(|| PathBuf::from("/"), PathBuf::from)
+                        .join(default)
+                })
+        };
         Dirs {
-            config_home: paths::config_home(),
+            config_home: home("XDG_CONFIG_HOME", ".config"),
             config_dirs: list("XDG_CONFIG_DIRS", "/etc/xdg"),
-            data_home: paths::data_home(),
+            data_home: home("XDG_DATA_HOME", ".local/share"),
             data_dirs: list("XDG_DATA_DIRS", "/usr/local/share:/usr/share"),
             desktops: env::var("XDG_CURRENT_DESKTOP")
                 .unwrap_or_default()
@@ -88,10 +110,67 @@ impl Dirs {
     pub fn default_app(&self, mime: &str) -> Option<String> {
         self.lists().iter().find_map(|list| {
             let text = fs::read_to_string(list).ok()?;
-            defaults(&text, mime)
+            listed(&text, "Default Applications", mime)
                 .find(|id| self.entry(id).is_some())
                 .map(str::to_owned)
         })
+    }
+
+    /// Whether a program other than desktop file id `except` opens `mime`: an installed one
+    /// that mimeapps.list makes its default or associates with it, or an installed, not
+    /// hidden entry whose `MimeType=` lists it.
+    pub fn has_handler(&self, mime: &str, except: &str) -> bool {
+        let associated = self.lists().iter().any(|list| {
+            let Ok(text) = fs::read_to_string(list) else {
+                return false;
+            };
+            ["Default Applications", "Added Associations"]
+                .into_iter()
+                .flat_map(|group| listed(&text, group, mime).collect::<Vec<_>>())
+                .any(|id| id != except && self.entry(id).is_some())
+        });
+        associated || self.entry_claims(mime, except)
+    }
+
+    /// Whether an installed entry other than `except` lists `mime` in its `MimeType=`: each
+    /// desktop file id once, the first data directory's (a `Hidden=true` one hides the id).
+    fn entry_claims(&self, mime: &str, except: &str) -> bool {
+        let mut seen = HashSet::new();
+        let mut stack: Vec<(PathBuf, String)> = std::iter::once(&self.data_home)
+            .chain(&self.data_dirs)
+            .map(|d| (d.join("applications"), String::new()))
+            .rev()
+            .collect();
+        // Depth first, data home first: subdirectories prefix the id (`kde/a.desktop` is
+        // `kde-a.desktop`).
+        while let Some((dir, prefix)) = stack.pop() {
+            let Ok(read) = fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut subdirs = Vec::new();
+            for e in read.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let path = e.path();
+                if path.is_dir() {
+                    subdirs.push((path, format!("{prefix}{name}-")));
+                    continue;
+                }
+                let id = format!("{prefix}{name}");
+                if !id.ends_with(".desktop") || !seen.insert(id.clone()) || id == except {
+                    continue;
+                }
+                let Ok(text) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                if entry_value(&text, "Hidden") != Some("true")
+                    && entry_types(&text).any(|t| t == mime)
+                {
+                    return true;
+                }
+            }
+            stack.extend(subdirs);
+        }
+        false
     }
 
     /// The `Name=` of desktop file id `id`, if it is installed and has one.
@@ -109,7 +188,7 @@ impl Dirs {
         for desktop in &self.desktops {
             let list = self.config_home.join(format!("{desktop}-mimeapps.list"));
             if let Ok(text) = fs::read_to_string(&list)
-                && defaults(&text, mime).next().is_some()
+                && listed(&text, "Default Applications", mime).next().is_some()
             {
                 write(&list, &with_default(&text, mime, id))?;
             }
@@ -153,9 +232,9 @@ fn group<'a>(text: &'a str, group: &'a str) -> impl Iterator<Item = (&'a str, &'
     })
 }
 
-/// The desktop file ids `[Default Applications]` lists for `mime` in one `mimeapps.list`.
-fn defaults<'a>(text: &'a str, mime: &'a str) -> impl Iterator<Item = &'a str> {
-    group(text, "Default Applications")
+/// The desktop file ids `[group]` lists for `mime` in one `mimeapps.list`.
+fn listed<'a>(text: &'a str, group_name: &'a str, mime: &'a str) -> impl Iterator<Item = &'a str> {
+    group(text, group_name)
         .filter(move |(k, _)| *k == mime)
         .flat_map(|(_, v)| v.split(';'))
         .map(str::trim)
@@ -167,12 +246,19 @@ fn entry_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     group(text, "Desktop Entry").find_map(|(k, v)| (k == key).then_some(v))
 }
 
-/// The URI schemes a desktop entry claims (`x-scheme-handler/<scheme>` in `MimeType=`).
-pub fn entry_schemes(text: &str) -> Vec<String> {
+/// The MIME types in a desktop entry's `MimeType=`.
+fn entry_types(text: &str) -> impl Iterator<Item = &str> {
     entry_value(text, "MimeType")
         .unwrap_or_default()
         .split(';')
-        .filter_map(|m| m.trim().strip_prefix("x-scheme-handler/"))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+}
+
+/// The URI schemes a desktop entry claims (`x-scheme-handler/<scheme>` in `MimeType=`).
+pub fn entry_schemes(text: &str) -> Vec<String> {
+    entry_types(text)
+        .filter_map(|m| m.strip_prefix("x-scheme-handler/"))
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .collect()
@@ -254,7 +340,7 @@ mod tests {
         let text = "[Added Associations]\nx-scheme-handler/mihon=z.desktop;\n\
                     [Default Applications]\n x-scheme-handler/mihon = a.desktop;b.desktop;\n";
         assert_eq!(
-            defaults(text, MIME).collect::<Vec<_>>(),
+            listed(text, "Default Applications", MIME).collect::<Vec<_>>(),
             ["a.desktop", "b.desktop"]
         );
         let entry = "[Desktop Entry]\nName=Mihon\nMimeType=text/plain;x-scheme-handler/mihon;\
@@ -305,5 +391,46 @@ mod tests {
         dirs.set_default(MIME, "a.desktop").unwrap();
         assert_eq!(dirs.default_app(MIME).as_deref(), Some("a.desktop"));
         assert_eq!(dirs.app_name("../a.desktop"), None);
+    }
+
+    #[test]
+    fn finds_handlers_but_the_excepted_one() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/prefix-tests/handlers");
+        _ = fs::remove_dir_all(&root);
+        let dirs = Dirs {
+            config_home: root.join("config"),
+            config_dirs: Vec::new(),
+            data_home: root.join("data"),
+            data_dirs: vec![root.join("usr")],
+            desktops: Vec::new(),
+        };
+        let put = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let claims = "[Desktop Entry]\nMimeType=text/plain;x-scheme-handler/mihon;\n";
+        put("data/applications/self.desktop", claims);
+        assert!(!dirs.has_handler(MIME, "self.desktop"));
+        assert!(dirs.has_handler(MIME, "other.desktop"));
+        // A system entry, hidden by the user's entry of the same id.
+        put("usr/applications/kde/sys.desktop", claims);
+        assert!(dirs.has_handler(MIME, "self.desktop"));
+        put(
+            "data/applications/kde-sys.desktop",
+            "[Desktop Entry]\nHidden=true\n",
+        );
+        assert!(!dirs.has_handler(MIME, "self.desktop"));
+        // Associated in mimeapps.list without claiming it.
+        put(
+            "usr/applications/plain.desktop",
+            "[Desktop Entry]\nName=Plain\n",
+        );
+        put(
+            "config/mimeapps.list",
+            "[Added Associations]\nx-scheme-handler/mihon=plain.desktop;\n",
+        );
+        assert!(dirs.has_handler(MIME, "self.desktop"));
+        assert!(!dirs.has_handler("x-scheme-handler/market", "self.desktop"));
     }
 }

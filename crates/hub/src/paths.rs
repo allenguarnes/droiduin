@@ -1,7 +1,7 @@
 //! Where the hub finds things outside the prefix (which is `prefix::Prefix`): the installed
-//! apps' hicolor icons and desktop entries under `$XDG_DATA_HOME`, the user's
-//! `$XDG_CONFIG_HOME`, the `droiduin` CLI and the `droiduin-webview` helper. These follow the
-//! CLI's own rules (`crates/droiduin/src/desktop.rs`).
+//! apps' hicolor icons and desktop entries under `$XDG_DATA_HOME`, the `droiduin` CLI and
+//! the `droiduin-webview` helper. These follow the CLI's own rules
+//! (`crates/droiduin/src/desktop.rs`).
 
 use std::{env, path::PathBuf};
 
@@ -30,19 +30,6 @@ pub fn data_home() -> PathBuf {
     env::var_os("XDG_DATA_HOME")
         .filter(|d| !d.is_empty())
         .map_or_else(|| home().join(".local/share"), PathBuf::from)
-}
-
-/// `$XDG_CONFIG_HOME`, else `~/.config`.
-pub fn config_home() -> PathBuf {
-    env::var_os("XDG_CONFIG_HOME")
-        .filter(|d| !d.is_empty())
-        .map_or_else(|| home().join(".config"), PathBuf::from)
-}
-
-/// The desktop file id of `package`'s entry, which `droiduin install` writes to
-/// `<data home>/applications/`.
-pub fn desktop_id(package: &str) -> String {
-    format!("droiduin-{package}.desktop")
 }
 
 /// The `droiduin` next to this binary (a cargo build), else the one on `PATH`.

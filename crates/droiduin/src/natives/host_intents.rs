@@ -1,0 +1,67 @@
+//! Natives of `droiduin.app.HostIntents`: whether the desktop has a program other than this
+//! app for a URI scheme (`prefix::mimeapps`), which decides whether a link the app's own
+//! filters don't take goes to the desktop opener or fails as on Android. In the sandbox the
+//! host process answers (`scheme-handler`), since the app can't see the desktop's
+//! application directories.
+
+use std::ffi::c_void;
+
+use jni::{
+    JNIEnv, NativeMethod,
+    objects::{JClass, JString},
+    sys::{JNI_FALSE, JNI_TRUE, jboolean},
+};
+use prefix::mimeapps::{self, Dirs};
+
+use crate::sandbox;
+
+const HOST_INTENTS: &str = "droiduin/app/HostIntents";
+
+/// Binds the natives; skipped on a class path without the framework (launcher smoke test).
+pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    match env.find_class(HOST_INTENTS) {
+        Ok(_) => {}
+        Err(jni::errors::Error::JavaException) => return env.exception_clear(),
+        Err(e) => return Err(e),
+    }
+    env.register_native_methods(
+        HOST_INTENTS,
+        &[NativeMethod {
+            name: "nativeHasHandler".into(),
+            sig: "(Ljava/lang/String;Ljava/lang/String;)Z".into(),
+            fn_ptr: has_handler as *mut c_void,
+        }],
+    )
+}
+
+/// `nativeHasHandler(scheme, package)`: whether a desktop program other than `package`'s
+/// own entry opens `scheme` URIs. False when the host can't be asked.
+extern "system" fn has_handler(
+    mut env: JNIEnv,
+    _: JClass,
+    scheme: JString,
+    package: JString,
+) -> jboolean {
+    let mut string = |s: &JString| -> String {
+        if s.is_null() {
+            return String::new();
+        }
+        env.get_string(s).map(String::from).unwrap_or_default()
+    };
+    let (scheme, package) = (string(&scheme), string(&package));
+    let found = if sandbox::host_socket().is_some() {
+        match sandbox::request_values(&["scheme-handler", &scheme], false) {
+            Ok(values) => values.first().is_some_and(|v| v == "yes"),
+            Err(e) => {
+                eprintln!("W/HostIntents: cannot ask the host about {scheme}: {e}");
+                false
+            }
+        }
+    } else {
+        Dirs::from_env().has_handler(
+            &mimeapps::scheme_type(&scheme),
+            &mimeapps::desktop_id(&package),
+        )
+    };
+    if found { JNI_TRUE } else { JNI_FALSE }
+}

@@ -14,10 +14,13 @@
 #     desktop entry gets them as actions after the static ones; `run --shortcut dyn1`
 #     delivers that shortcut's intent (a new ViewActivity over MainActivity); removing one and disabling the static compose
 #     shortcut drops both actions;
-#  4. links: the app opens examplescheme://x, which its filters don't take (they take only
-#     examplescheme://own): it resolves to Android's chooser and reaches the desktop opener (a
-#     stand-in script, `droiduin.xdg_open`, through the sandbox's host process); then
-#     examplescheme://own, which reaches its own ViewActivity, never the opener;
+#  4. links: the app opens market://details?id=..., which no desktop program claims: it
+#     resolves to nothing, startActivity throws ActivityNotFoundException and the app's https
+#     fallback reaches the desktop opener (a stand-in script, `droiduin.xdg_open`, through
+#     the sandbox's host process). Then examplescheme://x, which its filters don't take (they
+#     take only examplescheme://own) but another desktop entry claims: it resolves to
+#     Android's chooser and reaches the opener. Then examplescheme://own, which reaches its
+#     own ViewActivity, never the opener;
 #  5. `--view myscheme://quit` makes the app finish, and the process ends.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -32,7 +35,11 @@ work=$PWD/target/framework-tests/intents
 rm -rf "$work" && mkdir -p "$work"
 DROIDUIN_ROOT=$work/prefix
 XDG_DATA_HOME=$work/xdg
-export DROIDUIN_ROOT XDG_DATA_HOME
+# The desktop's applications and defaults are the test's own: none but what it writes.
+XDG_DATA_DIRS=$work/data-dirs
+XDG_CONFIG_HOME=$work/config
+XDG_CONFIG_DIRS=$work/config-dirs
+export DROIDUIN_ROOT XDG_DATA_HOME XDG_DATA_DIRS XDG_CONFIG_HOME XDG_CONFIG_DIRS
 droiduin=$PWD/target/debug/droiduin
 pkg=com.example.intents
 entry=$XDG_DATA_HOME/applications/droiduin-$pkg.desktop
@@ -71,6 +78,10 @@ later() {
 
 "$droiduin" install --framework target/framework tests/apks/intents/build/intents.apk \
     > "$work/install.log" 2>&1 || fail "install: $(cat "$work/install.log")"
+# Another program that opens examplescheme: links (the app's own entry claims them too, but
+# never counts for its own links).
+printf '[Desktop Entry]\nType=Application\nName=Example\nExec=true %%u\nMimeType=x-scheme-handler/examplescheme;\n' \
+    > "$XDG_DATA_HOME/applications/example-opener.desktop"
 # The installed entry runs the prefix's framework.
 mkdir -p "$DROIDUIN_ROOT/system"
 ln -s "$PWD/target/framework" "$DROIDUIN_ROOT/system/framework"
@@ -139,6 +150,14 @@ done
 grep -q '^\[Desktop Action compose\]' "$entry" && fail "disabled compose group still there"
 
 # --- 4. links -------------------------------------------------------------------------------
+market='market://details?id=com.example.intents'
+web='https://play.google.com/store/apps/details?id=com.example.intents'
+later --component .MainActivity --extra "open=$market" --extra "fallback=$web"
+wait_for "$log" "^D/Intents: open $web started as the fallback$"
+grep -qx "D/Intents: open $market resolves to null" "$log" || fail "$market resolved"
+grep -qx "D/Intents: open $market not found" "$log" || fail "$market did not fail"
+grep -qx 'I/HostIntents: No desktop program opens market: links' "$log" || fail "market lookup"
+wait_for "$opened" "^$web\$"
 later --component .MainActivity --extra open=examplescheme://x
 wait_for "$log" '^D/Intents: open examplescheme://x started$'
 grep -qx 'D/Intents: open examplescheme://x resolves to android/com.android.internal.app.ResolverActivity' \
@@ -148,7 +167,8 @@ later --component .MainActivity --extra open=examplescheme://own
 wait_for "$log" "^D/Intents: View.onCreate pid=$pid data=examplescheme://own "
 grep -qx 'D/Intents: open examplescheme://own resolves to com.example.intents/com.example.intents.ViewActivity' \
     "$log" || fail "examplescheme://own did not resolve to ViewActivity"
-[ "$(cat "$opened")" = examplescheme://x ] || fail "the opener got more: $(cat "$opened")"
+[ "$(cat "$opened")" = "$web
+examplescheme://x" ] || fail "the opener got: $(cat "$opened")"
 
 # --- 5. quit -------------------------------------------------------------------------------
 later --view myscheme://quit

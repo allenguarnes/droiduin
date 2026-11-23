@@ -2,9 +2,7 @@
 //! `droiduin install` put in its desktop entry), and which program the desktop opens such
 //! links with. An app's page shows its schemes ([`app_links`]); the Links page
 //! ([`LinksPage`]) shows the schemes more than one installed app claims. "Make default" sets
-//! the desktop's default on the user's click only (`mimeapps`); installing never does.
-
-mod mimeapps;
+//! the desktop's default on the user's click only (`prefix::mimeapps`); installing never does.
 
 use std::fs;
 
@@ -18,34 +16,33 @@ use gpui_component::{
     label::Label,
     v_flex,
 };
-use prefix::{Prefix, packages::Package};
+use prefix::{
+    Prefix,
+    mimeapps::{self, Dirs, desktop_id},
+    packages::Package,
+};
 
 use crate::{
     paths,
     preferences::{page, section},
     privacy,
 };
-use mimeapps::Dirs;
 
 /// The schemes `package`'s desktop entry claims; none without an entry.
 fn schemes(package: &str) -> Vec<String> {
     let entry = paths::data_home()
         .join("applications")
-        .join(paths::desktop_id(package));
+        .join(desktop_id(package));
     fs::read_to_string(entry).map_or_else(|_| Vec::new(), |t| mimeapps::entry_schemes(&t))
-}
-
-fn mime(scheme: &str) -> String {
-    format!("x-scheme-handler/{scheme}")
 }
 
 /// Who opens `scheme` links: the default's desktop file id and name (an installed app's
 /// label, else the entry's `Name=`, else the id), or None if the desktop has none set.
 fn opener(dirs: &Dirs, scheme: &str, packages: &[Package]) -> Option<(String, String)> {
-    let id = dirs.default_app(&mime(scheme))?;
+    let id = dirs.default_app(&mimeapps::scheme_type(scheme))?;
     let name = packages
         .iter()
-        .find(|p| paths::desktop_id(&p.name) == id)
+        .find(|p| desktop_id(&p.name) == id)
         .map(|p| p.label.clone())
         .or_else(|| dirs.app_name(&id))
         .unwrap_or_else(|| id.clone());
@@ -55,7 +52,7 @@ fn opener(dirs: &Dirs, scheme: &str, packages: &[Package]) -> Option<(String, St
 /// What the desktop does with `scheme` links, for a note.
 fn opened_by(opener: &Option<(String, String)>, package: Option<&str>) -> String {
     match opener {
-        Some((id, _)) if package.is_some_and(|p| paths::desktop_id(p) == *id) => {
+        Some((id, _)) if package.is_some_and(|p| desktop_id(p) == *id) => {
             "This app opens these links.".into()
         }
         Some((_, name)) => format!("Opened by {name}."),
@@ -75,19 +72,19 @@ fn make_default(scheme: &str, package: &str, is_default: bool) -> ButtonGroup {
             .primary()
             .selected(true),
         false => {
-            let (scheme, id) = (scheme.to_owned(), paths::desktop_id(package));
+            let (scheme, id) = (scheme.to_owned(), desktop_id(package));
             button
                 .label("Make default")
                 .outline()
                 .on_click(move |_, window, _| {
                     let dirs = Dirs::from_env();
-                    match dirs.set_default(&mime(&scheme), &id) {
+                    match dirs.set_default(&mimeapps::scheme_type(&scheme), &id) {
                         Ok(()) => eprintln!("hub: links: {scheme} default set to {id}"),
                         Err(e) => eprintln!("hub: links: setting the {scheme} default failed: {e}"),
                     }
                     eprintln!(
                         "hub: links: {scheme} now opened by {:?}",
-                        dirs.default_app(&mime(&scheme))
+                        dirs.default_app(&mimeapps::scheme_type(&scheme))
                     );
                     window.refresh();
                 })
@@ -108,7 +105,7 @@ pub fn app_links(package: &str, packages: &[Package], cx: &App) -> Option<impl I
         let opener = opener(&dirs, scheme, packages);
         let is_default = opener
             .as_ref()
-            .is_some_and(|(id, _)| *id == paths::desktop_id(package));
+            .is_some_and(|(id, _)| *id == desktop_id(package));
         privacy::permission_row(
             None,
             format!("{scheme}: links"),
@@ -179,7 +176,7 @@ impl Render for LinksPage {
                 let rows = apps.into_iter().map(|p| {
                     let is_default = opener
                         .as_ref()
-                        .is_some_and(|(id, _)| *id == paths::desktop_id(&p.name));
+                        .is_some_and(|(id, _)| *id == desktop_id(&p.name));
                     privacy::permission_row(
                         Some(img(paths::icon(&p.name, 28., window.scale_factor()))),
                         p.label.clone(),
@@ -263,7 +260,7 @@ mod tests {
 
     #[test]
     fn notes_name_the_default() {
-        let id = paths::desktop_id("a.b");
+        let id = desktop_id("a.b");
         let this = Some((id, "A".to_owned()));
         assert_eq!(opened_by(&this, Some("a.b")), "This app opens these links.");
         assert_eq!(opened_by(&this, Some("c.d")), "Opened by A.");

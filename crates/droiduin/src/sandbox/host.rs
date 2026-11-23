@@ -7,6 +7,9 @@
 //! - Answers requests on `host=<fd>` (see [`super::request`]; each answer is `ok` or why
 //!   not):
 //!   - `desktop-entry`: rewrites the app's desktop entry (`droiduin desktop-entry`);
+//!   - `scheme-handler <scheme>` (answers `yes` or `no`): whether a desktop program other
+//!     than this app's own entry opens the scheme (`prefix::mimeapps`), for the same schemes
+//!     `open` takes;
 //!   - `open <uri>`: a URI of any well-formed scheme but local data and scripts (`file`,
 //!     `content`, `android.resource`, `javascript`, `data`), with `xdg-open` (or the
 //!     `droiduin.xdg_open` property), so links reach the browser, mail or another app;
@@ -42,7 +45,10 @@ use std::{
     thread,
 };
 
-use prefix::Prefix;
+use prefix::{
+    Prefix,
+    mimeapps::{self, Dirs},
+};
 use settings::{
     AccessLog, DocumentGrant, Folder, Grant, Group, Namespace, NewRequests, Permissions, Store,
     UserDirs,
@@ -287,6 +293,19 @@ impl Host {
                     },
                     write == "write",
                 )
+            }
+            ["scheme-handler", scheme] => {
+                if !openable(&format!("{scheme}:")) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "not a URI scheme that opens on the host",
+                    ));
+                }
+                let found = Dirs::from_env().has_handler(
+                    &mimeapps::scheme_type(scheme),
+                    &mimeapps::desktop_id(&self.package),
+                );
+                Ok(vec![if found { "yes" } else { "no" }.to_owned()])
             }
             ["persist-document", path, kind, write] => {
                 self.persist(Path::new(path), kind == "tree", write == "write")?;

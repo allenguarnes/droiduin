@@ -16,10 +16,15 @@ import android.util.Log;
  * tests), and so does {@code ACTION_SENDTO mailto:} and {@code ACTION_DIAL tel:}. The desktop
  * routes it to whatever handles the scheme: the browser for {@code http}, the mail program,
  * or another installed Droiduin app (whose desktop entry claims {@code x-scheme-handler/}
- * its schemes). Schemes naming the app's own data ({@code file}, {@code content},
- * {@code android.resource}) or a script ({@code javascript}, {@code data}) never leave the
- * app. A link that comes back to this app (it is the desktop's default for the scheme)
- * arrives as a launch intent, which never goes to the host again, so nothing loops;
+ * its schemes). {@code http}, {@code https}, {@code mailto} and {@code tel} always go; another
+ * scheme only when a desktop program other than this app's own entry handles it (asked once
+ * per scheme, of the sandbox's host process when sandboxed), so that an app trying
+ * {@code market://} gets {@code ActivityNotFoundException} and falls back to {@code https},
+ * as on a device without a store. Schemes naming the app's own data ({@code file},
+ * {@code content}, {@code android.resource}) or a script ({@code javascript}, {@code data})
+ * never leave the app. A link that comes back to this app (it is the desktop's default for
+ * the scheme) arrives as a launch intent, which never goes to the host again, so nothing
+ * loops;
  * <li>{@code ACTION_SEND} and {@code ACTION_SEND_MULTIPLE} are logged and dropped;
  * <li>{@code ACTION_CHOOSER} stands for its {@code EXTRA_INTENT};
  * <li>{@code android.settings.*} ({@code Settings.ACTION_*}) intents open the matching page of
@@ -46,10 +51,14 @@ final class HostIntents {
 
     private HostIntents() {}
 
-    /** What {@code intent} resolves to on the host, or null if it handles no such intent. */
-    static ResolveInfo resolve(Intent intent) {
+    /**
+     * What {@code intent} resolves to on the host, or null if it handles no such intent;
+     * {@code packageName} is the app asking, never its own handler.
+     */
+    static ResolveInfo resolve(Intent intent, String packageName) {
         Intent target = unwrap(intent);
-        if (!handles(intent) && (target == null || !DocumentPicker.handles(target))) {
+        if (!handles(intent, packageName)
+                && (target == null || !DocumentPicker.handles(target))) {
             return null;
         }
         ApplicationInfo app = new ApplicationInfo();
@@ -65,10 +74,13 @@ final class HostIntents {
         return ri;
     }
 
-    /** Hands {@code intent} to the host; false if the host handles no such intent. */
-    static boolean start(Intent intent) {
+    /**
+     * Hands {@code intent} to the host; false if the host handles no such intent.
+     * {@code packageName} is the app starting it, never its own handler.
+     */
+    static boolean start(Intent intent, String packageName) {
         Intent target = unwrap(intent);
-        if (target == null || !handles(target)) {
+        if (target == null || !handles(target, packageName)) {
             return false;
         }
         String action = target.getAction();
@@ -282,7 +294,7 @@ final class HostIntents {
         }
     }
 
-    private static boolean handles(Intent intent) {
+    private static boolean handles(Intent intent, String packageName) {
         Intent target = unwrap(intent);
         if (target == null || target.getComponent() != null) {
             return false;
@@ -299,12 +311,35 @@ final class HostIntents {
         }
         scheme = scheme.toLowerCase(java.util.Locale.ROOT);
         return switch (action) {
-            case Intent.ACTION_VIEW -> leavesApp(scheme);
+            case Intent.ACTION_VIEW -> switch (scheme) {
+                case "http", "https", "mailto", "tel" -> true;
+                default -> leavesApp(scheme) && desktopHandles(scheme, packageName);
+            };
             case Intent.ACTION_SENDTO -> scheme.equals("mailto");
             case Intent.ACTION_DIAL -> scheme.equals("tel");
             default -> false;
         };
     }
+
+    /** Whether the desktop has a program for each scheme asked about, for this process. */
+    private static final java.util.concurrent.ConcurrentHashMap<String, Boolean> sHandled =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Whether a desktop program other than {@code packageName}'s own entry opens
+     * {@code scheme} URIs: an entry claiming {@code x-scheme-handler/<scheme>}, or one
+     * mimeapps.list associates with it. Asked once per scheme.
+     */
+    private static boolean desktopHandles(String scheme, String packageName) {
+        return sHandled.computeIfAbsent(scheme, s -> {
+            boolean found = nativeHasHandler(s, packageName);
+            Log.i(TAG, (found ? "The desktop opens " : "No desktop program opens ") + s
+                    + ": links");
+            return found;
+        });
+    }
+
+    private static native boolean nativeHasHandler(String scheme, String packageName);
 
     /**
      * Whether a URI of {@code scheme} (lower case) may go to the desktop: a well-formed scheme
