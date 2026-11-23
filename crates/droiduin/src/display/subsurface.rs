@@ -44,7 +44,9 @@ use std::{
 };
 
 use skia_safe::{AlphaType, ColorType, Contains, IRect, ISize, ImageInfo, Picture, surfaces};
-use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
+use smithay_client_toolkit::{
+    compositor::Region, reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport,
+};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     backend::WaylandError,
@@ -82,6 +84,9 @@ pub struct Subsurface {
     dead: AtomicBool,
     /// Last stacking applied: 0 none, 1 above the parent, 2 below.
     z: AtomicU8,
+    /// Last opacity placed ([`SubPlacement::opaque`]): EGL window surfaces present without
+    /// alpha and shm buffers are XRGB when set.
+    opaque: AtomicBool,
     /// A SurfaceTexture's surface: EGL frames are read back into the heap buffer.
     texture: bool,
     /// Frames stored so far (texture surfaces).
@@ -122,7 +127,7 @@ struct Events {
 
 /// Software frame storage.
 enum Pixels {
-    Shm(ShmBuffers),
+    Shm(Box<ShmBuffers>),
     /// Headless: one buffer that keeps the last frame.
     Heap {
         data: Vec<u8>,
@@ -136,6 +141,8 @@ struct ShmBuffers {
     map: NonNull<u8>,
     len: usize,
     size: (i32, i32),
+    /// XRGB (opaque surface) rather than ARGB.
+    opaque: bool,
     /// The buffer of the last commit.
     front: Option<usize>,
 }
@@ -155,7 +162,17 @@ impl Drop for ShmBuffers {
 }
 
 impl ShmBuffers {
-    fn new(shm: &WlShm, qh: &QueueHandle<Events>, size: (i32, i32)) -> io::Result<ShmBuffers> {
+    fn new(
+        shm: &WlShm,
+        qh: &QueueHandle<Events>,
+        size: (i32, i32),
+        opaque: bool,
+    ) -> io::Result<ShmBuffers> {
+        let format = if opaque {
+            wl_shm::Format::Xrgb8888
+        } else {
+            wl_shm::Format::Argb8888
+        };
         let stride = size.0 as usize * 4;
         let one = stride * size.1 as usize;
         let len = one * BUFFERS;
@@ -189,7 +206,7 @@ impl ShmBuffers {
                 size.0,
                 size.1,
                 stride as i32,
-                wl_shm::Format::Argb8888,
+                format,
                 qh,
                 i,
             )
@@ -200,6 +217,7 @@ impl ShmBuffers {
             map,
             len,
             size,
+            opaque,
             front: None,
         })
     }
@@ -229,6 +247,7 @@ impl Subsurface {
             size: AtomicU64::new(0),
             dead: AtomicBool::new(false),
             z: AtomicU8::new(0),
+            opaque: AtomicBool::new(false),
             texture,
             frames: AtomicU64::new(0),
             placed: Mutex::new(None),
@@ -249,6 +268,11 @@ impl Subsurface {
 
     pub fn is_texture(&self) -> bool {
         self.texture
+    }
+
+    /// The surface was last placed opaque ([`SubPlacement::opaque`]).
+    pub fn is_opaque(&self) -> bool {
+        self.opaque.load(Ordering::Acquire)
     }
 
     /// Frames posted or stored so far.
@@ -333,11 +357,15 @@ impl Subsurface {
         wait(wl, queue, &mut io.events, FRAME_TIMEOUT, |e| {
             !e.frame_pending
         })?;
-        let fresh = !matches!(&io.pixels, Some(Pixels::Shm(b)) if b.size == size);
+        let opaque = self.is_opaque();
+        let fresh =
+            !matches!(&io.pixels, Some(Pixels::Shm(b)) if b.size == size && b.opaque == opaque);
         if fresh {
             io.pixels = None; // frees the old buffers before allocating new ones
             io.events.busy = [false; BUFFERS];
-            io.pixels = Some(Pixels::Shm(ShmBuffers::new(&wl.shm, &wl.qh, size)?));
+            io.pixels = Some(Pixels::Shm(Box::new(ShmBuffers::new(
+                &wl.shm, &wl.qh, size, opaque,
+            )?)));
         }
         let Some(Pixels::Shm(bufs)) = &mut io.pixels else {
             unreachable!("shm pixels were just made");
@@ -604,6 +632,9 @@ pub struct SubPlacement {
     pub buffer: (u32, u32),
     /// Above the window (`setZOrderOnTop`), else below it, seen through a hole.
     pub above: bool,
+    /// The SurfaceView's format has no alpha (Android's default): the compositor is told the
+    /// surface is opaque and the alpha producers leave in its pixels is not shown.
+    pub opaque: bool,
 }
 
 impl Display {
@@ -640,6 +671,7 @@ impl Display {
             size: AtomicU64::new(1 << 32 | 1),
             dead: AtomicBool::new(false),
             z: AtomicU8::new(0),
+            opaque: AtomicBool::new(false),
             texture: false,
             frames: AtomicU64::new(0),
             placed: Mutex::new(None),
@@ -680,6 +712,16 @@ impl Display {
             px_to_logical(w.max(1) as u32, scale).max(1) as i32,
             px_to_logical(h.max(1) as u32, scale).max(1) as i32,
         );
+        // The opaque region is surface-local (logical) and applies with the producer's next
+        // commit; compositors then draw the surface without blending.
+        sub.opaque.store(place.opaque, Ordering::Release);
+        match Region::new(&self.state.compositor) {
+            Ok(region) if place.opaque => {
+                region.add(0, 0, lw, lh);
+                wl.surface.set_opaque_region(Some(region.wl_region()));
+            }
+            _ => wl.surface.set_opaque_region(None),
+        }
         match &wl.viewport {
             Some(v) => v.set_destination(lw, lh),
             None => wl

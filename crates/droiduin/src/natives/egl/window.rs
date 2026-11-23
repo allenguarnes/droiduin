@@ -67,6 +67,39 @@ pub(in crate::natives) fn take_error() -> i32 {
 
 /// `eglCreateWindowSurface` on `sub` (attributes `EGL_NONE`-terminated). For the NDK shim
 /// too.
+/// `EGL_PRESENT_OPAQUE_EXT` (EGL_EXT_present_opaque).
+const PRESENT_OPAQUE: i32 = 0x31DF;
+
+/// `dpy` offers EGL_EXT_present_opaque.
+fn present_opaque(f: &super::display::Fns, dpy: Dpy) -> bool {
+    // SAFETY: an initialized display's extension string.
+    let ext = unsafe { (f.eglQueryString)(dpy, super::EXTENSIONS) };
+    // SAFETY: a NUL-terminated string owned by libEGL.
+    !ext.is_null()
+        && unsafe { std::ffi::CStr::from_ptr(ext) }
+            .to_bytes()
+            .split(|&b| b == b' ')
+            .any(|e| e == b"EGL_EXT_present_opaque")
+}
+
+/// `attrs` (NONE-terminated) with `EGL_PRESENT_OPAQUE_EXT` true, unless the app set it.
+fn with_present_opaque(attrs: &[i32]) -> Vec<i32> {
+    let mut out = Vec::with_capacity(attrs.len() + 2);
+    let mut set = false;
+    for pair in attrs.chunks(2) {
+        if pair[0] == NONE {
+            break;
+        }
+        set |= pair[0] == PRESENT_OPAQUE;
+        out.extend_from_slice(pair);
+    }
+    if !set {
+        out.extend([PRESENT_OPAQUE, 1]);
+    }
+    out.push(NONE);
+    out
+}
+
 pub(in crate::natives) fn window_surface(
     dpy: usize,
     config: usize,
@@ -88,6 +121,17 @@ pub(in crate::natives) fn window_surface(
         }
     } else {
         None
+    };
+    // An opaque SurfaceView (Android's default format) presents without the alpha the app
+    // leaves in its pixels, as SurfaceFlinger shows it; the subsurface's opaque region covers
+    // compositors that would still blend.
+    let opaque;
+    let attrs = if native.is_some() && sub.is_opaque() && present_opaque(f, dpy) {
+        eprintln!("I/droiduin: EGL window surface presented opaque");
+        opaque = with_present_opaque(attrs);
+        &opaque[..]
+    } else {
+        attrs
     };
     let made = match native {
         // SAFETY: a live `wl_egl_window` of this display's connection, NONE-terminated list.
@@ -214,4 +258,24 @@ pub(in crate::natives) fn swap(env: &mut JNIEnv, dpy: usize, surface: usize) -> 
     let ok = unsafe { (f.eglSwapBuffers)(p(dpy), p(surface)) };
     plan.sub.after_swap();
     ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn present_opaque_joins_the_list_once() {
+        const RENDER_BUFFER: i32 = 0x3086;
+        assert_eq!(with_present_opaque(&[NONE]), [PRESENT_OPAQUE, 1, NONE]);
+        // A value equal to EGL_NONE doesn't end the list; only a key does.
+        assert_eq!(
+            with_present_opaque(&[RENDER_BUFFER, NONE, NONE]),
+            [RENDER_BUFFER, NONE, PRESENT_OPAQUE, 1, NONE]
+        );
+        assert_eq!(
+            with_present_opaque(&[PRESENT_OPAQUE, 0, NONE]),
+            [PRESENT_OPAQUE, 0, NONE]
+        );
+    }
 }

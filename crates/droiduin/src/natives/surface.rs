@@ -47,7 +47,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         class,
         &[
             native("nCreate", "(III)J", create as *mut c_void),
-            native("nPlace", "(JIIIIIIIZ)V", place as *mut c_void),
+            native("nPlace", "(JIIIIIIIZZ)V", place as *mut c_void),
             native("nDestroy", "(J)V", destroy as *mut c_void),
             native("nRetain", "(J)J", retain as *mut c_void),
             native("nRelease", "(J)V", release as *mut c_void),
@@ -114,6 +114,7 @@ extern "system" fn place(
     buffer_width: jint,
     buffer_height: jint,
     above: jboolean,
+    opaque: jboolean,
 ) {
     if handle == 0 {
         return;
@@ -123,6 +124,7 @@ extern "system" fn place(
         rect: [x, y, width, height],
         buffer: (buffer_width.max(1) as u32, buffer_height.max(1) as u32),
         above: above != 0,
+        opaque: opaque != 0,
     };
     if sub.is_headless() || window < 0 {
         sub.place_headless(&place);

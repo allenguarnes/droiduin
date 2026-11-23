@@ -65,6 +65,7 @@ public class SurfaceView extends View {
     private int mBufferWidth = -1;
     private int mBufferHeight = -1;
     private boolean mPlacedAbove;
+    private boolean mPlacedOpaque;
 
     private final ViewTreeObserver.OnPreDrawListener mDrawListener =
             new ViewTreeObserver.OnPreDrawListener() {
@@ -201,10 +202,14 @@ public class SurfaceView extends View {
             mSurface.setNative(Subsurface.retain(mNative), bufferWidth, bufferHeight);
             mDrawFinished = false;
         }
+        // Android's surfaces are opaque unless the format has alpha (TRANSLUCENT, RGBA_8888).
+        final boolean opaque = !PixelFormat.formatHasAlpha(mFormat);
         if (created || resized || mLocation[0] != mPlacedX || mLocation[1] != mPlacedY
-                || width != mPlacedWidth || height != mPlacedHeight || mZOnTop != mPlacedAbove) {
+                || width != mPlacedWidth || height != mPlacedHeight || mZOnTop != mPlacedAbove
+                || opaque != mPlacedOpaque) {
             Subsurface.place(mNative, mRoot, mLocation[0], mLocation[1], width, height,
-                    bufferWidth, bufferHeight, mZOnTop);
+                    bufferWidth, bufferHeight, mZOnTop, opaque);
+            mPlacedOpaque = opaque;
             mPlacedX = mLocation[0];
             mPlacedY = mLocation[1];
             mPlacedWidth = width;
@@ -361,6 +366,7 @@ public class SurfaceView extends View {
         @Override
         public void setFormat(int format) {
             mFormat = format == PixelFormat.OPAQUE ? PixelFormat.RGB_565 : format;
+            invalidate(); // the next draw re-places the surface with its opacity
         }
 
         @Deprecated

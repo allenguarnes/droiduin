@@ -30,12 +30,14 @@ public final class Subsurface {
     /**
      * Places the surface at the view's rect in its window ({@code x}, {@code y},
      * {@code width} x {@code height} px), with buffers of {@code bufferWidth} x
-     * {@code bufferHeight} px scaled to it, above the window or below it.
+     * {@code bufferHeight} px scaled to it, above the window or below it. An {@code opaque}
+     * surface (the SurfaceView's format has no alpha, Android's default) shows without the
+     * alpha its producers leave in its pixels, as SurfaceFlinger does.
      */
     public static void place(long handle, ViewRoot root, int x, int y, int width, int height,
-            int bufferWidth, int bufferHeight, boolean above) {
+            int bufferWidth, int bufferHeight, boolean above, boolean opaque) {
         nPlace(handle, Bridge.windowIdOf(root), x, y, width, height, bufferWidth, bufferHeight,
-                above);
+                above, opaque);
     }
 
     /** Unmaps the surface for good; draws still in flight land nowhere. */
@@ -73,7 +75,7 @@ public final class Subsurface {
 
     /** Resizes a headless or texture surface's buffers. Any thread. */
     public static void resize(long handle, int width, int height) {
-        nPlace(handle, -1, 0, 0, width, height, width, height, false);
+        nPlace(handle, -1, 0, 0, width, height, width, height, false, false);
     }
 
     /** Frames produced into a texture surface so far. */
@@ -134,7 +136,7 @@ public final class Subsurface {
     private static native boolean nPlacement(long handle, int[] out);
     private static native long nCreate(int window, int width, int height);
     private static native void nPlace(long handle, int window, int x, int y, int width,
-            int height, int bufferWidth, int bufferHeight, boolean above);
+            int height, int bufferWidth, int bufferHeight, boolean above, boolean opaque);
     private static native void nDestroy(long handle);
     private static native long nRetain(long handle);
     private static native void nRelease(long handle);
