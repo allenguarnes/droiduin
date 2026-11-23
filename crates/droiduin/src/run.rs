@@ -3,8 +3,9 @@
 //! Activity to `droiduin.app.Launcher` (framework/src), which loads the app jar through its
 //! own class loader and drives the lifecycle on the main Looper until the Activity finishes.
 //!
-//! An installed package runs from `data/app/<pkg>/base.apk`; an APK path runs in place
-//! (for development) with its translation cached in the same app dir.
+//! An installed package runs from `data/app/<pkg>/base.apk` and its splits beside it
+//! (`apk_set::app_apks`); an APK path runs in place (for development) with its translation
+//! cached in the same app dir.
 //!
 //! Intent options after the target (see `launch`) go to the Launcher. A package runs in one
 //! process: when it already runs, its intent is handed to that process and this one exits
@@ -189,7 +190,10 @@ pub fn run(args: &[String]) -> Result<()> {
         "-Ddroiduin.native_lib_dir={}",
         data_dir.join("lib").display()
     ));
-    let mut ro = vec![framework.clone(), apk.canonicalize()?];
+    let mut ro = vec![framework.clone()];
+    for apk in crate::apk_set::app_apks(&apk)? {
+        ro.push(apk.canonicalize()?);
+    }
     ro.extend(match &vm_args.lib {
         Some(lib) => lib.ancestors().nth(3).map(Path::to_owned),
         None => jvm::find_java_home().ok(),
@@ -233,10 +237,10 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let t0 = Instant::now();
     let cached = jar.current;
-    jar.update(
-        &apk,
-        &JvmClassInfo::with_vm(&vm, &framework.join("framework.jar")),
-    )?;
+    jar.update(&JvmClassInfo::with_vm(
+        &vm,
+        &framework.join("framework.jar"),
+    ))?;
     eprintln!(
         "I/droiduin: JVM start {} ms ({cds}), translate {} ms ({})",
         t_vm.as_millis(),

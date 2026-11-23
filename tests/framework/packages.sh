@@ -10,6 +10,11 @@
 #   visible with its installer, found by feature among the installed packages, its class
 #   loads (from its install-time jar) through PathClassLoader and createPackageContext, and
 #   the unrelated app stays invisible;
+# - split APKs (tests/apks/packages/split): `install` refuses sets that don't belong together
+#   (no base, two bases, a split twice, another version code, another signer); a session of
+#   the base and its splits installs them, and the app reads a string only its xxhdpi split
+#   has, sees its German split's locale and runs its feature split's code; the same through
+#   the CLI with splits added to an installed base, and a base alone dropping them;
 # - uninstall (DROIDUIN_NO_USERNS=1: the in-process path): PackageInstaller.uninstall.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -80,6 +85,60 @@ check "no desktop entry" "" "$(ls "$t/xdg-data/applications" | grep "$ext" || tr
 check "not runnable" "droiduin: $ext: no launcher activity: it is not an app" \
     "$($d run "$ext" 2>&1 || true)"
 check "install again" "$installed" "$(step install)"
+
+# Split APKs. The CLI refuses a set that does not belong together and installs nothing.
+split=com.example.packages.split
+b=tests/apks/packages/build
+s=$b/assets/split
+refuse() { # refuse <name> <error> <apk>...
+    name=$1 want=$2
+    shift 2
+    check "split refuses $name" "droiduin: $want" \
+        "$($d install --framework target/framework "$@" 2>&1 | tail -n 1)"
+}
+refuse "no base" "no base APK, and $split is not installed" "$s/split_config.de.apk"
+refuse "two bases" "$s/base.apk: a second base APK" "$s/base.apk" "$s/base.apk"
+refuse "a split twice" "$s/split_feature.apk: split feature given twice" \
+    "$s/base.apk" "$s/split_feature.apk" "$s/split_feature.apk"
+refuse "another version" "$b/split-feature-v3.apk: version code 3, the base has 2" \
+    "$s/base.apk" "$b/split-feature-v3.apk"
+refuse "another signer" "$b/split-unsigned-de.apk: signed differently than the base APK" \
+    "$s/base.apk" "$b/split-unsigned-de.apk"
+check "split refused: nothing installed" "" "$(ls "$t/prefix/data/app" | grep split || true)"
+
+# A session of the base and its splits; the app then reads a string only its xxhdpi split
+# has, sees its German split's locale and runs its feature split's code.
+check "split session" "D/Packages: split session names=[base.apk, split_config.de.apk, split_config.xxhdpi.apk, split_feature.apk]
+D/Packages: split status 0 $split INSTALL_SUCCEEDED
+D/Packages: split installed 2.0 splits=[config.de, config.xxhdpi, feature] sources=3" \
+    "$(step splits)"
+split_files() {
+    ls "$t/prefix/data/app/$split" | grep apk | tr '\n' ' '
+}
+split_run() {
+    timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 "$split" 2>&1 \
+        | tee -a "$t/split.log" | grep -e '^D/Split: ' -e '^E/Split: ' || true
+}
+split_ran="D/Split: density from the xxhdpi split de=true
+D/Split: feature feature code, base tag Split
+D/Split: splits [config.de, config.xxhdpi, feature] [split_config.de.apk, split_config.xxhdpi.apk, split_feature.apk] public=true info=[config.de, config.xxhdpi, feature] revisions=3
+D/Split: base manifest label=Packages Test: Split version=2"
+all_splits="base.apk split_config.de.apk split_config.xxhdpi.apk split_feature.apk "
+check "split files (session)" "$all_splits" "$(split_files)"
+check "split run (session)" "$split_ran" "$(split_run)"
+
+# The CLI: a base and one split, then splits alone join them (same version code); then the
+# base alone replaces them all.
+$d uninstall "$split" > /dev/null
+$d install --framework target/framework "$s/split_config.xxhdpi.apk" "$s/base.apk" > /dev/null 2>&1
+check "split files (base + 1)" "base.apk split_config.xxhdpi.apk " "$(split_files)"
+$d install --framework target/framework "$s/split_feature.apk" "$s/split_config.de.apk" \
+    > /dev/null 2>&1
+check "split files (splits added)" "$all_splits" "$(split_files)"
+check "split run (CLI)" "$split_ran" "$(split_run)"
+$d install --framework target/framework "$s/base.apk" > /dev/null 2>&1
+check "split files (base alone)" "base.apk " "$(split_files)"
+$d uninstall "$split" > /dev/null
 
 DROIDUIN_NO_USERNS=1 check uninstall "D/Packages: before visible=true
 D/Packages: uninstall 0 event=android.intent.action.PACKAGE_REMOVED package:$ext after=false" \

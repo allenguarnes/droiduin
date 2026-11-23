@@ -1,6 +1,6 @@
 //! Dex (bare, or `classes*.dex` inside an APK/jar) to a jar of JVM classes: the
-//! `droiduin translate` command, and the cached translation of an app's APK that `run`
-//! and `install` use.
+//! `droiduin translate` command, and the cached translation of an app's APK (and its
+//! splits) that `run` and `install` use.
 //!
 //! Classes translate in parallel. A class that fails is reported and skipped;
 //! the jar is still written, and the translation reports an error.
@@ -39,29 +39,43 @@ pub fn run(args: &[String]) -> Result<()> {
 
 /// An app's translated `classes.jar` in its app dir, and whether it is current: its stamp
 /// (translator version plus the size and CRC-32 of every `classes*.dex`, read from the zip
-/// directory) matches the APK.
+/// directory) matches the APK and its installed splits (`apk_set::app_apks`), whose dex
+/// (feature splits) joins the same jar: splits share one class loader, as non-isolated
+/// splits do on Android (`isolatedSplits` gets no loader of its own).
 /// `classes.jar.partial` marks a translation that used classes it could not see.
 pub(crate) struct AppJar {
     pub path: PathBuf,
     pub current: bool,
     stamp: String,
+    apks: Vec<PathBuf>,
 }
 
 impl AppJar {
     pub fn check(apk: &Path, app_dir: &Path) -> Result<AppJar> {
         let path = app_dir.join("classes.jar");
-        let stamp = stamp(apk)?;
+        let apks = crate::apk_set::app_apks(apk)?;
+        let mut stamp = stamp(apk)?;
+        for split in &apks[1..] {
+            let _ = writeln!(
+                stamp,
+                "[{}]",
+                split.file_name().unwrap_or_default().display()
+            );
+            dex_stamp(split, &mut stamp)?;
+        }
         let current = path.is_file()
             && fs::read_to_string(path.with_extension("jar.stamp")).is_ok_and(|s| s == stamp);
         Ok(AppJar {
             path,
             current,
             stamp,
+            apks,
         })
     }
 
-    /// Translates `apk` unless the jar is current, with `host` answering for non-app classes.
-    pub fn update(&mut self, apk: &Path, host: &JvmClassInfo) -> Result<()> {
+    /// Translates the APKs unless the jar is current, with `host` answering for non-app
+    /// classes.
+    pub fn update(&mut self, host: &JvmClassInfo) -> Result<()> {
         if self.current {
             return Ok(());
         }
@@ -73,7 +87,17 @@ impl AppJar {
         // that looks complete; the stamp is written last.
         let _ = fs::remove_file(&stamp_path);
         let tmp = self.path.with_extension("jar.tmp");
-        let result = translate(apk, &tmp, host);
+        let apk = &self.apks[0];
+        let result = (|| {
+            let mut dexes = Vec::new();
+            for apk in &self.apks {
+                dexes.extend(read_dexes(apk)?);
+            }
+            if dexes.is_empty() {
+                return Err(format!("{}: no classes*.dex found", apk.display()).into());
+            }
+            translate_dexes(&dexes, &tmp, host)
+        })();
         host.save();
         result.map_err(|e| format!("translating {}: {e}", apk.display()))?;
         // Code that used classes the translation could not see (a plugin's host app's)
@@ -94,8 +118,14 @@ impl AppJar {
 
 /// The cache stamp of `apk`'s translation.
 pub(crate) fn stamp(apk: &Path) -> Result<String> {
-    let mut zip = ZipArchive::new(File::open(apk)?)?;
     let mut stamp = format!("translator={TRANSLATOR_VERSION}\n");
+    dex_stamp(apk, &mut stamp)?;
+    Ok(stamp)
+}
+
+/// Appends a line per `classes*.dex` of `apk` to `stamp`: its size and CRC-32.
+fn dex_stamp(apk: &Path, stamp: &mut String) -> Result<()> {
+    let mut zip = ZipArchive::new(File::open(apk)?)?;
     for name in dex_names(&zip) {
         // Raw: the directory's size and CRC, without decompressing.
         let i = zip.index_for_name(&name).ok_or("dex entry vanished")?;
@@ -107,7 +137,7 @@ pub(crate) fn stamp(apk: &Path) -> Result<String> {
             entry.crc32()
         );
     }
-    Ok(stamp)
+    Ok(())
 }
 
 /// Translates `input` to the jar `output` with `host` answering for non-app classes.

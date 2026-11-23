@@ -1,5 +1,5 @@
 //! What the launcher and the installer need from an APK's binary `AndroidManifest.xml`:
-//! the package, version, launcher activity, theme, label, icons and app category, the
+//! the package, split name, version, launcher activity, theme, label, icons and app category, the
 //! desktop handlers its VIEW intent filters ask for, its static shortcuts resource, the
 //! permissions it requests and the packages its `<queries>` name.
 //!
@@ -41,6 +41,8 @@ const WEB_SCHEMES: [&str; 2] = ["http", "https"];
 #[derive(Debug, PartialEq)]
 pub struct Manifest {
     pub package: String,
+    /// `<manifest split>`: the split's name, `None` for a base APK.
+    pub split: Option<String>,
     /// `<manifest android:versionCode>`, 0 if unset.
     pub version_code: i64,
     /// `<manifest android:versionName>`, empty if unset or a resource reference.
@@ -149,6 +151,7 @@ impl Manifest {
     fn parse(axml: &[u8]) -> Result<Manifest> {
         let mut p = XmlParser::new(axml)?;
         let mut package = None;
+        let mut split = None;
         let (mut version_code, mut version_name) = (0, String::new());
         let mut application = None;
         let mut category = None;
@@ -169,6 +172,11 @@ impl Manifest {
                         (1, "manifest") => {
                             package = p
                                 .find_attribute(None, "package")?
+                                .map(|i| attr_string(&p, i))
+                                .transpose()?
+                                .flatten();
+                            split = p
+                                .find_attribute(None, "split")?
                                 .map(|i| attr_string(&p, i))
                                 .transpose()?
                                 .flatten();
@@ -282,6 +290,7 @@ impl Manifest {
         };
         let looks = looks.or(app_looks);
         Ok(Manifest {
+            split,
             version_code,
             version_name,
             application: application.map(|a| qualify(&package, &a)),

@@ -96,6 +96,7 @@ In plain words:
 - **Desktop:** notifications, clipboard, input methods (IBus, Fcitx), screen readers (AT-SPI), location (GeoClue), dark mode and accent color sync, file and link handlers, including links between apps (an app's link opens in whichever app or program your desktop has for it, other Droiduin apps included), with the default for each kind of link chosen in the Hub; app shortcuts; opening and saving files and picking folders through your desktop's file chooser (Android's document picker), where an app keeps only what you picked and the Hub lists it per app with a Remove button.
 - **Privacy:** Android's runtime permissions, managed in Droiduin Hub per app and per permission. New requests are allowed privately by default (stand-in data instead of yours); you can choose to be asked each time or to deny them. Taking a permission back stops the app, as on Android.
 - **Sandbox:** each app sees only its own files (and, read-only, the code of the add-ons it can see), not your home folder, and talks over D-Bus only to the services it uses (notifications, media controls, accessibility, the settings portal; location only when you allow it). Apps you allow to use photos, media and files see the folders you share, by default your Downloads, Documents, Pictures, Music and Videos; the Hub lets you pick other folders or none. A file you open with an app is passed in on its own. The sandbox needs unprivileged user namespaces; where the system turns them off (for example Ubuntu's AppArmor restriction), apps run without it and the Hub says so. It doesn't cover the network, the Wayland display or audio (an app can record from the microphone through PipeWire), and doesn't filter system calls yet. A per-app **Full access** switch turns it off.
+- **Split APKs:** apps delivered as a base APK plus splits (as Google Play delivers them) install from the command line or from an app store running in Droiduin, such as Aurora Store.
 - **Apps with add-ons:** an app can read APK files and install packages through Android's PackageInstaller once you turn on its **Install other apps** switch in the Hub (Mihon's source extensions, for example). Add-ons get no menu entry, and apps see other installed apps only as Android 11+ allows.
 - **Web content:** `WebView` through Chromium, with a sandbox and a JavaScript bridge.
 
@@ -136,6 +137,7 @@ To update, pull the latest changes and run `./install.sh` again. It replaces the
 
 ```sh
 droiduin install SomeApp.apk     # translate the app and add it to your app menu
+droiduin install base.apk split_config.xxhdpi.apk  # an app delivered as split APKs
 droiduin run com.example.someapp # or just open it from your app menu
 droiduin list                    # installed apps
 droiduin uninstall com.example.someapp

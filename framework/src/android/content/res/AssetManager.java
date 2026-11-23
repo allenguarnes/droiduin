@@ -288,9 +288,13 @@ public final class AssetManager implements java.lang.AutoCloseable {
         return new AssetFileDescriptor(pfd, range[0], range[1]);
     }
 
-    /** Opens compiled XML {@code fileName} from the app APK (the last one loaded). */
+    /**
+     * Opens compiled XML {@code fileName} from the app APK: the second one loaded (after
+     * framework-res; its splits follow, whose own manifests must not shadow the base's), or
+     * the only one.
+     */
     public android.content.res.XmlResourceParser openXmlResourceParser(String fileName) throws java.io.IOException {
-        return openXmlResourceParser(mStrings.length - 1, fileName);
+        return openXmlResourceParser(Math.min(2, mStrings.length - 1), fileName);
     }
     public android.content.res.XmlResourceParser openXmlResourceParser(int cookie, String fileName) throws java.io.IOException {
         return openXml(cookie, fileName, 0);

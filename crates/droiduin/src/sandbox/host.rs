@@ -31,7 +31,8 @@
 //!     launches (`takePersistableUriPermission`), only for what the user picked in this
 //!     run or the app already keeps, and never wider;
 //!   - `release-document <path>`: forgets one;
-//!   - `install <path>`: installs an APK of the app's own files (`PackageInstaller`), only
+//!   - `install <path>...`: installs APKs of the app's own files (`PackageInstaller`: a base
+//!     APK and its splits), only
 //!     with its "install unknown apps" access (`crate::install::install_for`), then binds
 //!     the new package's app dir into the sandbox (it installed it, so it sees it); the
 //!     answer is `ok` and the package name;
@@ -321,9 +322,12 @@ impl Host {
                 self.persist(Path::new(path), kind == "tree", write == "write")?;
                 Ok(Vec::new())
             }
-            ["install", path] => {
-                let apk = self.own_file(Path::new(path))?;
-                let package = crate::install::install_for(&self.package, &apk)
+            ["install", ref paths @ ..] if !paths.is_empty() => {
+                let apks = paths
+                    .iter()
+                    .map(|p| self.own_file(Path::new(p)))
+                    .collect::<io::Result<Vec<_>>>()?;
+                let package = crate::install::install_for(&self.package, &apks)
                     .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
                 super::attach_package(&self.package, &package)?;
                 Ok(vec![package])

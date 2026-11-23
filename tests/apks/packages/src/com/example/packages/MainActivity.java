@@ -30,13 +30,15 @@ import java.util.concurrent.TimeUnit;
  * session, finds it among the installed packages, loads its class and uninstalls it; logs
  * what it sees for tests/framework/packages.sh. The intent extra {@code step} picks the run:
  * {@code refused} (no "install unknown apps" access: the commit waits for the user, and the
- * app abandons it), {@code install} (with the access) or {@code uninstall}.
+ * app abandons it), {@code install} (with the access) or {@code uninstall}; {@code splits}
+ * installs the split app (assets/split/: a base APK and its splits) through one session.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Packages";
     static final String EXT = "com.example.packages.ext";
     static final String FEATURE = "com.example.packages.extension";
     static final String STATUS = "com.example.packages.STATUS";
+    static final String SPLIT = "com.example.packages.split";
     /** Another installed app the test sets up, which this one must not see. */
     static final String UNRELATED = "com.example.dexload";
 
@@ -71,6 +73,8 @@ public class MainActivity extends Activity {
                     install();
                 } else if ("uninstall".equals(step)) {
                     uninstall();
+                } else if ("splits".equals(step)) {
+                    splits();
                 } else {
                     Log.e(TAG, "unknown step " + step);
                 }
@@ -118,8 +122,8 @@ public class MainActivity extends Activity {
         log("before visible=" + visible(EXT) + " canInstall=" + pm.canRequestPackageInstalls());
         // The host refuses app code that goes around the session and its check.
         Object bypass = Class.forName("droiduin.app.InstalledPackages")
-                .getMethod("install", String.class, String.class)
-                .invoke(null, apk.getPath(), getPackageName());
+                .getMethod("install", String[].class, String.class)
+                .invoke(null, new String[] {apk.getPath()}, getPackageName());
         log("bypass refused=" + (bypass != null));
         int id = commit(apk);
         Intent pending = status();
@@ -201,6 +205,35 @@ public class MainActivity extends Activity {
         log("uninstall " + done.getIntExtra(PackageInstaller.EXTRA_STATUS, 99) + " event="
                 + (removed != null ? removed.getAction() + " " + removed.getData() : null)
                 + " after=" + visible(EXT));
+    }
+
+    /** The split app's base APK and splits, written to one session and committed. */
+    private void splits() throws Exception {
+        PackageInstaller installer = getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(SPLIT);
+        int id = installer.createSession(params);
+        try (PackageInstaller.Session session = installer.openSession(id)) {
+            for (String name : getAssets().list("split")) {
+                try (InputStream in = getAssets().open("split/" + name);
+                        OutputStream out = session.openWrite(name, 0, -1)) {
+                    copy(in, out);
+                    session.fsync(out);
+                }
+            }
+            String[] names = session.getNames();
+            Arrays.sort(names);
+            log("split session names=" + Arrays.toString(names));
+            session.commit(statusSender(id).getIntentSender());
+        }
+        Intent done = status();
+        log("split status " + done.getIntExtra(PackageInstaller.EXTRA_STATUS, 99) + " "
+                + done.getStringExtra(PackageInstaller.EXTRA_PACKAGE_NAME) + " "
+                + done.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
+        PackageInfo p = getPackageManager().getPackageInfo(SPLIT, 0);
+        log("split installed " + p.versionName + " splits=" + Arrays.toString(p.splitNames)
+                + " sources=" + p.applicationInfo.splitSourceDirs.length);
     }
 
     /** Writes {@code apk} to a new session and commits it; the session id. */

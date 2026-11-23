@@ -6,7 +6,7 @@
 # tests/compat/mihon.sh, compiled against stand-ins of the Mihon and Kotlin types it uses
 # (source/stubs/, left out of the APK: Mihon's class loader has the real ones). The plugin
 # and the source are signed (v1, v2, v3) with a test key generated once under
-# target/test-keys/; the app is unsigned.
+# target/test-keys/; the app is unsigned. And the split app (split/, see below).
 set -eu
 cd "$(dirname "$0")"
 sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
@@ -47,6 +47,40 @@ javac --release 8 -Xlint:-options -cp "$jar:$out/source/stubs" -d "$out/source/c
 (cd "$out/source" && zip -q source.apk classes.dex)
 "$bt/apksigner" sign --ks "$keys/packages-ext.p12" --ks-pass pass:droiduin \
     --v4-signing-enabled false --out "$out/source.apk" "$out/source/source.apk"
+
+# The split app: base.apk with split_config.xxhdpi.apk and split_config.de.apk (aapt2
+# --split: resources only those configurations have) and split_feature.apk (a feature split
+# of code that uses the base's), all signed with the test key; the app carries them as
+# assets/split/. Also, for the refused cases: an unsigned German split, and a feature split of
+# another version code.
+s=$out/split
+mkdir -p "$s/gen" "$s/classes" "$s/feature/classes" "$out/assets/split"
+"$bt/aapt2" compile --dir split/res -o "$s/res.zip"
+"$bt/aapt2" link -I "$jar" --manifest split/AndroidManifest.xml \
+    --min-sdk-version 24 --target-sdk-version 35 --version-code 2 --version-name 2.0 \
+    --java "$s/gen" -o "$s/base.apk" --split "$s/split_config.xxhdpi.apk:xxhdpi" \
+    --split "$s/split_config.de.apk:de" "$s/res.zip"
+javac --release 8 -Xlint:-options -cp "$jar" -d "$s/classes" \
+    $(find split/src "$s/gen" -name '*.java')
+"$bt/d8" --lib "$jar" --min-api 24 --output "$s" $(find "$s/classes" -name '*.class')
+(cd "$s" && zip -q base.apk classes.dex)
+for code in 2 3; do
+    "$bt/aapt2" link -I "$jar" --manifest split/feature/AndroidManifest.xml \
+        --min-sdk-version 24 --version-code $code -o "$s/feature/feature-$code.apk"
+done
+javac --release 8 -Xlint:-options -cp "$jar:$s/classes" -d "$s/feature/classes" \
+    $(find split/feature/src -name '*.java')
+"$bt/d8" --lib "$jar" --classpath "$s/classes" --min-api 24 --output "$s/feature" \
+    $(find "$s/feature/classes" -name '*.class')
+(cd "$s/feature" && zip -q feature-2.apk classes.dex && zip -q feature-3.apk classes.dex)
+cp "$s/feature/feature-2.apk" "$s/split_feature.apk"
+for apk in base split_config.xxhdpi split_config.de split_feature; do
+    "$bt/apksigner" sign --ks "$keys/packages-ext.p12" --ks-pass pass:droiduin \
+        --v4-signing-enabled false --out "$out/assets/split/$apk.apk" "$s/$apk.apk"
+done
+cp "$s/split_config.de.apk" "$out/split-unsigned-de.apk"
+"$bt/apksigner" sign --ks "$keys/packages-ext.p12" --ks-pass pass:droiduin \
+    --v4-signing-enabled false --out "$out/split-feature-v3.apk" "$s/feature/feature-3.apk"
 
 "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml \
     --min-sdk-version 24 --target-sdk-version 35 --version-code 1 --version-name 1.0 \

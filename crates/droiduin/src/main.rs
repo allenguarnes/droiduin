@@ -1,6 +1,7 @@
 //! droiduin: run Android apps natively on Linux/Wayland.
 
 mod a11y;
+mod apk_set;
 mod audio;
 mod bus_thread;
 mod cds;
@@ -23,6 +24,7 @@ mod run;
 mod sandbox;
 mod setup;
 mod shortcuts;
+mod signers;
 mod translate;
 mod visibility;
 mod webview;
@@ -36,7 +38,7 @@ const USAGE: &str = "usage:
   droiduin clear-data <package>
   droiduin demo-window
   droiduin exec [--vm <libjvm.so>] [-J<vm-option>]... <main-class> [args...]
-  droiduin install [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <app.apk>
+  droiduin install [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <app.apk> [<split.apk>...]
   droiduin list
   droiduin run [--log] [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <package|app.apk>
       [--action <A>] [--data <uri|path>] [--type <mime>] [--component <class>]
@@ -49,6 +51,10 @@ run starts the app with that intent (an action without a dot is android.intent.a
 --view is --action VIEW --data; --ei/--el/--ez are int/long/boolean extras), or hands it to
 the app's running process; with no intent, a running app's window is raised. --log writes
 the app's output to log/<package>.log in the prefix instead (the previous run's: .log.1).
+
+install takes an APK, or a base APK and its split APKs (config splits such as
+split_config.xxhdpi.apk, feature splits) in any order; splits alone are added to the installed
+app of the same version code.
 
 The prefix is $DROIDUIN_ROOT (default ~/.droiduin); desktop entries and icons go to
 $XDG_DATA_HOME (default ~/.local/share).

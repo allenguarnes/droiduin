@@ -37,9 +37,12 @@ public final class InstalledPackages {
         return nativeCanInstall(packageName);
     }
 
-    /** Installs APK file {@code apk} for app {@code me}: null, else why it was not. */
-    public static String install(String apk, String me) {
-        return nativeInstall(apk, me);
+    /**
+     * Installs APK files {@code apks} (a base APK and its splits, or splits of an installed
+     * package) for app {@code me}: null, else why it was not.
+     */
+    public static String install(String[] apks, String me) {
+        return nativeInstall(apks, me);
     }
 
     /** Uninstalls {@code packageName} for app {@code me}: null, else why it was not. */
@@ -55,7 +58,7 @@ public final class InstalledPackages {
 
     private static native boolean nativeCanInstall(String packageName);
 
-    private static native String nativeInstall(String apk, String me);
+    private static native String nativeInstall(String[] apks, String me);
 
     private static native String nativeUninstall(String packageName, String me);
 }

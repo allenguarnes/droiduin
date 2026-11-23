@@ -26,7 +26,8 @@ import java.io.IOException;
  * {@link #STATUS_PENDING_USER_ACTION} with a confirmation intent (which opens that page)
  * and waits up to ten minutes for it, then installs or reports
  * {@link #STATUS_FAILURE_ABORTED}. The switch is the user's consent: there is no
- * per-install confirmation. Split APKs, multi-package, staged and archive sessions are not
+ * per-install confirmation. A session may hold a base APK and its splits (or splits of an
+ * installed package of the same version). Multi-package, staged and archive sessions are not
  * supported. Uninstalling needs {@code REQUEST_DELETE_PACKAGES} and works for packages the
  * app installed ({@link #STATUS_FAILURE_BLOCKED} otherwise).
  */
@@ -156,20 +157,22 @@ public class PackageInstaller {
         t.start();
     }
 
-    /** Installs the session's APK and reports how that went; whether it was installed. */
+    /**
+     * Installs the session's APKs (a base APK and its splits, which the install checks belong
+     * together) and reports how that went; whether it was installed.
+     */
     private boolean install(State s, IntentSender receiver) {
         String[] names = s.dir.list();
         if (names == null || names.length == 0) {
             send(receiver, s.status(STATUS_FAILURE_INVALID, "No APK was written"));
             return false;
         }
-        if (names.length > 1) {
-            send(receiver, s.status(STATUS_FAILURE_INVALID,
-                    "Split APKs are not supported (" + names.length + " files)"));
-            return false;
+        java.util.Arrays.sort(names);
+        String[] apks = new String[names.length];
+        for (int i = 0; i < names.length; i++) {
+            apks[i] = new File(s.dir, names[i]).getPath();
         }
-        String apk = new File(s.dir, names[0]).getPath();
-        PackageInfo info = mPm.getPackageArchiveInfo(apk, 0);
+        PackageInfo info = mPm.getPackageArchiveInfo(apks[0], 0);
         if (info == null) {
             send(receiver, s.status(STATUS_FAILURE_INVALID, "Not a readable APK"));
             return false;
@@ -198,7 +201,7 @@ public class PackageInstaller {
             }
         }
         boolean replacing = installed(s.packageName);
-        String error = InstalledPackages.install(apk, mPackageName);
+        String error = InstalledPackages.install(apks, mPackageName);
         if (error != null) {
             int code = error.contains("signatures do not match") ? STATUS_FAILURE_CONFLICT
                     : error.contains("may not install") ? STATUS_FAILURE_BLOCKED
