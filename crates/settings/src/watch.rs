@@ -1,6 +1,7 @@
 //! Live changes: one background thread waits on the store's directory (inotify) and the
 //! portal's `SettingChanged` signal, re-reads everything after a change, and hands the new
-//! [`Snapshot`] to a callback when anything differs.
+//! [`Snapshot`] to a callback when anything differs. The runtime permissions
+//! (`permissions.toml`, next to the store) are part of the snapshot.
 //!
 //! inotify rather than mtime polling: `rustix` is already a dependency, it costs no wakeups
 //! while idle, and it sees the rename that [`Store::save`] does. The directory is watched,
@@ -25,6 +26,7 @@ use crate::{
     effective::{self, Effective},
     host,
     host::Host,
+    permissions::{self, Permissions},
     store::{Namespace, Store},
 };
 use dbus_lite::Connection;
@@ -39,12 +41,22 @@ pub struct Snapshot {
     pub store: Store,
     pub host: Host,
     pub effective: Effective,
+    pub permissions: Permissions,
 }
 
 impl Snapshot {
-    /// Reads the store at `store_path` and the host, once.
+    /// Reads the store at `store_path`, the permissions next to it and the host, once.
     pub fn load(store_path: &Path) -> io::Result<Snapshot> {
-        Ok(Snapshot::build(Store::load(store_path)?, Host::detect()))
+        Ok(Snapshot::build(
+            Store::load(store_path)?,
+            Host::detect(),
+            Permissions::load(&permissions::beside(store_path))?,
+        ))
+    }
+
+    /// Defaults: an empty store and permissions, nothing from the host.
+    pub fn defaults() -> Snapshot {
+        Snapshot::build(Store::default(), Host::default(), Permissions::default())
     }
 
     /// The `Settings.{Global,Secure,System}` keys whose value apps see
@@ -70,12 +82,18 @@ impl Snapshot {
         changed
     }
 
-    fn build(store: Store, host: Host) -> Snapshot {
+    /// Whether something besides the permissions differs from `prev`.
+    pub fn settings_differ(&self, prev: &Snapshot) -> bool {
+        (&self.store, &self.host, &self.effective) != (&prev.store, &prev.host, &prev.effective)
+    }
+
+    fn build(store: Store, host: Host, permissions: Permissions) -> Snapshot {
         let effective = Effective::resolve(&store, &host);
         Snapshot {
             store,
             host,
             effective,
+            permissions,
         }
     }
 }
@@ -114,6 +132,7 @@ pub fn watch(
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "store path has no file name"))?
         .to_owned();
+    let permissions_path = permissions::beside(store_path);
 
     let inotify = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
     inotify::add_watch(
@@ -133,10 +152,18 @@ pub fn watch(
     }
     let stop = eventfd(0, EventfdFlags::CLOEXEC)?;
 
-    let snapshot = Snapshot::build(Store::load(store_path)?, Host::detect_with(bus.as_mut()));
+    let snapshot = Snapshot::build(
+        Store::load(store_path)?,
+        Host::detect_with(bus.as_mut()),
+        Permissions::load(&permissions_path)?,
+    );
     let state = Loop {
         store_path: store_path.to_owned(),
-        file_name: file_name.as_os_str().to_owned().into(),
+        file_names: [
+            file_name.as_os_str().to_owned().into(),
+            permissions_path.file_name().unwrap_or_default().into(),
+        ],
+        permissions_path,
         inotify,
         bus,
         stop: stop.try_clone()?,
@@ -156,7 +183,9 @@ pub fn watch(
 
 struct Loop {
     store_path: PathBuf,
-    file_name: Box<OsStr>,
+    /// The store's and the permissions' file names.
+    file_names: [Box<OsStr>; 2],
+    permissions_path: PathBuf,
     inotify: OwnedFd,
     bus: Option<Connection>,
     stop: OwnedFd,
@@ -182,7 +211,9 @@ impl Loop {
             }
             let store = Store::load(&self.store_path).unwrap_or_else(|_| self.last.store.clone());
             let host = Host::detect_with(self.bus.as_mut());
-            let next = Snapshot::build(store, host);
+            let permissions = Permissions::load(&self.permissions_path)
+                .unwrap_or_else(|_| self.last.permissions.clone());
+            let next = Snapshot::build(store, host, permissions);
             if next != self.last {
                 on_change(&next);
                 self.last = next;
@@ -225,16 +256,16 @@ impl Loop {
         Ok(changed)
     }
 
-    /// Whether any queued inotify event names the store file.
+    /// Whether any queued inotify event names the store or the permissions file.
     fn drain_inotify(&mut self) -> bool {
         let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
         let mut reader = inotify::Reader::new(&self.inotify, &mut buf);
         let mut changed = false;
         while let Ok(event) = reader.next() {
-            if event
-                .file_name()
-                .is_some_and(|n| OsStr::from_bytes(n.to_bytes()) == &*self.file_name)
-            {
+            if event.file_name().is_some_and(|n| {
+                let n = OsStr::from_bytes(n.to_bytes());
+                self.file_names.iter().any(|f| n == &**f)
+            }) {
                 changed = true;
             }
         }
@@ -281,6 +312,20 @@ mod tests {
         assert_eq!(next.store, store);
         assert_eq!(next.effective.night_mode, NightMode::Dark);
 
+        // So does a change to the permissions next to the store.
+        let perms = permissions::beside(&path);
+        permissions::update(&perms, |p| {
+            p.set_grant(
+                "a.b",
+                permissions::Group::Camera,
+                Some(permissions::Grant::Deny),
+            )
+        })
+        .unwrap();
+        let next = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(next.permissions, Permissions::load(&perms).unwrap());
+        assert!(!next.settings_differ(&next.clone()));
+
         // An unrelated file in the directory does not trigger the callback.
         std::fs::write(path.with_file_name("other"), "x").unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
@@ -291,12 +336,12 @@ mod tests {
 
     #[test]
     fn changed_settings_lists_what_apps_see() {
-        let prev = Snapshot::build(Store::default(), Host::default());
+        let prev = Snapshot::defaults();
         let mut store = Store::default();
         store.set_night_mode(Pref::Set(NightMode::Dark));
         store.set(Namespace::Global, "adb_enabled", "1");
         store.set(Namespace::Droiduin, "renderer", "gl");
-        let next = Snapshot::build(store, Host::default());
+        let next = Snapshot::build(store, Host::default(), Permissions::default());
         let changed = next.changed_settings(&prev);
         assert_eq!(
             changed,

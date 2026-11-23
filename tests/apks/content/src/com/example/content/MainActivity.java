@@ -587,7 +587,12 @@ public class MainActivity extends Activity {
 
     // ---- permissions ----
 
-    /** Install-time grants: what the manifest requests is granted, anything else denied. */
+    /**
+     * Runtime permissions with the prefix's default (Allow privately without asking) for
+     * camera and contacts, anything not requested denied; the test sets calendar to Don't
+     * allow (may ask again), SMS to Don't allow for good, and notifications to Don't allow.
+     * The request answers camera and SMS without a dialog.
+     */
     private void permissions() {
         PackageManager pm = getPackageManager();
         String enforce;
@@ -613,8 +618,18 @@ public class MainActivity extends Activity {
                 + " callingOrSelf=" + checkCallingOrSelfPermission("android.permission.CAMERA")
                 + " rationale=" + shouldShowRequestPermissionRationale("android.permission.CAMERA")
                 + " info=" + info + " enforce=" + enforce);
+        android.app.NotificationManager nm =
+                getSystemService(android.app.NotificationManager.class);
+        nm.notify(7, new android.app.Notification.Builder(this, "c")
+                .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("x").build());
+        Log.d(TAG, "permissions calendar=" + checkSelfPermission("android.permission.READ_CALENDAR")
+                + "," + shouldShowRequestPermissionRationale("android.permission.READ_CALENDAR")
+                + " sms=" + checkSelfPermission("android.permission.READ_SMS")
+                + "," + shouldShowRequestPermissionRationale("android.permission.READ_SMS")
+                + " notifications=" + checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                + "," + nm.areNotificationsEnabled() + " posted=" + nm.getActiveNotifications().length);
         requestPermissions(new String[] {"android.permission.CAMERA",
-                "android.permission.RECORD_AUDIO"}, 42);
+                "android.permission.RECORD_AUDIO", "android.permission.READ_SMS"}, 42);
         Log.d(TAG, "permissions requested");
     }
 

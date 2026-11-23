@@ -11,6 +11,9 @@
 # chooser takes once a file is picked; the portal chooser itself can't run here).
 # Run 3: `--install` without a file (the menu) opens the hub, and a second hub
 # started with an APK hands it to the running one (single instance) and exits.
+# Run 4: `--page app:com.example.hello` opens hello's permissions; Don't allow
+# for its notifications, then on the Privacy page "Ask each time" for new
+# requests and Tokyo as the stand-in place reach permissions.toml.
 #
 # When python3-gi and at-spi2-registryd are available, both runs use a private
 # D-Bus session with accessibility on (tests/hub/a11y-bus.py), so the debug build
@@ -81,7 +84,8 @@ run_hub() {
 }
 
 # Coordinates: rows are 66 px tall from y=61 (no icons in this prefix); the
-# sidebar items sit at y=74/110/146/182/218. The wait lets the closed dialog finish
+# sidebar items (Apps, Privacy, Appearance, Developer, Components, About) sit at
+# y=74/110/146/182/218/254. The wait lets the closed dialog finish
 # fading out (it still takes clicks inside its box meanwhile); the Appearance
 # click then follows the page switch with no wait on purpose.
 cat > "$root/ui.steps" << EOF
@@ -93,7 +97,7 @@ click 351 151
 click 718 192
 wait-log "^hub: packages.list reloaded [(]1 apps[)]" 20000
 wait 500
-click 82 110
+click 82 146
 click 420 98
 wait-log "^hub: settings saved: .*night_mode: Light"
 wait 500
@@ -105,9 +109,9 @@ click 490 98
 wait-log "^hub: settings saved: .*night_mode: Dark"
 wait 500
 expect-pixel 700 600 #0a0a0a 8
-click 75 146
+click 75 182
 wait-log "^hub: page Developer"
-click 62 218
+click 62 254
 wait-log "^hub: page About"
 screenshot $root/about.png
 EOF
@@ -135,6 +139,31 @@ grep -q '^com\.example\.hello	' "$root/prefix/data/system/packages.list" || {
     echo "FAIL: hello not in packages.list" >&2
     exit 1
 }
+# Run 4: permissions. Hello's Notifications row is at y=152 under its app row,
+# Don't allow at x=577; on Privacy, "Ask each time" is at (287,151), Tokyo at
+# (810,300).
+cat > "$root/permissions.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: permissions of com.example.hello"
+wait 500
+click 577 152
+wait-log "^hub: com.example.hello notifications = deny"
+click 82 110
+wait-log "^hub: page Privacy"
+wait 300
+click 287 151
+wait-log "^hub: new requests ask"
+click 810 300
+wait-log "^hub: stand-in place .*Tokyo"
+wait 300
+screenshot $root/privacy.png
+EOF
+run_hub permissions --page app:com.example.hello
+perms=$root/prefix/data/system/permissions.toml
+for line in 'new_requests = "ask"' 'stand_in_place = "Tokyo"' 'stand_in_location = "35.6812,139.7671"' \
+    'notifications = "deny"'; do
+    grep -qF "$line" "$perms" || { echo "FAIL: permissions.toml lacks $line" >&2; cat "$perms" >&2; exit 1; }
+done
 # Run 3: the menu entry's `--install %f` without a file opens the hub; a second
 # droiduin-hub (opening an APK from the file manager) hands its APK to it and exits.
 sh tests/apks/intents/build.sh > /dev/null

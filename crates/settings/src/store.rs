@@ -140,22 +140,7 @@ impl Store {
     /// Writes the store to `path` atomically (temporary file, fsync, rename), creating the
     /// directory if needed.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(format!(".tmp{}", std::process::id()));
-        let tmp = PathBuf::from(tmp);
-        let result = (|| {
-            let file = fs::File::create(&tmp)?;
-            io::Write::write_all(&mut &file, self.format().as_bytes())?;
-            file.sync_all()?;
-            fs::rename(&tmp, path)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        result
+        write_atomic(path, &self.format())
     }
 
     pub fn get(&self, ns: Namespace, key: &str) -> Option<&str> {
@@ -380,6 +365,27 @@ impl Store {
     }
 }
 
+/// Writes `text` to `path` atomically (temporary file, fsync, rename), creating the
+/// directory if needed.
+pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".tmp{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let result = (|| {
+        let file = fs::File::create(&tmp)?;
+        io::Write::write_all(&mut &file, text.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
 /// `#RRGGBB` (or `RRGGBB`) to `0xRRGGBB`.
 pub(crate) fn parse_hex_color(v: &str) -> Option<u32> {
     let hex = v.strip_prefix('#').unwrap_or(v);
@@ -406,20 +412,20 @@ pub(crate) fn is_language_tag(tag: &str) -> bool {
             .all(|s| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
-fn is_bare_key(key: &str) -> bool {
+pub(crate) fn is_bare_key(key: &str) -> bool {
     !key.is_empty()
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn is_blank_or_comment(s: &str) -> bool {
+pub(crate) fn is_blank_or_comment(s: &str) -> bool {
     let s = s.trim_start();
     s.is_empty() || s.starts_with('#')
 }
 
 /// `key = value` with an optional trailing comment.
-fn parse_entry(line: &str) -> Option<(String, String)> {
+pub(crate) fn parse_entry(line: &str) -> Option<(String, String)> {
     let (key, rest) = if line.starts_with('"') {
         parse_string(line)?
     } else {
@@ -440,7 +446,7 @@ fn parse_entry(line: &str) -> Option<(String, String)> {
 
 /// A basic (`"..."`, with escapes) or literal (`'...'`) string at the start of `s`, and the
 /// text after it.
-fn parse_string(s: &str) -> Option<(String, &str)> {
+pub(crate) fn parse_string(s: &str) -> Option<(String, &str)> {
     let quote = s.chars().next()?;
     let body = &s[1..];
     if quote == '\'' {
@@ -478,7 +484,7 @@ fn parse_string(s: &str) -> Option<(String, &str)> {
     None
 }
 
-fn push_quoted(out: &mut String, s: &str) {
+pub(crate) fn push_quoted(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
         match c {

@@ -481,8 +481,9 @@ public class NotificationManager {
     public boolean areBubblesEnabled() {
         return false;
     }
+    /** False when the user doesn't allow the app's notifications. */
     public boolean areNotificationsEnabled() {
-        return true;
+        return droiduin.app.Permissions.notificationsAllowed(mContext);
     }
     public boolean areNotificationsPaused() {
         return false;
@@ -664,6 +665,11 @@ public class NotificationManager {
     public void notify(String p0, int p1, android.app.Notification p2) {
         if (p2.getSmallIcon() == null && p2.icon == 0) {
             throw new IllegalArgumentException("Invalid notification (no valid small icon): " + p2);
+        }
+        if (!areNotificationsEnabled()) {
+            android.util.Log.i(TAG, "Notification " + recordKey(p0, p1)
+                    + " dropped: notifications are not allowed");
+            return;
         }
         Notification n = p2.clone();
         Record r;

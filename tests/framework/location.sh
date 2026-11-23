@@ -5,7 +5,10 @@
 # the location test APKs: the fine one (gps, exact level) and the coarse-only one (network,
 # city level) each get a fix through their listener, remove it (GeoClue client stopped), and
 # get their last and current location. A run without the override checks that there are
-# then no enabled providers and no last location.
+# then no enabled providers and no last location. Those runs have location set to Allow (real
+# data); with the default (Allow privately without asking) the apps get the stand-in place
+# instead, at fine and coarse accuracy, the answer is stored, and taking the permission back
+# while the app runs stops it.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
@@ -61,10 +64,25 @@ same() {
     fi
 }
 
+# $1: APK; the rest: more run options.
 run() {
-    DROIDUIN_ROOT=$root/prefix-$1 timeout 120 target/debug/droiduin run \
-        --framework target/framework -J-Ddroiduin.headless=1 "$apks/$1.apk"
+    apk=$1
+    shift
+    DROIDUIN_ROOT=$root/prefix-$apk timeout 120 target/debug/droiduin run \
+        --framework target/framework -J-Ddroiduin.headless=1 "$@" "$apks/$apk.apk"
 }
+
+# Sets prefix $1's permissions file to the rest of the arguments, one line each.
+permissions() {
+    p=$root/prefix-$1/data/system
+    shift
+    mkdir -p "$p"
+    printf '%s\n' "$@" > "$p/permissions.toml"
+}
+
+# Location is Allow (real data) for the GeoClue runs.
+permissions location '[app."com.example.location"]' 'location = "allow"'
+permissions location-coarse '[app."com.example.location.coarse"]' 'location = "allow"'
 
 # No override: GeoClue is never asked, nothing is enabled.
 run location > "$root/none.log" 2>&1 || fail "run without GeoClue exited nonzero"
@@ -128,4 +146,52 @@ D/Location: fix network $fix
 D/Location: last network $fix
 D/Location: current network $fix
 D/Location: done"
-echo "ok: location (no GeoClue, fine at exact level, coarse at city level)"
+kill "$(echo $pids | awk '{print $1}')"
+
+# Allow privately (the default): the stand-in place, without GeoClue. The fine app gets the
+# place set in the permissions file, the coarse one the default place on a 2 km grid.
+# Fix times are now, so they are masked.
+masked() {
+    grep '^D/Location: ' "$root/$1.log" | sed 's/time=[0-9]*/time=T/; s/et=+[0-9]*ms/et=T/'
+}
+unset DROIDUIN_GEOCLUE_BUS
+rm -rf "$root/prefix-location" "$root/prefix-location-coarse"
+permissions location '[default]' 'stand_in_location = "35.6812,139.7671"'
+run location -J-Dlocation.stay=1 > "$root/private.log" 2>&1 &
+app=$!
+pids="$pids $app"
+wait_for "$root/private.log" '^D/Location: done'
+standin='35.6812,139.7671 acc=10 alt=none speed=false bearing=false time=T'
+same private "D/Location: providers all=[passive, network, fused, gps] enabled=[passive, network, fused, gps] location=true
+D/Location: best=fused last=Location[gps 35.681200,139.767100 hAcc=10.0 et=T]
+D/Location: distance=340895 bearing=-29.53 convert=48:51:30.24
+D/Location: requested gps
+D/Location: fix gps $standin
+D/Location: last gps $standin
+D/Location: current gps $standin
+D/Location: done" "$(masked private)"
+toml=$root/prefix-location/data/system/permissions.toml
+grep -q '^declared = "location notifications"$' "$toml" || fail "declared groups not stored"
+grep -q '^location = "private"$' "$toml" || fail "the default answer was not stored"
+# Don't allow, written while it runs (as the hub does): the app stops.
+sed -i 's/^location = "private"$/location = "deny"/' "$toml"
+i=0
+while kill -0 "$app" 2> /dev/null; do
+    i=$((i + 1))
+    [ $i -le 100 ] || fail "the app kept running after its location permission was revoked"
+    sleep 0.1
+done
+grep -q '^I/Permissions: Permission location revoked; stopping the app' "$root/private.log" ||
+    fail "no revoke message"
+
+run location-coarse > "$root/private-coarse.log" 2>&1 || fail "coarse stand-in run failed"
+standin='48.8600,2.3600 acc=2000 alt=none speed=false bearing=false time=T'
+same private-coarse "D/Location: providers all=[passive, network, fused, gps] enabled=[passive, network, fused] location=true
+D/Location: best=fused last=Location[network 48.860000,2.360000 hAcc=2000.0 et=T]
+D/Location: distance=340895 bearing=-29.53 convert=48:51:30.24
+D/Location: requested network
+D/Location: fix network $standin
+D/Location: last network $standin
+D/Location: current network $standin
+D/Location: done" "$(masked private-coarse)"
+echo "ok: location (no GeoClue, fine at exact level, coarse at city level, stand-in place, revoke)"

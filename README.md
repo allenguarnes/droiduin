@@ -22,6 +22,7 @@ That means an Android app under Droiduin:
 - **opens in a normal window** you can resize, tile and move between workspaces;
 - **shows up in your app menu**, opens the file types and links it says it handles, and lists its shortcuts as menu actions;
 - **uses your desktop's services**: notifications in your notification center, your media keys and media controls, your input method for typing, your screen reader, your dark mode, accent color and font size;
+- **keeps your personal data to itself**: Android's permissions, with an extra answer, **Allow privately**: the app works as if allowed but gets stand-in data you control instead of yours (a place you pick instead of your location, empty contacts and calendar);
 - **starts fast**, because the app was translated once at install time and the Java runtime keeps a ready-made snapshot of it;
 - **draws with your GPU** (Vulkan, or OpenGL as a fallback);
 - **needs no root, no kernel modules and no system image**.
@@ -93,6 +94,7 @@ In plain words:
 - **Graphics:** GPU drawing, animations, vector graphics, custom fonts, OpenGL ES and Vulkan games through the native-code loader.
 - **Media:** audio playback, video and audio decoding through your system's FFmpeg, media controls on your desktop.
 - **Desktop:** notifications, clipboard, input methods (IBus, Fcitx), screen readers (AT-SPI), location (GeoClue), dark mode and accent color sync, file and link handlers, app shortcuts.
+- **Privacy:** Android's runtime permissions, managed in Droiduin Hub per app and per permission. New requests are allowed privately by default (stand-in data instead of yours); you can choose to be asked each time or to deny them. Taking a permission back stops the app, as on Android.
 - **Web content:** `WebView` through Chromium, with a sandbox and a JavaScript bridge.
 
 **Not supported (yet or by design):**
@@ -137,7 +139,7 @@ droiduin list                    # installed apps
 droiduin uninstall com.example.someapp
 ```
 
-Or open **Droiduin Hub** from your app menu to install apps (double-click an `.apk` works too), manage them, change Android settings such as dark mode and font size, and install the WebView engine.
+Or open **Droiduin Hub** from your app menu to install apps (double-click an `.apk` works too), manage them and their permissions (allow, allow privately, don't allow), choose what new permission requests get and the stand-in place apps allowed privately see, change Android settings such as dark mode and font size, and install the WebView engine.
 
 Everything Droiduin stores lives in `~/.droiduin`, apart from the menu entries and icons it adds to `~/.local/share`.
 

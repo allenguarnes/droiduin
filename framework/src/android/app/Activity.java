@@ -836,19 +836,16 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         requestPermissions(permissions, requestCode, android.content.Context.DEVICE_ID_DEFAULT);
     }
     /**
-     * No dialog: the app holds what its manifest requests ({@link #checkSelfPermission}), so
-     * the result is posted to the main thread right away, as after an instant answer.
+     * Groups already answered (or answered by the user's default for new requests) are
+     * answered at once; for the others the user is asked in Android's permission dialog,
+     * drawn in this window ({@link droiduin.app.Permissions#request}). The results arrive on
+     * the main thread.
      */
     public final void requestPermissions(String[] permissions, int requestCode, int deviceId) {
         if (requestCode < 0) {
             throw new IllegalArgumentException("requestCode should be >= 0");
         }
-        String[] names = permissions.clone();
-        int[] results = new int[names.length];
-        for (int i = 0; i < names.length; i++) {
-            results[i] = checkSelfPermission(names[i]);
-        }
-        mHandler.post(() -> {
+        droiduin.app.Permissions.request(this, permissions.clone(), (names, results) -> {
             if (!isDestroyed()) {
                 onRequestPermissionsResult(requestCode, names, results, deviceId);
             }
@@ -1030,12 +1027,12 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public boolean shouldDockBigOverlays() {
         throw new droiduin.NotImplemented("android.app.Activity#shouldDockBigOverlays()");
     }
-    /** False: no permission was ever denied by the user. */
+    /** True after the user denied the permission's group once (not for good). */
     public boolean shouldShowRequestPermissionRationale(String permission) {
-        return false;
+        return droiduin.app.Permissions.shouldShowRationale(permission);
     }
     public boolean shouldShowRequestPermissionRationale(String permission, int deviceId) {
-        return false;
+        return shouldShowRequestPermissionRationale(permission);
     }
     /** AOSP: whether the target's task affinity differs from this (one) task's. */
     public boolean shouldUpRecreateTask(android.content.Intent targetIntent) {

@@ -117,12 +117,25 @@ public class MainActivity extends Activity {
         if (System.getProperty("popup.dialog") != null) {
             showDialog();
         }
+        if (System.getProperty("popup.permission") != null) {
+            requestPermissions(new String[] {"android.permission.ACCESS_FINE_LOCATION",
+                    "android.permission.CAMERA"}, 7);
+        }
         final String picker = System.getProperty("popup.picker");
         if ("date".equals(picker)) {
             showDatePicker();
         } else if ("time".equals(picker)) {
             showTimePicker();
         }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+            int[] grantResults) {
+        Log.d(TAG, "permissions " + requestCode + " " + java.util.Arrays.toString(permissions)
+                + " " + java.util.Arrays.toString(grantResults) + " location="
+                + checkSelfPermission("android.permission.ACCESS_FINE_LOCATION") + " rationale="
+                + shouldShowRequestPermissionRationale("android.permission.CAMERA"));
     }
 
     private void showDatePicker() {
