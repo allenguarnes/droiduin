@@ -1,6 +1,11 @@
-# Droiduin
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/full-logo-vertical-dark.svg">
+    <img src="assets/full-logo-vertical.svg" alt="Droiduin" width="240">
+  </picture>
+</p>
 
-**Run Android apps on Linux as if they were Linux apps.**
+<p align="center"><b>Run Android apps on Linux as if they were Linux apps.</b></p>
 
 Droiduin takes an Android app (an `.apk` file) and runs it directly on your Linux desktop. Each app gets its own window, its own entry in your app menu, and its own icon in your taskbar. Nothing in between: no virtual machine, no Android system running in the background, no container to start first.
 

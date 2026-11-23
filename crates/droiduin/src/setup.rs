@@ -1,7 +1,8 @@
 //! `droiduin setup`: installs Droiduin itself into the prefix. This binary goes to
 //! `bin/droiduin`; framework.jar, framework-res.apk and fonts/ go to `system/framework/`,
 //! where `run` and `install` look when no `--framework` is given. When a `droiduin-hub`
-//! binary sits next to this one, it goes to `bin/droiduin-hub` with a desktop entry; a
+//! binary sits next to this one, it goes to `bin/droiduin-hub` with a desktop entry and the
+//! Droiduin icon (`assets/icon.svg`, as hicolor `scalable/apps/droiduin-hub.svg`); a
 //! `droiduin-webview` (the WebView helper, which the runtime finds next to `droiduin`) goes
 //! to `bin/droiduin-webview`.
 //!
@@ -19,6 +20,7 @@ use prefix::Prefix;
 use crate::{Result, USAGE, desktop};
 
 const HUB_ENTRY: &str = include_str!("../../hub/droiduin-hub.desktop");
+const ICON: &str = include_str!("../../../assets/icon.svg");
 
 pub fn run(args: &[String]) -> Result<()> {
     let exe = env::current_exe()?;
@@ -68,8 +70,12 @@ pub fn run(args: &[String]) -> Result<()> {
         let data_home = desktop::data_home()?;
         let entry = data_home.join("applications/droiduin-hub.desktop");
         desktop::write_entry(&entry, &hub_entry(&desktop::launcher(&installed_hub)?))?;
+        let icon = data_home.join("icons/hicolor/scalable/apps/droiduin-hub.svg");
+        fs::create_dir_all(icon.parent().unwrap())?;
+        fs::write(tmp_path(&icon), ICON)?;
+        fs::rename(tmp_path(&icon), &icon)?;
         desktop::refresh(&data_home);
-        installed.extend([installed_hub, entry]);
+        installed.extend([installed_hub, entry, icon]);
     }
 
     for path in &installed {
