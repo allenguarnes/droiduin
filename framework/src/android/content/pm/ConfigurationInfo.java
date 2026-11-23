@@ -58,12 +58,4 @@ public class ConfigurationInfo implements android.os.Parcelable {
         p0.writeInt(reqInputFeatures);
         p0.writeInt(reqGlEsVersion);
     }
-
-    @Override
-    public String toString() {
-        return "ConfigurationInfo{" + Integer.toHexString(System.identityHashCode(this))
-                + " touchscreen = " + reqTouchScreen + " inputMethod = " + reqKeyboardType
-                + " navigation = " + reqNavigation + " reqInputFeatures = " + reqInputFeatures
-                + " reqGlEsVersion = 0x" + Integer.toHexString(reqGlEsVersion) + "}";
-    }
 }

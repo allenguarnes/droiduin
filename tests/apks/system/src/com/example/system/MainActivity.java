@@ -99,6 +99,7 @@ public class MainActivity extends Activity {
         wifi();
         accounts();
         trust();
+        deviceInfo();
         shortcuts();
         users();
         audio();
@@ -863,10 +864,12 @@ public class MainActivity extends Activity {
             final java.security.cert.X509Certificate root =
                     ((javax.net.ssl.X509TrustManager) factory.getTrustManagers()[0]).getAcceptedIssuers()[0];
             final boolean[] accept = {true};
+            final String[] authType = {null};
             javax.net.ssl.X509TrustManager tm = new javax.net.ssl.X509TrustManager() {
                 public void checkClientTrusted(java.security.cert.X509Certificate[] c, String a) {}
                 public void checkServerTrusted(java.security.cert.X509Certificate[] c, String a)
                         throws java.security.cert.CertificateException {
+                    authType[0] = a;
                     if (!accept[0]) throw new java.security.cert.CertificateException("rejected");
                 }
                 public java.security.cert.X509Certificate[] getAcceptedIssuers() {
@@ -878,7 +881,7 @@ public class MainActivity extends Activity {
                     ext.checkServerTrusted(new java.security.cert.X509Certificate[] {root}, "RSA", "example.com");
             String line = "trust chain=" + chain.size() + "," + (chain.get(0) == root)
                     + " same=" + ext.isSameTrustConfiguration("a.example", "b.example")
-                    + " user=" + ext.isUserAddedCertificate(root);
+                    + " user=" + ext.isUserAddedCertificate(root) + " auth=" + authType[0];
             accept[0] = false;
             try {
                 ext.checkServerTrusted(new java.security.cert.X509Certificate[] {root}, "RSA", "example.com");
@@ -889,6 +892,38 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             Log.d(TAG, "trust " + e);
         }
+    }
+
+    /**
+     * What a Play client reports about the device: resource locales, shared libraries, input
+     * and GL configuration; the app's web-link domains (none verified); archived packages.
+     */
+    private void deviceInfo() {
+        android.content.pm.PackageManager pm = getPackageManager();
+        java.util.List<String> locales = java.util.Arrays.asList(getAssets().getLocales());
+        java.util.List<String> sorted = new java.util.ArrayList<>(locales);
+        java.util.Collections.sort(sorted);
+        android.content.pm.ConfigurationInfo config =
+                getSystemService(android.app.ActivityManager.class).getDeviceConfigurationInfo();
+        android.content.pm.verify.domain.DomainVerificationManager domains = getSystemService(
+                android.content.pm.verify.domain.DomainVerificationManager.class);
+        String line = "deviceInfo locales=" + (locales.size() > 50) + "," + locales.contains("en-US")
+                + "," + locales.contains("sr-Latn") + "," + locales.contains("fil") + ","
+                + locales.contains("") + "," + sorted.equals(locales)
+                + " libs=" + pm.getSystemSharedLibraryNames().length
+                + " config=" + config.reqTouchScreen + "," + config.reqKeyboardType + ","
+                + config.reqInputFeatures + "," + config.getGlEsVersion()
+                + " archived=" + pm.getArchivedPackage(getPackageName());
+        try {
+            android.content.pm.verify.domain.DomainVerificationUserState state =
+                    domains.getDomainVerificationUserState(getPackageName());
+            line += " domains=" + state.getHostToStateMap() + "," + state.isLinkHandlingAllowed()
+                    + "," + state.getPackageName();
+            domains.getDomainVerificationUserState("com.example.other");
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            line += " other=NameNotFound";
+        }
+        Log.d(TAG, line);
     }
 
     private static String wifiLocks(WifiManager wifi) {
