@@ -42,6 +42,10 @@ public class LocalizedNumberFormatter extends android.icu.number.NumberFormatter
             java.util.Map.entry("hectopascal", "{0} hPa"), java.util.Map.entry("watt", "{0} W"),
             java.util.Map.entry("kilowatt", "{0} kW"), java.util.Map.entry("hertz", "{0} Hz"));
 
+    /** CLDR's per-unit symbols where they differ from the standalone ones ("km/h"). */
+    private static final java.util.Map<String, String> PER_SHORT = java.util.Map.of(
+            "hour", "h", "second", "s", "day", "d");
+
     LocalizedNumberFormatter() {
     }
 
@@ -200,9 +204,15 @@ public class LocalizedNumberFormatter extends android.icu.number.NumberFormatter
     private String withUnit(String number, BigDecimal value, MeasureUnit unit, MeasureUnit per) {
         String id = unit.getIdentifier();
         if (per != null) {
+            // CLDR: "{0} per <unit>" for full names, "/<per-unit symbol>" otherwise.
+            if (mMacros.unitWidth == NumberFormatter.UnitWidth.FULL_NAME) {
+                return withUnit(number, value, unit, null) + " per "
+                        + per.getIdentifier().replace('-', ' ');
+            }
             String a = SHORT.getOrDefault(id, "{0} " + id).replace("{0}", "").trim();
-            String b = SHORT.getOrDefault(per.getIdentifier(), "{0} " + per.getIdentifier())
-                    .replace("{0}", "").trim();
+            String b = PER_SHORT.getOrDefault(per.getIdentifier(),
+                    SHORT.getOrDefault(per.getIdentifier(), "{0} " + per.getIdentifier())
+                            .replace("{0}", "").trim());
             return number + " " + a + "/" + b;
         }
         if (mMacros.unitWidth == NumberFormatter.UnitWidth.FULL_NAME) {

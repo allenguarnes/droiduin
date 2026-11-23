@@ -12,7 +12,8 @@
 # keywords and likely subtags; date skeletons with a capitalization context and time zone,
 # style and pattern formats, TimeZone offsets; Calendar fields and week data,
 # DateTimePatternGenerator patterns and hour cycles, BreakIterator boundaries and word
-# statuses, NumberFormatter precision, sign, compact, units and temperature usage), each line
+# statuses, NumberFormatter precision, sign, compact, units and temperature usage; MeasureFormat
+# widths, per-unit and several measures), each line
 # as ICU4J prints it; java.util.regex in Kotlin Regex shapes (a replace lambda reading
 # group 1, a lookaround split with no match, group-less group(1) and $1 references).
 # Add checks here for: parsers, serializers and text formatters that need no resources
@@ -54,7 +55,7 @@ D/Formats: icuDates en-US:yMMMMEEEEd=Tuesday, March 5, 2024 es-ES:yMMMM=Marzo de
 D/Formats: icuCalendar type=gregorian fields=2024,2,5,3,14,2024,2460375,50880000,3 week=1,1,2,4,7 feb=5,29,true,1,true leap=true,false millis=-2208988800000 zone=UTC
 D/Formats: icuPatterns en-US=MMM d, y|h:mm a|HOUR_CYCLE_12 de-DE=d. MMM y|HH:mm|HOUR_CYCLE_23 ja-JP=y年M月d日|H:mm|HOUR_CYCLE_23 en-GB=d MMM y|HH:mm|HOUR_CYCLE_23 decimal=,
 D/Formats: icuBreaks chars=0,2,6,7 words=0:0,5:200,6:0,7:0,12:200,13:0,15:100, sentences=0,10,18 lines=0,4,8,13 boundary=truefalse preceding=4 following=4
-D/Formats: icuNumberFormatter en-US=fahrenheit de-DE=celsius en-US-u-mu-celsius=celsius plain=1,234.5678|-42|0.123457 fixed=1,234.57 sig=1,230 int=1,235 min=5.00 grouping=1234.5 sign=+3|0 de=1.234,5 compact=1.2K|5.6 million units=21.5°C|5 km|5 kilometers|25% usage=68°F decimal=2.2 id=speed
+D/Formats: icuNumberFormatter en-US=fahrenheit de-DE=celsius en-US-u-mu-celsius=celsius plain=1,234.5678|-42|0.123457 fixed=1,234.57 sig=1,230 int=1,235 min=5.00 grouping=1234.5 sign=+3|0 de=1.234,5 compact=1.2K|5.6 million units=21.5°C|5 km|5 kilometers|25% usage=68°F decimal=2.2 id=speed measure=5 kilometers|12.346 kilometers per hour|3 km/h|2 hr, 5 min|WIDE
 D/Formats: regex svg=<a fill="none"/><b fill="p:50"/><c fill="#fff"/> split=[p, 50][nv, 40][none] groups=1,0 group1=IndexOutOfBoundsException ref=IndexOutOfBoundsException replace=f[o$][o$],f$0o'
 if [ "$got" != "$want" ]; then
     echo "FAIL: formats log differs" >&2

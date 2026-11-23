@@ -24,8 +24,9 @@ import android.view.ViewParent;
  * settings {@link WebViewSettings} lists, the main {@link WebViewClient} and
  * {@link WebChromeClient} callbacks, pointer, wheel and key input (and {@code <select>}
  * popups, drawn into the page's frames), the page's cursor (as the view's
- * {@link PointerIcon}), focus, size and density, {@code onPause} and {@code pauseTimers}. The
- * rest still throws.
+ * {@link PointerIcon}), focus, size and density, {@code onPause} and {@code pauseTimers}, the
+ * renderer priority policy (stored) and {@code saveState}/{@code restoreState} (nothing saved).
+ * The rest still throws.
  */
 
 public class WebView extends android.widget.AbsoluteLayout implements android.view.ViewGroup.OnHierarchyChangeListener, android.view.ViewTreeObserver.OnGlobalFocusChangeListener {
@@ -204,10 +205,10 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         return mProgress;
     }
     public boolean getRendererPriorityWaivedWhenNotVisible() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#getRendererPriorityWaivedWhenNotVisible()");
+        return mRendererWaivedWhenNotVisible;
     }
     public int getRendererRequestedPriority() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#getRendererRequestedPriority()");
+        return mRendererPriority;
     }
     public static android.net.Uri getSafeBrowsingPrivacyPolicyUrl() {
         throw new droiduin.NotImplemented("android.webkit.WebView#getSafeBrowsingPrivacyPolicyUrl()");
@@ -357,8 +358,9 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public void requestImageRef(android.os.Message p0) {
         throw new droiduin.NotImplemented("android.webkit.WebView#requestImageRef(android.os.Message)");
     }
+    /** Null, the documented result when nothing is restored: {@link #saveState} saves nothing. */
     public android.webkit.WebBackForwardList restoreState(android.os.Bundle p0) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#restoreState(android.os.Bundle)");
+        return null;
     }
     public void resumeTimers() {
         WebViewHost.pauseTimers(false);
@@ -366,8 +368,13 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     @Deprecated public void savePassword(String p0, String p1, String p2) {
         throw new droiduin.NotImplemented("android.webkit.WebView#savePassword(java.lang.String,java.lang.String,java.lang.String)");
     }
+    /**
+     * Saves nothing and returns null, the documented result when saving fails: the history
+     * lives in the helper's browser, which does not hand it out yet. Apps then load their page
+     * again after a restart.
+     */
     public android.webkit.WebBackForwardList saveState(android.os.Bundle p0) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#saveState(android.os.Bundle)");
+        return null;
     }
     public void saveWebArchive(String p0) {
         throw new droiduin.NotImplemented("android.webkit.WebView#saveWebArchive(java.lang.String)");
@@ -402,8 +409,13 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     @Deprecated public void setPictureListener(android.webkit.WebView.PictureListener p0) {
         throw new droiduin.NotImplemented("android.webkit.WebView#setPictureListener(android.webkit.WebView.PictureListener)");
     }
+    /**
+     * Stored only: it is a hint for Android's low-memory killer, which a desktop does not
+     * have; the helper's renderers keep the desktop's own scheduling.
+     */
     public void setRendererPriorityPolicy(int p0, boolean p1) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#setRendererPriorityPolicy(int,boolean)");
+        mRendererPriority = p0;
+        mRendererWaivedWhenNotVisible = p1;
     }
     public static void setSafeBrowsingWhitelist(java.util.List<java.lang.String> p0, android.webkit.ValueCallback<java.lang.Boolean> p1) {
         throw new droiduin.NotImplemented("android.webkit.WebView#setSafeBrowsingWhitelist(java.util.List,android.webkit.ValueCallback)");
@@ -470,6 +482,8 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     private String mUrl;
     private String mTitle;
     private int mProgress = 100;
+    private int mRendererPriority = RENDERER_PRIORITY_IMPORTANT;
+    private boolean mRendererWaivedWhenNotVisible;
     private boolean mCanGoBack;
     private boolean mCanGoForward;
     /** The pointer hovers over the view (between hover enter and exit). */
