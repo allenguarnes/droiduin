@@ -10,6 +10,12 @@ public interface SManga {
 
     void setThumbnail_url(String url);
 
+    void setAuthor(String author);
+
+    void setDescription(String description);
+
+    void setInitialized(boolean initialized);
+
     final class Companion {
         public SManga create() {
             return null;

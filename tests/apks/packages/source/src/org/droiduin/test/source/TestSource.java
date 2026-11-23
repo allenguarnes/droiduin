@@ -1,20 +1,28 @@
 package org.droiduin.test.source;
 
-import eu.kanade.tachiyomi.source.CatalogueSource;
+import android.util.Log;
 import eu.kanade.tachiyomi.source.model.FilterList;
 import eu.kanade.tachiyomi.source.model.MangasPage;
+import eu.kanade.tachiyomi.source.model.Page;
+import eu.kanade.tachiyomi.source.model.SChapter;
 import eu.kanade.tachiyomi.source.model.SManga;
-import android.util.Log;
+import eu.kanade.tachiyomi.source.model.SMangaUpdate;
+import eu.kanade.tachiyomi.source.online.HttpSource;
 import java.util.ArrayList;
+import java.util.List;
 import kotlin.coroutines.Continuation;
 
 /**
- * A catalogue whose browse lists answer at once (a suspend function may return its result
- * directly), logged for the test. Popular lists one manga per cover in
- * {@code droiduin.test.covers} (a comma-separated list of image URLs, set by the test), and
- * no manga without it; the other lists are empty.
+ * A catalogue whose answers come at once (a suspend function may return its result
+ * directly), logged for the test; an HttpSource, as Mihon's reader loads pages only from
+ * those. Popular lists one manga per cover in {@code droiduin.test.covers} (a
+ * comma-separated list of image URLs, set by the test), and no manga without it; the other
+ * lists are empty. Every manga has details and one chapter, whose pages are the images in
+ * {@code droiduin.test.pages} (comma-separated URLs), fetched by Mihon's HttpSource code.
  */
-public class TestSource implements CatalogueSource {
+public class TestSource extends HttpSource {
+    private static final String TAG = "DroiduinTestSource";
+
     @Override
     public long getId() {
         return 0x44726f6964756e00L;
@@ -31,16 +39,20 @@ public class TestSource implements CatalogueSource {
     }
 
     @Override
+    public String getBaseUrl() {
+        return "http://127.0.0.1";
+    }
+
+    @Override
     public boolean getSupportsLatest() {
         return false;
     }
 
     @Override
     public Object getPopularManga(int page, Continuation<? super MangasPage> c) {
-        Log.d("DroiduinTestSource", "popular page " + page);
+        Log.d(TAG, "popular page " + page);
         ArrayList<SManga> mangas = new ArrayList<>();
-        String covers = System.getProperty("droiduin.test.covers", "");
-        for (String cover : covers.isEmpty() ? new String[0] : covers.split(",")) {
+        for (String cover : list("droiduin.test.covers")) {
             SManga manga = SManga.Companion.create();
             manga.setUrl("/manga/" + mangas.size());
             manga.setTitle("Cover " + cover.substring(cover.lastIndexOf('.') + 1));
@@ -59,5 +71,42 @@ public class TestSource implements CatalogueSource {
     @Override
     public Object getLatestUpdates(int page, Continuation<? super MangasPage> c) {
         return new MangasPage(new ArrayList<>(), false);
+    }
+
+    @Override
+    public Object getMangaUpdate(SManga manga, List<? extends SChapter> chapters,
+            boolean fetchDetails, boolean fetchChapters, Continuation<? super SMangaUpdate> c) {
+        Log.d(TAG, "manga update details=" + fetchDetails + " chapters=" + fetchChapters);
+        if (fetchDetails) {
+            manga.setAuthor("Droiduin");
+            manga.setDescription("A test manga.");
+            manga.setInitialized(true);
+        }
+        if (!fetchChapters) {
+            return new SMangaUpdate(manga, chapters);
+        }
+        SChapter chapter = SChapter.Companion.create();
+        chapter.setUrl("/chapter/1");
+        chapter.setName("Chapter 1");
+        chapter.setChapter_number(1f);
+        chapter.setDate_upload(1700000000000L);
+        ArrayList<SChapter> list = new ArrayList<>();
+        list.add(chapter);
+        return new SMangaUpdate(manga, list);
+    }
+
+    @Override
+    public Object getPageList(SChapter chapter, Continuation<? super List<? extends Page>> c) {
+        ArrayList<Page> pages = new ArrayList<>();
+        for (String url : list("droiduin.test.pages")) {
+            pages.add(new Page(pages.size(), "", url, null));
+        }
+        Log.d(TAG, "page list " + pages.size());
+        return pages;
+    }
+
+    private static String[] list(String property) {
+        String value = System.getProperty(property, "");
+        return value.isEmpty() ? new String[0] : value.split(",");
     }
 }
