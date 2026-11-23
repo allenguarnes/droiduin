@@ -9,7 +9,9 @@
 //! - [`Effective`]: the store with `follow_host` resolved against the host.
 //! - [`Permissions`]: runtime permissions, `data/system/permissions.toml`
 //!   ([`permissions_path`]): each app's answer per permission [`Group`], the default for new
-//!   requests and the stand-in location; written with [`update_permissions`].
+//!   requests and the stand-in location, the shared folder mappings ([`Folder`], [`Mapping`],
+//!   resolved against the XDG [`UserDirs`]) and each app's sandbox switch; written with
+//!   [`update_permissions`].
 //! - [`watch`]: a background thread that reports each new [`Snapshot`] after the store or
 //!   the host changes.
 //! - [`Palette`]: the 65 `system_accent{1,2,3}_*` / `system_neutral{1,2}_*` colors from a
@@ -70,6 +72,7 @@ mod effective;
 mod host;
 mod palette;
 mod permissions;
+mod storage;
 mod store;
 mod watch;
 
@@ -80,5 +83,6 @@ pub use permissions::{
     AccessLog, AppPermissions, Grant, Group, NewRequests, Permissions, Place, access_log_path,
     forget_app, parse_coordinates, permissions_path, update as update_permissions,
 };
+pub use storage::{Folder, Mapping, UserDirs};
 pub use store::{Namespace, NightMode, Pref, Renderer, Store, TimeFormat, store_path};
 pub use watch::{Snapshot, Watcher, watch};

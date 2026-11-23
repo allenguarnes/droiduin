@@ -10,6 +10,7 @@
 //!
 //! Spec: <https://dbus.freedesktop.org/doc/dbus-specification.html>.
 
+pub mod relay;
 mod wire;
 
 use std::{
@@ -100,7 +101,7 @@ impl Connection {
             serial: 0,
             unique_name: String::new(),
         };
-        conn.authenticate()?;
+        authenticate(&mut conn.stream)?;
         if let Some(Value::Str(name)) = conn.call(BUS, BUS_PATH, BUS, "Hello", &[])?.pop() {
             conn.unique_name = name;
         }
@@ -111,38 +112,6 @@ impl Connection {
     /// peers resolve back to it.
     pub fn unique_name(&self) -> &str {
         &self.unique_name
-    }
-
-    fn authenticate(&mut self) -> io::Result<()> {
-        // Our uid without libc: /proc/self belongs to the process's (effective) uid, which
-        // is what the bus reads from the socket's peer credentials.
-        let uid = std::fs::metadata("/proc/self")?.uid().to_string();
-        let hex: String = uid.bytes().map(|b| format!("{b:02x}")).collect();
-        self.stream
-            .write_all(format!("\0AUTH EXTERNAL {hex}\r\n").as_bytes())?;
-        let line = self.read_line()?;
-        if !line.starts_with("OK ") {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("D-Bus authentication refused: {line}"),
-            ));
-        }
-        self.stream.write_all(b"BEGIN\r\n")
-    }
-
-    /// One `\r\n`-terminated SASL line. Byte at a time: the server sends nothing after it
-    /// until `BEGIN`, so nothing is over-read.
-    fn read_line(&mut self) -> io::Result<String> {
-        let mut line = Vec::new();
-        let mut byte = [0u8];
-        while !line.ends_with(b"\r\n") {
-            if self.stream.read(&mut byte)? == 0 || line.len() > 512 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-            line.push(byte[0]);
-        }
-        line.truncate(line.len() - 2);
-        Ok(String::from_utf8_lossy(&line).into_owned())
     }
 
     /// Calls a method and returns the reply body. Signals and calls that arrive meanwhile
@@ -404,6 +373,38 @@ impl Connection {
             }
         }
     }
+}
+
+/// SASL `EXTERNAL` with our uid, then `BEGIN`.
+fn authenticate(stream: &mut UnixStream) -> io::Result<()> {
+    // Our uid without libc: /proc/self belongs to the process's (effective) uid, which
+    // is what the bus reads from the socket's peer credentials.
+    let uid = std::fs::metadata("/proc/self")?.uid().to_string();
+    let hex: String = uid.bytes().map(|b| format!("{b:02x}")).collect();
+    stream.write_all(format!("\0AUTH EXTERNAL {hex}\r\n").as_bytes())?;
+    let line = read_line(stream)?;
+    if !line.starts_with("OK ") {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("D-Bus authentication refused: {line}"),
+        ));
+    }
+    stream.write_all(b"BEGIN\r\n")
+}
+
+/// One `\r\n`-terminated SASL line. Byte at a time: the server sends nothing after it
+/// until `BEGIN`, so nothing is over-read.
+fn read_line(stream: &mut UnixStream) -> io::Result<String> {
+    let mut line = Vec::new();
+    let mut byte = [0u8];
+    while !line.ends_with(b"\r\n") {
+        if stream.read(&mut byte)? == 0 || line.len() > 512 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        line.push(byte[0]);
+    }
+    line.truncate(line.len() - 2);
+    Ok(String::from_utf8_lossy(&line).into_owned())
 }
 
 fn connect(address: &str) -> io::Result<UnixStream> {
