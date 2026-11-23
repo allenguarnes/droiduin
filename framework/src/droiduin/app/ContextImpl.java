@@ -125,10 +125,14 @@ public final class ContextImpl extends Context {
         private ApplicationPackageManager mPackageManager;
         private java.util.Set<String> mPermissions;
 
-        /** The permissions the app's manifest requests, read on first use. */
+        /**
+         * The permissions the app's manifest requests, read on first use, which also records
+         * their groups for the hub ({@link Permissions#declare}).
+         */
         synchronized java.util.Set<String> requestedPermissions() {
             if (mPermissions == null) {
                 mPermissions = ManifestInfo.requestedPermissions(get());
+                Permissions.declare(mPermissions);
             }
             return mPermissions;
         }
@@ -264,14 +268,12 @@ public final class ContextImpl extends Context {
         if (p0 == null) {
             throw new IllegalArgumentException("permission is null");
         }
-        // One app per process: this process and the app's uid hold what the manifest
-        // requests (install-time grant); any other caller holds nothing.
+        // One app per process: this process and the app's uid hold what the app's runtime
+        // permissions grant ({@link Permissions}); any other caller holds nothing.
         if (p1 != android.os.Process.myPid() && p2 != ownUid()) {
             return android.content.pm.PackageManager.PERMISSION_DENIED;
         }
-        return mResources.requestedPermissions().contains(p0)
-                ? android.content.pm.PackageManager.PERMISSION_GRANTED
-                : android.content.pm.PackageManager.PERMISSION_DENIED;
+        return Permissions.check(p0, getApplicationInfo().targetSdkVersion);
     }
 
     @Override

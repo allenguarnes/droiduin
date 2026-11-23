@@ -492,8 +492,11 @@ public final class Launcher {
 
         droiduin.settings.SystemSettings.init();
         warmJdkCaches();
-        ContextImpl.SharedResources resources = new ContextImpl.SharedResources(apkPath,
+        final ContextImpl.SharedResources resources = new ContextImpl.SharedResources(apkPath,
                 System.getProperty("droiduin.framework_res"), defaultMetrics());
+        Permissions.init(packageName, resources::requestedPermissions);
+        // Records the declared permission groups for the hub once startup work is done.
+        new android.os.Handler(mainLooper).post(resources::requestedPermissions);
         android.content.res.Resources.setSystemLoader(
                 new java.util.function.Supplier<android.content.res.Resources>() {
                     @Override

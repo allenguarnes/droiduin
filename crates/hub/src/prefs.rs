@@ -26,10 +26,15 @@ impl Prefs {
                         let store = Store::load(&path).unwrap_or_default();
                         let host = settings::Host::detect();
                         let effective = Effective::resolve(&store, &host);
+                        let permissions = settings::Permissions::load(
+                            &settings::permissions_path(root),
+                        )
+                        .unwrap_or_default();
                         let s = Snapshot {
                             store,
                             host,
                             effective,
+                            permissions,
                         };
                         (None, s)
                     }

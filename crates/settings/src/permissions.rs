@@ -1,0 +1,700 @@
+//! Runtime permissions: `data/system/permissions.toml` under the prefix, next to the settings
+//! store, in the same TOML subset ([`crate::Store`]):
+//!
+//! ```toml
+//! [default]
+//! new_requests = "allow_privately"
+//! stand_in_place = "Paris"
+//! stand_in_location = "48.8566,2.3522"
+//!
+//! [app."com.example.maps"]
+//! declared = "location notifications"
+//! location = "allow"
+//! notifications = "deny"
+//! ```
+//!
+//! Permissions are handled per [`Group`], AOSP's runtime permission groups
+//! (PermissionController's `PermissionMapping`), with the media groups folded into
+//! [`Group::Storage`]. A permission outside every group is a normal one: granted when the
+//! manifest declares it. An app's group holds one [`Grant`] once answered; a missing one is
+//! "not asked", and the first request then gets [`NewRequests`]' answer.
+//!
+//! The hub and apps both write the file, through [`update`], which holds an exclusive `flock`
+//! on `permissions.toml.lock` for the read-modify-write. Running apps see changes through
+//! [`crate::watch`], which watches this file too.
+//!
+//! [`AccessLog`] (`permission_access.toml`, same layout) records each app's last real access
+//! to a group, for the hub's "recent access". Apps write it at most once a minute per group,
+//! and nothing watches it.
+
+use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
+    fs::{self, File},
+    io,
+    path::{Path, PathBuf},
+};
+
+use crate::store::{
+    is_bare_key, is_blank_or_comment, parse_entry, parse_string, push_quoted, write_atomic,
+};
+
+/// A runtime permission group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Group {
+    Location,
+    Contacts,
+    Calendar,
+    CallLog,
+    Phone,
+    Sms,
+    Camera,
+    Microphone,
+    NearbyDevices,
+    BodySensors,
+    PhysicalActivity,
+    Notifications,
+    Storage,
+}
+
+/// AOSP `PermissionMapping`: platform permission to group.
+const PERMISSIONS: &[(&str, Group)] = &[
+    ("android.permission.ACCESS_FINE_LOCATION", Group::Location),
+    ("android.permission.ACCESS_COARSE_LOCATION", Group::Location),
+    (
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        Group::Location,
+    ),
+    ("android.permission.READ_CONTACTS", Group::Contacts),
+    ("android.permission.WRITE_CONTACTS", Group::Contacts),
+    ("android.permission.GET_ACCOUNTS", Group::Contacts),
+    ("android.permission.READ_CALENDAR", Group::Calendar),
+    ("android.permission.WRITE_CALENDAR", Group::Calendar),
+    ("android.permission.READ_CALL_LOG", Group::CallLog),
+    ("android.permission.WRITE_CALL_LOG", Group::CallLog),
+    ("android.permission.PROCESS_OUTGOING_CALLS", Group::CallLog),
+    ("android.permission.READ_PHONE_STATE", Group::Phone),
+    ("android.permission.READ_PHONE_NUMBERS", Group::Phone),
+    ("android.permission.CALL_PHONE", Group::Phone),
+    (
+        "com.android.voicemail.permission.ADD_VOICEMAIL",
+        Group::Phone,
+    ),
+    ("android.permission.USE_SIP", Group::Phone),
+    ("android.permission.ANSWER_PHONE_CALLS", Group::Phone),
+    ("android.permission.ACCEPT_HANDOVER", Group::Phone),
+    ("android.permission.SEND_SMS", Group::Sms),
+    ("android.permission.RECEIVE_SMS", Group::Sms),
+    ("android.permission.READ_SMS", Group::Sms),
+    ("android.permission.RECEIVE_WAP_PUSH", Group::Sms),
+    ("android.permission.RECEIVE_MMS", Group::Sms),
+    ("android.permission.READ_CELL_BROADCASTS", Group::Sms),
+    ("android.permission.CAMERA", Group::Camera),
+    ("android.permission.RECORD_AUDIO", Group::Microphone),
+    (
+        "android.permission.BLUETOOTH_ADVERTISE",
+        Group::NearbyDevices,
+    ),
+    ("android.permission.BLUETOOTH_CONNECT", Group::NearbyDevices),
+    ("android.permission.BLUETOOTH_SCAN", Group::NearbyDevices),
+    ("android.permission.UWB_RANGING", Group::NearbyDevices),
+    (
+        "android.permission.NEARBY_WIFI_DEVICES",
+        Group::NearbyDevices,
+    ),
+    ("android.permission.BODY_SENSORS", Group::BodySensors),
+    (
+        "android.permission.BODY_SENSORS_BACKGROUND",
+        Group::BodySensors,
+    ),
+    (
+        "android.permission.ACTIVITY_RECOGNITION",
+        Group::PhysicalActivity,
+    ),
+    (
+        "android.permission.POST_NOTIFICATIONS",
+        Group::Notifications,
+    ),
+    ("android.permission.READ_EXTERNAL_STORAGE", Group::Storage),
+    ("android.permission.WRITE_EXTERNAL_STORAGE", Group::Storage),
+    ("android.permission.READ_MEDIA_AUDIO", Group::Storage),
+    ("android.permission.READ_MEDIA_IMAGES", Group::Storage),
+    ("android.permission.READ_MEDIA_VIDEO", Group::Storage),
+    (
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        Group::Storage,
+    ),
+    ("android.permission.ACCESS_MEDIA_LOCATION", Group::Storage),
+];
+
+impl Group {
+    pub const ALL: [Group; 13] = [
+        Group::Location,
+        Group::Contacts,
+        Group::Calendar,
+        Group::CallLog,
+        Group::Phone,
+        Group::Sms,
+        Group::Camera,
+        Group::Microphone,
+        Group::NearbyDevices,
+        Group::BodySensors,
+        Group::PhysicalActivity,
+        Group::Notifications,
+        Group::Storage,
+    ];
+
+    /// The group of a platform permission; `None` for normal and unknown permissions.
+    pub fn of(permission: &str) -> Option<Group> {
+        PERMISSIONS
+            .iter()
+            .find(|(p, _)| *p == permission)
+            .map(|&(_, g)| g)
+    }
+
+    /// The groups an app requesting `permissions` declares, in [`Group`] order. Every app
+    /// can post notifications, so [`Group::Notifications`] is always one.
+    pub fn declared_by<'a>(permissions: impl IntoIterator<Item = &'a str>) -> Vec<Group> {
+        let mut groups: Vec<Group> = permissions.into_iter().filter_map(Group::of).collect();
+        groups.push(Group::Notifications);
+        groups.sort();
+        groups.dedup();
+        groups
+    }
+
+    /// The name in the file and across JNI.
+    pub fn key(self) -> &'static str {
+        match self {
+            Group::Location => "location",
+            Group::Contacts => "contacts",
+            Group::Calendar => "calendar",
+            Group::CallLog => "call_log",
+            Group::Phone => "phone",
+            Group::Sms => "sms",
+            Group::Camera => "camera",
+            Group::Microphone => "microphone",
+            Group::NearbyDevices => "nearby_devices",
+            Group::BodySensors => "body_sensors",
+            Group::PhysicalActivity => "physical_activity",
+            Group::Notifications => "notifications",
+            Group::Storage => "storage",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Group> {
+        Group::ALL.into_iter().find(|g| g.key() == key)
+    }
+
+    /// The user-facing name, as Android's settings show it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Group::Location => "Location",
+            Group::Contacts => "Contacts",
+            Group::Calendar => "Calendar",
+            Group::CallLog => "Call logs",
+            Group::Phone => "Phone",
+            Group::Sms => "SMS",
+            Group::Camera => "Camera",
+            Group::Microphone => "Microphone",
+            Group::NearbyDevices => "Nearby devices",
+            Group::BodySensors => "Body sensors",
+            Group::PhysicalActivity => "Physical activity",
+            Group::Notifications => "Notifications",
+            Group::Storage => "Photos, media and files",
+        }
+    }
+
+    /// The answers the user can give, in the order a dialog or the hub shows them. Groups
+    /// without a real desktop source offer no [`Grant::Allow`]; notifications have no
+    /// stand-in.
+    pub fn choices(self) -> &'static [Grant] {
+        match self {
+            Group::Location | Group::Storage => &[Grant::Allow, Grant::Private, Grant::Deny],
+            Group::Notifications => &[Grant::Allow, Grant::Deny],
+            _ => &[Grant::Private, Grant::Deny],
+        }
+    }
+
+    /// The answer `default` gives a new request: `None` when the user is asked.
+    pub fn default_grant(self, default: NewRequests) -> Option<Grant> {
+        match default {
+            NewRequests::Ask => None,
+            NewRequests::Deny => Some(Grant::DenyFixed),
+            NewRequests::AllowPrivately if self == Group::Notifications => Some(Grant::Allow),
+            NewRequests::AllowPrivately => Some(Grant::Private),
+        }
+    }
+}
+
+/// An app's answer for one group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grant {
+    /// Granted with real data.
+    Allow,
+    /// Granted, with stand-in data the user controls.
+    Private,
+    /// Denied; the app may ask again (and explain why first).
+    Deny,
+    /// Denied, and further requests are answered without asking: denied twice, or by the
+    /// "Don't allow without asking" default (Android's "don't ask again").
+    DenyFixed,
+}
+
+impl Grant {
+    pub fn key(self) -> &'static str {
+        match self {
+            Grant::Allow => "allow",
+            Grant::Private => "private",
+            Grant::Deny => "deny",
+            Grant::DenyFixed => "deny_fixed",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Grant> {
+        [Grant::Allow, Grant::Private, Grant::Deny, Grant::DenyFixed]
+            .into_iter()
+            .find(|g| g.key() == key)
+    }
+
+    pub fn is_granted(self) -> bool {
+        matches!(self, Grant::Allow | Grant::Private)
+    }
+
+    /// The user-facing name of the answer.
+    pub fn label(self) -> &'static str {
+        match self {
+            Grant::Allow => "Allow",
+            Grant::Private => "Allow privately",
+            Grant::Deny | Grant::DenyFixed => "Don't allow",
+        }
+    }
+}
+
+/// What a request the user hasn't answered yet gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NewRequests {
+    /// Granted with stand-in data, without asking.
+    #[default]
+    AllowPrivately,
+    /// The app shows Android's permission dialog.
+    Ask,
+    /// Denied without asking.
+    Deny,
+}
+
+impl NewRequests {
+    pub const ALL: [NewRequests; 3] = [
+        NewRequests::AllowPrivately,
+        NewRequests::Ask,
+        NewRequests::Deny,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            NewRequests::AllowPrivately => "allow_privately",
+            NewRequests::Ask => "ask",
+            NewRequests::Deny => "deny",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<NewRequests> {
+        NewRequests::ALL.into_iter().find(|n| n.key() == key)
+    }
+}
+
+/// The stand-in place that privately allowed location reports.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub name: String,
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+impl Default for Place {
+    fn default() -> Place {
+        Place {
+            name: "Paris".into(),
+            latitude: 48.8566,
+            longitude: 2.3522,
+        }
+    }
+}
+
+/// One app's permissions.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AppPermissions {
+    /// The groups its manifest declares (recorded at install and launch), in [`Group`] order.
+    pub declared: Vec<Group>,
+    pub grants: BTreeMap<Group, Grant>,
+}
+
+/// The runtime permissions of one prefix.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Permissions {
+    pub new_requests: NewRequests,
+    pub stand_in: Place,
+    pub apps: BTreeMap<String, AppPermissions>,
+}
+
+/// `<prefix>/data/system/permissions.toml`.
+pub fn permissions_path(prefix: &Path) -> PathBuf {
+    prefix.join("data/system/permissions.toml")
+}
+
+/// The permissions file next to the settings store at `store_path`.
+pub(crate) fn beside(store_path: &Path) -> PathBuf {
+    store_path.with_file_name("permissions.toml")
+}
+
+impl Permissions {
+    /// Reads `path`; empty if it does not exist.
+    pub fn load(path: &Path) -> io::Result<Permissions> {
+        Ok(Permissions::parse(&read(path)?))
+    }
+
+    /// Writes `path` atomically. Writers that may race others go through [`update`].
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        write_atomic(path, &self.format())
+    }
+
+    /// The stored answer of `package` for `group`; `None` when not asked.
+    pub fn grant(&self, package: &str, group: Group) -> Option<Grant> {
+        self.apps.get(package)?.grants.get(&group).copied()
+    }
+
+    /// Sets (or with `None`, forgets) the answer of `package` for `group`.
+    pub fn set_grant(&mut self, package: &str, group: Group, grant: Option<Grant>) {
+        let app = self.apps.entry(package.to_owned()).or_default();
+        match grant {
+            Some(g) => {
+                app.grants.insert(group, g);
+            }
+            None => {
+                app.grants.remove(&group);
+            }
+        }
+    }
+
+    fn parse(text: &str) -> Permissions {
+        let mut out = Permissions::default();
+        for (table, key, value) in entries(text) {
+            match table {
+                Table::Default => match key.as_str() {
+                    "new_requests" => {
+                        if let Some(n) = NewRequests::from_key(&value) {
+                            out.new_requests = n;
+                        }
+                    }
+                    "stand_in_place" => out.stand_in.name = value,
+                    "stand_in_location" => {
+                        if let Some((lat, lon)) = parse_coordinates(&value) {
+                            (out.stand_in.latitude, out.stand_in.longitude) = (lat, lon);
+                        }
+                    }
+                    _ => {}
+                },
+                Table::App(package) => {
+                    let app = out.apps.entry(package).or_default();
+                    if key == "declared" {
+                        app.declared = Group::ALL
+                            .into_iter()
+                            .filter(|g| value.split_whitespace().any(|k| k == g.key()))
+                            .collect();
+                    } else if let (Some(g), Some(grant)) =
+                        (Group::from_key(&key), Grant::from_key(&value))
+                    {
+                        app.grants.insert(g, grant);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn format(&self) -> String {
+        let mut out = String::from("# Droiduin runtime permissions. The hub edits this file.\n");
+        let _ = write!(
+            out,
+            "\n[default]\nnew_requests = \"{}\"\nstand_in_location = \"{},{}\"\nstand_in_place = ",
+            self.new_requests.key(),
+            self.stand_in.latitude,
+            self.stand_in.longitude
+        );
+        push_quoted(&mut out, &self.stand_in.name);
+        out.push('\n');
+        for (package, app) in &self.apps {
+            if app.declared.is_empty() && app.grants.is_empty() {
+                continue;
+            }
+            app_header(&mut out, package);
+            if !app.declared.is_empty() {
+                let keys: Vec<_> = app.declared.iter().map(|g| g.key()).collect();
+                let _ = writeln!(out, "declared = \"{}\"", keys.join(" "));
+            }
+            for (group, grant) in &app.grants {
+                let _ = writeln!(out, "{} = \"{}\"", group.key(), grant.key());
+            }
+        }
+        out
+    }
+}
+
+/// `lat,lon` in degrees, in range.
+pub fn parse_coordinates(v: &str) -> Option<(f64, f64)> {
+    let (lat, lon) = v.split_once(',')?;
+    let lat = lat.trim().parse::<f64>().ok()?;
+    let lon = lon.trim().parse::<f64>().ok()?;
+    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some((lat, lon))
+}
+
+/// Reads `path`, lets `change` edit it, and saves it, all under an exclusive lock on
+/// `<path>.lock` (held until the new file is in place), so the hub and running apps never
+/// lose each other's answers. Returns the saved permissions.
+pub fn update(path: &Path, change: impl FnOnce(&mut Permissions)) -> io::Result<Permissions> {
+    let _lock = lock(path)?;
+    let mut p = Permissions::load(path)?;
+    let before = p.clone();
+    change(&mut p);
+    if p != before {
+        p.save(path)?;
+    }
+    Ok(p)
+}
+
+/// Each app's last real access to a group, in ms since the epoch.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AccessLog {
+    pub apps: BTreeMap<String, BTreeMap<Group, u64>>,
+}
+
+/// `<prefix>/data/system/permission_access.toml`.
+pub fn access_log_path(prefix: &Path) -> PathBuf {
+    prefix.join("data/system/permission_access.toml")
+}
+
+impl AccessLog {
+    pub fn load(path: &Path) -> io::Result<AccessLog> {
+        let mut out = AccessLog::default();
+        for (table, key, value) in entries(&read(path)?) {
+            if let (Table::App(package), Some(g), Ok(ms)) =
+                (table, Group::from_key(&key), value.parse())
+            {
+                out.apps.entry(package).or_default().insert(g, ms);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Records that `package` used `group` at `ms` (locked read-modify-write).
+    pub fn record(path: &Path, package: &str, group: Group, ms: u64) -> io::Result<()> {
+        let _lock = lock(path)?;
+        let mut log = AccessLog::load(path)?;
+        log.apps
+            .entry(package.to_owned())
+            .or_default()
+            .insert(group, ms);
+        log.save(path)
+    }
+
+    fn save(&self, path: &Path) -> io::Result<()> {
+        let mut out = String::from("# Droiduin: each app's last access to real data.\n");
+        for (package, groups) in &self.apps {
+            app_header(&mut out, package);
+            for (g, ms) in groups {
+                let _ = writeln!(out, "{} = \"{ms}\"", g.key());
+            }
+        }
+        write_atomic(path, &out)
+    }
+}
+
+/// Removes `package` from the permissions at `permissions` and from the access log next to
+/// them (uninstall).
+pub fn forget_app(permissions: &Path, package: &str) -> io::Result<()> {
+    update(permissions, |p| {
+        p.apps.remove(package);
+    })?;
+    let path = permissions.with_file_name("permission_access.toml");
+    let _lock = lock(&path)?;
+    let mut log = AccessLog::load(&path)?;
+    if log.apps.remove(package).is_some() {
+        log.save(&path)?;
+    }
+    Ok(())
+}
+
+fn lock(path: &Path) -> io::Result<File> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let lock = File::create(PathBuf::from(name))?;
+    // flock(LOCK_EX): released when the file closes, or when the process dies.
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn read(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
+    }
+}
+
+enum Table {
+    Default,
+    App(String),
+}
+
+/// `[default]` and `[app."<package>"]` entries; other tables and bad lines are skipped.
+fn entries(text: &str) -> Vec<(Table, String, String)> {
+    let mut out = Vec::new();
+    let mut table: Option<String> = None;
+    let mut is_default = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[') {
+            (table, is_default) = (None, false);
+            if let Some(name) = rest.strip_suffix(']').or_else(|| {
+                rest.split_once(']')
+                    .filter(|(_, t)| is_blank_or_comment(t))
+                    .map(|(n, _)| n)
+            }) {
+                let name = name.trim();
+                if name == "default" {
+                    is_default = true;
+                } else if let Some(pkg) = name.strip_prefix("app.") {
+                    table = if pkg.starts_with('"') {
+                        parse_string(pkg)
+                            .filter(|(_, tail)| tail.trim().is_empty())
+                            .map(|(p, _)| p)
+                    } else {
+                        is_bare_key(pkg).then(|| pkg.to_owned())
+                    };
+                }
+            }
+            continue;
+        }
+        let Some((key, value)) = parse_entry(line) else {
+            continue;
+        };
+        if is_default {
+            out.push((Table::Default, key, value));
+        } else if let Some(pkg) = &table {
+            out.push((Table::App(pkg.clone()), key, value));
+        }
+    }
+    out
+}
+
+fn app_header(out: &mut String, package: &str) {
+    out.push_str("\n[app.");
+    push_quoted(out, package);
+    out.push_str("]\n");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_through_text() {
+        let mut p = Permissions {
+            new_requests: NewRequests::Ask,
+            stand_in: Place {
+                name: "Tōkyō \"centre\"".into(),
+                latitude: 35.6812,
+                longitude: 139.7671,
+            },
+            ..Permissions::default()
+        };
+        p.apps
+            .entry("com.example.maps".into())
+            .or_default()
+            .declared = vec![Group::Location, Group::Notifications];
+        p.set_grant("com.example.maps", Group::Location, Some(Grant::Allow));
+        p.set_grant(
+            "com.example.maps",
+            Group::Notifications,
+            Some(Grant::DenyFixed),
+        );
+        p.set_grant("org.x", Group::Contacts, Some(Grant::Private));
+        let text = p.format();
+        assert!(text.contains("[app.\"com.example.maps\"]\ndeclared = \"location notifications\"\nlocation = \"allow\"\nnotifications = \"deny_fixed\"\n"), "{text}");
+        assert_eq!(Permissions::parse(&text), p);
+        assert_eq!(p.grant("org.x", Group::Contacts), Some(Grant::Private));
+        assert_eq!(p.grant("org.x", Group::Location), None);
+    }
+
+    #[test]
+    fn bad_values_are_skipped() {
+        let p = Permissions::parse(
+            "[default]\nnew_requests = \"maybe\"\nstand_in_location = \"91,0\"\n\
+             [app.\"a.b\"]\nlocation = \"sometimes\"\nnope = \"allow\"\ncamera = 'deny'\n\
+             [other]\nlocation = \"allow\"\n",
+        );
+        assert_eq!(p.new_requests, NewRequests::AllowPrivately);
+        assert_eq!(p.stand_in, Place::default());
+        assert_eq!(
+            p.apps["a.b"].grants,
+            BTreeMap::from([(Group::Camera, Grant::Deny)])
+        );
+    }
+
+    #[test]
+    fn groups_follow_aosp() {
+        assert_eq!(
+            Group::of("android.permission.ACCESS_COARSE_LOCATION"),
+            Some(Group::Location)
+        );
+        assert_eq!(
+            Group::of("android.permission.READ_MEDIA_IMAGES"),
+            Some(Group::Storage)
+        );
+        assert_eq!(Group::of("android.permission.INTERNET"), None);
+        for g in Group::ALL {
+            assert_eq!(Group::from_key(g.key()), Some(g));
+            assert!(
+                PERMISSIONS.iter().any(|(_, pg)| *pg == g),
+                "{g:?} has no permission"
+            );
+            let default = g.default_grant(NewRequests::AllowPrivately).unwrap();
+            assert!(g.choices().contains(&default), "{g:?}");
+        }
+        assert_eq!(Group::Camera.default_grant(NewRequests::Ask), None);
+    }
+
+    #[test]
+    fn update_and_access_log_lock_and_save() {
+        let dir = std::env::temp_dir().join(format!("permissions-{}", std::process::id()));
+        let path = permissions_path(&dir);
+        update(&path, |p| {
+            p.set_grant("a.b", Group::Location, Some(Grant::Deny))
+        })
+        .unwrap();
+        update(&path, |p| p.new_requests = NewRequests::Deny).unwrap();
+        let p = Permissions::load(&path).unwrap();
+        assert_eq!(p.grant("a.b", Group::Location), Some(Grant::Deny));
+        assert_eq!(p.new_requests, NewRequests::Deny);
+
+        let log = access_log_path(&dir);
+        AccessLog::record(&log, "a.b", Group::Location, 5).unwrap();
+        AccessLog::record(&log, "c.d", Group::Location, 7).unwrap();
+        AccessLog::record(&log, "a.b", Group::Location, 9).unwrap();
+        assert_eq!(
+            AccessLog::load(&log).unwrap().apps["a.b"][&Group::Location],
+            9
+        );
+
+        forget_app(&path, "a.b").unwrap();
+        assert!(!Permissions::load(&path).unwrap().apps.contains_key("a.b"));
+        let left = AccessLog::load(&log).unwrap();
+        assert_eq!(left.apps.keys().collect::<Vec<_>>(), ["c.d"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

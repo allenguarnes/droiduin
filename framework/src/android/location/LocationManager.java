@@ -18,7 +18,13 @@ import java.util.function.Consumer;
 
 /**
  * Location providers backed by the desktop's location service (GeoClue2, see
- * {@link HostLocation}).
+ * {@link HostLocation}), or by the stand-in place the user set in the hub when the app's
+ * location permission is "Allow privately" ({@link droiduin.app.Permissions}).
+ *
+ * <p>The stand-in acts as an exact source that is always there: every provider is enabled
+ * (gps for fine apps only), the last location is the place, and a request gets it as its one
+ * fix. Fine apps get the place itself (10 m accuracy); coarse-only apps get it snapped to a
+ * 0.02° grid (about 2 km) with 2 km accuracy, like Android's coarse fudging.
  *
  * <p>The four AOSP providers always exist. With GeoClue, {@code network}, {@code fused} and
  * {@code passive} are enabled for apps that hold a location permission, and {@code gps} when
@@ -94,9 +100,44 @@ public class LocationManager {
         }
     }
 
-    /** GeoClue's level, or -1 without it; GeoClue is never asked without a permission. */
+    /** Whether the app gets the stand-in place instead of its real location. */
+    private boolean standIn() {
+        return droiduin.app.Permissions.isPrivate(mContext, droiduin.app.Permissions.LOCATION);
+    }
+
+    /**
+     * GeoClue's level (the stand-in counts as exact), or -1 without it; GeoClue is never
+     * asked without a permission.
+     */
     private int availableLevel() {
-        return permittedLevel() == 0 ? -1 : HostLocation.availableLevel();
+        if (permittedLevel() == 0) return -1;
+        return standIn() ? HostLocation.LEVEL_EXACT : HostLocation.availableLevel();
+    }
+
+    /** The stand-in place as a fresh fix, at the app's accuracy. */
+    private Location standInFix() {
+        double[] place = droiduin.app.Permissions.standInPlace();
+        Location fix = new Location(FUSED_PROVIDER);
+        if (fine()) {
+            fix.setLatitude(place[0]);
+            fix.setLongitude(place[1]);
+            fix.setAccuracy(10f);
+        } else {
+            fix.setLatitude(Math.round(place[0] * 50) / 50.0);
+            fix.setLongitude(Math.round(place[1] * 50) / 50.0);
+            fix.setAccuracy(2000f);
+        }
+        fix.setTime(System.currentTimeMillis());
+        fix.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
+        return fix;
+    }
+
+    /** The last location: the stand-in, or GeoClue's last fix. */
+    private Location last() {
+        if (standIn()) return standInFix();
+        Location last = HostLocation.last();
+        if (last != null) droiduin.app.Permissions.recordAccess(droiduin.app.Permissions.LOCATION);
+        return last;
     }
 
     private static void checkProvider(String provider) {
@@ -167,7 +208,7 @@ public class LocationManager {
         checkProvider(provider);
         checkPermission();
         if (!enabled(provider)) return null;
-        Location last = HostLocation.last();
+        Location last = last();
         if (last != null) last.setProvider(provider);
         return last;
     }
@@ -189,7 +230,7 @@ public class LocationManager {
         checkProvider(provider);
         checkPermission();
         if (cancellationSignal != null && cancellationSignal.isCanceled()) return;
-        Location last = enabled(provider) ? HostLocation.last() : null;
+        Location last = enabled(provider) ? last() : null;
         if (!enabled(provider) || (last != null
                 && SystemClock.elapsedRealtime() - last.getElapsedRealtimeMillis()
                         < MAX_CURRENT_LOCATION_AGE_MS)) {
@@ -381,7 +422,9 @@ public class LocationManager {
         synchronized (sRegistrations) {
             sRegistrations.add(r);
         }
-        if (enabled(r.provider)) {
+        if (enabled(r.provider) && standIn()) {
+            r.accept(standInFix());
+        } else if (enabled(r.provider)) {
             boolean passive = PASSIVE_PROVIDER.equals(r.provider)
                     || r.request.getIntervalMillis() == LocationRequest.PASSIVE_INTERVAL;
             HostLocation.add(r, mContext.getPackageName(), permittedLevel(), passive);
@@ -440,10 +483,13 @@ public class LocationManager {
             if (current != null) executor.execute(() -> current.accept(null));
         }
 
-        /** A fix from the GeoClue thread. */
+        /** A fix from the GeoClue thread (or the stand-in place). */
         @Override
         public void accept(Location fix) {
             fix.setProvider(provider);
+            if (!manager.standIn()) {
+                droiduin.app.Permissions.recordAccess(droiduin.app.Permissions.LOCATION);
+            }
             boolean last;
             synchronized (this) {
                 if (mRemaining <= 0) return;

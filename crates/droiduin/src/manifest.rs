@@ -1,6 +1,7 @@
 //! What the launcher and the installer need from an APK's binary `AndroidManifest.xml`:
 //! the package, version, launcher activity, theme, label, icons and app category, the
-//! desktop handlers its VIEW intent filters ask for, and its static shortcuts resource.
+//! desktop handlers its VIEW intent filters ask for, its static shortcuts resource, and the
+//! permissions it requests.
 //!
 //! Attribute ids are from AOSP `frameworks/base/core/res/res/values/public.xml`; an
 //! attribute is found by id first, then by name in the android namespace.
@@ -67,6 +68,8 @@ pub struct Manifest {
     pub skipped_handlers: Vec<String>,
     /// The `android.app.shortcuts` XML resource of the launcher activity, 0 if none.
     pub shortcuts: u32,
+    /// `<uses-permission>` (and `-sdk-23`) names, in manifest order.
+    pub permissions: Vec<String>,
 }
 
 /// The `<activity>` or `<activity-alias>` being read.
@@ -151,6 +154,7 @@ impl Manifest {
         let mut component: Option<Component> = None;
         let mut filter = Filter::default();
         let (mut handlers, mut skipped) = (Vec::new(), Vec::new());
+        let mut permissions = Vec::new();
         loop {
             match p.next()? {
                 Event::EndDocument => break,
@@ -167,6 +171,12 @@ impl Manifest {
                                 int_attr(&p, ATTR_VERSION_CODE, "versionCode")?.unwrap_or(0);
                             version_name = string_attr(&p, ATTR_VERSION_NAME, "versionName")?
                                 .unwrap_or_default();
+                        }
+                        (
+                            2,
+                            "uses-permission" | "uses-permission-sdk-23" | "uses-permission-sdk-m",
+                        ) => {
+                            permissions.extend(string_attr(&p, ATTR_NAME, "name")?);
                         }
                         (2, "application") => {
                             application = string_attr(&p, ATTR_NAME, "name")?;
@@ -272,6 +282,7 @@ impl Manifest {
             handlers,
             skipped_handlers: skipped,
             shortcuts,
+            permissions,
             package,
         })
     }

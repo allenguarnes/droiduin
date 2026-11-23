@@ -14,7 +14,8 @@ import java.util.Locale;
 /**
  * Logs the location providers and some AOSP Location math, then, when a provider is enabled,
  * takes one update (gps with fine location, else network), removes its listener, and asks
- * for the current location before finishing.
+ * for the current location before finishing. With {@code -Dlocation.stay=1} it stays open
+ * after "done" (for a permission revoke).
  */
 public class MainActivity extends Activity {
     static final String TAG = "Location";
@@ -57,7 +58,9 @@ public class MainActivity extends Activity {
                 mLm.getCurrentLocation(mProvider, null, getMainExecutor(), current -> {
                     Log.d(TAG, "current " + describe(current));
                     Log.d(TAG, "done");
-                    finish();
+                    if (System.getProperty("location.stay") == null) {
+                        finish();
+                    }
                 });
             }
         });

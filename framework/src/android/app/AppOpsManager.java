@@ -18,15 +18,15 @@
 package android.app;
 
 /**
- * The {@code appops} service for the one app in this process, consistent with the install-time
- * grant (every permission the manifest requests is granted, nothing else): an op guarded by a
- * requested permission is {@link #MODE_ALLOWED}; one guarded by a permission the app did not
- * request is {@link #MODE_IGNORED}, or its default mode (usually {@link #MODE_DEFAULT}) for
+ * The {@code appops} service for the one app in this process, consistent with its permissions
+ * ({@code droiduin.app.Permissions}): an op guarded by a granted permission is
+ * {@link #MODE_ALLOWED}; one guarded by a permission the app does not hold is
+ * {@link #MODE_IGNORED}, or its default mode (usually {@link #MODE_DEFAULT}) for
  * app-op permissions such as usage stats, so apps fall back to their permission check; an op
  * without a permission has its AOSP default mode. Another uid or package gets
- * {@link #MODE_IGNORED}, as AOSP does for a package it cannot verify. Modes never change, so
- * mode listeners are kept but never called; noting records nothing. Started ops are counted
- * for {@link #isOpActive} and active listeners.
+ * {@link #MODE_IGNORED}, as AOSP does for a package it cannot verify. Modes change only with
+ * the permissions, and mode listeners are kept but never called; noting records nothing.
+ * Started ops are counted for {@link #isOpActive} and active listeners.
  */
 public class AppOpsManager {
     public static final int MODE_ALLOWED = 0;

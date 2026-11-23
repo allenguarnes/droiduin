@@ -10,8 +10,10 @@
 # Intent.parseIntent, assets (merged listing, streams, a pool thread, openFd on a stored entry
 # and the compressed-entry error), raw resources (openRawResource, android.resource URIs), a
 # font asset (createFromAsset measured in a TextView against Roboto, cached, styled,
-# Font.Builder), install-time permissions (manifest requests granted, others denied;
-# requestPermissions results posted on the main thread), Intent.fillIn flags,
+# Font.Builder), runtime permissions (the default answer granted privately and stored, others
+# as set in the permissions file: Don't allow with and without a rationale, notifications
+# denied and dropped; undeclared ones denied; requestPermissions results posted on the main
+# thread without a dialog), Intent.fillIn flags,
 # Intent.resolveType through the app's provider, Android's built-in providers (contract URIs;
 # empty cursors with the default or requested columns; contract MIME types; writes dropped;
 # files never found), DocumentsContract URI helpers, Parcel round trips (ComponentName, Intent
@@ -40,6 +42,9 @@ DROIDUIN_ROOT=$root XDG_DATA_HOME=$root/xdg target/debug/droiduin install \
     echo "FAIL: droiduin install failed" >&2
     exit 1
 }
+# Answers the hub would store (the install recorded the declared groups).
+perms=$root/data/system/permissions.toml
+printf '%s\n' 'calendar = "deny"' 'sms = "deny_fixed"' 'notifications = "deny"' >> "$perms"
 cert=$(keytool -exportcert -keystore target/test-keys/content.p12 -storepass droiduin \
     -alias content 2>/dev/null | sha256sum | cut -d' ' -f1)
 log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
@@ -66,6 +71,7 @@ D/Content: assets fd len=12 offset=true text=stored-bytes compressed=This file c
 D/Content: raw raw note name=raw note id=raw note
 D/Content: fonts wider=true cached=true family=null weight=400 bold=true,true builder=700 font=400 missing=Font asset not found fonts/missing.ttf
 D/Content: permissions camera=0 contacts=0 audio=-1 pm=0,-1 calling=-1 callingOrSelf=0 rationale=false info=android,NameNotFound enforce=mic: Neither user 10000 nor current process has android.permission.RECORD_AUDIO.
+D/Content: permissions calendar=-1,true sms=-1,false notifications=-1,false posted=0
 D/Content: permissions requested
 D/Content: fillIn plain=311 act x:/y [C] pkg=p cmp=null id=id bounds=[1,2][3,4] flags=10000000 k=own f=1 forced=317 act own:/z cmp=p/.A blocked=0 selector=64 sel setPackage=IllegalArgument
 D/Content: type content=vnd.content/item explicit=text/plain file=null ifNeeded=vnd.content/item,null
@@ -78,7 +84,7 @@ D/Content: labels app=Content activity=Content bare=com.example.content icon=tru
 D/Content: urlQuery a=2 b=two_words c=_b_ skip=true set=[a, b, c, skip] first=1 u=___ reg=<x>,false unescape=a b/c%zz
 D/Content: cursorWindow before=false after=true
 D/Content: signatures n=1 sha256='"$cert"' copy=true chars=true,true none=true scheme=3 multiple=false past=false signers=true history=true keys=1 check=0,-4,0 has=true,true,false,false
-D/Content: permissions result 42 [android.permission.CAMERA, android.permission.RECORD_AUDIO] [0, -1] onMain=true
+D/Content: permissions result 42 [android.permission.CAMERA, android.permission.RECORD_AUDIO, android.permission.READ_SMS] [0, -1, -1] onMain=true
 D/Content: filter text=true image=-1 action=-3
 D/Content: sent
 D/Content: recv r2 A ordered=false
@@ -101,6 +107,25 @@ if [ "$got" != "$want" ]; then
 fi
 [ -d "$root/data/media/0/Android/data/com.example.content/files/Pictures" ] || {
     echo "FAIL: getExternalFilesDir() was not created under the prefix" >&2
+    exit 1
+}
+echo "$log" | grep -q '^I/NotificationManager: Notification 7 dropped: notifications are not allowed$' || {
+    echo "FAIL: the notification was not dropped" >&2
+    exit 1
+}
+want='[app."com.example.content"]
+declared = "contacts calendar sms camera notifications"
+contacts = "private"
+calendar = "deny"
+sms = "deny_fixed"
+camera = "private"
+notifications = "deny"'
+got_perms=$(sed -n '/^\[app\./,$p' "$perms")
+[ "$got_perms" = "$want" ] || {
+    echo "FAIL: stored permissions differ:" >&2
+    printf '%s\n' "$want" > "$root/want-permissions.txt"
+    printf '%s\n' "$got_perms" > "$root/got-permissions.txt"
+    diff -u "$root/want-permissions.txt" "$root/got-permissions.txt" >&2 || true
     exit 1
 }
 echo "ok: content ($(echo "$got" | wc -l) lines)"

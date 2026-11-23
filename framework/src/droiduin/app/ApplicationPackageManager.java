@@ -7,8 +7,9 @@ package droiduin.app;
  * {@link HostIntents}), services and receivers, and providers by authority. Component
  * enabled states set at runtime last until the process exits. Droiduin keeps no package
  * database, so lookups of anything else by name answer {@link NameNotFoundException}, which
- * apps (AppCompat's manifest checks, for one) treat as "not declared". The app holds every
- * permission its manifest requests and no other ({@link #checkPermission}). Its signer
+ * apps (AppCompat's manifest checks, for one) treat as "not declared". The app holds the
+ * permissions its manifest requests that its runtime permissions grant ({@link Permissions})
+ * and no other ({@link #checkPermission}). Its signer
  * certificates come from the install ({@link PackageSigners}). Other queries
  * throw {@link droiduin.NotImplemented}.
  */
@@ -270,8 +271,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     @Override
     public int checkPermission(String permName, String packageName) {
         return mPackageName.equals(packageName)
-                && mResources.requestedPermissions().contains(permName)
-                ? PERMISSION_GRANTED : PERMISSION_DENIED;
+                ? Permissions.check(permName, app().targetSdkVersion) : PERMISSION_DENIED;
     }
 
     /** The app's stored signer certificates, read on first use. */

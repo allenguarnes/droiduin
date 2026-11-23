@@ -11,6 +11,11 @@
 //! After a change the watcher thread updates the snapshot, then calls
 //! `SystemSettings.onChanged(String[])` with the changed `Settings` keys (`<ns>/<key>`),
 //! which posts the rest to the main Looper.
+//!
+//! The snapshot holds the runtime permissions too (`natives::permissions`). When a change
+//! takes back a group the app held (Allow or Allow privately before, anything else after),
+//! the watcher calls `droiduin.app.Permissions.onRevoked(String)`, which stops the process
+//! as Android does.
 
 use std::{
     io,
@@ -21,9 +26,12 @@ use std::{
 };
 
 use jni::{JavaVM, objects::JValue, sys::jsize};
-use settings::{Effective, Namespace, Renderer, Snapshot, Store, Watcher};
+use settings::{
+    Effective, Grant, Group, Namespace, Permissions, Renderer, Snapshot, Store, Watcher,
+};
 
 const SYSTEM_SETTINGS: &str = "droiduin/settings/SystemSettings";
+const PERMISSIONS: &str = "droiduin/app/Permissions";
 
 /// `None` until [`start`]'s thread finished, and in processes that never call it.
 static CURRENT: RwLock<Option<Snapshot>> = RwLock::new(None);
@@ -31,6 +39,8 @@ static STORE_PATH: OnceLock<PathBuf> = OnceLock::new();
 /// Kept for the process lifetime; dropping it would stop the watch.
 static WATCHER: Mutex<Option<Watcher>> = Mutex::new(None);
 static VM: OnceLock<JavaVM> = OnceLock::new();
+/// The app's package, once the framework named it ([`set_package`]).
+static PACKAGE: OnceLock<String> = OnceLock::new();
 
 /// Starts resolving the settings of `prefix` and watching them, on a new thread; join it
 /// before the framework or the display reads them. The thread returns how long it took.
@@ -48,11 +58,7 @@ pub(crate) fn start(prefix: &Path) -> JoinHandle<Duration> {
                     "W/droiduin: settings {}: {e}; using defaults, no live updates",
                     path.display()
                 );
-                set(Snapshot {
-                    effective: Effective::resolve(&Store::default(), &settings::Host::default()),
-                    store: Store::default(),
-                    host: settings::Host::default(),
-                });
+                set(Snapshot::defaults());
             }
         }
         let _ = STORE_PATH.set(path);
@@ -116,22 +122,119 @@ pub(crate) fn put(ns: Namespace, key: &str, value: Option<&str>) -> io::Result<(
     Ok(())
 }
 
+/// The app's package, once [`set_package`] ran.
+pub(crate) fn package() -> Option<&'static str> {
+    PACKAGE.get().map(String::as_str)
+}
+
+fn permissions_path() -> io::Result<PathBuf> {
+    STORE_PATH
+        .get()
+        .map(|p| p.with_file_name("permissions.toml"))
+        .ok_or_else(|| io::Error::other("settings are not loaded"))
+}
+
+/// Names the app whose permissions the framework asks about.
+pub(crate) fn set_package(package: String) {
+    let _ = PACKAGE.set(package);
+}
+
+/// Records the groups the app's manifest declares, for the hub (installs made before
+/// runtime permissions have none recorded yet).
+pub(crate) fn declare(declared: Vec<Group>) -> io::Result<()> {
+    let package = package().ok_or_else(|| io::Error::other("no package"))?;
+    let known = with(|s| s.permissions.apps.get(package).map(|a| a.declared.clone()));
+    if known.flatten().as_ref() == Some(&declared) {
+        return Ok(());
+    }
+    edit_permissions(|p| p.apps.entry(package.to_owned()).or_default().declared = declared)
+}
+
+/// Stores the app's answer for `group`, and updates the snapshot at once so the app reads
+/// its own write.
+pub(crate) fn set_grant(group: Group, grant: Grant) -> io::Result<()> {
+    let package = package().ok_or_else(|| io::Error::other("no package"))?;
+    edit_permissions(|p| p.set_grant(package, group, Some(grant)))
+}
+
+fn edit_permissions(change: impl FnOnce(&mut Permissions)) -> io::Result<()> {
+    let saved = settings::update_permissions(&permissions_path()?, change)?;
+    if let Some(s) = CURRENT.write().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        s.permissions = saved;
+    }
+    Ok(())
+}
+
+/// Records a real access to `group` for the hub's recent access list.
+pub(crate) fn record_access(group: Group) -> io::Result<()> {
+    let package = package().ok_or_else(|| io::Error::other("no package"))?;
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let path = permissions_path()?.with_file_name("permission_access.toml");
+    settings::AccessLog::record(&path, package, group, ms)
+}
+
+/// The groups the app held in `prev` and no longer holds in `next`.
+fn revoked(prev: &Permissions, next: &Permissions) -> Vec<Group> {
+    let Some(package) = package() else {
+        return Vec::new();
+    };
+    let held = |p: &Permissions, g| p.grant(package, g).is_some_and(Grant::is_granted);
+    Group::ALL
+        .into_iter()
+        .filter(|&g| held(prev, g) && !held(next, g))
+        .collect()
+}
+
 /// Watcher-thread callback: swap in `next`, then tell the framework.
 fn on_change(next: &Snapshot) {
-    let changed = {
+    let (settings, revoked) = {
         let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
-        let changed = current
-            .as_ref()
-            .map(|prev| next.changed_settings(prev))
-            .unwrap_or_default();
+        let out = match current.as_ref() {
+            Some(prev) => (
+                next.settings_differ(prev)
+                    .then(|| next.changed_settings(prev)),
+                revoked(&prev.permissions, &next.permissions),
+            ),
+            None => (Some(Vec::new()), Vec::new()),
+        };
         *current = Some(next.clone());
-        changed
+        out
     };
-    if let Some(vm) = VM.get()
+    let Some(vm) = VM.get() else {
+        return;
+    };
+    if let Some(changed) = settings
         && let Err(e) = notify(vm, &changed)
     {
         eprintln!("W/droiduin: settings change not delivered: {e}");
     }
+    if let Some(group) = revoked.first()
+        && let Err(e) = notify_revoked(vm, *group)
+    {
+        eprintln!("W/droiduin: permission revoke not delivered: {e}");
+    }
+}
+
+/// Calls `Permissions.onRevoked(group)` on this (attached) thread.
+fn notify_revoked(vm: &JavaVM, group: Group) -> jni::errors::Result<()> {
+    let mut env = vm.attach_current_thread_permanently()?;
+    let result = (|| {
+        let key = env.new_string(group.key())?;
+        env.call_static_method(
+            PERMISSIONS,
+            "onRevoked",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&key)],
+        )?;
+        Ok(())
+    })();
+    if env.exception_check()? {
+        env.exception_describe()?;
+        env.exception_clear()?;
+    }
+    result
 }
 
 /// Calls `SystemSettings.onChanged(keys)` on this (attached) thread.

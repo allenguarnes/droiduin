@@ -118,6 +118,10 @@ pub fn install(args: &[String]) -> Result<()> {
         });
         installed.sort_by(|a, b| a.name.cmp(&b.name));
     })?;
+    settings::update_permissions(&settings::permissions_path(&prefix.root), |p| {
+        p.apps.entry(package.clone()).or_default().declared =
+            settings::Group::declared_by(manifest.permissions.iter().map(String::as_str));
+    })?;
     println!(
         "Installed {package} {} ({label}), icon: {icon_source}",
         manifest.version_name
@@ -314,6 +318,7 @@ pub fn uninstall(args: &[String]) -> Result<()> {
     remove_dir(&app_dir)?;
     if !keep_data {
         remove_dir(&prefix.data_dir(package))?;
+        settings::forget_app(&settings::permissions_path(&prefix.root), package)?;
     }
     println!("Uninstalled {package}");
     Ok(())
