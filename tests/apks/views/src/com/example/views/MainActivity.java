@@ -325,6 +325,15 @@ public class MainActivity extends Activity {
                 + " cursor=" + themed + "," + set + "," + edit.getTextCursorDrawable()
                 + " orientation=" + orientation.canDetectOrientation()
                 + " hintOffset=" + hintOffset);
+        // AndroidX NestedScrollView asks for one on every mouse-wheel scroll.
+        android.view.ScrollFeedbackProvider feedback =
+                android.view.ScrollFeedbackProvider.createProvider(edit);
+        feedback.onScrollProgress(0, android.view.InputDevice.SOURCE_MOUSE,
+                MotionEvent.AXIS_SCROLL, 10);
+        feedback.onScrollLimit(0, android.view.InputDevice.SOURCE_MOUSE, MotionEvent.AXIS_SCROLL,
+                true);
+        feedback.onSnapToItem(0, android.view.InputDevice.SOURCE_MOUSE, MotionEvent.AXIS_SCROLL);
+        Log.d(TAG, "textMembers scrollFeedback=" + (feedback != null));
     }
 
     /**
