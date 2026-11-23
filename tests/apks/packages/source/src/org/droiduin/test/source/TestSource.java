@@ -3,13 +3,16 @@ package org.droiduin.test.source;
 import eu.kanade.tachiyomi.source.CatalogueSource;
 import eu.kanade.tachiyomi.source.model.FilterList;
 import eu.kanade.tachiyomi.source.model.MangasPage;
+import eu.kanade.tachiyomi.source.model.SManga;
 import android.util.Log;
 import java.util.ArrayList;
 import kotlin.coroutines.Continuation;
 
 /**
- * A catalogue with no manga: its browse lists answer an empty page at once (a suspend
- * function may return its result directly), logged for the test.
+ * A catalogue whose browse lists answer at once (a suspend function may return its result
+ * directly), logged for the test. Popular lists one manga per cover in
+ * {@code droiduin.test.covers} (a comma-separated list of image URLs, set by the test), and
+ * no manga without it; the other lists are empty.
  */
 public class TestSource implements CatalogueSource {
     @Override
@@ -35,7 +38,16 @@ public class TestSource implements CatalogueSource {
     @Override
     public Object getPopularManga(int page, Continuation<? super MangasPage> c) {
         Log.d("DroiduinTestSource", "popular page " + page);
-        return new MangasPage(new ArrayList<>(), false);
+        ArrayList<SManga> mangas = new ArrayList<>();
+        String covers = System.getProperty("droiduin.test.covers", "");
+        for (String cover : covers.isEmpty() ? new String[0] : covers.split(",")) {
+            SManga manga = SManga.Companion.create();
+            manga.setUrl("/manga/" + mangas.size());
+            manga.setTitle("Cover " + cover.substring(cover.lastIndexOf('.') + 1));
+            manga.setThumbnail_url(cover);
+            mangas.add(manga);
+        }
+        return new MangasPage(mangas, false);
     }
 
     @Override

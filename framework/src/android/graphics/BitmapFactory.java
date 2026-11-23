@@ -22,12 +22,11 @@ import android.util.DisplayMetrics;
 import android.util.TypedValue;
 
 /**
- * Decodes PNG, JPEG, BMP, GIF (first frame), ICO and WBMP through Skia's codecs. WebP is not
- * decodable: the pinned Skia build has no WebP codec. Density scaling follows AOSP
- * ({@code inDensity}, {@code inTargetDensity}, {@code inScreenDensity}, {@code inScaled}) and
- * happens at decode time, like AOSP's. Resource images decode natively from the APK and are
- * shared process-wide. {@code inBitmap}, {@code inPreferredConfig} and color spaces are
- * ignored (pixels are ARGB_8888).
+ * Decodes PNG, JPEG, WebP, BMP, GIF (first frame), ICO and WBMP through Skia's codecs. Density
+ * scaling follows AOSP ({@code inDensity}, {@code inTargetDensity}, {@code inScreenDensity},
+ * {@code inScaled}) and happens at decode time, like AOSP's. Resource images decode natively
+ * from the APK and are shared process-wide. {@code inBitmap}, {@code inPreferredConfig} and
+ * color spaces are ignored (pixels are ARGB_8888).
  */
 public class BitmapFactory {
     public BitmapFactory() {
