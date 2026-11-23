@@ -87,10 +87,13 @@ fn slider<T: 'static>(
 
 /// The night mode radio buttons, in order.
 const NIGHT_OPTIONS: [(Pref<NightMode>, &str); 3] = [
-    (Pref::FollowHost, "Follow host"),
+    (Pref::FollowHost, "Match desktop"),
     (Pref::Set(NightMode::Light), "Light"),
     (Pref::Set(NightMode::Dark), "Dark"),
 ];
+
+/// How a page shows a desktop setting the host doesn't report.
+const NOT_DETECTED: &str = "not detected";
 
 pub struct AppearancePage {
     prefs: Entity<Prefs>,
@@ -146,15 +149,15 @@ impl Render for AppearancePage {
         let host_night = match host.night_mode {
             Some(NightMode::Dark) => "dark",
             Some(NightMode::Light) => "light",
-            None => "not reported",
+            None => NOT_DETECTED,
         };
         let palette = eff.palette();
 
         page()
             .child(
                 section(
-                    "Night mode",
-                    format!("Host: {host_night}. Apps see uiMode night bits from this."),
+                    "Theme",
+                    format!("Light or dark look for apps. Your desktop: {host_night}."),
                     cx,
                 )
                 .child(
@@ -170,12 +173,12 @@ impl Render for AppearancePage {
             .child(
                 section(
                     "Accent color",
-                    match host.accent {
-                        Some(a) => {
-                            format!("Host: #{a:06x}. Seeds the Material You system palette.")
-                        }
-                        None => "Host: not reported. Seeds the Material You system palette.".into(),
-                    },
+                    format!(
+                        "Apps that use dynamic colors (Material You) build their colors from it. \
+                         Your desktop: {}.",
+                        host.accent
+                            .map_or(NOT_DETECTED.into(), |a| format!("#{a:06x}"))
+                    ),
                     cx,
                 )
                 .child(
@@ -183,7 +186,7 @@ impl Render for AppearancePage {
                         .gap_4()
                         .child(
                             Switch::new("accent-follow")
-                                .label("Follow host")
+                                .label("Match desktop")
                                 .checked(accent_follow)
                                 .on_click(cx.listener(|this, on: &bool, _, cx| {
                                     let v = if *on {
@@ -215,25 +218,25 @@ impl Render for AppearancePage {
                             }))
                             .into_any_element()
                     }
-                    None => Label::new("No accent: apps keep framework-res's built-in palette.")
+                    None => Label::new("No accent color: apps use their own default colors.")
                         .text_sm()
                         .into_any_element(),
                 }),
             )
             .child(
                 section(
-                    "Font scale",
+                    "Font size",
                     format!(
-                        "Host: {}. Effective: {:.2}.",
+                        "Size of text in apps: {:.2}×. Your desktop: {}.",
+                        eff.font_scale,
                         host.font_scale
-                            .map_or("not reported".into(), |s| format!("{s:.2}")),
-                        eff.font_scale
+                            .map_or(NOT_DETECTED.into(), |s| format!("{s:.2}×"))
                     ),
                     cx,
                 )
                 .child(
                     Switch::new("font-follow")
-                        .label("Follow host")
+                        .label("Match desktop")
                         .checked(font_follow)
                         .on_click(cx.listener(|this, on: &bool, _, cx| {
                             let v = if *on {
@@ -319,21 +322,21 @@ impl Render for DeveloperPage {
         let host_anim = p
             .host()
             .animation_scale
-            .map_or("not reported".into(), |s| format!("{s:.1}"));
+            .map_or(NOT_DETECTED.into(), |s| format!("{s:.1}×"));
         let renderer = eff.renderer;
         let density = eff.density_factor;
         let renderers = [
             (Renderer::Auto, "Auto"),
             (Renderer::Vulkan, "Vulkan"),
-            (Renderer::Gl, "GL"),
-            (Renderer::Raster, "Raster"),
+            (Renderer::Gl, "OpenGL"),
+            (Renderer::Raster, "Software"),
         ];
         page()
             .children(SCALES.iter().zip(&self.scales).map(|(scale, state)| {
                 section(
                     scale.title,
                     format!(
-                        "{:.1}× (host: {host_anim}; 0 turns animations off)",
+                        "{:.1}×. 0 turns animations off. Your desktop: {host_anim}.",
                         (scale.value)(eff)
                     ),
                     cx,
@@ -341,7 +344,12 @@ impl Render for DeveloperPage {
                 .child(Slider::new(state).w(px(320.)))
             }))
             .child(
-                section("Renderer", "How apps draw: Auto picks Vulkan, then GL.", cx).child(
+                section(
+                    "Renderer",
+                    "How apps draw. Auto uses Vulkan when it can, then OpenGL, then software.",
+                    cx,
+                )
+                .child(
                     RadioGroup::horizontal("renderer")
                         .children(renderers.map(|(_, l)| Radio::new(l).label(l)))
                         .selected_index(renderers.iter().position(|(r, _)| *r == renderer))
@@ -354,8 +362,8 @@ impl Render for DeveloperPage {
             )
             .child(
                 section(
-                    "Density factor",
-                    format!("{density:.2}× the output's density."),
+                    "Display size",
+                    format!("{density:.2}×. Larger values make everything in apps bigger."),
                     cx,
                 )
                 .child(Slider::new(&self.density).w(px(320.))),

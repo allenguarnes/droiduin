@@ -17,6 +17,7 @@
 
 mod about;
 mod apps;
+mod brand;
 mod components;
 mod packages;
 mod paths;
@@ -27,11 +28,10 @@ use std::{ffi::OsString, path::PathBuf};
 
 use gpui::{
     App, AppContext as _, Application, Context, Entity, IntoElement, ParentElement as _, Pixels,
-    Render, Styled as _, Window, WindowOptions, div,
+    Render, Styled as _, Window, WindowOptions, div, px,
 };
 use gpui_component::{
-    ActiveTheme as _, IconName, Root, StyledExt as _, Theme, ThemeMode, h_flex,
-    label::Label,
+    ActiveTheme as _, IconName, Root, Theme, ThemeMode, h_flex,
     sidebar::{Sidebar, SidebarHeader, SidebarMenu, SidebarMenuItem},
 };
 use settings::NightMode;
@@ -39,6 +39,7 @@ use settings::NightMode;
 use crate::{
     about::AboutPage,
     apps::AppsPage,
+    brand::Logo,
     components::ComponentsPage,
     preferences::{AppearancePage, DeveloperPage},
     prefs::Prefs,
@@ -142,7 +143,10 @@ impl Render for Hub {
             .child(
                 Sidebar::new("nav")
                     .collapsible(false)
-                    .header(SidebarHeader::new().child(Label::new("Droiduin").font_semibold()))
+                    .header(
+                        SidebarHeader::new()
+                            .child(brand::logo(Logo::Horizontal, cx).w(px(139.)).h(px(20.))),
+                    )
                     .child(menu),
             )
             .child(div().flex_1().h_full().overflow_hidden().child(content))

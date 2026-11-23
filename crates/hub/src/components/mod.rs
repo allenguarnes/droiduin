@@ -197,10 +197,15 @@ fn ago(checked: u64) -> String {
     let secs = install::now().saturating_sub(checked);
     match secs {
         0..60 => "just now".into(),
-        60..3600 => format!("{} min ago", secs / 60),
-        3600..86400 => format!("{} h ago", secs / 3600),
-        _ => format!("{} days ago", secs / 86400),
+        60..3600 => plural(secs / 60, "minute"),
+        3600..86400 => plural(secs / 3600, "hour"),
+        _ => plural(secs / 86400, "day"),
     }
+}
+
+/// "1 hour ago", "3 hours ago".
+fn plural(n: u64, unit: &str) -> String {
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
 impl Render for ComponentsPage {
@@ -226,8 +231,8 @@ impl Render for ComponentsPage {
                     .gap_1()
                     .child(div().font_semibold().child("WebView (Chromium)"))
                     .child(div().text_sm().text_color(muted).child(
-                        "Apps show web content with CEF, the Chromium Embedded Framework, \
-                         downloaded from cef-builds.spotifycdn.com.",
+                        "Apps that show web pages need the Chromium web engine (CEF). Droiduin \
+                         downloads it from cef-builds.spotifycdn.com and can keep it up to date.",
                     )),
             )
             .child(
@@ -246,8 +251,8 @@ impl Render for ComponentsPage {
                         "Version",
                         current.clone().unwrap_or_else(|| "–".into()),
                     ))
-                    .when_some(previous.clone(), |d, p| d.child(row("Previous", p)))
-                    .child(row("Last check", ago(self.state.checked))),
+                    .when_some(previous.clone(), |d, p| d.child(row("Previous version", p)))
+                    .child(row("Last checked", ago(self.state.checked))),
             )
             .when_some(self.available.clone().filter(|_| installed), |d, b| {
                 d.child(

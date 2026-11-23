@@ -1,16 +1,20 @@
-//! The About page: versions, paths, and whether the prefix has the framework apps need.
+//! The About page: the logo, the version, where Droiduin keeps its data, and whether the
+//! prefix has the framework apps need.
 
 use std::process::Command;
 
 use gpui::{
     Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _,
+    prelude::FluentBuilder as _, px,
 };
-use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, label::Label, v_flex};
+use gpui_component::{ActiveTheme as _, h_flex, label::Label, v_flex};
 
 use prefix::Prefix;
 
-use crate::paths;
+use crate::{
+    brand::{Logo, logo},
+    paths,
+};
 
 pub struct AboutPage {
     version: SharedString,
@@ -30,8 +34,8 @@ impl AboutPage {
             .ok()
             .filter(|o| o.status.success())
             .and_then(|o| String::from_utf8(o.stdout).ok())
-            .map(|v| v.trim().to_owned())
-            .unwrap_or_else(|| format!("droiduin {}", env!("CARGO_PKG_VERSION")));
+            .map(|v| v.trim().trim_start_matches("droiduin ").to_owned())
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
         let framework = [
             "system/framework/framework.jar",
             "system/framework/framework-res.apk",
@@ -40,12 +44,10 @@ impl AboutPage {
         .map(|rel| (rel, root.join(rel).exists()))
         .to_vec();
         AboutPage {
-            version: version.into(),
+            version: format!("Version {version}").into(),
             rows: vec![
-                ("Prefix", root.display().to_string()),
-                ("Packages", prefix.packages_list().display().to_string()),
-                ("Settings", settings::store_path(root).display().to_string()),
-                ("CLI", droiduin.display().to_string()),
+                ("Data folder", root.display().to_string()),
+                ("Command-line tool", droiduin.display().to_string()),
             ],
             framework,
         }
@@ -55,39 +57,78 @@ impl AboutPage {
 impl Render for AboutPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let missing = self.framework.iter().any(|(_, ok)| !ok);
+        let missing: Vec<&str> = self
+            .framework
+            .iter()
+            .filter(|(_, ok)| !ok)
+            .map(|(rel, _)| *rel)
+            .collect();
         v_flex()
             .size_full()
             .p_6()
             .gap_4()
-            .child(Label::new("Droiduin Hub").text_xl().font_semibold())
-            .child(Label::new(self.version.clone()).text_color(muted))
-            .child(v_flex().gap_1().children(self.rows.iter().map(|(k, v)| {
-                h_flex()
-                    .gap_2()
-                    .child(div().w_24().flex_shrink_0().text_color(muted).child(*k))
-                    .child(div().min_w_0().truncate().child(v.clone()))
-            })))
-            .child(Label::new("Framework").font_semibold())
+            .items_center()
+            .child(logo(Logo::Vertical, cx).w(px(160.)).h(px(135.)).mt_4())
             .child(
                 v_flex()
+                    .items_center()
                     .gap_1()
-                    .children(self.framework.iter().map(|(rel, ok)| {
-                        div()
-                            .text_color(if *ok {
-                                cx.theme().success
-                            } else {
-                                cx.theme().danger
-                            })
-                            .child(format!("{} {rel}", if *ok { "✓" } else { "✗ missing:" }))
-                    })),
+                    .child(Label::new(self.version.clone()).text_color(muted))
+                    .child(Label::new(
+                        "Run Android apps on Linux as if they were Linux apps.",
+                    )),
             )
-            .when(missing, |d| {
-                d.child(Label::new(
-                    "Apps cannot run without the framework. Install it with `droiduin setup` \
-                     (coming soon); until then build it with framework/build.sh and copy \
-                     target/framework into the prefix's system/framework.",
-                ))
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(640.))
+                    .gap_1()
+                    .children(self.rows.iter().map(|(k, v)| {
+                        h_flex()
+                            .gap_2()
+                            .child(div().w_40().flex_shrink_0().text_color(muted).child(*k))
+                            .child(div().min_w_0().truncate().child(v.clone()))
+                    }))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w_40()
+                                    .flex_shrink_0()
+                                    .text_color(muted)
+                                    .child("Android framework"),
+                            )
+                            .child(if missing.is_empty() {
+                                div().text_color(cx.theme().success).child("Installed")
+                            } else {
+                                div().text_color(cx.theme().danger).child("Missing")
+                            }),
+                    ),
+            )
+            .when(!missing.is_empty(), |d| {
+                d.child(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(640.))
+                        .gap_1()
+                        .child(Label::new(
+                            "Apps can't start without Droiduin's Android framework. Run \
+                             install.sh from the Droiduin source again to reinstall it.",
+                        ))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(format!("Not found: {}", missing.join(", "))),
+                        ),
+                )
             })
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child("Free software under the Apache License 2.0."),
+            )
     }
 }

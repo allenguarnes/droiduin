@@ -91,16 +91,18 @@ impl AppsPage {
         cx.notify();
     }
 
-    /// Runs `droiduin <args>`, showing its combined output as it arrives.
-    fn run_cli(&mut self, args: Vec<String>, cx: &mut Context<Self>) {
+    /// Runs `droiduin <args>`, showing `title` (what is happening, in words) meanwhile, then
+    /// "Done." or, when it fails, the command's whole output so the user can see why.
+    fn run_cli(&mut self, title: String, args: Vec<String>, cx: &mut Context<Self>) {
         if self.running {
             return;
         }
         self.running = true;
-        self.output = vec![format!("$ droiduin {}", args.join(" ")).into()];
+        self.output = vec![title.into()];
         cx.notify();
-        let (tx, rx) = async_channel::unbounded::<String>();
+        let (tx, rx) = async_channel::bounded::<Vec<SharedString>>(1);
         std::thread::spawn(move || {
+            let mut lines = Vec::new();
             let result = (|| {
                 let (reader, writer) = std::io::pipe()?;
                 let mut child = Command::new(paths::droiduin())
@@ -110,26 +112,26 @@ impl AppsPage {
                     .stderr(writer)
                     .spawn()?;
                 for line in BufReader::new(reader).lines() {
-                    _ = tx.send_blocking(line?);
+                    lines.push(SharedString::from(line?));
                 }
                 child.wait()
             })();
-            let outcome = match result {
-                Ok(status) if status.success() => "done".into(),
-                Ok(status) => format!("failed: {status}"),
-                Err(e) => format!("failed: {e}"),
+            let (outcome, shown) = match result {
+                Ok(status) if status.success() => {
+                    lines.clear();
+                    ("done".into(), "Done.".into())
+                }
+                Ok(status) => (format!("failed: {status}"), format!("Failed ({status}).")),
+                Err(e) => (format!("failed: {e}"), format!("Failed: {e}")),
             };
             eprintln!("hub: droiduin {}: {outcome}", args[0]);
-            _ = tx.send_blocking(outcome);
+            lines.push(shown.into());
+            _ = tx.send_blocking(lines);
         });
         cx.spawn(async move |this, cx| {
-            while let Ok(line) = rx.recv().await {
-                _ = this.update(cx, |p, cx| {
-                    p.output.push(line.into());
-                    cx.notify();
-                });
-            }
+            let lines = rx.recv().await.unwrap_or_default();
             _ = this.update(cx, |p, cx| {
+                p.output.extend(lines);
                 p.running = false;
                 cx.notify();
             });
@@ -158,7 +160,9 @@ impl AppsPage {
 
     /// Installs `apk` with `droiduin install`, as picking it in the file chooser does.
     pub fn install_apk(&mut self, apk: &Path, cx: &mut Context<Self>) {
+        let file = apk.file_name().unwrap_or(apk.as_os_str()).to_string_lossy();
         self.run_cli(
+            format!("Installing {file}…"),
             vec!["install".into(), apk.to_string_lossy().into_owned()],
             cx,
         );
@@ -170,10 +174,11 @@ impl AppsPage {
         let (name, label) = (p.name.clone(), p.label.clone());
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, keep_data, name) = (this.clone(), keep_data.clone(), name.clone());
+            let label = label.clone();
             let keep = keep_data.clone();
             alert
                 .title(format!("Uninstall {label}?"))
-                .description(format!("Removes {name} and its desktop entry."))
+                .description("Removes the app and its entry in your app menu.")
                 .confirm()
                 .ok_text("Uninstall")
                 .child(
@@ -191,7 +196,8 @@ impl AppsPage {
                         args.push("--keep-data".into());
                     }
                     args.push(name.clone());
-                    this.update(cx, |p, cx| p.run_cli(args, cx));
+                    let title = format!("Uninstalling {label}…");
+                    this.update(cx, |p, cx| p.run_cli(title, args, cx));
                     true
                 })
         });
@@ -207,9 +213,12 @@ impl AppsPage {
         let label = p.label.clone();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, prefix, name) = (this.clone(), prefix.clone(), name.clone());
+            let label = label.clone();
             alert
-                .title(format!("Clear data of {label}?"))
-                .description("Deletes the app's files, databases and preferences.")
+                .title(format!("Clear {label}'s data?"))
+                .description(
+                    "Deletes the app's files, databases and settings. This can't be undone.",
+                )
                 .confirm()
                 .ok_text("Clear data")
                 .on_ok(move |_, _, cx| {
@@ -218,8 +227,8 @@ impl AppsPage {
                     eprintln!("hub: cleared {}: {result:?}", dir.display());
                     this.update(cx, |p, cx| {
                         p.output = vec![match result {
-                            Ok(()) => format!("Cleared {}", dir.display()).into(),
-                            Err(e) => format!("Clearing {} failed: {e}", dir.display()).into(),
+                            Ok(()) => format!("Cleared {label}'s data.").into(),
+                            Err(e) => format!("Couldn't clear {label}'s data: {e}").into(),
                         }];
                         cx.notify();
                     });
@@ -270,6 +279,7 @@ impl AppsPage {
             .child(
                 Button::new(SharedString::from(format!("uninstall-{}", p.name)))
                     .icon(IconName::Delete)
+                    .tooltip("Uninstall")
                     .small()
                     .danger()
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -305,9 +315,9 @@ fn read(list: &Path) -> Vec<Package> {
     })
 }
 
-/// The second line of an app's row: package, version name and version code.
+/// The second line of an app's row: package name and version.
 fn details(p: &Package) -> String {
-    format!("{}  ·  {} ({})", p.name, p.version_name, p.version_code)
+    format!("{}  ·  Version {}", p.name, p.version_name)
 }
 
 /// Whether `p` matches the search box: its label or package name contains `query`,
@@ -366,9 +376,9 @@ impl Render for AppsPage {
                         |d| {
                             d.p_4().child(
                                 Label::new(if self.packages.is_empty() {
-                                    "No apps installed. Install an APK to get started."
+                                    "No apps installed yet. Install an APK to get started."
                                 } else {
-                                    "No apps match the search."
+                                    "No apps match your search."
                                 })
                                 .text_color(cx.theme().muted_foreground),
                             )
@@ -421,10 +431,10 @@ mod tests {
     }
 
     #[test]
-    fn details_show_package_and_both_versions() {
+    fn details_show_package_and_version() {
         assert_eq!(
             details(&package("org.example.one", "One")),
-            "org.example.one  ·  1.2.3 (42)"
+            "org.example.one  ·  Version 1.2.3"
         );
     }
 }
