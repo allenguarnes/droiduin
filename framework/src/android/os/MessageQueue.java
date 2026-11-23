@@ -112,6 +112,14 @@ public final class MessageQueue {
         }
     }
 
+    /** When the next message is due ({@link SystemClock#uptimeMillis}); MAX_VALUE for none. */
+    @droiduin.Internal
+    public long nextDue() {
+        synchronized (this) {
+            return mMessages == null ? Long.MAX_VALUE : mMessages.when;
+        }
+    }
+
     /**
      * Add a new {@link IdleHandler} to this message queue.  This may be
      * removed automatically for you by returning false from
