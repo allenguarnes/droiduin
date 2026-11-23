@@ -52,6 +52,9 @@ use crate::{
 };
 
 const ICON_CLASS: &str = "droiduin/app/AppIcon";
+/// The framework dir `run` uses, for the installs its app makes ([`install_for`]); set by
+/// `run` for its processes (the sandbox host among them), never by the app.
+pub(crate) const FRAMEWORK_ENV: &str = "DROIDUIN_FRAMEWORK";
 const REQUEST_INSTALL_PACKAGES: &str = "android.permission.REQUEST_INSTALL_PACKAGES";
 
 pub fn install(args: &[String]) -> Result<()> {
@@ -376,7 +379,13 @@ pub(crate) fn install_for(installer: &str, apk: &Path) -> Result<String> {
         return Err("an app can't replace itself this way".into());
     }
     let apk = apk.display().to_string();
-    cli(&["install", "--installer", installer, &apk])?;
+    let mut args = vec!["install", "--installer", installer];
+    let framework = env::var(FRAMEWORK_ENV).unwrap_or_default();
+    if !framework.is_empty() {
+        args.extend(["--framework", &framework]);
+    }
+    args.push(&apk);
+    cli(&args)?;
     Ok(package)
 }
 

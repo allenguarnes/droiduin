@@ -1,0 +1,268 @@
+package com.example.packages;
+
+import android.app.Activity;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.FeatureInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.util.Log;
+import dalvik.system.PathClassLoader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Reads its plugin (assets/ext.apk) as an APK file, installs it through a PackageInstaller
+ * session, finds it among the installed packages, loads its class and uninstalls it; logs
+ * what it sees for tests/framework/packages.sh. The intent extra {@code step} picks the run:
+ * {@code refused} (no "install unknown apps" access: the commit waits for the user, and the
+ * app abandons it), {@code install} (with the access) or {@code uninstall}.
+ */
+public class MainActivity extends Activity {
+    static final String TAG = "Packages";
+    static final String EXT = "com.example.packages.ext";
+    static final String FEATURE = "com.example.packages.extension";
+    static final String STATUS = "com.example.packages.STATUS";
+    /** Another installed app the test sets up, which this one must not see. */
+    static final String UNRELATED = "com.example.dexload";
+
+    private final BlockingQueue<Intent> mStatuses = new LinkedBlockingQueue<>();
+    private final BlockingQueue<Intent> mPackageEvents = new LinkedBlockingQueue<>();
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        registerReceiver(new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                mStatuses.add(intent);
+            }
+        }, new IntentFilter(STATUS), Context.RECEIVER_EXPORTED);
+        IntentFilter events = new IntentFilter();
+        events.addAction(Intent.ACTION_PACKAGE_ADDED);
+        events.addAction(Intent.ACTION_PACKAGE_REMOVED);
+        events.addDataScheme("package");
+        registerReceiver(new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                mPackageEvents.add(intent);
+            }
+        }, events, Context.RECEIVER_EXPORTED);
+        String step = getIntent().getStringExtra("step");
+        new Thread(() -> {
+            try {
+                if ("refused".equals(step)) {
+                    refused();
+                } else if ("install".equals(step)) {
+                    install();
+                } else if ("uninstall".equals(step)) {
+                    uninstall();
+                } else {
+                    Log.e(TAG, "unknown step " + step);
+                }
+            } catch (Throwable e) {
+                Log.e(TAG, "failed", e);
+            }
+            runOnUiThread(this::finish);
+        }).start();
+    }
+
+    private void log(String line) {
+        Log.d(TAG, line);
+    }
+
+    private File extFile() throws Exception {
+        File out = new File(getCacheDir(), "ext.apk");
+        try (InputStream in = getAssets().open("ext.apk");
+                OutputStream o = new FileOutputStream(out)) {
+            copy(in, o);
+        }
+        return out;
+    }
+
+    /** The plugin as an APK file, then a commit without the access, abandoned. */
+    private void refused() throws Exception {
+        PackageManager pm = getPackageManager();
+        File apk = extFile();
+        int flags = PackageManager.GET_META_DATA | PackageManager.GET_SIGNING_CERTIFICATES
+                | PackageManager.GET_SIGNATURES | PackageManager.GET_CONFIGURATIONS;
+        PackageInfo a = pm.getPackageArchiveInfo(apk.getPath(),
+                PackageManager.PackageInfoFlags.of(flags));
+        ApplicationInfo ai = a.applicationInfo;
+        log("archive " + a.packageName + " " + a.versionName + " code=" + a.getLongVersionCode()
+                + " class=" + ai.metaData.getString("com.example.packages.class")
+                + " nsfw=" + ai.metaData.getInt("com.example.packages.nsfw")
+                + " features=" + features(a));
+        log("archive paths source=" + apk.getPath().equals(ai.sourceDir)
+                + " public=" + apk.getPath().equals(ai.publicSourceDir)
+                + " lib=" + ai.nativeLibraryDir + " label=" + pm.getApplicationLabel(ai)
+                + " icon=" + (pm.getApplicationIcon(ai) != null));
+        log("archive signing scheme=" + (a.signingInfo.hasMultipleSigners() ? "multi" : "one")
+                + " signers=" + a.signingInfo.getApkContentsSigners().length
+                + " signatures=" + a.signatures.length
+                + " same=" + a.signatures[0].equals(a.signingInfo.getApkContentsSigners()[0]));
+        log("before visible=" + visible(EXT) + " canInstall=" + pm.canRequestPackageInstalls());
+        // The host refuses app code that goes around the session and its check.
+        Object bypass = Class.forName("droiduin.app.InstalledPackages")
+                .getMethod("install", String.class, String.class)
+                .invoke(null, apk.getPath(), getPackageName());
+        log("bypass refused=" + (bypass != null));
+        int id = commit(apk);
+        Intent pending = status();
+        Intent confirm = pending.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
+        log("status " + pending.getIntExtra(PackageInstaller.EXTRA_STATUS, 99) + " confirm="
+                + (confirm != null ? confirm.getAction() : null) + " session="
+                + (confirm != null
+                        && confirm.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, 0) == id));
+        pm.getPackageInstaller().abandonSession(id);
+        Intent aborted = status();
+        log("status " + aborted.getIntExtra(PackageInstaller.EXTRA_STATUS, 99) + " after="
+                + visible(EXT) + " sessions=" + pm.getPackageInstaller().getMySessions().size());
+    }
+
+    /** A commit with the access, then the installed plugin, its code and visibility. */
+    private void install() throws Exception {
+        PackageManager pm = getPackageManager();
+        File apk = extFile();
+        PackageInfo archive = pm.getPackageArchiveInfo(apk.getPath(),
+                PackageManager.GET_SIGNING_CERTIFICATES);
+        log("canInstall=" + pm.canRequestPackageInstalls());
+        int id = commit(apk);
+        Intent done = status();
+        log("status " + done.getIntExtra(PackageInstaller.EXTRA_STATUS, 99) + " "
+                + done.getStringExtra(PackageInstaller.EXTRA_PACKAGE_NAME) + " session="
+                + (done.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, 0) == id));
+        Intent added = mPackageEvents.poll(10, TimeUnit.SECONDS);
+        log("event " + (added != null ? added.getAction() + " " + added.getData() : null));
+
+        PackageInfo p = pm.getPackageInfo(EXT, PackageManager.GET_META_DATA
+                | PackageManager.GET_SIGNING_CERTIFICATES);
+        ApplicationInfo ai = p.applicationInfo;
+        log("installed " + p.packageName + " " + p.versionName + " label="
+                + pm.getApplicationLabel(ai) + " installer=" + pm.getInstallerPackageName(EXT)
+                + " lib=" + ai.nativeLibraryDir.endsWith("/data/app/" + EXT + "/lib")
+                + " sameSigner=" + Arrays.equals(
+                        p.signingInfo.getApkContentsSigners(),
+                        archive.signingInfo.getApkContentsSigners()));
+        List<String> found = new ArrayList<>();
+        for (PackageInfo i : pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(
+                PackageManager.GET_CONFIGURATIONS | PackageManager.GET_META_DATA))) {
+            if (features(i).contains(FEATURE)) {
+                found.add(i.packageName + ":" + i.applicationInfo.metaData
+                        .getString("com.example.packages.class"));
+            }
+        }
+        log("extensions " + found + " unrelated=" + visible(UNRELATED));
+
+        String cls = ai.metaData.getString("com.example.packages.class");
+        ClassLoader loader = new PathClassLoader(ai.sourceDir, null, getClassLoader());
+        log("load " + greet(loader.loadClass(EXT + cls)));
+        Context ext = createPackageContext(EXT,
+                Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
+        log("context " + ext.getPackageName() + " " + greet(ext.getClassLoader()
+                .loadClass(EXT + cls)) + " label=" + ext.getResources().getString(ai.labelRes));
+        String secure;
+        try {
+            createPackageContext(EXT, Context.CONTEXT_INCLUDE_CODE);
+            secure = "allowed";
+        } catch (SecurityException e) {
+            secure = "SecurityException";
+        }
+        String unrelated;
+        try {
+            createPackageContext(UNRELATED, 0);
+            unrelated = "found";
+        } catch (PackageManager.NameNotFoundException e) {
+            unrelated = "NameNotFound";
+        }
+        log("context withoutIgnoreSecurity=" + secure + " unrelated=" + unrelated);
+    }
+
+    private void uninstall() throws Exception {
+        PackageManager pm = getPackageManager();
+        log("before visible=" + visible(EXT));
+        pm.getPackageInstaller().uninstall(EXT, statusSender(1).getIntentSender());
+        Intent done = status();
+        Intent removed = mPackageEvents.poll(10, TimeUnit.SECONDS);
+        log("uninstall " + done.getIntExtra(PackageInstaller.EXTRA_STATUS, 99) + " event="
+                + (removed != null ? removed.getAction() + " " + removed.getData() : null)
+                + " after=" + visible(EXT));
+    }
+
+    /** Writes {@code apk} to a new session and commits it; the session id. */
+    private int commit(File apk) throws Exception {
+        PackageInstaller installer = getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        params.setSize(apk.length());
+        int id = installer.createSession(params);
+        try (PackageInstaller.Session session = installer.openSession(id)) {
+            try (InputStream in = new java.io.FileInputStream(apk);
+                    OutputStream out = session.openWrite("ext.apk", 0, apk.length())) {
+                copy(in, out);
+                session.fsync(out);
+            }
+            log("session names=" + Arrays.toString(session.getNames())
+                    + " info=" + (installer.getSessionInfo(id) != null));
+            session.commit(statusSender(id).getIntentSender());
+        }
+        return id;
+    }
+
+    private PendingIntent statusSender(int code) {
+        return PendingIntent.getBroadcast(this, code,
+                new Intent(STATUS).setPackage(getPackageName()), PendingIntent.FLAG_MUTABLE);
+    }
+
+    private Intent status() throws InterruptedException {
+        Intent i = mStatuses.poll(120, TimeUnit.SECONDS);
+        if (i == null) {
+            throw new IllegalStateException("no status");
+        }
+        return i;
+    }
+
+    private boolean visible(String pkg) {
+        try {
+            getPackageManager().getPackageInfo(pkg, 0);
+            return true;
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        }
+    }
+
+    private static void copy(InputStream in, OutputStream out) throws java.io.IOException {
+        byte[] buf = new byte[8192];
+        for (int n; (n = in.read(buf)) > 0; ) {
+            out.write(buf, 0, n);
+        }
+    }
+
+    private static List<String> features(PackageInfo p) {
+        List<String> out = new ArrayList<>();
+        for (FeatureInfo f : p.reqFeatures != null ? p.reqFeatures : new FeatureInfo[0]) {
+            out.add(f.name);
+        }
+        return out;
+    }
+
+    private static String greet(Class<?> c) throws Exception {
+        Object o = c.getDeclaredConstructor().newInstance();
+        return (String) c.getMethod("greet", String.class).invoke(o, "app");
+    }
+}

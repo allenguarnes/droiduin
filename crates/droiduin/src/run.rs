@@ -147,6 +147,10 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
     let framework = prefix.framework_dir(vm_args.framework.as_deref())?;
+    // Installs the app makes (its PackageInstaller, through the sandbox host) use the same
+    // framework (see `install::install_for`).
+    // SAFETY: the process is single-threaded here (no other thread reads the environment).
+    unsafe { env::set_var(install::FRAMEWORK_ENV, &framework) };
     let app_dir = prefix.app_dir(&manifest.package);
 
     let mut jar = AppJar::check(&apk, &app_dir)?;
