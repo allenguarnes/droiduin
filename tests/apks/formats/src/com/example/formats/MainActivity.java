@@ -43,6 +43,8 @@ public class MainActivity extends Activity {
         dateUtils();
         urlQuery();
         base64();
+        base64Streams();
+        jsonStream();
         attributeSet();
         Log.d(TAG, Icu.compact());
         Log.d(TAG, Icu.numbers());
@@ -121,6 +123,170 @@ public class MainActivity extends Activity {
             sb.append(" bad=").append(e.getMessage());
         }
         Log.d(TAG, sb.toString());
+    }
+
+    // ---- Base64InputStream/Base64OutputStream ----
+
+    private void base64Streams() {
+        StringBuilder sb = new StringBuilder("base64Streams");
+        try {
+            byte[] data = new byte[100];
+            for (int i = 0; i < data.length; i++) data[i] = (byte) (i * 7);
+            for (int flags : new int[] {android.util.Base64.DEFAULT,
+                    android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP | android.util.Base64.NO_PADDING,
+                    android.util.Base64.CRLF}) {
+                ByteArrayOutputStream enc = new ByteArrayOutputStream();
+                android.util.Base64OutputStream out = new android.util.Base64OutputStream(enc, flags);
+                out.write(data, 0, 40);
+                out.write(data[40]);
+                out.write(data, 41, 59);
+                out.close();
+                String text = enc.toString("US-ASCII");
+                android.util.Base64InputStream in = new android.util.Base64InputStream(
+                        new ByteArrayInputStream(enc.toByteArray()), flags);
+                ByteArrayOutputStream dec = new ByteArrayOutputStream();
+                int b = in.read();
+                dec.write(b);
+                byte[] buf = new byte[13];
+                for (int n; (n = in.read(buf)) > 0; ) dec.write(buf, 0, n);
+                sb.append(' ').append(text.length()).append('=')
+                        .append(text.equals(android.util.Base64.encodeToString(data, flags)))
+                        .append(java.util.Arrays.equals(dec.toByteArray(), data));
+            }
+            // NO_CLOSE leaves the target open.
+            final boolean[] closed = {false};
+            ByteArrayOutputStream target = new ByteArrayOutputStream() {
+                @Override public void close() { closed[0] = true; }
+            };
+            android.util.Base64OutputStream noClose = new android.util.Base64OutputStream(target,
+                    android.util.Base64.NO_CLOSE | android.util.Base64.NO_WRAP);
+            noClose.write(new byte[] {1, 2});
+            noClose.close();
+            sb.append(" noClose=").append(target).append(',').append(closed[0])
+                    .append(" mark=").append(new android.util.Base64InputStream(
+                    new ByteArrayInputStream(new byte[0]), 0).markSupported());
+            try {
+                android.util.Base64InputStream bad = new android.util.Base64InputStream(
+                        new ByteArrayInputStream("a=bc".getBytes("US-ASCII")), 0);
+                while (bad.read() >= 0) { }
+            } catch (java.io.IOException e) {
+                sb.append(" bad=").append(e.getClass().getSimpleName()).append(':').append(e.getMessage());
+            }
+        } catch (Exception e) {
+            sb.append(" error=").append(e);
+        }
+        Log.d(TAG, sb.toString());
+    }
+
+    // ---- android.util.JsonReader/JsonWriter ----
+
+    private void jsonStream() {
+        StringBuilder sb = new StringBuilder("jsonStream");
+        try {
+            StringWriter w = new StringWriter();
+            android.util.JsonWriter jw = new android.util.JsonWriter(w);
+            jw.setIndent(" ");
+            jw.beginObject();
+            jw.name("s").value("a\"b\u2028</");
+            jw.name("n").value(9007199254740993L);
+            jw.name("d").value(2.5);
+            jw.name("b").value(true);
+            jw.name("z").nullValue();
+            jw.name("a").beginArray().value(1).beginObject().endObject().beginArray().endArray().endArray();
+            jw.endObject();
+            jw.close();
+            sb.append(" out=").append(w.toString().replace("\n", "|"));
+
+            android.util.JsonReader r = new android.util.JsonReader(new StringReader(w.toString()));
+            StringBuilder back = new StringBuilder();
+            readValue(r, back);
+            sb.append(" read=").append(back.toString().replace("\u2028", "<LS>")).append(' ').append(r.peek());
+            r.close();
+
+            android.util.JsonReader skip = new android.util.JsonReader(
+                    new StringReader("{\"x\":[1,{\"y\":[2]}],\"k\":\"v\"}"));
+            skip.beginObject();
+            skip.nextName();
+            skip.skipValue();
+            sb.append(" skip=").append(skip.nextName()).append('=').append(skip.nextString());
+            skip.endObject();
+
+            android.util.JsonReader lenient = new android.util.JsonReader(
+                    new StringReader("{a:'b'; c=>unq, // c\n d:[1;2,,]} # h\n[]"));
+            lenient.setLenient(true);
+            StringBuilder lv = new StringBuilder();
+            readValue(lenient, lv);
+            lenient.beginArray();
+            lenient.endArray();
+            sb.append(" lenient=").append(lv).append(',').append(lenient.isLenient())
+                    .append(" numbers=");
+            android.util.JsonReader nums = new android.util.JsonReader(
+                    new StringReader("[\"12\", 1e2, -0, 3.0]"));
+            nums.beginArray();
+            sb.append(nums.nextInt()).append('|').append(nums.nextLong()).append('|')
+                    .append(nums.nextDouble()).append('|').append(nums.nextInt());
+            nums.endArray();
+
+            for (String bad : new String[] {"{a:1}", "[1,]", "[1 2]", "{\"a\":tru}", ""}) {
+                try {
+                    android.util.JsonReader e = new android.util.JsonReader(new StringReader(bad));
+                    readValue(e, new StringBuilder());
+                    sb.append(" ok?");
+                } catch (java.io.IOException e) {
+                    sb.append(" err=").append(e.getClass().getSimpleName()).append(':').append(e.getMessage());
+                }
+            }
+            android.util.JsonReader frac = new android.util.JsonReader(new StringReader("[1.5]"));
+            try {
+                frac.nextInt();
+            } catch (IllegalStateException e) {
+                sb.append(" state=").append(e.getMessage());
+            }
+            frac.beginArray();
+            try {
+                frac.nextInt();
+            } catch (NumberFormatException e) {
+                sb.append(" frac=").append(e.getMessage()).append(',').append(frac.nextDouble());
+            }
+            try {
+                new android.util.JsonWriter(new StringWriter()).value("x");
+            } catch (IllegalStateException e) {
+                sb.append(" top=").append(e.getMessage());
+            }
+        } catch (Exception e) {
+            sb.append(" error=").append(e);
+        }
+        Log.d(TAG, sb.toString());
+    }
+
+    private static void readValue(android.util.JsonReader r, StringBuilder sb) throws java.io.IOException {
+        switch (r.peek()) {
+            case BEGIN_OBJECT:
+                r.beginObject();
+                sb.append('{');
+                while (r.hasNext()) {
+                    sb.append(r.nextName()).append(':');
+                    readValue(r, sb);
+                    sb.append(';');
+                }
+                r.endObject();
+                sb.append('}');
+                break;
+            case BEGIN_ARRAY:
+                r.beginArray();
+                sb.append('[');
+                while (r.hasNext()) {
+                    readValue(r, sb);
+                    sb.append(';');
+                }
+                r.endArray();
+                sb.append(']');
+                break;
+            case NUMBER: sb.append('#').append(r.nextString()); break;
+            case BOOLEAN: sb.append(r.nextBoolean()); break;
+            case NULL: r.nextNull(); sb.append("null"); break;
+            default: sb.append('"').append(r.nextString()).append('"');
+        }
     }
 
     // ---- UrlQuerySanitizer ----

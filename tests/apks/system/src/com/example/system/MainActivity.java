@@ -101,6 +101,7 @@ public class MainActivity extends Activity {
         telephony();
         services2();
         lruCache();
+        atomicFile();
         strictMode();
         clock();
         toolbar();
@@ -1412,6 +1413,44 @@ public class MainActivity extends Activity {
     }
 
     // ---- small util classes ----
+
+    private void atomicFile() {
+        StringBuilder sb = new StringBuilder("atomicFile");
+        File base = new File(getFilesDir(), "atomic/state.json");
+        android.util.AtomicFile af = new android.util.AtomicFile(base);
+        try {
+            af.delete();
+            java.io.FileOutputStream out = af.startWrite();
+            out.write("one".getBytes());
+            sb.append(" pending=").append(new File(base.getPath() + ".new").exists())
+                    .append(',').append(base.exists());
+            af.finishWrite(out);
+            sb.append(" committed=").append(new String(af.readFully())).append(',')
+                    .append(new File(base.getPath() + ".new").exists());
+            out = af.startWrite();
+            out.write("two".getBytes());
+            af.failWrite(out);
+            sb.append(" failed=").append(new String(af.readFully())).append(',')
+                    .append(new File(base.getPath() + ".new").exists());
+            // A legacy backup wins over the base file: it was written before a crash.
+            java.nio.file.Files.write(new File(base.getPath() + ".bak").toPath(), "bak".getBytes());
+            try (java.io.FileInputStream in = af.openRead()) {
+                byte[] buf = new byte[16];
+                sb.append(" backup=").append(new String(buf, 0, in.read(buf)));
+            }
+            sb.append(" base=").append(af.getBaseFile().getName())
+                    .append(" modified=").append(af.getLastModifiedTime() > 0)
+                    .append(' ').append(af.toString().endsWith("state.json]"));
+            af.delete();
+            sb.append(" deleted=").append(base.exists());
+            af.openRead();
+        } catch (java.io.FileNotFoundException e) {
+            sb.append(" missing=FileNotFound");
+        } catch (java.io.IOException e) {
+            sb.append(" error=").append(e);
+        }
+        Log.d(TAG, sb.toString());
+    }
 
     private void lruCache() {
         StringBuilder sb = new StringBuilder("lru");
