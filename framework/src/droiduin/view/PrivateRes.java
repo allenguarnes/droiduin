@@ -29,6 +29,11 @@ public final class PrivateRes {
         }
     }
 
+    /** The id of framework resource {@code type/name}, from the system resources. */
+    public static int id(String type, String name) {
+        return id(Resources.getSystem(), type, name);
+    }
+
     /**
      * A styleable of framework attributes, public or private: their ids sorted ascending,
      * as {@code obtainStyledAttributes} expects, and the index of each name.

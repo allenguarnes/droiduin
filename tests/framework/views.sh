@@ -16,7 +16,11 @@
 # TextView marquee limit, cursor drawable and IME action label (stored, in the EditorInfo), line height and letter spacing (measured), OrientationEventListener (no sensors),
 # TextView bringPointIntoView
 # (sideways and down), SearchView (expand, query change and submit, close), dialog dim (theme
-# flag and amount, the scrim over the Activity window as pixel probes), RemoteViews applied
+# flag and amount, the scrim over the Activity window as pixel probes), pickers (DatePicker
+# in calendar and spinner mode: init, update, min/max clamping, first day of week, the change
+# callback; TimePicker in clock and spinner mode: hour, minute, 24-hour mode, the callback;
+# NumberPicker value clamping/wrapping and displayed values; CalendarView), a ComposeShader
+# of two gradients (SRC_OVER, MODULATE, an Xfermode) as pixel probes, RemoteViews applied
 # in-process (actions, nested views, reapply, a pixel probe, a click PendingIntent), mouse hover exit (moving
 # off a view, leaving the window), SeekBar (arrow keys,
 # a synthetic drag, listener order), RatingBar (star tints), a synthetic
@@ -135,6 +139,13 @@ D/Views: textMembers marquee=3,-1 cursor=true,true,null orientation=false hintOf
 D/Views: scroll single end=true,true start=true,0 again=false scrollable=true multi y=true scrollable=false,true padding=0,0
 D/Views: searchView iconified=true expanded=true hint=Find textHint=true query=typed events=open change:abc change:abcd submit:abcd change:typed submit:typed change: close after=true searchButton=true
 D/Views: dim before=ffeeedf4 flag=true amount=0.6 dimmed=ff5f5f62 quarter=ffb2b1b7 after=ffeeedf4 cleared=ffeeedf4
+D/Views: datePicker calendar init=2024-2-29 updated=2025-3-3 min=2025-3-10 max=2025-4-20 firstDay=2 events=2025-3-3,2025-3-10,2025-5-5,2025-4-20 drawn=true
+D/Views: datePicker spinner init=2024-2-29 updated=2025-3-3 min=2025-3-10 max=2025-4-20 firstDay=2 events=2025-3-3,2025-5-5 drawn=true
+D/Views: timePicker clock time=9:5 24h=false after=23:45 24h=true events=21:5,21:45,23:45 drawn=true
+D/Views: timePicker spinner time=9:5 24h=false after=23:45 24h=true events=21:5,21:45,23:45 drawn=true
+D/Views: numberPicker value=5 clamped=6,12 wrap=true,false shortWrap=false displayed=Mar events= drawn=true
+D/Views: calendarView date=2024-7-14 firstDay=1 drawn=true
+D/Views: composeShader topLeft=fffb0202 topRight=ff0202fb middle=ff3e8140 bottom=ff02fd00 multiply=ff0000ff dst=fffd0002
 D/Views: remote parent=null title=Hello,ff00ff00,2,false,0.5 hidden=Tap,8 image=true,60 res=true icon=true progress=10,4 padding=1234 box=1,nested probe=ffff0000 reapplied=Again clone=true bad=ActionException click=true
 D/Views: hover enter=true moved=false back=true leave=false
 D/Views: tap w1 at 135,70 handled=false,false pressed=false

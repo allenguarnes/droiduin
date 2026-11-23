@@ -37,6 +37,65 @@ package android.util;
 public class StateSet {
     StateSet() {}
 
+    @droiduin.Internal
+    public static final int VIEW_STATE_WINDOW_FOCUSED = 1;
+    @droiduin.Internal
+    public static final int VIEW_STATE_SELECTED = 1 << 1;
+    @droiduin.Internal
+    public static final int VIEW_STATE_FOCUSED = 1 << 2;
+    @droiduin.Internal
+    public static final int VIEW_STATE_ENABLED = 1 << 3;
+    @droiduin.Internal
+    public static final int VIEW_STATE_PRESSED = 1 << 4;
+    @droiduin.Internal
+    public static final int VIEW_STATE_ACTIVATED = 1 << 5;
+    @droiduin.Internal
+    public static final int VIEW_STATE_ACCELERATED = 1 << 6;
+    @droiduin.Internal
+    public static final int VIEW_STATE_HOVERED = 1 << 7;
+    @droiduin.Internal
+    public static final int VIEW_STATE_DRAG_CAN_ACCEPT = 1 << 8;
+    @droiduin.Internal
+    public static final int VIEW_STATE_DRAG_HOVERED = 1 << 9;
+
+    /** Each VIEW_STATE_ bit's state attribute, in ViewDrawableStates order. */
+    private static final int[] VIEW_STATE_IDS = new int[] {
+            android.R.attr.state_focused,           VIEW_STATE_FOCUSED,
+            android.R.attr.state_window_focused,    VIEW_STATE_WINDOW_FOCUSED,
+            android.R.attr.state_enabled,           VIEW_STATE_ENABLED,
+            android.R.attr.state_selected,          VIEW_STATE_SELECTED,
+            android.R.attr.state_pressed,           VIEW_STATE_PRESSED,
+            android.R.attr.state_activated,         VIEW_STATE_ACTIVATED,
+            android.R.attr.state_accelerated,       VIEW_STATE_ACCELERATED,
+            android.R.attr.state_hovered,           VIEW_STATE_HOVERED,
+            android.R.attr.state_drag_can_accept,   VIEW_STATE_DRAG_CAN_ACCEPT,
+            android.R.attr.state_drag_hovered,      VIEW_STATE_DRAG_HOVERED
+    };
+
+    private static final int[][] VIEW_STATE_SETS = new int[1 << (VIEW_STATE_IDS.length / 2)][];
+
+    /** The state set of the VIEW_STATE_ bits in {@code mask}. */
+    @droiduin.Internal
+    public static int[] get(int mask) {
+        if (mask >= VIEW_STATE_SETS.length) {
+            throw new IllegalArgumentException("Invalid state set mask");
+        }
+        synchronized (VIEW_STATE_SETS) {
+            int[] set = VIEW_STATE_SETS[mask];
+            if (set == null) {
+                set = new int[Integer.bitCount(mask)];
+                int pos = 0;
+                for (int j = 0; j < VIEW_STATE_IDS.length; j += 2) {
+                    if ((mask & VIEW_STATE_IDS[j + 1]) != 0) {
+                        set[pos++] = VIEW_STATE_IDS[j];
+                    }
+                }
+                VIEW_STATE_SETS[mask] = set;
+            }
+            return set;
+        }
+    }
+
     /**
      * A state specification that will be matched by all StateSets.
      */

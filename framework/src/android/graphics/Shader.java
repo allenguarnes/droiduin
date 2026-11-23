@@ -25,6 +25,11 @@ public class Shader {
         mVersion++;
     }
 
+    /** The recording version: changes whenever {@link #write}'s output would. */
+    int version() {
+        return mVersion;
+    }
+
     /** Appends {@code kind, ...} in the paint record layout: 0 for none (unsupported shaders). */
     void write(DisplayList dl) {
         dl.i(Op.SHADER_NONE);

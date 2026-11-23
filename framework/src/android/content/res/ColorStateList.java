@@ -248,6 +248,19 @@ public class ColorStateList implements android.os.Parcelable {
     public int getChangingConfigurations() {
         return mChangingConfigurations;
     }
+    /** Whether any of the state specs names {@code state} (as required or excluded). */
+    @droiduin.Internal
+    public boolean hasState(int state) {
+        for (int[] stateSpec : mStateSpecs) {
+            for (int spec : stateSpec) {
+                if (spec == state || spec == ~state) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     public int getColorForState(int[] stateSet, int defaultColor) {
         final int setLength = mStateSpecs.length;
         for (int i = 0; i < setLength; i++) {

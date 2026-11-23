@@ -5095,7 +5095,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
     }
     public void setFadingEdgeLength(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setFadingEdgeLength(int)");
+        // Fading edges are not drawn.
     }
     public void setFilterTouchesWhenObscured(boolean p0) {
 

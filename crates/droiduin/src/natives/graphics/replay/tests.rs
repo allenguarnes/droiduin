@@ -30,26 +30,10 @@ impl Ops {
         gradient: Option<[f32; 4]>,
         matrix: Option<&[f32; 20]>,
     ) -> &mut Self {
-        let typeface = text::typeface_id("sans-serif", 400, false).unwrap();
-        self.op(op::PAINT, slot)
-            .i(color as i32)
-            .i(1)
-            .i(0)
-            .f(0.0)
-            .f(4.0);
-        self.f(20.0).f(1.0).f(0.0).f(0.0).i(typeface).i(0);
+        self.paint_head(slot, color);
         match gradient {
             None => self.i(0),
-            Some(g) => {
-                self.i(1).i(0).i(2);
-                for v in g {
-                    self.f(v);
-                }
-                self.i(0)
-                    .i(0xFFFF0000u32 as i32)
-                    .i(0xFF0000FFu32 as i32)
-                    .i(0)
-            }
+            Some(g) => self.gradient(g, 0xFFFF0000, 0xFF0000FF),
         };
         match matrix {
             None => {
@@ -63,6 +47,33 @@ impl Ops {
             }
         }
         self.f(0.0).i(0)
+    }
+    /// A paint record up to its shader.
+    fn paint_head(&mut self, slot: u32, color: u32) -> &mut Self {
+        let typeface = text::typeface_id("sans-serif", 400, false).unwrap();
+        self.op(op::PAINT, slot)
+            .i(color as i32)
+            .i(1)
+            .i(0)
+            .f(0.0)
+            .f(4.0);
+        self.f(20.0).f(1.0).f(0.0).f(0.0).i(typeface).i(0)
+    }
+    /// A 2-stop clamped linear gradient shader record from `c0` to `c1` along `g`.
+    fn gradient(&mut self, g: [f32; 4], c0: u32, c1: u32) -> &mut Self {
+        self.i(1).i(0).i(2);
+        for v in g {
+            self.f(v);
+        }
+        self.i(0).i(c0 as i32).i(c1 as i32).i(0)
+    }
+    /// A fill paint whose shader is `ComposeShader(dst, src, mode)` of two gradients.
+    fn paint_composed(&mut self, slot: u32, mode: i32, dst: (u32, u32), src: (u32, u32)) {
+        self.paint_head(slot, 0xFF000000);
+        self.i(5).i(mode).i(0);
+        self.gradient([0.0, 0.0, 64.0, 0.0], dst.0, dst.1);
+        self.gradient([0.0, 0.0, 0.0, 64.0], src.0, src.1);
+        self.i(0).f(0.0).i(0);
     }
 }
 
@@ -451,6 +462,49 @@ fn draws_shadows_away_from_the_light() {
         "above {above:x} below {below:x}"
     );
     assert_eq!(red(32, 63), 0xff, "far below stays clear");
+}
+
+#[test]
+fn composes_shaders() {
+    // dst: red -> blue left to right; src: transparent -> opaque green top to bottom.
+    let mut o = Ops::default();
+    o.paint_composed(0, 3, (0xFFFF0000, 0xFF0000FF), (0x0000FF00, 0xFF00FF00));
+    o.op(op::DRAW_RECT, 0).f(0.0).f(0.0).f(64.0).f(64.0);
+    let (r, pixels) = render(&o.0);
+    assert_eq!(r, Ok(()));
+    let px = |x: usize, y: usize| pixels[y * 64 + x];
+    let (tl, tr, bl) = (px(0, 0), px(63, 0), px(0, 63));
+    assert!(
+        tl >> 16 & 0xFF > 0xF0 && tl & 0xFFFF < 0x0808,
+        "src-over top left {tl:08x}"
+    );
+    assert!(
+        tr & 0xFF > 0xF0 && tr >> 8 & 0xFFFF < 0x0808,
+        "src-over top right {tr:08x}"
+    );
+    assert!(
+        bl >> 8 & 0xFF > 0xF0 && bl >> 16 & 0xFF < 0x08,
+        "src-over bottom {bl:08x}"
+    );
+
+    // Multiply (modulate): red times opaque green is black.
+    let mut o = Ops::default();
+    o.paint_composed(0, 13, (0xFFFF0000, 0xFFFF0000), (0xFF00FF00, 0xFF00FF00));
+    o.op(op::DRAW_RECT, 0).f(0.0).f(0.0).f(64.0).f(64.0);
+    let (r, pixels) = render(&o.0);
+    assert_eq!(r, Ok(()));
+    assert_eq!(pixels[32 * 64 + 32], 0xFF000000);
+}
+
+#[test]
+fn rejects_shaders_nested_too_deep() {
+    let mut o = Ops::default();
+    o.paint_head(0, 0xFF000000);
+    for _ in 0..17 {
+        o.i(5).i(3).i(0);
+    }
+    o.0.extend(std::iter::repeat_n(0u8, 4 * 40));
+    assert_eq!(render(&o.0).0, Err(Malformed { offset: 0 }));
 }
 
 #[test]

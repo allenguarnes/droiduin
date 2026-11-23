@@ -81,6 +81,7 @@ public class MainActivity extends Activity {
                 bringIntoView();
                 searchView();
                 dialogDim();
+                PickersCheck.run(MainActivity.this);
                 RemoteViewsCheck.run(MainActivity.this);
                 hoverExit(button);
                 tap(findViewById(R.id.w1)); // not clickable: no click

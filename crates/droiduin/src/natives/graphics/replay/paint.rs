@@ -1,5 +1,6 @@
 //! Paint records (`Paint.write`) into a list's paint slots: color, flags, stroke, blend mode,
-//! font, and the nested records a paint carries: shader (gradients, `BitmapShader`), color
+//! font, and the nested records a paint carries: shader (gradients, `BitmapShader`,
+//! `ComposeShader`), color
 //! filter, shadow layer and path effect. Also render effect records (`RenderEffect.write`),
 //! the image filter of `SAVE_LAYER_EFFECT` layers.
 
@@ -26,6 +27,10 @@ pub(super) const STRIKE_THRU_TEXT_FLAG: i32 = 16;
 
 /// Shader record kind of `BitmapShader`.
 const SHADER_IMAGE: i32 = 4;
+/// Shader record kind of `ComposeShader`.
+const SHADER_COMPOSE: i32 = 5;
+/// `ComposeShader` nesting limit; deeper records are malformed.
+const MAX_SHADER_DEPTH: u32 = 16;
 const TILE_MODES: [TileMode; 4] = [
     TileMode::Clamp,
     TileMode::Repeat,
@@ -161,7 +166,7 @@ impl Replayer {
             0 => BlendMode::SrcOver,
             b => pick(&BLEND_MODES, b - 1)?,
         };
-        let shader = self.read_shader(rd, images)?;
+        let shader = self.read_shader(rd, images, 0)?;
         let filter = read_color_filter(rd)?;
         let shadow = read_shadow(rd)?;
         let path_effect = read_path_effect(rd, 0)?;
@@ -192,12 +197,36 @@ impl Replayer {
         Ok(())
     }
 
-    /// Decodes a shader record (`Shader.writeGradient`, `BitmapShader.write`, or kind 0 for
-    /// none).
-    fn read_shader(&mut self, rd: &mut Reader, images: &[Option<Image>]) -> R<Option<Shader>> {
+    /// Decodes a shader record (`Shader.writeGradient`, `BitmapShader.write`,
+    /// `ComposeShader.write`, or kind 0 for none).
+    fn read_shader(
+        &mut self,
+        rd: &mut Reader,
+        images: &[Option<Image>],
+        depth: u32,
+    ) -> R<Option<Shader>> {
         let kind = rd.i()?;
         if kind == 0 {
             return Ok(None);
+        }
+        if kind == SHADER_COMPOSE {
+            if depth >= MAX_SHADER_DEPTH {
+                return Err(Bad);
+            }
+            let mode = pick(&BLEND_MODES, rd.i()?)?;
+            let matrix = if rd.bool()? { Some(rd.matrix()?) } else { None };
+            // A child Droiduin can't draw (a recycled bitmap's) composes as transparent.
+            let dst = self.read_shader(rd, images, depth + 1)?;
+            let src = self.read_shader(rd, images, depth + 1)?;
+            let blend = skia_safe::shaders::blend(
+                mode,
+                dst.unwrap_or_else(skia_safe::shaders::empty),
+                src.unwrap_or_else(skia_safe::shaders::empty),
+            );
+            return Ok(Some(match matrix {
+                Some(m) => blend.with_local_matrix(&m),
+                None => blend,
+            }));
         }
         if kind == SHADER_IMAGE {
             let image = object(images, rd.i()?)?;

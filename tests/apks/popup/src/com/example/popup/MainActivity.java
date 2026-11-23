@@ -2,6 +2,8 @@ package com.example.popup;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DatePickerDialog;
+import android.app.TimePickerDialog;
 import android.content.DialogInterface;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
@@ -15,6 +17,7 @@ import android.view.MenuItem;
 import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
+import android.widget.DatePicker;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.Spinner;
@@ -22,6 +25,7 @@ import android.widget.ListView;
 import android.widget.PopupMenu;
 import android.widget.PopupWindow;
 import android.widget.TextView;
+import android.widget.TimePicker;
 import android.widget.Toast;
 
 /**
@@ -35,7 +39,9 @@ import android.widget.Toast;
  * -Dpopup.dialog=1 the dialog opens from onCreate (for headless
  * snapshots). With -Dpopup.actionbar=1 the Activity runs on Theme.Material.Light, whose window
  * decor has the framework action bar: the label as title, a subtitle, the up button and an
- * options menu with one action item and two overflow items.
+ * options menu with one action item and two overflow items. With -Dpopup.picker=date or =time
+ * a DatePickerDialog (on 2025-03-14) or a 12-hour TimePickerDialog (at 9:30) opens from
+ * onCreate; the date or time OK delivers is logged.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Popup";
@@ -104,6 +110,46 @@ public class MainActivity extends Activity {
         if (System.getProperty("popup.dialog") != null) {
             showDialog();
         }
+        final String picker = System.getProperty("popup.picker");
+        if ("date".equals(picker)) {
+            showDatePicker();
+        } else if ("time".equals(picker)) {
+            showTimePicker();
+        }
+    }
+
+    private void showDatePicker() {
+        DatePickerDialog dialog = new DatePickerDialog(this,
+                new DatePickerDialog.OnDateSetListener() {
+                    @Override
+                    public void onDateSet(DatePicker view, int year, int month, int day) {
+                        Log.d(TAG, "date set " + year + "-" + (month + 1) + "-" + day);
+                    }
+                }, 2025, 2, 14);
+        dialog.setOnShowListener(new DialogInterface.OnShowListener() {
+            @Override
+            public void onShow(DialogInterface d) {
+                Log.d(TAG, "date picker shown");
+            }
+        });
+        dialog.show();
+    }
+
+    private void showTimePicker() {
+        TimePickerDialog dialog = new TimePickerDialog(this,
+                new TimePickerDialog.OnTimeSetListener() {
+                    @Override
+                    public void onTimeSet(TimePicker view, int hour, int minute) {
+                        Log.d(TAG, "time set " + hour + ":" + minute);
+                    }
+                }, 9, 30, false);
+        dialog.setOnShowListener(new DialogInterface.OnShowListener() {
+            @Override
+            public void onShow(DialogInterface d) {
+                Log.d(TAG, "time picker shown");
+            }
+        });
+        dialog.show();
     }
 
     @Override
