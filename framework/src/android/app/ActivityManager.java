@@ -48,8 +48,27 @@ public class ActivityManager {
     public java.util.List<android.app.ActivityManager.AppTask> getAppTasks() {
         return new java.util.ArrayList<>();
     }
+    /**
+     * The input hardware of the app's configuration (AOSP ActivityTaskManagerService
+     * getDeviceConfigurationInfo) and OpenGL ES 3.2, what the host's libGLESv2 (Mesa, NVIDIA)
+     * gives the app through EGL14.
+     */
     public android.content.pm.ConfigurationInfo getDeviceConfigurationInfo() {
-        throw new droiduin.NotImplemented("android.app.ActivityManager#getDeviceConfigurationInfo()");
+        android.content.res.Configuration c = mContext.getResources().getConfiguration();
+        android.content.pm.ConfigurationInfo info = new android.content.pm.ConfigurationInfo();
+        info.reqTouchScreen = c.touchscreen;
+        info.reqKeyboardType = c.keyboard;
+        info.reqNavigation = c.navigation;
+        if (c.navigation == android.content.res.Configuration.NAVIGATION_DPAD
+                || c.navigation == android.content.res.Configuration.NAVIGATION_TRACKBALL) {
+            info.reqInputFeatures |= android.content.pm.ConfigurationInfo.INPUT_FEATURE_FIVE_WAY_NAV;
+        }
+        if (c.keyboard != android.content.res.Configuration.KEYBOARD_UNDEFINED
+                && c.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS) {
+            info.reqInputFeatures |= android.content.pm.ConfigurationInfo.INPUT_FEATURE_HARD_KEYBOARD;
+        }
+        info.reqGlEsVersion = 0x30002;
+        return info;
     }
     public java.util.List<android.app.ApplicationExitInfo> getHistoricalProcessExitReasons(String p0, int p1, int p2) {
         return new java.util.ArrayList<>(); // no exit records are kept

@@ -19,8 +19,15 @@ public class X509TrustManagerExtensions {
         if (p0 == null) throw new IllegalArgumentException("tm is null");
         tm = p0;
     }
+    /**
+     * Validates the chain whatever {@code p1} says: callers pass a placeholder (OkHttp always
+     * {@code "RSA"}), and Android's trust manager does not check it against the leaf key, while
+     * the JDK's requires {@code keyEncipherment} for {@code "RSA"}, which an ECDSA leaf lacks.
+     * The JDK's own TLS 1.3 value {@code "UNKNOWN"} checks only {@code digitalSignature}, which
+     * any key that signs a handshake has.
+     */
     public java.util.List<java.security.cert.X509Certificate> checkServerTrusted(java.security.cert.X509Certificate[] p0, String p1, String p2) throws java.security.cert.CertificateException {
-        tm.checkServerTrusted(p0, p1);
+        tm.checkServerTrusted(p0, "UNKNOWN");
         return trustedChain(p0);
     }
     public java.util.List<java.security.cert.X509Certificate> checkServerTrusted(java.security.cert.X509Certificate[] p0, byte[] p1, byte[] p2, String p3, String p4) throws java.security.cert.CertificateException {

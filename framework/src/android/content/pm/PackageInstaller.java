@@ -912,7 +912,7 @@ public class PackageInstaller {
             mAppPackageName = p0;
         }
         public void setApplicationEnabledSettingPersistent() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageInstaller.SessionParams#setApplicationEnabledSettingPersistent()");
+            // Apps have no enabled state of their own here, so an update has none to reset.
         }
         public void setAutoInstallDependenciesEnabled(boolean p0) {
             throw new droiduin.NotImplemented("android.content.pm.PackageInstaller.SessionParams#setAutoInstallDependenciesEnabled(boolean)");

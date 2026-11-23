@@ -30,6 +30,7 @@
 //!   `NoClassDefFoundError` naming it, and a catch of a missing type is dropped (ART
 //!   never matches it). Field types and signatures load nothing.
 
+mod bypass;
 mod exceptions;
 mod fill;
 mod frames;
@@ -38,6 +39,7 @@ mod invoke;
 mod redirect;
 mod split;
 
+pub(crate) use bypass::{Marks as BypassMarks, stub_code as bypass_stub_code};
 use exceptions::Trampoline;
 pub(crate) use frames::FrameBuf;
 use frames::{Locals, width};
@@ -130,6 +132,17 @@ pub(crate) fn method_code(
 /// Code for `method` that throws `NoClassDefFoundError(class)`: what ART does when a
 /// method whose verification needs the missing `class` runs.
 fn missing_class_code(dex: &Dex, method: &Method, cf: &mut ClassFile, class: &str) -> Result<Code> {
+    throw_code(dex, method, cf, "java/lang/NoClassDefFoundError", class)
+}
+
+/// Code for `method` that throws a new `error` (internal name) with message `message`.
+fn throw_code(
+    dex: &Dex,
+    method: &Method,
+    cf: &mut ClassFile,
+    error: &str,
+    message: &str,
+) -> Result<Code> {
     let proto = &dex.protos[dex.methods[method.method as usize].proto as usize];
     let recv = (method.access & access::STATIC == 0) as u16;
     let params: u16 = proto
@@ -137,11 +150,10 @@ fn missing_class_code(dex: &Dex, method: &Method, cf: &mut ClassFile, class: &st
         .iter()
         .map(|&t| width(cat_of_desc(&dex.type_desc(t))))
         .sum();
-    let error = "java/lang/NoClassDefFoundError";
     let mut c = cf.code();
     c.new_(error);
     c.dup();
-    c.ldc_str(class);
+    c.ldc_str(message);
     c.invokespecial(error, "<init>", "(Ljava/lang/String;)V");
     c.athrow();
     c.finish(recv + params)

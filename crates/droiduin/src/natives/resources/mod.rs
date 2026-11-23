@@ -115,6 +115,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "(JLjava/lang/String;)[Ljava/lang/String;",
                 list
             ),
+            m!("nativeGetLocales", "(J)[Ljava/lang/String;", get_locales),
             m!(
                 "nativeDecodeImage",
                 "(JILjava/lang/String;II[I)J",
@@ -535,20 +536,84 @@ extern "system" fn list(mut env: JNIEnv, _: JClass, h: jlong, dir: JString) -> j
     };
     // SAFETY: Java passes its live AssetManager handle.
     let names = unsafe { assets(h) }.list(&dir);
+    string_array(&mut env, &names)
+}
+
+/// A Java `String[]` of `strings`; null with an exception pending on failure.
+fn string_array<S: AsRef<str>>(env: &mut JNIEnv, strings: &[S]) -> jobjectArray {
     let result = (|| {
         let arr = env.new_object_array(
-            names.len() as jsize,
+            strings.len() as jsize,
             "java/lang/String",
             jni::objects::JObject::null(),
         )?;
-        for (i, n) in names.iter().enumerate() {
-            let s = env.new_string(n)?;
+        for (i, n) in strings.iter().enumerate() {
+            let s = env.new_string(n.as_ref())?;
             env.set_object_array_element(&arr, i as jsize, &s)?;
             env.delete_local_ref(s)?;
         }
         Ok::<_, jni::errors::Error>(arr)
     })();
     result.map_or(ptr::null_mut(), |a| a.into_raw())
+}
+
+/// The BCP-47 tags of every locale some resource of the loaded APKs has a value for, sorted
+/// (AOSP `AssetManager2::GetResourceLocales`, system APK included). A type's configurations
+/// are found through its entries' values, stopping once all of them are seen.
+extern "system" fn get_locales(mut env: JNIEnv, _: JClass, h: jlong) -> jobjectArray {
+    // SAFETY: Java passes its live AssetManager handle.
+    let tables = unsafe { assets(h) }.tables();
+    let table = tables.table();
+    let mut locales = std::collections::BTreeSet::new();
+    let mut seen: Vec<*const Config> = Vec::new();
+    for package in table.packages() {
+        for t in table.types(package.id).flatten() {
+            seen.clear();
+            let base = (package.id as u32) << 24 | (t.id as u32) << 16;
+            for e in 0..t.entry_count {
+                for entry in table.candidates(base | e).flatten() {
+                    let config: *const Config = entry.config();
+                    if !seen.contains(&config) {
+                        seen.push(config);
+                        if let Some(tag) = bcp47(entry.config()) {
+                            locales.insert(tag);
+                        }
+                    }
+                }
+                if seen.len() >= t.config_count {
+                    break;
+                }
+            }
+        }
+    }
+    string_array(&mut env, &locales.into_iter().collect::<Vec<_>>())
+}
+
+/// The BCP-47 tag of `config`'s locale (`en-US`, `sr-Latn`, `es-419`), `None` for none: its
+/// locale qualifier (`en-rUS`, `b+sr+Latn`) rewritten, Tagalog as Filipino (AOSP
+/// `ResTable_config::getBcp47Locale` with canonicalize).
+fn bcp47(config: &Config) -> Option<String> {
+    if config.language[0] == 0 {
+        return None;
+    }
+    let locale = Config {
+        language: config.language,
+        country: config.country,
+        locale_script: config.locale_script,
+        locale_script_was_computed: config.locale_script_was_computed,
+        locale_variant: config.locale_variant,
+        locale_numbering_system: config.locale_numbering_system,
+        ..Config::default()
+    }
+    .to_string();
+    let tag = match locale.strip_prefix("b+") {
+        Some(modified) => modified.replace('+', "-"),
+        None => locale.replacen("-r", "-", 1),
+    };
+    Some(match tag.strip_prefix("tl") {
+        Some(rest) if rest.is_empty() || rest.starts_with('-') => format!("fil{rest}"),
+        _ => tag,
+    })
 }
 
 /// Decodes image file `path` of the APK with `cookie` through the process-wide
@@ -793,7 +858,22 @@ extern "system" fn retrieve_attributes(
 
 #[cfg(test)]
 mod tests {
-    use super::private_attr;
+    use super::{Config, bcp47, private_attr};
+
+    #[test]
+    fn locale_tags_are_bcp47() {
+        let tag = |q: &str| {
+            let mut c = Config::default();
+            c.set_locale(q);
+            bcp47(&c)
+        };
+        assert_eq!(tag("en-US").as_deref(), Some("en-US"));
+        assert_eq!(tag("fr").as_deref(), Some("fr"));
+        assert_eq!(tag("sr-Latn").as_deref(), Some("sr-Latn"));
+        assert_eq!(tag("es-419").as_deref(), Some("es-419"));
+        assert_eq!(tag("tl-PH").as_deref(), Some("fil-PH"));
+        assert_eq!(bcp47(&Config::default()), None);
+    }
 
     #[test]
     fn private_attr_fallback_names() {

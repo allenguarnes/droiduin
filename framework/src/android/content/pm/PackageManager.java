@@ -279,8 +279,9 @@ public abstract class PackageManager {
     public abstract CharSequence getApplicationLabel(android.content.pm.ApplicationInfo p0);
     public abstract android.graphics.drawable.Drawable getApplicationLogo(android.content.pm.ApplicationInfo p0);
     public abstract android.graphics.drawable.Drawable getApplicationLogo(String p0) throws android.content.pm.PackageManager.NameNotFoundException;
+    /** None: apps are never archived here (no PackageArchiver), so there is no archive info. */
     public android.content.pm.ArchivedPackageInfo getArchivedPackage(String p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getArchivedPackage(java.lang.String)");
+        return null;
     }
     public CharSequence getBackgroundPermissionOptionLabel() {
         throw new droiduin.NotImplemented("android.content.pm.PackageManager#getBackgroundPermissionOptionLabel()");
