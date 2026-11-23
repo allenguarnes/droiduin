@@ -250,7 +250,7 @@ mod tests {
     fn file_uris_map_to_other_paths() {
         let dir = std::path::absolute(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
         let mut i = parse(&["--view", dir.to_str().unwrap(), "--data", "file:///no/such"]).unwrap();
-        assert_eq!(i.file_paths(), [dir.clone()]);
+        assert_eq!(i.file_paths(), std::slice::from_ref(&dir));
         assert_eq!(
             uri_path("file:///tmp/a%20b%25.pdf").unwrap(),
             Path::new("/tmp/a b%.pdf")

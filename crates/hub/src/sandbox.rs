@@ -133,7 +133,7 @@ pub fn storage_section(prefs: &Entity<Prefs>, cx: &App) -> impl IntoElement {
                                 return;
                             };
                             if let Some(dir) = paths.into_iter().next() {
-                                let _ = cx.update(|cx| set(Mapping::Folder(dir), &prefs, cx));
+                                cx.update(|cx| set(Mapping::Folder(dir), &prefs, cx));
                             }
                         })
                         .detach();
