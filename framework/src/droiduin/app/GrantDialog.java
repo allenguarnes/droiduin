@@ -140,7 +140,14 @@ final class GrantDialog {
 
         if (java.util.Arrays.asList(choices).contains(Permissions.PRIVATE)) {
             TextView hint = new TextView(activity);
-            hint.setText("Allow privately: the app gets stand-in data you control, never yours.");
+            hint.setText(switch (group) {
+                case Permissions.LOCATION ->
+                        "Allow privately: the app sees a place you pick in Droiduin Hub, not"
+                                + " where you are.";
+                case Permissions.STORAGE ->
+                        "Allow privately: the app keeps its files to itself.";
+                default -> "Allow privately: the app gets empty stand-in data, never yours.";
+            });
             hint.setTextColor(secondary);
             hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             hint.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -187,6 +194,10 @@ final class GrantDialog {
             }
         });
         dialog.setContentView(card);
+        // As PermissionController's dialog: the window's width less margins, at most 560 dp.
+        int width = Math.min(res.getDisplayMetrics().widthPixels - Math.round(32 * dp),
+                Math.round(560 * dp));
+        dialog.getWindow().setLayout(width, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
         dialog.show();
         Log.i(TAG, "Asking for " + group + ": " + String.join(", ", choices));
     }

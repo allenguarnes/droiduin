@@ -33,6 +33,10 @@
 #    takes an hour and a minute tapped on its clock and PM, then (again) an hour and minute
 #    typed in its text input mode, and OK delivers each time. Screenshots are probed for the
 #    header and the selected day and clock value.
+# 6. The runtime permission dialog, live, in a prefix whose default is "Ask each time": the
+#    location dialog offers Allow, Allow privately and Don't allow, the camera one Allow
+#    privately and Don't allow; the answers (Allow privately, Don't allow) reach
+#    onRequestPermissionsResult, the rationale, and the prefix's permission store.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -399,6 +403,38 @@ target/debug/wl-inject --size 420x900 --log "$times" --script "$root/steps-time-
     -J-Ddroiduin.density=1 -J-Dpopup.picker=time "$apk" || fail "time picker text input" "$times"
 cat "$times" >> "$log"
 
+# ---- 6. the permission dialog ----
+# With "Ask each time", requestPermissions asks for location (Allow, Allow privately, Don't
+# allow; Allow privately at y 537) and then camera (no real source: Allow privately, Don't
+# allow at y 564). The answers reach onRequestPermissionsResult and the prefix's store.
+perms=$root/permissions.log
+mkdir -p "$root/prefix-ask/data/system"
+printf '%s\n' '[default]' 'new_requests = "ask"' > "$root/prefix-ask/data/system/permissions.toml"
+cat > "$root/steps-permission" <<STEPS
+wait-log "^I/Window: First frame on screen" 30000
+wait-log "^I/Permissions: Asking for location: allow, private, deny"
+wait 500
+screenshot $root/permission-location.png
+expect-pixel 60 300 #f2f0f7 6
+click 209 537
+wait-log "^I/Permissions: Asking for camera: private, deny"
+wait 500
+click 209 564
+wait-log "^D/Popup: permissions 7"
+wait 300
+key Escape
+wait-exit 10000
+STEPS
+target/debug/wl-inject --size 420x900 --log "$perms" --script "$root/steps-permission" -- \
+    env DROIDUIN_ROOT="$root/prefix-ask" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dpopup.permission=1 "$apk" || fail "permission dialog" "$perms"
+grep -q '^D/Popup: permissions 7 \[android.permission.ACCESS_FINE_LOCATION, android.permission.CAMERA\] \[0, -1\] location=0 rationale=true$' \
+    "$perms" || fail "permission results" "$perms"
+toml=$root/prefix-ask/data/system/permissions.toml
+grep -q '^location = "private"$' "$toml" && grep -q '^camera = "deny"$' "$toml" ||
+    fail "stored answers: $(cat "$toml")" "$perms"
+cat "$perms" >> "$log"
+
 if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
     grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log" >&2
@@ -410,4 +446,5 @@ shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
 [ "$shown" -ge 1900 ] && [ "$shown" -le 2600 ] || fail "toast shown for $shown ms" "$log"
 echo "ok: popup (headless dialog snapshot; dialog centered/dim/OK/Escape/outside click, dialog typing and Spinner popup, menu item/Escape, popup outside" \
     "click, context menu item/Escape, right-click context menu, toast ${shown} ms; dialog from onCreate; action bar" \
-    "snapshot, up/action/overflow item; date picker day/month/year, time picker clock and text input)"
+    "snapshot, up/action/overflow item; date picker day/month/year, time picker clock and text input;" \
+    "permission dialog answers)"
