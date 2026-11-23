@@ -1,0 +1,371 @@
+//! Namespaces and mounts: everything that changes what the app process sees of the file
+//! system. [`View`] describes it; [`build`] assembles it under a tmpfs root in the current
+//! mount namespace, [`pivot`] makes it the root, [`lock`] seals it.
+//!
+//! The view's root holds recursive binds of the host's top-level directories and copies of
+//! its top-level symlinks, minus the Android roots, then:
+//! - sandboxed: tmpfs over [`View::hide`] (the home, `/mnt`, `/media`, the runtime dir, the
+//!   prefix, ...), a private `/tmp`, a `/dev` with only the basic and GPU nodes, a fresh
+//!   `/proc` (mounted from inside the app's PID namespace), and [`View::ro`]/[`View::rw`]
+//!   bound back at their own paths;
+//! - the app's shared storage ([`Storage`]) at `<prefix>/data/media/0`, which `/sdcard`,
+//!   `/storage/emulated/0` and `/storage/self/primary` show, and `/data` and `/system` from
+//!   the prefix (as the view sees it, so other apps' data stays hidden).
+//!
+//! Locking: mounts copied into a mount namespace owned by a less privileged user namespace
+//! are locked together and can't be unmounted one by one, so [`lock`] (a nested user and
+//! mount namespace) keeps the app's native code from peeling a tmpfs off to reveal what is
+//! under it.
+//!
+//! Spec: mount_namespaces(7), user_namespaces(7), pivot_root(2).
+
+use std::{
+    ffi::{CStr, CString},
+    fs,
+    io::{self, Error},
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
+
+/// The app's shared storage (`/sdcard`).
+pub(super) struct Storage {
+    /// `<prefix>/data/media/0`, where the framework looks.
+    pub media0: PathBuf,
+    /// The host directory shown there: `media0` itself (storage Allow) or the app's own.
+    pub root: PathBuf,
+    /// The app's external files dir (`Android/data/<pkg>` under the shared root), shown in
+    /// every mode.
+    pub ext: PathBuf,
+    /// Its path under `media0`.
+    pub ext_rel: PathBuf,
+    /// Hide other apps' `Android/data` (when `root` is the shared one).
+    pub hide_others: bool,
+    /// Host folders shown as `<name>` under the storage root (storage Allow).
+    pub folders: Vec<(&'static str, PathBuf)>,
+}
+
+/// What the app sees.
+pub(super) struct View {
+    /// The tmpfs the view is built on (`<prefix>/.root`).
+    pub root: PathBuf,
+    /// The prefix, canonical.
+    pub prefix: PathBuf,
+    /// Hide the host's personal data (else only the Android paths change).
+    pub sandboxed: bool,
+    /// Host directories covered with an empty tmpfs.
+    pub hide: Vec<PathBuf>,
+    /// Host paths bound back read-only / read-write (missing ones are skipped).
+    pub ro: Vec<PathBuf>,
+    pub rw: Vec<PathBuf>,
+    /// A directory bound read-write and made a shared mount, so files bound under it later
+    /// (from outside the app) reach the app.
+    pub shared: Option<PathBuf>,
+    pub storage: Storage,
+}
+
+fn c(path: &Path) -> CString {
+    CString::new(path.as_os_str().as_bytes()).unwrap_or_default()
+}
+
+fn check(r: libc::c_int, what: impl FnOnce() -> String) -> io::Result<()> {
+    if r == 0 {
+        Ok(())
+    } else {
+        let e = Error::last_os_error();
+        Err(Error::new(e.kind(), format!("{}: {e}", what())))
+    }
+}
+
+fn mount(
+    src: Option<&Path>,
+    dst: &Path,
+    fstype: Option<&CStr>,
+    flags: libc::c_ulong,
+    data: Option<&CStr>,
+) -> io::Result<()> {
+    let src = src.map(c);
+    // SAFETY: mount(2) with NUL-terminated strings (or null) that outlive the call.
+    let r = unsafe {
+        libc::mount(
+            src.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            c(dst).as_ptr(),
+            fstype.map_or(std::ptr::null(), CStr::as_ptr),
+            flags,
+            data.map_or(std::ptr::null(), |d| d.as_ptr().cast()),
+        )
+    };
+    check(r, || format!("mount {}", dst.display()))
+}
+
+fn bind(src: &Path, dst: &Path) -> io::Result<()> {
+    mount(Some(src), dst, None, libc::MS_BIND | libc::MS_REC, None)
+}
+
+/// Binds `src` at `dst` read-only, keeping the flags the source mount has (a user
+/// namespace may not drop `nosuid`, `nodev`, `noexec` or the atime flags of a mount it got).
+fn bind_ro(src: &Path, dst: &Path) -> io::Result<()> {
+    bind(src, dst)?;
+    // SAFETY: statvfs(2) into a zeroed struct of the right type.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: as above; the path is NUL-terminated.
+    check(unsafe { libc::statvfs(c(dst).as_ptr(), &mut st) }, || {
+        format!("statvfs {}", dst.display())
+    })?;
+    let mut flags = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY;
+    for (st_flag, ms_flag) in [
+        (libc::ST_NOSUID, libc::MS_NOSUID),
+        (libc::ST_NODEV, libc::MS_NODEV),
+        (libc::ST_NOEXEC, libc::MS_NOEXEC),
+        (libc::ST_NOATIME, libc::MS_NOATIME),
+        (libc::ST_NODIRATIME, libc::MS_NODIRATIME),
+        (libc::ST_RELATIME, libc::MS_RELATIME),
+    ] {
+        if st.f_flag & st_flag != 0 {
+            flags |= ms_flag;
+        }
+    }
+    mount(None, dst, None, flags, None)
+}
+
+fn tmpfs(dst: &Path, mode: &CStr) -> io::Result<()> {
+    mount(
+        Some(Path::new("tmpfs")),
+        dst,
+        Some(c"tmpfs"),
+        libc::MS_NOSUID | libc::MS_NODEV,
+        Some(mode),
+    )
+}
+
+/// Creates `dst` (a directory, or an empty file when `src` is not one) to mount on.
+fn mountpoint(src: &Path, dst: &Path) -> io::Result<()> {
+    if src.is_dir() {
+        fs::create_dir_all(dst)
+    } else {
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if !dst.exists() {
+            fs::File::create(dst)?;
+        }
+        Ok(())
+    }
+}
+
+/// `path` inside the view's root.
+fn at(root: &Path, path: &Path) -> PathBuf {
+    root.join(path.strip_prefix("/").unwrap_or(path))
+}
+
+/// Enters a new user namespace with `extra` namespaces, keeping our uid and gid (identity
+/// maps), so files keep their owner and sockets their peer credentials. Must run while the
+/// process has one thread.
+pub(super) fn unshare_user(extra: libc::c_int) -> io::Result<()> {
+    // SAFETY: getuid/getgid cannot fail.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    // SAFETY: unshare(2) with namespace flags only; the caller has a single thread.
+    check(
+        unsafe { libc::unshare(libc::CLONE_NEWUSER | extra) },
+        || "unshare".into(),
+    )?;
+    fs::write("/proc/self/setgroups", "deny")?;
+    fs::write("/proc/self/uid_map", format!("{uid} {uid} 1"))?;
+    fs::write("/proc/self/gid_map", format!("{gid} {gid} 1"))
+}
+
+/// Host top-level directories the sandboxed view builds itself.
+const BUILT: [&str; 3] = ["proc", "dev", "tmp"];
+/// Host top-level entries hidden behind the Android roots.
+const ANDROID: [&str; 4] = ["data", "sdcard", "storage", "system"];
+
+/// Builds `view` under `view.root` in the current mount namespace (see the module docs).
+pub(super) fn build(view: &View) -> io::Result<()> {
+    let root = &view.root;
+    // Nothing done here propagates back to the host's mounts.
+    mount(
+        None,
+        Path::new("/"),
+        None,
+        libc::MS_REC | libc::MS_PRIVATE,
+        None,
+    )?;
+    tmpfs(root, c"mode=0755")?;
+    for entry in fs::read_dir("/")? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let skip = |list: &[&str]| list.iter().any(|a| name.as_bytes() == a.as_bytes());
+        if skip(&ANDROID) {
+            continue;
+        }
+        let (src, dst) = (entry.path(), root.join(&name));
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            std::os::unix::fs::symlink(fs::read_link(&src)?, &dst)?;
+        } else if kind.is_dir() {
+            fs::create_dir(&dst)?;
+            if !(view.sandboxed && skip(&BUILT)) {
+                bind(&src, &dst)?;
+            }
+        }
+        // Top-level files (a swap file) are left out.
+    }
+    if view.sandboxed {
+        tmpfs(&root.join("tmp"), c"mode=1777")?;
+        dev(&root.join("dev"))?;
+        for hidden in &view.hide {
+            let dst = at(root, hidden);
+            if dst.is_dir() {
+                tmpfs(&dst, c"mode=0755")?;
+            }
+        }
+        let mut back: Vec<(&PathBuf, bool)> = view.ro.iter().map(|p| (p, false)).collect();
+        back.extend(view.rw.iter().map(|p| (p, true)));
+        // Parents before children, so a child isn't covered by its parent's bind.
+        back.sort_by_key(|(p, _)| p.components().count());
+        for (path, writable) in back {
+            if !path.exists() {
+                continue;
+            }
+            let dst = at(root, path);
+            mountpoint(path, &dst)?;
+            match writable {
+                true => bind(path, &dst)?,
+                false => bind_ro(path, &dst)?,
+            }
+        }
+    }
+    if let Some(shared) = &view.shared {
+        let dst = at(root, shared);
+        fs::create_dir_all(&dst)?;
+        bind(shared, &dst)?;
+        mount(None, &dst, None, libc::MS_SHARED, None)?;
+    }
+    storage(root, &view.storage)?;
+
+    let media = at(root, &view.storage.media0);
+    let mut android = vec![(at(root, &view.prefix.join("data")), "data", true)];
+    for to in ["sdcard", "storage/emulated/0", "storage/self/primary"] {
+        android.push((media.clone(), to, true));
+    }
+    let system = view.prefix.join("system");
+    if system.is_dir() {
+        android.push((system, "system", !view.sandboxed));
+    }
+    for (src, to, writable) in android {
+        let dst = root.join(to);
+        fs::create_dir_all(&dst)?;
+        match writable {
+            true => bind(&src, &dst)?,
+            false => bind_ro(&src, &dst)?,
+        }
+    }
+    Ok(())
+}
+
+/// A `/dev` with the basic nodes, the GPU's, a private `/dev/shm` and the fd links; no
+/// terminals, cameras, input or raw USB devices.
+fn dev(dev: &Path) -> io::Result<()> {
+    tmpfs(dev, c"mode=0755")?;
+    let mut nodes: Vec<PathBuf> = ["null", "zero", "full", "random", "urandom", "dri"]
+        .iter()
+        .map(|n| Path::new("/dev").join(n))
+        .collect();
+    for entry in fs::read_dir("/dev")?.flatten() {
+        if entry.file_name().as_bytes().starts_with(b"nvidia") {
+            nodes.push(entry.path());
+        }
+    }
+    for src in nodes {
+        if src.exists() {
+            let dst = dev.join(src.file_name().unwrap_or_default());
+            mountpoint(&src, &dst)?;
+            bind(&src, &dst)?;
+        }
+    }
+    let shm = dev.join("shm");
+    fs::create_dir(&shm)?;
+    tmpfs(&shm, c"mode=1777")?;
+    for (name, target) in [
+        ("fd", "/proc/self/fd"),
+        ("stdin", "/proc/self/fd/0"),
+        ("stdout", "/proc/self/fd/1"),
+        ("stderr", "/proc/self/fd/2"),
+    ] {
+        std::os::unix::fs::symlink(target, dev.join(name))?;
+    }
+    Ok(())
+}
+
+/// Shows the app's storage at `media0` (see [`Storage`]).
+fn storage(root: &Path, s: &Storage) -> io::Result<()> {
+    fs::create_dir_all(&s.root)?;
+    fs::create_dir_all(&s.ext)?;
+    // The external files dir is staged first: what is mounted next may cover it.
+    let stage = root.join(".stage");
+    fs::create_dir(&stage)?;
+    bind(&s.ext, &stage)?;
+    let media = at(root, &s.media0);
+    fs::create_dir_all(&media)?;
+    bind(&s.root, &media)?;
+    if s.hide_others {
+        let others = media.join("Android/data");
+        fs::create_dir_all(&others)?;
+        tmpfs(&others, c"mode=0755")?;
+    }
+    let ext = media.join(&s.ext_rel);
+    fs::create_dir_all(&ext)?;
+    bind(&stage, &ext)?;
+    // SAFETY: umount2(2) of the stage mounted above.
+    check(
+        unsafe { libc::umount2(c(&stage).as_ptr(), libc::MNT_DETACH) },
+        || "unmount the stage".into(),
+    )?;
+    fs::remove_dir(&stage)?;
+    for (name, host) in &s.folders {
+        let dst = media.join(name);
+        fs::create_dir_all(&dst)?;
+        bind(host, &dst)?;
+    }
+    Ok(())
+}
+
+/// Mounts a fresh `/proc` in the view; the caller must be in the app's PID namespace.
+pub(super) fn proc(root: &Path) -> io::Result<()> {
+    mount(
+        Some(Path::new("proc")),
+        &root.join("proc"),
+        Some(c"proc"),
+        libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+        None,
+    )
+}
+
+/// Makes `root` the root of the current mount namespace and detaches the old one; then
+/// goes back to `cwd` if the view has it, else `/`.
+pub(super) fn pivot(root: &Path, cwd: &Path) -> io::Result<()> {
+    std::env::set_current_dir(root)?;
+    // SAFETY: pivot_root(".", ".") stacks the old root under the new one; it is detached next.
+    let pivoted = check(
+        unsafe { libc::syscall(libc::SYS_pivot_root, c".".as_ptr(), c".".as_ptr()) } as i32,
+        || "pivot_root".into(),
+    );
+    if pivoted.is_err() {
+        std::env::set_current_dir(cwd)?;
+        return pivoted;
+    }
+    // SAFETY: umount2(2) on the old root stacked at ".".
+    check(
+        unsafe { libc::umount2(c".".as_ptr(), libc::MNT_DETACH) },
+        || "detach the old root".into(),
+    )?;
+    // Binds of the root's ancestors carry a copy of the root at its own path; a sandboxed
+    // view covers it already.
+    // SAFETY: as above; failure (nothing mounted there) is fine.
+    unsafe { libc::umount2(c(root).as_ptr(), libc::MNT_DETACH) };
+    std::env::set_current_dir(cwd).or_else(|_| std::env::set_current_dir("/"))
+}
+
+/// Seals the current mounts (see the module docs). Single-threaded callers only.
+pub(super) fn lock() -> io::Result<()> {
+    unshare_user(libc::CLONE_NEWNS)
+}

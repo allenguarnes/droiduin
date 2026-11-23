@@ -182,6 +182,10 @@ pub fn desktop_entry(args: &[String]) -> Result<()> {
     if !manifest::is_valid_package(package) {
         return Err(format!("invalid package name {package:?}").into());
     }
+    // A sandboxed app's desktop entries are written by its host process.
+    if crate::sandbox::host_socket().is_some() {
+        return Ok(crate::sandbox::request(&["desktop-entry"])?);
+    }
     let prefix = Prefix::from_env()?;
     let data_home = desktop::data_home()?;
     let path = desktop::entry_path(&data_home, package);

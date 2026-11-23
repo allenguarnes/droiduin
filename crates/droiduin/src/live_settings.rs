@@ -15,7 +15,11 @@
 //! The snapshot holds the runtime permissions too (`natives::permissions`). When a change
 //! takes back a group the app held (Allow or Allow privately before, anything else after),
 //! the watcher calls `droiduin.app.Permissions.onRevoked(String)`, which stops the process
-//! as Android does.
+//! as Android does. Storage or location going from Allow to Allow privately counts as taken
+//! back: the sandbox was opened for them at launch.
+//!
+//! In the sandbox the store and the permissions are read-only; the app's writes go through
+//! the host process (`crate::sandbox::request`), which checks them.
 
 use std::{
     io,
@@ -113,7 +117,14 @@ pub(crate) fn put(ns: Namespace, key: &str, value: Option<&str>) -> io::Result<(
             store.remove(ns, key);
         }
     }
-    store.save(path)?;
+    if crate::sandbox::host_socket().is_some() {
+        match value {
+            Some(v) => crate::sandbox::request(&["put", ns.name(), key, v])?,
+            None => crate::sandbox::request(&["remove", ns.name(), key])?,
+        }
+    } else {
+        store.save(path)?;
+    }
     let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
     if let Some(s) = current.as_mut() {
         s.effective = Effective::resolve(&store, &s.host);
@@ -147,18 +158,32 @@ pub(crate) fn declare(declared: Vec<Group>) -> io::Result<()> {
     if known.flatten().as_ref() == Some(&declared) {
         return Ok(());
     }
-    edit_permissions(|p| p.apps.entry(package.to_owned()).or_default().declared = declared)
+    let keys: Vec<&str> = declared.iter().map(|g| g.key()).collect();
+    let request = [&["declare"][..], &keys].concat();
+    edit_permissions(&request, |p| {
+        p.apps.entry(package.to_owned()).or_default().declared = declared
+    })
 }
 
 /// Stores the app's answer for `group`, and updates the snapshot at once so the app reads
 /// its own write.
 pub(crate) fn set_grant(group: Group, grant: Grant) -> io::Result<()> {
     let package = package().ok_or_else(|| io::Error::other("no package"))?;
-    edit_permissions(|p| p.set_grant(package, group, Some(grant)))
+    edit_permissions(&["grant", group.key(), grant.key()], |p| {
+        p.set_grant(package, group, Some(grant))
+    })
 }
 
-fn edit_permissions(change: impl FnOnce(&mut Permissions)) -> io::Result<()> {
-    let saved = settings::update_permissions(&permissions_path()?, change)?;
+/// Makes `change`, or in the sandbox (where the prefix's `data/system` is read-only) asks
+/// the host process for `request`, which checks it.
+fn edit_permissions(request: &[&str], change: impl FnOnce(&mut Permissions)) -> io::Result<()> {
+    let path = permissions_path()?;
+    let saved = if crate::sandbox::host_socket().is_some() {
+        crate::sandbox::request(request)?;
+        Permissions::load(&path)?
+    } else {
+        settings::update_permissions(&path, change)?
+    };
     if let Some(s) = CURRENT.write().unwrap_or_else(|e| e.into_inner()).as_mut() {
         s.permissions = saved;
     }
@@ -171,19 +196,29 @@ pub(crate) fn record_access(group: Group) -> io::Result<()> {
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
+    if crate::sandbox::host_socket().is_some() {
+        return crate::sandbox::request(&["access", group.key()]);
+    }
     let path = permissions_path()?.with_file_name("permission_access.toml");
     settings::AccessLog::record(&path, package, group, ms)
 }
 
-/// The groups the app held in `prev` and no longer holds in `next`.
+/// The groups the app held in `prev` and no longer holds in `next`. Storage and location
+/// that go from Allow to Allow privately count too: the sandbox opened for them at launch.
 fn revoked(prev: &Permissions, next: &Permissions) -> Vec<Group> {
     let Some(package) = package() else {
         return Vec::new();
     };
     let held = |p: &Permissions, g| p.grant(package, g).is_some_and(Grant::is_granted);
+    let allowed = |p: &Permissions, g| p.grant(package, g) == Some(Grant::Allow);
     Group::ALL
         .into_iter()
-        .filter(|&g| held(prev, g) && !held(next, g))
+        .filter(|&g| {
+            (held(prev, g) && !held(next, g))
+                || (matches!(g, Group::Storage | Group::Location)
+                    && allowed(prev, g)
+                    && !allowed(next, g))
+        })
         .collect()
 }
 
