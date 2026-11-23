@@ -11,10 +11,16 @@ use jni::{
     sys::jint,
 };
 
-/// Binds the natives of `android.system.Os`.
+/// Binds the natives of `android.system.Os`; nothing when the class path has no framework
+/// (`droiduin exec` of plain classes).
 pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    let class = match env.find_class("android/system/Os") {
+        Ok(class) => class,
+        Err(jni::errors::Error::JavaException) => return env.exception_clear(),
+        Err(e) => return Err(e),
+    };
     env.register_native_methods(
-        "android/system/Os",
+        class,
         &[NativeMethod {
             name: "nSocketpair".into(),
             sig: "(IIILjava/io/FileDescriptor;Ljava/io/FileDescriptor;)I".into(),
