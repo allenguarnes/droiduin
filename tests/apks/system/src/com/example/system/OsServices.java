@@ -25,8 +25,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * A device without accounts (reads empty, writes refused, authenticator requests failing
- * through their futures and callbacks), the role and grammatical inflection services, the
+ * Accounts: a type without an authenticator here (reads empty, writes refused, authenticator
+ * requests failing through their futures and callbacks) and the app's own authenticator type
+ * (explicit add, password, user data, cached tokens, listener, rename, visibility, removal),
+ * the role and grammatical inflection services, the
  * master sync switch, pipes and socket pairs (also through a Parcel), and shared memory.
  */
 final class OsServices {
@@ -59,6 +61,7 @@ final class OsServices {
                 + " features=" + none.getString(AccountManager.KEY_ACCOUNT_NAME) + ","
                 + none.getString(AccountManager.KEY_AUTHTOKEN) + " choose="
                 + choose.getComponent().flattenToShortString());
+        ownAccounts(am);
 
         RoleManager roles = context.getSystemService(RoleManager.class);
         GrammaticalInflectionManager grammar =
@@ -122,6 +125,57 @@ final class OsServices {
                 + " readOnly=" + readOnly + " copy=" + copy.mapReadOnly().getInt(0));
         copy.close();
         absent(context);
+    }
+
+    /** The authenticator this app declares; never bound here. */
+    public static final class Authenticator extends android.app.Service {
+        @Override
+        public android.os.IBinder onBind(Intent intent) {
+            return null;
+        }
+    }
+
+    /** Accounts of the app's own authenticator type, as its package may manage them. */
+    private static void ownAccounts(AccountManager am) throws Exception {
+        String type = "com.example.system.account";
+        Account bob = new Account("bob", type);
+        android.accounts.AuthenticatorDescription[] auths = am.getAuthenticatorTypes();
+        CountDownLatch heard = new CountDownLatch(1);
+        int[] seen = {-1};
+        android.accounts.OnAccountsUpdateListener listener = accounts -> {
+            seen[0] = accounts.length;
+            heard.countDown();
+        };
+        HandlerThread thread = new HandlerThread("own-accounts");
+        thread.start();
+        am.addOnAccountsUpdatedListener(listener, new Handler(thread.getLooper()), false,
+                new String[] {type});
+        Bundle data = new Bundle();
+        data.putString("k", "v");
+        boolean added = am.addAccountExplicitly(bob, "pw", data);
+        boolean again = am.addAccountExplicitly(bob, "other", null);
+        boolean listened = heard.await(5, TimeUnit.SECONDS);
+        am.setAuthToken(bob, "full", "t1");
+        String cached = am.getAuthToken(bob, "full", null, false, null, null).getResult()
+                .getString(AccountManager.KEY_AUTHTOKEN);
+        am.invalidateAuthToken(type, "t1");
+        String invalidated = am.peekAuthToken(bob, "full");
+        am.setAuthToken(bob, "full", "t2");
+        am.setPassword(bob, "pw2");
+        String afterPassword = am.peekAuthToken(bob, "full");
+        Account robert = am.renameAccount(bob, "robert", null, null).getResult();
+        Log.d(MainActivity.TAG, "osServices ownAccounts auth=" + auths.length + ":"
+                + auths[0].type + "," + auths[0].packageName + "," + auths[0].customTokens
+                + " added=" + added + "," + again + " listener=" + listened + "," + seen[0]
+                + " password=" + am.getPassword(robert) + " userData=" + am.getUserData(robert, "k")
+                + " token=" + cached + "," + invalidated + "," + afterPassword + " renamed="
+                + robert.name + "," + am.getPreviousName(robert) + "," + am.getAccountsByType(type).length
+                + " visibility=" + am.getAccountVisibility(robert, "com.example.system") + ","
+                + am.setAccountVisibility(robert, "x", AccountManager.VISIBILITY_VISIBLE) + ","
+                + am.getAccountVisibility(robert, "x") + " removed=" + am.removeAccountExplicitly(robert)
+                + " left=" + am.getAccounts().length);
+        am.removeOnAccountsUpdatedListener(listener);
+        thread.quit();
     }
 
     /**

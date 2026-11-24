@@ -44,7 +44,9 @@
 # component),
 # the media scanner (files that are not there scan to null), hard-coded Android paths (/sdcard,
 # /storage/emulated/0, /data/data) opened with java.io reaching the prefix, a device without
-# accounts (futures failing as with no authenticator), the role and grammatical inflection
+# accounts of a type it has no authenticator for (futures failing as with no authenticator),
+# accounts of its own authenticator's type (explicit add, password, user data, cached tokens,
+# a listener, rename, visibility, removal), the role and grammatical inflection
 # services, the master sync switch, pipes and socket pairs (through a Parcel too), shared
 # memory (memfd mappings, narrowed protection, parceled), features a desktop lacks (no biometric
 # hardware, no fingerprint, print, content capture, translation or credential service,
@@ -137,7 +139,7 @@ D/System: transitionXml count=5 ordering=1 duration=250 fade=2 delay=10 clip=tru
 D/System: jobs schedule=true pending=(job:7/com.example.system/.Jobs) all=1 reason=9 period=900000 same=true cancelled=null sync=1 all=0
 D/System: wifi scans=0 scan=false ssid=<unknown ssid> mac=02:00:00:00:00:00 5ghz=false locks=true,false,under,false
 D/System: bluetooth same=true feature=true le=false enabled=false state=10 enable=false discovery=false,false bonded=0 address=02:00:00:00:00:00 scanner=null valid=true,false device=00:11:22:AA:BB:CC,null,10 socket=IOException parcel=true gatt=0
-D/System: accounts all=0 byType=0 authenticators=0 same=true updates=0
+D/System: accounts all=0 byType=0 authenticators=1 same=true updates=0
 D/System: trust chain=1,true same=true user=false auth=UNKNOWN rejected
 D/System: deviceInfo locales=true,true,true,true,false,true libs=1 config=3,2,1,3.2 archived=null domains={system.example.com=0},true,com.example.system other=NameNotFound
 D/System: shortcuts [a:3d, b:1d, c:2d] pkg=true label=Label a action=android.intent.action.VIEW noAction=IllegalArgument afterRemove=2 cleared=0 max=15 pin=false same=true
@@ -210,6 +212,7 @@ D/System: keystore legacy type=EC subject=CN=legacy serial=7 verify=true
 D/System: mediaScanner notConnected=IllegalState finished=true connected=true,false connected main=false scanned /sdcard/a.png,null static /sdcard/b.mp3,null
 D/System: androidPaths external=true storage=sdcard primary=true data=true
 D/System: osServices accounts service=true userData=null added=false removed=false visibility=3 token=AuthenticatorException:bind failure callback=true features=null,null choose=android/.accounts.ChooseTypeAndAccountActivity
+D/System: osServices ownAccounts auth=1:com.example.system.account,com.example.system,false added=true,false listener=true,1 password=pw2 userData=v token=t1,null,null renamed=robert,bob,1 visibility=1,true,1 removed=true left=0
 D/System: osServices role=false,false grammar=0,2,0 masterSync=false adapters=0
 D/System: osServices fds pipe=hi parcelDup=true socket=yo
 D/System: osServices extras keys=[b, f, i, s] s=text b=true i=7 f=1.5
