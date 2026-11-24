@@ -1,4 +1,5 @@
-//! `droiduin run <package|apk>`: start the JVM with framework.jar as its class path,
+//! `droiduin run <package|apk>`: start the JVM with framework.jar (and the shared libraries the
+//! app uses, `Manifest::library_jars`) as its class path,
 //! translate the app's dex in that VM if the cached jar is stale, and hand the launcher
 //! Activity to `droiduin.app.Launcher` (framework/src), which loads the app jar through its
 //! own class loader and drives the lifecycle on the main Looper until the Activity finishes.
@@ -32,7 +33,9 @@
 //! unprivileged user namespaces the app runs on the host with a warning.
 
 use std::{
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -156,8 +159,10 @@ pub fn run(args: &[String]) -> Result<()> {
     // SAFETY: the process is single-threaded here (no other thread reads the environment).
     unsafe { env::set_var(install::FRAMEWORK_ENV, &framework) };
     let app_dir = prefix.app_dir(&manifest.package);
+    let libraries = manifest.library_jars(&framework)?;
+    let class_path = class_path(&framework, &libraries);
 
-    let mut jar = AppJar::check(&apk, &app_dir)?;
+    let mut jar = AppJar::check(&apk, &app_dir, &libraries)?;
     let archive = app_dir.join("app.jsa");
     if !jar.current {
         // The archive holds the old app classes, which would never match again; without
@@ -233,7 +238,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let primary = process_setup(role, primary, &processes, &mut opts, &mut intent, &archive)?;
     if role.start != Start::First {
         // Translated by the first process, unless that failed.
-        jar = AppJar::check(&apk, &app_dir)?;
+        jar = AppJar::check(&apk, &app_dir, &libraries)?;
     }
     if entered == sandbox::Entered::Host {
         opts.extend(storage_props);
@@ -245,15 +250,12 @@ pub fn run(args: &[String]) -> Result<()> {
     let settings = live_settings::start(&prefix.root);
     opts.extend(vm_args.opts);
     let t0 = Instant::now();
-    let vm = app_vm(&framework, vm_args.lib.as_deref(), opts)?;
+    let vm = app_vm(&framework, &class_path, vm_args.lib.as_deref(), opts)?;
     let t_vm = t0.elapsed();
 
     let t0 = Instant::now();
     let cached = jar.current;
-    jar.update(&JvmClassInfo::with_vm(
-        &vm,
-        &framework.join("framework.jar"),
-    ))?;
+    jar.update(&JvmClassInfo::with_vm(&vm, &class_path))?;
     eprintln!(
         "I/droiduin: JVM start {} ms ({cds}), translate {} ms ({})",
         t_vm.as_millis(),
@@ -374,17 +376,31 @@ fn resolve_target(prefix: &Prefix, target: &str) -> Result<PathBuf> {
     }
 }
 
-/// Starts a VM whose class path is `framework/framework.jar` (apps load through their own
-/// class loader), with the framework resources beside it, then `opts`. No tuning flags:
+/// The class path of an app's VM: `framework/framework.jar`, then the jars of the shared
+/// `libraries` it uses (the framework's `ApplicationInfo.sharedLibraryFiles` reads them back
+/// from it). framework.jar comes first, so the framework's CDS base archive still applies.
+pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
+    let mut path = framework.join("framework.jar").into_os_string();
+    for jar in libraries {
+        path.push(":");
+        path.push(jar);
+    }
+    path
+}
+
+/// Starts a VM with `class_path` (see [`class_path`]; apps load through their own class
+/// loader), with the framework resources beside it, then `opts`. No tuning flags:
 /// `-XX:+UseSerialGC`, `-XX:TieredStopAtLevel=1`, `-XX:-UsePerfData`, `-Xss256k` and
 /// `-XX:MaxMetaspaceSize` were measured on calc and none helped startup or RSS enough
 /// (SerialGC raised RSS; C1-only saved ~2.5 MB but risks steady-state frame times).
-pub(crate) fn app_vm(framework: &Path, lib: Option<&Path>, opts: Vec<String>) -> Result<JavaVM> {
+pub(crate) fn app_vm(
+    framework: &Path,
+    class_path: &OsString,
+    lib: Option<&Path>,
+    opts: Vec<String>,
+) -> Result<JavaVM> {
     let mut all = vec![
-        format!(
-            "-Djava.class.path={}",
-            framework.join("framework.jar").display()
-        ),
+        format!("-Djava.class.path={}", class_path.display()),
         // Resources load lazily; a missing framework-res.apk only fails apps that use them.
         format!(
             "-Ddroiduin.framework_res={}",

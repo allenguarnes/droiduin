@@ -75,6 +75,7 @@ pub fn install(args: &[String]) -> Result<()> {
     let set = ApkSet::read(&prefix, rest)?;
     let manifest = &set.manifest;
     let package = &manifest.package;
+    let libraries = manifest.library_jars(&framework)?;
 
     let app_dir = prefix.app_dir(package);
     if installer.is_some() {
@@ -86,7 +87,7 @@ pub fn install(args: &[String]) -> Result<()> {
     let stage = (!app_dir.exists())
         .then(|| app_dir.with_file_name(format!(".{package}.staging-{}", std::process::id())));
     let work_dir = stage.as_deref().unwrap_or(&app_dir);
-    let staged = install_files(&prefix, &framework, &vm_args, &set, work_dir);
+    let staged = install_files(&prefix, &framework, &libraries, &vm_args, &set, work_dir);
     let (label, icon_source) = match (staged, &stage) {
         (Ok(done), Some(stage)) => {
             fs::rename(stage, &app_dir)?;
@@ -244,6 +245,7 @@ pub fn desktop_entry(args: &[String]) -> Result<()> {
 fn install_files(
     prefix: &Prefix,
     framework: &Path,
+    libraries: &[PathBuf],
     vm_args: &VmArgs,
     set: &ApkSet,
     app_dir: &Path,
@@ -270,7 +272,7 @@ fn install_files(
         }
     }
     store_signers(&base, app_dir)?;
-    let mut jar = AppJar::check(&base, app_dir)?;
+    let mut jar = AppJar::check(&base, app_dir, libraries)?;
     if !jar.current {
         let _ = fs::remove_file(app_dir.join("app.jsa"));
         // Runtime-loaded dex was translated against the old app classes (which of them
@@ -279,11 +281,14 @@ fn install_files(
     }
     extract_native_libs(&base, app_dir)?;
 
-    let vm = app_vm(framework, vm_args.lib.as_deref(), vm_args.opts.clone())?;
-    jar.update(&JvmClassInfo::with_vm(
-        &vm,
-        &framework.join("framework.jar"),
-    ))?;
+    let class_path = crate::run::class_path(framework, libraries);
+    let vm = app_vm(
+        framework,
+        &class_path,
+        vm_args.lib.as_deref(),
+        vm_args.opts.clone(),
+    )?;
+    jar.update(&JvmClassInfo::with_vm(&vm, &class_path))?;
 
     let data_home = desktop::data_home()?;
     // A package that is not an app gets no icons: only its label is resolved.

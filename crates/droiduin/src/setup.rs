@@ -1,6 +1,7 @@
 //! `droiduin setup`: installs Droiduin itself into the prefix. This binary goes to
-//! `bin/droiduin`; framework.jar, framework-res.apk and fonts/ go to `system/framework/`,
-//! where `run` and `install` look when no `--framework` is given. When a `droiduin-hub`
+//! `bin/droiduin`; framework.jar, the shared library jars beside it (`<name>.jar`, see
+//! `Manifest::library_jars`), framework-res.apk and fonts/ go to `system/framework/`, where
+//! `run` and `install` look when no `--framework` is given. When a `droiduin-hub`
 //! binary sits next to this one, it goes to `bin/droiduin-hub` with a desktop entry and the
 //! Droiduin icon (`assets/icon.svg`, as hicolor `scalable/apps/droiduin-hub.svg`); a
 //! `droiduin-webview` (the WebView helper, which the runtime finds next to `droiduin`) goes
@@ -52,6 +53,12 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut installed = vec![copy_file(&exe, &bin.join("droiduin"))?];
     for name in ["framework.jar", "framework-res.apk"] {
         installed.push(copy_file(&source.join(name), &framework.join(name))?);
+    }
+    for entry in fs::read_dir(&source)? {
+        let name = entry?.file_name();
+        if name != "framework.jar" && name.to_string_lossy().ends_with(".jar") {
+            installed.push(copy_file(&source.join(&name), &framework.join(&name))?);
+        }
     }
     let fonts = source.join("fonts");
     if fonts.is_dir() {
