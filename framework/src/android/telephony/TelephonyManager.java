@@ -1,5 +1,8 @@
 // Inert: a host without a modem. No SIM, no phone or SMS, no network operator; callbacks are
-// accepted and never called. Started from the apigen stub.
+// accepted and never called. Device and subscriber identifiers follow AOSP's
+// TelephonyPermissions: null for apps targeting API 28 or lower that hold READ_PHONE_STATE,
+// a SecurityException otherwise (only privileged apps may read them). Started from the
+// apigen stub.
 package android.telephony;
 
 public class TelephonyManager {
@@ -209,6 +212,75 @@ public class TelephonyManager {
 
     private static final TelephonyManager INSTANCE = new TelephonyManager();
 
+    /** A network type's name, as AOSP's hidden {@code getNetworkTypeName} (for toString). */
+    static String getNetworkTypeName(int type) {
+        switch (type) {
+            case NETWORK_TYPE_GPRS:
+                return "GPRS";
+            case NETWORK_TYPE_EDGE:
+                return "EDGE";
+            case NETWORK_TYPE_UMTS:
+                return "UMTS";
+            case NETWORK_TYPE_HSDPA:
+                return "HSDPA";
+            case NETWORK_TYPE_HSUPA:
+                return "HSUPA";
+            case NETWORK_TYPE_HSPA:
+                return "HSPA";
+            case NETWORK_TYPE_CDMA:
+                return "CDMA";
+            case NETWORK_TYPE_EVDO_0:
+                return "CDMA - EvDo rev. 0";
+            case NETWORK_TYPE_EVDO_A:
+                return "CDMA - EvDo rev. A";
+            case NETWORK_TYPE_EVDO_B:
+                return "CDMA - EvDo rev. B";
+            case NETWORK_TYPE_1xRTT:
+                return "CDMA - 1xRTT";
+            case NETWORK_TYPE_LTE:
+                return "LTE";
+            case NETWORK_TYPE_EHRPD:
+                return "CDMA - eHRPD";
+            case NETWORK_TYPE_IDEN:
+                return "iDEN";
+            case NETWORK_TYPE_HSPAP:
+                return "HSPA+";
+            case NETWORK_TYPE_GSM:
+                return "GSM";
+            case NETWORK_TYPE_TD_SCDMA:
+                return "TD_SCDMA";
+            case NETWORK_TYPE_IWLAN:
+                return "IWLAN";
+            case NETWORK_TYPE_NR:
+                return "NR";
+            case NETWORK_TYPE_UNKNOWN:
+                return "UNKNOWN";
+            case NETWORK_TYPE_NB_IOT_NTN:
+                return "NB_IOT_NTN";
+            case 19: // NETWORK_TYPE_LTE_CA (hidden)
+                return "LTE_CA";
+            default:
+                return "UNKNOWN(" + type + ")";
+        }
+    }
+
+    /**
+     * A device or subscriber identifier: privileged apps only, as AOSP's
+     * {@code TelephonyPermissions.checkReadDeviceIdentifiers}. Apps targeting API 28 or lower
+     * that hold READ_PHONE_STATE get null (what such apps got on Android 10 and later);
+     * others get a SecurityException.
+     */
+    static String deviceIdentifier(String method) {
+        android.content.Context app = droiduin.app.Services.application();
+        if (app != null && app.getApplicationInfo().targetSdkVersion < 29
+                && app.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            return null;
+        }
+        throw new SecurityException(method + ": The uid " + android.os.Process.myUid()
+                + " does not meet the requirements to access device identifiers.");
+    }
+
     /** The process-wide instance behind the {@code phone} service. */
     @droiduin.Internal
     public static TelephonyManager get() {
@@ -254,16 +326,16 @@ public class TelephonyManager {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getCarrierConfig()");
     }
     public int getCarrierIdFromSimMccMnc() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getCarrierIdFromSimMccMnc()");
+        return UNKNOWN_CARRIER_ID;
     }
     public void getCarrierRestrictionStatus(java.util.concurrent.Executor p0, java.util.function.Consumer<java.lang.Integer> p1) {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getCarrierRestrictionStatus(java.util.concurrent.Executor,java.util.function.Consumer)");
     }
     @Deprecated public android.telephony.CellLocation getCellLocation() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getCellLocation()");
+        return null; // unknown: no cell
     }
     public int getDataActivity() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getDataActivity()");
+        return DATA_ACTIVITY_NONE;
     }
     public int getDataNetworkType() {
         return NETWORK_TYPE_UNKNOWN;
@@ -272,10 +344,10 @@ public class TelephonyManager {
         return DATA_DISCONNECTED;
     }
     @Deprecated public String getDeviceId() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getDeviceId()");
+        return deviceIdentifier("getDeviceId");
     }
     @Deprecated public String getDeviceId(int p0) {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getDeviceId(int)");
+        return deviceIdentifier("getDeviceId");
     }
     public String getDeviceSoftwareVersion() {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getDeviceSoftwareVersion()");
@@ -293,16 +365,16 @@ public class TelephonyManager {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getForbiddenPlmns()");
     }
     public String getGroupIdLevel1() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getGroupIdLevel1()");
+        return deviceIdentifier("getGroupIdLevel1");
     }
     public String getIccAuthentication(int p0, int p1, String p2) {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getIccAuthentication(int,int,java.lang.String)");
     }
     public String getImei() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getImei()");
+        return deviceIdentifier("getImei");
     }
     public String getImei(int p0) {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getImei(int)");
+        return deviceIdentifier("getImei");
     }
     @Deprecated public String getLine1Number() {
         return null;
@@ -320,10 +392,10 @@ public class TelephonyManager {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getMaximumCallComposerPictureSize()");
     }
     @Deprecated public String getMeid() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getMeid()");
+        return deviceIdentifier("getMeid");
     }
     @Deprecated public String getMeid(int p0) {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getMeid(int)");
+        return deviceIdentifier("getMeid");
     }
     public String getMmsUAProfUrl() {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getMmsUAProfUrl()");
@@ -332,7 +404,7 @@ public class TelephonyManager {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getMmsUserAgent()");
     }
     public String getNai() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getNai()");
+        return deviceIdentifier("getNai");
     }
     public String getNetworkCountryIso() {
         return java.util.Locale.getDefault().getCountry().toLowerCase(java.util.Locale.ROOT);
@@ -374,19 +446,19 @@ public class TelephonyManager {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getPrimaryImei()");
     }
     public android.telephony.ServiceState getServiceState() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getServiceState()");
+        return null; // no phone for any subscription
     }
     public android.telephony.ServiceState getServiceState(int p0) {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getServiceState(int)");
+        return null;
     }
     public android.telephony.SignalStrength getSignalStrength() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getSignalStrength()");
+        return null; // no radio
     }
     public int getSimCarrierId() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getSimCarrierId()");
+        return UNKNOWN_CARRIER_ID;
     }
     public CharSequence getSimCarrierIdName() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getSimCarrierIdName()");
+        return null;
     }
     public String getSimCountryIso() {
         return "";
@@ -398,13 +470,13 @@ public class TelephonyManager {
         return "";
     }
     public String getSimSerialNumber() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getSimSerialNumber()");
+        return deviceIdentifier("getSimSerialNumber");
     }
     public int getSimSpecificCarrierId() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getSimSpecificCarrierId()");
+        return UNKNOWN_CARRIER_ID;
     }
     public CharSequence getSimSpecificCarrierIdName() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getSimSpecificCarrierIdName()");
+        return null;
     }
     public int getSimState() {
         return SIM_STATE_ABSENT;
@@ -413,7 +485,7 @@ public class TelephonyManager {
         return SIM_STATE_ABSENT;
     }
     public String getSubscriberId() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getSubscriberId()");
+        return deviceIdentifier("getSubscriberId");
     }
     public int getSubscriptionId() {
         return SubscriptionManager.INVALID_SUBSCRIPTION_ID;
@@ -446,13 +518,13 @@ public class TelephonyManager {
         return null;
     }
     public int getVoiceNetworkType() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getVoiceNetworkType()");
+        return NETWORK_TYPE_UNKNOWN;
     }
     public android.net.Uri getVoicemailRingtoneUri(android.telecom.PhoneAccountHandle p0) {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getVoicemailRingtoneUri(android.telecom.PhoneAccountHandle)");
     }
     public boolean hasCarrierPrivileges() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#hasCarrierPrivileges()");
+        return false; // no SIM, no carrier
     }
     public boolean hasIccCard() {
         return false;
@@ -476,10 +548,10 @@ public class TelephonyManager {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#iccTransmitApduLogicalChannel(int,int,int,int,int,int,java.lang.String)");
     }
     public boolean isConcurrentVoiceAndDataSupported() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#isConcurrentVoiceAndDataSupported()");
+        return false;
     }
     public boolean isDataCapable() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#isDataCapable()");
+        return false; // no modem
     }
     public boolean isDataConnectionAllowed() {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#isDataConnectionAllowed()");
@@ -491,16 +563,19 @@ public class TelephonyManager {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#isDataEnabledForReason(int)");
     }
     public boolean isDataRoamingEnabled() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#isDataRoamingEnabled()");
+        return false;
     }
     public boolean isDeviceSmsCapable() {
         return false; // no cellular radio
     }
     public boolean isDeviceVoiceCapable() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#isDeviceVoiceCapable()");
+        return false;
     }
     public boolean isEmergencyNumber(String p0) {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#isEmergencyNumber(java.lang.String)");
+        if (p0 == null) {
+            throw new NullPointerException("number is null");
+        }
+        return false; // no phone: no emergency number list
     }
     public boolean isHearingAidCompatibilitySupported() {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#isHearingAidCompatibilitySupported()");
@@ -539,7 +614,7 @@ public class TelephonyManager {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#isVoicemailVibrationEnabled(android.telecom.PhoneAccountHandle)");
     }
     public boolean isWorldPhone() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#isWorldPhone()");
+        return false;
     }
     @Deprecated public void listen(android.telephony.PhoneStateListener p0, int p1) {
     }
@@ -553,8 +628,9 @@ public class TelephonyManager {
     }
     public void registerTelephonyCallback(int p0, java.util.concurrent.Executor p1, android.telephony.TelephonyCallback p2) {
     }
+    /** Answers at once with no cells, as {@link #getAllCellInfo}: there is no radio. */
     public void requestCellInfoUpdate(java.util.concurrent.Executor p0, android.telephony.TelephonyManager.CellInfoCallback p1) {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#requestCellInfoUpdate(java.util.concurrent.Executor,android.telephony.TelephonyManager.CellInfoCallback)");
+        p0.execute(() -> p1.onCellInfo(java.util.Collections.emptyList()));
     }
     public android.telephony.NetworkScan requestNetworkScan(android.telephony.NetworkScanRequest p0, java.util.concurrent.Executor p1, android.telephony.TelephonyScanManager.NetworkScanCallback p2) {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#requestNetworkScan(android.telephony.NetworkScanRequest,java.util.concurrent.Executor,android.telephony.TelephonyScanManager.NetworkScanCallback)");
@@ -664,7 +740,6 @@ public class TelephonyManager {
         }
         public abstract void onCellInfo(java.util.List<android.telephony.CellInfo> p0);
         public void onError(int p0, Throwable p1) {
-            throw new droiduin.NotImplemented("android.telephony.TelephonyManager.CellInfoCallback#onError(int,java.lang.Throwable)");
         }
     }
     public class ModemErrorException extends android.telephony.TelephonyManager.NetworkSlicingException {
@@ -683,10 +758,8 @@ public class TelephonyManager {
         public UssdResponseCallback() {
         }
         public void onReceiveUssdResponse(android.telephony.TelephonyManager p0, String p1, CharSequence p2) {
-            throw new droiduin.NotImplemented("android.telephony.TelephonyManager.UssdResponseCallback#onReceiveUssdResponse(android.telephony.TelephonyManager,java.lang.String,java.lang.CharSequence)");
         }
         public void onReceiveUssdResponseFailed(android.telephony.TelephonyManager p0, String p1, int p2) {
-            throw new droiduin.NotImplemented("android.telephony.TelephonyManager.UssdResponseCallback#onReceiveUssdResponseFailed(android.telephony.TelephonyManager,java.lang.String,int)");
         }
     }
 }

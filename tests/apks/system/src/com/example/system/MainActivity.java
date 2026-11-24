@@ -1630,6 +1630,80 @@ public class MainActivity extends Activity {
                 + android.telephony.SubscriptionManager.getDefaultDataSubscriptionId()
                 + " from=" + (android.telephony.SubscriptionManager.from(this) == sm)
                 + " dialer=" + tc.getDefaultDialerPackage() + " inCall=" + tc.isInCall());
+        // No modem: identifiers are refused (target 35, no privileged permission), carrier
+        // answers are empty, cell info arrives empty, SMS sending is unsupported.
+        final StringBuilder cells = new StringBuilder();
+        tm.requestCellInfoUpdate(Runnable::run,
+                new android.telephony.TelephonyManager.CellInfoCallback() {
+                    @Override
+                    public void onCellInfo(java.util.List<android.telephony.CellInfo> list) {
+                        cells.append(list.size());
+                    }
+                });
+        String sms;
+        try {
+            android.telephony.SmsManager.getDefault().sendTextMessage("5551234", null, "hi",
+                    null, null);
+            sms = "sent";
+        } catch (UnsupportedOperationException e) {
+            sms = e.getMessage();
+        }
+        String number;
+        try {
+            number = "[" + sm.getPhoneNumber(1) + "]";
+        } catch (SecurityException e) {
+            number = "SecurityException";
+        }
+        Log.d(TAG, "telephony2 deviceId=" + refused(tm::getDeviceId) + " imei="
+                + refused(tm::getImei) + " subscriber=" + refused(tm::getSubscriberId)
+                + " carrier=" + tm.getSimCarrierId() + "," + tm.getSimCarrierIdName()
+                + " signal=" + tm.getSignalStrength() + " service=" + tm.getServiceState()
+                + " cells=" + cells + " activity=" + tm.getDataActivity() + " emergency="
+                + tm.isEmergencyNumber("911") + " privileges=" + tm.hasCarrierPrivileges()
+                + " sms=" + sms + " smsSub=" + android.telephony.SmsManager.getDefault()
+                        .getSubscriptionId()
+                + " number=" + number);
+        Log.d(TAG, "phoneNumbers strip=" + android.telephony.PhoneNumberUtils.stripSeparators(
+                "(650) 253-0000 x1") + " normalize="
+                + android.telephony.PhoneNumberUtils.normalizeNumber("+1 (650) 25-FLOWER")
+                + " us=" + android.telephony.PhoneNumberUtils.formatNumber("6502530000", "US")
+                + " jp=" + android.telephony.PhoneNumberUtils.formatNumber("0312345678", "JP")
+                + " de=" + android.telephony.PhoneNumberUtils.formatNumber("030 1234567", "DE")
+                + " e164=" + android.telephony.PhoneNumberUtils.formatNumberToE164(
+                        "650 253 0000", "US") + ","
+                + android.telephony.PhoneNumberUtils.formatNumberToE164("030 1234567", "DE")
+                + " compare=" + android.telephony.PhoneNumberUtils.compare("650-253-0000",
+                        "+1 650 253 0000") + ","
+                + android.telephony.PhoneNumberUtils.compare("650-253-0000", "650-253-0001")
+                + " nonSeparator=" + android.telephony.PhoneNumberUtils.isNonSeparator('-')
+                + "," + android.telephony.PhoneNumberUtils.isNonSeparator('#')
+                + " network=" + android.telephony.PhoneNumberUtils.extractNetworkPortion(
+                        "+1 650,123;4") + " emergency="
+                + android.telephony.PhoneNumberUtils.isEmergencyNumber("911"));
+        android.graphics.Path pattern = new android.graphics.Path();
+        pattern.moveTo(0, 0);
+        pattern.lineTo(0, 1);
+        pattern.lineTo(1, 1);
+        android.graphics.PathMeasure measure = new android.graphics.PathMeasure(
+                new android.transition.PatternPathMotion(pattern).getPath(10, 10, 110, 10),
+                false);
+        float[] mid = new float[2];
+        measure.getPosTan(measure.getLength() / 2, mid, null);
+        float[] end = new float[2];
+        measure.getPosTan(measure.getLength(), end, null);
+        Log.d(TAG, "pathMotion length=" + Math.round(measure.getLength()) + " mid="
+                + Math.round(mid[0]) + "," + Math.round(mid[1]) + " end=" + Math.round(end[0])
+                + "," + Math.round(end[1]));
+    }
+
+    private static String refused(java.util.concurrent.Callable<String> c) {
+        try {
+            return String.valueOf(c.call());
+        } catch (SecurityException e) {
+            return "SecurityException";
+        } catch (Exception e) {
+            return e.toString();
+        }
     }
 
     // ---- device policy, task description, editor action, title ----

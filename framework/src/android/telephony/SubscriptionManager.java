@@ -112,10 +112,30 @@ public class SubscriptionManager {
         throw new droiduin.NotImplemented("android.telephony.SubscriptionManager#getOpportunisticSubscriptions()");
     }
     public String getPhoneNumber(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.telephony.SubscriptionManager#getPhoneNumber(int,int)");
+        // No subscription has a number. Reading one needs READ_PHONE_NUMBERS or READ_SMS (or
+        // READ_PHONE_STATE before API 30), as AOSP's TelephonyPermissions.checkReadPhoneNumber.
+        android.content.Context app = droiduin.app.Services.application();
+        if (app != null && (granted(app, android.Manifest.permission.READ_PHONE_NUMBERS)
+                || granted(app, android.Manifest.permission.READ_SMS)
+                || (app.getApplicationInfo().targetSdkVersion < 30
+                        && granted(app, android.Manifest.permission.READ_PHONE_STATE)))) {
+            return "";
+        }
+        throw new SecurityException("getPhoneNumber: Neither user " + android.os.Process.myUid()
+                + " nor current process has android.permission.READ_PHONE_NUMBERS.");
     }
     public String getPhoneNumber(int p0) {
-        throw new droiduin.NotImplemented("android.telephony.SubscriptionManager#getPhoneNumber(int)");
+        // No subscription has a number. Reading one needs READ_PHONE_NUMBERS or READ_SMS (or
+        // READ_PHONE_STATE before API 30), as AOSP's TelephonyPermissions.checkReadPhoneNumber.
+        android.content.Context app = droiduin.app.Services.application();
+        if (app != null && (granted(app, android.Manifest.permission.READ_PHONE_NUMBERS)
+                || granted(app, android.Manifest.permission.READ_SMS)
+                || (app.getApplicationInfo().targetSdkVersion < 30
+                        && granted(app, android.Manifest.permission.READ_PHONE_STATE)))) {
+            return "";
+        }
+        throw new SecurityException("getPhoneNumber: Neither user " + android.os.Process.myUid()
+                + " nor current process has android.permission.READ_PHONE_NUMBERS.");
     }
     public static int getSlotIndex(int p0) {
         return INVALID_SIM_SLOT_INDEX;
@@ -198,5 +218,10 @@ public class SubscriptionManager {
         }
         public void onSubscriptionsChanged() {
         }
+    }
+
+    private static boolean granted(android.content.Context app, String permission) {
+        return app.checkSelfPermission(permission)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
     }
 }

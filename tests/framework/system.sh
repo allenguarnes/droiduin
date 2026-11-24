@@ -10,7 +10,9 @@
 # mute, no proximity wake lock, a CallStyle notification's extras, ringtone vibration
 # attributes), PixelCopy of a window
 # not laid out yet, the
-# inert telephony, subscription and telecom services, the inert device policy service,
+# inert telephony, subscription and telecom services (identifiers refused, no cells, SMS
+# unsupported), phone number utilities (AOSP's formatters, no libphonenumber), a
+# PatternPathMotion path, the inert device policy service,
 # TaskDescription, a TextView editor action, the input method service (no input method), input devices (per-device fling limits) and the input service, the Activity title from its label, LruCache, AtomicFile (commit, fail, legacy backup),
 # StrictMode policies (stored only), TextClock formats, a Toolbar and the decor action bar,
 # the display (Context.getDisplay, DisplayManager, window metrics), settings intents (hub
@@ -107,6 +109,9 @@ D/System: audio music=5/15 set=9 clamped=15 focus=1,1,true,1 music=false ringer=
 D/System: call mode=0,3 heard=3 speaker=false,true sco=false,false comm=2,[2],true props=48000,240 effects=false,false,false,0,true,7b491460-8d4d-11e0-bd61-0002a5d5c51b focus=1 mute=true,false devices=2,2 proximity=false,null callState=0 telecom=false style=1,true,Ada,true vibration=33,1,true
 D/System: pixelcopy immutable=IllegalArgumentException unlaid=3,true
 D/System: telephony type=0 sim=1 operator=[] line1=null voice=false sms=false country=true sub=true same=true subs=0,0 defaults=-1,-1,-1,-1 from=true dialer=null inCall=false
+D/System: telephony2 deviceId=SecurityException imei=SecurityException subscriber=SecurityException carrier=-1,null signal=null service=null cells=0 activity=0 emergency=false privileges=false sms=Sms is not supported smsSub=-1 number=SecurityException
+D/System: phoneNumbers strip=65025300001 normalize=+165025356937 us=650-253-0000 jp=03-1234-5678 de=030 1234567 e164=+16502530000,null compare=true,false nonSeparator=false,true network=+1650 emergency=false
+D/System: pathMotion length=141 mid=60,60 end=110,10
 D/System: services2 admin same=true active=false admins=null camera=false encryption=5 owner=false,false quality=0 task L ff112233 ff445566 80000001 2 icon=null old=O translucent=A TaskDescription`s primary color should be opaque editorAction=3 title=System
 D/System: lru keys=[a, d] size=4 created=CX miss=null removed=33 keys=[] evict:b evict:a drop:d evict:cx LruCache[maxSize=1,hits=1,misses=2,hitRate=33%]
 D/System: atomicFile pending=true,false committed=one,false failed=one,false backup=bak base=state.json modified=true true deleted=false missing=FileNotFound
