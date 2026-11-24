@@ -223,6 +223,13 @@ pub(crate) fn library(i: usize) -> Option<&'static Library> {
         .copied()
 }
 
+/// Whether a loaded library's mapping contains `addr`, without blocking: false while a load
+/// holds the registry. For signal handlers ([`shim`]'s JVM signal chaining).
+pub(crate) fn in_library_nonblocking(addr: usize) -> bool {
+    LIBS.try_read()
+        .is_ok_and(|libs| libs.iter().any(|l| l.contains(addr)))
+}
+
 /// The loaded library whose mapping contains `addr`.
 pub(crate) fn library_at(addr: usize) -> Option<&'static Library> {
     loaded(|l| l.contains(addr))

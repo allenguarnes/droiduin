@@ -1,5 +1,11 @@
 package android.os;
 
+/**
+ * Process and runtime figures: the native heap from glibc's malloc, memory from
+ * {@code /proc/self/smaps_rollup}, GC and class counts from the JVM's management beans (under
+ * ART's {@code art.gc.*} stat names). Method tracing, heap dumps and debuggers are not
+ * implemented.
+ */
 public final class Debug {
     public static final int SHOW_CLASSLOADER = 2;
     public static final int SHOW_FULL_DETAIL = 1;
@@ -71,31 +77,64 @@ public final class Debug {
         throw new droiduin.NotImplemented("android.os.Debug#getGlobalGcInvocationCount()");
     }
     public static int getLoadedClassCount() {
-        throw new droiduin.NotImplemented("android.os.Debug#getLoadedClassCount()");
+        return java.lang.management.ManagementFactory.getClassLoadingMXBean()
+                .getLoadedClassCount();
     }
     public static void getMemoryInfo(android.os.Debug.MemoryInfo p0) {
-        throw new droiduin.NotImplemented("android.os.Debug#getMemoryInfo(android.os.Debug.MemoryInfo)");
+        p0.read();
     }
     public static long getNativeHeapAllocatedSize() {
-        throw new droiduin.NotImplemented("android.os.Debug#getNativeHeapAllocatedSize()");
+        return nativeHeap()[1];
     }
     public static long getNativeHeapFreeSize() {
-        throw new droiduin.NotImplemented("android.os.Debug#getNativeHeapFreeSize()");
+        return nativeHeap()[2];
     }
     public static long getNativeHeapSize() {
-        throw new droiduin.NotImplemented("android.os.Debug#getNativeHeapSize()");
+        return nativeHeap()[0];
     }
     public static long getPss() {
-        throw new droiduin.NotImplemented("android.os.Debug#getPss()");
+        return MemoryInfo.rollup().getOrDefault("Pss", 0L);
     }
     public static long getRss() {
-        throw new droiduin.NotImplemented("android.os.Debug#getRss()");
+        return MemoryInfo.rollup().getOrDefault("Rss", 0L);
     }
     public static String getRuntimeStat(String p0) {
-        throw new droiduin.NotImplemented("android.os.Debug#getRuntimeStat(java.lang.String)");
+        return getRuntimeStats().get(p0);
     }
     public static java.util.Map<java.lang.String, java.lang.String> getRuntimeStats() {
-        throw new droiduin.NotImplemented("android.os.Debug#getRuntimeStats()");
+        long count = 0;
+        long time = 0;
+        long blockingCount = 0;
+        long blockingTime = 0;
+        for (java.lang.management.GarbageCollectorMXBean gc
+                : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+            long c = Math.max(gc.getCollectionCount(), 0);
+            long t = Math.max(gc.getCollectionTime(), 0);
+            count += c;
+            time += t;
+            // Collections of the whole heap stop the app, as ART's blocking GCs.
+            if (gc.getName().contains("Old") || gc.getName().contains("MarkSweep")) {
+                blockingCount += c;
+                blockingTime += t;
+            }
+        }
+        long allocated = 0;
+        if (java.lang.management.ManagementFactory.getThreadMXBean()
+                instanceof com.sun.management.ThreadMXBean threads) {
+            allocated = Math.max(threads.getTotalThreadAllocatedBytes(), 0);
+        }
+        Runtime rt = Runtime.getRuntime();
+        java.util.HashMap<String, String> stats = new java.util.HashMap<>();
+        stats.put("art.gc.gc-count", Long.toString(count));
+        stats.put("art.gc.gc-time", Long.toString(time));
+        stats.put("art.gc.bytes-allocated", Long.toString(allocated));
+        stats.put("art.gc.bytes-freed",
+                Long.toString(Math.max(allocated - (rt.totalMemory() - rt.freeMemory()), 0)));
+        stats.put("art.gc.blocking-gc-count", Long.toString(blockingCount));
+        stats.put("art.gc.blocking-gc-time", Long.toString(blockingTime));
+        stats.put("art.gc.gc-count-rate-histogram", "");
+        stats.put("art.gc.blocking-gc-count-rate-histogram", "");
+        return stats;
     }
     @Deprecated public static int getThreadAllocCount() {
         throw new droiduin.NotImplemented("android.os.Debug#getThreadAllocCount()");
@@ -206,7 +245,9 @@ public final class Debug {
         throw new droiduin.NotImplemented("android.os.Debug#stopNativeTracing()");
     }
     public static long threadCpuTimeNanos() {
-        throw new droiduin.NotImplemented("android.os.Debug#threadCpuTimeNanos()");
+        java.lang.management.ThreadMXBean threads =
+                java.lang.management.ManagementFactory.getThreadMXBean();
+        return threads.isCurrentThreadCpuTimeSupported() ? threads.getCurrentThreadCpuTime() : -1;
     }
     public static void waitForDebugger() {
         throw new droiduin.NotImplemented("android.os.Debug#waitForDebugger()");
@@ -214,6 +255,15 @@ public final class Debug {
     public static boolean waitingForDebugger() {
         return false;
     }
+    /** The native heap's size, allocated and free bytes (glibc's malloc). */
+    static long[] nativeHeap() {
+        long[] out = new long[3];
+        nNativeHeap(out);
+        return out;
+    }
+
+    private static native void nNativeHeap(long[] out);
+
     @Deprecated public static class InstructionCount {
         @Deprecated public InstructionCount() {
             throw new droiduin.NotImplemented("android.os.Debug.InstructionCount#<init>()");
@@ -243,40 +293,126 @@ public final class Debug {
         public int otherPss;
         public int otherSharedDirty;
         public MemoryInfo() {
-            throw new droiduin.NotImplemented("android.os.Debug.MemoryInfo#<init>()");
         }
         public int describeContents() {
-            throw new droiduin.NotImplemented("android.os.Debug.MemoryInfo#describeContents()");
+            return 0;
         }
         public String getMemoryStat(String p0) {
-            throw new droiduin.NotImplemented("android.os.Debug.MemoryInfo#getMemoryStat(java.lang.String)");
+            return getMemoryStats().get(p0);
         }
         public java.util.Map<java.lang.String, java.lang.String> getMemoryStats() {
-            throw new droiduin.NotImplemented("android.os.Debug.MemoryInfo#getMemoryStats()");
+            java.util.HashMap<String, String> stats = new java.util.HashMap<>();
+            stats.put("summary.java-heap", Integer.toString(dalvikPrivateDirty));
+            stats.put("summary.native-heap", Integer.toString(nativePrivateDirty));
+            stats.put("summary.code", "0");
+            stats.put("summary.stack", "0");
+            stats.put("summary.graphics", "0");
+            stats.put("summary.private-other",
+                    Integer.toString(otherPrivateDirty + privateClean));
+            stats.put("summary.system", Integer.toString(Math.max(
+                    getTotalPss() - getTotalPrivateDirty() - privateClean, 0)));
+            stats.put("summary.total-pss", Integer.toString(getTotalPss()));
+            stats.put("summary.total-swap", Integer.toString(swap));
+            return stats;
         }
         public int getTotalPrivateClean() {
-            throw new droiduin.NotImplemented("android.os.Debug.MemoryInfo#getTotalPrivateClean()");
+            return privateClean;
         }
         public int getTotalPrivateDirty() {
-            throw new droiduin.NotImplemented("android.os.Debug.MemoryInfo#getTotalPrivateDirty()");
+            return dalvikPrivateDirty + nativePrivateDirty + otherPrivateDirty;
         }
         public int getTotalPss() {
-            throw new droiduin.NotImplemented("android.os.Debug.MemoryInfo#getTotalPss()");
+            return dalvikPss + nativePss + otherPss;
         }
         public int getTotalSharedClean() {
-            throw new droiduin.NotImplemented("android.os.Debug.MemoryInfo#getTotalSharedClean()");
+            return sharedClean;
         }
         public int getTotalSharedDirty() {
-            throw new droiduin.NotImplemented("android.os.Debug.MemoryInfo#getTotalSharedDirty()");
+            return dalvikSharedDirty + nativeSharedDirty + otherSharedDirty;
         }
         public int getTotalSwappablePss() {
-            throw new droiduin.NotImplemented("android.os.Debug.MemoryInfo#getTotalSwappablePss()");
+            return swapPss;
         }
         public void readFromParcel(android.os.Parcel p0) {
-            throw new droiduin.NotImplemented("android.os.Debug.MemoryInfo#readFromParcel(android.os.Parcel)");
+            int[] v = new int[13];
+            for (int i = 0; i < v.length; i++) {
+                v[i] = p0.readInt();
+            }
+            set(v);
         }
         public void writeToParcel(android.os.Parcel p0, int p1) {
-            throw new droiduin.NotImplemented("android.os.Debug.MemoryInfo#writeToParcel(android.os.Parcel,int)");
+            for (int v : values()) {
+                p0.writeInt(v);
+            }
+        }
+
+        private int privateClean;
+        private int sharedClean;
+        private int swap;
+        private int swapPss;
+
+        private int[] values() {
+            return new int[] {dalvikPss, dalvikPrivateDirty, dalvikSharedDirty, nativePss,
+                nativePrivateDirty, nativeSharedDirty, otherPss, otherPrivateDirty,
+                otherSharedDirty, privateClean, sharedClean, swap, swapPss};
+        }
+
+        private void set(int[] v) {
+            dalvikPss = v[0];
+            dalvikPrivateDirty = v[1];
+            dalvikSharedDirty = v[2];
+            nativePss = v[3];
+            nativePrivateDirty = v[4];
+            nativeSharedDirty = v[5];
+            otherPss = v[6];
+            otherPrivateDirty = v[7];
+            otherSharedDirty = v[8];
+            privateClean = v[9];
+            sharedClean = v[10];
+            swap = v[11];
+            swapPss = v[12];
+        }
+
+        /**
+         * Fills this from the process's {@code /proc/self/smaps_rollup}: the Java heap in use
+         * counts as the Dalvik heap, malloc's bytes in use as the native heap, both private
+         * dirty; everything else is "other".
+         */
+        void read() {
+            java.util.Map<String, Long> r = rollup();
+            Runtime rt = Runtime.getRuntime();
+            int dalvik = (int) ((rt.totalMemory() - rt.freeMemory()) / 1024);
+            int nativeHeap = (int) (nativeHeap()[1] / 1024);
+            int pss = (int) (long) r.getOrDefault("Pss", 0L);
+            int privateDirty = (int) (long) r.getOrDefault("Private_Dirty", 0L);
+            dalvikPss = dalvikPrivateDirty = Math.min(dalvik, privateDirty);
+            nativePss = nativePrivateDirty = Math.min(nativeHeap, privateDirty - dalvikPss);
+            dalvikSharedDirty = nativeSharedDirty = 0;
+            otherPss = Math.max(pss - dalvikPss - nativePss, 0);
+            otherPrivateDirty = Math.max(privateDirty - dalvikPss - nativePss, 0);
+            otherSharedDirty = (int) (long) r.getOrDefault("Shared_Dirty", 0L);
+            privateClean = (int) (long) r.getOrDefault("Private_Clean", 0L);
+            sharedClean = (int) (long) r.getOrDefault("Shared_Clean", 0L);
+            swap = (int) (long) r.getOrDefault("Swap", 0L);
+            swapPss = (int) (long) r.getOrDefault("SwapPss", 0L);
+        }
+
+        /** {@code /proc/self/smaps_rollup}'s fields in kB; empty when unreadable. */
+        static java.util.Map<String, Long> rollup() {
+            java.util.HashMap<String, Long> out = new java.util.HashMap<>();
+            try {
+                for (String line : java.nio.file.Files.readAllLines(
+                        java.nio.file.Path.of("/proc/self/smaps_rollup"))) {
+                    int colon = line.indexOf(':');
+                    if (colon > 0 && line.endsWith(" kB")) {
+                        out.put(line.substring(0, colon), Long.parseLong(
+                                line.substring(colon + 1, line.length() - 3).trim()));
+                    }
+                }
+            } catch (java.io.IOException | NumberFormatException e) {
+                // Unreadable: no figures.
+            }
+            return out;
         }
     }
 }

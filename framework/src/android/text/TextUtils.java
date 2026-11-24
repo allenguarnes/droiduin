@@ -848,24 +848,38 @@ public class TextUtils {
     public static interface EllipsizeCallback {
         public void ellipsized(int p0, int p1);
     }
+    /** As AOSP's: splits on one delimiter; an empty trailing piece is dropped. */
     public static class SimpleStringSplitter implements java.util.Iterator<java.lang.String>, android.text.TextUtils.StringSplitter {
+        private final char mDelimiter;
+        private String mString;
+        private int mPosition;
+        private int mLength;
+
         public SimpleStringSplitter(char p0) {
-            throw new droiduin.NotImplemented("android.text.TextUtils.SimpleStringSplitter#<init>(char)");
+            mDelimiter = p0;
         }
         public boolean hasNext() {
-            throw new droiduin.NotImplemented("android.text.TextUtils.SimpleStringSplitter#hasNext()");
+            return mPosition < mLength;
         }
         public java.util.Iterator<java.lang.String> iterator() {
-            throw new droiduin.NotImplemented("android.text.TextUtils.SimpleStringSplitter#iterator()");
+            return this;
         }
         public String next() {
-            throw new droiduin.NotImplemented("android.text.TextUtils.SimpleStringSplitter#next()");
+            int end = mString.indexOf(mDelimiter, mPosition);
+            if (end == -1) {
+                end = mLength;
+            }
+            String next = mString.substring(mPosition, end);
+            mPosition = end + 1; // past the delimiter
+            return next;
         }
         public void remove() {
-            throw new droiduin.NotImplemented("android.text.TextUtils.SimpleStringSplitter#remove()");
+            throw new UnsupportedOperationException();
         }
         public void setString(String p0) {
-            throw new droiduin.NotImplemented("android.text.TextUtils.SimpleStringSplitter#setString(java.lang.String)");
+            mString = p0;
+            mPosition = 0;
+            mLength = p0.length();
         }
     }
     public static interface StringSplitter extends java.lang.Iterable<java.lang.String> {

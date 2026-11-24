@@ -74,6 +74,12 @@ public class ApplicationInfo extends android.content.pm.PackageItemInfo implemen
     public String manageSpaceActivityName;
     public int minSdkVersion;
     public String nativeLibraryDir;
+    /**
+     * AOSP's hidden field: the ABI the package's native libraries were installed for (null
+     * without native code). SoLoader reads it by reflection.
+     */
+    @droiduin.Internal
+    public String primaryCpuAbi;
     public String permission;
     public String processName;
     public String publicSourceDir;
@@ -109,6 +115,7 @@ public class ApplicationInfo extends android.content.pm.PackageItemInfo implemen
         manageSpaceActivityName = p0.manageSpaceActivityName;
         minSdkVersion = p0.minSdkVersion;
         nativeLibraryDir = p0.nativeLibraryDir;
+        primaryCpuAbi = p0.primaryCpuAbi;
         permission = p0.permission;
         processName = p0.processName;
         publicSourceDir = p0.publicSourceDir;

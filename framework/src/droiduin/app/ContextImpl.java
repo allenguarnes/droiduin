@@ -798,6 +798,8 @@ public final class ContextImpl extends Context {
                 c -> android.hardware.input.InputManager.get());
         service(SEARCH_SERVICE, android.app.SearchManager.class, false,
                 c -> android.app.SearchManager.get());
+        service(KEYGUARD_SERVICE, android.app.KeyguardManager.class, false,
+                c -> android.app.KeyguardManager.get());
         service(DOMAIN_VERIFICATION_SERVICE,
                 android.content.pm.verify.domain.DomainVerificationManager.class, false,
                 c -> android.content.pm.verify.domain.DomainVerificationManager.create(

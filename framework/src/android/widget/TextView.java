@@ -1974,10 +1974,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getFocusedSearchResultIndex()");
     }
     public String getFontFeatureSettings() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getFontFeatureSettings()");
+        return paint().getFontFeatureSettings();
     }
     public String getFontVariationSettings() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getFontVariationSettings()");
+        return paint().getFontVariationSettings();
     }
     public boolean getFreezesText() {
         return mFreezesText;
@@ -2602,10 +2602,24 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setFocusedSearchResultIndex(int)");
     }
     public void setFontFeatureSettings(String p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setFontFeatureSettings(java.lang.String)");
+        // As AOSP: straight on the paint, then a new layout.
+        TextPaint paint = paint();
+        if (!java.util.Objects.equals(p0, paint.getFontFeatureSettings())) {
+            paint.setFontFeatureSettings(p0);
+            textChanged();
+        }
     }
     public boolean setFontVariationSettings(String p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setFontVariationSettings(java.lang.String)");
+        TextPaint paint = paint();
+        final String old = paint.getFontVariationSettings();
+        if (java.util.Objects.equals(p0, old)) {
+            return true;
+        }
+        final boolean valid = paint.setFontVariationSettings(p0);
+        if (valid && !java.util.Objects.equals(old, paint.getFontVariationSettings())) {
+            textChanged();
+        }
+        return valid;
     }
     protected boolean setFrame(int p0, int p1, int p2, int p3) {
         throw new droiduin.NotImplemented("android.widget.TextView#setFrame(int,int,int,int)");

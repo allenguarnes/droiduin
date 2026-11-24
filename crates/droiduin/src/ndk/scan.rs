@@ -3,7 +3,9 @@
 //! binds it: the library's local group (its `DT_NEEDED` tree, breadth-first), where bionic
 //! system libraries answer through the shim. Run with
 //! `cargo test -p droiduin ndk::scan -- --ignored --nocapture`; it reads the APKs cached in
-//! `target/apks/compat/` and extracts their libraries under `target/ndk-scan/`.
+//! `target/apks/compat/` and extracts their libraries under `target/ndk-scan/`. With
+//! `DROIDUIN_SCAN_DIR=<dir>`, `dir_imports_resolve` scans the libraries in that directory
+//! instead (an app's unpacked libraries, such as SoLoader's `lib-compressed`).
 
 use std::{
     collections::BTreeMap,
@@ -118,4 +120,16 @@ fn compat_apk_imports_resolve() {
         }
     }
     println!("total: {total} unresolved");
+}
+
+#[test]
+#[ignore = "scans $DROIDUIN_SCAN_DIR; run on demand"]
+fn dir_imports_resolve() {
+    let dir = PathBuf::from(std::env::var("DROIDUIN_SCAN_DIR").expect("set DROIDUIN_SCAN_DIR"));
+    let per_lib = unresolved(&dir);
+    for (lib, names) in per_lib.iter().filter(|(_, v)| !v.is_empty()) {
+        println!("  {lib}: {}", names.join(" "));
+    }
+    let n: usize = per_lib.values().map(Vec::len).sum();
+    println!("total: {n} unresolved in {} libraries", per_lib.len());
 }

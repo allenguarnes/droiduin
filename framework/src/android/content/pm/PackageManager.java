@@ -301,7 +301,7 @@ public abstract class PackageManager {
         return getInstalledApplications((int) p0.getValue());
     }
     public java.util.List<android.content.pm.ModuleInfo> getInstalledModules(int p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getInstalledModules(int)");
+        return new java.util.ArrayList<>(); // no mainline modules: the system is not Android
     }
     public abstract java.util.List<android.content.pm.PackageInfo> getInstalledPackages(int p0);
     public java.util.List<android.content.pm.PackageInfo> getInstalledPackages(android.content.pm.PackageManager.PackageInfoFlags p0) {
@@ -427,7 +427,7 @@ public abstract class PackageManager {
         throw new droiduin.NotImplemented("android.content.pm.PackageManager#isDefaultApplicationIcon(android.graphics.drawable.Drawable)");
     }
     public boolean isDeviceUpgrading() {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#isDeviceUpgrading()");
+        return false; // no OTA boots here
     }
     public abstract boolean isInstantApp();
     public abstract boolean isInstantApp(String p0);

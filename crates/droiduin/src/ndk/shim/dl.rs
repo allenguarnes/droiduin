@@ -67,6 +67,15 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"dlerror" => b_dlerror as *const () as usize,
         b"dlclose" => b_dlclose as *const () as usize,
         b"dl_iterate_phdr" => b_dl_iterate_phdr as *const () as usize,
+        // The linker's own entry points behind libdl, which take the caller's address
+        // (namespace selection on Android, ignored here); Meta's loaders call them directly.
+        b"__loader_dlopen" => b_dlopen as *const () as usize,
+        b"__loader_android_dlopen_ext" => b_android_dlopen_ext as *const () as usize,
+        b"__loader_dlsym" | b"__loader_dlvsym" => b_dlsym as *const () as usize,
+        b"__loader_dladdr" => b_dladdr as *const () as usize,
+        b"__loader_dlerror" => b_dlerror as *const () as usize,
+        b"__loader_dlclose" => b_dlclose as *const () as usize,
+        b"__loader_dl_iterate_phdr" => b_dl_iterate_phdr as *const () as usize,
         _ => return None,
     })
 }

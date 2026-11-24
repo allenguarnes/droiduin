@@ -9,7 +9,7 @@ use std::ptr;
 use std::sync::Arc;
 
 use apk::{Event, Value, XmlParser};
-use jni::objects::{JClass, JString};
+use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jint, jlong, jstring};
 use jni::{JNIEnv, NativeMethod};
 
@@ -124,6 +124,7 @@ pub(crate) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nativeGetStyleAttribute", "(J)I", get_style_attribute),
             m!("nativeGetSourceResId", "(J)I", get_source_res_id),
             m!("nativeGetString", "(JI)Ljava/lang/String;", get_string),
+            m!("nativeCreateParseState", "([B)J", create),
         ],
     )
 }
@@ -139,6 +140,24 @@ fn with<R>(h: jlong, none: R, f: impl FnOnce(&XmlState) -> R) -> R {
 
 fn index(i: Option<u32>) -> jint {
     i.map_or(-1, |i| i as jint)
+}
+
+/// A parse state over a copy of `data` (an `XmlBlock` built from bytes), or 0 with
+/// `IllegalArgumentException` thrown when it isn't compiled XML.
+extern "system" fn create(mut env: JNIEnv, _: JClass, data: JByteArray) -> jlong {
+    let Ok(bytes) = env.convert_byte_array(&data) else {
+        return 0;
+    };
+    match XmlState::new(bytes.into(), 0) {
+        Ok(s) => Box::into_raw(Box::new(s)) as jlong,
+        Err(e) => {
+            let _ = env.throw_new(
+                "java/lang/IllegalArgumentException",
+                format!("not compiled XML: {e}"),
+            );
+            0
+        }
+    }
 }
 
 extern "system" fn destroy(_: JNIEnv, _: JClass, h: jlong) {

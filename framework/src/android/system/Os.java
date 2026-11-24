@@ -6,15 +6,14 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 
 /**
- * Linux system calls, through the JDK's file system and process APIs; natives only for what
- * the JDK cannot do ({@link #socketpair}).
+ * Linux system calls. Calls on descriptors, file metadata, memory maps and the process go
+ * straight to libc through natives that throw {@link ErrnoException} as Android's libcore does;
+ * the other path calls go through the JDK's file system API.
  * Android paths ({@code /data}, {@code /storage/emulated/0}) are the prefix's directories
  * ({@code Environment.hostPath}). Files owned by the host user report the app's uid and gid,
- * as an app's own files do on Android; {@code st_blksize} is 4096 and {@code st_blocks} is
- * rounded up from the size (the JDK gives neither). The environment is the process's with
+ * as an app's own files do on Android. The environment is the process's with
  * {@link #setenv}/{@link #unsetenv} applied on top; native code does not see those changes.
- * Descriptor calls other than {@link #close} and {@link #lseek}, sockets other than
- * {@link #socketpair}, memory maps and process control are not implemented.
+ * Sockets other than {@link #socketpair}, polling and exec are not implemented.
  */
 public final class Os {
     private static final int PAGE_SIZE = 4096;
@@ -85,7 +84,7 @@ public final class Os {
         }
     }
     public static void chown(String p0, int p1, int p2) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#chown(java.lang.String,int,int)");
+        nChown(path(p0).toString(), p1, p2, true);
     }
     public static void close(java.io.FileDescriptor p0) throws android.system.ErrnoException {
         if (!p0.valid()) {
@@ -105,10 +104,13 @@ public final class Os {
         throw new droiduin.NotImplemented("android.system.Os#connect(java.io.FileDescriptor,java.net.SocketAddress)");
     }
     public static java.io.FileDescriptor dup(java.io.FileDescriptor p0) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#dup(java.io.FileDescriptor)");
+        return nDup(p0, -1);
     }
     public static java.io.FileDescriptor dup2(java.io.FileDescriptor p0, int p1) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#dup2(java.io.FileDescriptor,int)");
+        if (p1 < 0) {
+            throw new ErrnoException("dup2", OsConstants.EBADF);
+        }
+        return nDup(p0, p1);
     }
     public static String[] environ() {
         java.util.Map<String, String> env = environment();
@@ -126,28 +128,32 @@ public final class Os {
         throw new droiduin.NotImplemented("android.system.Os#execve(java.lang.String,java.lang.String[],java.lang.String[])");
     }
     public static void fchmod(java.io.FileDescriptor p0, int p1) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#fchmod(java.io.FileDescriptor,int)");
+        nFchmod(p0, p1);
     }
     public static void fchown(java.io.FileDescriptor p0, int p1, int p2) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#fchown(java.io.FileDescriptor,int,int)");
+        nFchown(p0, p1, p2);
     }
     public static int fcntlInt(java.io.FileDescriptor p0, int p1, int p2) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#fcntlInt(java.io.FileDescriptor,int,int)");
+        return nFcntl(p0, p1, p2);
     }
     public static void fdatasync(java.io.FileDescriptor p0) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#fdatasync(java.io.FileDescriptor)");
+        nFsync(p0, true);
     }
     public static android.system.StructStat fstat(java.io.FileDescriptor p0) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#fstat(java.io.FileDescriptor)");
+        long[] st = new long[16];
+        nFstat(p0, st);
+        return structStat(st);
     }
     public static android.system.StructStatVfs fstatvfs(java.io.FileDescriptor p0) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#fstatvfs(java.io.FileDescriptor)");
+        long[] st = new long[11];
+        nStatvfs(null, p0, st);
+        return structStatVfs(st);
     }
     public static void fsync(java.io.FileDescriptor p0) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#fsync(java.io.FileDescriptor)");
+        nFsync(p0, false);
     }
     public static void ftruncate(java.io.FileDescriptor p0, long p1) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#ftruncate(java.io.FileDescriptor,long)");
+        nFtruncate(p0, p1);
     }
     public static String gai_strerror(int p0) {
         String name = OsConstants.gaiName(p0);
@@ -199,13 +205,13 @@ public final class Os {
         throw new droiduin.NotImplemented("android.system.Os#inet_pton(int,java.lang.String)");
     }
     public static boolean isatty(java.io.FileDescriptor p0) {
-        throw new droiduin.NotImplemented("android.system.Os#isatty(java.io.FileDescriptor)");
+        return nIsatty(p0);
     }
     public static void kill(int p0, int p1) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#kill(int,int)");
+        nKill(p0, p1);
     }
     public static void lchown(String p0, int p1, int p2) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#lchown(java.lang.String,int,int)");
+        nChown(path(p0).toString(), p1, p2, false);
     }
     public static void link(String p0, String p1) throws android.system.ErrnoException {
         try {
@@ -221,29 +227,13 @@ public final class Os {
         throw new droiduin.NotImplemented("android.system.Os#listxattr(java.lang.String)");
     }
     public static long lseek(java.io.FileDescriptor p0, long p1, int p2) throws android.system.ErrnoException {
-        if (!p0.valid()) {
-            throw new ErrnoException("lseek", OsConstants.EBADF);
-        }
-        try {
-            // The JDK's channel seeks the shared descriptor; dropping it leaves the descriptor open.
-            java.nio.channels.FileChannel channel = new java.io.FileInputStream(p0).getChannel();
-            long base = p2 == OsConstants.SEEK_SET ? 0
-                    : p2 == OsConstants.SEEK_CUR ? channel.position()
-                    : p2 == OsConstants.SEEK_END ? channel.size() : -1;
-            if (base < 0 || base + p1 < 0) {
-                throw new ErrnoException("lseek", OsConstants.EINVAL);
-            }
-            channel.position(base + p1);
-            return base + p1;
-        } catch (IOException e) {
-            throw errno("lseek", e);
-        }
+        return nLseek(p0, p1, p2);
     }
     public static android.system.StructStat lstat(String p0) throws android.system.ErrnoException {
-        return stat("lstat", p0, LinkOption.NOFOLLOW_LINKS);
+        return stat(p0, false);
     }
     public static java.io.FileDescriptor memfd_create(String p0, int p1) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#memfd_create(java.lang.String,int)");
+        return nMemfdCreate(p0, p1);
     }
     public static void mincore(long p0, long p1, byte[] p2) throws android.system.ErrnoException {
         throw new droiduin.NotImplemented("android.system.Os#mincore(long,long,byte[])");
@@ -260,52 +250,55 @@ public final class Os {
         throw new droiduin.NotImplemented("android.system.Os#mkfifo(java.lang.String,int)");
     }
     public static void mlock(long p0, long p1) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#mlock(long,long)");
+        nMemory(MLOCK, p0, p1, 0);
     }
     public static long mmap(long p0, long p1, int p2, int p3, java.io.FileDescriptor p4, long p5) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#mmap(long,long,int,int,java.io.FileDescriptor,long)");
+        return nMmap(p0, p1, p2, p3, p4, p5);
     }
     public static void msync(long p0, long p1, int p2) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#msync(long,long,int)");
+        nMemory(MSYNC, p0, p1, p2);
     }
     public static void munlock(long p0, long p1) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#munlock(long,long)");
+        nMemory(MUNLOCK, p0, p1, 0);
     }
     public static void munmap(long p0, long p1) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#munmap(long,long)");
+        nMemory(MUNMAP, p0, p1, 0);
     }
     public static java.io.FileDescriptor open(String p0, int p1, int p2) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#open(java.lang.String,int,int)");
+        return nOpen(path(p0).toString(), p1, p2);
     }
     public static java.io.FileDescriptor[] pipe() throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#pipe()");
+        java.io.FileDescriptor read = new java.io.FileDescriptor();
+        java.io.FileDescriptor write = new java.io.FileDescriptor();
+        nPipe(read, write);
+        return new java.io.FileDescriptor[] {read, write};
     }
     public static int poll(android.system.StructPollfd[] p0, int p1) throws android.system.ErrnoException {
         throw new droiduin.NotImplemented("android.system.Os#poll(android.system.StructPollfd[],int)");
     }
     public static void posix_fallocate(java.io.FileDescriptor p0, long p1, long p2) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#posix_fallocate(java.io.FileDescriptor,long,long)");
+        nPosixFallocate(p0, p1, p2);
     }
     public static int prctl(int p0, long p1, long p2, long p3, long p4) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#prctl(int,long,long,long,long)");
+        return nPrctl(p0, p1, p2, p3, p4);
     }
     public static int pread(java.io.FileDescriptor p0, java.nio.ByteBuffer p1, long p2) throws android.system.ErrnoException, java.io.InterruptedIOException {
-        throw new droiduin.NotImplemented("android.system.Os#pread(java.io.FileDescriptor,java.nio.ByteBuffer,long)");
+        return io(PREAD, p0, p1, p2);
     }
     public static int pread(java.io.FileDescriptor p0, byte[] p1, int p2, int p3, long p4) throws android.system.ErrnoException, java.io.InterruptedIOException {
-        throw new droiduin.NotImplemented("android.system.Os#pread(java.io.FileDescriptor,byte[],int,int,long)");
+        return io(PREAD, p0, p1, p2, p3, p4);
     }
     public static int pwrite(java.io.FileDescriptor p0, java.nio.ByteBuffer p1, long p2) throws android.system.ErrnoException, java.io.InterruptedIOException {
-        throw new droiduin.NotImplemented("android.system.Os#pwrite(java.io.FileDescriptor,java.nio.ByteBuffer,long)");
+        return io(PWRITE, p0, p1, p2);
     }
     public static int pwrite(java.io.FileDescriptor p0, byte[] p1, int p2, int p3, long p4) throws android.system.ErrnoException, java.io.InterruptedIOException {
-        throw new droiduin.NotImplemented("android.system.Os#pwrite(java.io.FileDescriptor,byte[],int,int,long)");
+        return io(PWRITE, p0, p1, p2, p3, p4);
     }
     public static int read(java.io.FileDescriptor p0, java.nio.ByteBuffer p1) throws android.system.ErrnoException, java.io.InterruptedIOException {
-        throw new droiduin.NotImplemented("android.system.Os#read(java.io.FileDescriptor,java.nio.ByteBuffer)");
+        return io(READ, p0, p1, 0);
     }
     public static int read(java.io.FileDescriptor p0, byte[] p1, int p2, int p3) throws android.system.ErrnoException, java.io.InterruptedIOException {
-        throw new droiduin.NotImplemented("android.system.Os#read(java.io.FileDescriptor,byte[],int,int)");
+        return io(READ, p0, p1, p2, p3, 0);
     }
     public static String readlink(String p0) throws android.system.ErrnoException {
         try {
@@ -345,7 +338,12 @@ public final class Os {
         }
     }
     public static long sendfile(java.io.FileDescriptor p0, java.io.FileDescriptor p1, android.system.Int64Ref p2, long p3) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#sendfile(java.io.FileDescriptor,java.io.FileDescriptor,android.system.Int64Ref,long)");
+        long[] offset = p2 != null ? new long[] {p2.value} : null;
+        long sent = nSendfile(p0, p1, offset, p3);
+        if (p2 != null) {
+            p2.value = offset[0];
+        }
+        return sent;
     }
     public static int sendmsg(java.io.FileDescriptor p0, android.system.StructMsghdr p1, int p2) throws android.system.ErrnoException, java.net.SocketException {
         throw new droiduin.NotImplemented("android.system.Os#sendmsg(java.io.FileDescriptor,android.system.StructMsghdr,int)");
@@ -399,31 +397,18 @@ public final class Os {
     public static java.io.FileDescriptor socket(int p0, int p1, int p2) throws android.system.ErrnoException {
         throw new droiduin.NotImplemented("android.system.Os#socket(int,int,int)");
     }
-    /** socketpair(2), natively: the JDK makes no socket pairs. */
     public static void socketpair(int p0, int p1, int p2, java.io.FileDescriptor p3, java.io.FileDescriptor p4) throws android.system.ErrnoException {
         java.util.Objects.requireNonNull(p3, "fd1");
         java.util.Objects.requireNonNull(p4, "fd2");
-        final int errno = nSocketpair(p0, p1, p2, p3, p4);
-        if (errno != 0) {
-            throw new ErrnoException("socketpair", errno);
-        }
+        nSocketpair(p0, p1, p2, p3, p4);
     }
-
-    private static native int nSocketpair(int domain, int type, int protocol,
-            java.io.FileDescriptor fd1, java.io.FileDescriptor fd2);
     public static android.system.StructStat stat(String p0) throws android.system.ErrnoException {
-        return stat("stat", p0);
+        return stat(p0, true);
     }
     public static android.system.StructStatVfs statvfs(String p0) throws android.system.ErrnoException {
-        try {
-            java.nio.file.FileStore store = Files.getFileStore(path(p0));
-            long size = Math.max(store.getBlockSize(), 1);
-            return new StructStatVfs(size, size, store.getTotalSpace() / size,
-                    store.getUnallocatedSpace() / size, store.getUsableSpace() / size, 0, 0, 0, 0,
-                    store.isReadOnly() ? OsConstants.ST_RDONLY : 0, 255);
-        } catch (IOException e) {
-            throw errno("statvfs", e);
-        }
+        long[] st = new long[11];
+        nStatvfs(path(p0).toString(), null, st);
+        return structStatVfs(st);
     }
     public static String strerror(int p0) {
         String message = p0 >= 0 && p0 < MESSAGES.length ? MESSAGES[p0] : null;
@@ -459,7 +444,7 @@ public final class Os {
         throw new droiduin.NotImplemented("android.system.Os#tcsendbreak(java.io.FileDescriptor,int)");
     }
     public static int umask(int p0) {
-        throw new droiduin.NotImplemented("android.system.Os#umask(int)");
+        return nUmask(p0);
     }
     public static android.system.StructUtsname uname() {
         return new StructUtsname("Linux", "localhost", proc("/proc/sys/kernel/osrelease"),
@@ -474,10 +459,10 @@ public final class Os {
         }
     }
     public static int write(java.io.FileDescriptor p0, java.nio.ByteBuffer p1) throws android.system.ErrnoException, java.io.InterruptedIOException {
-        throw new droiduin.NotImplemented("android.system.Os#write(java.io.FileDescriptor,java.nio.ByteBuffer)");
+        return io(WRITE, p0, p1, 0);
     }
     public static int write(java.io.FileDescriptor p0, byte[] p1, int p2, int p3) throws android.system.ErrnoException, java.io.InterruptedIOException {
-        throw new droiduin.NotImplemented("android.system.Os#write(java.io.FileDescriptor,byte[],int,int)");
+        return io(WRITE, p0, p1, p2, p3, 0);
     }
     public static int writev(java.io.FileDescriptor p0, Object[] p1, int[] p2, int[] p3) throws android.system.ErrnoException, java.io.InterruptedIOException {
         throw new droiduin.NotImplemented("android.system.Os#writev(java.io.FileDescriptor,java.lang.Object[],int[],int[])");
@@ -542,23 +527,120 @@ public final class Os {
         return new ErrnoException(function, errno, e);
     }
 
-    private static StructStat stat(String function, String path, LinkOption... options)
-            throws ErrnoException {
-        try {
-            java.util.Map<String, Object> a = Files.readAttributes(path(path),
-                    "unix:dev,ino,mode,nlink,uid,gid,rdev,size,lastAccessTime,"
-                            + "lastModifiedTime,ctime", options);
-            long size = (Long) a.get("size");
-            return new StructStat((Long) a.get("dev"), (Long) a.get("ino"),
-                    (Integer) a.get("mode"), (Integer) a.get("nlink"),
-                    appId((Integer) a.get("uid"), true), appId((Integer) a.get("gid"), false),
-                    (Long) a.get("rdev"), size,
-                    timespec(a.get("lastAccessTime")), timespec(a.get("lastModifiedTime")),
-                    timespec(a.get("ctime")), PAGE_SIZE, (size + PAGE_SIZE - 1) / PAGE_SIZE * 8);
-        } catch (IOException e) {
-            throw errno(function, e);
-        }
+    /** stat(2), or lstat(2) unless {@code follow}. */
+    private static StructStat stat(String path, boolean follow) throws ErrnoException {
+        long[] st = new long[16];
+        nStat(path(path).toString(), follow, st);
+        return structStat(st);
     }
+
+    /** The {@code StructStat} for the fields {@code nStat}/{@code nFstat} fill. */
+    private static StructStat structStat(long[] st) throws ErrnoException {
+        int uid;
+        int gid;
+        try {
+            uid = appId((int) st[4], true);
+            gid = appId((int) st[5], false);
+        } catch (IOException e) {
+            throw errno("stat", e);
+        }
+        return new StructStat(st[0], st[1], (int) st[2], st[3], uid, gid, st[6], st[7],
+                new StructTimespec(st[8], st[9]), new StructTimespec(st[10], st[11]),
+                new StructTimespec(st[12], st[13]), st[14], st[15]);
+    }
+
+    private static StructStatVfs structStatVfs(long[] st) {
+        return new StructStatVfs(st[0], st[1], st[2], st[3], st[4], st[5], st[6], st[7], st[8],
+                st[9], st[10]);
+    }
+
+    /** read/write/pread/pwrite of an array range. */
+    private static int io(int op, java.io.FileDescriptor fd, byte[] bytes, int offset,
+            int count, long position) throws ErrnoException {
+        java.util.Objects.checkFromIndexSize(offset, count, bytes.length);
+        return nIo(op, fd, bytes, false, offset, count, position);
+    }
+
+    /**
+     * read/write/pread/pwrite of a buffer's remaining bytes, advancing its position by the
+     * bytes moved, as Android.
+     */
+    private static int io(int op, java.io.FileDescriptor fd, java.nio.ByteBuffer buffer,
+            long position) throws ErrnoException {
+        if ((op == READ || op == PREAD) && buffer.isReadOnly()) {
+            throw new java.nio.ReadOnlyBufferException();
+        }
+        int done;
+        if (buffer.isDirect()) {
+            done = nIo(op, fd, buffer, true, buffer.position(), buffer.remaining(), position);
+        } else if (buffer.hasArray()) {
+            done = nIo(op, fd, buffer.array(), false, buffer.arrayOffset() + buffer.position(),
+                    buffer.remaining(), position);
+        } else {
+            // A read-only heap buffer being written: through a copy.
+            byte[] copy = new byte[buffer.remaining()];
+            buffer.duplicate().get(copy);
+            done = nIo(op, fd, copy, false, 0, copy.length, position);
+        }
+        buffer.position(buffer.position() + done);
+        return done;
+    }
+
+    private static final int READ = 0;
+    private static final int WRITE = 1;
+    private static final int PREAD = 2;
+    private static final int PWRITE = 3;
+    private static final int MUNMAP = 0;
+    private static final int MSYNC = 1;
+    private static final int MLOCK = 2;
+    private static final int MUNLOCK = 3;
+
+    // libc calls (crates/droiduin/src/natives/os): they throw ErrnoException.
+    private static native java.io.FileDescriptor nOpen(String path, int flags, int mode)
+            throws ErrnoException;
+    private static native int nIo(int op, java.io.FileDescriptor fd, Object buffer,
+            boolean direct, int offset, int count, long position) throws ErrnoException;
+    private static native long nLseek(java.io.FileDescriptor fd, long offset, int whence)
+            throws ErrnoException;
+    private static native void nStat(String path, boolean follow, long[] out)
+            throws ErrnoException;
+    private static native void nFstat(java.io.FileDescriptor fd, long[] out)
+            throws ErrnoException;
+    private static native void nStatvfs(String path, java.io.FileDescriptor fd, long[] out)
+            throws ErrnoException;
+    private static native void nFsync(java.io.FileDescriptor fd, boolean dataOnly)
+            throws ErrnoException;
+    private static native void nFtruncate(java.io.FileDescriptor fd, long length)
+            throws ErrnoException;
+    private static native void nPosixFallocate(java.io.FileDescriptor fd, long offset,
+            long length) throws ErrnoException;
+    private static native int nFcntl(java.io.FileDescriptor fd, int cmd, int arg)
+            throws ErrnoException;
+    private static native java.io.FileDescriptor nDup(java.io.FileDescriptor fd, int target)
+            throws ErrnoException;
+    private static native void nPipe(java.io.FileDescriptor read, java.io.FileDescriptor write)
+            throws ErrnoException;
+    private static native void nFchmod(java.io.FileDescriptor fd, int mode)
+            throws ErrnoException;
+    private static native void nFchown(java.io.FileDescriptor fd, int uid, int gid)
+            throws ErrnoException;
+    private static native void nChown(String path, int uid, int gid, boolean follow)
+            throws ErrnoException;
+    private static native boolean nIsatty(java.io.FileDescriptor fd);
+    private static native long nSendfile(java.io.FileDescriptor out, java.io.FileDescriptor in,
+            long[] offset, long count) throws ErrnoException;
+    private static native java.io.FileDescriptor nMemfdCreate(String name, int flags)
+            throws ErrnoException;
+    private static native void nSocketpair(int domain, int type, int protocol,
+            java.io.FileDescriptor fd1, java.io.FileDescriptor fd2) throws ErrnoException;
+    private static native long nMmap(long address, long length, int prot, int flags,
+            java.io.FileDescriptor fd, long offset) throws ErrnoException;
+    private static native void nMemory(int op, long address, long length, int flags)
+            throws ErrnoException;
+    private static native int nPrctl(int option, long arg2, long arg3, long arg4, long arg5)
+            throws ErrnoException;
+    private static native void nKill(int pid, int signal) throws ErrnoException;
+    private static native int nUmask(int mask);
 
     /** The app's uid or gid for the host user's, else {@code id}. */
     private static synchronized int appId(int id, boolean uid) throws IOException {
@@ -567,11 +649,6 @@ public final class Os {
             sHostGid = (Integer) Files.getAttribute(Path.of("/proc/self"), "unix:gid");
         }
         return id == (uid ? sHostUid : sHostGid) ? android.os.Process.myUid() : id;
-    }
-
-    private static StructTimespec timespec(Object time) {
-        java.time.Instant t = ((java.nio.file.attribute.FileTime) time).toInstant();
-        return new StructTimespec(t.getEpochSecond(), t.getNano());
     }
 
     /** A {@code /proc/meminfo} field in pages, or -1. */

@@ -498,7 +498,14 @@ public abstract class Drawable {
     public static Drawable createFromXmlInner(Resources r, XmlPullParser parser,
             AttributeSet attrs, Resources.Theme theme)
             throws XmlPullParserException, IOException {
-        final String name = parser.getName();
+        String name = parser.getName();
+        if (name.equals("drawable")) {
+            name = attrs.getAttributeValue(null, "class");
+            if (name == null) {
+                throw new android.view.InflateException(
+                        "<drawable> tag must specify class attribute");
+            }
+        }
         final Drawable drawable;
         switch (name) {
             case "selector":
@@ -559,11 +566,34 @@ public abstract class Drawable {
                 drawable = new AnimationScaleListDrawable();
                 break;
             default:
-                throw new XmlPullParserException(parser.getPositionDescription()
-                        + ": invalid drawable tag " + name);
+                drawable = inflateFromClass(r, parser, name);
         }
         drawable.inflate(r, parser, attrs, theme);
         return drawable;
+    }
+
+    /**
+     * An app drawable class named by a tag or {@code class} attribute (AOSP
+     * {@code DrawableInflater.inflateFromClass}): a public no-argument constructor, loaded
+     * through the resources' class loader, else the app's.
+     */
+    private static Drawable inflateFromClass(Resources r, XmlPullParser parser, String name)
+            throws XmlPullParserException {
+        ClassLoader loader = r != null ? r.getClassLoader() : null;
+        if (loader == null) {
+            android.app.Application app = droiduin.app.Services.application();
+            loader = app != null ? app.getClassLoader() : Drawable.class.getClassLoader();
+        }
+        try {
+            Class<? extends Drawable> type =
+                    Class.forName(name, false, loader).asSubclass(Drawable.class);
+            return type.getConstructor().newInstance();
+        } catch (ReflectiveOperationException | ClassCastException e) {
+            XmlPullParserException failure = new XmlPullParserException(
+                    parser.getPositionDescription() + ": invalid drawable tag " + name);
+            failure.initCause(e);
+            throw failure;
+        }
     }
 
     public void inflate(Resources r, XmlPullParser parser, AttributeSet attrs)
