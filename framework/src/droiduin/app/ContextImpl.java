@@ -731,7 +731,7 @@ public final class ContextImpl extends Context {
         service(JOB_SCHEDULER_SERVICE, android.app.job.JobScheduler.class, true,
                 android.app.job.JobSchedulerImpl::create);
         service(WIFI_SERVICE, android.net.wifi.WifiManager.class, true,
-                c -> android.net.wifi.WifiManager.create());
+                android.net.wifi.WifiManager::create);
         service(BLUETOOTH_SERVICE, android.bluetooth.BluetoothManager.class, false,
                 c -> android.bluetooth.BluetoothManager.get());
         service(SHORTCUT_SERVICE, android.content.pm.ShortcutManager.class, false,
@@ -978,6 +978,14 @@ public final class ContextImpl extends Context {
     public android.content.Intent registerReceiver(android.content.BroadcastReceiver p0, android.content.IntentFilter p1, String p2, android.os.Handler p3, int p4) {
         // Permissions and export flags do not apply: only this app sends broadcasts.
         Broadcasts.register(this, p0, p1, p3);
+        // The host's network changes are sent by the services that watch it: start them.
+        if (p1 != null && p1.hasAction(android.net.ConnectivityManager.CONNECTIVITY_ACTION)) {
+            android.net.ConnectivityManager.get();
+        }
+        if (p1 != null && (p1.hasAction(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION)
+                || p1.hasAction(android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION))) {
+            android.net.wifi.WifiManager.create(this);
+        }
         return null;
     }
 

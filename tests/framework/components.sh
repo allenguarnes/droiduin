@@ -65,8 +65,6 @@ D/Components: alarm same=true
 D/Components: receiver com.example.components.ALARM context=App:true n=4
 D/Components: job onStartJob id=9
 D/Components: job onDestroy
-D/Components: network internet=true validated=true metered=false connected=true
-D/Components: network onAvailable
 D/Components: timer onFinish ticks>0=true main=true
 D/Components: widget info clone=.Widget minWidth=40 user=true
 D/Components: widget onEnabled

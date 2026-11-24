@@ -1,6 +1,6 @@
 package android.net;
 
-/** A network: Droiduin reports one, the host's connection ({@link ConnectivityManager}). */
+/** A network: Droiduin reports at most one, the host's default route ({@link ConnectivityManager}). */
 public class Network implements android.os.Parcelable {
     public static final android.os.Parcelable.Creator<android.net.Network> CREATOR = null;
     Network(long handle) {

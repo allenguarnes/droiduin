@@ -1,10 +1,16 @@
 package android.net.wifi;
 
 /**
- * The {@code wifi} service, inert: there is no Wi-Fi control on the host yet, so Wi-Fi reports
- * disabled, scans find nothing, the connection is disconnected and no band or feature is
- * supported. Calls that would change state return false and do nothing. Wi-Fi and multicast
- * locks only keep their reference counts.
+ * The {@code wifi} service, mirroring the host's Wi-Fi ({@link android.net.HostNetwork}):
+ * enabled when the host has a wireless link whose radio no rfkill switch blocks, and
+ * connected while a wireless link is up. The connection info carries the network's SSID and
+ * BSSID only when the app holds the location permission Android asks for (fine from API 29,
+ * coarse or fine before), with real data (not "Allow privately") and location on; otherwise
+ * they are redacted as on Android. {@link #WIFI_STATE_CHANGED_ACTION} and
+ * {@link #NETWORK_STATE_CHANGED_ACTION} reach the app's receivers when the radio or the
+ * connection changes. Apps can't control Wi-Fi (as from Android 10): scans find nothing, no
+ * band or feature is reported as supported, and calls that would change state return false
+ * and do nothing. Wi-Fi and multicast locks only keep their reference counts.
  */
 public class WifiManager {
     public static final String ACTION_PICK_WIFI_NETWORK = "android.net.wifi.PICK_WIFI_NETWORK";
@@ -87,13 +93,85 @@ public class WifiManager {
     @Deprecated public static final int WPS_TIMED_OUT = 7;
     @Deprecated public static final int WPS_TKIP_ONLY_PROHIBITED = 5;
     @Deprecated public static final int WPS_WEP_PROHIBITED = 4;
-    WifiManager() {
+    WifiManager(android.content.Context context) {
+        mContext = context;
     }
 
-    /** The app's (inert) Wi-Fi manager. */
+    private final android.content.Context mContext;
+    private static boolean sWatching;
+
+    /** The Wi-Fi manager of {@code context}. */
     @droiduin.Internal
-    public static WifiManager create() {
-        return new WifiManager();
+    public static WifiManager create(android.content.Context context) {
+        synchronized (WifiManager.class) {
+            if (!sWatching) {
+                sWatching = true;
+                android.net.HostNetwork.addListener(WifiManager::onChange);
+            }
+        }
+        return new WifiManager(context);
+    }
+
+    private static int state(android.net.HostNetwork.State s) {
+        return s.wifiEnabled ? WIFI_STATE_ENABLED : WIFI_STATE_DISABLED;
+    }
+
+    /** Sends the Wi-Fi broadcasts for a change of the host. */
+    @SuppressWarnings("deprecation")
+    private static void onChange(android.net.HostNetwork.State old,
+            android.net.HostNetwork.State next) {
+        android.app.Application app = droiduin.app.Services.application();
+        if (app == null) {
+            return;
+        }
+        if (old.wifiEnabled != next.wifiEnabled) {
+            android.content.Intent intent = new android.content.Intent(WIFI_STATE_CHANGED_ACTION);
+            intent.putExtra(EXTRA_WIFI_STATE, state(next));
+            intent.putExtra(EXTRA_PREVIOUS_WIFI_STATE, state(old));
+            app.sendBroadcast(intent);
+        }
+        if ((old.wifiIface != null) != (next.wifiIface != null)) {
+            android.net.NetworkInfo info = new android.net.NetworkInfo(
+                    android.net.ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
+            info.setDetailedState(next.wifiIface != null
+                    ? android.net.NetworkInfo.DetailedState.CONNECTED
+                    : android.net.NetworkInfo.DetailedState.DISCONNECTED, null, null);
+            android.content.Intent intent =
+                    new android.content.Intent(NETWORK_STATE_CHANGED_ACTION);
+            intent.putExtra(EXTRA_NETWORK_INFO, info);
+            app.sendBroadcast(intent);
+        }
+    }
+
+    /**
+     * Whether the app may see the network's name and BSSID, as Android's location check for
+     * Wi-Fi decides; a real (not stand-in) look is recorded for the hub.
+     */
+    private boolean mayLocate() {
+        int target = mContext.getApplicationInfo().targetSdkVersion;
+        boolean permitted = granted(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                || (target < android.os.Build.VERSION_CODES.Q
+                        && granted(android.Manifest.permission.ACCESS_COARSE_LOCATION));
+        if (!permitted || droiduin.app.Permissions.isPrivate(mContext,
+                droiduin.app.Permissions.LOCATION)) {
+            return false;
+        }
+        android.location.LocationManager location =
+                mContext.getSystemService(android.location.LocationManager.class);
+        if (location == null || !location.isLocationEnabled()) {
+            return false;
+        }
+        droiduin.app.Permissions.recordAccess(droiduin.app.Permissions.LOCATION);
+        return true;
+    }
+
+    private boolean granted(String permission) {
+        return mContext.checkSelfPermission(permission)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    private static int number(String s) {
+        return s != null ? Integer.parseInt(s) : -1;
     }
 
     /** AOSP's linear RSSI buckets between -100 and -55 dBm. */
@@ -181,7 +259,21 @@ public class WifiManager {
         return java.util.Collections.emptyList();
     }
     @Deprecated public android.net.wifi.WifiInfo getConnectionInfo() {
-        return new WifiInfo();
+        android.net.HostNetwork.State s = android.net.HostNetwork.current();
+        if (s.wifiIface == null) {
+            return new WifiInfo();
+        }
+        String[] link = s.wifiLink != null ? s.wifiLink : new String[6];
+        boolean locate = mayLocate();
+        int ip = 0;
+        if (s.wifiAddress != null) {
+            byte[] b = s.wifiAddress.getAddress();
+            // Network byte order read little-endian, as Android packs it.
+            ip = (b[0] & 0xff) | (b[1] & 0xff) << 8 | (b[2] & 0xff) << 16 | (b[3] & 0xff) << 24;
+        }
+        return new WifiInfo(locate ? link[0] : null, locate ? link[1] : null, locate ? 0 : -1,
+                number(link[2]), link[3] != null ? number(link[3]) : -127, number(link[4]),
+                number(link[5]), ip);
     }
     @Deprecated public android.net.DhcpInfo getDhcpInfo() {
         throw new droiduin.NotImplemented("android.net.wifi.WifiManager#getDhcpInfo()");
@@ -220,7 +312,7 @@ public class WifiManager {
         throw new droiduin.NotImplemented("android.net.wifi.WifiManager#getUsableChannels(int,int)");
     }
     public int getWifiState() {
-        return WIFI_STATE_DISABLED;
+        return state(android.net.HostNetwork.current());
     }
     public boolean is24GHzBandSupported() {
         return false;
@@ -331,7 +423,7 @@ public class WifiManager {
         throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isWifiDisplayR2Supported()");
     }
     public boolean isWifiEnabled() {
-        return false;
+        return android.net.HostNetwork.current().wifiEnabled;
     }
     public boolean isWifiPasspointEnabled() {
         throw new droiduin.NotImplemented("android.net.wifi.WifiManager#isWifiPasspointEnabled()");

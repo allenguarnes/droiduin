@@ -20,6 +20,7 @@ mod mapping;
 mod message_queue;
 mod mpris;
 mod ndk;
+mod network;
 mod notifications;
 mod os;
 mod packages;
@@ -55,6 +56,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     message_queue::register(env)?;
     mpris::register(env)?;
     ndk::register(env)?;
+    network::register(env)?;
     notifications::register(env)?;
     os::register(env)?;
     packages::register(env)?;

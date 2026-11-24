@@ -2,8 +2,8 @@
 # End-to-end runtime and system-service test: builds the system test APK, runs it with
 # `droiduin run` in a fresh prefix, and checks its log: process name, HandlerThread, override
 # configurations, stored window transitions, JobScheduler bookkeeping (schedule, namespaces,
-# pending, cancel), the inert Wi-Fi service, the always-off Bluetooth adapter (enable request
-# declined, nearby-devices permissions granted), dynamic shortcuts (ShortcutManager), the user
+# pending, cancel), the Wi-Fi service's fixed answers, the always-off Bluetooth adapter (enable
+# request declined, nearby-devices permissions granted), dynamic shortcuts (ShortcutManager), the user
 # (UserHandle, UserManager, calling/creator handles), the inert audio and widget services, the
 # inert telephony, subscription and telecom services, the inert device policy service,
 # TaskDescription, a TextView editor action, the input method service (no input method), input devices (per-device fling limits) and the input service, the Activity title from its label, LruCache, AtomicFile (commit, fail, legacy backup),
@@ -33,6 +33,8 @@
 # it; restart, destroy) and AsyncTask (pre-execute, progress and
 # result on the main thread in order; cancel while running). A second run crashes a thread
 # through the app's handler into the framework's default one; a third kills its own process.
+# A fourth follows the network in a network namespace of the test's own: offline, a dummy
+# Ethernet link with a default route, a second address, the link down.
 # Then the device identity: Droiduin's own, a phone profile chosen in permissions.toml, and a
 # change of it stopping the running app.
 # Add checks here for: system services, jobs, alarms, users, telephony, threads, loaders,
@@ -65,7 +67,7 @@ D/System: handlerThread before=true prepared=true own=true ran=Worker tid=true q
 D/System: override wrapper=true base=false created=true again=IllegalState
 D/System: transitions feature=true return=Fade reenter=Slide auto=3 sequential
 D/System: jobs schedule=true pending=(job:7/com.example.system/.Jobs) all=1 reason=9 period=900000 same=true cancelled=null sync=1 all=0
-D/System: wifi enabled=false state=1 scans=0 scan=false ssid=<unknown ssid> 5ghz=false locks=true,false,under,false
+D/System: wifi scans=0 scan=false ssid=<unknown ssid> mac=02:00:00:00:00:00 5ghz=false locks=true,false,under,false
 D/System: bluetooth same=true feature=true le=false enabled=false state=10 enable=false discovery=false,false bonded=0 address=02:00:00:00:00:00 scanner=null valid=true,false device=00:11:22:AA:BB:CC,null,10 socket=IOException parcel=true gatt=0
 D/System: accounts all=0 byType=0 authenticators=0 same=true updates=0
 D/System: trust chain=1,true same=true user=false auth=UNKNOWN rejected
@@ -219,6 +221,65 @@ if [ $code -ne 137 ] || [ "$got" != 'D/System: killing myself' ]; then
     exit 1
 fi
 
+# The network, in a user, mount and network namespace of the test's own (the host's links,
+# routes and rfkill are never touched): offline at first; then a dummy link with an address
+# and a default route (Ethernet: the default-network callback, CONNECTIVITY_ACTION, a
+# Wi-Fi-only request left unsatisfied); a second address (link properties); the link down
+# (lost). sysfs is mounted again so it shows only the namespace's links (so no Wi-Fi), IPv6
+# is off (no link-local address appearing late) and resolv.conf is a fixture.
+printf 'nameserver 10.9.0.53\nsearch test.example\n' > "$root/resolv.conf"
+net=$root/network.log
+set +e
+DROIDUIN_ROOT=$root NET_LOG=$net NET_RESOLV=$root/resolv.conf NET_APK=$apk \
+    unshare -rnm sh -eu -c '
+    mount -t sysfs sysfs /sys
+    mount --bind "$NET_RESOLV" /etc/resolv.conf
+    echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6
+    echo 1 > /proc/sys/net/ipv6/conf/default/disable_ipv6
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
+        -J-Dsystem.network=1 "$NET_APK" > "$NET_LOG" 2>&1 &
+    app=$!
+    wait_for() {
+        i=0
+        until grep -q "$1" "$NET_LOG"; do
+            i=$((i + 1))
+            [ $i -lt 600 ] || { echo "never logged: $1" >&2; kill $app; exit 1; }
+            sleep 0.05
+        done
+    }
+    wait_for "^D/System: net ready"
+    ip link add d0 type dummy
+    ip addr add 10.9.0.2/24 dev d0
+    ip link set d0 up
+    ip route add default via 10.9.0.1 dev d0
+    wait_for "^D/System: net broadcast connected=true"
+    ip addr add 10.9.0.3/24 dev d0
+    wait_for "^D/System: net link 100 d0 addrs=\[10.9.0.3/24, 10.9.0.2/24\]"
+    ip link set d0 down
+    wait $app
+'
+code=$?
+set -e
+want='D/System: net initial active=null info=null wifi=false ethernet=false mobile=null all=0 radio=false,1 conn=DISCONNECTED,-1,<unknown ssid>,null,02:00:00:00:00:00 set=false
+D/System: net ready
+D/System: net available 100 active=true type=ETHERNET metered=false
+D/System: net caps 100 ethernet=true wifi=false vpn=false internet=true notVpn=true notMetered=true
+D/System: net link 100 d0 addrs=[10.9.0.2/24] dns=[/10.9.0.53] domains=test.example mtu=1500 same=true
+D/System: net blocked 100 false
+D/System: net broadcast connected=true type=9 none=false
+D/System: net link 100 d0 addrs=[10.9.0.3/24, 10.9.0.2/24] dns=[/10.9.0.53] domains=test.example mtu=1500 same=true
+D/System: net lost 100 active=null caps=null ethernet=false
+D/System: net broadcast connected=false type=9 none=true'
+got=$(grep '^D/System: net' "$net" || true)
+if [ $code -ne 0 ] || [ "$got" != "$want" ]; then
+    echo "FAIL: network: exit $code" >&2
+    printf '%s\n' "$want" > "$root/want.txt"
+    printf '%s\n' "$got" > "$root/got.txt"
+    diff -u "$root/want.txt" "$root/got.txt" >&2 || true
+    cat "$net" >&2
+    exit 1
+fi
+
 # Device identity: Droiduin's own by default; the profile chosen for the app (over the
 # default's) in permissions.toml, as the hub writes it, in Build, the hidden
 # SystemProperties and both user agents. Changing it while the app runs stops the app.
@@ -266,4 +327,4 @@ if [ $code -ne 137 ] || ! grep -q '^I/Permissions: Device identity changed; stop
     cat "$out" >&2
     exit 1
 fi
-echo "ok: system ($lines lines, crash, kill, identity)"
+echo "ok: system ($lines lines, crash, kill, network, identity)"

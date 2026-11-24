@@ -18,8 +18,6 @@ import android.content.pm.ProviderInfo;
 import android.database.ContentObserver;
 import android.database.Cursor;
 import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -411,22 +409,9 @@ public class MainActivity extends Activity {
                         new ComponentName(this, Services.Job.class)).build());
                 break;
             case 6:
-                final ConnectivityManager cm =
-                        (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-                NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
-                Log.d(TAG, "network internet=" + caps.hasCapability(
-                        NetworkCapabilities.NET_CAPABILITY_INTERNET) + " validated="
-                        + caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                        + " metered=" + cm.isActiveNetworkMetered()
-                        + " connected=" + cm.getActiveNetworkInfo().isConnected());
-                cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
-                    @Override
-                    public void onAvailable(Network network) {
-                        Log.d(TAG, "network onAvailable");
-                        cm.unregisterNetworkCallback(this);
-                        next();
-                    }
-                });
+                // Network state depends on the host: tests/framework/system.sh covers it in
+                // a network namespace of its own.
+                next();
                 break;
             case 7: {
                 final android.os.CountDownTimer cancelled = new android.os.CountDownTimer(60, 10) {

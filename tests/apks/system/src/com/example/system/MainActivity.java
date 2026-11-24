@@ -66,7 +66,8 @@ import java.util.concurrent.CountDownLatch;
  * {@code -Dsystem.crash=1} it crashes a thread through the default handler instead; with
  * {@code -Dsystem.kill=1} it kills its own process; with {@code -Dsystem.build=1} it logs
  * the device identity (Build, the hidden SystemProperties, the user agents) and finishes
- * ({@code =wait}: stays open).
+ * ({@code =wait}: stays open); with {@code -Dsystem.network=1} it follows the network
+ * ({@link Networks}).
  */
 public class MainActivity extends Activity {
     static final String TAG = "System";
@@ -87,6 +88,10 @@ public class MainActivity extends Activity {
             if (!"wait".equals(System.getProperty("system.build"))) {
                 finish();
             }
+            return;
+        }
+        if (System.getProperty("system.network") != null) {
+            Networks.run(this);
             return;
         }
         if (System.getProperty("system.kill") != null) {
@@ -854,9 +859,11 @@ public class MainActivity extends Activity {
 
     private void wifi() {
         WifiManager wifi = (WifiManager) getSystemService(WIFI_SERVICE);
-        Log.d(TAG, "wifi enabled=" + wifi.isWifiEnabled() + " state=" + wifi.getWifiState()
-                + " scans=" + wifi.getScanResults().size() + " scan=" + wifi.startScan()
+        // The radio and connection are the host's (see Networks); without a location
+        // permission the network's name stays hidden either way.
+        Log.d(TAG, "wifi scans=" + wifi.getScanResults().size() + " scan=" + wifi.startScan()
                 + " ssid=" + wifi.getConnectionInfo().getSSID()
+                + " mac=" + wifi.getConnectionInfo().getMacAddress()
                 + " 5ghz=" + wifi.is5GHzBandSupported() + " locks=" + wifiLocks(wifi));
     }
 
