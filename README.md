@@ -83,7 +83,7 @@ In plain words:
 
 1. **Install.** Android apps are written for Android's own virtual machine. Droiduin's translator rewrites the app's code into standard Java bytecode, once, and saves the result. It also unpacks the app's resources and icons and adds the app to your desktop's menu.
 2. **Run.** Droiduin starts the regular OpenJDK Java runtime, loads the translated app, and loads Droiduin's own version of Android's framework, the `android.*` APIs every app is built on. A startup snapshot made the first time the app runs makes later starts quick.
-3. **Draw, listen, play.** When the app draws a button, plays a sound or shows a notification, the framework hands the work to Droiduin's runtime, written in Rust. The runtime draws with Skia (the same graphics engine Android and Chrome use) on your GPU, opens Wayland windows, reads your keyboard, mouse and touch input, plays audio through PipeWire, decodes video with your system's FFmpeg, and talks to your desktop's services over D-Bus.
+3. **Draw, listen, play.** When the app draws a button, plays a sound or shows a notification, the framework hands the work to Droiduin's runtime, written in Rust. The runtime draws with Skia (the same graphics engine Android and Chrome use) on your GPU, opens Wayland windows, reads your keyboard, mouse and touch input, plays audio through PipeWire, decodes and encodes video with your system's FFmpeg, and talks to your desktop's services over D-Bus.
 4. **Native code.** Many apps ship parts written in C or C++. Droiduin has its own loader that runs these x86_64 libraries directly, translating Android's C library calls to Linux's.
 5. **Web pages.** Apps that show web content get a real Chromium engine (CEF), kept in its own sandboxed process so a crash there can't take the app down. The Hub downloads it and keeps it up to date.
 
@@ -92,7 +92,7 @@ In plain words:
 - **Real apps:** in our compatibility test of 49 open-source apps from F-Droid, 47 start and draw their main screen. Calculators, note-taking apps, music players, podcast and radio apps, file managers and more.
 - **Android 15 (API level 35)** is the target. Apps built with classic Android views and with Jetpack Compose both run.
 - **Graphics:** GPU drawing, animations, vector graphics, custom fonts, OpenGL ES and Vulkan games through the native-code loader.
-- **Media:** audio playback and recording, video and audio decoding through your system's FFmpeg, media controls on your desktop.
+- **Media:** audio playback and recording, video and audio decoding and encoding through your system's FFmpeg (the encoders its build has, VA-API hardware ones when they open), MP4, WebM, 3GP and Ogg writing (MediaMuxer, MediaRecorder), media controls on your desktop.
 - **Desktop:** notifications, clipboard, input methods (IBus, Fcitx), screen readers (AT-SPI), location (GeoClue), dark mode and accent color sync, file and link handlers, including links between apps (an app's link opens in whichever app or program your desktop has for it, other Droiduin apps included), with the default for each kind of link chosen in the Hub; app shortcuts; opening and saving files and picking folders through your desktop's file chooser (Android's document picker), where an app keeps only what you picked and the Hub lists it per app with a Remove button; printing through your desktop's print dialog (Android's print APIs, WebView pages included).
 - **Camera:** the PC's webcam through Android's camera APIs (Camera2, which CameraX uses, and the older Camera), reached through your desktop's camera portal. Allowed privately, apps see a placeholder picture instead of your camera.
 - **Keys:** Android's app keystore (`AndroidKeyStore`) keeps each app's keys in its own data folder. They aren't backed by secure hardware: the sandbox and file permissions protect them.
@@ -177,7 +177,7 @@ Droiduin stands on the work of these projects:
 - **[OpenJDK](https://openjdk.org):** the Java runtime every app runs on.
 - **[Skia](https://skia.org)**, through [rust-skia](https://github.com/rust-skia/rust-skia): all drawing and text.
 - **[Chromium Embedded Framework](https://bitbucket.org/chromiumembedded/cef):** the engine behind `WebView`.
-- **[FFmpeg](https://ffmpeg.org):** audio and video decoding.
+- **[FFmpeg](https://ffmpeg.org):** audio and video decoding, encoding and muxing.
 - **[hayro](https://github.com/LaurenzV/hayro)** (Apache-2.0/MIT): PDF page rendering (Android's PdfRenderer).
 - **[GPUI](https://www.gpui.rs)** and [gpui-component](https://github.com/longbridge/gpui-component): Droiduin Hub's interface.
 - **[Smithay Client Toolkit](https://github.com/Smithay/client-toolkit)** and [wayland-rs](https://github.com/Smithay/wayland-rs): windows and input on Wayland.

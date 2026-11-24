@@ -188,6 +188,11 @@ public final class MediaFormat {
     private static final String FEATURE_PREFIX = "feature-";
     private final java.util.Map<String, Object> mMap = new java.util.HashMap<>();
 
+    /** The backing map (AOSP's package-private getMap): MediaCodec and MediaMuxer read it. */
+    java.util.Map<String, Object> getMap() {
+        return mMap;
+    }
+
     public MediaFormat() {
     }
     public MediaFormat(android.media.MediaFormat other) {

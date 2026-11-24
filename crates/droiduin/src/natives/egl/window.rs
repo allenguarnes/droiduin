@@ -190,6 +190,14 @@ pub(in crate::natives) fn set_swap_interval(dpy: usize, interval: i32) -> B {
     unsafe { (f.eglSwapInterval)(dpy as Dpy, interval) }
 }
 
+/// Sets the presentation time (ns) of the next frame swapped on a window surface; other
+/// surfaces have no consumer that takes it.
+pub(super) fn set_presentation_time(surface: usize, ns: i64) {
+    if let Some(w) = windows().get(&surface) {
+        w.sub.set_timestamp(ns);
+    }
+}
+
 /// What a swap of a window surface needs, copied out of the table so the lock isn't held
 /// across the frame wait.
 struct SwapPlan {
@@ -247,6 +255,7 @@ pub(in crate::natives) fn swap(env: &mut JNIEnv, dpy: usize, surface: usize) -> 
     }
     if plan.pbuffer {
         if plan.interval > 0
+            && plan.sub.is_paced()
             && let Some(last) = plan.last_swap
         {
             std::thread::sleep(HEADLESS_FRAME.saturating_sub(last.elapsed()));

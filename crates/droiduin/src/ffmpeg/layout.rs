@@ -1,9 +1,9 @@
 //! Byte offsets of the FFmpeg struct fields we read or write directly, for the releases in
 //! `api.rs` (FFmpeg 7, 8 and 9: libavcodec 61, 62 and 63). Everything else goes through
-//! functions and AVOptions. These fields sit at the head of their structs and have not moved
-//! across those releases (checked against each release's headers); if a future release moves
-//! one, this becomes a per-major table. `tests/ffmpeg_layout.rs` compares them with the
-//! installed headers' `offsetof`.
+//! functions and AVOptions. Most fields sit at the head of their structs and have not moved
+//! across those releases (checked against each release's headers); the few that moved are
+//! functions of the libavcodec major (`frame::pict_type`, `frame::ch_layout`).
+//! `tests/ffmpeg_layout.rs` compares them with the installed headers' `offsetof`.
 //!
 //! Standalone (no crate imports) so the T2 test can include it.
 
@@ -21,6 +21,16 @@ pub(crate) mod frame {
     pub(crate) const FORMAT: usize = 116;
     /// `int64_t pts`.
     pub(crate) const PTS: usize = 136;
+
+    /// `enum AVPictureType pict_type` (FFmpeg 8 dropped a field before it).
+    pub(crate) const fn pict_type(major: u32) -> usize {
+        if major <= 61 { 124 } else { 120 }
+    }
+
+    /// `AVChannelLayout ch_layout`.
+    pub(crate) const fn ch_layout(major: u32) -> usize {
+        if major <= 61 { 408 } else { 384 }
+    }
 }
 
 /// `AVPacket` (libavcodec).
@@ -39,12 +49,42 @@ pub(crate) mod par {
     pub(crate) const CODEC_ID: usize = 4;
     pub(crate) const EXTRADATA: usize = 16;
     pub(crate) const EXTRADATA_SIZE: usize = 24;
+    /// `AVPacketSideData *coded_side_data` and its count (an int).
+    pub(crate) const CODED_SIDE_DATA: usize = 32;
+    pub(crate) const NB_CODED_SIDE_DATA: usize = 40;
+    /// Pixel or sample format.
+    pub(crate) const FORMAT: usize = 44;
     pub(crate) const BIT_RATE: usize = 48;
+    pub(crate) const PROFILE: usize = 64;
+    pub(crate) const LEVEL: usize = 68;
     pub(crate) const WIDTH: usize = 72;
     pub(crate) const HEIGHT: usize = 76;
+    /// `AVRational framerate`.
+    pub(crate) const FRAMERATE: usize = 88;
     /// `AVChannelLayout ch_layout`; its `nb_channels` is 4 bytes in.
     pub(crate) const CH_LAYOUT: usize = 128;
     pub(crate) const SAMPLE_RATE: usize = 152;
+    pub(crate) const FRAME_SIZE: usize = 160;
+}
+
+/// `AVCodecContext` (libavcodec).
+pub(crate) mod ctx {
+    /// `AVBufferRef *hw_frames_ctx`.
+    pub(crate) const HW_FRAMES_CTX: usize = 552;
+}
+
+/// `AVHWFramesContext` (libavutil), the `data` of a frames `AVBufferRef`.
+pub(crate) mod hwframes {
+    pub(crate) const INITIAL_POOL_SIZE: usize = 56;
+    pub(crate) const FORMAT: usize = 60;
+    pub(crate) const SW_FORMAT: usize = 64;
+    pub(crate) const WIDTH: usize = 68;
+    pub(crate) const HEIGHT: usize = 72;
+}
+
+/// `AVBufferRef` (libavutil).
+pub(crate) mod buffer {
+    pub(crate) const DATA: usize = 8;
 }
 
 /// `AVFormatContext` (libavformat).

@@ -1,7 +1,8 @@
 //! The system's FFmpeg (libavcodec, libavformat, libavutil), loaded at runtime with `dlopen`
-//! and never bundled or linked at build time. It backs `MediaCodec` decoders, `MediaExtractor`
-//! and the media formats the pure-Rust decoders in `audio/decode.rs` don't cover. Without a
-//! supported FFmpeg, `MediaCodecList` lists none of these codecs, as on a device lacking them.
+//! and never bundled or linked at build time. It backs `MediaCodec` decoders and encoders,
+//! `MediaExtractor`, `MediaMuxer` and the media formats the pure-Rust decoders in
+//! `audio/decode.rs` don't cover. Without a supported FFmpeg, `MediaCodecList` lists none of
+//! these codecs, as on a device lacking them.
 //!
 //! - `api.rs`: the libraries and functions we bind, per supported release.
 //! - `layout.rs`: the few struct fields we touch directly.
@@ -9,10 +10,17 @@
 //! - `csd.rs`: codec-specific data and sample framing, Android's form vs FFmpeg's.
 //! - `format.rs`: demuxing over our own I/O callbacks.
 //! - `audio.rs`: whole audio files to PCM for MediaPlayer.
+//! - `encoders.rs`: the encoders per Android type, probed once; `encode/`: an encoder fed
+//!   with raw frames or PCM; `pixels.rs`: raw pictures into its input frames.
+//! - `mux.rs`: MediaMuxer's containers, written to a file descriptor.
 
 pub(crate) mod api;
 pub(crate) mod audio;
 pub(crate) mod codec;
 mod csd;
+pub(crate) mod encode;
+pub(crate) mod encoders;
 pub(crate) mod format;
 mod layout;
+pub(crate) mod mux;
+mod pixels;

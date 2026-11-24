@@ -34,6 +34,8 @@ public class SurfaceTexture {
     private Handler mHandler;
     private long mTimestamp;
     private volatile long mProducedAt;
+    /** Takes each frame synchronously on the producing thread (a MediaCodec input Surface). */
+    private volatile java.util.function.LongConsumer mSink;
     /** The GL texture frames go to, when attached to a GL context. */
     private boolean mAttached;
     private int mTexName;
@@ -252,8 +254,23 @@ public class SurfaceTexture {
     }
 
     /**
+     * Frames go to {@code sink} as they are produced, on the producing thread, with their
+     * timestamp (ns): an encoder's input Surface, which must see every frame, so its EGL
+     * swaps are not paced to the display either. Null removes it.
+     */
+    @Internal
+    public void setFrameSink(java.util.function.LongConsumer sink) {
+        mSink = sink;
+        long handle = nativeHandle();
+        if (handle != 0) {
+            Subsurface.setPaced(handle, sink == null);
+        }
+    }
+
+    /**
      * A frame reached native surface {@code handle} (from the producing thread: a software
-     * post, or an EGL swap through JNI). Not a texture surface's handle: ignored.
+     * post, or an EGL swap through JNI). Its timestamp is the producer's
+     * {@code eglPresentationTimeANDROID}, else now. Not a texture surface's handle: ignored.
      */
     @Internal
     public static void onNativeFrame(long handle) {
@@ -268,7 +285,12 @@ public class SurfaceTexture {
             }
         }
         if (st != null) {
-            st.mProducedAt = System.nanoTime();
+            long ts = Subsurface.takeTimestamp(handle);
+            st.mProducedAt = ts != Long.MIN_VALUE ? ts : System.nanoTime();
+            java.util.function.LongConsumer sink = st.mSink;
+            if (sink != null) {
+                sink.accept(st.mProducedAt);
+            }
             Handler h;
             synchronized (st.mLock) {
                 h = st.mHandler;

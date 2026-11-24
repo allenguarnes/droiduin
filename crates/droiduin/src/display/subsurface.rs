@@ -38,7 +38,7 @@ use std::{
     ptr::NonNull,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -73,6 +73,8 @@ const FRAME_TIMEOUT: Duration = Duration::from_millis(100);
 /// Longest wait for a buffer the compositor still holds.
 const RELEASE_TIMEOUT: Duration = Duration::from_millis(100);
 const BUFFERS: usize = 2;
+/// No presentation time set for the next frame.
+pub const NO_TIMESTAMP: i64 = i64::MIN;
 
 /// An Android `Surface` backed by a subsurface (or, headless, by nothing). Shared by the main
 /// thread and the producing thread.
@@ -89,8 +91,14 @@ pub struct Subsurface {
     opaque: AtomicBool,
     /// A SurfaceTexture's surface: EGL frames are read back into the heap buffer.
     texture: bool,
+    /// Headless EGL swaps wait out a display frame; off for a consumer that takes every
+    /// frame (a MediaCodec input Surface).
+    paced: AtomicBool,
     /// Frames stored so far (texture surfaces).
     frames: AtomicU64,
+    /// The next frame's presentation time, ns (`eglPresentationTimeANDROID`), or
+    /// [`NO_TIMESTAMP`].
+    timestamp: AtomicI64,
     /// Headless: where the view put it, until unmapped.
     placed: Mutex<Option<SubPlacement>>,
     io: Mutex<Io>,
@@ -249,7 +257,9 @@ impl Subsurface {
             z: AtomicU8::new(0),
             opaque: AtomicBool::new(false),
             texture,
+            paced: AtomicBool::new(true),
             frames: AtomicU64::new(0),
+            timestamp: AtomicI64::new(NO_TIMESTAMP),
             placed: Mutex::new(None),
             io: Mutex::new(Io {
                 queue: None,
@@ -278,6 +288,25 @@ impl Subsurface {
     /// Frames posted or stored so far.
     pub fn frames(&self) -> u64 {
         self.frames.load(Ordering::Acquire)
+    }
+
+    /// Whether headless EGL swaps are paced to the display rate.
+    pub fn is_paced(&self) -> bool {
+        self.paced.load(Ordering::Acquire)
+    }
+
+    pub fn set_paced(&self, paced: bool) {
+        self.paced.store(paced, Ordering::Release);
+    }
+
+    /// Sets the presentation time (ns) of the next frame.
+    pub fn set_timestamp(&self, ns: i64) {
+        self.timestamp.store(ns, Ordering::Release);
+    }
+
+    /// Takes the presentation time set for the frame just produced, [`NO_TIMESTAMP`] if none.
+    pub fn take_timestamp(&self) -> i64 {
+        self.timestamp.swap(NO_TIMESTAMP, Ordering::AcqRel)
     }
 
     /// Stores a `width` x `height` frame into the heap buffer: `fill` writes it as BGRA
@@ -690,7 +719,9 @@ impl Display {
             z: AtomicU8::new(0),
             opaque: AtomicBool::new(false),
             texture: false,
+            paced: AtomicBool::new(true),
             frames: AtomicU64::new(0),
+            timestamp: AtomicI64::new(NO_TIMESTAMP),
             placed: Mutex::new(None),
             io: Mutex::new(Io {
                 queue: Some(queue),

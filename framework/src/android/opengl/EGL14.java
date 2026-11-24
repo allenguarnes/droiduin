@@ -464,4 +464,10 @@ public static final int EGL_CORE_NATIVE_ENGINE             = 0x305B;
     private static native boolean nWaitGL();
     private static native boolean nWaitNative(int engine);
     private static native boolean nSwapBuffers(long dpy, long surface);
+    private static native boolean nPresentationTime(long surface, long nsecs);
+
+    /** {@code EGLExt.eglPresentationTimeANDROID}: stamps the surface's next frame. */
+    static boolean presentationTime(EGLSurface surface, long nsecs) {
+        return nPresentationTime(h(surface), nsecs);
+    }
 }

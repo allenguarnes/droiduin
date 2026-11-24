@@ -540,7 +540,7 @@ public class MainActivity extends Activity {
                         AudioManager.AUDIOFOCUS_GAIN));
     }
 
-    /** The answers of a device without DRM, effects, encoders or offload. */
+    /** The answers of a device without DRM, effects or offload; MediaRecorder and MediaMuxer. */
     private void platform() throws Exception {
         java.util.UUID widevine = new java.util.UUID(0xEDEF8BA979D64ACEL, 0xA3C827DCD51D21EDL);
         String drm;
@@ -568,15 +568,31 @@ public class MainActivity extends Activity {
                 .setState(android.media.metrics.PlaybackStateEvent.STATE_PLAYING).build());
         String sid = ps.getSessionId().getStringId();
         ps.close();
+        // 1 s of the microphone (silence: RECORD_AUDIO is Allow privately) as AAC in MP4.
         MediaRecorder rec = new MediaRecorder();
         rec.setAudioSource(MediaRecorder.AudioSource.MIC);
         rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
         rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
-        rec.setOutputFile(new File(getCacheDir(), "rec.m4a").getPath());
+        rec.setAudioSamplingRate(44100);
+        rec.setAudioEncodingBitRate(64000);
+        File recFile = new File(getCacheDir(), "rec.m4a");
+        rec.setOutputFile(recFile.getPath());
         String prepare;
         try {
             rec.prepare();
-            prepare = "prepared";
+            rec.start();
+            Thread.sleep(1000);
+            int amplitude = rec.getMaxAmplitude();
+            rec.stop();
+            android.media.MediaExtractor ex = new android.media.MediaExtractor();
+            ex.setDataSource(recFile.getPath());
+            android.media.MediaFormat f = ex.getTrackFormat(0);
+            long us = f.getLong(android.media.MediaFormat.KEY_DURATION);
+            prepare = "recorded," + ex.getTrackCount() + ","
+                    + f.getString(android.media.MediaFormat.KEY_MIME) + ","
+                    + f.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) + ",~1s="
+                    + (Math.abs(us - 1_000_000) < 250_000) + ",amp=" + amplitude;
+            ex.release();
         } catch (IOException e) {
             prepare = "IOException";
         }
@@ -584,10 +600,10 @@ public class MainActivity extends Activity {
         String muxer;
         try {
             new android.media.MediaMuxer(new File(getCacheDir(), "mux.mp4").getPath(),
-                    android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+                    android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).release();
             muxer = "created";
-        } catch (IOException e) {
-            muxer = "IOException";
+        } catch (IOException | IllegalArgumentException e) {
+            muxer = e.getClass().getSimpleName();
         }
         android.media.MediaRouter2.RoutingController sys =
                 android.media.MediaRouter2.getInstance(this).getSystemController();

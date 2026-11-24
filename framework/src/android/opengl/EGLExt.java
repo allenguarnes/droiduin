@@ -1,8 +1,9 @@
 package android.opengl;
 
 /**
- * EGL extensions. Presentation times are a scheduling hint the desktop's EGL does not take:
- * {@link #eglPresentationTimeANDROID} accepts and drops them (frames show when swapped).
+ * EGL extensions. {@link #eglPresentationTimeANDROID} stamps the next frame of a window
+ * surface (natively, on its Surface): a MediaCodec input Surface encodes the frame at that
+ * time and a SurfaceTexture reports it; on screen, frames still show when swapped.
  */
 public class EGLExt {
     public static final int EGL_CONTEXT_FLAGS_KHR = 12540;
@@ -20,6 +21,6 @@ public class EGLExt {
         throw new droiduin.NotImplemented("android.opengl.EGLExt#eglDupNativeFenceFDANDROID(android.opengl.EGLDisplay,android.opengl.EGLSync)");
     }
     public static boolean eglPresentationTimeANDROID(android.opengl.EGLDisplay p0, android.opengl.EGLSurface p1, long p2) {
-        return p0 != null && p1 != null;
+        return p0 != null && p1 != null && EGL14.presentationTime(p1, p2);
     }
 }
