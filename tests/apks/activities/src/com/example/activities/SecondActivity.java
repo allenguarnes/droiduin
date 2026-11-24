@@ -3,7 +3,7 @@ package com.example.activities;
 import android.content.Intent;
 
 /**
- * "result": answers and finishes; "clear": goes back to Main with CLEAR_TOP; "back": Back;
+ * "result": answers and finishes (then sets another result, which is ignored); "clear": goes back to Main with CLEAR_TOP; "back": Back;
  * "trampoline" (started by a finishing Main): finishes, which ends the app.
  */
 public class SecondActivity extends LoggingActivity {
@@ -22,6 +22,8 @@ public class SecondActivity extends LoggingActivity {
                 if ("result".equals(q)) {
                     setResult(RESULT_OK, new Intent().putExtra("a", "answer"));
                     finish();
+                    // As on Android, the result is the one set when finish() was called.
+                    setResult(RESULT_CANCELED);
                 } else if ("clear".equals(q)) {
                     startActivity(new Intent(SecondActivity.this, MainActivity.class)
                             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP

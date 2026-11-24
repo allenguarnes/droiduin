@@ -1019,6 +1019,11 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     }
     public final void setResult(int resultCode, android.content.Intent data) {
         synchronized (this) {
+            // On Android finish() sends the result: a later one is never seen (the Facebook
+            // SDK's custom tab sets RESULT_CANCELED in onResume after finishing with RESULT_OK).
+            if (mFinished) {
+                return;
+            }
             mResultCode = resultCode;
             mResultData = data;
         }
