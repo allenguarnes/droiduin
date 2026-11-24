@@ -6,6 +6,14 @@
 # or changes an API member, and warns about extra public members.
 set -eu
 cd "$(dirname "$0")/.."
+# Waits for an install.sh or gate run in this checkout (they hold the lock and set
+# DROIDUIN_BUILD_LOCK for the builds they run themselves).
+if [ -z "${DROIDUIN_BUILD_LOCK:-}" ]; then
+    mkdir -p target
+    flock -n target/.build.lock true ||
+        echo "Waiting for another build or test run in this checkout to finish..." >&2
+    DROIDUIN_BUILD_LOCK=1 exec flock -o target/.build.lock sh framework/build.sh "$@"
+fi
 tag=android-15.0.0_r36
 out=target/framework
 start=$(date +%s%N)
