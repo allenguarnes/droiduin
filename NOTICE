@@ -232,6 +232,13 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/hardware/HardwareBuffer.java        frameworks/base core/java/android/hardware/HardwareBuffer.java
   framework/src/android/util/Rational.java, android/os/ParcelUuid.java  frameworks/base core/java/android/{util,os}/
   framework/src/android/app/LocaleConfig.java              frameworks/base core/java/android/app/LocaleConfig.java
+  framework/src/android/view/SoundEffectConstants.java, android/app/{SearchableInfo,SharedElementCallback}.java (with core/java/android/transition/TransitionUtils.java), android/content/res/loader/{ResourcesLoader,ResourcesProvider}.java, android/widget/{TabHost,TabWidget,ShareActionProvider}.java  frameworks/base core/java/android/
+  framework/src/android/app/job/JobScheduler.java           frameworks/base apex/jobscheduler/framework/java/android/app/job/JobScheduler.java
+  framework/src/android/webkit/{FindAddress,JsResult,JsPromptResult,JsDialogHelper,SslErrorHandler,HttpAuthHandler,TracingConfig,WebMessage}.java  frameworks/base core/java/android/webkit/
+  framework/src/android/net/http/{SslError,SslCertificate}.java  frameworks/base core/java/android/net/http/
+  framework/src/android/telephony/{PhoneNumberUtils,JapanesePhoneNumberFormatter,TelephonyDisplayInfo,PhoneNumberFormattingTextWatcher}.java, TelephonyManager.java (network type names)  frameworks/base telephony/java/android/telephony/
+  framework/src/android/transition/{PathMotion,PatternPathMotion}.java  frameworks/base core/java/android/transition/
+  framework/src/android/provider/MediaStore.java (thumbnail and bitmap helpers)  packages/providers/MediaProvider apex/framework/java/android/provider/MediaStore.java
   framework/src/android/print/{PrintAttributes,PageRange,PrintDocumentInfo,PrintDocumentAdapter}.java, android/print/pdf/PrintedPdfDocument.java  frameworks/base core/java/android/print/ (media-size labels from core/res/res/values/strings.xml)
   framework/src/android/view/{ViewStructure,ActionMode,FrameMetrics,ScrollCaptureTarget,ScrollCaptureSession}.java, android/view/accessibility/CaptioningManager.java  frameworks/base core/java/android/view/
   framework/src/android/media/{AudioDescriptor,AudioProfile,ExifInterface,ExifInterfaceUtils,MediaMetadataEditor,RemoteControlClient,RouteListingPreference,RoutingSessionInfo,ThumbnailUtils}.java, android/media/audiofx/DynamicsProcessing.java, android/media/MediaCodecInfo.java (PerformancePoint)  frameworks/base media/java/android/media/
