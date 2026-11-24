@@ -204,6 +204,76 @@ fn quote_arg(arg: &str) -> String {
     out
 }
 
+/// The command line an `Exec` value (as written, still escaped) runs for `uri`: the string
+/// escapes undone, split into arguments by the quoting rules, `%u`, `%U`, `%f` and `%F`
+/// replaced by `uri` (appended when there is none), `%%` by `%`, and the other field codes
+/// (`%i`, `%c`, `%k`, deprecated ones) dropped. None for an empty or unterminated one.
+pub fn command(exec: &str, uri: &str) -> Option<Vec<String>> {
+    let mut value = String::with_capacity(exec.len());
+    let mut chars = exec.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next()? {
+                's' => value.push(' '),
+                'n' => value.push('\n'),
+                't' => value.push('\t'),
+                'r' => value.push('\r'),
+                c => {
+                    // `\\` and the quoting escapes (`\"` ...), which the next step reads.
+                    if c != '\\' {
+                        value.push('\\');
+                    }
+                    value.push(c);
+                }
+            },
+            c => value.push(c),
+        }
+    }
+    let (mut args, mut used) = (Vec::new(), false);
+    let mut chars = value.chars().peekable();
+    loop {
+        while chars.next_if(|c| *c == ' ' || *c == '\t').is_some() {}
+        let Some(first) = chars.next() else { break };
+        let mut arg = String::new();
+        if first == '"' {
+            loop {
+                match chars.next()? {
+                    '"' => break,
+                    '\\' => arg.push(chars.next()?),
+                    c => arg.push(c),
+                }
+            }
+            args.push(arg.replace("%%", "%"));
+            continue;
+        }
+        let mut c = Some(first);
+        while let Some(ch) = c.filter(|c| *c != ' ' && *c != '\t') {
+            match ch {
+                '%' => match chars.next() {
+                    Some('%') => arg.push('%'),
+                    Some('u' | 'U' | 'f' | 'F') => {
+                        arg.push_str(uri);
+                        used = true;
+                    }
+                    _ => {}
+                },
+                ch => arg.push(ch),
+            }
+            c = chars.next();
+        }
+        if !arg.is_empty() {
+            args.push(arg);
+        }
+    }
+    if args.is_empty() {
+        return None;
+    }
+    if !used {
+        args.push(uri.to_owned());
+    }
+    Some(args)
+}
+
 /// Writes `text` to the `.desktop` file `path` (write then rename).
 pub fn write_entry(path: &Path, text: &str) -> Result<()> {
     fs::create_dir_all(path.parent().unwrap())?;
@@ -352,6 +422,28 @@ mod tests {
              Exec=droiduin run --shortcut \"new note\"\n\
              Icon=droiduin-a.b.shortcut.new-20note\n"
         );
+    }
+
+    #[test]
+    fn reads_exec_values_back() {
+        let uri = "s://h?a=1";
+        let mut written = String::new();
+        let exec = [
+            "env".to_owned(),
+            "R=/a b/$x\"".to_owned(),
+            "/p/100%/d".to_owned(),
+        ];
+        exec_value(&exec, &mut written);
+        let mut want = exec.to_vec();
+        want.push(uri.to_owned());
+        assert_eq!(command(&written, uri), Some(want));
+        assert_eq!(
+            command("prog --url=%u %i %c --x %%", uri).unwrap(),
+            ["prog", "--url=s://h?a=1", "--x", "%"]
+        );
+        assert_eq!(command("\"a\\sb\" %U", uri).unwrap(), ["a b", uri]);
+        assert_eq!(command("\"unterminated", uri), None);
+        assert_eq!(command(" %i ", uri), None);
     }
 
     #[test]

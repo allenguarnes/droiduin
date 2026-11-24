@@ -20,13 +20,21 @@
 #     the sandbox's host process). Then examplescheme://x, which its filters don't take (they
 #     take only examplescheme://own) but another desktop entry claims: it resolves to
 #     Android's chooser and reaches the opener. Then examplescheme://own, which reaches its
-#     own ViewActivity, never the opener. Then cctscheme links, which another installed app's
-#     desktop entry claims too, but whose filter takes only cctscheme://cct.com.example.other
-#     (as each app's Facebook SDK redirect takes only fbconnect://cct.<its package>): the
-#     app's own cctscheme://cct.com.example.intents lists only its ViewActivity (the SDK's
-#     check for its browser login) and never reaches the opener; the other app's link
-#     resolves to the chooser and reaches the opener;
-#  5. `--view myscheme://quit` makes the app finish, and the process ends.
+#     own ViewActivity, never the opener. Then cctscheme links, which another installed app
+#     (com.example.other, build/other.apk) claims too, but whose filter takes only
+#     cctscheme://cct.com.example.other (as each app's Facebook SDK redirect takes only
+#     fbconnect://cct.<its package>): the app's own cctscheme://cct.com.example.intents lists
+#     only its ViewActivity (the SDK's check for its browser login) and never reaches the
+#     opener; the other app's link resolves to the chooser and reaches the opener;
+#  5. links from the desktop, which launches whichever entry claims a link's scheme, as its
+#     Exec does (`run --log <pkg> --view <uri>`; the user's xdg-open is never used): the
+#     other app's entry with the app's own cctscheme link hands it to the running app; the
+#     app's entry with the other app's link starts the other app with it (its log shows
+#     ViewActivity got it), and myscheme://quit ends that one; a cctscheme link neither app
+#     takes stays with the app (no activity handles it: the window is raised); an
+#     examplescheme link no app takes goes to the desktop's other program for the scheme
+#     (example-opener.desktop, whose Exec is the opener stand-in);
+#  6. `--view myscheme://quit` makes the app finish, and the process ends.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test; no sound out.
@@ -55,8 +63,10 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> %s\n' "$opened" > "$work/opener"
 chmod +x "$work/opener"
 
 app=
+other_app=
 cleanup() {
     [ -z "$app" ] || kill "$app" 2> /dev/null || true
+    [ -z "$other_app" ] || kill "$other_app" 2> /dev/null || true
 }
 trap cleanup EXIT INT TERM
 fail() {
@@ -64,12 +74,12 @@ fail() {
     [ ! -f "$log" ] || sed 's/^/  app: /' "$log" >&2
     exit 1
 }
-# wait_for <file> <pattern>: up to 30 s for a line matching pattern.
+# wait_for <file> <pattern> [seconds]: up to 30 s (or seconds) for a line matching pattern.
 wait_for() {
     i=0
     until grep -q -- "$2" "$1" 2> /dev/null; do
         i=$((i + 1))
-        [ $i -le 300 ] || fail "timed out waiting for '$2' in $1"
+        [ $i -le $((${3:-30} * 10)) ] || fail "timed out waiting for '$2' in $1"
         sleep 0.1
     done
 }
@@ -83,10 +93,12 @@ later() {
 
 "$droiduin" install --framework target/framework tests/apks/intents/build/intents.apk \
     > "$work/install.log" 2>&1 || fail "install: $(cat "$work/install.log")"
+"$droiduin" install --framework target/framework tests/apks/intents/build/other.apk \
+    > "$work/install-other.log" 2>&1 || fail "install other: $(cat "$work/install-other.log")"
 # Another program that opens examplescheme: links (the app's own entry claims them too, but
 # never counts for its own links).
-printf '[Desktop Entry]\nType=Application\nName=Example\nExec=true %%u\nMimeType=x-scheme-handler/examplescheme;\n' \
-    > "$XDG_DATA_HOME/applications/example-opener.desktop"
+printf '[Desktop Entry]\nType=Application\nName=Example\nExec=%s %%u\nMimeType=x-scheme-handler/examplescheme;\n' \
+    "$work/opener" > "$XDG_DATA_HOME/applications/example-opener.desktop"
 # The installed entry runs the prefix's framework.
 mkdir -p "$DROIDUIN_ROOT/system"
 ln -s "$PWD/target/framework" "$DROIDUIN_ROOT/system/framework"
@@ -173,12 +185,9 @@ later --component .MainActivity --extra open=examplescheme://own
 wait_for "$log" "^D/Intents: View.onCreate pid=$pid data=examplescheme://own "
 grep -qx 'D/Intents: open examplescheme://own resolves to com.example.intents/com.example.intents.ViewActivity' \
     "$log" || fail "examplescheme://own did not resolve to ViewActivity"
-# Another installed app claiming cctscheme: links, for its own host only.
-other=$DROIDUIN_ROOT/data/app/com.example.other
-mkdir -p "$other"
-cp tests/apks/intents/build/other.apk "$other/base.apk"
-printf '[Desktop Entry]\nType=Application\nName=Other\nExec=true %%u\nMimeType=x-scheme-handler/cctscheme;\n' \
-    > "$XDG_DATA_HOME/applications/droiduin-com.example.other.desktop"
+# The other installed app claims cctscheme: links too, for its own host only.
+grep -qx 'MimeType=x-scheme-handler/cctscheme;x-scheme-handler/myscheme;' \
+    "$XDG_DATA_HOME/applications/droiduin-com.example.other.desktop" || fail "other's entry"
 own=cctscheme://cct.com.example.intents
 later --component .MainActivity --extra "open=$own?state=1"
 wait_for "$log" "^D/Intents: View.onCreate pid=$pid data=$own?state=1 "
@@ -195,13 +204,45 @@ wait_for "$opened" "^$theirs\$"
 examplescheme://x
 $theirs" ] || fail "the opener got: $(cat "$opened")"
 
-# --- 5. quit -------------------------------------------------------------------------------
+# --- 5. links from the desktop --------------------------------------------------------------
+# Headless, and off the desktop's session bus: nothing of these runs reaches the desktop.
+unset WAYLAND_DISPLAY
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$work/no-bus
+other_log=$DROIDUIN_ROOT/log/com.example.other.log
+# desktop <pkg> <uri>: what <pkg>'s entry runs when the desktop picks it for <uri>.
+desktop() {
+    out=$(timeout 30 "$droiduin" run --log "$1" --view "$2" 2>&1) || fail "$1 $2: $out"
+}
+desktop com.example.other "$own?from=desktop"
+echo "$out" | grep -qx "I/droiduin: $own?from=desktop: $pkg opens it, not com.example.other" ||
+    fail "$own from the other app's entry: $out"
+echo "$out" | grep -qx "I/droiduin: $pkg is running: delivered" || fail "not handed over: $out"
+wait_for "$log" "^D/Intents: View.onCreate pid=$pid data=$own?from=desktop "
+timeout 120 "$droiduin" run --log "$pkg" --view "$theirs?from=desktop" > "$work/other.out" 2>&1 &
+other_app=$!
+wait_for "$other_log" "^D/Intents: View.onCreate pid=[0-9]* data=$theirs?from=desktop " 90
+grep -qx "I/droiduin: $theirs?from=desktop: com.example.other opens it, not $pkg" \
+    "$work/other.out" || fail "$theirs from the app's entry: $(cat "$work/other.out")"
+out=$(timeout 30 "$droiduin" run com.example.other --view myscheme://quit 2>&1) ||
+    fail "quit other: $out"
+wait "$other_app" || fail "the other app exited nonzero: $(cat "$other_log")"
+other_app=
+nobody=cctscheme://cct.com.example.nobody
+later --view "$nobody"
+wait_for "$log" "^W/ActivityTask: No activity of $pkg handles "
+desktop "$pkg" "examplescheme://x?from=desktop"
+echo "$out" | grep -qx "I/droiduin: examplescheme://x?from=desktop: no app opens it, example-opener.desktop does" ||
+    fail "examplescheme from the desktop: $out"
+wait_for "$opened" '^examplescheme://x?from=desktop$'
+
+# --- 6. quit -------------------------------------------------------------------------------
 later --view myscheme://quit
 wait "$app" || fail "app exited nonzero"
 app=
 # x, dyn1 (over Main), examplescheme://own (over the Main that dyn=remove created),
-# cctscheme://cct.com.example.intents (over another Main) and quit (over the Main the last
-# open created): never a second process.
+# cctscheme://cct.com.example.intents (over another Main) and its link from the desktop (over
+# the Main the last open created; quit then reaches it through onNewIntent): never a second
+# process.
 [ "$(grep -c "^D/Intents: View.onCreate pid=$pid " "$log")" = 5 ] || fail "ViewActivity count"
 grep -q 'AndroidRuntime' "$log" && fail "app crashed"
-echo "ok: intents (launch intent, forwarded intents, raise, file URI, dynamic shortcuts, links)"
+echo "ok: intents (launch intent, forwarded intents, raise, file URI, dynamic shortcuts, links, links from the desktop)"

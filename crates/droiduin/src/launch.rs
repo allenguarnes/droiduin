@@ -62,6 +62,20 @@ impl Intent {
         Ok(out)
     }
 
+    /// The data of a typeless VIEW intent without a component (what a desktop entry's
+    /// `--view %u` gives for a link): the intent a link's resolution decides.
+    pub fn link(&self) -> Option<&str> {
+        let get = |opt: &str| {
+            self.args
+                .chunks(2)
+                .find(|kv| kv[0] == opt)
+                .and_then(|kv| kv.get(1))
+        };
+        let view = get("--action").is_some_and(|a| a == "android.intent.action.VIEW");
+        let plain = get("--type").is_none() && get("--component").is_none();
+        get("--data").filter(|_| view && plain).map(String::as_str)
+    }
+
     /// The host paths of `--data` file URIs that name an existing file or directory.
     pub fn file_paths(&self) -> Vec<std::path::PathBuf> {
         self.args
@@ -258,6 +272,23 @@ mod tests {
         i.map_files(|p| Some(Path::new("/run/d/0").join(p.file_name()?)));
         assert_eq!(i.args[3], "file:///run/d/0/Cargo.toml");
         assert_eq!(i.args[5], "file:///no/such");
+    }
+
+    #[test]
+    fn finds_links() {
+        let link = |opts: &[&str]| parse(opts).unwrap().link().map(str::to_owned);
+        assert_eq!(
+            link(&["--view", "s://h", "--ei", "n=1"]).as_deref(),
+            Some("s://h")
+        );
+        assert_eq!(
+            link(&["--action", "VIEW", "--data", "s:x"]).as_deref(),
+            Some("s:x")
+        );
+        assert_eq!(link(&["--view", "s://h", "--component", ".A"]), None);
+        assert_eq!(link(&["--view", "s://h", "--type", "text/plain"]), None);
+        assert_eq!(link(&["--action", "SEND", "--data", "s://h"]), None);
+        assert_eq!(link(&[]), None);
     }
 
     #[test]

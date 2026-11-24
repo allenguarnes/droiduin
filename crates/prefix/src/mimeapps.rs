@@ -2,10 +2,11 @@
 //! Specification 1.0.1 keeps them in `mimeapps.list` files: which installed program opens a
 //! MIME type (for links, `x-scheme-handler/<scheme>`), and setting one as `xdg-mime default`
 //! does on generic desktops (a `[Default Applications]` line in
-//! `$XDG_CONFIG_HOME/mimeapps.list`); and whether any program but a given one can open a
-//! URI scheme at all, which decides whether an app's link goes to the desktop or fails as on
-//! Android. Also the parts of desktop entries (Desktop Entry Specification 1.5) this needs:
-//! an entry's `Name=`, `Hidden=` and the types in its `MimeType=`.
+//! `$XDG_CONFIG_HOME/mimeapps.list`); and which programs, all but some, can open a URI
+//! scheme at all, which decides whether an app's link goes to the desktop or fails as on
+//! Android, and where a link no Droiduin app takes goes instead. Also the parts of desktop
+//! entries (Desktop Entry Specification 1.5) this needs: an entry's `Name=`, `Exec=`,
+//! `Hidden=` and the types in its `MimeType=`.
 //!
 //! Reading the files instead of running `xdg-mime` keeps the hub and apps from starting
 //! host programs, and tests point it at directories of their own.
@@ -121,22 +122,26 @@ impl Dirs {
     /// hidden entry whose `MimeType=` lists it; in each case only an id that `takes`
     /// accepts (the caller's finer check, such as a link's host).
     pub fn has_handler(&self, mime: &str, except: &str, takes: impl Fn(&str) -> bool) -> bool {
-        let associated = self.lists().iter().any(|list| {
-            let Ok(text) = fs::read_to_string(list) else {
-                return false;
-            };
+        self.handler(mime, |id| id != except && takes(id)).is_some()
+    }
+
+    /// The first program that opens `mime` and that `takes` accepts, as [`Dirs::has_handler`]
+    /// looks: defaults and associations in lookup order, then the entries claiming it.
+    pub fn handler(&self, mime: &str, takes: impl Fn(&str) -> bool) -> Option<String> {
+        let associated = self.lists().iter().find_map(|list| {
+            let text = fs::read_to_string(list).ok()?;
             ["Default Applications", "Added Associations"]
                 .into_iter()
                 .flat_map(|group| listed(&text, group, mime).collect::<Vec<_>>())
-                .any(|id| id != except && self.entry(id).is_some() && takes(id))
+                .find(|id| self.entry(id).is_some() && takes(id))
+                .map(str::to_owned)
         });
-        associated || self.entry_claims(mime, except, &takes)
+        associated.or_else(|| self.entry_claiming(mime, &takes))
     }
 
-    /// Whether an installed entry other than `except` that `takes` accepts lists `mime` in
-    /// its `MimeType=`: each desktop file id once, the first data directory's (a
-    /// `Hidden=true` one hides the id).
-    fn entry_claims(&self, mime: &str, except: &str, takes: &impl Fn(&str) -> bool) -> bool {
+    /// An installed entry that `takes` accepts and lists `mime` in its `MimeType=`: each
+    /// desktop file id once, the first data directory's (a `Hidden=true` one hides the id).
+    fn entry_claiming(&self, mime: &str, takes: &impl Fn(&str) -> bool) -> Option<String> {
         let mut seen = HashSet::new();
         let mut stack: Vec<(PathBuf, String)> = std::iter::once(&self.data_home)
             .chain(&self.data_dirs)
@@ -158,7 +163,7 @@ impl Dirs {
                     continue;
                 }
                 let id = format!("{prefix}{name}");
-                if !id.ends_with(".desktop") || !seen.insert(id.clone()) || id == except {
+                if !id.ends_with(".desktop") || !seen.insert(id.clone()) {
                     continue;
                 }
                 let Ok(text) = fs::read_to_string(&path) else {
@@ -168,12 +173,19 @@ impl Dirs {
                     && entry_types(&text).any(|t| t == mime)
                     && takes(&id)
                 {
-                    return true;
+                    return Some(id);
                 }
             }
             stack.extend(subdirs);
         }
-        false
+        None
+    }
+
+    /// The `Exec=` value of desktop file id `id` as written (still escaped), if it is
+    /// installed and has one.
+    pub fn app_exec(&self, id: &str) -> Option<String> {
+        let text = fs::read_to_string(self.entry(id)?).ok()?;
+        entry_value(&text, "Exec").map(str::to_owned)
     }
 
     /// The `Name=` of desktop file id `id`, if it is installed and has one.
@@ -439,5 +451,10 @@ mod tests {
         // Each id only when the caller's check takes it.
         assert!(!dirs.has_handler(MIME, "self.desktop", |id| id == "sys.desktop"));
         assert!(dirs.has_handler(MIME, "self.desktop", |id| id == "plain.desktop"));
+        assert_eq!(
+            dirs.handler(MIME, |id| id != "plain.desktop").as_deref(),
+            Some("self.desktop")
+        );
+        assert_eq!(dirs.app_exec("plain.desktop"), None);
     }
 }

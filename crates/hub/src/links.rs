@@ -3,6 +3,10 @@
 //! links with. An app's page shows its schemes ([`app_links`]); the Links page
 //! ([`LinksPage`]) shows the schemes more than one installed app claims. "Make default" sets
 //! the desktop's default on the user's click only (`prefix::mimeapps`); installing never does.
+//!
+//! Whichever app's entry the desktop launches, a link reaches an app whose filters take its
+//! whole address (`droiduin run` hands it on), so a default only decides among apps that
+//! all take a link; a program that is not a Droiduin app gets every link of the scheme.
 
 use std::fs;
 
@@ -49,10 +53,15 @@ fn opener(dirs: &Dirs, scheme: &str, packages: &[Package]) -> Option<(String, St
 fn opened_by(opener: &Option<(String, String)>, package: Option<&str>) -> String {
     match opener {
         Some((id, _)) if package.is_some_and(|p| desktop_id(p) == *id) => {
-            "This app opens these links.".into()
+            "This app opens the ones several apps accept.".into()
+        }
+        Some((id, name)) if id.starts_with("droiduin-") => {
+            format!("{name} opens the ones several apps accept.")
         }
         Some((_, name)) => format!("Opened by {name}."),
-        None => "No default set: the desktop picks one of the apps that can open them.".into(),
+        None => {
+            "No default set: of several apps that accept a link, your desktop picks one.".into()
+        }
     }
 }
 
@@ -107,8 +116,8 @@ pub fn app_links(package: &str, packages: &[Package], cx: &App) -> Option<impl I
     Some(
         ui::section(
             "Links",
-            "Links this app can open, from other apps and your desktop. The default opens them \
-             when you click one.",
+            "Links this app can open, from other apps and your desktop. A link goes to the \
+             app that accepts its address; the default opens it when several do.",
             cx,
         )
         .child(Card::new().children(rows)),
@@ -177,8 +186,9 @@ impl Render for LinksPage {
         let empty = cards.is_empty();
         Page::new("links-page", "Links")
             .description(
-                "Kinds of links that more than one installed app can open, and which one your \
-                 desktop opens them with. Each app's own links are on its page in Apps.",
+                "Kinds of links that more than one installed app can open. A link goes to the \
+                 app that accepts its address (a sign-in link names its app); when several \
+                 do, the default opens it. Each app's own links are on its page in Apps.",
             )
             .child(v_flex().gap_4().children(cards).when(empty, |d| {
                 d.child(Card::new().child(ui::block(ui::muted(
@@ -226,9 +236,16 @@ mod tests {
     fn notes_name_the_default() {
         let id = desktop_id("a.b");
         let this = Some((id, "A".to_owned()));
-        assert_eq!(opened_by(&this, Some("a.b")), "This app opens these links.");
-        assert_eq!(opened_by(&this, Some("c.d")), "Opened by A.");
-        assert_eq!(opened_by(&this, None), "Opened by A.");
+        assert_eq!(
+            opened_by(&this, Some("a.b")),
+            "This app opens the ones several apps accept."
+        );
+        assert_eq!(
+            opened_by(&this, Some("c.d")),
+            "A opens the ones several apps accept."
+        );
+        let browser = Some(("firefox.desktop".to_owned(), "Firefox".to_owned()));
+        assert_eq!(opened_by(&browser, None), "Opened by Firefox.");
         assert!(opened_by(&None, None).starts_with("No default set"));
     }
 }
