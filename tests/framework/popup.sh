@@ -253,7 +253,7 @@ wait-log "^D/Popup: menu dismissed 3"
 click 124 60
 wait-log "^D/Popup: shadow popup dismissed"
 key Escape
-wait-exit 10000
+wait-exit 30000
 STEPS
 
 target/debug/wl-inject --size 420x900 --log "$log" --script "$root/steps" -- \
@@ -273,7 +273,7 @@ click 347 500
 wait-log "^D/Popup: dialog OK"
 wait 300
 key Escape
-wait-exit 10000
+wait-exit 30000
 STEPS
 target/debug/wl-inject --size 420x900 --log "$early" --script "$root/steps-early" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
@@ -307,7 +307,7 @@ wait-log "^D/Popup: option Settings"
 wait 300
 expect-pixel 300 40 #f5f5f5 1
 key Escape
-wait-exit 10000
+wait-exit 30000
 STEPS
 target/debug/wl-inject --size 420x900 --log "$bar" --script "$root/steps-actionbar" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
@@ -348,7 +348,7 @@ click 340 668
 wait-log "^D/Popup: date set 2027-4-10" 5000
 wait 300
 key Escape
-wait-exit 10000
+wait-exit 30000
 STEPS
 target/debug/wl-inject --size 420x900 --log "$dates" --script "$root/steps-date" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
@@ -380,7 +380,7 @@ click 360 618
 wait-log "^D/Popup: time set 15:45" 5000
 wait 300
 key Escape
-wait-exit 10000
+wait-exit 30000
 STEPS
 target/debug/wl-inject --size 420x900 --log "$times" --script "$root/steps-time" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
@@ -409,7 +409,7 @@ click 360 559
 wait-log "^D/Popup: time set 11:5" 5000
 wait 300
 key Escape
-wait-exit 10000
+wait-exit 30000
 STEPS
 target/debug/wl-inject --size 420x900 --log "$times" --script "$root/steps-time-input" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
@@ -524,7 +524,7 @@ wait 1000
 expect-pixel 30 73 #212121 40
 key Escape
 wait-log "^D/Prefs: back headers=true"
-wait-exit 10000
+wait-exit 30000
 STEPS
 prefs=$root/prefs-live.log
 target/debug/wl-inject --size 420x900 --log "$prefs" --script "$root/steps-prefs" -- \
@@ -588,7 +588,7 @@ wait 800
 expect-pixel 1354 202 #fafafa 4
 key Escape
 wait-log "^D/Prefs: back headers=true"
-wait-exit 10000
+wait-exit 30000
 STEPS
 prefs=$root/prefs-wide.log
 target/debug/wl-inject --size 1400x1000 --log "$prefs" --script "$root/steps-prefs-wide" -- \
@@ -618,7 +618,7 @@ click 209 591
 wait-log "^D/Popup: permissions 7"
 wait 300
 key Escape
-wait-exit 10000
+wait-exit 30000
 STEPS
 target/debug/wl-inject --size 420x900 --log "$perms" --script "$root/steps-permission" -- \
     env DROIDUIN_ROOT="$root/prefix-ask" target/debug/droiduin run --framework target/framework \

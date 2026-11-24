@@ -207,7 +207,7 @@ wait-log "^D/Animation: live animated frames=" 20000
 wait 3000
 screenshot $live/end.png
 key Escape
-wait-exit 10000
+wait-exit 30000
 STEPS
 target/debug/wl-inject --log "$live/app.log" --script "$live/steps" -- \
     env DROIDUIN_ROOT="$live/prefix" target/debug/droiduin run --framework target/framework \

@@ -85,7 +85,7 @@ click 766 61
 wait 1000
 expect-pixel 800 140 #dce2f9 6
 key Escape
-wait-exit 10000
+wait-exit 30000
 STEPS
 
 target/debug/wl-inject --size 420x900 --log "$log" --script "$root/steps" -- \

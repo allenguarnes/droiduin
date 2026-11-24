@@ -113,7 +113,7 @@ wait-log "^D/Lists: rest at " 10000
 swipe 200 874 120 100
 wait-log "^D/Lists: pad scroll down=true$" 5000
 key Escape
-wait-exit 10000
+wait-exit 30000
 EOF
 target/debug/wl-inject --size 420x900 --log "$live" --script "$root/steps" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \

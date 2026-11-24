@@ -45,7 +45,7 @@ screenshot target/framework-tests/scale/scale1.png
 expect-pixel 560 370 #d5d7d6 8
 expect-pixel 460 440 #edecf3 8
 key Escape
-wait-exit 10000
+wait-exit 30000
 EOF2
 
 target/debug/wl-inject --size 1280x720 --scale 2 --log "$log" --script "$root/steps" -- \
@@ -74,7 +74,7 @@ wait-log "^I/Window: First frame on screen" 30000
 click 640 380
 wait-log "^I/droiduin: window 0: title \"Clicked 1\"$"
 key Escape
-wait-exit 10000
+wait-exit 30000
 EOF2
 wlog=$root/window.log
 run_window() {

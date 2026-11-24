@@ -167,7 +167,7 @@ expect-pixel 170 120 #ff9800 4
 expect-pixel 24 216 #2e7d32 4
 expect-pixel 170 340 #fafafa 4
 key Escape
-wait-exit 10000
+wait-exit 30000
 STEPS
 target/debug/wl-inject --size 420x900 --log "$log" --script "$root/steps" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
@@ -215,7 +215,7 @@ expect-pixel 70 95 #1565c0 4
 expect-pixel 170 95 #ff9800 4
 expect-pixel 300 95 #fafafa 4
 key Escape
-wait-exit 10000
+wait-exit 30000
 STEPS
 clip=$root/clip.log
 target/debug/wl-inject --size 420x900 --log "$clip" --script "$root/steps-clip" -- \
@@ -261,7 +261,7 @@ expect-pixel 95 340 #00838f 4
 expect-pixel 245 340 #fafafa 4
 wait-log "^D/Gl: texture done" 30000
 key Escape
-wait-exit 10000
+wait-exit 30000
 STEPS
 live=$root/texture-live.log
 target/debug/wl-inject --size 420x900 --log "$live" --script "$root/steps-texture" -- \

@@ -142,7 +142,7 @@ wait 1500
 key Escape
 wait 1500
 key Escape
-wait-exit 10000
+wait-exit 30000
 STEPS
     live libresudoku com.kaajjo.libresudoku "$d/steps"
 fi

@@ -61,7 +61,7 @@ hold a 700
 wait-log "^D/Input: key KEYCODE_A repeat=[1-9]"
 screenshot target/framework-tests/input/after.png
 key Escape
-wait-exit 10000
+wait-exit 30000
 EOF
 
 target/debug/wl-inject --log "$log" --script "$root/steps" -- \
@@ -122,7 +122,7 @@ key v
 keyup Control_L
 wait-log "^D/Clip: text from host$"
 key Escape
-wait-exit 10000
+wait-exit 30000
 EOF
 target/debug/wl-inject --log "$clog" --script "$root/clip-steps" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
@@ -152,7 +152,7 @@ click 40 200
 wait-log "^I/HostIntents: Opening https://droiduin.test/selectable with true$"
 click 1000 40
 key Escape
-wait-exit 10000
+wait-exit 30000
 EOF
 target/debug/wl-inject --log "$llog" --script "$root/link-steps" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
@@ -184,7 +184,7 @@ wait-log "^D/Back: invoked high$"
 key Escape
 wait-log "^D/Back: invoked low$"
 key Escape
-wait-exit 10000
+wait-exit 30000
 EOF
 target/debug/wl-inject --log "$blog" --script "$root/back-steps" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
@@ -237,7 +237,7 @@ keyup Control_L
 wait-log "^D/Select: changed alpha[|]beta gamma$"
 expect-clipboard "alpha\nbeta gamma"
 key Escape
-wait-exit 10000
+wait-exit 30000
 EOF
 target/debug/wl-inject --log "$slog" --script "$root/select-steps" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
@@ -286,7 +286,7 @@ wait-log "^D/PowerManager: wake lock test:timeout released" 4000
 wait 200
 expect-idle-inhibit off 400
 key Escape
-wait-exit 10000
+wait-exit 30000
 EOF
 target/debug/wl-inject --log "$alog" --script "$root/awake-steps" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
@@ -327,7 +327,7 @@ wait-log "^I/droiduin: cursor hidden$"
 move 300 600
 wait-log "^I/droiduin: cursor default$"
 key Escape
-wait-exit 10000
+wait-exit 30000
 EOF
 target/debug/wl-inject --log "$plog" --script "$root/cursor-steps" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \

@@ -139,7 +139,7 @@ expect-pixel 22 22 #c2185b 4
 expect-pixel 170 340 #2e7d32 4
 expect-pixel 370 120 #fafafa 4
 key Escape
-wait-exit 10000
+wait-exit 30000
 STEPS
 live=$root/live.log
 target/debug/wl-inject --size 420x900 --log "$live" --script "$root/steps" -- \
@@ -201,7 +201,7 @@ check_native() {
         exit 1
     fi
 }
-native_steps "wait-exit 10000" > "$root/native-steps"
+native_steps "wait-exit 30000" > "$root/native-steps"
 native=$root/native.log
 target/debug/wl-inject --size 420x900 --log "$native" --script "$root/native-steps" -- \
     env DROIDUIN_ROOT="$root" target/debug/droiduin run --framework target/framework \

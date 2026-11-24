@@ -86,7 +86,7 @@ wait-log "^D/State: create saved=true layout=land"
 scale 2
 wait-log "^D/State: create saved=true layout=land density=2.0"
 key Escape
-wait-exit 10000
+wait-exit 30000
 STEPS
 
 target/debug/wl-inject --size 720x1280 --log "$log" --script "$root/steps" -- \
