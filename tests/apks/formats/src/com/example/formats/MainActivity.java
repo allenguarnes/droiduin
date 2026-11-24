@@ -54,6 +54,11 @@ public class MainActivity extends Activity {
         Log.d(TAG, Icu.patterns());
         Log.d(TAG, Icu.breaks());
         Log.d(TAG, Icu.numberFormatter());
+        Log.d(TAG, Icu.unicodeSets());
+        Log.d(TAG, Icu.lists());
+        Log.d(TAG, Icu.symbols());
+        Log.d(TAG, TextBits.spans());
+        Log.d(TAG, TextBits.classifier(this));
         Log.d(TAG, Regexes.log());
         finish();
     }

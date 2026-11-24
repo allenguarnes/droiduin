@@ -49,6 +49,9 @@ public class TextUtils {
     @droiduin.Internal public static final int SUBSCRIPT_SPAN = 15;
     @droiduin.Internal public static final int ABSOLUTE_SIZE_SPAN = 16;
     @droiduin.Internal public static final int TEXT_APPEARANCE_SPAN = 17;
+    @droiduin.Internal public static final int ANNOTATION = 18;
+    @droiduin.Internal public static final int LOCALE_SPAN = 23;
+    @droiduin.Internal public static final int TTS_SPAN = 24;
     @droiduin.Internal public static final int LINE_BACKGROUND_SPAN = 27;
     @droiduin.Internal public static final int LINE_HEIGHT_SPAN = 28;
 

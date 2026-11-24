@@ -800,6 +800,9 @@ public final class ContextImpl extends Context {
                 false, c -> android.view.accessibility.AccessibilityManager.getInstance());
         service(CLIPBOARD_SERVICE, android.content.ClipboardManager.class, true,
                 android.content.ClipboardManager::new);
+        service(TEXT_CLASSIFICATION_SERVICE,
+                android.view.textclassifier.TextClassificationManager.class, true,
+                android.view.textclassifier.TextClassificationManager::create);
         service(JOB_SCHEDULER_SERVICE, android.app.job.JobScheduler.class, true,
                 android.app.job.JobSchedulerImpl::create);
         service(WIFI_SERVICE, android.net.wifi.WifiManager.class, true,

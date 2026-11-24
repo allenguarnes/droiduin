@@ -9,9 +9,11 @@ import android.icu.text.DateFormat;
 import android.icu.text.DecimalFormat;
 import android.icu.text.DecimalFormatSymbols;
 import android.icu.text.DisplayContext;
+import android.icu.text.ListFormatter;
 import android.icu.text.NumberFormat;
 import android.icu.text.DateTimePatternGenerator;
 import android.icu.text.SimpleDateFormat;
+import android.icu.text.UnicodeSet;
 import android.icu.util.Calendar;
 import android.icu.util.GregorianCalendar;
 import android.icu.util.MeasureUnit;
@@ -27,7 +29,8 @@ import java.util.Locale;
  * date formats from skeletons (as Compose's date picker uses them), styles and patterns, and
  * time zones; Calendar fields and week data, DateTimePatternGenerator best patterns and hour
  * cycles, BreakIterator boundaries and word statuses, NumberFormatter (precision, grouping,
- * sign, compact, units, temperature usage as androidx LocalePreferences asks it).
+ * sign, compact, units, temperature usage as androidx LocalePreferences asks it); UnicodeSet
+ * patterns, properties, spans and case closure; ListFormatter lists; ICU-only number symbols.
  * Each line's expected value is what ICU4J prints for the same calls.
  */
 final class Icu {
@@ -279,6 +282,145 @@ final class Icu {
                         new android.icu.util.Measure(2, MeasureUnit.HOUR),
                         new android.icu.util.Measure(5, MeasureUnit.MINUTE)))
                 .append('|').append(wide.getWidth());
+        return sb.toString();
+    }
+
+    /**
+     * UnicodeSet: emoji-range sets built by addAll/add as Telegram does, patterns (ranges,
+     * nested sets with &amp; and -, strings, escapes, properties), spans, case closure, ranges,
+     * frozen sets.
+     */
+    static String unicodeSets() {
+        UnicodeSet emoji = new UnicodeSet();
+        emoji.addAll(0x1F600, 0x1F64F).addAll(0x2600, 0x26FF).add(0x2764).add(0x1F44D);
+        emoji.freeze();
+        StringBuilder sb = new StringBuilder("unicodeSet emoji=").append(emoji.size())
+                .append(',').append(emoji.contains(0x1F602)).append(emoji.contains('a'))
+                .append(',').append(emoji.containsAll("❤😀"))
+                .append(emoji.containsAll("❤a")).append(',').append(emoji.getRangeCount())
+                .append(',').append(emoji.isFrozen());
+        try {
+            emoji.add('x');
+            sb.append(",mutable");
+        } catch (UnsupportedOperationException e) {
+            sb.append(",frozen");
+        }
+        UnicodeSet set = new UnicodeSet("[a-z\\u00e9{ch}[0-9]-[5]]");
+        sb.append(" pattern=").append(set.toPattern(false)).append('|').append(set)
+                .append('|').append(set.size()).append('|').append(set.contains("ch"))
+                .append(set.contains("c")).append(" flat=")
+                .append(new UnicodeSet("[ a - c x {xy} ]").toPattern(false))
+                .append(" ops=").append(new UnicodeSet("[[a-z]&[c-f]]").addAll("q").toPattern(false))
+                .append(',').append(new UnicodeSet("[^a-c]").toPattern(false))
+                .append(',').append(new UnicodeSet("[^a-c]").complement().toPattern(true))
+                .append(" props=").append(new UnicodeSet("[:Lu:]").contains('A'))
+                .append(new UnicodeSet("\\p{Lu}").contains('a'))
+                .append(new UnicodeSet("[\\p{Nd}&[\\u0000-\\u007f]]").toPattern(true))
+                .append(',').append(new UnicodeSet("[[:Greek:]&[\\u0391-\\u0393]]").size())
+                .append(',').append(new UnicodeSet("\\p{Extended_Pictographic}").contains(0x1F600))
+                .append(new UnicodeSet("\\p{Emoji_Presentation}").contains('#'))
+                .append(new UnicodeSet("[:White_Space:]").contains(0x3000))
+                .append(new UnicodeSet("\\p{gc=Sc}").contains(0x20AC))
+                .append(new UnicodeSet("\\P{L}").contains('5'))
+                .append(new UnicodeSet().applyPropertyAlias("sc", "Cyrl").contains(0x416))
+                .append(new UnicodeSet().applyIntPropertyValue(
+                        android.icu.lang.UProperty.GENERAL_CATEGORY_MASK, 1 << 9).contains('7'));
+        try {
+            new UnicodeSet("[a");
+        } catch (IllegalArgumentException e) {
+            sb.append(" bad=IllegalArgumentException");
+        }
+        UnicodeSet words = new UnicodeSet("[{ab}{abc}c]");
+        sb.append(" span=").append(words.span("abcabcx", UnicodeSet.SpanCondition.SIMPLE))
+                .append(',').append(words.span("ababcab", UnicodeSet.SpanCondition.CONTAINED))
+                .append(',').append(words.spanBack("xxabc", UnicodeSet.SpanCondition.SIMPLE))
+                .append(',').append(new UnicodeSet("[a-c]").span("xyzab",
+                        UnicodeSet.SpanCondition.NOT_CONTAINED))
+                .append(" case=").append(new UnicodeSet("[ab]").closeOver(UnicodeSet.CASE_INSENSITIVE)
+                        .toPattern(false))
+                .append(',').append(new UnicodeSet("[kß]").closeOver(UnicodeSet.CASE_INSENSITIVE)
+                        .toPattern(true))
+                .append(',').append(new UnicodeSet("[a{Bc}]").closeOver(UnicodeSet.ADD_CASE_MAPPINGS)
+                        .toPattern(false))
+                .append(',').append(new UnicodeSet("[A-C]", UnicodeSet.CASE_INSENSITIVE).size())
+                .append(" ranges=");
+        for (UnicodeSet.EntryRange r : new UnicodeSet("[a-cx\\U0001F600]").ranges()) {
+            sb.append(r).append(';');
+        }
+        sb.append(" iter=");
+        for (String s : new UnicodeSet("[b-c{xy}]")) {
+            sb.append(s).append(';');
+        }
+        UnicodeSet ops = new UnicodeSet(0x61, 0x7A);
+        ops.removeAll(new UnicodeSet("[aeiou]")).retain(0x61, 0x6A).complement(0x6B);
+        sb.append(" mutate=").append(ops.toPattern(false)).append(',').append(ops.charAt(2))
+                .append(',').append(ops.indexOf('k')).append(',')
+                .append(new UnicodeSet("[a-c]").compareTo(new UnicodeSet("[a-d]")))
+                .append(new UnicodeSet("[a-c]").containsNone("xyz"))
+                .append(new UnicodeSet("[a-z]").containsAll(new UnicodeSet("[c-e]")))
+                .append(new UnicodeSet("[a-z]").containsSome(0x7A, 0x7F))
+                .append(new UnicodeSet("[a-c]").equals(new UnicodeSet(0x61, 0x63)))
+                .append(',').append(UnicodeSet.EMPTY.isEmpty())
+                .append(UnicodeSet.ALL_CODE_POINTS.size());
+        return sb.toString();
+    }
+
+    /** ListFormatter: and/or/units lists in several locales and widths. */
+    static String lists() {
+        StringBuilder sb = new StringBuilder("lists");
+        java.util.List<String> abc = Arrays.asList("A", "B", "C");
+        String[] tags = {"en-US", "en-GB", "de-DE", "fr-FR", "ja-JP", "zh-TW", "ru-RU"};
+        for (String tag : tags) {
+            Locale l = Locale.forLanguageTag(tag);
+            sb.append(' ').append(tag).append('=')
+                    .append(ListFormatter.getInstance(l).format(abc)).append('|')
+                    .append(ListFormatter.getInstance(l, ListFormatter.Type.OR,
+                            ListFormatter.Width.WIDE).format("x", "y")).append('|')
+                    .append(ListFormatter.getInstance(l, ListFormatter.Type.UNITS,
+                            ListFormatter.Width.NARROW).format(abc));
+        }
+        Locale es = Locale.forLanguageTag("es");
+        sb.append(" es=").append(ListFormatter.getInstance(es).format("agua", "hielo", "invierno"))
+                .append('|').append(ListFormatter.getInstance(es, ListFormatter.Type.OR,
+                        ListFormatter.Width.WIDE).format("siete", "ocho"))
+                .append(" short=").append(ListFormatter.getInstance(Locale.US,
+                        ListFormatter.Type.AND, ListFormatter.Width.SHORT).format(abc))
+                .append(" pattern=").append(ListFormatter.getInstance(Locale.US)
+                        .getPatternForNumItems(4))
+                .append(" one=").append(ListFormatter.getInstance(Locale.US).format("solo"))
+                .append(" empty=[").append(ListFormatter.getInstance(Locale.US).format())
+                .append(']');
+        return sb.toString();
+    }
+
+    /** DecimalFormatSymbols: ICU-only symbols and string setters. */
+    static String symbols() {
+        DecimalFormatSymbols us = DecimalFormatSymbols.getInstance(Locale.US);
+        DecimalFormatSymbols de = DecimalFormatSymbols.getInstance(Locale.GERMANY);
+        DecimalFormatSymbols he = DecimalFormatSymbols.getInstance(Locale.forLanguageTag("he"));
+        StringBuilder sb = new StringBuilder("symbols plus=").append(us.getPlusSign())
+                .append(us.getPlusSignString()).append(',').append(he.getPlusSignString().length())
+                .append(" pad=").append(us.getPadEscape()).append(" sig=")
+                .append(us.getSignificantDigit()).append(" exp=")
+                .append(us.getExponentMultiplicationSign()).append(de.getExponentMultiplicationSign())
+                .append(" spacing=").append(us.getPatternForCurrencySpacing(
+                        DecimalFormatSymbols.CURRENCY_SPC_CURRENCY_MATCH, true)).append('|')
+                .append(us.getPatternForCurrencySpacing(
+                        DecimalFormatSymbols.CURRENCY_SPC_SURROUNDING_MATCH, false)).append('|')
+                .append((int) us.getPatternForCurrencySpacing(
+                        DecimalFormatSymbols.CURRENCY_SPC_INSERT, true).charAt(0));
+        DecimalFormatSymbols s = (DecimalFormatSymbols) us.clone();
+        s.setDecimalSeparatorString("::");
+        s.setGroupingSeparatorString("'");
+        s.setPlusSignString("++");
+        s.setMinusSignString("−");
+        s.setPercentString("pct");
+        sb.append(" set=").append(s.getDecimalSeparatorString()).append(s.getDecimalSeparator())
+                .append(s.getGroupingSeparatorString()).append(s.getGroupingSeparator())
+                .append(s.getPlusSignString()).append(s.getPlusSign())
+                .append((int) s.getMinusSign()).append(s.getPercentString())
+                .append(s.getPercent()).append(',').append(s.equals(us))
+                .append(us.equals(DecimalFormatSymbols.getInstance(Locale.US)));
         return sb.toString();
     }
 }

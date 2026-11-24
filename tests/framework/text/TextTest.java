@@ -45,6 +45,8 @@ public class TextTest {
         layouts();
         fallbackSpacing();
         ellipsize();
+        precomputed();
+        segments();
         fontVariations(new File(args[0], "variations.png"));
         render(new File(args[0], "text.png"));
         spans(new File(args[0], "spans.png"));
@@ -810,6 +812,80 @@ public class TextTest {
         CharSequence comma = android.text.TextUtils.commaEllipsize(list, p,
                 p.measureText("Andy, Bob, 2 more"), "1 more", "%d more");
         check("commaEllipsize " + comma, "Andy, Bob, 2 more".contentEquals(comma));
+    }
+
+    /** PrecomputedText: params, paragraphs, measurement within a paragraph, span rules. */
+    static void precomputed() {
+        TextPaint p = new TextPaint();
+        p.setTextSize(20);
+        android.text.PrecomputedText.Params params = new android.text.PrecomputedText.Params
+                .Builder(p).setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+                .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
+                .setTextDirection(TextDirectionHeuristics.LTR).build();
+        android.text.PrecomputedText.Params defaults =
+                new android.text.PrecomputedText.Params.Builder(p).build();
+        check("precomputed params", params.getTextPaint() == p
+                && params.getBreakStrategy() == Layout.BREAK_STRATEGY_SIMPLE
+                && params.getHyphenationFrequency() == Layout.HYPHENATION_FREQUENCY_NONE
+                && params.getTextDirection() == TextDirectionHeuristics.LTR
+                && defaults.getBreakStrategy() == Layout.BREAK_STRATEGY_HIGH_QUALITY
+                && defaults.getHyphenationFrequency() == Layout.HYPHENATION_FREQUENCY_NORMAL
+                && defaults.getTextDirection() == TextDirectionHeuristics.FIRSTSTRONG_LTR
+                && !params.equals(defaults)
+                && params.equals(new android.text.PrecomputedText.Params.Builder(params).build()));
+        android.text.PrecomputedText pt = android.text.PrecomputedText.create("ab\ncd\nef", params);
+        check("precomputed paragraphs " + pt.getParagraphCount(), pt.getParagraphCount() == 3
+                && pt.getParagraphStart(1) == 3 && pt.getParagraphEnd(1) == 6
+                && pt.getParagraphEnd(2) == 8 && pt.toString().equals("ab\ncd\nef")
+                && android.text.PrecomputedText.create(pt, params) == pt);
+        check("precomputed width", Math.abs(pt.getWidth(3, 5) - p.measureText("cd")) < 0.01f
+                && pt.getWidth(4, 4) == 0);
+        boolean across = false;
+        try {
+            pt.getWidth(1, 4);
+        } catch (IllegalArgumentException e) {
+            across = true;
+        }
+        boolean metric = false;
+        try {
+            pt.setSpan(new RelativeSizeSpan(2), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        } catch (IllegalArgumentException e) {
+            metric = true;
+        }
+        pt.setSpan(new UnderlineSpan(), 0, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        android.graphics.Rect bounds = new android.graphics.Rect();
+        pt.getBounds(0, 2, bounds);
+        check("precomputed spans and bounds", across && metric
+                && pt.getSpans(0, 8, UnderlineSpan.class).length == 1 && bounds.width() > 0);
+    }
+
+    /** GraphemeClusterSegmentFinder boundaries and Layout.getRangeForRect over them. */
+    static void segments() {
+        TextPaint p = new TextPaint();
+        p.setTextSize(20);
+        // a, e + combining acute, flag (two regional indicators), b
+        String s = "ae\u0301\uD83C\uDDFA\uD83C\uDDF8b";
+        android.text.SegmentFinder f = new android.text.GraphemeClusterSegmentFinder(s, p);
+        check("grapheme boundaries", f.nextEndBoundary(0) == 1 && f.nextEndBoundary(1) == 3
+                && f.nextEndBoundary(3) == 7 && f.nextEndBoundary(7) == 8
+                && f.nextEndBoundary(8) == android.text.SegmentFinder.DONE
+                && f.previousStartBoundary(7) == 3 && f.previousStartBoundary(0)
+                        == android.text.SegmentFinder.DONE
+                && f.nextStartBoundary(7) == android.text.SegmentFinder.DONE
+                && f.previousEndBoundary(1) == android.text.SegmentFinder.DONE);
+        String text = "abcdef";
+        StaticLayout l = StaticLayout.Builder.obtain(text, 0, text.length(), p, 1000).build();
+        float x2 = l.getPrimaryHorizontal(2), x4 = l.getPrimaryHorizontal(4);
+        android.text.SegmentFinder chars = new android.text.GraphemeClusterSegmentFinder(text, p);
+        int[] range = l.getRangeForRect(new android.graphics.RectF(x2 + 1, 0, x4 - 1,
+                l.getHeight()), chars, Layout.INCLUSION_STRATEGY_ANY_OVERLAP);
+        int[] all = l.getRangeForRect(new android.graphics.RectF(x2 - 1, 0, x4 + 1,
+                l.getHeight()), chars, Layout.INCLUSION_STRATEGY_CONTAINS_ALL);
+        int[] none = l.getRangeForRect(new android.graphics.RectF(0, l.getHeight() + 5, 100,
+                l.getHeight() + 10), chars, Layout.INCLUSION_STRATEGY_ANY_OVERLAP);
+        check("getRangeForRect " + java.util.Arrays.toString(range) + " "
+                + java.util.Arrays.toString(all), range != null && range[0] == 2 && range[1] == 4
+                && all != null && all[0] == 2 && all[1] == 4 && none == null);
     }
 
     static void check(String what, boolean ok) {
