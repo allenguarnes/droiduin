@@ -13,15 +13,16 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Android's built-in content providers (contacts, call log, media, user dictionary, calendar,
- * blocked numbers, SMS/MMS), inert and empty. No host data is exposed: every query returns an
+ * Android's built-in content providers. Contacts, call log, user dictionary, calendar,
+ * blocked numbers and SMS/MMS are inert and empty. No host data is exposed: every query returns an
  * empty cursor whose columns are the requested projection, or the table's usual columns when
  * the projection is null, so loaders and {@code getColumnIndexOrThrow} work. {@code getType}
  * returns the contract MIME types. Writes are dropped the way a provider that refuses them
  * reports it ({@code insert} returns null, {@code update}/{@code delete}/{@code bulkInsert}
  * return 0) rather than throwing, since apps that hold the permission do not expect a
  * {@code SecurityException}. Files are never found. {@link Providers#get} falls back to these
- * after the app's own providers. Documents picked from the desktop have a real provider,
+ * after the app's own providers. Media has a real provider over the shared storage the app
+ * sees, {@link MediaProvider}, and documents picked from the desktop have one,
  * {@link HostDocumentsProvider}, under ExternalStorageProvider's authority.
  */
 final class SystemProviders {
@@ -170,11 +171,6 @@ final class SystemProviders {
             + " lookup_uri matched_number normalized_number photo_id photo_uri formatted_number"
             + " features data_usage subscription_component_name subscription_id transcription"
             + " via_number post_dial_digits phone_account_address last_modified";
-    private static final String MEDIA = "_id _data _display_name _size mime_type title"
-            + " date_added date_modified datetaken bucket_id bucket_display_name relative_path"
-            + " volume_name width height orientation duration is_pending owner_package_name"
-            + " artist album album_id artist_id";
-    private static final String THUMBNAIL = "_id _data image_id video_id kind width height";
     private static final String EVENT = "_id calendar_id title description eventLocation"
             + " dtstart dtend duration allDay eventTimezone eventEndTimezone rrule rdate exrule"
             + " exdate eventColor displayColor availability hasAlarm hasAttendeeData organizer"
@@ -238,26 +234,7 @@ final class SystemProviders {
             "call_log", new EmptyProvider(
                     new Table("calls", "vnd.android.cursor.dir/calls",
                             "vnd.android.cursor.item/calls", CALL)),
-            "media", new EmptyProvider(
-                    new Table("*/images/media", "vnd.android.cursor.dir/image", null, MEDIA),
-                    new Table("*/images/thumbnails", null, null, THUMBNAIL),
-                    new Table("*/video/media", "vnd.android.cursor.dir/video", null, MEDIA),
-                    new Table("*/video/thumbnails", null, null, THUMBNAIL),
-                    new Table("*/audio/media", "vnd.android.cursor.dir/audio", null, MEDIA),
-                    new Table("*/audio/albums", "vnd.android.cursor.dir/albums",
-                            "vnd.android.cursor.item/album", "_id album album_id album_key"
-                            + " artist artist_id artist_key numsongs first_year last_year"),
-                    new Table("*/audio/artists", "vnd.android.cursor.dir/artists",
-                            "vnd.android.cursor.item/artist",
-                            "_id artist artist_key number_of_albums number_of_tracks"),
-                    new Table("*/audio/genres", "vnd.android.cursor.dir/genre",
-                            "vnd.android.cursor.item/genre", "_id name"),
-                    new Table("*/audio/playlists", "vnd.android.cursor.dir/playlist",
-                            "vnd.android.cursor.item/playlist",
-                            "_id name _data date_added date_modified"),
-                    new Table("*/downloads", "vnd.android.cursor.dir/download", null,
-                            MEDIA + " download_uri referer_uri"),
-                    new Table("*/file", null, null, MEDIA + " media_type parent")),
+            "media", new MediaProvider(),
             "user_dictionary", new EmptyProvider(
                     new Table("words", "vnd.android.cursor.dir/vnd.google.userword",
                             "vnd.android.cursor.item/vnd.google.userword",

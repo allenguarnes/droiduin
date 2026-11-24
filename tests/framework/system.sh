@@ -12,7 +12,7 @@
 # not laid out yet, the
 # inert telephony, subscription and telecom services (identifiers refused, no cells, SMS
 # unsupported), phone number utilities (AOSP's formatters, no libphonenumber), MediaStore's
-# helpers over the empty media provider, a PatternPathMotion path, the inert device policy service,
+# helpers over a media provider with nothing to index, a PatternPathMotion path, the inert device policy service,
 # TaskDescription, a TextView editor action, the input method service (no input method), input devices (per-device fling limits) and the input service, the Activity title from its label, LruCache, AtomicFile (commit, fail, legacy backup),
 # StrictMode policies (stored only), TextClock formats, a Toolbar and the decor action bar,
 # the display (Context.getDisplay, DisplayManager, window metrics), settings intents (hub
@@ -42,7 +42,7 @@
 # read back, user authentication refused, deletion), AndroidCAStore (the host's CA bundle,
 # read-only, Android's system:<hash>.<n> aliases), the WebView feature (absent without the
 # component),
-# the media scanner without a service, hard-coded Android paths (/sdcard,
+# the media scanner (files that are not there scan to null), hard-coded Android paths (/sdcard,
 # /storage/emulated/0, /data/data) opened with java.io reaching the prefix, a device without
 # accounts (futures failing as with no authenticator), the role and grammatical inflection
 # services, the master sync switch, pipes and socket pairs (through a Parcel too), shared

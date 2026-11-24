@@ -136,8 +136,27 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
             throw new java.io.FileNotFoundException(p0 + ": " + e.getMessage());
         }
     }
+    /**
+     * {@link #open(java.io.File, int)}, and {@code p3} hears on {@code p2} when the descriptor
+     * is closed (once; in this process the app holds the other end, not a remote one).
+     */
     public static android.os.ParcelFileDescriptor open(java.io.File p0, int p1, android.os.Handler p2, android.os.ParcelFileDescriptor.OnCloseListener p3) throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#open(java.io.File,int,android.os.Handler,android.os.ParcelFileDescriptor.OnCloseListener)");
+        if (p2 == null) {
+            throw new IllegalArgumentException("Handler must not be null");
+        }
+        if (p3 == null) {
+            throw new IllegalArgumentException("Listener must not be null");
+        }
+        ParcelFileDescriptor pfd = open(p0, p1);
+        java.io.Closeable owner = pfd.mOwner;
+        java.util.concurrent.atomic.AtomicBoolean closed =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        return new ParcelFileDescriptor(pfd.mFd, () -> {
+            owner.close();
+            if (closed.compareAndSet(false, true)) {
+                p2.post(() -> p3.onClose(null));
+            }
+        }, p0);
     }
     public static int parseMode(String p0) {
         // AOSP FileUtils.translateModeStringToPosix, as ParcelFileDescriptor modes.

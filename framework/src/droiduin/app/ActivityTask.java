@@ -19,7 +19,8 @@ import java.util.List;
  * this process, with no activity manager: starting an Activity resolves the intent against the
  * app's own manifest ({@link ApplicationPackageManager}), or hands it to the host
  * ({@link HostIntents}) or, for Android's document picker, the desktop's file chooser
- * ({@link DocumentPicker}), else throws {@link ActivityNotFoundException}, as Android does;
+ * ({@link DocumentPicker}), or for a media store request, the media provider
+ * ({@link MediaProvider#runRequest}), else throws {@link ActivityNotFoundException}, as Android does;
  * the launch itself runs from the main loop, after the caller returns.
  *
  * <p>Lifecycle order is Android's. Starting B from A: A.onPause, B.onCreate/onStart/onResume,
@@ -379,6 +380,13 @@ public final class ActivityTask {
                 throw new ActivityNotFoundException("Unable to find explicit activity class {"
                         + component.flattenToShortString()
                         + "}; have you declared this activity in your AndroidManifest.xml?");
+            }
+            if (!blocked && n == 1 && MediaWrites.handlesRequest(intent)) {
+                int result = MediaWrites.runRequest(intent);
+                if (requestCode >= 0 && caller != null) {
+                    postResult(caller, requestCode, result, null);
+                }
+                return;
             }
             if (!blocked && n == 1 && DocumentPicker.handles(intent)) {
                 DocumentPicker.start(intent, caller, requestCode);

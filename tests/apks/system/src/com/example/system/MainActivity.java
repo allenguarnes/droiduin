@@ -1703,7 +1703,7 @@ public class MainActivity extends Activity {
                 + "," + Math.round(end[1]));
     }
 
-    /** MediaStore's helpers over the system media provider (empty: no host media). */
+    /** MediaStore's helpers over the system media provider (the app sees no media). */
     @SuppressWarnings("deprecation")
     private void mediaStore() {
         android.content.ContentResolver cr = getContentResolver();
