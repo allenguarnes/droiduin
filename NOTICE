@@ -261,6 +261,37 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/graphics/Camera.java                Skia src/utils/SkCamera.cpp (BSD-3-Clause)
   framework/src/android/text/{Annotation,BidiFormatter,SegmentFinder}.java, android/text/style/{ScaleXSpan,LocaleSpan,TtsSpan}.java, android/text/method/{ReplacementTransformationMethod,SingleLineTransformationMethod}.java  frameworks/base core/java/android/text/
   framework/src/android/view/textclassifier/TextClassifier.java (default methods, EntityConfig)  frameworks/base core/java/android/view/textclassifier/
+  framework/src/android/telecom/Connection.java             frameworks/base telecomm/java/android/telecom/Connection.java
+  framework/src/android/telecom/PhoneAccount.java           frameworks/base telecomm/java/android/telecom/PhoneAccount.java
+  framework/src/android/telecom/PhoneAccountHandle.java     frameworks/base telecomm/java/android/telecom/PhoneAccountHandle.java
+  framework/src/android/telecom/CallAudioState.java         frameworks/base telecomm/java/android/telecom/CallAudioState.java
+  framework/src/android/telecom/DisconnectCause.java        frameworks/base telecomm/java/android/telecom/DisconnectCause.java
+  framework/src/android/graphics/BitmapRegionDecoder.java   frameworks/base graphics/java/android/graphics/BitmapRegionDecoder.java
+  framework/src/android/graphics/YuvImage.java              frameworks/base graphics/java/android/graphics/YuvImage.java
+  framework/src/android/security/KeyPairGeneratorSpec.java  frameworks/base keystore/java/android/security/KeyPairGeneratorSpec.java
+  framework/src/android/hardware/GeomagneticField.java      frameworks/base core/java/android/hardware/GeomagneticField.java
+  framework/src/android/service/chooser/ChooserTarget.java  frameworks/base core/java/android/service/chooser/ChooserTarget.java
+  framework/src/android/app/assist/AssistContent.java       frameworks/base core/java/android/app/assist/AssistContent.java
+  framework/src/android/widget/TextSwitcher.java            frameworks/base core/java/android/widget/TextSwitcher.java
+  framework/src/android/widget/Chronometer.java             frameworks/base core/java/android/widget/Chronometer.java
+  framework/src/android/transition/Scene.java               frameworks/base core/java/android/transition/Scene.java
+  framework/src/android/transition/TransitionInflater.java  frameworks/base core/java/android/transition/TransitionInflater.java
+  framework/src/android/transition/ArcMotion.java           frameworks/base core/java/android/transition/ArcMotion.java
+  framework/src/android/os/MemoryFile.java                  frameworks/base core/java/android/os/MemoryFile.java
+  framework/src/android/os/health/HealthStats.java          frameworks/base core/java/android/os/health/HealthStats.java
+  framework/src/android/os/health/TimerStat.java            frameworks/base core/java/android/os/health/TimerStat.java
+  framework/src/android/bluetooth/BluetoothGattCharacteristic.java  packages/modules/Bluetooth framework/java/android/bluetooth/BluetoothGattCharacteristic.java
+  framework/src/android/bluetooth/BluetoothGattDescriptor.java  packages/modules/Bluetooth framework/java/android/bluetooth/BluetoothGattDescriptor.java
+  framework/src/android/bluetooth/BluetoothGattService.java packages/modules/Bluetooth framework/java/android/bluetooth/BluetoothGattService.java
+  framework/src/android/bluetooth/le/ScanSettings.java      packages/modules/Bluetooth framework/java/android/bluetooth/le/ScanSettings.java
+  framework/src/android/bluetooth/le/ScanFilter.java        packages/modules/Bluetooth framework/java/android/bluetooth/le/ScanFilter.java
+  framework/src/android/bluetooth/le/ScanResult.java        packages/modules/Bluetooth framework/java/android/bluetooth/le/ScanResult.java
+  framework/src/android/bluetooth/le/ScanRecord.java        packages/modules/Bluetooth framework/java/android/bluetooth/le/ScanRecord.java
+  framework/src/android/bluetooth/le/AdvertiseData.java     packages/modules/Bluetooth framework/java/android/bluetooth/le/AdvertiseData.java
+  framework/src/android/bluetooth/le/AdvertiseSettings.java packages/modules/Bluetooth framework/java/android/bluetooth/le/AdvertiseSettings.java
+  framework/src/android/bluetooth/le/ScanCallback.java      packages/modules/Bluetooth framework/java/android/bluetooth/le/ScanCallback.java
+  framework/src/android/bluetooth/le/AdvertiseCallback.java packages/modules/Bluetooth framework/java/android/bluetooth/le/AdvertiseCallback.java
+  framework/src/android/bluetooth/le/BluetoothLeUtils.java  packages/modules/Bluetooth framework/java/android/bluetooth/le/BluetoothLeUtils.java (+ BluetoothUuid.parseUuidFrom)
 
 Fonts fetched at build time by framework/fonts/build.sh (not committed) are AOSP's
 Roboto (Apache-2.0, external/roboto-fonts) and Droid Sans Mono (Apache-2.0,

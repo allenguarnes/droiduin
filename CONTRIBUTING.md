@@ -8,6 +8,8 @@ Start from the README's requirements. [`install.sh`](install.sh) lists the indiv
 
 - `d8` from the same Android build-tools and the SDK platform's `android.jar` (`platforms/android-37.0`): they build the test APKs and the translator tests' dex;
 - **cage** (a headless Wayland compositor) and `dbus-daemon`, for the end-to-end tests;
+- `clang` with `lld`, for the NDK test app (`tests/apks/ndk`);
+- `cargo-deny` (`cargo install cargo-deny`), for the license check in `tests/gate.sh`;
 - `libclang`, only to regenerate the CEF bindings with `tools/cefgen`.
 
 You don't need `droiduin setup` while developing. `install` and `run` take `--framework target/framework`, and `DROIDUIN_ROOT` points them at a scratch prefix, so your real installation stays untouched:
