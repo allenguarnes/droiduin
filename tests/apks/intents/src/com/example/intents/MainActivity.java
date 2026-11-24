@@ -15,8 +15,9 @@ import java.util.Collections;
  * Launcher activity (singleTop). Logs its intents; the extra {@code dyn} drives the dynamic
  * shortcuts: {@code set} publishes dyn1 and dyn2, {@code remove} removes dyn2 and disables
  * the static compose shortcut. The extra {@code open} starts a VIEW intent of that URI, logging
- * what the package manager resolves it to first; when no activity is found, the extra
- * {@code fallback} is opened instead (as apps fall back from {@code market:} to the web).
+ * what the package manager resolves it to and lists for it (as BROWSABLE) first; when no
+ * activity is found, the extra {@code fallback} is opened instead (as apps fall back from
+ * {@code market:} to the web).
  */
 public class MainActivity extends Activity {
     static final String TAG = "Intents";
@@ -43,6 +44,15 @@ public class MainActivity extends Activity {
             android.content.pm.ResolveInfo ri = getPackageManager().resolveActivity(view, 0);
             Log.d(TAG, "open " + open + " resolves to "
                     + (ri == null ? null : ri.activityInfo.packageName + "/" + ri.activityInfo.name));
+            // What a BROWSABLE query lists, as the Facebook SDK's redirect check asks.
+            StringBuilder all = new StringBuilder();
+            for (android.content.pm.ResolveInfo r : getPackageManager().queryIntentActivities(
+                    new Intent(view).addCategory(Intent.CATEGORY_DEFAULT)
+                            .addCategory(Intent.CATEGORY_BROWSABLE), 0)) {
+                all.append(' ').append(r.activityInfo.packageName).append('/')
+                        .append(r.activityInfo.name);
+            }
+            Log.d(TAG, "open " + open + " queries" + all);
             try {
                 startActivity(view);
                 Log.d(TAG, "open " + open + " started");

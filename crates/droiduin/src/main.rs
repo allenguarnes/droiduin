@@ -30,6 +30,7 @@ mod geoclue;
 mod install;
 mod jvm;
 mod launch;
+mod links;
 mod live_settings;
 mod manifest;
 mod mpris;

@@ -18,7 +18,7 @@
 #     PNG). The adaptive one is then upgraded to version 2 with another dex: data kept,
 #     retranslated, the stale AOT cache dropped.
 #     The intents test app: its VIEW filters become MimeType= handlers (myscheme:,
-#     examplescheme:, text/plain; https: and image/* reported, not registered; a non-exported activity's
+#     examplescheme:, cctscheme:, text/plain; https: and image/* reported, not registered; a non-exported activity's
 #     filter left out) with `--view %u`, its static shortcuts desktop actions (the disabled
 #     one left out, an icon rendered like app icons); uninstall removes the shortcut icon.
 #  3. uninstall removes the app dir, desktop entry and icons, and the data dir unless
@@ -359,7 +359,7 @@ expect_gone "$icons_app/aot-0.aot"
 sh tests/apks/intents/build.sh > /dev/null
 out=$("$droiduin" install --framework "$fw" tests/apks/intents/build/intents.apk 2>&1) ||
     fail "install intents: $out"
-echo "$out" | grep -qx 'Opens text/plain x-scheme-handler/examplescheme x-scheme-handler/myscheme' || fail "handlers: $out"
+echo "$out" | grep -qx 'Opens text/plain x-scheme-handler/cctscheme x-scheme-handler/examplescheme x-scheme-handler/myscheme' || fail "handlers: $out"
 echo "$out" | grep -q '^Not registered for https image/\* (web links stay with the browser' ||
     fail "skipped handlers: $out"
 ientry=$XDG_DATA_HOME/applications/droiduin-com.example.intents.desktop
@@ -372,7 +372,7 @@ Exec=$irun --view %u
 Icon=droiduin-com.example.intents
 StartupWMClass=droiduin-com.example.intents
 Terminal=false
-MimeType=text/plain;x-scheme-handler/examplescheme;x-scheme-handler/myscheme;
+MimeType=text/plain;x-scheme-handler/cctscheme;x-scheme-handler/examplescheme;x-scheme-handler/myscheme;
 Actions=compose;new-20note;
 
 [Desktop Action compose]

@@ -17,10 +17,13 @@ import android.util.Log;
  * routes it to whatever handles the scheme: the browser for {@code http}, the mail program,
  * or another installed Droiduin app (whose desktop entry claims {@code x-scheme-handler/}
  * its schemes). {@code http}, {@code https}, {@code mailto} and {@code tel} always go; another
- * scheme only when a desktop program other than this app's own entry handles it (asked once
- * per scheme, of the sandbox's host process when sandboxed), so that an app trying
- * {@code market://} gets {@code ActivityNotFoundException} and falls back to {@code https},
- * as on a device without a store. Schemes naming the app's own data ({@code file},
+ * scheme only when a desktop program other than this app's own entry handles the link (asked
+ * once per link without its query and fragment, of the sandbox's host process when
+ * sandboxed), so that an app trying {@code market://} gets {@code ActivityNotFoundException}
+ * and falls back to {@code https}, as on a device without a store. Another Droiduin app's
+ * entry counts only when its filters take the link (host and path too, not just the scheme),
+ * as on Android: the Facebook SDK refuses its browser login when another app takes its
+ * {@code fbconnect://cct.<package>} redirect. Schemes naming the app's own data ({@code file},
  * {@code content}, {@code android.resource}) or a script ({@code javascript}, {@code data})
  * never leave the app. A link that comes back to this app (it is the desktop's default for
  * the scheme) arrives as a launch intent, which never goes to the host again, so nothing
@@ -339,7 +342,7 @@ final class HostIntents {
         return switch (action) {
             case Intent.ACTION_VIEW -> switch (scheme) {
                 case "http", "https", "mailto", "tel" -> true;
-                default -> leavesApp(scheme) && desktopHandles(scheme, packageName);
+                default -> leavesApp(scheme) && desktopHandles(data, packageName);
             };
             case Intent.ACTION_SENDTO -> scheme.equals("mailto");
             case Intent.ACTION_DIAL -> scheme.equals("tel");
@@ -347,25 +350,34 @@ final class HostIntents {
         };
     }
 
-    /** Whether the desktop has a program for each scheme asked about, for this process. */
+    /** Whether the desktop has a program for each link asked about, for this process. */
     private static final java.util.concurrent.ConcurrentHashMap<String, Boolean> sHandled =
             new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
      * Whether a desktop program other than {@code packageName}'s own entry opens
-     * {@code scheme} URIs: an entry claiming {@code x-scheme-handler/<scheme>}, or one
-     * mimeapps.list associates with it. Asked once per scheme.
+     * {@code uri}: an entry claiming {@code x-scheme-handler/<scheme>}, or one
+     * mimeapps.list associates with it, unless it is another Droiduin app whose filters
+     * don't take the link. Asked once per link without its query and fragment (which
+     * filters don't look at).
      */
-    private static boolean desktopHandles(String scheme, String packageName) {
-        return sHandled.computeIfAbsent(scheme, s -> {
-            boolean found = nativeHasHandler(s, packageName);
-            Log.i(TAG, (found ? "The desktop opens " : "No desktop program opens ") + s
-                    + ": links");
+    private static boolean desktopHandles(Uri uri, String packageName) {
+        String link = uri.toString();
+        int end = link.length();
+        for (char c : new char[] {'?', '#'}) {
+            int i = link.indexOf(c);
+            if (i >= 0 && i < end) {
+                end = i;
+            }
+        }
+        return sHandled.computeIfAbsent(link.substring(0, end), l -> {
+            boolean found = nativeHasHandler(l, packageName);
+            Log.i(TAG, (found ? "The desktop opens " : "No desktop program opens ") + l);
             return found;
         });
     }
 
-    private static native boolean nativeHasHandler(String scheme, String packageName);
+    private static native boolean nativeHasHandler(String uri, String packageName);
 
     /**
      * Whether a URI of {@code scheme} (lower case) may go to the desktop: a well-formed scheme

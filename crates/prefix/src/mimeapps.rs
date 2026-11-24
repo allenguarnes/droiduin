@@ -118,8 +118,9 @@ impl Dirs {
 
     /// Whether a program other than desktop file id `except` opens `mime`: an installed one
     /// that mimeapps.list makes its default or associates with it, or an installed, not
-    /// hidden entry whose `MimeType=` lists it.
-    pub fn has_handler(&self, mime: &str, except: &str) -> bool {
+    /// hidden entry whose `MimeType=` lists it; in each case only an id that `takes`
+    /// accepts (the caller's finer check, such as a link's host).
+    pub fn has_handler(&self, mime: &str, except: &str, takes: impl Fn(&str) -> bool) -> bool {
         let associated = self.lists().iter().any(|list| {
             let Ok(text) = fs::read_to_string(list) else {
                 return false;
@@ -127,14 +128,15 @@ impl Dirs {
             ["Default Applications", "Added Associations"]
                 .into_iter()
                 .flat_map(|group| listed(&text, group, mime).collect::<Vec<_>>())
-                .any(|id| id != except && self.entry(id).is_some())
+                .any(|id| id != except && self.entry(id).is_some() && takes(id))
         });
-        associated || self.entry_claims(mime, except)
+        associated || self.entry_claims(mime, except, &takes)
     }
 
-    /// Whether an installed entry other than `except` lists `mime` in its `MimeType=`: each
-    /// desktop file id once, the first data directory's (a `Hidden=true` one hides the id).
-    fn entry_claims(&self, mime: &str, except: &str) -> bool {
+    /// Whether an installed entry other than `except` that `takes` accepts lists `mime` in
+    /// its `MimeType=`: each desktop file id once, the first data directory's (a
+    /// `Hidden=true` one hides the id).
+    fn entry_claims(&self, mime: &str, except: &str, takes: &impl Fn(&str) -> bool) -> bool {
         let mut seen = HashSet::new();
         let mut stack: Vec<(PathBuf, String)> = std::iter::once(&self.data_home)
             .chain(&self.data_dirs)
@@ -164,6 +166,7 @@ impl Dirs {
                 };
                 if entry_value(&text, "Hidden") != Some("true")
                     && entry_types(&text).any(|t| t == mime)
+                    && takes(&id)
                 {
                     return true;
                 }
@@ -409,18 +412,19 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         };
+        let any = |_: &str| true;
         let claims = "[Desktop Entry]\nMimeType=text/plain;x-scheme-handler/mihon;\n";
         put("data/applications/self.desktop", claims);
-        assert!(!dirs.has_handler(MIME, "self.desktop"));
-        assert!(dirs.has_handler(MIME, "other.desktop"));
+        assert!(!dirs.has_handler(MIME, "self.desktop", any));
+        assert!(dirs.has_handler(MIME, "other.desktop", any));
         // A system entry, hidden by the user's entry of the same id.
         put("usr/applications/kde/sys.desktop", claims);
-        assert!(dirs.has_handler(MIME, "self.desktop"));
+        assert!(dirs.has_handler(MIME, "self.desktop", any));
         put(
             "data/applications/kde-sys.desktop",
             "[Desktop Entry]\nHidden=true\n",
         );
-        assert!(!dirs.has_handler(MIME, "self.desktop"));
+        assert!(!dirs.has_handler(MIME, "self.desktop", any));
         // Associated in mimeapps.list without claiming it.
         put(
             "usr/applications/plain.desktop",
@@ -430,7 +434,10 @@ mod tests {
             "config/mimeapps.list",
             "[Added Associations]\nx-scheme-handler/mihon=plain.desktop;\n",
         );
-        assert!(dirs.has_handler(MIME, "self.desktop"));
-        assert!(!dirs.has_handler("x-scheme-handler/market", "self.desktop"));
+        assert!(dirs.has_handler(MIME, "self.desktop", any));
+        assert!(!dirs.has_handler("x-scheme-handler/market", "self.desktop", any));
+        // Each id only when the caller's check takes it.
+        assert!(!dirs.has_handler(MIME, "self.desktop", |id| id == "sys.desktop"));
+        assert!(dirs.has_handler(MIME, "self.desktop", |id| id == "plain.desktop"));
     }
 }
