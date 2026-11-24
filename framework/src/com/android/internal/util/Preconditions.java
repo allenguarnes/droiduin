@@ -85,4 +85,42 @@ public final class Preconditions {
         }
         return value;
     }
+
+    /** AOSP: {@code string} when it is neither null nor empty. */
+    public static <T extends CharSequence> T checkStringNotEmpty(final T string,
+            final Object errorMessage) {
+        if (android.text.TextUtils.isEmpty(string)) {
+            throw new IllegalArgumentException(String.valueOf(errorMessage));
+        }
+        return string;
+    }
+
+    /** AOSP: {@code value} when neither it nor any element is null. */
+    public static <C extends java.util.Collection<T>, T> C checkCollectionElementsNotNull(
+            final C value, final String valueName) {
+        if (value == null) {
+            throw new NullPointerException(valueName + " must not be null");
+        }
+        long ctr = 0;
+        for (T elem : value) {
+            if (elem == null) {
+                throw new NullPointerException(String.format(java.util.Locale.US,
+                        "%s[%d] must not be null", valueName, ctr));
+            }
+            ++ctr;
+        }
+        return value;
+    }
+
+    /** AOSP: {@code value} when it is neither null nor empty. */
+    public static <T> java.util.Collection<T> checkCollectionNotEmpty(
+            final java.util.Collection<T> value, final String valueName) {
+        if (value == null) {
+            throw new NullPointerException(valueName + " must not be null");
+        }
+        if (value.isEmpty()) {
+            throw new IllegalArgumentException(valueName + " is empty");
+        }
+        return value;
+    }
 }
