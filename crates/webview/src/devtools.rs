@@ -2,7 +2,8 @@
 //! `send_dev_tools_message`, in the browser process, so no renderer-side code is needed):
 //! `Runtime.evaluate` for `evaluateJavascript`, overrides for settings that change after
 //! creation (`Emulation`, `Page.setFontSizes`), and what CEF's C API lacks: clearing the
-//! cache and the session history, freezing pages (`pauseTimers`). Plus the little JSON this takes: string escaping, and finding the
+//! cache, the session history and an origin's storage, freezing pages (`pauseTimers`), the
+//! page scale (`zoomIn`/`zoomOut`). Plus the little JSON this takes: string escaping, and finding the
 //! evaluated value in a method result.
 
 /// `Runtime.evaluate` of `script`, returning its value as JSON.
@@ -41,6 +42,27 @@ pub fn set_lifecycle_state(id: i32, frozen: bool) -> String {
     format!(
         "{{\"id\":{id},\"method\":\"Page.setWebLifecycleState\",\"params\":{{\"state\":\"{state}\"}}}}"
     )
+}
+
+/// The page scale factor (pinch zoom), as `zoomBy` sets it.
+pub fn set_page_scale_factor(id: i32, scale: f32) -> String {
+    format!(
+        "{{\"id\":{id},\"method\":\"Emulation.setPageScaleFactor\",\"params\":{{\"pageScaleFactor\":{scale}}}}}"
+    )
+}
+
+/// What `WebStorage.deleteOrigin` deletes: the JavaScript storage APIs' data, not cookies.
+const WEB_STORAGE_TYPES: &str =
+    "file_systems,indexeddb,local_storage,websql,cache_storage,service_workers";
+
+/// Deletes `origin`'s web storage ([`WEB_STORAGE_TYPES`]) from the profile.
+pub fn clear_data_for_origin(id: i32, origin: &str) -> String {
+    let mut out = format!(
+        "{{\"id\":{id},\"method\":\"Storage.clearDataForOrigin\",\"params\":{{\"storageTypes\":\"{WEB_STORAGE_TYPES}\",\"origin\":"
+    );
+    quote(origin, &mut out);
+    out.push_str("}}");
+    out
 }
 
 pub fn set_user_agent(id: i32, user_agent: &str) -> String {
@@ -190,6 +212,14 @@ mod tests {
         assert_eq!(
             clear_browser_cache(4),
             r#"{"id":4,"method":"Network.clearBrowserCache"}"#
+        );
+        assert_eq!(
+            set_page_scale_factor(5, 1.5),
+            r#"{"id":5,"method":"Emulation.setPageScaleFactor","params":{"pageScaleFactor":1.5}}"#
+        );
+        assert_eq!(
+            clear_data_for_origin(6, "https://a.example"),
+            r#"{"id":6,"method":"Storage.clearDataForOrigin","params":{"storageTypes":"file_systems,indexeddb,local_storage,websql,cache_storage,service_workers","origin":"https://a.example"}}"#
         );
     }
 

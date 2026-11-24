@@ -26,6 +26,9 @@
 #    through a redirect: onPageFinished fires for it, the view's height follows the page's
 #    content height as it loads and grows, and a WebView destroyed before its browser exists
 #    does not crash the helper.
+#    The sweep run covers find in page, JavaScript dialogs, WebStorage, postWebMessage, zoom,
+#    hit testing, postUrl, the session history, HTTP authentication and a certificate error
+#    (a second server, over TLS with a self-signed certificate).
 #    Then the repaint check: frames drawn straight from the helper's triple-buffered shared
 #    memory stay correct while consecutive frames change different rectangles (180 frames
 #    as fast as Chromium paints; each box must show its last color), followed by 240 timed
@@ -144,7 +147,7 @@ bus=$(head -1 "$root/bus")
 # A local HTTP server (127.0.0.1 only): /page answers with a small page, and every request's
 # line and headers go to server.log.
 cat > "$root/server.py" <<'EOF'
-import http.server, sys
+import http.server, ssl, sys, threading
 log = open(sys.argv[1], "a", buffering=1)
 PAGE = (b"<html><head><title>server</title></head><body>served<script>"
         b"droid.log('server storage on ' + (window.localStorage !== null))</script></body></html>")
@@ -156,10 +159,35 @@ B = (b"<html><body style=height:100vh onclick=\"console.log('go')\">b<script>b.l
      b"new WebSocket('ws://' + location.host + '/ws');</script></body></html>")
 cached = 0
 
+# The sweep run's pages (MainActivity.Sweep).
+FIND = (b"<html><body style=margin:0><a href=tel:5551234 style=display:block;height:40px>call</a>"
+        b"<p>apple banana apple cherry apple</p><script>addEventListener('message',"
+        b" function(e) { console.log('message ' + e.data) })</script></body></html>")
+
 class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        log.write(self.requestline + "\n" + str(self.headers) + "body " + body.decode() + "\n")
+        self.reply(200, b"<html><head><title>posted</title></head><body>posted</body></html>")
+
+    def reply(self, status, body, headers={}):
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
         global cached
         log.write(self.requestline + "\n" + str(self.headers))
+        if self.path in ("/find", "/secure"):
+            return self.reply(200, FIND if self.path == "/find" else b"<html><body>secure</body></html>")
+        if self.path == "/auth":
+            if self.headers.get("Authorization") == "Basic dTpw":
+                return self.reply(200, b"<html><body>authed</body></html>")
+            return self.reply(401, b"", {"WWW-Authenticate": 'Basic realm="r"'})
         body, kind, extra = {"/page": PAGE, "/b": B, "/b2": B}.get(self.path), "text/html", {}
         if self.path == "/redirect":
             self.send_response(302)
@@ -186,17 +214,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
 open(sys.argv[2], "w").write(str(server.server_address[1]))
+# A TLS server with a self-signed certificate (the sweep run's certificate error).
+tls = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(sys.argv[3], sys.argv[4])
+tls.socket = context.wrap_socket(tls.socket, server_side=True)
+open(sys.argv[5], "w").write(str(tls.server_address[1]))
+threading.Thread(target=tls.serve_forever, daemon=True).start()
 server.serve_forever()
 EOF
-python3 -I "$root/server.py" "$PWD/$root/server.log" "$PWD/$root/port" &
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=droiduin-test \
+    -addext subjectAltName=IP:127.0.0.1 -keyout "$root/tls.key" -out "$root/tls.crt" 2> /dev/null
+python3 -I "$root/server.py" "$PWD/$root/server.log" "$PWD/$root/port" \
+    "$PWD/$root/tls.crt" "$PWD/$root/tls.key" "$PWD/$root/tls-port" &
 pids="$pids $!"
 i=0
-until [ -s "$root/port" ]; do
+until [ -s "$root/port" ] && [ -s "$root/tls-port" ]; do
     i=$((i + 1))
     [ $i -lt 100 ] || { echo "FAIL: no local HTTP server" >&2; exit 1; }
     sleep 0.05
 done
 server=http://127.0.0.1:$(cat "$root/port")/
+tls=https://127.0.0.1:$(cat "$root/tls-port")/
 
 # descendants <pid>: every process below <pid>, as "pid ppid".
 descendants() {
@@ -346,6 +385,45 @@ if grep -q '^webview: bridge request refused' "$log"; then
     fail "the bridge refused a page's own view" "$log"
 fi
 echo "ok: webview checks (bridge isolation, cursor, WebSocket, DevTools methods, onPause)"
+
+# The sweep (MainActivity.Sweep): find in page, dialogs, WebStorage.deleteOrigin,
+# postWebMessage, zoom, the hit test of a click on a tel: link, postVisualStateCallback,
+# postUrl, the session history, HTTP authentication, a certificate error and the page's
+# certificate.
+log=$root/sweep.log
+: > "$root/server.log"
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: sweep click$" 60000
+click 20 20
+wait-log "^D/WebTest: sweep done$" 30000
+key Escape
+wait-exit 15000
+EOF
+DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+    "-J-Dwebtest.server=$server" "-J-Dwebtest.tls=$tls" -J-Dwebtest.mode=sweep "$apk" ||
+    fail "wl-inject failed (sweep)" "$log"
+check "$log" "findAddress" '^D/WebTest: sweep address 1600 Amphitheatre Parkway, Mountain View, CA 94043$'
+check "$log" "findAllAsync" '^D/WebTest: sweep find 0 3$'
+check "$log" "findNext" '^D/WebTest: sweep find 1 3$'
+check "$log" "JS dialogs" '^D/WebTest: sweep dialogs alert:hi confirm:sure? prompt:name?/x -> "false,typed"$'
+check "$log" "deleteOrigin" '^D/WebTest: sweep storage "v" -> null$'
+check "$log" "postWebMessage" '^D/WebTest: sweep message hello$'
+check "$log" "zoomIn" '^D/WebTest: sweep zoom true 1.25 out=true$'
+check "$log" "page scale" '^D/WebTest: sweep page scale 1.25$'
+check "$log" "hit test" '^D/WebTest: sweep hit 2 5551234$'
+check "$log" "visual state" '^D/WebTest: sweep visual 7$'
+check "$root/server.log" "postUrl" '^body a=1&b=two$'
+check "$log" "history" '^D/WebTest: sweep history 2 1 /find /post posted back2=false$'
+check "$log" "HTTP auth" '^D/WebTest: sweep auth 127.0.0.1 r first=true$'
+check "$root/server.log" "credentials" '^Authorization: Basic dTpw$'
+check "$log" "certificate error" '^D/WebTest: sweep ssl error 3 droiduin-test$'
+check "$log" "certificate" '^D/WebTest: sweep certificate droiduin-test$'
+if grep -q -e 'NotImplemented' -e '^webview: DevTools call' "$log"; then
+    fail "sweep: NotImplemented or a failed DevTools method" "$log"
+fi
+echo "ok: webview sweep (find, dialogs, storage, messages, zoom, hit test, POST, history, auth, TLS)"
 
 # Without user namespaces (pretended): no sandbox, so the server's page is refused with an
 # error page and a load error; the app's own page and the bridge still work.

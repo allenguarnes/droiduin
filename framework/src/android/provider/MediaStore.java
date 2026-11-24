@@ -3,6 +3,10 @@ package android.provider;
 /**
  * Media provider contract: constants and URI helpers. The {@code media} authority is answered by
  * an empty, read-only provider ({@code droiduin.app.SystemProviders}); no host media is exposed.
+ * The static helpers (opening media files, the deprecated thumbnail and bitmap loaders) work
+ * through the content resolver as AOSP's, so they answer what the provider holds: nothing,
+ * a missing file or no thumbnail. Write, trash, delete and favorite requests need a media
+ * provider that stores items and still throw.
  */
 public final class MediaStore {
     /** What {@link #getVersion} reports: there is one never-changing (empty) database. */
@@ -169,13 +173,34 @@ public final class MediaStore {
         throw new droiduin.NotImplemented("android.provider.MediaStore#notifyCloudMediaChangedEvent(android.content.ContentResolver,java.lang.String,java.lang.String)");
     }
     public static android.content.res.AssetFileDescriptor openAssetFileDescriptor(android.content.ContentResolver p0, android.net.Uri p1, String p2, android.os.CancellationSignal p3) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.provider.MediaStore#openAssetFileDescriptor(android.content.ContentResolver,android.net.Uri,java.lang.String,android.os.CancellationSignal)");
+        java.util.Objects.requireNonNull(p0, "resolver");
+        java.util.Objects.requireNonNull(p1, "uri");
+        java.util.Objects.requireNonNull(p2, "mode");
+        if (!android.content.ContentResolver.SCHEME_CONTENT.equals(p1.getScheme())
+                || !AUTHORITY.equals(p1.getAuthority())) {
+            throw new IllegalArgumentException("Given Uri " + p1 + " should be a media URI");
+        }
+        return p0.openAssetFileDescriptor(p1, p2, p3);
     }
     public static android.os.ParcelFileDescriptor openFileDescriptor(android.content.ContentResolver p0, android.net.Uri p1, String p2, android.os.CancellationSignal p3) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.provider.MediaStore#openFileDescriptor(android.content.ContentResolver,android.net.Uri,java.lang.String,android.os.CancellationSignal)");
+        java.util.Objects.requireNonNull(p0, "resolver");
+        java.util.Objects.requireNonNull(p1, "uri");
+        java.util.Objects.requireNonNull(p2, "mode");
+        if (!android.content.ContentResolver.SCHEME_CONTENT.equals(p1.getScheme())
+                || !AUTHORITY.equals(p1.getAuthority())) {
+            throw new IllegalArgumentException("Given Uri " + p1 + " should be a media URI");
+        }
+        return p0.openFileDescriptor(p1, p2, p3);
     }
     public static android.content.res.AssetFileDescriptor openTypedAssetFileDescriptor(android.content.ContentResolver p0, android.net.Uri p1, String p2, android.os.Bundle p3, android.os.CancellationSignal p4) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.provider.MediaStore#openTypedAssetFileDescriptor(android.content.ContentResolver,android.net.Uri,java.lang.String,android.os.Bundle,android.os.CancellationSignal)");
+        java.util.Objects.requireNonNull(p0, "resolver");
+        java.util.Objects.requireNonNull(p1, "uri");
+        java.util.Objects.requireNonNull(p2, "mimeType");
+        if (!android.content.ContentResolver.SCHEME_CONTENT.equals(p1.getScheme())
+                || !AUTHORITY.equals(p1.getAuthority())) {
+            throw new IllegalArgumentException("Given Uri " + p1 + " should be a media URI");
+        }
+        return p0.openTypedAssetFileDescriptor(p1, p2, p3, p4);
     }
     @Deprecated public static android.net.Uri setIncludePending(android.net.Uri p0) {
         return p0.buildUpon().appendQueryParameter("includePending", "1").build();
@@ -425,7 +450,10 @@ public final class MediaStore {
                 throw new droiduin.NotImplemented("android.provider.MediaStore.Images.Media#<init>()");
             }
             @Deprecated public static android.graphics.Bitmap getBitmap(android.content.ContentResolver p0, android.net.Uri p1) throws java.io.FileNotFoundException, java.io.IOException {
-                throw new droiduin.NotImplemented("android.provider.MediaStore.Images.Media#getBitmap(android.content.ContentResolver,android.net.Uri)");
+                java.io.InputStream input = p0.openInputStream(p1);
+                android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeStream(input);
+                input.close();
+                return bitmap;
             }
             public static android.net.Uri getContentUri(String p0) {
                 return content(p0, "images", "media");
@@ -463,34 +491,36 @@ public final class MediaStore {
             @Deprecated public static final String THUMB_DATA = "thumb_data";
             @Deprecated public static final String WIDTH = "width";
             @Deprecated public Thumbnails() {
-                throw new droiduin.NotImplemented("android.provider.MediaStore.Images.Thumbnails#<init>()");
             }
             @Deprecated public static void cancelThumbnailRequest(android.content.ContentResolver p0, long p1) {
-                throw new droiduin.NotImplemented("android.provider.MediaStore.Images.Thumbnails#cancelThumbnailRequest(android.content.ContentResolver,long)");
+                InternalThumbnails.cancel(
+                        android.content.ContentUris.withAppendedId(Images.Media.EXTERNAL_CONTENT_URI, p1));
             }
             @Deprecated public static void cancelThumbnailRequest(android.content.ContentResolver p0, long p1, long p2) {
-                throw new droiduin.NotImplemented("android.provider.MediaStore.Images.Thumbnails#cancelThumbnailRequest(android.content.ContentResolver,long,long)");
+                cancelThumbnailRequest(p0, p1);
             }
             @Deprecated public static android.net.Uri getContentUri(String p0) {
                 return content(p0, "images", "thumbnails");
             }
             @Deprecated public static android.util.Size getKindSize(int p0) {
-                throw new droiduin.NotImplemented("android.provider.MediaStore.Images.Thumbnails#getKindSize(int)");
+                return InternalThumbnails.kindSize(p0);
             }
             @Deprecated public static android.graphics.Bitmap getThumbnail(android.content.ContentResolver p0, long p1, int p2, android.graphics.BitmapFactory.Options p3) {
-                throw new droiduin.NotImplemented("android.provider.MediaStore.Images.Thumbnails#getThumbnail(android.content.ContentResolver,long,int,android.graphics.BitmapFactory.Options)");
+                return InternalThumbnails.get(p0,
+                        android.content.ContentUris.withAppendedId(Images.Media.EXTERNAL_CONTENT_URI, p1), p2);
             }
             @Deprecated public static android.graphics.Bitmap getThumbnail(android.content.ContentResolver p0, long p1, long p2, int p3, android.graphics.BitmapFactory.Options p4) {
-                throw new droiduin.NotImplemented("android.provider.MediaStore.Images.Thumbnails#getThumbnail(android.content.ContentResolver,long,long,int,android.graphics.BitmapFactory.Options)");
+                return getThumbnail(p0, p1, p3, p4);
             }
             @Deprecated public static final android.database.Cursor query(android.content.ContentResolver p0, android.net.Uri p1, String[] p2) {
                 return p0.query(p1, p2, null, null, DEFAULT_SORT_ORDER);
             }
             @Deprecated public static final android.database.Cursor queryMiniThumbnail(android.content.ContentResolver p0, long p1, int p2, String[] p3) {
-                throw new droiduin.NotImplemented("android.provider.MediaStore.Images.Thumbnails#queryMiniThumbnail(android.content.ContentResolver,long,int,java.lang.String[])");
+                return p0.query(EXTERNAL_CONTENT_URI, p3,
+                        IMAGE_ID + " = " + p1 + " AND " + KIND + " = " + p2, null, null);
             }
             @Deprecated public static final android.database.Cursor queryMiniThumbnails(android.content.ContentResolver p0, android.net.Uri p1, int p2, String[] p3) {
-                throw new droiduin.NotImplemented("android.provider.MediaStore.Images.Thumbnails#queryMiniThumbnails(android.content.ContentResolver,android.net.Uri,int,java.lang.String[])");
+                return p0.query(p1, p3, "kind = " + p2, null, DEFAULT_SORT_ORDER);
             }
         }
     }
@@ -591,25 +621,26 @@ public final class MediaStore {
             @Deprecated public static final String VIDEO_ID = "video_id";
             @Deprecated public static final String WIDTH = "width";
             @Deprecated public Thumbnails() {
-                throw new droiduin.NotImplemented("android.provider.MediaStore.Video.Thumbnails#<init>()");
             }
             @Deprecated public static void cancelThumbnailRequest(android.content.ContentResolver p0, long p1) {
-                throw new droiduin.NotImplemented("android.provider.MediaStore.Video.Thumbnails#cancelThumbnailRequest(android.content.ContentResolver,long)");
+                InternalThumbnails.cancel(
+                        android.content.ContentUris.withAppendedId(Video.Media.EXTERNAL_CONTENT_URI, p1));
             }
             @Deprecated public static void cancelThumbnailRequest(android.content.ContentResolver p0, long p1, long p2) {
-                throw new droiduin.NotImplemented("android.provider.MediaStore.Video.Thumbnails#cancelThumbnailRequest(android.content.ContentResolver,long,long)");
+                cancelThumbnailRequest(p0, p1);
             }
             @Deprecated public static android.net.Uri getContentUri(String p0) {
                 return content(p0, "video", "thumbnails");
             }
             @Deprecated public static android.util.Size getKindSize(int p0) {
-                throw new droiduin.NotImplemented("android.provider.MediaStore.Video.Thumbnails#getKindSize(int)");
+                return InternalThumbnails.kindSize(p0);
             }
             @Deprecated public static android.graphics.Bitmap getThumbnail(android.content.ContentResolver p0, long p1, int p2, android.graphics.BitmapFactory.Options p3) {
-                throw new droiduin.NotImplemented("android.provider.MediaStore.Video.Thumbnails#getThumbnail(android.content.ContentResolver,long,int,android.graphics.BitmapFactory.Options)");
+                return InternalThumbnails.get(p0,
+                        android.content.ContentUris.withAppendedId(Video.Media.EXTERNAL_CONTENT_URI, p1), p2);
             }
             @Deprecated public static android.graphics.Bitmap getThumbnail(android.content.ContentResolver p0, long p1, long p2, int p3, android.graphics.BitmapFactory.Options p4) {
-                throw new droiduin.NotImplemented("android.provider.MediaStore.Video.Thumbnails#getThumbnail(android.content.ContentResolver,long,long,int,android.graphics.BitmapFactory.Options)");
+                return getThumbnail(p0, p1, p3, p4);
             }
         }
         public static interface VideoColumns extends android.provider.MediaStore.MediaColumns {
@@ -625,6 +656,61 @@ public final class MediaStore {
             @Deprecated public static final String LONGITUDE = "longitude";
             @Deprecated public static final String MINI_THUMB_MAGIC = "mini_thumb_magic";
             public static final String TAGS = "tags";
+        }
+    }
+
+    /**
+     * The deprecated thumbnail loaders, as AOSP's {@code InternalThumbnails}: a
+     * {@link android.content.ContentResolver#loadThumbnail} of the kind's size, cancellable
+     * while it runs; null when the provider has none.
+     */
+    private static final class InternalThumbnails {
+        private static final java.util.HashMap<android.net.Uri, android.os.CancellationSignal>
+                sPending = new java.util.HashMap<>();
+
+        static android.util.Size kindSize(int kind) {
+            switch (kind) {
+                case Images.Thumbnails.MICRO_KIND:
+                    return new android.util.Size(96, 96);
+                case Images.Thumbnails.FULL_SCREEN_KIND:
+                    return new android.util.Size(1024, 786);
+                case Images.Thumbnails.MINI_KIND:
+                    return new android.util.Size(512, 384);
+                default:
+                    throw new IllegalArgumentException("Unsupported kind: " + kind);
+            }
+        }
+
+        static android.graphics.Bitmap get(android.content.ContentResolver cr,
+                android.net.Uri uri, int kind) {
+            android.util.Size size = kindSize(kind);
+            android.os.CancellationSignal signal;
+            synchronized (sPending) {
+                signal = sPending.get(uri);
+                if (signal == null) {
+                    signal = new android.os.CancellationSignal();
+                    sPending.put(uri, signal);
+                }
+            }
+            try {
+                return cr.loadThumbnail(uri, size, signal);
+            } catch (java.io.IOException e) {
+                android.util.Log.w("MediaStore", "Failed to obtain thumbnail for " + uri, e);
+                return null;
+            } finally {
+                synchronized (sPending) {
+                    sPending.remove(uri);
+                }
+            }
+        }
+
+        static void cancel(android.net.Uri uri) {
+            synchronized (sPending) {
+                android.os.CancellationSignal signal = sPending.get(uri);
+                if (signal != null) {
+                    signal.cancel();
+                }
+            }
         }
     }
 }

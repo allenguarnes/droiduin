@@ -357,6 +357,14 @@ pub mod release {
     }
 }
 
+/// [`Event::JsDialog`] kinds: CEF's `cef_jsdialog_type_t`, plus the page-leave dialog.
+pub mod dialog {
+    pub const ALERT: u8 = 0;
+    pub const CONFIRM: u8 = 1;
+    pub const PROMPT: u8 = 2;
+    pub const BEFORE_UNLOAD: u8 = 3;
+}
+
 /// `meta` bits of input events: Android's `KeyEvent.META_*` values.
 pub mod meta {
     pub const SHIFT: u32 = 0x1;
@@ -409,6 +417,28 @@ messages! {
         21 Pause { view: u32, paused: bool },
         /// `pauseTimers`/`resumeTimers`: freezes or thaws every view's pages.
         22 PauseTimers { paused: bool },
+        /// `postUrl`: a main-frame POST of `data` (`application/x-www-form-urlencoded`).
+        23 PostUrl { view: u32, url: String, data: Vec<u8> },
+        /// Find in page: a new search, or with `find_next` the next match of the current one;
+        /// answered by [`Event::FindResult`]s.
+        24 Find { view: u32, text: String, forward: bool, find_next: bool },
+        /// Ends the search; `clear` drops the highlights and the selection.
+        25 StopFinding { view: u32, clear: bool },
+        /// The page scale (pinch zoom), 1 for none.
+        26 Zoom { view: u32, page_scale: f32 },
+        /// The answer to [`Event::JsDialog`]: OK (with the prompt's text) or cancel.
+        27 DialogReply { id: u32, ok: bool, text: String },
+        /// The answer to [`Event::SslError`]: true loads the page anyway, and remembers that
+        /// for the host and error until [`Request::ClearSslPreferences`].
+        28 SslReply { id: u32, proceed: bool },
+        /// The answer to [`Event::HttpAuth`]: credentials, or none to cancel.
+        29 AuthReply { id: u32, username: Option<String>, password: String },
+        /// Forgets the certificate errors the app let pages proceed past.
+        30 ClearSslPreferences {},
+        /// Deletes the web storage (local storage, IndexedDB, Web SQL, Cache API, service
+        /// workers, file systems; not cookies) of `origin`, or with an empty origin of every
+        /// origin a page used since the helper started.
+        31 DeleteStorage { origin: String },
     }
 }
 
@@ -446,6 +476,20 @@ messages! {
         15 CookieSet { id: u32, ok: bool },
         /// The page wants this cursor over the view: an Android `PointerIcon.TYPE_*` value.
         16 Cursor { view: u32, icon: i32 },
+        /// Find in page: match `ordinal` (1-based, 0 for none) of `count`; `done` once the
+        /// count is final.
+        17 FindResult { view: u32, ordinal: u32, count: u32, done: bool },
+        /// A page's `alert`/`confirm`/`prompt` or page-leave dialog ([`dialog`]); the app
+        /// answers [`Request::DialogReply`]. The page waits until then.
+        18 JsDialog { view: u32, id: u32, kind: u8, url: String, message: String, default_text: String },
+        /// A certificate error loading `url` (`error` a Chromium net error); the certificate
+        /// is DER, empty if unknown. The app answers [`Request::SslReply`].
+        19 SslError { view: u32, id: u32, url: String, error: i32, certificate: Vec<u8> },
+        /// A server or proxy asks for credentials; the app answers [`Request::AuthReply`].
+        20 HttpAuth { view: u32, id: u32, host: String, realm: String, proxy: bool },
+        /// The session history: entry `current` of the lists (`-1` and empty lists before the
+        /// first navigation); `certificate` is the current entry's (DER, empty if none).
+        21 History { view: u32, current: i32, urls: Vec<String>, original_urls: Vec<String>, titles: Vec<String>, certificate: Vec<u8> },
     }
 }
 
@@ -556,6 +600,20 @@ mod tests {
                 paused: true,
             },
             Request::PauseTimers { paused: false },
+            Request::AuthReply {
+                id: 11,
+                username: Some("u".into()),
+                password: "p".into(),
+            },
+            Request::AuthReply {
+                id: 12,
+                username: None,
+                password: String::new(),
+            },
+            Request::Zoom {
+                view: 8,
+                page_scale: 1.25,
+            },
         ];
         let mut buf = Vec::new();
         for r in &all {
@@ -572,20 +630,32 @@ mod tests {
 
     #[test]
     fn events_round_trip() {
-        let e = Event::ShouldOverride {
-            view: 1,
-            id: 2,
-            url: "https://example.org/".into(),
-            method: "GET".into(),
-            main_frame: true,
-            gesture: true,
-            redirect: false,
-        };
-        let mut buf = Vec::new();
-        e.encode(&mut buf);
-        let (body, n) = split(&buf).unwrap().unwrap();
-        assert_eq!(n, buf.len());
-        assert_eq!(Event::decode(body).unwrap(), e);
+        let all = [
+            Event::ShouldOverride {
+                view: 1,
+                id: 2,
+                url: "https://example.org/".into(),
+                method: "GET".into(),
+                main_frame: true,
+                gesture: true,
+                redirect: false,
+            },
+            Event::History {
+                view: 1,
+                current: 1,
+                urls: vec!["https://a/".into(), "https://b/".into()],
+                original_urls: vec!["https://a/".into(), "https://c/".into()],
+                titles: vec!["A".into(), String::new()],
+                certificate: vec![0x30, 0x82],
+            },
+        ];
+        for e in all {
+            let mut buf = Vec::new();
+            e.encode(&mut buf);
+            let (body, n) = split(&buf).unwrap().unwrap();
+            assert_eq!(n, buf.len());
+            assert_eq!(Event::decode(body).unwrap(), e);
+        }
     }
 
     #[test]
@@ -662,7 +732,8 @@ mod tests {
         e.encode(&mut buf);
         assert_eq!(u16::from_le_bytes([buf[4], buf[5]]), e.kind());
         assert!(Event::KINDS.contains(&(e.kind(), "Progress")));
-        assert_eq!(Request::KINDS.len(), 22);
+        assert_eq!(Request::KINDS.len(), 31);
+        assert_eq!(Event::KINDS.len(), 21);
     }
 
     #[test]

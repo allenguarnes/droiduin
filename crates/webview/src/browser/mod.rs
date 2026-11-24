@@ -8,7 +8,8 @@
 //! network blocks by `resource` at each request; images and the minimum font sizes apply from
 //! creation only (Chromium fixes them per browser). Browsers are created with DOM storage on
 //! so that turning it on later works. `onPause` hides the view; `pauseTimers` freezes every
-//! page (timers and tasks stop) until `resumeTimers`.
+//! page (timers and tasks stop) until `resumeTimers`. The session history goes to the app
+//! with each state change (`history`); what pages ask the app is `prompts`.
 
 use std::{
     collections::HashMap,
@@ -21,6 +22,8 @@ use std::{
 use webview::protocol::{Event, FRAME_SLOTS, Request, Settings, key, mouse, nav, settings};
 
 mod client;
+mod history;
+mod prompts;
 
 use crate::{
     cef::{self, CefStr, Ref, call, *},
@@ -73,10 +76,18 @@ pub struct View {
     /// DevTools message id to `evaluateJavascript` id.
     evaluations: Mutex<HashMap<i32, u32>>,
     devtools: Mutex<Option<Ref<cef_registration_t>>>,
-    /// Extra headers for the next main-frame navigation (`loadUrl` with headers).
-    headers: Mutex<Option<String>>,
+    /// What the next main-frame navigation gets (`loadUrl` with headers, `postUrl`).
+    next_load: Mutex<Option<NextLoad>>,
     /// Hidden by `onPause`, frozen by `pauseTimers`.
     pause: Mutex<Pause>,
+}
+
+/// What the next main-frame navigation gets besides its URL.
+pub enum NextLoad {
+    /// Extra request headers, `Name: value` lines.
+    Headers(String),
+    /// A form POST of this body.
+    Post(Vec<u8>),
 }
 
 #[derive(Default, Clone, Copy)]
@@ -112,7 +123,7 @@ impl View {
             devtools_ids: AtomicI32::new(1),
             evaluations: Mutex::new(HashMap::new()),
             devtools: Mutex::new(None),
-            headers: Mutex::new(None),
+            next_load: Mutex::new(None),
             pause: Mutex::new(Pause::default()),
         });
         let client = client::new(&view);
@@ -223,8 +234,39 @@ impl View {
             }
             Request::LoadUrl { url, headers, .. } => {
                 *self.page.lock().unwrap() = None;
-                *self.headers.lock().unwrap() = (!headers.is_empty()).then_some(headers);
+                *self.next_load.lock().unwrap() =
+                    (!headers.is_empty()).then_some(NextLoad::Headers(headers));
                 load(b, &url);
+            }
+            Request::PostUrl { url, data, .. } => {
+                *self.page.lock().unwrap() = None;
+                *self.next_load.lock().unwrap() = Some(NextLoad::Post(data));
+                load(b, &url);
+            }
+            Request::Find {
+                text,
+                forward,
+                find_next,
+                ..
+            } => {
+                if let Some(host) = self.host() {
+                    // CEF's last argument is Chrome's FindTabHelper `find_match` (select a
+                    // match), which continues the session for the same text. A new search
+                    // ends the old session first, so it starts over at the first match.
+                    if !find_next {
+                        call!(host.get(), stop_finding, 0);
+                    }
+                    let text = CefStr::new(&text);
+                    call!(host.get(), find, text.as_ptr(), i32::from(forward), 0, 1);
+                }
+            }
+            Request::StopFinding { clear, .. } => {
+                if let Some(host) = self.host() {
+                    call!(host.get(), stop_finding, i32::from(clear));
+                }
+            }
+            Request::Zoom { page_scale, .. } => {
+                self.devtools_call(|id| devtools::set_page_scale_factor(id, page_scale));
             }
             Request::LoadData {
                 data,
@@ -452,9 +494,23 @@ impl View {
         self.settings.lock().unwrap().flags
     }
 
-    /// The extra headers for this main-frame navigation, if `loadUrl` gave some.
-    pub fn take_headers(&self) -> Option<String> {
-        self.headers.lock().unwrap().take()
+    /// What this main-frame navigation gets, if `loadUrl` or `postUrl` gave something.
+    pub fn take_next_load(&self) -> Option<NextLoad> {
+        self.next_load.lock().unwrap().take()
+    }
+
+    /// Deletes the web storage of `origins` (UI thread; see `devtools::clear_data_for_origin`).
+    pub fn delete_storage(&self, origins: &[String]) {
+        for origin in origins {
+            self.devtools_call(|id| devtools::clear_data_for_origin(id, origin));
+        }
+    }
+
+    /// Sends the session history to the app (UI thread).
+    fn report_history(&self) {
+        if let Some(host) = self.host() {
+            helper().send(&history::event(self.id, host.get()));
+        }
     }
 
     /// The app released slot `slot` of buffer `generation` (release thread).
@@ -504,6 +560,8 @@ impl View {
             can_back: nav.can_back,
             can_forward: nav.can_forward,
         });
+        drop(nav);
+        self.report_history();
     }
 }
 

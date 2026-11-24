@@ -1631,6 +1631,128 @@ public class MainActivity extends Activity {
                 + android.telephony.SubscriptionManager.getDefaultDataSubscriptionId()
                 + " from=" + (android.telephony.SubscriptionManager.from(this) == sm)
                 + " dialer=" + tc.getDefaultDialerPackage() + " inCall=" + tc.isInCall());
+        // No modem: identifiers are refused (target 35, no privileged permission), carrier
+        // answers are empty, cell info arrives empty, SMS sending is unsupported.
+        final StringBuilder cells = new StringBuilder();
+        tm.requestCellInfoUpdate(Runnable::run,
+                new android.telephony.TelephonyManager.CellInfoCallback() {
+                    @Override
+                    public void onCellInfo(java.util.List<android.telephony.CellInfo> list) {
+                        cells.append(list.size());
+                    }
+                });
+        String sms;
+        try {
+            android.telephony.SmsManager.getDefault().sendTextMessage("5551234", null, "hi",
+                    null, null);
+            sms = "sent";
+        } catch (UnsupportedOperationException e) {
+            sms = e.getMessage();
+        }
+        String number;
+        try {
+            number = "[" + sm.getPhoneNumber(1) + "]";
+        } catch (SecurityException e) {
+            number = "SecurityException";
+        }
+        Log.d(TAG, "telephony2 deviceId=" + refused(tm::getDeviceId) + " imei="
+                + refused(tm::getImei) + " subscriber=" + refused(tm::getSubscriberId)
+                + " carrier=" + tm.getSimCarrierId() + "," + tm.getSimCarrierIdName()
+                + " signal=" + tm.getSignalStrength() + " service=" + tm.getServiceState()
+                + " cells=" + cells + " activity=" + tm.getDataActivity() + " emergency="
+                + tm.isEmergencyNumber("911") + " privileges=" + tm.hasCarrierPrivileges()
+                + " sms=" + sms + " smsSub=" + android.telephony.SmsManager.getDefault()
+                        .getSubscriptionId()
+                + " number=" + number);
+        android.text.SpannableStringBuilder typed = new android.text.SpannableStringBuilder();
+        android.telephony.PhoneNumberFormattingTextWatcher watcher =
+                new android.telephony.PhoneNumberFormattingTextWatcher("US");
+        typed.setSpan(watcher, 0, 0, android.text.Spanned.SPAN_INCLUSIVE_INCLUSIVE);
+        typed.append("6502530000");
+        Log.d(TAG, "phoneNumbers watcher=" + typed + " strip=" + android.telephony.PhoneNumberUtils.stripSeparators(
+                "(650) 253-0000 x1") + " normalize="
+                + android.telephony.PhoneNumberUtils.normalizeNumber("+1 (650) 25-FLOWER")
+                + " us=" + android.telephony.PhoneNumberUtils.formatNumber("6502530000", "US")
+                + " jp=" + android.telephony.PhoneNumberUtils.formatNumber("0312345678", "JP")
+                + " de=" + android.telephony.PhoneNumberUtils.formatNumber("030 1234567", "DE")
+                + " e164=" + android.telephony.PhoneNumberUtils.formatNumberToE164(
+                        "650 253 0000", "US") + ","
+                + android.telephony.PhoneNumberUtils.formatNumberToE164("030 1234567", "DE")
+                + " compare=" + android.telephony.PhoneNumberUtils.compare("650-253-0000",
+                        "+1 650 253 0000") + ","
+                + android.telephony.PhoneNumberUtils.compare("650-253-0000", "650-253-0001")
+                + " nonSeparator=" + android.telephony.PhoneNumberUtils.isNonSeparator('-')
+                + "," + android.telephony.PhoneNumberUtils.isNonSeparator('#')
+                + " network=" + android.telephony.PhoneNumberUtils.extractNetworkPortion(
+                        "+1 650,123;4") + " emergency="
+                + android.telephony.PhoneNumberUtils.isEmergencyNumber("911"));
+        android.graphics.Path pattern = new android.graphics.Path();
+        pattern.moveTo(0, 0);
+        pattern.lineTo(0, 1);
+        pattern.lineTo(1, 1);
+        android.graphics.PathMeasure measure = new android.graphics.PathMeasure(
+                new android.transition.PatternPathMotion(pattern).getPath(10, 10, 110, 10),
+                false);
+        float[] mid = new float[2];
+        measure.getPosTan(measure.getLength() / 2, mid, null);
+        float[] end = new float[2];
+        measure.getPosTan(measure.getLength(), end, null);
+        mediaStore();
+        Log.d(TAG, "pathMotion length=" + Math.round(measure.getLength()) + " mid="
+                + Math.round(mid[0]) + "," + Math.round(mid[1]) + " end=" + Math.round(end[0])
+                + "," + Math.round(end[1]));
+    }
+
+    /** MediaStore's helpers over the system media provider (empty: no host media). */
+    @SuppressWarnings("deprecation")
+    private void mediaStore() {
+        android.content.ContentResolver cr = getContentResolver();
+        android.net.Uri image = android.content.ContentUris.withAppendedId(
+                android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, 1);
+        android.database.Cursor mini = android.provider.MediaStore.Images.Thumbnails
+                .queryMiniThumbnail(cr, 1, android.provider.MediaStore.Images.Thumbnails.MINI_KIND,
+                        null);
+        String bitmap;
+        try {
+            bitmap = String.valueOf(android.provider.MediaStore.Images.Media.getBitmap(cr, image));
+        } catch (java.io.IOException e) {
+            bitmap = e.getClass().getSimpleName();
+        }
+        String open;
+        try {
+            open = String.valueOf(android.provider.MediaStore.openAssetFileDescriptor(cr, image,
+                    "r", null));
+        } catch (java.io.IOException e) {
+            open = e.getClass().getSimpleName();
+        }
+        String other;
+        try {
+            other = String.valueOf(android.provider.MediaStore.openFileDescriptor(cr,
+                    android.net.Uri.parse("content://other/x"), "r", null));
+        } catch (IllegalArgumentException | java.io.IOException e) {
+            other = e.getClass().getSimpleName();
+        }
+        Log.d(TAG, "mediaStore thumbs=" + android.provider.MediaStore.Images.Thumbnails
+                .getThumbnail(cr, 1, android.provider.MediaStore.Images.Thumbnails.MICRO_KIND, null)
+                + "," + android.provider.MediaStore.Video.Thumbnails.getThumbnail(cr, 1,
+                        android.provider.MediaStore.Video.Thumbnails.MINI_KIND, null)
+                + " mini=" + (mini != null ? mini.getCount() : -1) + " micro="
+                + android.provider.MediaStore.Images.Thumbnails.getKindSize(
+                        android.provider.MediaStore.Images.Thumbnails.MICRO_KIND)
+                + " bitmap=" + bitmap + " open=" + open + " other=" + other);
+        if (mini != null) {
+            mini.close();
+        }
+    }
+
+    private static String refused(java.util.concurrent.Callable<String> c) {
+        try {
+            return String.valueOf(c.call());
+        } catch (SecurityException e) {
+            return "SecurityException";
+        } catch (Exception e) {
+            return e.toString();
+        }
     }
 
     // ---- device policy, task description, editor action, title ----

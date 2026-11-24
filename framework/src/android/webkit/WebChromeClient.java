@@ -107,8 +107,17 @@ public class WebChromeClient {
         }
         public abstract CharSequence getTitle();
         public abstract boolean isCaptureEnabled();
+        /**
+         * The URIs a file chooser activity returned: null when cancelled, else the result's
+         * data URI (none without one), as Chromium's WebView parses it.
+         */
         public static android.net.Uri[] parseResult(int p0, android.content.Intent p1) {
-            throw new droiduin.NotImplemented("android.webkit.WebChromeClient.FileChooserParams#parseResult(int,android.content.Intent)");
+            if (p0 == android.app.Activity.RESULT_CANCELED) {
+                return null;
+            }
+            android.net.Uri result = p1 == null || p0 != android.app.Activity.RESULT_OK ? null
+                    : p1.getData();
+            return result != null ? new android.net.Uri[] {result} : null;
         }
     }
 }
