@@ -7,7 +7,8 @@
 # (UserHandle, UserManager, calling/creator handles), the inert audio and widget services, the
 # communication audio for VoIP calls (mode, speakerphone, SCO off, the speaker as the
 # communication device, output properties, no platform effects, device callbacks, microphone
-# mute, no proximity wake lock, a CallStyle notification's extras), PixelCopy of a window
+# mute, no proximity wake lock, a CallStyle notification's extras, ringtone vibration
+# attributes), PixelCopy of a window
 # not laid out yet, the
 # inert telephony, subscription and telecom services, the inert device policy service,
 # TaskDescription, a TextView editor action, the input method service (no input method), input devices (per-device fling limits) and the input service, the Activity title from its label, LruCache, AtomicFile (commit, fail, legacy backup),
@@ -94,7 +95,7 @@ D/System: deviceInfo locales=true,true,true,true,false,true libs=1 config=3,2,1,
 D/System: shortcuts [a:3d, b:1d, c:2d] pkg=true label=Label a action=android.intent.action.VIEW noAction=IllegalArgument afterRemove=2 cleared=0 max=15 pin=false same=true
 D/System: users me=UserHandle{0} hidden=0,0 parcel=true forUid=true binder=true creator=true service=true unlocked=true profiles=[UserHandle{0}] managed=false name=Owner
 D/System: audio music=5/15 set=9 clamped=15 focus=1,1,true,1 music=false ringer=2 devices=2 same=true stream=-2147483648,3 widgets ids=0 pin=false providers=1 same=true
-D/System: call mode=0,3 heard=3 speaker=false,true sco=false,false comm=2,[2],true props=48000,240 effects=false,false,false,0,true,7b491460-8d4d-11e0-bd61-0002a5d5c51b focus=1 mute=true,false devices=2,2 proximity=false,null callState=0 telecom=false style=1,true,Ada,true
+D/System: call mode=0,3 heard=3 speaker=false,true sco=false,false comm=2,[2],true props=48000,240 effects=false,false,false,0,true,7b491460-8d4d-11e0-bd61-0002a5d5c51b focus=1 mute=true,false devices=2,2 proximity=false,null callState=0 telecom=false style=1,true,Ada,true vibration=33,1,true
 D/System: pixelcopy immutable=IllegalArgumentException unlaid=3,true
 D/System: telephony type=0 sim=1 operator=[] line1=null voice=false sms=false country=true sub=true same=true subs=0,0 defaults=-1,-1,-1,-1 from=true dialer=null inCall=false
 D/System: services2 admin same=true active=false admins=null camera=false encryption=5 owner=false,false quality=0 task L ff112233 ff445566 80000001 2 icon=null old=O translucent=A TaskDescription`s primary color should be opaque editorAction=3 title=System

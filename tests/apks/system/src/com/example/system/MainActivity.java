@@ -1396,6 +1396,13 @@ public class MainActivity extends Activity {
                         android.app.Notification.EXTRA_CALL_PERSON)).getName())
                 .append(',').append(n.extras.getParcelable(
                         android.app.Notification.EXTRA_HANG_UP_INTENT) == null);
+        android.os.VibrationAttributes ring = new android.os.VibrationAttributes.Builder()
+                .setUsage(android.os.VibrationAttributes.USAGE_RINGTONE).build();
+        sb.append(" vibration=").append(ring.getUsage()).append(',').append(ring.getUsageClass())
+                .append(',').append(new android.os.VibrationAttributes.Builder(
+                        new android.media.AudioAttributes.Builder().setUsage(
+                                android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
+                        .build().equals(ring));
         Log.d(TAG, sb.toString());
     }
 
