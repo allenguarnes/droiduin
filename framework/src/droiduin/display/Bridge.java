@@ -275,14 +275,15 @@ final class Bridge {
 
     /**
      * A scroll at {@code (x, y)}: {@code dx}/{@code dy} in px (positive: right, down) and
-     * wheel detents {@code stepsX}/{@code stepsY} (0 for smooth sources).
+     * wheel detents {@code stepsX}/{@code stepsY} (0 for smooth sources); {@code finger}: a
+     * touchpad (or other continuous) source, which ends its scroll with {@code stop}.
      */
     private static void onScroll(int id, float x, float y, float dx, float dy, int stepsX,
-            int stepsY) {
+            int stepsY, boolean finger, boolean stop) {
         Surface w = window(id);
         if (w != null && !WindowManagerGlobal.getInstance().isTouchBlocked(w.root())) {
             w.input().scroll(w.root(), x - w.insetLeft(), y - w.insetTop(), dx, dy, stepsX,
-                    stepsY);
+                    stepsY, finger, stop);
         }
     }
 

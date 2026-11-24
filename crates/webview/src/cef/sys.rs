@@ -386,30 +386,141 @@ pub const MBT_LEFT: cef_mouse_button_type_t = 0;
 pub const MBT_MIDDLE: cef_mouse_button_type_t = 1;
 pub const MBT_RIGHT: cef_mouse_button_type_t = 2;
 pub type cef_mouse_button_type_t = ::std::os::raw::c_int;
+pub const CEF_POINTER_TYPE_TOUCH: cef_pointer_type_t = 0;
+pub const CEF_POINTER_TYPE_MOUSE: cef_pointer_type_t = 1;
+pub const CEF_POINTER_TYPE_PEN: cef_pointer_type_t = 2;
+pub const CEF_POINTER_TYPE_ERASER: cef_pointer_type_t = 3;
+pub const CEF_POINTER_TYPE_UNKNOWN: cef_pointer_type_t = 4;
+pub type cef_pointer_type_t = ::std::os::raw::c_uint;
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
 pub struct _cef_mouse_input_event_t {
     pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 112usize]>,
 }
+pub const CEF_GESTURE_EVENT_SCROLL_BEGIN: cef_gesture_input_event_type_t = 0;
+pub const CEF_GESTURE_EVENT_SCROLL_END: cef_gesture_input_event_type_t = 1;
+pub const CEF_GESTURE_EVENT_SCROLL_UPDATE: cef_gesture_input_event_type_t = 2;
+pub const CEF_GESTURE_EVENT_FLING_START: cef_gesture_input_event_type_t = 3;
+pub const CEF_GESTURE_EVENT_FLING_CANCEL: cef_gesture_input_event_type_t = 4;
+pub const CEF_GESTURE_EVENT_PINCH_BEGIN: cef_gesture_input_event_type_t = 5;
+pub const CEF_GESTURE_EVENT_PINCH_END: cef_gesture_input_event_type_t = 6;
+pub const CEF_GESTURE_EVENT_PINCH_UPDATE: cef_gesture_input_event_type_t = 7;
+pub const CEF_GESTURE_EVENT_BEGIN: cef_gesture_input_event_type_t = 8;
+pub const CEF_GESTURE_EVENT_TAP_DOWN: cef_gesture_input_event_type_t = 9;
+pub const CEF_GESTURE_EVENT_SHOW_PRESS: cef_gesture_input_event_type_t = 10;
+pub const CEF_GESTURE_EVENT_TAP: cef_gesture_input_event_type_t = 11;
+pub const CEF_GESTURE_EVENT_TAP_CANCEL: cef_gesture_input_event_type_t = 12;
+pub const CEF_GESTURE_EVENT_SHORT_PRESS: cef_gesture_input_event_type_t = 13;
+pub const CEF_GESTURE_EVENT_LONG_PRESS: cef_gesture_input_event_type_t = 14;
+pub const CEF_GESTURE_EVENT_LONG_TAP: cef_gesture_input_event_type_t = 15;
+pub const CEF_GESTURE_EVENT_TWO_FINGER_TAP: cef_gesture_input_event_type_t = 16;
+pub const CEF_GESTURE_EVENT_TAP_UNCONFIRMED: cef_gesture_input_event_type_t = 17;
+pub const CEF_GESTURE_EVENT_DOUBLE_TAP: cef_gesture_input_event_type_t = 18;
+pub const CEF_GESTURE_EVENT_END: cef_gesture_input_event_type_t = 19;
+pub type cef_gesture_input_event_type_t = ::std::os::raw::c_uint;
+pub const CEF_GESTURE_DEVICE_UNINITIALIZED: cef_gesture_device_t = 0;
+pub const CEF_GESTURE_DEVICE_TOUCHPAD: cef_gesture_device_t = 1;
+pub const CEF_GESTURE_DEVICE_TOUCHSCREEN: cef_gesture_device_t = 2;
+pub const CEF_GESTURE_DEVICE_SYNTHETIC_AUTOSCROLL: cef_gesture_device_t = 3;
+pub const CEF_GESTURE_DEVICE_SCROLLBAR: cef_gesture_device_t = 4;
+pub type cef_gesture_device_t = ::std::os::raw::c_uint;
+pub const CEF_GESTURE_SCROLL_PRECISE_PIXEL: cef_gesture_scroll_units_t = 0;
+pub const CEF_GESTURE_SCROLL_PIXEL: cef_gesture_scroll_units_t = 1;
+pub const CEF_GESTURE_SCROLL_LINE: cef_gesture_scroll_units_t = 2;
+pub const CEF_GESTURE_SCROLL_PAGE: cef_gesture_scroll_units_t = 3;
+pub const CEF_GESTURE_SCROLL_DOCUMENT: cef_gesture_scroll_units_t = 4;
+pub type cef_gesture_scroll_units_t = ::std::os::raw::c_uint;
 #[repr(C)]
-#[repr(align(8))]
-#[derive(Default)]
 pub struct _cef_gesture_input_event_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 136usize]>,
+    pub size: usize,
+    pub type_: cef_gesture_input_event_type_t,
+    pub modifiers: u32,
+    pub timestamp: i64,
+    pub x: f32,
+    pub y: f32,
+    pub screen_x: f32,
+    pub screen_y: f32,
+    pub source_device: cef_gesture_device_t,
+    pub primary_pointer_type: cef_pointer_type_t,
+    pub primary_unique_touch_event_id: u32,
+    pub unique_touch_event_id: u32,
+    pub is_source_touch_event_set_blocking: i32,
+    pub tap_count: i32,
+    pub width: f32,
+    pub height: f32,
+    pub delta_x: f32,
+    pub delta_y: f32,
+    pub delta_x_unconstrained: f32,
+    pub delta_y_unconstrained: f32,
+    pub delta_units: cef_gesture_scroll_units_t,
+    pub inertial_phase: i32,
+    pub pointer_count: i32,
+    pub scale: f32,
+    pub velocity_x: f32,
+    pub velocity_y: f32,
+    pub target_viewport: i32,
+    pub prevent_boosting: i32,
+    pub needs_wheel_event: i32,
+    pub zoom_disabled: i32,
+    pub synthetic: i32,
+    pub cursor_control: i32,
 }
+impl Default for _cef_gesture_input_event_t {
+    fn default() -> Self {
+        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+pub type cef_gesture_input_event_t = _cef_gesture_input_event_t;
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
 pub struct _cef_keyboard_input_event_t {
     pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 56usize]>,
 }
+pub const CEF_WHEEL_PHASE_NONE: cef_wheel_event_phase_t = 0;
+pub const CEF_WHEEL_PHASE_BEGAN: cef_wheel_event_phase_t = 1;
+pub const CEF_WHEEL_PHASE_STATIONARY: cef_wheel_event_phase_t = 2;
+pub const CEF_WHEEL_PHASE_CHANGED: cef_wheel_event_phase_t = 4;
+pub const CEF_WHEEL_PHASE_ENDED: cef_wheel_event_phase_t = 8;
+pub const CEF_WHEEL_PHASE_CANCELLED: cef_wheel_event_phase_t = 16;
+pub const CEF_WHEEL_PHASE_MAY_BEGIN: cef_wheel_event_phase_t = 32;
+pub const CEF_WHEEL_PHASE_BLOCKED: cef_wheel_event_phase_t = 64;
+pub type cef_wheel_event_phase_t = ::std::os::raw::c_uint;
 #[repr(C)]
-#[repr(align(8))]
-#[derive(Default)]
 pub struct _cef_wheel_input_event_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 80usize]>,
+    pub size: usize,
+    pub modifiers: u32,
+    pub timestamp: i64,
+    pub x: f32,
+    pub y: f32,
+    pub screen_x: f32,
+    pub screen_y: f32,
+    pub delta_x: f32,
+    pub delta_y: f32,
+    pub wheel_ticks_x: f32,
+    pub wheel_ticks_y: f32,
+    pub delta_units: cef_gesture_scroll_units_t,
+    pub phase: cef_wheel_event_phase_t,
+    pub momentum_phase: cef_wheel_event_phase_t,
+    pub rails_mode: i32,
+    pub acceleration_ratio_x: f32,
+    pub acceleration_ratio_y: f32,
 }
+impl Default for _cef_wheel_input_event_t {
+    fn default() -> Self {
+        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+pub type cef_wheel_input_event_t = _cef_wheel_input_event_t;
 pub type cef_color_t = u32;
 pub const LOGSEVERITY_DEFAULT: cef_log_severity_t = 0;
 pub const LOGSEVERITY_VERBOSE: cef_log_severity_t = 1;

@@ -72,6 +72,7 @@ const TYPES: &[&str] = &[
     "cef_display_handler_t",
     "cef_find_handler_t",
     "cef_frame_t",
+    "cef_gesture_input_event_t",
     "cef_jsdialog_callback_t",
     "cef_jsdialog_handler_t",
     "cef_key_event_t",
@@ -110,6 +111,7 @@ const TYPES: &[&str] = &[
     "cef_v8_context_t",
     "cef_v8_handler_t",
     "cef_v8_value_t",
+    "cef_wheel_input_event_t",
     "cef_window_info_t",
     "cef_x509_certificate_t",
 ];

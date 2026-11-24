@@ -54,6 +54,10 @@ import java.util.Collections;
  * dialogs, storage, messages, zoom, hit testing, {@code postUrl}, history, authentication and
  * certificate errors.
  *
+ * <p>{@code webtest.mode=scroll} shows a 20000 px tall page filling the window; 2 s after its
+ * first scroll it logs where it rests ({@code scroll rest <scrollY>}), so a touchpad swipe's
+ * fling shows as a rest further than the fingers moved.
+ *
  * <p>{@code webtest.mode=repaint} shows {@link #REPAINT} instead: three 100x100 boxes (top-left,
  * at (400, 300), bottom-right) over a full-window background. On load the page repaints one
  * box per animation frame, 180 times, so consecutive frames change different rectangles; the
@@ -246,6 +250,10 @@ public class MainActivity extends Activity {
             repaint();
             return;
         }
+        if ("scroll".equals(System.getProperty("webtest.mode"))) {
+            scroll();
+            return;
+        }
         if ("wrap".equals(System.getProperty("webtest.mode"))) {
             wrap(server);
             return;
@@ -359,6 +367,24 @@ public class MainActivity extends Activity {
             }
         });
         web.loadData(REPAINT, "text/html", null);
+    }
+
+    /** {@code webtest.mode=scroll}, see the class comment. */
+    private void scroll() {
+        WebView web = new WebView(this);
+        setContentView(web);
+        web.getSettings().setJavaScriptEnabled(true);
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onReceivedTitle(WebView view, String title) {
+                Log.d(TAG, "scroll " + title);
+            }
+        });
+        web.loadData("<html><head><title>ready</title></head>"
+                + "<body style='margin:0;height:20000px;background:linear-gradient(red,blue)'>"
+                + "<script>addEventListener('scroll', () => setTimeout(() =>"
+                + " document.title = 'rest ' + Math.round(scrollY), 2000), {once: true});"
+                + "</script></body></html>", "text/html", null);
     }
 
     /**

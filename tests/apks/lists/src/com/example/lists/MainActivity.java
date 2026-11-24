@@ -43,7 +43,10 @@ import java.util.Map;
  * <p>By default, after the first layout it checks the layout, scrolls the list
  * programmatically, completes a word in the AutoCompleteTextView, times scrolling, long-presses and taps an item with synthetic touch
  * events, then finishes. With {@code -Dlists.live=1} it only logs item clicks and the first
- * visible position while real input (tests/framework/lists.sh, wl-inject) drives it.
+ * visible position while real input (tests/framework/lists.sh, wl-inject) drives it, plus
+ * touchpad scrolls: the window's two-finger-swipe MotionEvents (action, source, tool type,
+ * classification, gesture scroll distance), the list's fling and where it came to rest, and
+ * the ACTION_SCROLL a view that only handles generic motion (below the lists) gets.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Lists";
@@ -53,6 +56,8 @@ public class MainActivity extends Activity {
     private int mGetViews;
     private int mRecycled;
     private int mLastFirst = -1;
+    private boolean mFlung;
+    private int mSwipeMoves;
     private ExpandableListView mExpandable;
     /** What the group indicator drew since the last {@link #indicatorDraws()}. */
     private final StringBuilder mIndicatorDraws = new StringBuilder();
@@ -102,9 +107,52 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (LIVE && ev.getClassification() == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE) {
+            final int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                mSwipeMoves = 0;
+            }
+            if (action != MotionEvent.ACTION_MOVE || mSwipeMoves++ == 0) {
+                Log.d(TAG, "swipe " + MotionEvent.actionToString(action) + " source=0x"
+                        + Integer.toHexString(ev.getSource()) + " tool=" + ev.getToolType(0)
+                        + " gestureDy>0="
+                        + (ev.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE) > 0)
+                        + (action == MotionEvent.ACTION_UP ? " moves=" + mSwipeMoves : ""));
+            }
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent ev) {
+        final int action = ev.getActionMasked();
+        if (LIVE && (action == MotionEvent.ACTION_HOVER_ENTER
+                || action == MotionEvent.ACTION_HOVER_EXIT)) {
+            Log.d(TAG, MotionEvent.actionToString(action));
+        }
+        return super.dispatchGenericMotionEvent(ev);
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        if (LIVE) {
+            // Handles only generic motion: a touchpad scroll reaches it as ACTION_SCROLL.
+            View pad = new View(this) {
+                @Override
+                public boolean onGenericMotionEvent(MotionEvent e) {
+                    if (e.getActionMasked() != MotionEvent.ACTION_SCROLL) {
+                        return false;
+                    }
+                    Log.d(TAG, "pad scroll down=" + (e.getAxisValue(MotionEvent.AXIS_VSCROLL) < 0));
+                    return true;
+                }
+            };
+            ((ViewGroup) findViewById(R.id.root)).addView(pad,
+                    new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 40));
+        }
 
         final String[] items = new String[100];
         for (int i = 0; i < items.length; i++) {
@@ -138,6 +186,16 @@ public class MainActivity extends Activity {
         mList.setOnScrollListener(new AbsListView.OnScrollListener() {
             @Override
             public void onScrollStateChanged(AbsListView view, int scrollState) {
+                if (!LIVE) {
+                    return;
+                }
+                if (scrollState == SCROLL_STATE_FLING) {
+                    mFlung = true;
+                    Log.d(TAG, "fling at " + view.getFirstVisiblePosition());
+                } else if (scrollState == SCROLL_STATE_IDLE && mFlung) {
+                    mFlung = false;
+                    Log.d(TAG, "rest at " + view.getFirstVisiblePosition());
+                }
             }
 
             @Override

@@ -64,6 +64,9 @@ final class WebViewHost {
     static final int MOUSE_UP = 2;
     static final int MOUSE_LEAVE = 3;
     static final int MOUSE_WHEEL = 4;
+    static final int MOUSE_SWIPE_BEGIN = 5;
+    static final int MOUSE_SWIPE = 6;
+    static final int MOUSE_SWIPE_END = 7;
     static final int BUTTON_LEFT = 0;
     static final int BUTTON_MIDDLE = 1;
     static final int BUTTON_RIGHT = 2;

@@ -101,7 +101,7 @@ impl Upcalls {
             close: id("onClose", "(I)V")?,
             focus: id("onFocus", "(IZ)V")?,
             pointer: id("onPointer", "(IIFFI)V")?,
-            scroll: id("onScroll", "(IFFFFII)V")?,
+            scroll: id("onScroll", "(IFFFFIIZZ)V")?,
             touch: id("onTouch", "(IIIFF)V")?,
             key: id("onKey", "(IZIIII)V")?,
             repeat: id("onRepeatInfo", "(II)V")?,
@@ -173,11 +173,23 @@ impl Upcalls {
                         dy,
                         steps_x,
                         steps_y,
+                        finger,
+                        stop,
                     } => {
                         return self.call(
                             env,
                             self.scroll,
-                            &[i(window), f(x), f(y), f(dx), f(dy), i(steps_x), i(steps_y)],
+                            &[
+                                i(window),
+                                f(x),
+                                f(y),
+                                f(dx),
+                                f(dy),
+                                i(steps_x),
+                                i(steps_y),
+                                z(finger),
+                                z(stop),
+                            ],
                         );
                     }
                 };

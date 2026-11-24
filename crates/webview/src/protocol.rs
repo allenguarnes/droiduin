@@ -320,6 +320,12 @@ pub mod mouse {
     pub const UP: u8 = 2;
     pub const LEAVE: u8 = 3;
     pub const WHEEL: u8 = 4;
+    /// A touchpad scroll (fingers down): `dx`/`dy` px as for [`WHEEL`]; the first of a
+    /// gesture is `SWIPE_BEGIN`.
+    pub const SWIPE_BEGIN: u8 = 5;
+    pub const SWIPE: u8 = 6;
+    /// The fingers lift: `dx`/`dy` the fling velocity in px/s (same signs), 0 for none.
+    pub const SWIPE_END: u8 = 7;
     /// Buttons, as CEF numbers them.
     pub const LEFT: u8 = 0;
     pub const MIDDLE: u8 = 1;
@@ -391,7 +397,8 @@ messages! {
         /// Runs `script` in the main frame; answered by [`Event::JsResult`] with the same `id`.
         7 Evaluate { view: u32, id: u32, script: String },
         8 Configure { view: u32, settings: Settings },
-        /// One of [`mouse`]; `button` for down/up, `dx`/`dy` (px) for wheel.
+        /// One of [`mouse`]; `button` for down/up, `dx`/`dy` (px, positive: up, left) for
+        /// wheel and swipes.
         9 Mouse { view: u32, kind: u8, x: i32, y: i32, button: u8, clicks: u32, meta: u32, dx: i32, dy: i32 },
         /// One of [`key`]: an Android key code and the character it types (0 for none).
         10 Key { view: u32, kind: u8, key_code: u32, character: u32, meta: u32, repeat: bool },

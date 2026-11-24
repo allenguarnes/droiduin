@@ -13,7 +13,10 @@ use smithay_client_toolkit::seat::{
 use wayland_client::{
     Connection, QueueHandle,
     protocol::{
-        wl_keyboard::WlKeyboard, wl_pointer::WlPointer, wl_seat, wl_surface::WlSurface,
+        wl_keyboard::WlKeyboard,
+        wl_pointer::{AxisSource, WlPointer},
+        wl_seat,
+        wl_surface::WlSurface,
         wl_touch::WlTouch,
     },
 };
@@ -101,12 +104,15 @@ impl PointerHandler for State {
                 PointerEventKind::Axis {
                     horizontal,
                     vertical,
+                    source,
                     ..
                 } => PointerKind::Axis {
                     dx: s.to_px(horizontal.absolute),
                     dy: s.to_px(vertical.absolute),
                     steps_x: steps(&horizontal),
                     steps_y: steps(&vertical),
+                    finger: matches!(source, Some(AxisSource::Finger | AxisSource::Continuous)),
+                    stop: horizontal.stop || vertical.stop,
                 },
             };
             self.events.push_back(Event::Pointer { window, x, y, kind });

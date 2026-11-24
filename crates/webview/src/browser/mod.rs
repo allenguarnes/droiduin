@@ -34,6 +34,85 @@ use crate::{
     server::helper,
 };
 
+/// A touchpad scroll as Chromium gets one from a desktop touchpad: phased precise-pixel wheel
+/// events while the fingers are down, then a touchpad fling, whose momentum Chromium's own
+/// fling controller generates (as wheel events with a momentum phase). `x`/`y` in DIPs.
+#[allow(clippy::too_many_arguments)]
+fn swipe(
+    h: *mut cef_browser_host_t,
+    kind: u8,
+    x: f32,
+    y: f32,
+    modifiers: u32,
+    dx: i32,
+    dy: i32,
+    scale: f32,
+) {
+    let (dx, dy) = (dx as f32 / scale, dy as f32 / scale);
+    let gesture = |type_| cef_gesture_input_event_t {
+        size: size_of::<cef_gesture_input_event_t>(),
+        type_,
+        modifiers,
+        x,
+        y,
+        screen_x: x,
+        screen_y: y,
+        source_device: CEF_GESTURE_DEVICE_TOUCHPAD,
+        primary_pointer_type: CEF_POINTER_TYPE_UNKNOWN,
+        velocity_x: if type_ == CEF_GESTURE_EVENT_FLING_START {
+            dx
+        } else {
+            0.0
+        },
+        velocity_y: if type_ == CEF_GESTURE_EVENT_FLING_START {
+            dy
+        } else {
+            0.0
+        },
+        ..Default::default()
+    };
+    if kind == mouse::SWIPE_BEGIN {
+        // New contact stops a running fling (Chromium drops it when none runs).
+        call!(
+            h,
+            send_gesture_event,
+            &gesture(CEF_GESTURE_EVENT_FLING_CANCEL)
+        );
+    }
+    let fling = kind == mouse::SWIPE_END && (dx != 0.0 || dy != 0.0);
+    let wheel = cef_wheel_input_event_t {
+        size: size_of::<cef_wheel_input_event_t>(),
+        modifiers,
+        x,
+        y,
+        screen_x: x,
+        screen_y: y,
+        delta_x: if kind == mouse::SWIPE_END { 0.0 } else { dx },
+        delta_y: if kind == mouse::SWIPE_END { 0.0 } else { dy },
+        delta_units: CEF_GESTURE_SCROLL_PRECISE_PIXEL,
+        phase: match kind {
+            mouse::SWIPE_BEGIN => CEF_WHEEL_PHASE_BEGAN,
+            mouse::SWIPE => CEF_WHEEL_PHASE_CHANGED,
+            _ => CEF_WHEEL_PHASE_ENDED,
+        },
+        // Without a fling, tell Chromium no momentum follows so the scroll ends now.
+        momentum_phase: if kind == mouse::SWIPE_END && !fling {
+            CEF_WHEEL_PHASE_BLOCKED
+        } else {
+            CEF_WHEEL_PHASE_NONE
+        },
+        ..Default::default()
+    };
+    call!(h, send_wheel_event, &wheel);
+    if fling {
+        call!(
+            h,
+            send_gesture_event,
+            &gesture(CEF_GESTURE_EVENT_FLING_START)
+        );
+    }
+}
+
 /// Size and density of a view.
 #[derive(Clone, Copy)]
 struct Geometry {
@@ -440,6 +519,16 @@ impl View {
                 clicks.max(1) as i32
             ),
             mouse::WHEEL => call!(h, send_mouse_wheel_event, &event, dx, dy),
+            mouse::SWIPE_BEGIN | mouse::SWIPE | mouse::SWIPE_END => swipe(
+                h,
+                kind,
+                x as f32 / scale,
+                y as f32 / scale,
+                event.modifiers,
+                dx,
+                dy,
+                scale,
+            ),
             _ => {}
         }
     }

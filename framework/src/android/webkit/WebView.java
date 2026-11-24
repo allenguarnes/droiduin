@@ -22,7 +22,8 @@ import android.view.ViewParent;
  * stop, back/forward, clearing the cache and history, URL, title and progress,
  * {@code evaluateJavascript}, {@code addJavascriptInterface} ({@link JavascriptBridge}), the
  * settings {@link WebViewSettings} lists, the main {@link WebViewClient} and
- * {@link WebChromeClient} callbacks, pointer, wheel and key input (and {@code <select>}
+ * {@link WebChromeClient} callbacks, pointer, wheel, touchpad scroll (with Chromium's own
+ * fling) and key input (and {@code <select>}
  * popups, drawn into the page's frames), the page's cursor (as the view's
  * {@link PointerIcon}), focus, size and density, a height that wraps the page's content
  * ({@link #onMeasure}), {@code onPause} and {@code pauseTimers}, the
@@ -688,6 +689,14 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     private long mLastDownTime;
     private float mLastDownX;
     private float mLastDownY;
+    // A touchpad two-finger scroll: the cursor it started at, sub-pixel remainders, the
+    // fingers' velocity (for the fling) and whether a scroll update went out yet.
+    private int mSwipeX;
+    private int mSwipeY;
+    private float mSwipeRestX;
+    private float mSwipeRestY;
+    private boolean mSwipeBegun;
+    private android.view.VelocityTracker mSwipeVelocity;
     private Paint mPlaceholderPaint;
     /** The search of {@link #findAllAsync}, until {@link #clearMatches}. */
     private String mFindText;
@@ -1280,6 +1289,10 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         if (!mCreated) {
             return super.onTouchEvent(event);
         }
+        if (event.getClassification() == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE) {
+            touchpadScroll(event);
+            return true;
+        }
         int x = (int) event.getX();
         int y = (int) event.getY();
         int meta = event.getMetaState();
@@ -1311,6 +1324,71 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                 break;
         }
         return true;
+    }
+
+    /**
+     * A touchpad two-finger scroll (Android's fake-finger stream): scroll updates at the
+     * cursor from the gesture's scroll distances while the fingers are down, then the
+     * fingers' velocity for Chromium's touchpad fling, as desktop Chromium scrolls.
+     */
+    private void touchpadScroll(MotionEvent event) {
+        int meta = event.getMetaState();
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                mSwipeX = (int) event.getX();
+                mSwipeY = (int) event.getY();
+                mSwipeRestX = mSwipeRestY = 0f;
+                mSwipeBegun = false;
+                if (mSwipeVelocity == null) {
+                    mSwipeVelocity = android.view.VelocityTracker.obtain();
+                }
+                mSwipeVelocity.clear();
+                mSwipeVelocity.addMovement(event);
+                break;
+            case MotionEvent.ACTION_MOVE: {
+                mSwipeVelocity.addMovement(event);
+                // Distances are positive scrolling right/down; Chromium's are up/left.
+                mSwipeRestX -= event.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE);
+                mSwipeRestY -= event.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE);
+                int dx = (int) mSwipeRestX;
+                int dy = (int) mSwipeRestY;
+                if (dx == 0 && dy == 0) {
+                    break;
+                }
+                mSwipeRestX -= dx;
+                mSwipeRestY -= dy;
+                WebViewHost.nMouse(mId, mSwipeBegun ? WebViewHost.MOUSE_SWIPE
+                        : WebViewHost.MOUSE_SWIPE_BEGIN, mSwipeX, mSwipeY, 0, 0, meta, dx, dy);
+                mSwipeBegun = true;
+                break;
+            }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL: {
+                if (!mSwipeBegun) {
+                    break;
+                }
+                int vx = 0;
+                int vy = 0;
+                if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                    // The fake finger moves with the content, as Chromium's velocity does.
+                    android.view.ViewConfiguration vc =
+                            android.view.ViewConfiguration.get(getContext());
+                    mSwipeVelocity.addMovement(event);
+                    mSwipeVelocity.computeCurrentVelocity(1000,
+                            vc.getScaledMaximumFlingVelocity());
+                    vx = (int) mSwipeVelocity.getXVelocity();
+                    vy = (int) mSwipeVelocity.getYVelocity();
+                    if (Math.hypot(vx, vy) < vc.getScaledMinimumFlingVelocity()) {
+                        vx = vy = 0;
+                    }
+                }
+                WebViewHost.nMouse(mId, WebViewHost.MOUSE_SWIPE_END, mSwipeX, mSwipeY, 0, 0,
+                        meta, vx, vy);
+                break;
+            }
+            default:
+                break;
+        }
     }
 
     private static int button(int state) {
