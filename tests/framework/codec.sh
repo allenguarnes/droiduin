@@ -176,6 +176,8 @@ case "$cached" in
 *"encoders from cache"*) ;;
 *)
     echo "FAIL: the second run did not read the encoder cache: $cached" >&2
+    echo "first run: $probe" >&2
+    echo "$log" | grep '^W/droiduin: media codecs' >&2 || true
     echo "$log2" >&2
     exit 1
     ;;
