@@ -25,7 +25,8 @@ import android.view.ViewParent;
  * {@link WebChromeClient} callbacks, pointer, wheel, touchpad scroll (with Chromium's own
  * fling) and key input (and {@code <select>}
  * popups, drawn into the page's frames), the page's cursor (as the view's
- * {@link PointerIcon}), focus, size and density, a height that wraps the page's content
+ * {@link PointerIcon}), focus, size and density, copy, cut, paste and select all through
+ * the app's clipboard (the keys, and a right click's context menu: see {@link #onEditKey}), a height that wraps the page's content
  * ({@link #onMeasure}), {@code onPause} and {@code pauseTimers}, the
  * renderer priority policy (stored) and {@code saveState}/{@code restoreState} (nothing saved),
  * find in page, the page scale ({@code zoomBy} and friends), JavaScript dialogs (the
@@ -1012,6 +1013,21 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
             case WebViewHost.EV_HTTP_AUTH:
                 onHttpAuth(a, b != 0, s1, s2);
                 break;
+            case WebViewHost.EV_COPIED: {
+                android.content.ClipboardManager clipboard = clipboard();
+                if (clipboard != null) {
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText(null, s1));
+                }
+                break;
+            }
+            case WebViewHost.EV_CONTEXT_MENU:
+                mMenuFlags = a;
+                try {
+                    showContextMenu(b >>> 16, b & 0xffff);
+                } finally {
+                    mMenuFlags = 0;
+                }
+                break;
             case WebViewHost.EV_CONSOLE: {
                 ConsoleMessage.MessageLevel[] levels = {ConsoleMessage.MessageLevel.TIP,
                         ConsoleMessage.MessageLevel.LOG, ConsoleMessage.MessageLevel.WARNING,
@@ -1482,9 +1498,107 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
             default:
                 break;
         }
+        if (onEditKey(kind, keyCode, event)) {
+            return true;
+        }
         WebViewHost.nKey(mId, kind, keyCode, event.getUnicodeChar(), event.getMetaState(),
                 event.getRepeatCount() > 0);
         return true;
+    }
+
+    /**
+     * The paste keys (Ctrl+V, Ctrl+Shift+V, Shift+Insert, Paste) insert the app's clipboard
+     * text instead of reaching the page: Chromium's clipboard is the helper's own, not the
+     * desktop's. The Copy and Cut keys become those commands. The page's own copy and cut
+     * keys (Ctrl+C, Ctrl+X, ...) do reach it; the helper sends the selection back
+     * ({@code EV_COPIED}), which goes on the clipboard.
+     */
+    private boolean onEditKey(int kind, int keyCode, KeyEvent event) {
+        int op;
+        boolean ctrl = event.isCtrlPressed();
+        boolean other = event.isAltPressed() || event.isMetaPressed();
+        if (keyCode == KeyEvent.KEYCODE_PASTE
+                || (keyCode == KeyEvent.KEYCODE_V && ctrl && !other)
+                || (keyCode == KeyEvent.KEYCODE_INSERT && event.isShiftPressed() && !ctrl
+                        && !other)) {
+            op = WebViewHost.EDIT_PASTE;
+        } else if (keyCode == KeyEvent.KEYCODE_COPY) {
+            op = WebViewHost.EDIT_COPY;
+        } else if (keyCode == KeyEvent.KEYCODE_CUT) {
+            op = WebViewHost.EDIT_CUT;
+        } else {
+            return false;
+        }
+        if (kind == WebViewHost.KEY_DOWN) {
+            edit(op);
+        }
+        return true;
+    }
+
+    /** Runs a {@code WebViewHost.EDIT_*} command on the page's focused frame. */
+    private void edit(int op) {
+        String text = null;
+        if (op == WebViewHost.EDIT_PASTE) {
+            text = clipboardText();
+            if (text == null || text.isEmpty()) {
+                return;
+            }
+        }
+        WebViewHost.nEdit(mId, op, text);
+    }
+
+    private android.content.ClipboardManager clipboard() {
+        return getContext().getSystemService(android.content.ClipboardManager.class);
+    }
+
+    /** The clipboard's text, or null. */
+    private String clipboardText() {
+        android.content.ClipboardManager clipboard = clipboard();
+        android.content.ClipData clip = clipboard != null ? clipboard.getPrimaryClip() : null;
+        if (clip == null || clip.getItemCount() == 0) {
+            return null;
+        }
+        CharSequence text = clip.getItemAt(0).coerceToText(getContext());
+        return text != null ? text.toString() : null;
+    }
+
+    /** {@code WebViewHost.MENU_*} flags of the page's context menu being shown, else 0. */
+    private int mMenuFlags;
+
+    /**
+     * The page's context menu (a right click; Chromium's own needs a native window): its
+     * editing commands, then what the app's context menu listener adds, as on Android.
+     */
+    @Override
+    protected void onCreateContextMenu(android.view.ContextMenu menu) {
+        super.onCreateContextMenu(menu);
+        boolean editable = (mMenuFlags & WebViewHost.MENU_EDITABLE) != 0;
+        boolean selection = (mMenuFlags & WebViewHost.MENU_SELECTION) != 0;
+        if (editable && selection) {
+            addEdit(menu, android.R.id.cut, android.R.string.cut, WebViewHost.EDIT_CUT);
+        }
+        if (selection) {
+            addEdit(menu, android.R.id.copy, android.R.string.copy, WebViewHost.EDIT_COPY);
+        }
+        if (editable) {
+            String text = clipboardText();
+            if (text != null && !text.isEmpty()) {
+                addEdit(menu, android.R.id.paste, android.R.string.paste,
+                        WebViewHost.EDIT_PASTE);
+            }
+        }
+        if (mMenuFlags != 0) {
+            addEdit(menu, android.R.id.selectAll, android.R.string.selectAll,
+                    WebViewHost.EDIT_SELECT_ALL);
+        }
+    }
+
+    private void addEdit(android.view.ContextMenu menu, int id, int title, int op) {
+        menu.add(android.view.Menu.NONE, id, android.view.Menu.NONE, title)
+                .setOnMenuItemClickListener(item -> {
+                    edit(op);
+                    return true;
+                });
     }
 
     @Override

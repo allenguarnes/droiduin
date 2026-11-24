@@ -11,7 +11,10 @@
 #    headless cage through tools/wl-inject (1280x720, density 1) with a private D-Bus bus
 #    (tests/hub/bus.conf) and DROIDUIN_AUDIO=null: the page's red box (expect-pixel), a click
 #    on its link reaching shouldOverrideUrlLoading with a gesture, evaluateJavascript("6*7")
-#    returning 42, its print adapter writing a 1-page A4 PDF, typing into its <input> (the page sets its title to what was typed), its
+#    returning 42, its print adapter writing a 1-page A4 PDF, typing into its <input> (the page
+#    sets its title to what was typed), clipboard text from cage's Wayland selection pasted
+#    into it with Ctrl+V, Ctrl+A Ctrl+C putting its text on that selection, and the right-click
+#    context menu's Paste replacing the selection, its
 #    <select> popup opened and an option picked by clicks, and the JavaScript bridge
 #    (addJavascriptInterface: values both ways on the JavaBridge thread, unannotated methods
 #    hidden, exceptions, DOM storage off, the round-trip time of 1000 calls). Renderers must
@@ -271,6 +274,7 @@ watch_renderers() {
 
 # The page (CSS px = px at density 1, the WebView fills the window): red box at (0,0)-(100,100),
 # link text at y 120..160, input at y 200..240, select at y 260..290 (its popup opens below).
+# The context menu opens at the right click, items 48 px apart: Cut, Copy, Paste, Select all.
 log=$root/cef.log
 cat > "$root/steps" <<'EOF'
 wait-log "^D/WebTest: js 42 contentHeight>0=true$" 60000
@@ -284,6 +288,26 @@ click 100 220
 wait 200
 type "hi"
 wait-log "^D/WebTest: title typed:hi$" 10000
+clipboard-set " pasted"
+wait 300
+keydown Control_L
+key v
+keyup Control_L
+wait-log "^D/WebTest: title typed:hi pasted$" 10000
+keydown Control_L
+key a
+key c
+keyup Control_L
+expect-clipboard "hi pasted"
+clipboard-set "!"
+wait 300
+click 30 220 right
+wait 500
+screenshot target/framework-tests/webview/menu.png
+expect-pixel 128 330 #eeedf4 8
+expect-pixel 300 330 #ffffff 8
+click 66 340
+wait-log "^D/WebTest: title typed:!$" 10000
 click 100 275
 wait 500
 screenshot target/framework-tests/webview/popup.png

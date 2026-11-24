@@ -132,7 +132,8 @@ impl Helper {
         }
     }
 
-    fn view(&self, id: u32) -> Option<Arc<View>> {
+    /// View `id`, unless it closed.
+    pub fn view(&self, id: u32) -> Option<Arc<View>> {
         self.views.lock().unwrap().get(&id).cloned()
     }
 
@@ -308,7 +309,8 @@ fn on_ui(request: Request) {
                 | Request::Find { view, .. }
                 | Request::StopFinding { view, .. }
                 | Request::Zoom { view, .. }
-                | Request::PrintPdf { view, .. } => *view,
+                | Request::PrintPdf { view, .. }
+                | Request::Edit { view, .. } => *view,
                 _ => return,
             };
             match helper.view(id) {

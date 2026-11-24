@@ -2,8 +2,10 @@
 # Builds build/intents.apk, the launch-intent and desktop-integration test app run by
 # tests/framework/intents.sh and installed by tests/framework/install.sh: a launcher activity
 # with static shortcuts (res/xml-v25/shortcuts.xml) that publishes dynamic ones on request, and a
-# singleTop ViewActivity whose VIEW filters (myscheme:, examplescheme://own, text/plain, https:,
-# image/*) become desktop handlers or are skipped. Unsigned.
+# singleTop ViewActivity whose VIEW filters (myscheme:, examplescheme://own,
+# cctscheme://cct.com.example.intents, text/plain, https:, image/*) become desktop handlers or
+# are skipped. Also build/other.apk, the manifest of another app (com.example.other) taking
+# cctscheme://cct.com.example.other links. Unsigned.
 set -eu
 cd "$(dirname "$0")"
 . ../once.sh
@@ -17,6 +19,8 @@ rm -rf "$out" && mkdir -p "$out/classes"
 "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml --java "$out/gen" \
     --min-sdk-version 21 --target-sdk-version 35 --version-code 1 --version-name 1.0 \
     -o "$out/intents.apk" "$out/res.zip"
+"$bt/aapt2" link -I "$jar" --manifest other/AndroidManifest.xml --min-sdk-version 21 \
+    --target-sdk-version 35 -o "$out/other.apk"
 javac --release 8 -Xlint:-options -cp "$jar" -d "$out/classes" \
     $(find src "$out/gen" -name '*.java')
 "$bt/d8" --lib "$jar" --min-api 21 --output "$out" $(find "$out/classes" -name '*.class')

@@ -25,6 +25,13 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="examplescheme" android:host="own" />
             </intent-filter>
+            <!-- Only its own host, as the Facebook SDK's fbconnect://cct.<package>. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="cctscheme" android:host="cct.com.example.intents" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

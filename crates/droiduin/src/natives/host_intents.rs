@@ -1,8 +1,8 @@
 //! Natives of `droiduin.app.HostIntents`: whether the desktop has a program other than this
-//! app for a URI scheme (`prefix::mimeapps`), which decides whether a link the app's own
-//! filters don't take goes to the desktop opener or fails as on Android. In the sandbox the
-//! host process answers (`scheme-handler`), since the app can't see the desktop's
-//! application directories.
+//! app for a link (`crate::links`), which decides whether a link the app's own filters don't
+//! take goes to the desktop opener or fails as on Android. In the sandbox the host process
+//! answers (`link-handler`), since the app can't see the desktop's application directories
+//! or other apps.
 
 use std::ffi::c_void;
 
@@ -11,9 +11,9 @@ use jni::{
     objects::{JClass, JString},
     sys::{JNI_FALSE, JNI_TRUE, jboolean},
 };
-use prefix::mimeapps::{self, Dirs};
+use prefix::Prefix;
 
-use crate::sandbox;
+use crate::{links, sandbox};
 
 const HOST_INTENTS: &str = "droiduin/app/HostIntents";
 
@@ -34,12 +34,12 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     )
 }
 
-/// `nativeHasHandler(scheme, package)`: whether a desktop program other than `package`'s
-/// own entry opens `scheme` URIs. False when the host can't be asked.
+/// `nativeHasHandler(uri, package)`: whether a desktop program other than `package`'s own
+/// entry opens `uri`. False when the host can't be asked.
 extern "system" fn has_handler(
     mut env: JNIEnv,
     _: JClass,
-    scheme: JString,
+    uri: JString,
     package: JString,
 ) -> jboolean {
     let mut string = |s: &JString| -> String {
@@ -48,20 +48,23 @@ extern "system" fn has_handler(
         }
         env.get_string(s).map(String::from).unwrap_or_default()
     };
-    let (scheme, package) = (string(&scheme), string(&package));
+    let (uri, package) = (string(&uri), string(&package));
     let found = if sandbox::host_socket().is_some() {
-        match sandbox::request_values(&["scheme-handler", &scheme], false) {
+        match sandbox::request_values(&["link-handler", &uri], false) {
             Ok(values) => values.first().is_some_and(|v| v == "yes"),
             Err(e) => {
-                eprintln!("W/HostIntents: cannot ask the host about {scheme}: {e}");
+                eprintln!("W/HostIntents: cannot ask the host about {uri}: {e}");
                 false
             }
         }
     } else {
-        Dirs::from_env().has_handler(
-            &mimeapps::scheme_type(&scheme),
-            &mimeapps::desktop_id(&package),
-        )
+        match Prefix::from_env() {
+            Ok(prefix) => links::desktop_opens(&uri, &package, &prefix),
+            Err(e) => {
+                eprintln!("W/HostIntents: no prefix to look up {uri}: {e}");
+                false
+            }
+        }
     };
     if found { JNI_TRUE } else { JNI_FALSE }
 }

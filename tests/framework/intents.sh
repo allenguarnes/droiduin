@@ -20,7 +20,12 @@
 #     the sandbox's host process). Then examplescheme://x, which its filters don't take (they
 #     take only examplescheme://own) but another desktop entry claims: it resolves to
 #     Android's chooser and reaches the opener. Then examplescheme://own, which reaches its
-#     own ViewActivity, never the opener;
+#     own ViewActivity, never the opener. Then cctscheme links, which another installed app's
+#     desktop entry claims too, but whose filter takes only cctscheme://cct.com.example.other
+#     (as each app's Facebook SDK redirect takes only fbconnect://cct.<its package>): the
+#     app's own cctscheme://cct.com.example.intents lists only its ViewActivity (the SDK's
+#     check for its browser login) and never reaches the opener; the other app's link
+#     resolves to the chooser and reaches the opener;
 #  5. `--view myscheme://quit` makes the app finish, and the process ends.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -156,7 +161,8 @@ later --component .MainActivity --extra "open=$market" --extra "fallback=$web"
 wait_for "$log" "^D/Intents: open $web started as the fallback$"
 grep -qx "D/Intents: open $market resolves to null" "$log" || fail "$market resolved"
 grep -qx "D/Intents: open $market not found" "$log" || fail "$market did not fail"
-grep -qx 'I/HostIntents: No desktop program opens market: links' "$log" || fail "market lookup"
+grep -qx 'I/HostIntents: No desktop program opens market://details' "$log" ||
+    fail "market lookup"
 wait_for "$opened" "^$web\$"
 later --component .MainActivity --extra open=examplescheme://x
 wait_for "$log" '^D/Intents: open examplescheme://x started$'
@@ -167,15 +173,35 @@ later --component .MainActivity --extra open=examplescheme://own
 wait_for "$log" "^D/Intents: View.onCreate pid=$pid data=examplescheme://own "
 grep -qx 'D/Intents: open examplescheme://own resolves to com.example.intents/com.example.intents.ViewActivity' \
     "$log" || fail "examplescheme://own did not resolve to ViewActivity"
+# Another installed app claiming cctscheme: links, for its own host only.
+other=$DROIDUIN_ROOT/data/app/com.example.other
+mkdir -p "$other"
+cp tests/apks/intents/build/other.apk "$other/base.apk"
+printf '[Desktop Entry]\nType=Application\nName=Other\nExec=true %%u\nMimeType=x-scheme-handler/cctscheme;\n' \
+    > "$XDG_DATA_HOME/applications/droiduin-com.example.other.desktop"
+own=cctscheme://cct.com.example.intents
+later --component .MainActivity --extra "open=$own?state=1"
+wait_for "$log" "^D/Intents: View.onCreate pid=$pid data=$own?state=1 "
+grep -qx "D/Intents: open $own?state=1 queries com.example.intents/com.example.intents.ViewActivity" \
+    "$log" || fail "$own: $(grep "open $own" "$log")"
+grep -qx "I/HostIntents: No desktop program opens $own" "$log" || fail "$own lookup"
+theirs=cctscheme://cct.com.example.other
+later --component .MainActivity --extra "open=$theirs"
+wait_for "$log" "^D/Intents: open $theirs started\$"
+grep -qx "D/Intents: open $theirs resolves to android/com.android.internal.app.ResolverActivity" \
+    "$log" || fail "$theirs did not resolve to the chooser"
+wait_for "$opened" "^$theirs\$"
 [ "$(cat "$opened")" = "$web
-examplescheme://x" ] || fail "the opener got: $(cat "$opened")"
+examplescheme://x
+$theirs" ] || fail "the opener got: $(cat "$opened")"
 
 # --- 5. quit -------------------------------------------------------------------------------
 later --view myscheme://quit
 wait "$app" || fail "app exited nonzero"
 app=
-# x, dyn1 (over Main), examplescheme://own (over the Main that dyn=remove created; quit reaches
-# it as a new intent): never a second process.
-[ "$(grep -c "^D/Intents: View.onCreate pid=$pid " "$log")" = 3 ] || fail "ViewActivity count"
+# x, dyn1 (over Main), examplescheme://own (over the Main that dyn=remove created),
+# cctscheme://cct.com.example.intents (over another Main) and quit (over the Main the last
+# open created): never a second process.
+[ "$(grep -c "^D/Intents: View.onCreate pid=$pid " "$log")" = 5 ] || fail "ViewActivity count"
 grep -q 'AndroidRuntime' "$log" && fail "app crashed"
 echo "ok: intents (launch intent, forwarded intents, raise, file URI, dynamic shortcuts, links)"

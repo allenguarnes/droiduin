@@ -1,6 +1,6 @@
 //! What the launcher and the installer need from an APK's binary `AndroidManifest.xml`:
 //! the package, split name, version, launcher activity, theme, label, icons and app category, the
-//! desktop handlers its VIEW intent filters ask for, its static shortcuts resource, the
+//! desktop handlers its VIEW intent filters ask for and the links they take, its static shortcuts resource, the
 //! permissions it requests, the packages its `<queries>` name, the shared libraries it
 //! uses (see [`Manifest::library_jars`]), and its `android:localeConfig` resource.
 //!
@@ -16,7 +16,10 @@ use std::{
 use apk::{Event, Typed, XmlParser};
 use zip::ZipArchive;
 
-use crate::Result;
+use crate::{
+    Result,
+    links::{LinkFilter, PathMatcher},
+};
 
 const ANDROID_NS: &str = "http://schemas.android.com/apk/res/android";
 const ATTR_THEME: u32 = 0x0101_0000;
@@ -29,6 +32,18 @@ const ATTR_PROCESS: u32 = 0x0101_0011;
 const ATTR_RESOURCE: u32 = 0x0101_0025;
 const ATTR_MIME_TYPE: u32 = 0x0101_0026;
 const ATTR_SCHEME: u32 = 0x0101_0027;
+const ATTR_HOST: u32 = 0x0101_0028;
+const ATTR_PORT: u32 = 0x0101_0029;
+const ATTR_PATH: u32 = 0x0101_002a;
+const ATTR_PATH_PREFIX: u32 = 0x0101_002b;
+const ATTR_PATH_PATTERN: u32 = 0x0101_002c;
+const ATTR_SSP: u32 = 0x0101_03e3;
+const ATTR_SSP_PREFIX: u32 = 0x0101_03e4;
+const ATTR_SSP_PATTERN: u32 = 0x0101_03e5;
+const ATTR_PATH_SUFFIX: u32 = 0x0101_061e;
+const ATTR_SSP_SUFFIX: u32 = 0x0101_061f;
+const ATTR_PATH_ADVANCED_PATTERN: u32 = 0x0101_0620;
+const ATTR_SSP_ADVANCED_PATTERN: u32 = 0x0101_0621;
 const ATTR_TARGET_ACTIVITY: u32 = 0x0101_0202;
 const ATTR_VERSION_CODE: u32 = 0x0101_021b;
 const ATTR_VERSION_NAME: u32 = 0x0101_021c;
@@ -82,6 +97,9 @@ pub struct Manifest {
     pub handlers: Vec<String>,
     /// What those filters asked for that is not a handler (web schemes, wildcard types).
     pub skipped_handlers: Vec<String>,
+    /// Those of these filters that take links (schemes and no MIME types), with their
+    /// authorities and paths: which links the app takes (see `crate::links`).
+    pub links: Vec<LinkFilter>,
     /// The `android.app.shortcuts` XML resource of the launcher activity, 0 if none.
     pub shortcuts: u32,
     /// `<uses-permission>` (and `-sdk-23`) names, in manifest order.
@@ -121,6 +139,8 @@ struct Filter {
     default: bool,
     schemes: Vec<String>,
     types: Vec<String>,
+    /// Hosts, ports and paths: `LinkFilter`'s.
+    data: LinkFilter,
 }
 
 /// `android:theme`, `android:label` and the icons of an `<application>` or `<activity>`.
@@ -185,6 +205,7 @@ impl Manifest {
         let mut component: Option<Component> = None;
         let mut filter = Filter::default();
         let (mut handlers, mut skipped) = (Vec::new(), Vec::new());
+        let mut links = Vec::new();
         let mut permissions = Vec::new();
         let mut queries = Vec::new();
         let mut processes: Vec<String> = Vec::new();
@@ -297,6 +318,7 @@ impl Manifest {
                             if let Some(t) = string_attr(&p, ATTR_MIME_TYPE, "mimeType")? {
                                 filter.types.push(t.to_ascii_lowercase());
                             }
+                            read_link_data(&p, &mut filter.data)?;
                         }
                         _ => {}
                     }
@@ -311,6 +333,11 @@ impl Manifest {
                         // A component with filters is exported unless it says otherwise.
                         if filter.view && filter.default && c.enabled && c.exported != Some(false) {
                             filter_handlers(&filter, &mut handlers, &mut skipped);
+                            if filter.types.is_empty() && !filter.schemes.is_empty() {
+                                let mut link = std::mem::take(&mut filter.data);
+                                link.schemes = std::mem::take(&mut filter.schemes);
+                                links.push(link);
+                            }
                         }
                     }
                     (3, Some("activity" | "activity-alias")) => {
@@ -353,6 +380,7 @@ impl Manifest {
             category,
             handlers,
             skipped_handlers: skipped,
+            links,
             shortcuts,
             permissions,
             queries,
@@ -420,6 +448,42 @@ fn filter_handlers(filter: &Filter, out: &mut Vec<String>, skipped: &mut Vec<Str
             out.push(format!("x-scheme-handler/{scheme}"));
         }
     }
+}
+
+/// A `<data>` element's authority, paths and scheme-specific parts, into `link`. A port
+/// without a host is ignored, as `IntentFilter` does.
+fn read_link_data(p: &XmlParser, link: &mut LinkFilter) -> Result<()> {
+    if let Some(host) = string_attr(p, ATTR_HOST, "host")? {
+        let port = int_attr(p, ATTR_PORT, "port")?.map(|n| n as i32);
+        link.authorities.push((host, port));
+    }
+    for (id, name) in [
+        (ATTR_PATH, "path"),
+        (ATTR_PATH_PREFIX, "pathPrefix"),
+        (ATTR_PATH_SUFFIX, "pathSuffix"),
+        (ATTR_PATH_PATTERN, "pathPattern"),
+        (ATTR_PATH_ADVANCED_PATTERN, "pathAdvancedPattern"),
+    ] {
+        if let Some(path) = string_attr(p, id, name)? {
+            link.paths.push(match id {
+                ATTR_PATH => PathMatcher::Literal(path),
+                ATTR_PATH_PREFIX => PathMatcher::Prefix(path),
+                ATTR_PATH_SUFFIX => PathMatcher::Suffix(path),
+                ATTR_PATH_PATTERN => PathMatcher::Glob(path),
+                _ => PathMatcher::Advanced,
+            });
+        }
+    }
+    for (id, name) in [
+        (ATTR_SSP, "ssp"),
+        (ATTR_SSP_PREFIX, "sspPrefix"),
+        (ATTR_SSP_SUFFIX, "sspSuffix"),
+        (ATTR_SSP_PATTERN, "sspPattern"),
+        (ATTR_SSP_ADVANCED_PATTERN, "sspAdvancedPattern"),
+    ] {
+        link.opaque |= attr_index(p, id, name)?.is_some();
+    }
+    Ok(())
 }
 
 /// The index of `android:<name>` (found by resource id, else by name).

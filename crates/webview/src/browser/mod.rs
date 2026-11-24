@@ -9,7 +9,8 @@
 //! creation only (Chromium fixes them per browser). Browsers are created with DOM storage on
 //! so that turning it on later works. `onPause` hides the view; `pauseTimers` freezes every
 //! page (timers and tasks stop) until `resumeTimers`. The session history goes to the app
-//! with each state change (`history`); what pages ask the app is `prompts`.
+//! with each state change (`history`); what pages ask the app is `prompts`; copy, paste and
+//! the context menu go through the app's clipboard (`editing`).
 
 use std::{
     collections::HashMap,
@@ -22,6 +23,7 @@ use std::{
 use webview::protocol::{Event, FRAME_SLOTS, Request, Settings, key, mouse, nav, settings};
 
 mod client;
+mod editing;
 mod history;
 mod prompts;
 
@@ -161,6 +163,8 @@ pub struct View {
     next_load: Mutex<Option<NextLoad>>,
     /// Hidden by `onPause`, frozen by `pauseTimers`.
     pause: Mutex<Pause>,
+    /// The page's selection (see `editing`).
+    selection: Mutex<editing::Selection>,
 }
 
 /// What the next main-frame navigation gets besides its URL.
@@ -207,6 +211,7 @@ impl View {
             devtools: Mutex::new(None),
             next_load: Mutex::new(None),
             pause: Mutex::new(Pause::default()),
+            selection: Mutex::new(editing::Selection::default()),
         });
         let client = client::new(&view);
         let mut window = cef_window_info_t {
@@ -459,7 +464,11 @@ impl View {
                 character,
                 meta,
                 ..
-            } => self.key(kind, key_code, character, meta),
+            } => {
+                self.before_key(kind, key_code, meta);
+                self.key(kind, key_code, character, meta);
+            }
+            Request::Edit { op, text, .. } => self.edit(op, &text),
             Request::Focus { focused, .. } => {
                 if let Some(host) = self.host() {
                     call!(host.get(), set_focus, i32::from(focused));
