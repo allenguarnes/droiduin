@@ -156,6 +156,12 @@ public class MainActivity extends Activity {
         syncAndWallpaper();
         Widgets.host(this);
         Bindings.wrappers(this);
+        attribution();
+        try {
+            Keys.log();
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
         try {
             Widgets.mediaScanner(this);
             AndroidPaths.log(this);
@@ -163,7 +169,35 @@ public class MainActivity extends Activity {
             throw new RuntimeException(e);
         }
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
+        // Hidden until onResume shows it (Spotify's pattern): no window at resume.
+        setVisible(false);
+        mShowOnResume = true;
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
+    }
+
+    private boolean mShowOnResume;
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (mShowOnResume) {
+            mShowOnResume = false;
+            final boolean hidden = getWindow().getDecorView().isAttachedToWindow();
+            // The window is added once resuming completes, as on Android.
+            getWindow().getDecorView().addOnAttachStateChangeListener(
+                    new android.view.View.OnAttachStateChangeListener() {
+                        @Override
+                        public void onViewAttachedToWindow(android.view.View v) {
+                            v.removeOnAttachStateChangeListener(this);
+                            Log.d(TAG, "visible atResume=" + hidden + " attachedAfter=true");
+                        }
+
+                        @Override
+                        public void onViewDetachedFromWindow(android.view.View v) {
+                        }
+                    });
+            setVisible(true);
+        }
     }
 
     /**
@@ -614,6 +648,63 @@ public class MainActivity extends Activity {
     }
 
     /** No accounts or sync adapters; no wallpaper (the desktop's is not the app's). */
+    /**
+     * Who the app is to other APIs: its attribution source (Google Play services reads it), a
+     * work source (location requests), the notification delegate, drawing over other apps
+     * (denied), the window root views (none yet: the decor is added after onResume), and
+     * password text as dots.
+     */
+    private void attribution() {
+        android.content.AttributionSource source = getAttributionSource();
+        android.os.Parcel p = android.os.Parcel.obtain();
+        source.writeToParcel(p, 0);
+        p.setDataPosition(0);
+        android.content.AttributionSource back =
+                android.content.AttributionSource.CREATOR.createFromParcel(p);
+        p.recycle();
+        android.os.WorkSource work = new android.os.WorkSource();
+        android.os.WorkSource other = new android.os.WorkSource(work);
+        android.app.NotificationManager nm = getSystemService(android.app.NotificationManager.class);
+        nm.setNotificationDelegate("com.example.delegate");
+        String delegate = nm.getNotificationDelegate();
+        nm.setNotificationDelegate(null);
+        android.widget.TextView pin = new android.widget.TextView(this);
+        pin.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        pin.setText("abc");
+        CharSequence shown = pin.getTransformationMethod().getTransformation(pin.getText(), pin);
+        pin.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
+        android.content.pm.PackageManager.ComponentEnabledSetting setting =
+                new android.content.pm.PackageManager.ComponentEnabledSetting(
+                        new android.content.ComponentName(this, Bindings.Bound.class),
+                        android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        android.content.pm.PackageManager.DONT_KILL_APP);
+        getPackageManager().setComponentEnabledSettings(java.util.Collections.singletonList(setting));
+        int disabled = getPackageManager().getComponentEnabledSetting(setting.getComponentName());
+        getPackageManager().setComponentEnabledSetting(setting.getComponentName(),
+                android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, 0);
+        String slashed;
+        try {
+            slashed = String.valueOf(getClassLoader().loadClass("com/example/system/Keys")
+                    == Keys.class);
+        } catch (ClassNotFoundException e) {
+            slashed = e.toString();
+        }
+        Activity.ScreenCaptureCallback capture = () -> { };
+        registerScreenCaptureCallback(Runnable::run, capture);
+        unregisterScreenCaptureCallback(capture);
+        Log.d(TAG, "components setting=" + setting.getEnabledState() + "," + disabled
+                + " slashedClass=" + slashed + " screenCapture=ok");
+        Log.d(TAG, "attribution pkg=" + source.getPackageName() + " uid="
+                + (source.getUid() == android.os.Process.myUid()) + " tag="
+                + source.getAttributionTag() + " parcel=" + source.equals(back) + " trusted="
+                + source.isTrusted(this) + " work=" + work.equals(other) + ","
+                + work.diff(other) + " delegate=" + delegate + "," + nm.getNotificationDelegate()
+                + " overlays=" + android.provider.Settings.canDrawOverlays(this) + " windows="
+                + android.view.inspector.WindowInspector.getGlobalWindowViews().size()
+                + " password=" + shown + "," + (pin.getTransformationMethod() == null));
+    }
+
     private void syncAndWallpaper() {
         Object sync = android.content.ContentResolver.addStatusChangeListener(
                 android.content.ContentResolver.SYNC_OBSERVER_TYPE_ACTIVE,

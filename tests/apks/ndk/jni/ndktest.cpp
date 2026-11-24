@@ -78,6 +78,31 @@ int regcomp(regex_t *re, const char *pattern, int flags);
 int regexec(const regex_t *re, const char *s, size_t n, regmatch_t *m, int flags);
 void regfree(regex_t *re);
 
+// <media/NdkMediaFormat.h>, <media/NdkMediaCodec.h> (libmediandk).
+struct AMediaFormat;
+struct AMediaCodec;
+struct AMediaCodecBufferInfo { int offset, size; long presentationTimeUs; unsigned flags; };
+extern const char *AMEDIAFORMAT_KEY_MIME, *AMEDIAFORMAT_KEY_SAMPLE_RATE,
+    *AMEDIAFORMAT_KEY_CHANNEL_COUNT;
+AMediaFormat *AMediaFormat_new(void);
+int AMediaFormat_delete(AMediaFormat *f);
+void AMediaFormat_setString(AMediaFormat *f, const char *key, const char *value);
+void AMediaFormat_setInt32(AMediaFormat *f, const char *key, int value);
+bool AMediaFormat_getInt32(AMediaFormat *f, const char *key, int *out);
+bool AMediaFormat_getString(AMediaFormat *f, const char *key, const char **out);
+AMediaCodec *AMediaCodec_createDecoderByType(const char *mime);
+int AMediaCodec_configure(AMediaCodec *c, const AMediaFormat *f, void *window, void *crypto, unsigned flags);
+int AMediaCodec_start(AMediaCodec *c);
+int AMediaCodec_stop(AMediaCodec *c);
+int AMediaCodec_delete(AMediaCodec *c);
+long AMediaCodec_dequeueInputBuffer(AMediaCodec *c, long timeoutUs);
+unsigned char *AMediaCodec_getInputBuffer(AMediaCodec *c, size_t idx, size_t *size);
+int AMediaCodec_queueInputBuffer(AMediaCodec *c, size_t idx, long offset, size_t size, unsigned long timeUs, unsigned flags);
+long AMediaCodec_dequeueOutputBuffer(AMediaCodec *c, AMediaCodecBufferInfo *info, long timeoutUs);
+unsigned char *AMediaCodec_getOutputBuffer(AMediaCodec *c, size_t idx, size_t *size);
+AMediaFormat *AMediaCodec_getOutputFormat(AMediaCodec *c);
+int AMediaCodec_releaseOutputBuffer(AMediaCodec *c, size_t idx, bool render);
+
 // <semaphore.h>: bionic's sem_t is 16 bytes.
 struct sem_t { unsigned count; int reserved[3]; };
 int sem_init(sem_t *s, int shared, unsigned value);
@@ -350,6 +375,57 @@ extern "C" jstring Java_com_example_ndk_MainActivity_sem(JNIEnv *env, jclass) {
     sem_destroy(&s);
     char out[64];
     snprintf(out, sizeof out, "wait %d timedwait %d errno %d", waited, timed, err);
+    return NewStringUTF(env, out);
+}
+
+// libmediandk: 160 A-law bytes (0xd5, a quiet sample) decoded through the framework's codec
+// to 16-bit PCM, then end of stream; the output format and the first sample.
+extern "C" jstring Java_com_example_ndk_MainActivity_media(JNIEnv *env, jclass) {
+    char out[160];
+    if (AMediaCodec_createDecoderByType("audio/x-nothing")) return NewStringUTF(env, "made a bogus codec");
+    AMediaCodec *c = AMediaCodec_createDecoderByType("audio/g711-alaw");
+    if (!c) return NewStringUTF(env, "no decoder");
+    AMediaFormat *f = AMediaFormat_new();
+    AMediaFormat_setString(f, AMEDIAFORMAT_KEY_MIME, "audio/g711-alaw");
+    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_SAMPLE_RATE, 8000);
+    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_CHANNEL_COUNT, 1);
+    int configured = AMediaCodec_configure(c, f, 0, 0, 0);
+    AMediaFormat_delete(f);
+    int started = AMediaCodec_start(c);
+    int fed = 0, decoded = 0, eos = 0, first = 0, rate = 0, channels = 0, changed = 0;
+    for (int round = 0; round < 200 && !eos; round++) {
+        if (fed < 2) {
+            long in = AMediaCodec_dequeueInputBuffer(c, 10000);
+            if (in >= 0) {
+                size_t cap = 0;
+                unsigned char *buf = AMediaCodec_getInputBuffer(c, in, &cap);
+                size_t n = fed == 0 && cap >= 160 ? 160 : 0;
+                for (size_t i = 0; i < n; i++) buf[i] = 0xd5;
+                AMediaCodec_queueInputBuffer(c, in, 0, n, fed * 20000, fed == 0 ? 0 : 4);
+                fed++;
+            }
+        }
+        AMediaCodecBufferInfo info;
+        long o = AMediaCodec_dequeueOutputBuffer(c, &info, 10000);
+        if (o == -2) {
+            AMediaFormat *of = AMediaCodec_getOutputFormat(c);
+            AMediaFormat_getInt32(of, AMEDIAFORMAT_KEY_SAMPLE_RATE, &rate);
+            AMediaFormat_getInt32(of, AMEDIAFORMAT_KEY_CHANNEL_COUNT, &channels);
+            AMediaFormat_delete(of);
+            changed++;
+        } else if (o >= 0) {
+            size_t cap = 0;
+            unsigned char *buf = AMediaCodec_getOutputBuffer(c, o, &cap);
+            if (decoded == 0 && info.size >= 2) first = (short)(buf[info.offset] | buf[info.offset + 1] << 8);
+            decoded += info.size;
+            eos = (info.flags & 4) != 0;
+            AMediaCodec_releaseOutputBuffer(c, o, false);
+        }
+    }
+    int stopped = AMediaCodec_stop(c);
+    AMediaCodec_delete(c);
+    snprintf(out, sizeof out, "configure %d start %d decoded %d bytes eos %d format %d,%d changed %d first %d stop %d",
+             configured, started, decoded, eos, rate, channels, changed, first, stopped);
     return NewStringUTF(env, out);
 }
 

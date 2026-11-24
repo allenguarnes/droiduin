@@ -147,8 +147,12 @@ public final class Settings {
     public Settings() {
         throw new droiduin.NotImplemented("android.provider.Settings#<init>()");
     }
+    /**
+     * False: drawing over other apps is a special access the user grants in system settings,
+     * denied by default, and there are no system overlay windows to grant it for.
+     */
     public static boolean canDrawOverlays(android.content.Context p0) {
-        throw new droiduin.NotImplemented("android.provider.Settings#canDrawOverlays(android.content.Context)");
+        return false;
     }
     public static final class Global extends android.provider.Settings.NameValueTable {
         public static final String ADB_ENABLED = "adb_enabled";

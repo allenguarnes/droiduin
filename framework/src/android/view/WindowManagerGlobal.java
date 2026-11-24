@@ -147,6 +147,15 @@ public final class WindowManagerGlobal {
     }
 
     /** Applies new attributes to a window. */
+    /** The root views of the windows, bottom to top (AOSP {@code getWindowViews}). */
+    public java.util.List<View> getWindowViews() {
+        ArrayList<View> views = new ArrayList<>(mWindows.size());
+        for (Record r : mWindows) {
+            if (!r.removing) views.add(r.view);
+        }
+        return views;
+    }
+
     public void updateViewLayout(View view, ViewGroup.LayoutParams params) {
         if (!(params instanceof WindowManager.LayoutParams)) {
             throw new IllegalArgumentException("Params must be WindowManager.LayoutParams");

@@ -27,5 +27,7 @@
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget" />
         </receiver>
         <service android:name=".Bindings$Bound" android:exported="false" />
+        <service android:name=".Bindings$Isolated" android:exported="false"
+            android:process=":isolated" android:isolatedProcess="true" />
     </application>
 </manifest>

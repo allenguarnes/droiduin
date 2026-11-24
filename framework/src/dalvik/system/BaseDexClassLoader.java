@@ -122,8 +122,16 @@ public class BaseDexClassLoader extends ClassLoader {
         mResources = resources.toArray(new ZipResources[0]);
     }
 
+    /**
+     * Also takes JNI-style names ({@code com/example/Foo}), as ART does (its dex lookup turns
+     * dots into slashes and leaves slashes alone): native code passes them to
+     * {@code loadClass}. They resolve to the class of the binary name, defined once.
+     */
     @Override
     protected Class<?> findClass(String name) throws ClassNotFoundException {
+        if (name.indexOf('/') >= 0) {
+            return loadClass(name.replace('/', '.'));
+        }
         ByteBuffer bytes = mClasses != null ? mClasses.find(name) : null;
         if (bytes != null) {
             return defineClass(name, bytes, mDomain);

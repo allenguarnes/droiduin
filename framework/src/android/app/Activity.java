@@ -836,8 +836,13 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void registerForContextMenu(android.view.View p0) {
         p0.setOnCreateContextMenuListener(this);
     }
+    /**
+     * Accepted and never called: the desktop does not tell apps when the screen is captured
+     * (Android reports only its own screenshot key and gesture).
+     */
     public void registerScreenCaptureCallback(java.util.concurrent.Executor p0, android.app.Activity.ScreenCaptureCallback p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#registerScreenCaptureCallback(java.util.concurrent.Executor,android.app.Activity.ScreenCaptureCallback)");
+        java.util.Objects.requireNonNull(p0, "executor");
+        java.util.Objects.requireNonNull(p1, "callback");
     }
     public boolean releaseInstance() {
         throw new droiduin.NotImplemented("android.app.Activity#releaseInstance()");
@@ -1047,8 +1052,24 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     /** No-op: an app does not wake the desktop's screen. */
     public void setTurnScreenOn(boolean p0) {
     }
+    /**
+     * AOSP: whether the Activity's window shows. Before the first resume this only decides
+     * whether resuming adds the window; afterwards the window is added (shown) or its decor
+     * hidden.
+     */
     public void setVisible(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setVisible(boolean)");
+        if (mVisibleFromClient == p0) {
+            return;
+        }
+        mVisibleFromClient = p0;
+        if (mViewRoot == null && !mResumed) {
+            return;
+        }
+        if (p0) {
+            makeVisible();
+        } else {
+            mWindow.getDecorView().setVisibility(android.view.View.INVISIBLE);
+        }
     }
     public final void setVolumeControlStream(int p0) {
         // Stored only: volume keys have no stream to adjust yet.
@@ -1225,8 +1246,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void unregisterForContextMenu(android.view.View p0) {
         p0.setOnCreateContextMenuListener(null);
     }
+    /** Nothing to remove: see {@link #registerScreenCaptureCallback}. */
     public void unregisterScreenCaptureCallback(android.app.Activity.ScreenCaptureCallback p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#unregisterScreenCaptureCallback(android.app.Activity.ScreenCaptureCallback)");
     }
     public static interface ScreenCaptureCallback {
         public void onScreenCaptured();
@@ -1288,6 +1309,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private LoaderManagerImpl mLoaderManager;
     private boolean mLoadersStarted;
     private boolean mResumed;
+    /** AOSP mVisibleFromClient: the window shows ({@link #setVisible}, windowNoDisplay). */
+    private boolean mVisibleFromClient = true;
     private boolean mFinished;
     private boolean mDestroyed;
     private Runnable mRecreateRequest;
@@ -1410,6 +1433,11 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     }
 
     final void performCreate(android.os.Bundle icicle) {
+        // AOSP attach: a theme with windowNoDisplay shows no window unless setVisible(true).
+        android.content.res.TypedArray a = getTheme().obtainStyledAttributes(
+                new int[] {android.R.attr.windowNoDisplay});
+        mVisibleFromClient = !a.getBoolean(0, false);
+        a.recycle();
         dispatch(PRE_CREATED, icicle);
         mCalled = false;
         mFragments.dispatchState(FragmentManagerImpl.CREATED);
@@ -1454,13 +1482,20 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         onPostResume();
         checkCalled("onPostResume()");
         dispatch(POST_RESUMED, null);
-        if (mViewRoot == null) {
+        if (mViewRoot == null && mVisibleFromClient) {
             makeVisible();
         }
     }
 
-    /** Adds the decor view as the Activity's window (AOSP: WindowManager.addView after resume). */
+    /**
+     * Adds the decor view as the Activity's window (AOSP: WindowManager.addView after resume),
+     * or shows it again after {@code setVisible(false)}.
+     */
     private void makeVisible() {
+        if (mViewRoot != null) {
+            mWindow.getDecorView().setVisibility(android.view.View.VISIBLE);
+            return;
+        }
         android.view.WindowManager.LayoutParams attrs = mWindow.getAttributes();
         attrs.type = android.view.WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
         getWindowManager().addView(mWindow.getDecorView(), attrs);
