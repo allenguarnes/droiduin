@@ -8,6 +8,7 @@
 //! §4.10.1.8 (protected access), §6.5 `invokedynamic`; dex `call_site_item` and
 //! `method_handle_item`.
 
+use super::bridge::MemberRef;
 use super::{Gen, init, redirect};
 use crate::class::{BootstrapArg, Constant, HandleKind, JStr, MethodHandle as JHandle};
 use crate::desc::internal;
@@ -77,6 +78,28 @@ impl Gen<'_, '_> {
             self.c.invokestatic(r.owner, &name, r.desc);
             // A stand-in's result where the call has none is popped.
             self.result(i, cat_of_desc(r.return_desc()));
+            return Ok(());
+        }
+        let bridge = match (kind, iface) {
+            _ if init => None,
+            (InvokeKind::Virtual, _) => Some((HandleKind::InvokeVirtual, Some(args[0]))),
+            (InvokeKind::Super, false) => Some((HandleKind::InvokeSpecial, None)),
+            (InvokeKind::Static, false) => Some((HandleKind::InvokeStatic, None)),
+            _ => None,
+        };
+        if let Some((hk, receiver)) = bridge
+            && let Some(decl) = self.bridged(pre, MemberRef::Method(method), receiver)
+        {
+            let site = match hk {
+                HandleKind::InvokeStatic => desc,
+                HandleKind::InvokeVirtual => format!("(L{owner};{}", &desc[1..]),
+                _ => {
+                    let this = self.dex.type_desc(self.def.ty);
+                    format!("({this}{}", &desc[1..])
+                }
+            };
+            self.bridge(&name, &site, decl, hk);
+            self.result(i, cat_of_desc(&d.type_desc(p.return_type)));
             return Ok(());
         }
         match (kind, iface) {

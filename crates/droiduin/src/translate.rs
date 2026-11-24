@@ -279,6 +279,13 @@ impl ClassInfo for AppClassInfo<'_> {
             None => self.host.supers(internal_name),
         }
     }
+
+    fn member_access(&self, internal_name: &str, name: &str, desc: &str) -> Option<u16> {
+        match self.app.contains_key(internal_name) {
+            true => None,
+            false => self.host.member_access(internal_name, name, desc),
+        }
+    }
 }
 
 /// Parses `path` as a bare dex file, or as a zip holding `classes.dex`, `classes2.dex`, ...

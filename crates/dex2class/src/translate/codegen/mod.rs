@@ -33,6 +33,7 @@
 //!   `NoClassDefFoundError` naming it, and a catch of a missing type is dropped (ART
 //!   never matches it). Field types and signatures load nothing.
 
+mod bridge;
 mod bypass;
 mod exceptions;
 mod fill;
@@ -44,6 +45,7 @@ mod redirect;
 mod split;
 mod statics;
 
+pub(crate) use bridge::Tables as AccessTables;
 pub(crate) use bypass::{Marks as BypassMarks, stub_code as bypass_stub_code};
 use exceptions::Trampoline;
 pub(crate) use frames::FrameBuf;
@@ -53,7 +55,7 @@ pub(crate) use redirect::is_bypass_class;
 use split::TOO_LONG;
 pub(crate) use statics::{any as has_runtime_statics, clinit as statics_clinit};
 
-use crate::class::{ArithOp, ClassFile, Code, CodeBuilder, Cond, JStr, JType, Label};
+use crate::class::{ArithOp, ClassFile, Code, CodeBuilder, Cond, HandleKind, JStr, JType, Label};
 use crate::desc::{self, internal};
 use crate::dex::*;
 use crate::translate::types::{
@@ -819,7 +821,7 @@ impl Gen<'_, '_> {
             } => {
                 let f = d.fields[*field as usize];
                 self.load_ref(pre, *object, f.class);
-                let cat = self.field(0xb4, *field);
+                let cat = self.field(pre, 0xb4, *field, Some(*object));
                 self.def(i, *dst, cat);
             }
             InstancePut {
@@ -828,16 +830,16 @@ impl Gen<'_, '_> {
                 let f = d.fields[*field as usize];
                 self.load_ref(pre, *object, f.class);
                 self.load_args(pre, &[f.ty], &[*src]);
-                self.field(0xb5, *field);
+                self.field(pre, 0xb5, *field, Some(*object));
             }
             StaticGet { dst, field, .. } => {
-                let cat = self.field(0xb2, *field);
+                let cat = self.field(pre, 0xb2, *field, None);
                 self.def(i, *dst, cat);
             }
             StaticPut { src, field, .. } => {
                 let ty = d.fields[*field as usize].ty;
                 self.load_args(pre, &[ty], &[*src]);
-                self.field(0xb3, *field);
+                self.field(pre, 0xb3, *field, None);
             }
             Invoke { kind, method, args } => self.invoke(i, pre, *kind, *method, args)?,
             InvokePolymorphic {
@@ -959,13 +961,24 @@ impl Gen<'_, '_> {
         Ok(Some((cat, et)))
     }
 
-    /// Emits a field access (`opcode` is get/putstatic or get/putfield) and returns
-    /// the field's category.
-    fn field(&mut self, opcode: u8, field: u32) -> u8 {
+    /// Emits a field access (`opcode` is get/putstatic or get/putfield; `object` the
+    /// receiver of the latter) and returns the field's category.
+    fn field(&mut self, pre: &[RegType], opcode: u8, field: u32, object: Option<Reg>) -> u8 {
         let d = self.dex;
         let f = d.fields[field as usize];
         let owner = d.type_desc(f.class);
-        let (owner, name, desc) = (internal(&owner), d.str(f.name), d.type_desc(f.ty));
+        let (name, desc) = (d.str(f.name), d.type_desc(f.ty));
+        if let Some(decl) = self.bridged(pre, bridge::MemberRef::Field(field), object) {
+            let (kind, site) = match opcode {
+                0xb2 => (HandleKind::GetStatic, format!("(){desc}")),
+                0xb3 => (HandleKind::PutStatic, format!("({desc})V")),
+                0xb4 => (HandleKind::GetField, format!("({owner}){desc}")),
+                _ => (HandleKind::PutField, format!("({owner}{desc})V")),
+            };
+            self.bridge(&name, &site, decl, kind);
+            return cat_of_desc(&desc);
+        }
+        let owner = internal(&owner);
         match opcode {
             0xb2 => self.c.getstatic(owner, &name, &desc),
             0xb3 => self.c.putstatic(owner, &name, &desc),

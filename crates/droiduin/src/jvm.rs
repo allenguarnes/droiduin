@@ -104,7 +104,10 @@ pub fn create_vm(lib: &Path, opts: &[String]) -> Result<JavaVM> {
 /// framework.jar or JDK) and those of the old `classinfo2-` naming.
 /// Each line is `M <name>` for a class the loader cannot load, else `C` (class) or `I`
 /// (interface), the name, the superclass (`-` for none) and the superinterfaces, separated
-/// by spaces. Call [`JvmClassInfo::save`] to write new answers.
+/// by spaces. A class's members, fetched on the first [`ClassInfo::member_access`] question
+/// about it, are a line `P <name>` followed by flags, name and descriptor of each member it
+/// declares that is neither public nor private, separated by spaces. Call
+/// [`JvmClassInfo::save`] to write new answers.
 pub struct JvmClassInfo {
     vm: OnceLock<Option<JavaVM>>,
     /// Options of the VM [`JvmClassInfo::new`] starts on demand.
@@ -115,6 +118,8 @@ pub struct JvmClassInfo {
     /// is [`ClassKind::Missing`]; else such classes are assumed to exist.
     complete: bool,
     cache: Mutex<HashMap<String, Entry>>,
+    /// Per class: its declared members that are neither public nor private.
+    members: Mutex<HashMap<String, Box<[Member]>>>,
     /// Disk cache file for this JDK; `None` when no JDK or cache directory is found.
     path: Option<PathBuf>,
     /// Whether an answer was [`ClassKind::Missing`]: translated code may then throw where a
@@ -122,6 +127,13 @@ pub struct JvmClassInfo {
     saw_missing: AtomicBool,
     /// Whether `cache` holds answers the disk cache lacks.
     dirty: AtomicBool,
+}
+
+/// A declared member: access flags, name and descriptor.
+struct Member {
+    flags: u16,
+    name: Box<str>,
+    desc: Box<str>,
 }
 
 /// One answer; `supers` is `None` for a missing class.
@@ -164,17 +176,24 @@ impl JvmClassInfo {
     }
 
     fn with_cache(path: Option<PathBuf>, vm: OnceLock<Option<JavaVM>>) -> Self {
-        let cache = path
+        let text = path
             .as_deref()
             .and_then(|p| fs::read_to_string(p).ok())
-            .map(|text| text.lines().filter_map(parse_line).collect())
             .unwrap_or_default();
+        let (mut cache, mut members) = (HashMap::new(), HashMap::new());
+        for line in text.lines() {
+            match line.strip_prefix("P ") {
+                Some(rest) => members.extend(parse_members(rest)),
+                None => cache.extend(parse_line(line)),
+            }
+        }
         JvmClassInfo {
             vm,
             vm_opts: Vec::new(),
             loader: None,
             complete: false,
             cache: Mutex::new(cache),
+            members: Mutex::new(members),
             path,
             saw_missing: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
@@ -200,6 +219,13 @@ impl JvmClassInfo {
                 for i in &s.interfaces {
                     let _ = write!(text, " {i}");
                 }
+            }
+            text.push('\n');
+        }
+        for (name, members) in self.members.lock().unwrap().iter() {
+            let _ = write!(text, "P {name}");
+            for m in members {
+                let _ = write!(text, " {} {} {}", m.flags, m.name, m.desc);
             }
             text.push('\n');
         }
@@ -258,33 +284,41 @@ impl JvmClassInfo {
         e
     }
 
+    /// Class `internal_name` loaded (not initialized) by the loader asked, as a local ref.
+    fn load<'l>(
+        &self,
+        env: &mut JNIEnv<'l>,
+        internal_name: &str,
+    ) -> jni::errors::Result<JObject<'l>> {
+        // Class.forName(name, false, loader), not FindClass: HotSpot's FindClass runs
+        // static initializers, here on a translation thread before the app's main Looper exists.
+        let loader = match &self.loader {
+            Some(l) => env.new_local_ref(l)?,
+            None => env
+                .call_static_method(
+                    "java/lang/ClassLoader",
+                    "getSystemClassLoader",
+                    "()Ljava/lang/ClassLoader;",
+                    &[],
+                )?
+                .l()?,
+        };
+        let name = env.new_string(internal_name.replace('/', "."))?;
+        env.call_static_method(
+            "java/lang/Class",
+            "forName",
+            "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
+            &[(&name).into(), false.into(), (&loader).into()],
+        )?
+        .l()
+    }
+
     /// The JVM's answer; `None` when no JVM could be started.
     fn query(&self, internal_name: &str) -> Option<Entry> {
         let mut env = self.vm()?.attach_current_thread_permanently().ok()?;
-        // Class.forName(name, false, loader), not FindClass: HotSpot's FindClass runs
-        // static initializers, here on a translation thread before the app's main Looper exists.
         // A local frame: this thread stays attached, so its local refs would pile up.
         let answer = env.with_local_frame(8, |env| -> jni::errors::Result<Entry> {
-            let loader = match &self.loader {
-                Some(l) => env.new_local_ref(l)?,
-                None => env
-                    .call_static_method(
-                        "java/lang/ClassLoader",
-                        "getSystemClassLoader",
-                        "()Ljava/lang/ClassLoader;",
-                        &[],
-                    )?
-                    .l()?,
-            };
-            let name = env.new_string(internal_name.replace('/', "."))?;
-            let cls = env
-                .call_static_method(
-                    "java/lang/Class",
-                    "forName",
-                    "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
-                    &[(&name).into(), false.into(), (&loader).into()],
-                )?
-                .l()?;
+            let cls = self.load(env, internal_name)?;
             let interface = env.call_method(&cls, "isInterface", "()Z", &[])?.z()?;
             let sup = env
                 .call_method(&cls, "getSuperclass", "()Ljava/lang/Class;", &[])?
@@ -323,6 +357,83 @@ impl JvmClassInfo {
             supers: None,
         }))
     }
+
+    /// The members `internal_name` declares that are neither public nor private, from the
+    /// JVM; empty when it cannot be loaded or its members not listed (a missing parameter
+    /// type), `None` when no JVM could be started.
+    fn query_members(&self, internal_name: &str) -> Option<Box<[Member]>> {
+        let mut env = self.vm()?.attach_current_thread_permanently().ok()?;
+        let answer = env.with_local_frame(8, |env| -> jni::errors::Result<Vec<Member>> {
+            let cls = self.load(env, internal_name)?;
+            let mut out = Vec::new();
+            for (list, method) in [("getDeclaredMethods", true), ("getDeclaredFields", false)] {
+                let sig = match method {
+                    true => "()[Ljava/lang/reflect/Method;",
+                    false => "()[Ljava/lang/reflect/Field;",
+                };
+                let all: JObjectArray = env.call_method(&cls, list, sig, &[])?.l()?.into();
+                for i in 0..env.get_array_length(&all)? {
+                    let m = env.get_object_array_element(&all, i)?;
+                    if let Some(m) = env.with_local_frame(8, |env| member(env, &m, method))? {
+                        out.push(m);
+                    }
+                    env.delete_local_ref(m)?;
+                }
+            }
+            Ok(out)
+        });
+        if answer.is_err() {
+            let _ = env.exception_clear();
+        }
+        Some(answer.unwrap_or_default().into_boxed_slice())
+    }
+}
+
+/// Reflected method or field `m` as a [`Member`], if it is neither public nor private.
+fn member(env: &mut JNIEnv, m: &JObject, method: bool) -> jni::errors::Result<Option<Member>> {
+    let flags = env.call_method(m, "getModifiers", "()I", &[])?.i()? as u16;
+    // java.lang.reflect.Modifier PUBLIC | PRIVATE, the same bits as the class file's.
+    if flags & 0x3 != 0 {
+        return Ok(None);
+    }
+    let name: JString = env
+        .call_method(m, "getName", "()Ljava/lang/String;", &[])?
+        .l()?
+        .into();
+    let desc: JString = match method {
+        true => {
+            let ret = env
+                .call_method(m, "getReturnType", "()Ljava/lang/Class;", &[])?
+                .l()?;
+            let params = env
+                .call_method(m, "getParameterTypes", "()[Ljava/lang/Class;", &[])?
+                .l()?;
+            let ty = env
+                .call_static_method(
+                    "java/lang/invoke/MethodType",
+                    "methodType",
+                    "(Ljava/lang/Class;[Ljava/lang/Class;)Ljava/lang/invoke/MethodType;",
+                    &[(&ret).into(), (&params).into()],
+                )?
+                .l()?;
+            env.call_method(&ty, "toMethodDescriptorString", "()Ljava/lang/String;", &[])?
+        }
+        false => {
+            let ty = env
+                .call_method(m, "getType", "()Ljava/lang/Class;", &[])?
+                .l()?;
+            env.call_method(&ty, "descriptorString", "()Ljava/lang/String;", &[])?
+        }
+    }
+    .l()?
+    .into();
+    let name: String = env.get_string(&name)?.into();
+    let desc: String = env.get_string(&desc)?.into();
+    Ok(Some(Member {
+        flags,
+        name: name.into(),
+        desc: desc.into(),
+    }))
 }
 
 /// Internal name of class object `cls`.
@@ -334,6 +445,21 @@ fn class_name(env: &mut JNIEnv, cls: &JObject) -> jni::errors::Result<String> {
     let s: String = env.get_string(&name)?.into();
     env.delete_local_ref(name)?;
     Ok(s.replace('.', "/"))
+}
+
+/// A disk cache `P` line after its tag: see [`JvmClassInfo`].
+fn parse_members(line: &str) -> Option<(String, Box<[Member]>)> {
+    let mut words = line.split(' ');
+    let name = words.next()?.to_owned();
+    let mut members = Vec::new();
+    while let Some(flags) = words.next() {
+        members.push(Member {
+            flags: flags.parse().ok()?,
+            name: words.next()?.into(),
+            desc: words.next()?.into(),
+        });
+    }
+    Some((name, members.into()))
 }
 
 /// A disk cache line: see [`JvmClassInfo`].
@@ -370,6 +496,25 @@ impl ClassInfo for JvmClassInfo {
 
     fn supers(&self, internal_name: &str) -> Option<Supers> {
         self.entry(internal_name).supers
+    }
+
+    fn member_access(&self, internal_name: &str, name: &str, desc: &str) -> Option<u16> {
+        let find = |ms: &[Member]| {
+            ms.iter()
+                .find(|m| *m.name == *name && *m.desc == *desc)
+                .map(|m| m.flags)
+        };
+        if let Some(ms) = self.members.lock().unwrap().get(internal_name) {
+            return find(ms);
+        }
+        let ms = self.query_members(internal_name)?;
+        let flags = find(&ms);
+        self.members
+            .lock()
+            .unwrap()
+            .insert(internal_name.to_owned(), ms);
+        self.dirty.store(true, Relaxed);
+        flags
     }
 }
 
@@ -496,6 +641,22 @@ mod tests {
         let (_, e) = parse_line("M a/Missing").unwrap();
         assert_eq!((e.kind, e.supers), (ClassKind::Missing, None));
         assert!(parse_line("C").is_none() && parse_line("X a").is_none());
+    }
+
+    #[test]
+    fn member_lines() {
+        let (name, ms) = parse_members("android/view/View 4 getWindowAttachCount ()I 0 mAttachInfo Landroid/view/View$AttachInfo;").unwrap();
+        assert_eq!(name, "android/view/View");
+        let ms: Vec<_> = ms.iter().map(|m| (m.flags, &*m.name, &*m.desc)).collect();
+        assert_eq!(
+            ms,
+            [
+                (4, "getWindowAttachCount", "()I"),
+                (0, "mAttachInfo", "Landroid/view/View$AttachInfo;")
+            ]
+        );
+        assert!(parse_members("a/B").unwrap().1.is_empty());
+        assert!(parse_members("a/B 4 m").is_none());
     }
 
     #[test]
