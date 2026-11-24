@@ -205,6 +205,7 @@ public class MainActivity extends Activity {
             AndroidPaths.log(this);
             OsServices.log(this);
             AppCore.log(this);
+            LongTail.log(this);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }

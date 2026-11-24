@@ -164,8 +164,9 @@ extern "system" fn set_fd<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, target: JObjec
 
 /// The `FileDescriptor` inside a JDK `Socket` or `DatagramSocket`, or null when it has none
 /// (not created yet, or a JDK whose fields differ). JNI reads the private fields Java's
-/// module checks hide: `Socket.impl` (`NioSocketImpl`) or `DatagramSocket.delegate`
-/// (`DatagramSocketAdaptor`) and its `dc` channel, then their `fd`.
+/// module checks hide: `Socket.impl` (a `SocksSocketImpl` wrapping the `NioSocketImpl` in its
+/// `delegate`) or `DatagramSocket.delegate` (`DatagramSocketAdaptor`) and its `dc` channel,
+/// then their `fd`.
 extern "system" fn socket_fd<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
@@ -174,6 +175,7 @@ extern "system" fn socket_fd<'l>(
     let mut obj = socket;
     for (name, sig) in [
         ("impl", "Ljava/net/SocketImpl;"),
+        ("delegate", "Ljava/net/SocketImpl;"),
         ("delegate", "Ljava/net/DatagramSocket;"),
         ("dc", "Lsun/nio/ch/DatagramChannelImpl;"),
     ] {

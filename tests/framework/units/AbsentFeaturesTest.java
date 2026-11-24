@@ -30,8 +30,9 @@ import java.util.concurrent.Executor;
 /**
  * Platform features a desktop lacks, answered as AOSP does without them: biometrics (no
  * hardware, no screen lock), printing (no print service), DRM (no plug-ins), USB (nothing
- * connected); and the value classes of print, translation, content capture, frame metrics
- * and action modes.
+ * connected); and the value classes of print, translation, content capture, frame metrics,
+ * action modes, USB devices, credential requests, profiling, sync fences and accessibility
+ * windows.
  */
 public class AbsentFeaturesTest {
     static void check(boolean ok, String what) {
@@ -54,6 +55,7 @@ public class AbsentFeaturesTest {
         print();
         translation();
         values();
+        moreValues();
         System.out.println("ok AbsentFeaturesTest");
     }
 
@@ -239,5 +241,71 @@ public class AbsentFeaturesTest {
 
         check(UsbManager.create(null).getDeviceList().isEmpty()
                 && UsbManager.create(null).getAccessoryList() == null, "usb");
+    }
+
+    static void moreValues() throws Exception {
+        // A USB device as a USB service would parcel it: interfaces, endpoints and the serial.
+        android.hardware.usb.UsbEndpoint ep = parcelled(android.hardware.usb.UsbEndpoint.CREATOR,
+                p -> { p.writeInt(0x81); p.writeInt(2); p.writeInt(512); p.writeInt(0); });
+        check(ep.getDirection() == android.hardware.usb.UsbConstants.USB_DIR_IN
+                && ep.getEndpointNumber() == 1 && ep.getType() == 2, "usb endpoint");
+        check(android.hardware.usb.UsbDevice.getDeviceId("/dev/bus/usb/001/004") == 1004
+                && android.hardware.usb.UsbDevice.getDeviceName(2003).equals("/dev/bus/usb/002/003"),
+                "usb device ids");
+
+        // Credential requests are values; the service stays absent.
+        android.os.Bundle data = new android.os.Bundle();
+        data.putString("k", "v");
+        android.credentials.CredentialOption option = new android.credentials.CredentialOption
+                .Builder("password", data, new android.os.Bundle()).setIsSystemProviderRequired(true)
+                .build();
+        android.credentials.GetCredentialRequest get = new android.credentials.GetCredentialRequest
+                .Builder(new android.os.Bundle()).addCredentialOption(option).build();
+        check(get.getCredentialOptions().size() == 1
+                && get.getCredentialOptions().get(0).getType().equals("password")
+                && get.getCredentialOptions().get(0).isSystemProviderRequired()
+                && "v".equals(get.getCredentialOptions().get(0).getCredentialRetrievalData()
+                        .getString("k")), "credential option");
+        check(thrown(() -> new android.credentials.CredentialOption.Builder("", data, data))
+                .equals("IllegalArgumentException"), "empty credential type");
+        android.credentials.Credential credential = new android.credentials.Credential("t", data);
+        check(new android.credentials.GetCredentialResponse(credential).getCredential().getType()
+                .equals("t") && new android.credentials.GetCredentialException("x", "m").getType()
+                .equals("x"), "credential response");
+
+        // Profiling without a service.
+        android.os.ProfilingTrigger trigger = new android.os.ProfilingTrigger.Builder(
+                android.os.ProfilingTrigger.TRIGGER_TYPE_ANR).setRateLimitingPeriodHours(3).build();
+        check(trigger.getTriggerType() == 2 && trigger.getRateLimitingPeriodHours() == 3
+                && thrown(() -> new android.os.ProfilingTrigger.Builder(9))
+                        .equals("IllegalArgumentException"), "profiling trigger");
+
+        // An empty sync fence counts as signaled.
+        android.hardware.SyncFence fence = parcelled(android.hardware.SyncFence.CREATOR,
+                p -> p.writeBoolean(false));
+        check(!fence.isValid() && fence.awaitForever()
+                && fence.getSignalTime() == android.hardware.SyncFence.SIGNAL_TIME_INVALID, "fence");
+
+        // Accessibility windows: values without a connection.
+        android.view.accessibility.AccessibilityWindowInfo w =
+                android.view.accessibility.AccessibilityWindowInfo.obtain();
+        android.graphics.Rect bounds = new android.graphics.Rect(1, 2, 3, 4);
+        w.getBoundsInScreen(bounds);
+        check(w.getId() == -1 && w.getRoot() == null && w.getParent() == null
+                && w.getChildCount() == 0 && bounds.isEmpty() && !w.isActive()
+                && w.getType() == -1, "accessibility window " + w);
+    }
+
+    interface Writer {
+        void write(Parcel p);
+    }
+
+    static <T> T parcelled(android.os.Parcelable.Creator<T> creator, Writer writer) {
+        Parcel p = Parcel.obtain();
+        writer.write(p);
+        p.setDataPosition(0);
+        T t = creator.createFromParcel(p);
+        p.recycle();
+        return t;
     }
 }
