@@ -33,11 +33,10 @@ impl Gen<'_, '_> {
             if init {
                 // Uninitialized: never cast.
                 self.load(REF, args[0]);
+            } else if matches!(kind, InvokeKind::Direct | InvokeKind::Super) {
+                self.load_special_receiver(pre, args[0]);
             } else {
-                // invokespecial wants a receiver of the current class.
-                let special = matches!(kind, InvokeKind::Direct | InvokeKind::Super);
-                let ty = if special { self.def.ty } else { m.class };
-                self.load_ref(pre, args[0], ty);
+                self.load_ref(pre, args[0], m.class);
             }
         }
         let first = (kind != InvokeKind::Static) as usize;
@@ -90,6 +89,28 @@ impl Gen<'_, '_> {
         }
         self.result(i, cat_of_desc(&d.type_desc(p.return_type)));
         Ok(())
+    }
+
+    /// Loads the receiver of an `invoke-direct` (not `<init>`) or `invoke-super`, cast to the
+    /// current class unless its type already is that class. `invokespecial` wants a receiver
+    /// of the current class (JVMS §4.10.1.9); ART checks it only against the method's class
+    /// and calls the implementation the current class's superclass (or a superinterface)
+    /// has, whatever the receiver. R8 and Redex make such calls on a receiver of a supertype
+    /// when they move an instance method into a static one of the same class (the former
+    /// `this` becomes a parameter of the declaring or a super type, the `invoke-super`
+    /// stays); a private method's receiver may also be typed as a supertype after a join.
+    /// At run time that receiver is the former `this`, so the cast holds. A receiver of
+    /// another class would throw `ClassCastException` here, where ART runs the super
+    /// implementation on it: no JVM instruction or method handle makes that call.
+    fn load_special_receiver(&mut self, pre: &[RegType], r: Reg) {
+        let ty = self.def.ty;
+        match Self::ref_type(pre, r) {
+            RefType::Known(from) if from.0 != ty => {
+                self.load(REF, r);
+                self.c.checkcast(internal(&self.dex.type_desc(ty)));
+            }
+            _ => self.load_ref(pre, r, ty),
+        }
     }
 
     /// The owner for an `invoke-virtual` of `Object`'s protected `clone()` or `finalize()`
@@ -407,6 +428,142 @@ mod tests {
         assert_eq!(owner(&Outside, 0), ("Lx/J;".to_owned(), true));
         // Known: Base2 implements J.
         assert_eq!(owner(&Outside, 1), ("Lx/Base2;".to_owned(), false));
+    }
+
+    #[test]
+    fn super_calls_from_static_methods_cast_the_receiver() {
+        // R8/Redex move instance methods into statics of the same class: the former `this`
+        // is a parameter typed as the superclass or the interface, and `invoke-super` stays.
+        let mut b = DexBuilder::default();
+        let (list, obj, str_) = (
+            "Ljava/util/ArrayList;",
+            "Ljava/lang/Object;",
+            "Ljava/lang/String;",
+        );
+        let code = |registers, ins, outs, insns| Code {
+            registers,
+            ins,
+            outs,
+            insns,
+            tries: Vec::new(),
+        };
+        let m = |method, access, code| Method {
+            method,
+            access,
+            code: Some(code),
+            ..Method::default()
+        };
+        let (pub_, stat) = (access::PUBLIC, access::PUBLIC | access::STATIC);
+        let list_init = b.method(list, "<init>", &[], "V");
+        let list_size = b.method(list, "size", &[], "I");
+        let add = b.method(list, "add", &[obj], "Z");
+        let i_name = b.method("LI;", "name", &[], str_);
+        let init = b.method("LMain;", "<init>", &[], "V");
+        let size = b.method("LMain;", "size", &[], "I");
+        let name = b.method("LMain;", "name", &[], str_);
+        let sup = b.method("LMain;", "sup", &[list], "I");
+        let isup = b.method("LMain;", "isup", &["LI;"], str_);
+        let main = b.method("LMain;", "main", &["[Ljava/lang/String;"], "V");
+        let println_i = b.method("Ljava/io/PrintStream;", "println", &["I"], "V");
+        let println_s = b.method("Ljava/io/PrintStream;", "println", &[str_], "V");
+        let out = b.field("Ljava/lang/System;", "Ljava/io/PrintStream;", "out");
+        let (main_ty, x, i_s, main_s) = (b.t("LMain;"), b.s("x"), b.s("I.name"), b.s("Main.name"));
+        let mut iface = def(
+            &mut b,
+            "LI;",
+            obj,
+            &[],
+            access::PUBLIC | access::INTERFACE | access::ABSTRACT,
+        );
+        // const-string v0; return-object v0
+        let ret_str = |s: u32| code(1, 1, 0, vec![0x001a, s as u16, 0x0011]);
+        iface.virtual_methods.push(m(i_name, pub_, ret_str(i_s)));
+        let mut main_def = def(&mut b, "LMain;", list, &["LI;"], access::PUBLIC);
+        main_def.direct_methods = vec![
+            // invoke-direct {v0}, ArrayList.<init>; return-void
+            m(
+                init,
+                pub_ | access::CONSTRUCTOR,
+                code(1, 1, 1, vec![0x1070, list_init as u16, 0x0000, 0x000e]),
+            ),
+            // invoke-super {v0}, ArrayList.size; move-result v0; return v0
+            m(
+                sup,
+                stat,
+                code(
+                    1,
+                    1,
+                    1,
+                    vec![0x106f, list_size as u16, 0x0000, 0x000a, 0x000f],
+                ),
+            ),
+            // invoke-super {v0}, I.name; move-result-object v0; return-object v0
+            m(
+                isup,
+                stat,
+                code(1, 1, 1, vec![0x106f, i_name as u16, 0x0000, 0x000c, 0x0011]),
+            ),
+            m(
+                main,
+                stat,
+                code(
+                    4,
+                    1,
+                    2,
+                    vec![
+                        0x0022,
+                        main_ty as u16, // new-instance v0, Main
+                        0x1070,
+                        init as u16,
+                        0x0000, // invoke-direct {v0}, Main.<init>
+                        0x011a,
+                        x as u16, // const-string v1, "x"
+                        0x206e,
+                        add as u16,
+                        0x0010, // invoke-virtual {v0, v1}, ArrayList.add
+                        0x0262,
+                        out as u16, // sget-object v2, System.out
+                        0x1071,
+                        sup as u16,
+                        0x0000, // invoke-static {v0}, Main.sup
+                        0x010a, // move-result v1
+                        0x206e,
+                        println_i as u16,
+                        0x0012, // invoke-virtual {v2, v1}, println(I)
+                        0x106e,
+                        size as u16,
+                        0x0000, // invoke-virtual {v0}, Main.size
+                        0x010a, // move-result v1
+                        0x206e,
+                        println_i as u16,
+                        0x0012, // invoke-virtual {v2, v1}, println(I)
+                        0x1071,
+                        isup as u16,
+                        0x0000, // invoke-static {v0}, Main.isup
+                        0x010c, // move-result-object v1
+                        0x206e,
+                        println_s as u16,
+                        0x0012, // invoke-virtual {v2, v1}, println(String)
+                        0x000e, // return-void
+                    ],
+                ),
+            ),
+        ];
+        main_def.virtual_methods = vec![
+            // const/16 v0, 42; return v0
+            m(size, pub_, code(1, 1, 0, vec![0x0013, 42, 0x000f])),
+            m(name, pub_, ret_str(main_s)),
+        ];
+        b.0.classes = vec![iface, main_def];
+        assert_eq!(
+            run_on_jvm(
+                std::slice::from_ref(&b.0),
+                &NoClassInfo,
+                "static_super",
+                "Main"
+            ),
+            "1\n42\nI.name\n"
+        );
     }
 
     #[test]
