@@ -96,6 +96,7 @@ mod op {
     pub const REORDER_END: u8 = 32;
     pub const CLIP_SHADER: u8 = 33;
     pub const DRAW_VERTICES: u8 = 34;
+    pub const DRAW_GLYPHS: u8 = 35;
 }
 
 /// A malformed op buffer: the byte offset of the op that failed to decode.
@@ -426,6 +427,36 @@ impl Replayer {
                 if slot.decorations != 0 {
                     draw_decorations(canvas, slot, font, at, shaped.advance);
                 }
+            }
+            op::DRAW_GLYPHS => {
+                let typeface = rd.i()?;
+                let n = rd.count(2 + 8)?;
+                let ids = rd.bytes(2 * n)?;
+                self.units.clear();
+                self.units.extend(
+                    ids.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| u16::from_le_bytes([c[0], c[1]])),
+                );
+                self.points.clear();
+                for _ in 0..n {
+                    self.points.push(rd.point()?);
+                }
+                let slot = self.slot(arg)?;
+                // The paint's size, scale, skew and flags on the given font (per-thread cache).
+                let key = text::FontKey {
+                    typeface,
+                    ..slot.text.font
+                };
+                let font = text::font(key).ok_or(Bad)?;
+                canvas.draw_glyphs_at(
+                    &self.units,
+                    self.points.as_slice(),
+                    Point::default(),
+                    &font,
+                    &slot.paint,
+                );
             }
             op::DRAW_IMAGE_RECT => {
                 let image = object(images, rd.i()?)?;

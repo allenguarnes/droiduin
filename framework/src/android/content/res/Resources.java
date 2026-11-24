@@ -233,7 +233,7 @@ public class Resources {
         final int inDensity = value.density == TypedValue.DENSITY_DEFAULT
                 ? android.util.DisplayMetrics.DENSITY_DEFAULT
                 : value.density == TypedValue.DENSITY_NONE ? 0 : value.density;
-        final int[] info = new int[4];
+        final int[] info = new int[5];
         final long h = decodeImage(value, id, inDensity, target, info);
         final android.graphics.Bitmap bitmap =
                 android.graphics.Bitmap.fromDecode(h, info, false, target);

@@ -27,6 +27,9 @@ package droiduin.graphics;
  * DRAW_TEXT           f x y, i bidi (Paint.BIDI_*: 2 first-strong, 4/5 forced LTR/RTL), i n,
  *                     u16[n] padded to 4; replay shapes the text (cached per thread) and adds
  *                     the paint's underline / strike-through
+ * DRAW_GLYPHS         i typeface (native face id of the Font), i n, u16[n] glyph ids padded to
+ *                     4, f[2n] positions (x, y); drawn at the paint's size, scale, skew and
+ *                     flags
  * DRAW_IMAGE_RECT     i object, f src l t r b, f dst l t r b; slot = paint slot + 1, 0 for none
  * DRAW_IMAGE_LATTICE  i object, i nx, i ny, f dst l t r b, i[nx] xDivs, i[ny] yDivs (nine-patch
  *                     stretch pairs, as Skia's lattice); slot = paint slot + 1, 0 for none
@@ -121,6 +124,7 @@ public final class Op {
     public static final int REORDER_END = 32;
     public static final int CLIP_SHADER = 33;
     public static final int DRAW_VERTICES = 34;
+    public static final int DRAW_GLYPHS = 35;
 
     public static final int VERB_MOVE = 0;
     public static final int VERB_LINE = 1;

@@ -37,7 +37,7 @@ use skia_safe::{
 
 // android.graphics.Paint flags that change glyphs or metrics.
 pub(super) const ANTI_ALIAS: i32 = 1;
-const FAKE_BOLD: i32 = 32;
+pub(super) const FAKE_BOLD: i32 = 32;
 const LINEAR_TEXT: i32 = 64;
 const FONT_FLAGS: i32 = ANTI_ALIAS | FAKE_BOLD | LINEAR_TEXT;
 
@@ -90,12 +90,16 @@ struct Face {
     typeface: Typeface,
     fake_bold: bool,
     fake_italic: bool,
+    /// The bundled file the face comes from, for `Font.getFile`; other faces ask Skia.
+    file: Option<PathBuf>,
 }
 
 struct Table {
     faces: Vec<Face>,
     /// Face ids by family name, for [`typeface_id`] and [`variation_id`].
     ids: HashMap<Box<str>, Vec<i32>>,
+    /// Unsynthesized face ids by Skia typeface id, for [`face_id`].
+    by_uid: HashMap<u32, i32>,
     loaded: bool,
     roboto: Option<Typeface>,
     mono: Option<Typeface>,
@@ -105,6 +109,7 @@ static TABLE: LazyLock<Mutex<Table>> = LazyLock::new(|| {
     Mutex::new(Table {
         faces: Vec::new(),
         ids: HashMap::new(),
+        by_uid: HashMap::new(),
         loaded: false,
         roboto: None,
         mono: None,
@@ -216,9 +221,10 @@ impl Table {
             });
             self.roboto.as_ref()?.clone_with_arguments(&args)
         };
-        let typeface = match family(name) {
-            Family::Sans { width } => roboto(width),
-            Family::Mono => self.mono.clone(),
+        let bundled = |file: &str| dir().map(|d| d.join(file));
+        let (typeface, file) = match family(name) {
+            Family::Sans { width } => (roboto(width), bundled("Roboto-Regular.ttf")),
+            Family::Mono => (self.mono.clone(), bundled("DroidSansMono.ttf")),
             Family::System(query) => {
                 let slant = if italic {
                     Slant::Italic
@@ -227,12 +233,17 @@ impl Table {
                 };
                 let style = FontStyle::new(Weight::from(weight), Width::NORMAL, slant);
                 let mgr = mgr();
-                mgr.match_family_style(query, style)
+                let system = mgr.match_family_style(query, style);
+                let bundled = system.is_none().then(|| bundled("Roboto-Regular.ttf"));
+                let typeface = system
                     .or_else(|| roboto(100.0))
-                    .or_else(|| mgr.legacy_make_typeface(None, style))
+                    .or_else(|| mgr.legacy_make_typeface(None, style));
+                (typeface, bundled.flatten())
             }
-        }
-        .or_else(|| {
+        };
+        // `file` names a bundled file only when the face really came from it.
+        let file = file.filter(|_| typeface.is_some() && self.roboto.is_some());
+        let typeface = typeface.or_else(|| {
             // No bundled fonts: everything comes from fontconfig.
             let style = FontStyle::new(Weight::from(weight), Width::NORMAL, Slant::Upright);
             let mgr = mgr();
@@ -247,6 +258,7 @@ impl Table {
             fake_bold: weight >= 600 && weight - have >= 200,
             fake_italic: italic && style.slant() == Slant::Upright,
             typeface,
+            file,
         })
     }
 
@@ -263,6 +275,7 @@ impl Table {
             fake_bold: weight >= 600 && weight - base.weight >= 200,
             fake_italic: italic && !base.italic,
             typeface: base.typeface.clone(),
+            file: base.file.clone(),
         })
     }
 }
@@ -303,6 +316,7 @@ pub(crate) fn typeface_from_data(
         typeface,
         fake_bold: false,
         fake_italic: false,
+        file: None,
     };
     Some((t.push(&family, face), weight, italic))
 }
@@ -363,6 +377,7 @@ pub(crate) fn variation_id(typeface: i32, axes: &[(u32, f32)]) -> Option<i32> {
         typeface: base.typeface.clone_with_arguments(&args)?,
         fake_bold: base.fake_bold,
         fake_italic: base.fake_italic,
+        file: base.file.clone(),
     };
     Some(t.push(&family, face))
 }
@@ -403,6 +418,93 @@ pub(crate) fn typeface_id(family: &str, weight: i32, italic: bool) -> Option<i32
     }
     let face = t.face(family, weight, italic)?;
     Some(t.push(family, face))
+}
+
+/// The table id of `typeface` itself, unsynthesized: a font shaping picked (fallback fonts
+/// included), as `PositionedGlyphs.getFont` reports it. An entry already holding that face
+/// without synthesis is reused; otherwise one is added (family `"\0<id>"`, like a loaded
+/// font), once per Skia face.
+pub(crate) fn face_id(typeface: &Typeface) -> i32 {
+    let uid = typeface.unique_id();
+    let mut t = table();
+    if let Some(&id) = t.by_uid.get(&uid) {
+        return id;
+    }
+    let same = |f: &Face| f.typeface.unique_id() == uid;
+    let id = match t
+        .faces
+        .iter()
+        .position(|f| same(f) && !f.fake_bold && !f.fake_italic)
+    {
+        Some(i) => i as i32,
+        None => {
+            let file = t
+                .faces
+                .iter()
+                .find(|f| same(f))
+                .and_then(|f| f.file.clone());
+            let style = typeface.font_style();
+            let face = Face {
+                weight: *style.weight(),
+                italic: style.slant() != Slant::Upright,
+                typeface: typeface.clone(),
+                fake_bold: false,
+                fake_italic: false,
+                file,
+            };
+            let family = format!("\0{}", t.faces.len());
+            t.push(&family, face)
+        }
+    };
+    t.by_uid.insert(uid, id);
+    id
+}
+
+/// What `android.graphics.fonts.Font` reports about a table entry.
+pub(crate) struct FaceInfo {
+    pub weight: i32,
+    pub italic: bool,
+    pub ttc_index: u32,
+    /// The font file when known: bundled ones; `None` for system fonts (Skia's fontconfig
+    /// faces don't expose their path) and fonts loaded from memory.
+    pub file: Option<PathBuf>,
+    /// Variation axis values as `(tag, value)`.
+    pub axes: Vec<(u32, f32)>,
+}
+
+/// The file, collection index, style and axes of table entry `id`.
+pub(crate) fn face_info(id: i32) -> Option<FaceInfo> {
+    let (typeface, weight, italic, file) = {
+        let t = table();
+        let f = t.faces.get(usize::try_from(id).ok()?)?;
+        (f.typeface.clone(), f.weight, f.italic, f.file.clone())
+    };
+    // Skia's fontconfig faces name no resource: their file stays unknown (`getFile` null).
+    let file = file.or_else(|| typeface.resource_name().map(PathBuf::from));
+    let ttc_index = typeface.to_existing_font_data().map_or(0, |(_, i)| i);
+    let axes = typeface
+        .variation_design_position()
+        .unwrap_or_default()
+        .iter()
+        .map(|c| (*c.axis, c.value))
+        .collect();
+    Some(FaceInfo {
+        weight,
+        italic,
+        ttc_index,
+        file,
+        axes,
+    })
+}
+
+/// The font file bytes of table entry `id`, for a font with no file.
+pub(crate) fn face_data(id: i32) -> Option<Vec<u8>> {
+    let typeface = table()
+        .faces
+        .get(usize::try_from(id).ok()?)?
+        .typeface
+        .clone();
+    typeface.to_font_bytes().map(|(bytes, _)| bytes)
 }
 
 /// Font parameters as `Paint` passes them.
@@ -538,6 +640,26 @@ pub(super) mod tests {
         // Mono has no bold face: synthesized.
         let mono_bold = typeface_id("monospace", 700, false).unwrap();
         assert!(table().faces[mono_bold as usize].fake_bold);
+    }
+
+    #[test]
+    fn shaped_faces() {
+        if !bundled() {
+            eprintln!("skipped: run framework/fonts/build.sh");
+            return;
+        }
+        // The seeded unsynthesized entry is reused; a synthesized one is not.
+        let regular = table().faces[0].typeface.clone();
+        assert_eq!(face_id(&regular), 0);
+        let mono_bold = typeface_id("monospace", 700, false).unwrap();
+        let mono = table().faces[mono_bold as usize].typeface.clone();
+        assert_eq!(face_id(&mono), 3);
+        let info = face_info(0).unwrap();
+        assert!(info.file.unwrap().ends_with("Roboto-Regular.ttf"));
+        assert_eq!((info.weight, info.italic, info.ttc_index), (400, false, 0));
+        let wght = u32::from_be_bytes(*b"wght");
+        assert!(info.axes.contains(&(wght, 400.0)));
+        assert!(face_data(3).is_some_and(|d| d.len() > 1000));
     }
 
     #[test]

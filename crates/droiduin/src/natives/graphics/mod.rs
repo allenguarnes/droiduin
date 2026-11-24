@@ -1,7 +1,7 @@
 //! Natives of `android.graphics` and `droiduin.graphics`: display list replay into a Skia
 //! `Picture` (the render thread's input), a raster PNG or a bitmap (vector drawable
 //! renditions), text ([`text`]: typefaces, shaped `Paint` measurement, `android.text` line
-//! breaking), bitmaps ([`bitmap`]), `Movie` frames ([`movie`]), `Path.op`/`isConvex` and
+//! breaking), bitmaps ([`bitmap`]), `Movie` and `AnimatedImageDrawable` frames ([`movie`]), `Path.op`/`isConvex` and
 //! `Paint.getFillPath` ([`pathops`]), `Region` path scan conversion ([`region`]),
 //! `PdfDocument` ([`pdf`]) and AGSL runtime effects ([`runtime_effect`]).
 //!
@@ -137,6 +137,15 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     env.register_native_methods(
         "android/graphics/Movie",
         &[m!("nDecode", "([BII[I)[J", movie::decode)],
+    )?;
+    env.register_native_methods(
+        "android/graphics/drawable/AnimatedImageDrawable",
+        &[
+            m!("nOpen", "([BII[I)J", movie::open),
+            m!("nDurations", "(J)[I", movie::durations),
+            m!("nSeek", "(JJI)Z", movie::seek),
+            m!("nFree", "(J)V", movie::free),
+        ],
     )?;
     env.register_native_methods(
         "android/graphics/pdf/PdfDocument",

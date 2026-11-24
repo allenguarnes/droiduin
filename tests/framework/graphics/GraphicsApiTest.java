@@ -6,6 +6,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorSpace;
 import android.graphics.Gainmap;
+import android.graphics.ImageDecoder;
 import android.graphics.LightingColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
@@ -18,7 +19,14 @@ import android.graphics.RectF;
 import android.graphics.Region;
 import android.graphics.RegionIterator;
 import android.graphics.Shader;
+import android.graphics.drawable.AnimatedImageDrawable;
+import android.graphics.drawable.Animatable2;
 import android.graphics.drawable.ColorStateListDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.fonts.Font;
+import android.graphics.text.MeasuredText;
+import android.graphics.text.PositionedGlyphs;
+import android.graphics.text.TextRunShaper;
 import android.graphics.pdf.PdfDocument;
 import android.hardware.HardwareBuffer;
 import android.os.Parcel;
@@ -53,6 +61,9 @@ public class GraphicsApiTest {
         bitmaps();
         camera();
         movie();
+        glyphs();
+        animatedImage();
+        exifOrientation();
         pdf();
         drawables();
         if (failures > 0) {
@@ -352,6 +363,181 @@ public class GraphicsApiTest {
         check("movie frames " + first + " " + Integer.toHexString(a) + " " + second + " "
                 + Integer.toHexString(b), !first && second && a == Color.RED && b == Color.BLUE);
         check("movie rejects junk", Movie.decodeByteArray(new byte[] {1, 2, 3}, 0, 3) == null);
+    }
+
+    /**
+     * Glyph-level text: TextRunShaper's glyphs and fonts (a fallback font for CJK when the
+     * system has one), drawGlyphs of them drawing exactly what drawText draws, and MeasuredText
+     * widths and drawTextRun.
+     */
+    static void glyphs() {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setTextSize(20);
+        String text = "Hi \u4e2d";
+        PositionedGlyphs g = TextRunShaper.shapeTextRun(text, 0, text.length(), 0,
+                text.length(), 10, 30, false, p);
+        Font f0 = g.getFont(0);
+        Font last = g.getFont(g.glyphCount() - 1);
+        check("shapeTextRun " + g, g.glyphCount() == 4 && g.getGlyphX(0) == 10
+                && g.getGlyphY(0) == 30 && g.getOffsetX() == 10
+                && Math.abs(g.getAdvance() - p.measureText(text)) < 0.01f
+                && g.getAscent() < 0 && g.getDescent() > 0 && g.getGlyphId(0) != 0
+                && g.getGlyphX(1) > g.getGlyphX(0) && !g.getFakeBold(0));
+        check("glyph fonts " + f0 + " / " + last, f0 != null && last != null
+                && f0 == g.getFont(1) && f0.equals(g.getFont(2))
+                && f0.getStyle().getWeight() == 400 && f0.getBuffer().remaining() > 1000
+                && f0.getBuffer().getInt(0) != 0 && f0.hashCode() == g.getFont(1).hashCode());
+        Bitmap a = Bitmap.createBitmap(80, 40, Bitmap.Config.ARGB_8888);
+        Bitmap b = Bitmap.createBitmap(80, 40, Bitmap.Config.ARGB_8888);
+        new Canvas(a).drawText(text, 10, 30, p);
+        Canvas cb = new Canvas(b);
+        // One drawGlyphs per font run, as Compose and Telegram draw shaped text.
+        int n = g.glyphCount();
+        for (int i = 0; i < n; ) {
+            Font f = g.getFont(i);
+            int j = i;
+            while (j < n && g.getFont(j) == f) {
+                j++;
+            }
+            int[] ids = new int[j - i];
+            float[] pos = new float[2 * (j - i)];
+            for (int k = i; k < j; k++) {
+                ids[k - i] = g.getGlyphId(k);
+                pos[2 * (k - i)] = g.getGlyphX(k);
+                pos[2 * (k - i) + 1] = g.getGlyphY(k);
+            }
+            cb.drawGlyphs(ids, 0, pos, 0, ids.length, f, p);
+            i = j;
+        }
+        check("drawGlyphs as drawText", a.sameAs(b) && ink(b, 10, 10, 30, 32));
+        try {
+            cb.drawGlyphs(new int[1], 0, new float[1], 0, 1, f0, p);
+            check("drawGlyphs short positions throw", false);
+        } catch (IndexOutOfBoundsException expected) {
+        }
+
+        MeasuredText mt = new MeasuredText.Builder("Hello".toCharArray())
+                .appendStyleRun(p, 3, false).appendReplacementRun(p, 2, 7).build();
+        check("MeasuredText widths", Math.abs(mt.getWidth(0, 3) - p.measureText("Hel")) < 0.01f
+                && mt.getCharWidthAt(3) == 7 && mt.getCharWidthAt(4) == 0
+                && mt.getWidth(0, 5) == mt.getWidth(0, 3) + 7);
+        Rect r = new Rect();
+        mt.getBounds(0, 3, r);
+        Paint.FontMetricsInt fm = new Paint.FontMetricsInt();
+        mt.getFontMetricsInt(0, 5, fm);
+        check("MeasuredText bounds " + r + " " + fm, r.width() > 20 && r.top < 0
+                && fm.ascent == p.getFontMetricsInt().ascent);
+        a.eraseColor(0);
+        b.eraseColor(0);
+        new Canvas(a).drawText("Hel", 5, 30, p);
+        new Canvas(b).drawTextRun(mt, 0, 3, 0, 5, 5, 30, false, p);
+        check("drawTextRun(MeasuredText)", a.sameAs(b) && ink(b, 5, 10, 30, 32));
+        try {
+            new MeasuredText.Builder("ab".toCharArray()).appendStyleRun(p, 1, false).build();
+            check("MeasuredText incomplete throws", false);
+        } catch (IllegalStateException expected) {
+        }
+    }
+
+    /**
+     * ImageDecoder gives an AnimatedImageDrawable for an animated GIF: it reports animation in
+     * the header, starts only when asked, advances frames with time on draws, and ends after its
+     * repetitions with the callbacks told.
+     */
+    static void animatedImage() throws Exception {
+        byte[] gif = gif();
+        boolean[] animated = new boolean[1];
+        Drawable d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(gif)),
+                (decoder, info, src) -> animated[0] = info.isAnimated());
+        check("decodeDrawable animated " + d, animated[0] && d instanceof AnimatedImageDrawable
+                && d.getIntrinsicWidth() == 8 && d.getIntrinsicHeight() == 8);
+        AnimatedImageDrawable ad = (AnimatedImageDrawable) d;
+        int[] events = new int[2];
+        ad.registerAnimationCallback(new Animatable2.AnimationCallback() {
+            @Override
+            public void onAnimationStart(Drawable drawable) {
+                events[0]++;
+            }
+
+            @Override
+            public void onAnimationEnd(Drawable drawable) {
+                events[1]++;
+            }
+        });
+        ad.setBounds(0, 0, 16, 16);
+        Bitmap bm = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bm);
+        ad.draw(c);
+        int still = bm.getPixel(12, 12);
+        ad.setRepeatCount(0);
+        ad.start();
+        boolean running = ad.isRunning();
+        ad.draw(c);
+        int first = bm.getPixel(12, 12);
+        Thread.sleep(130);
+        ad.draw(c);
+        int second = bm.getPixel(12, 12);
+        Thread.sleep(130);
+        ad.draw(c);
+        int end = bm.getPixel(12, 12);
+        check("animated frames " + Integer.toHexString(still) + " " + Integer.toHexString(first)
+                + " " + Integer.toHexString(second) + " " + Integer.toHexString(end) + " events "
+                + events[0] + "/" + events[1], still == Color.RED && running
+                && first == Color.RED && second == Color.BLUE && end == Color.BLUE
+                && !ad.isRunning() && events[0] == 1 && events[1] == 1
+                && ad.getRepeatCount() == 0);
+        ad.start();
+        ad.draw(c);
+        check("animated restarts at frame 0", bm.getPixel(12, 12) == Color.RED && ad.isRunning());
+        ad.stop();
+        check("animated stop", !ad.isRunning() && events[1] == 2);
+        Bitmap still2 = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(gif)));
+        check("decodeBitmap of animated GIF", still2.getPixel(4, 4) == Color.RED);
+    }
+
+    /**
+     * ImageDecoder applies a JPEG's EXIF orientation (6: rotate 90 clockwise) and reports the
+     * oriented size; BitmapFactory, as on Android, does not.
+     */
+    static void exifOrientation() throws Exception {
+        BufferedImage img = new BufferedImage(16, 8, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < 8; y++) {
+            for (int x = 0; x < 16; x++) {
+                img.setRGB(x, y, x < 8 ? 0xff0000 : 0x0000ff);
+            }
+        }
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        ImageIO.write(img, "jpeg", bos);
+        byte[] jpeg = bos.toByteArray();
+        // APP1 Exif: little-endian TIFF, one IFD entry Orientation (0x0112, SHORT) = 6.
+        byte[] app1 = {(byte) 0xff, (byte) 0xe1, 0, 34, 'E', 'x', 'i', 'f', 0, 0,
+                'I', 'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0,
+                0, 0, 0, 0};
+        byte[] data = new byte[jpeg.length + app1.length];
+        data[0] = jpeg[0];
+        data[1] = jpeg[1];
+        System.arraycopy(app1, 0, data, 2, app1.length);
+        System.arraycopy(jpeg, 2, data, 2 + app1.length, jpeg.length - 2);
+        int[] size = new int[2];
+        Bitmap bm = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(data)),
+                (decoder, info, src) -> {
+                    size[0] = info.getSize().getWidth();
+                    size[1] = info.getSize().getHeight();
+                });
+        int top = bm.getPixel(4, 2);
+        int bottom = bm.getPixel(4, 13);
+        check("EXIF rotated " + size[0] + "x" + size[1] + " " + bm.getWidth() + "x"
+                + bm.getHeight() + " " + Integer.toHexString(top) + " "
+                + Integer.toHexString(bottom), size[0] == 8 && size[1] == 16
+                && bm.getWidth() == 8 && bm.getHeight() == 16 && Color.red(top) > 200
+                && Color.blue(top) < 60 && Color.blue(bottom) > 200 && Color.red(bottom) < 60);
+        ImageDecoder.Source half = ImageDecoder.createSource(ByteBuffer.wrap(data));
+        Bitmap scaled = ImageDecoder.decodeBitmap(half,
+                (decoder, info, src) -> decoder.setTargetSize(4, 8));
+        check("EXIF rotated and scaled", scaled.getWidth() == 4 && scaled.getHeight() == 8
+                && Color.red(scaled.getPixel(2, 1)) > 200 && Color.blue(scaled.getPixel(2, 6)) > 200);
+        Bitmap raw = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length);
+        check("BitmapFactory ignores EXIF", raw.getWidth() == 16 && raw.getHeight() == 8);
     }
 
     /** An 8x8 two-frame GIF: red then blue, 100 ms each. */

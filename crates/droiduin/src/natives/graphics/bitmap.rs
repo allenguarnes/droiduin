@@ -100,7 +100,8 @@ impl NativeBitmap {
         true
     }
 
-    fn mutate<R>(&self, f: impl FnOnce(&Bitmap) -> R) -> R {
+    /// Runs `f` on the pixels as a mutation: replay's cached image is dropped.
+    pub(super) fn mutate<R>(&self, f: impl FnOnce(&Bitmap) -> R) -> R {
         let mut p = self.lock();
         p.image = None;
         let r = f(&p.bitmap);
@@ -148,11 +149,13 @@ pub(crate) struct Decoded {
     pub width: i32,
     pub height: i32,
     pub opaque: bool,
+    /// EXIF orientation (`SkEncodedOrigin`, 1 = as stored); `ImageDecoder` applies it.
+    pub origin: i32,
     pub bitmap: Option<Arc<NativeBitmap>>,
 }
 
 impl Decoded {
-    /// Writes `[width, height, opaque, chunk length]` into Java's `outInfo`.
+    /// Writes `[width, height, opaque, chunk length, origin]` into Java's `outInfo`.
     fn write_info(&self, env: &mut JNIEnv, out: &JIntArray) {
         let chunk = self
             .bitmap
@@ -162,7 +165,13 @@ impl Decoded {
         let _ = env.set_int_array_region(
             out,
             0,
-            &[self.width, self.height, jint::from(self.opaque), chunk],
+            &[
+                self.width,
+                self.height,
+                jint::from(self.opaque),
+                chunk,
+                self.origin,
+            ],
         );
     }
 
@@ -210,6 +219,7 @@ pub(crate) fn decode(
         width: scaled.width,
         height: scaled.height,
         opaque,
+        origin: codec.origin() as i32,
         bitmap: None,
     };
     if bounds_only {
@@ -310,6 +320,7 @@ pub(crate) fn decode_shared(
             width,
             height,
             opaque,
+            origin: 1,
             bitmap: Some(b),
         });
     }

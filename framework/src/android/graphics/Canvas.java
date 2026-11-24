@@ -1259,8 +1259,37 @@ public class Canvas {
         path.addRoundRect(p2, p3, Path.Direction.CCW);
         drawPath(path, p4);
     }
-    public void drawGlyphs(int[] p0, int p1, float[] p2, int p3, int p4, android.graphics.fonts.Font p5, android.graphics.Paint p6) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawGlyphs(int[],int,float[],int,int,android.graphics.fonts.Font,android.graphics.Paint)");
+    /**
+     * Draws glyphs of {@code font} at the paint's size, scale, skew and flags (the paint's
+     * typeface is not used), each at its (x, y) in {@code positions}.
+     */
+    public void drawGlyphs(int[] glyphIds, int glyphIdOffset, float[] positions,
+            int positionOffset, int glyphCount, android.graphics.fonts.Font font, Paint paint) {
+        java.util.Objects.requireNonNull(glyphIds, "glyph IDs must not be null.");
+        java.util.Objects.requireNonNull(positions, "positions must not be null.");
+        java.util.Objects.requireNonNull(font, "font must not be null.");
+        java.util.Objects.requireNonNull(paint, "paint must not be null.");
+        if (glyphCount < 0) {
+            throw new IllegalArgumentException("glyphCount must be non-negative.");
+        }
+        if ((glyphIdOffset | positionOffset) < 0 || glyphIdOffset + glyphCount > glyphIds.length
+                || positionOffset + 2L * glyphCount > positions.length) {
+            throw new IndexOutOfBoundsException();
+        }
+        synchronized (mLock) {
+            int s = slot(paint);
+            DisplayList dl = mList;
+            dl.op(Op.DRAW_GLYPHS, s, 8 + ((2 * glyphCount + 3) & ~3) + 8 * glyphCount);
+            dl.i(font.typeface().mId);
+            dl.i(glyphCount);
+            java.nio.ByteBuffer b = dl.buffer();
+            for (int i = glyphIdOffset, end = glyphIdOffset + glyphCount; i < end; i++) {
+                b.putShort((short) glyphIds[i]);
+            }
+            b.position(b.position() + ((2 * glyphCount) & 2));
+            dl.floats(positions, positionOffset, 2 * glyphCount);
+            drawn();
+        }
     }
     public void drawMesh(android.graphics.Mesh p0, android.graphics.BlendMode p1, android.graphics.Paint p2) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#drawMesh(android.graphics.Mesh,android.graphics.BlendMode,android.graphics.Paint)");
@@ -1452,8 +1481,18 @@ public class Canvas {
             p4.setTextAlign(align);
         }
     }
-    public void drawTextRun(android.graphics.text.MeasuredText p0, int p1, int p2, int p3, int p4, float p5, float p6, boolean p7, android.graphics.Paint p8) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawTextRun(android.graphics.text.MeasuredText,int,int,int,int,float,float,boolean,android.graphics.Paint)");
+    /** Draws {@code [start, end)} of the measured text as one directional run in {@code paint}. */
+    public void drawTextRun(android.graphics.text.MeasuredText text, int start, int end,
+            int contextStart, int contextEnd, float x, float y, boolean isRtl, Paint paint) {
+        java.util.Objects.requireNonNull(text, "text must not be null");
+        java.util.Objects.requireNonNull(paint, "paint must not be null");
+        if ((start | end | contextStart | contextEnd | start - contextStart | end - start
+                | contextEnd - end) < 0) {
+            throw new IndexOutOfBoundsException();
+        }
+        char[] chars = text.chars();
+        drawTextRun(chars, start, end - start, contextStart, contextEnd - contextStart, x, y,
+                isRtl, paint);
     }
     /**
      * {@code p1} is the float count (two per vertex), as AOSP. Like hwui, texture coordinates
