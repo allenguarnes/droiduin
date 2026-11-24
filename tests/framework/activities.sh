@@ -15,8 +15,11 @@
 # the window callback and the desktop no-ops (lock screen, backup, legacy media buttons);
 # then Main finishes and starts Second at once, and Second still starts (a trampoline).
 # Then a live phase in a headless cage (wl-inject): a click on Main starts Second in the same
-# window (its color replaces Main's), Escape goes back to Main (its color again), and Escape
-# on Main ends the app.
+# window (its color replaces Main's); a click on Second starts Translucent (a
+# Theme.Translucent.NoTitleBar square), which leaves Second drawn around it and only paused;
+# clicks on the square make it opaque (Second stops) and translucent again (Second restarts);
+# Escape twice goes back through Second to Main (its color again), and Escape on Main ends the
+# app. The live lifecycle log must show Android's order.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test; no sound out.
@@ -235,6 +238,21 @@ click 200 200
 wait-log "^D/Acts: Main.onStop$"
 wait 500
 expect-pixel 200 200 #c03030 8
+click 200 200
+wait-log "^D/Acts: Translucent.onResume$"
+wait 500
+expect-pixel 50 50 #30c060 8
+expect-pixel 200 200 #c03030 8
+click 50 50
+wait-log "^D/Acts: Second.onStop$"
+click 50 50
+wait-log "^D/Acts: Second.onRestart$"
+wait 500
+expect-pixel 200 200 #c03030 8
+key Escape
+wait-log "^D/Acts: Translucent.onDestroy$"
+wait 500
+expect-pixel 200 200 #c03030 8
 key Escape
 wait-log "^D/Acts: Second.onDestroy$"
 wait 500
@@ -255,4 +273,44 @@ if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$live/app.lo
     grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$live/app.log" >&2
     exit 1
 fi
-echo "ok: activities ($(echo "$got" | wc -l) steps; up $(echo "$got_up" | wc -l) steps; misc $(echo "$got_misc" | wc -l) steps; live: one window, click, Escape twice)"
+got_live=$(grep '^D/Acts: ' "$live/app.log" | sed 's/^D\/Acts: //' | grep -v '^resources ' || true)
+want='Main.onCreate root=true caller=null cmp=.MainActivity extra=null
+process started
+Main.onStart
+Main.onResume
+Main.onPause
+Second.onCreate root=false caller=null cmp=.SecondActivity extra=live
+Second.onStart
+Second.onResume
+Main.onStop
+Second.onPause
+Translucent.onCreate root=false caller=null cmp=.TranslucentActivity extra=live
+Translucent.onStart
+Translucent.onResume
+Translucent.setTranslucent false true
+Second.onStop
+Translucent.setTranslucent true true
+Second.onRestart
+Second.onStart
+Translucent.onPause
+Second.onResume
+Translucent.onStop
+Translucent.onDestroy
+Second.onPause
+Main.onRestart
+Main.onStart
+Main.onResume
+Second.onStop
+Second.onDestroy
+Main.onPause
+process stopped
+Main.onStop
+Main.onDestroy'
+if [ "$got_live" != "$want" ]; then
+    echo "FAIL: live phase log differs" >&2
+    printf '%s\n' "$want" > "$live/want.txt"
+    printf '%s\n' "$got_live" > "$live/got.txt"
+    diff -u "$live/want.txt" "$live/got.txt" >&2 || true
+    exit 1
+fi
+echo "ok: activities ($(echo "$got" | wc -l) steps; up $(echo "$got_up" | wc -l) steps; misc $(echo "$got_misc" | wc -l) steps; live: one window, translucent over Second, Escape three times)"

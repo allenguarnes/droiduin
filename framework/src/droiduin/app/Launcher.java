@@ -76,6 +76,8 @@ public final class Launcher {
     private int mState = STATE_NEW;
     /** {@code recreate()} or a configuration change while not resumed: relaunch on resume. */
     private boolean mRelaunchOnResume;
+    /** {@code Activity.setTranslucent}'s choice, else null for the theme's. */
+    Boolean mTranslucent;
     /** Delivered just before the Activity next resumes: new intents, then results. */
     private final java.util.ArrayList<Intent> mNewIntents = new java.util.ArrayList<>();
     private final java.util.ArrayList<Result> mResults = new java.util.ArrayList<>();
@@ -149,6 +151,35 @@ public final class Launcher {
                 || (mIntent.getFlags() & Intent.FLAG_ACTIVITY_NO_HISTORY) != 0;
     }
 
+    /**
+     * Whether the Activity below shows through this one's window (AOSP
+     * {@code isTranslucentOrFloating}: a {@code windowIsTranslucent} or {@code windowIsFloating}
+     * theme, or {@code setTranslucent}). False until it is created.
+     */
+    boolean isTranslucent() {
+        if (mActivity == null || mState == STATE_DESTROYED) {
+            return false;
+        }
+        if (mTranslucent != null) {
+            return mTranslucent;
+        }
+        android.content.res.TypedArray a = mActivity.getTheme().obtainStyledAttributes(
+                new int[] {android.R.attr.windowIsTranslucent, android.R.attr.windowIsFloating});
+        boolean translucent = a.getBoolean(0, false) || a.getBoolean(1, false);
+        a.recycle();
+        return translucent;
+    }
+
+    /** The root the Activity's window is drawn in, or null while it has none. */
+    droiduin.view.ViewRoot root() {
+        if (mActivity == null) {
+            return null;
+        }
+        android.view.View decor = mActivity.getWindow().peekDecorView();
+        return decor != null && decor.getParent() instanceof droiduin.view.ViewRoot root
+                ? root : null;
+    }
+
     /** Queues an intent for {@code onNewIntent} before the Activity next resumes. */
     void addNewIntent(Intent intent) {
         mNewIntents.add(intent);
@@ -172,6 +203,17 @@ public final class Launcher {
         if (mState == STATE_PAUSED) {
             mAccess.performStop(mActivity);
             mState = STATE_STOPPED;
+        }
+    }
+
+    /**
+     * {@code onRestart}/{@code onStart}, if stopped: the Activity is visible again, paused,
+     * under a translucent one.
+     */
+    void restart() {
+        if (mState == STATE_STOPPED) {
+            mAccess.performRestart(mActivity);
+            mState = STATE_PAUSED;
         }
     }
 
@@ -251,6 +293,7 @@ public final class Launcher {
         android.view.View decor = mActivity.getWindow().peekDecorView();
         if (decor != null && decor.getParent() instanceof droiduin.view.ViewRoot root) {
             mWindow.attach(root, mTask.closeRequest());
+            mTask.restack();
             return;
         }
         if (mActivity.isFinishing()) {
@@ -265,6 +308,7 @@ public final class Launcher {
                         if (mActivity == activity && mWindow != null
                                 && v.getParent() instanceof droiduin.view.ViewRoot root) {
                             mWindow.attach(root, mTask.closeRequest());
+                            mTask.restack();
                         }
                     }
 

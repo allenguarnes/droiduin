@@ -24,6 +24,11 @@ public abstract class LoggingActivity extends Activity {
     /** The color filling this Activity's window in the live phase. */
     abstract int color();
 
+    /** The Activity a click on this one starts in the live phase. */
+    Class<?> clickTarget() {
+        return SecondActivity.class;
+    }
+
     void log(String step) {
         Log.d(ActivitiesApp.TAG, getClass().getSimpleName().replace("Activity", "") + "."
                 + step);
@@ -64,7 +69,7 @@ public abstract class LoggingActivity extends Activity {
             content.setOnClickListener(new android.view.View.OnClickListener() {
                 @Override
                 public void onClick(android.view.View v) {
-                    startActivity(new Intent(LoggingActivity.this, SecondActivity.class)
+                    startActivity(new Intent(LoggingActivity.this, clickTarget())
                             .putExtra("q", "live"));
                 }
             });

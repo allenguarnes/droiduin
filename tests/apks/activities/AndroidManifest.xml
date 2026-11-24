@@ -9,6 +9,8 @@
             </intent-filter>
         </activity>
         <activity android:name=".SecondActivity" />
+        <activity android:name=".TranslucentActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name=".MiscActivity" android:screenOrientation="landscape" />
         <activity android:name=".UpParentActivity" android:parentActivityName=".MainActivity" />
         <activity android:name=".UpChildActivity"

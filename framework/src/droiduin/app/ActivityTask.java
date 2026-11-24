@@ -35,6 +35,11 @@ import java.util.List;
  * {@code FLAG_ACTIVITY_NEW_TASK} stays in this task; with {@code FLAG_ACTIVITY_CLEAR_TASK} it
  * finishes every other Activity first; {@code noHistory} Activities finish once covered.
  *
+ * <p>Translucent Activities ({@link Launcher#isTranslucent}) leave the one below visible, as on
+ * Android: it is only paused, not stopped (a stopped one is restarted when a translucent one
+ * comes back on top of it), and its window root is drawn under theirs
+ * ({@link droiduin.view.ViewRoot#setUnderlay}). Input goes to the top Activity only.
+ *
  * <p>The task has one window ({@link droiduin.display.Window}): the resumed Activity's decor
  * is swapped into it, so starting an Activity opens no new toplevel, but asks the compositor
  * to focus the window if it lacks focus. Closing the window finishes the whole task.
@@ -297,6 +302,27 @@ public final class ActivityTask {
         return true;
     }
 
+    /**
+     * {@code Activity.setTranslucent}: {@code activity} lets the one below show, or no longer
+     * does; applied from the loop.
+     */
+    public static void setTranslucent(final Activity activity, final boolean translucent) {
+        final ActivityTask task = sCurrent;
+        if (task == null) {
+            return;
+        }
+        task.mMain.post(new Runnable() {
+            @Override
+            public void run() {
+                int i = task.indexOf(activity);
+                if (i >= 0) {
+                    task.mStack.get(i).mTranslucent = translucent;
+                    task.updateVisibility(null);
+                }
+            }
+        });
+    }
+
     /** The task's affinity: its root Activity's, or null without one. */
     public static String taskAffinity() {
         final ActivityTask task = sCurrent;
@@ -459,6 +485,7 @@ public final class ActivityTask {
                         existing.pause();
                     }
                     existing.resume();
+                    updateVisibility(removed);
                     destroy(removed);
                     return;
                 }
@@ -483,13 +510,8 @@ public final class ActivityTask {
         Launcher record = template.create(info, intent, resultTo, requestCode);
         mStack.add(record);
         record.launchOrThrow();
-        if (record.isResumed() && prev != null && mStack.contains(prev)) {
-            if (prev.isNoHistory()) {
-                remove(prev, false);
-                removed.add(prev);
-            } else {
-                prev.stop();
-            }
+        if (record.isResumed()) {
+            updateVisibility(removed);
         }
         destroy(removed);
     }
@@ -530,7 +552,9 @@ public final class ActivityTask {
             }
             newTop.resume();
         }
-        destroy(records);
+        ArrayList<Launcher> removed = new ArrayList<>(records);
+        updateVisibility(removed);
+        destroy(removed);
     }
 
     /** Takes {@code record} off the stack and queues its result for its caller. */
@@ -579,6 +603,61 @@ public final class ActivityTask {
             }
         });
         mMain.postDelayed(quit, END_DEADLINE_MS);
+    }
+
+    // ---- visibility ----
+
+    /**
+     * Index of the lowest visible record: the top, and every one below a translucent visible
+     * one.
+     */
+    private int lowestVisible() {
+        int i = mStack.size() - 1;
+        while (i > 0 && mStack.get(i).isTranslucent()) {
+            i--;
+        }
+        return i;
+    }
+
+    /**
+     * After the top changed: records under a translucent top are restarted if stopped (they
+     * stay paused); covered ones are stopped, or, {@code noHistory}, taken off the stack and
+     * added to {@code removed} (null: they are only stopped) for the caller to tear down.
+     * Then the window roots are restacked.
+     */
+    private void updateVisibility(List<Launcher> removed) {
+        int lowest = lowestVisible();
+        for (int i = mStack.size() - 2; i >= 0; i--) {
+            Launcher r = mStack.get(i);
+            if (i >= lowest) {
+                r.restart();
+            } else if (removed != null && r.isNoHistory() && r.isActive()) {
+                remove(r, false);
+                removed.add(r);
+            } else {
+                r.stop();
+            }
+        }
+        restack();
+    }
+
+    /**
+     * Draws each visible record's window root over the one below it: the lowest visible root
+     * on its own, each translucent one above with the previous as its underlay.
+     */
+    void restack() {
+        int lowest = lowestVisible();
+        droiduin.view.ViewRoot under = null;
+        for (int i = 0; i < mStack.size(); i++) {
+            droiduin.view.ViewRoot root = mStack.get(i).root();
+            if (root == null) {
+                continue;
+            }
+            root.setUnderlay(i > lowest ? under : null);
+            if (i >= lowest) {
+                under = root;
+            }
+        }
     }
 
     // ---- lookups ----

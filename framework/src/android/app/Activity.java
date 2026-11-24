@@ -1052,8 +1052,21 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mTitleColor = textColor;
         onTitleChanged(mTitle, textColor);
     }
-    public boolean setTranslucent(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setTranslucent(boolean)");
+    /**
+     * AOSP: makes a {@code windowIsTranslucent} Activity opaque (the one below stops) or
+     * translucent again (it shows and restarts); false, with no effect, for other themes and
+     * floating windows.
+     */
+    public boolean setTranslucent(boolean translucent) {
+        android.content.res.TypedArray a = getTheme().obtainStyledAttributes(new int[] {
+                android.R.attr.windowIsTranslucent, android.R.attr.windowIsFloating});
+        boolean convertible = a.getBoolean(0, false) && !a.getBoolean(1, false);
+        a.recycle();
+        if (!convertible) {
+            return false;
+        }
+        droiduin.app.ActivityTask.setTranslucent(this, translucent);
+        return true;
     }
     /** No-op: an app does not wake the desktop's screen. */
     public void setTurnScreenOn(boolean p0) {
