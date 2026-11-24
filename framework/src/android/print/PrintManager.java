@@ -26,7 +26,11 @@ public final class PrintManager {
     /** Whether the desktop prints for apps ({@code FEATURE_PRINTING}), asked once per run. */
     @droiduin.Internal
     public static boolean available() {
-        return PrintSpooler.nAvailable();
+        try {
+            return PrintSpooler.nAvailable();
+        } catch (UnsatisfiedLinkError e) {
+            return false; // no Droiduin natives (unit tests): no desktop to print through
+        }
     }
 
     public java.util.List<android.print.PrintJob> getPrintJobs() {
