@@ -43,6 +43,8 @@ public class TextTest {
         roboto();
         shaping();
         layouts();
+        dynamicLayout();
+        reverse();
         fallbackSpacing();
         ellipsize();
         precomputed();
@@ -225,6 +227,43 @@ public class TextTest {
         android.text.SpannableString s = new android.text.SpannableString(text);
         s.setSpan(new android.text.style.ForegroundColorSpan(0xffff0000), 0, 2, 0);
         return s;
+    }
+
+    /** DynamicLayout lays its Spannable out again after edits and UpdateLayout span changes. */
+    static void dynamicLayout() {
+        TextPaint p = textPaint();
+        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder("aaa");
+        int w = (int) Math.ceil(p.measureText("aaa bbb")) + 1;
+        android.text.DynamicLayout l = android.text.DynamicLayout.Builder.obtain(sb, p, w)
+                .setIncludePad(false).build();
+        check("dynamic: 1 line", l.getLineCount() == 1 && l.getLineEnd(0) == 3);
+        sb.append(" bbb ccc");
+        check("dynamic: reflows after append " + l.getLineCount(), l.getLineCount() == 2
+                && l.getLineStart(1) == 8 && l.getText() == sb);
+        StaticLayout s = StaticLayout.Builder.obtain(sb, 0, sb.length(), p, w)
+                .setIncludePad(false).build();
+        check("dynamic: matches static", l.getHeight() == s.getHeight()
+                && l.getLineWidth(0) == s.getLineWidth(0));
+        sb.delete(3, sb.length());
+        check("dynamic: reflows after delete", l.getLineCount() == 1 && l.getLineEnd(0) == 3);
+        int h = l.getHeight();
+        sb.setSpan(new RelativeSizeSpan(2f), 0, 3, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        check("dynamic: reflows for a metric span", l.getHeight() > h);
+    }
+
+    /** TextUtils.getReverse mirrors and reverses; AndroidCharacter mirrors from Unicode data. */
+    @SuppressWarnings("deprecation")
+    static void reverse() {
+        CharSequence r = TextUtils.getReverse("x(a<b]", 1, 6);
+        check("getReverse " + r, r.length() == 5 && r.toString().equals("[b>a)")
+                && r.charAt(0) == '[');
+        check("getMirror", android.text.AndroidCharacter.getMirror('\u2264') == '\u2265'
+                && android.text.AndroidCharacter.getMirror('a') == 'a'
+                && android.text.AndroidCharacter.getMirror('\u00BB') == '\u00AB');
+        byte[] dirs = new byte[3];
+        android.text.AndroidCharacter.getDirectionalities("a\u05D0".toCharArray(), dirs, 2);
+        check("getDirectionalities", dirs[0] == Character.DIRECTIONALITY_LEFT_TO_RIGHT
+                && dirs[1] == Character.DIRECTIONALITY_RIGHT_TO_LEFT);
     }
 
     static void layouts() {
