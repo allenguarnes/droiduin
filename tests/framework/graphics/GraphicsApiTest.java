@@ -48,7 +48,9 @@ import javax.imageio.stream.ImageOutputStream;
  * Graphics API beyond the core canvas, checked on bitmap canvases (pixels) and values: path
  * regions, the extra Canvas draws (vertices, bitmap mesh, region, double round rect, positioned
  * text, int[] bitmaps, shader clips), Paint text and fill paths, Bitmap pixels, configs, color
- * spaces and parceling, the 3D Camera, Movie, PdfDocument, ColorStateListDrawable, Gainmap,
+ * spaces and parceling, the 3D Camera, Movie, glyph-level text (TextRunShaper, drawGlyphs,
+ * MeasuredText), AnimatedImageDrawable, ImageDecoder EXIF orientation, PdfDocument,
+ * ColorStateListDrawable, Gainmap,
  * LightingColorFilter and HardwareBuffer's unsupported-device answers.
  */
 public class GraphicsApiTest {

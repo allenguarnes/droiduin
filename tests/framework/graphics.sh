@@ -4,7 +4,9 @@
 # renders a PNG through droiduin.graphics.Debug, probes pixels, checks text
 # measurement, and prints record/replay/measure timings. GraphicsApiTest.java then checks the
 # API around the core canvas (regions, extra draws, text and fill paths, bitmap pixels and
-# configs, Camera, Movie, PdfDocument, ColorStateListDrawable) on bitmap canvases.
+# configs, Camera, Movie, glyph-level text (TextRunShaper, drawGlyphs, MeasuredText),
+# AnimatedImageDrawable frames, ImageDecoder EXIF orientation, PdfDocument,
+# ColorStateListDrawable) on bitmap canvases.
 set -eu
 cd "$(dirname "$0")/../.."
 fw=target/framework
