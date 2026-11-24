@@ -210,13 +210,17 @@ impl Thread {
             .register()
             .map_err(|e| e.to_string())?;
         let format = format_pod(layout, size, fps)?;
-        let pod = Pod::from_bytes(&format).ok_or("bad format pod")?;
+        let buffers = buffers_pod()?;
+        let mut pods = [
+            Pod::from_bytes(&format).ok_or("bad format pod")?,
+            Pod::from_bytes(&buffers).ok_or("bad buffers pod")?,
+        ];
         stream
             .connect(
                 spa::utils::Direction::Input,
                 None,
                 pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
-                &mut [pod],
+                &mut pods,
             )
             .map_err(|e| e.to_string())?;
         Ok(Entry {
@@ -578,6 +582,35 @@ fn format_pod(layout: Layout, (w, h): (u32, u32), fps: u32) -> Result<Vec<u8>, S
             ),
         ],
     };
+    serialize(object)
+}
+
+/// The `Buffers` param the stream offers: the memory types it can map. Without one, a camera
+/// that allocates its own buffers (v4l2) hands out pointers into the PipeWire server's memory,
+/// which a client in another process cannot use (the link fails with EINVAL); naming DmaBuf
+/// and MemFd makes it export them as file descriptors instead.
+fn buffers_pod() -> Result<Vec<u8>, String> {
+    let types = (1 << spa::sys::SPA_DATA_DmaBuf)
+        | (1 << spa::sys::SPA_DATA_MemFd)
+        | (1 << spa::sys::SPA_DATA_MemPtr);
+    serialize(Object {
+        type_: spa::sys::SPA_TYPE_OBJECT_ParamBuffers,
+        id: ParamType::Buffers.as_raw(),
+        properties: vec![Property {
+            key: spa::sys::SPA_PARAM_BUFFERS_dataType,
+            flags: PropertyFlags::empty(),
+            value: Value::Choice(ChoiceValue::Int(Choice(
+                ChoiceFlags::empty(),
+                ChoiceEnum::Flags {
+                    default: types,
+                    flags: Vec::new(),
+                },
+            ))),
+        }],
+    })
+}
+
+fn serialize(object: Object) -> Result<Vec<u8>, String> {
     PodSerializer::serialize(io::Cursor::new(Vec::new()), &Value::Object(object))
         .map(|(cursor, _)| cursor.into_inner())
         .map_err(|e| format!("{e:?}"))
