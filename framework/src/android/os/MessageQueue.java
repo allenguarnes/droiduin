@@ -171,6 +171,11 @@ public final class MessageQueue {
         }
     }
 
+    /** The pre-API 23 name of {@link #isPolling}, which apps still look up by reflection. */
+    private boolean isIdling() {
+        return isPolling();
+    }
+
     private boolean isPollingLocked() {
         // If the loop is quitting then it must not be idling.
         // We can assume mPtr != 0 when mQuitting is false.

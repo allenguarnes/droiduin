@@ -101,6 +101,8 @@ public final class ManifestInfo {
         }
         info.dataDir = info.deviceProtectedDataDir = dataDir.getPath();
         info.nativeLibraryDir = new File(dataDir, "lib").getPath();
+        // Installs extract the host ABI's libraries only.
+        info.primaryCpuAbi = android.os.Build.SUPPORTED_ABIS[0];
         info.enabled = true;
         info.uid = 10000; // ponytail: one app per process, no per-app uids yet
         info.flags = ApplicationInfo.FLAG_HAS_CODE | ApplicationInfo.FLAG_ALLOW_BACKUP

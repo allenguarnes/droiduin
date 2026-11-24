@@ -17,8 +17,11 @@ public class Resources {
     public static final int ID_NULL = 0;
 
     private final Object mLock = new Object();
-    /** AOSP's hidden field, which apps (Instagram) set by reflection; nothing reads it here. */
-    private ClassLoader mClassLoader = ClassLoader.getSystemClassLoader();
+    /**
+     * AOSP's hidden field: the loader of app drawable classes named in XML ({@link
+     * #getClassLoader}). Apps (Instagram) set it by reflection; null until then.
+     */
+    private ClassLoader mClassLoader;
     private final AssetManager mAssets;
     private final DisplayMetrics mMetrics = new DisplayMetrics();
     private final Configuration mConfiguration = new Configuration();
@@ -890,6 +893,15 @@ public class Resources {
     }
     @Deprecated public void updateConfiguration(android.content.res.Configuration p0, android.util.DisplayMetrics p1) {
         applyConfiguration(p0, p1);
+    }
+
+    /**
+     * AOSP's hidden accessor: the loader of app drawable classes named in drawable XML; null
+     * when the app hasn't set one (the app's own loader is used then).
+     */
+    @droiduin.Internal
+    public ClassLoader getClassLoader() {
+        return mClassLoader;
     }
 
     private void applyConfiguration(Configuration p0, android.util.DisplayMetrics p1) {
