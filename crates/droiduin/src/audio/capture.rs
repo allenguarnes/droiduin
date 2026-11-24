@@ -244,6 +244,9 @@ mod tests {
     use super::*;
     use crate::audio::stream::Encoding;
 
+    /// Held by tests that push live data: the mute flag is process-wide.
+    static PUSHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn capture(live: bool, rate: u32, buffer_frames: usize) -> Capture {
         let format = Format {
             encoding: Encoding::S16,
@@ -293,6 +296,7 @@ mod tests {
 
     #[test]
     fn live_capture_keeps_whole_frames_in_order_and_drops_on_overflow() {
+        let _pushing = PUSHING.lock().unwrap_or_else(|e| e.into_inner());
         let c = capture(true, 8000, 16);
         c.push(&[1; 8], 1);
         assert!(c.start(), "live needs the backend");
@@ -318,7 +322,23 @@ mod tests {
     }
 
     #[test]
+    fn a_muted_live_capture_keeps_its_frames_as_silence() {
+        let _pushing = PUSHING.lock().unwrap_or_else(|e| e.into_inner());
+        let c = capture(true, 8000, 64);
+        c.start();
+        set_muted(true);
+        c.push(&[7; 12], 1);
+        set_muted(false);
+        c.push(&[9; 4], 2);
+        let mut want = vec![0; 12];
+        want.extend([9; 4]);
+        assert_eq!(read_all(&c, 64, false), want);
+        assert_eq!(c.timestamp(), Some((4, 2)));
+    }
+
+    #[test]
     fn stop_and_release_wake_a_blocked_reader() {
+        let _pushing = PUSHING.lock().unwrap_or_else(|e| e.into_inner());
         for release in [false, true] {
             let c = Arc::new(capture(true, 8000, 1000));
             c.start();
