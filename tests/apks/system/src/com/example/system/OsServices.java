@@ -110,9 +110,25 @@ final class OsServices {
         parcel.setDataPosition(0);
         SharedMemory copy = SharedMemory.CREATOR.createFromParcel(parcel);
         shm.close();
+        extras(context);
         Log.d(MainActivity.TAG, "osServices shm size=" + copy.getSize() + " shared=" + seen
                 + " readOnly=" + readOnly + " copy=" + copy.mapReadOnly().getInt(0));
         copy.close();
+    }
+
+    /** {@code <extra>} tags of an XML resource into a Bundle (Resources.parseBundleExtras). */
+    static void extras(Context context) throws Exception {
+        android.content.res.Resources res = context.getResources();
+        android.content.res.XmlResourceParser parser = res.getXml(
+                res.getIdentifier("extras", "xml", context.getPackageName()));
+        while (parser.next() != org.xmlpull.v1.XmlPullParser.START_TAG) {
+            // to <extras>
+        }
+        Bundle b = new Bundle();
+        res.parseBundleExtras(parser, b);
+        Log.d(MainActivity.TAG, "osServices extras keys=" + new java.util.TreeSet<>(b.keySet())
+                + " s=" + b.getCharSequence("s") + " b=" + b.getBoolean("b") + " i=" + b.getInt("i")
+                + " f=" + b.getFloat("f"));
     }
 
     private static String read(ParcelFileDescriptor fd) throws java.io.IOException {

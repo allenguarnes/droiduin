@@ -42,7 +42,7 @@
 # /storage/emulated/0, /data/data) opened with java.io reaching the prefix, a device without
 # accounts (futures failing as with no authenticator), the role and grammatical inflection
 # services, the master sync switch, pipes and socket pairs (through a Parcel too), shared
-# memory (memfd mappings, narrowed protection, parceled), the default
+# memory (memfd mappings, narrowed protection, parceled), <extra> tags into a Bundle, the default
 # uncaught exception handler, setVisible(false) from onCreate undone after it as in AOSP
 # (the window added once resuming completes), then a framework
 # AsyncTaskLoader through the Activity's LoaderManager (loads off the main thread, delivers on
@@ -163,6 +163,7 @@ D/System: androidPaths external=true storage=sdcard primary=true data=true
 D/System: osServices accounts service=true userData=null added=false removed=false visibility=3 token=AuthenticatorException:bind failure callback=true features=null,null choose=android/.accounts.ChooseTypeAndAccountActivity
 D/System: osServices role=false,false grammar=0,2,0 masterSync=false adapters=0
 D/System: osServices fds pipe=hi parcelDup=true socket=yo
+D/System: osServices extras keys=[b, f, i, s] s=text b=true i=7 f=1.5
 D/System: osServices shm size=4096 shared=42 readOnly=EPERM copy=42
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true

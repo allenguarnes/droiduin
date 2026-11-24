@@ -883,7 +883,23 @@ public class Resources {
         }
     }
     public void parseBundleExtras(android.content.res.XmlResourceParser p0, android.os.Bundle p1) throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#parseBundleExtras(android.content.res.XmlResourceParser,android.os.Bundle)");
+        // AOSP: every <extra> child of the current tag, other children skipped.
+        int outerDepth = p0.getDepth();
+        int type;
+        while ((type = p0.next()) != org.xmlpull.v1.XmlPullParser.END_DOCUMENT
+                && (type != org.xmlpull.v1.XmlPullParser.END_TAG || p0.getDepth() > outerDepth)) {
+            if (type != org.xmlpull.v1.XmlPullParser.START_TAG) {
+                continue;
+            }
+            if (p0.getName().equals("extra")) {
+                parseBundleExtra("extra", p0, p1);
+            }
+            int depth = p0.getDepth();
+            while ((type = p0.next()) != org.xmlpull.v1.XmlPullParser.END_DOCUMENT
+                    && (type != org.xmlpull.v1.XmlPullParser.END_TAG || p0.getDepth() > depth)) {
+                // skip the tag's content
+            }
+        }
     }
     public static void registerResourcePaths(String p0, android.content.pm.ApplicationInfo p1) {
         throw new droiduin.NotImplemented("android.content.res.Resources#registerResourcePaths(java.lang.String,android.content.pm.ApplicationInfo)");
