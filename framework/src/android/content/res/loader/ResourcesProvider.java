@@ -18,9 +18,10 @@ package android.content.res.loader;
 
 /**
  * Resources a {@link ResourcesLoader} adds. Only {@code resources.arsc} tables are supported
- * ({@link #loadFromTable}, without an {@link AssetsProvider}): their simple values (colors,
- * dimensions, integers, booleans, references; not strings or bags) take precedence over the
- * APKs'. APKs, directories, splits, overlays and assets providers are not implemented.
+ * ({@link #loadFromTable}): their simple values (colors, dimensions, integers, booleans,
+ * references; not strings, files or bags) take precedence over the APKs', so an
+ * {@link AssetsProvider} is never asked for files. APKs, directories, splits and overlays are
+ * not implemented.
  */
 public class ResourcesProvider implements java.lang.AutoCloseable, java.io.Closeable {
     private final Object mLock = new Object();
@@ -69,9 +70,8 @@ public class ResourcesProvider implements java.lang.AutoCloseable, java.io.Close
         throw new droiduin.NotImplemented("android.content.res.loader.ResourcesProvider#loadFromSplit(android.content.Context,java.lang.String)");
     }
     public static android.content.res.loader.ResourcesProvider loadFromTable(android.os.ParcelFileDescriptor p0, android.content.res.loader.AssetsProvider p1) throws java.io.IOException {
-        if (p1 != null) {
-            throw new droiduin.NotImplemented("android.content.res.loader.ResourcesProvider#loadFromTable: an AssetsProvider");
-        }
+        // An AssetsProvider serves the files a table names (layouts, drawables, XML colors);
+        // only simple values are taken from the table, so it is never asked.
         // As AOSP: the whole file from its start, wherever the descriptor's offset is.
         java.nio.channels.FileChannel ch =
                 new java.io.FileInputStream(p0.getFileDescriptor()).getChannel();
