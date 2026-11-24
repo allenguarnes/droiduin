@@ -10,7 +10,7 @@
 //!
 //! What an app sees, by its camera answer:
 //! - Allow: one camera per PipeWire camera node of the remote, with the sizes and frame rates
-//!   the node offers in a raw format ([`capture`]);
+//!   the node offers, raw or MJPEG, whichever is faster per size ([`capture`]);
 //! - Allow privately: when the PC has a camera, one stand-in camera with the same API surface,
 //!   showing a plain placeholder picture at whatever size and rate the app asks
 //!   ([`placeholder`]), without opening the portal or the device;

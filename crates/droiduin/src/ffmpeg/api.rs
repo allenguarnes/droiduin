@@ -170,6 +170,8 @@ functions! {
 pub(crate) struct Ids {
     pub(crate) yuv420p: c_int,
     pub(crate) yuvj420p: c_int,
+    pub(crate) yuv422p: c_int,
+    pub(crate) yuvj422p: c_int,
     pub(crate) nv12: c_int,
     pub(crate) nv21: c_int,
     pub(crate) yuv420p10le: c_int,
@@ -237,6 +239,8 @@ fn load() -> Result<Api, String> {
             api.ids = Ids {
                 yuv420p: pix(c"yuv420p"),
                 yuvj420p: pix(c"yuvj420p"),
+                yuv422p: pix(c"yuv422p"),
+                yuvj422p: pix(c"yuvj422p"),
                 nv12: pix(c"nv12"),
                 nv21: pix(c"nv21"),
                 yuv420p10le: pix(c"yuv420p10le"),

@@ -1,11 +1,12 @@
-//! Pixel conversions of camera frames: what a webcam sends (I420, NV12, YUY2, UYVY, RGB)
-//! into a [`Frame`]'s I420, and a frame into what an output wants (NV21 for ImageReader and
+//! Pixel conversions of camera frames: what a webcam sends (I420, NV12, YUY2, UYVY, RGB, or
+//! MJPEG through FFmpeg's decoder) into a [`Frame`]'s I420, and a frame into what an output wants (NV21 for ImageReader and
 //! preview callbacks, BGRA for Surfaces and JPEG), center-cropped to the output's aspect and
 //! scaled (nearest pixel). One pass per output, no allocation.
 //!
 //! Colors are BT.601 limited range, as Android cameras produce.
 
 use super::Frame;
+use crate::ffmpeg::codec::{Decoder, Format, Received};
 
 /// A pixel layout a camera source delivers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,7 +17,23 @@ pub(crate) enum Layout {
     Uyvy,
     /// Packed 24-bit R, G, B.
     Rgb,
+    /// Motion JPEG: one JPEG per frame, full range ([`Frame::fill_jpeg`]). Last, so raw
+    /// layouts win ties.
+    Mjpeg,
 }
+
+/// Full-range (JPEG) values squeezed into `16..=16 + range`.
+const fn squeeze(range: u32) -> [u8; 256] {
+    let mut t = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = (16 + (i as u32 * range + 127) / 255) as u8;
+        i += 1;
+    }
+    t
+}
+static LUMA: [u8; 256] = squeeze(219);
+static CHROMA: [u8; 256] = squeeze(224);
 
 /// Size of an I420 frame.
 pub(crate) fn i420_len(w: usize, h: usize) -> usize {
@@ -58,6 +75,7 @@ impl Frame {
             Layout::I420 | Layout::Nv12 => w,
             Layout::Yuy2 | Layout::Uyvy => w * 2,
             Layout::Rgb => w * 3,
+            Layout::Mjpeg => return false,
         };
         let stride = if stride == 0 { row_bytes } else { stride };
         let needed = match layout {
@@ -131,6 +149,38 @@ impl Frame {
                     }
                 }
             }
+            Layout::Mjpeg => unreachable!(),
+        }
+        true
+    }
+
+    /// Fills the frame from one JPEG `src`, sized as it decodes, with `decoder` (a live
+    /// MJPEG one); false when the JPEG is damaged.
+    pub(crate) fn fill_jpeg(&mut self, decoder: &mut Decoder, src: &[u8]) -> bool {
+        if !matches!(decoder.queue(src, 0, 0), Ok(true)) {
+            return false;
+        }
+        loop {
+            match decoder.receive() {
+                Ok(Received::Format(_)) => {}
+                Ok(Received::Frame { .. }) => break,
+                _ => return false,
+            }
+        }
+        let Format::Video { width, height } = decoder.format() else {
+            decoder.release();
+            return false;
+        };
+        self.resize(width as u32, height as u32);
+        if decoder.copy(&mut self.data).is_err() {
+            return false;
+        }
+        let (y, rest) = self.data.split_at_mut((width * height) as usize);
+        for p in y {
+            *p = LUMA[usize::from(*p)];
+        }
+        for p in rest {
+            *p = CHROMA[usize::from(*p)];
         }
         true
     }
@@ -321,6 +371,36 @@ mod tests {
         let mut nv21 = [0u8; 2 * 2 * 3 / 2];
         f.to_nv21(&mut nv21, 2, 2);
         assert_eq!(nv21, [82, 41, 82, 41, 240, 90]);
+    }
+
+    #[test]
+    fn mjpeg_decodes_to_limited_range_i420() {
+        if !crate::ffmpeg::codec::decodes(c"mjpeg") {
+            eprintln!("skip: no FFmpeg mjpeg decoder");
+            return;
+        }
+        // 32x16, red left half, blue right half, 4:2:2 like a webcam. Regenerate with:
+        // ffmpeg -f lavfi -i "color=red:s=16x16[a];color=blue:s=16x16[b];[a][b]hstack"
+        //   -frames:v 1 -pix_fmt yuvj422p -q:v 1 red-blue-422.jpg
+        let jpeg = include_bytes!("../../tests/fixtures/red-blue-422.jpg");
+        let mut decoder = Decoder::live(c"mjpeg").unwrap();
+        let mut f = Frame::default();
+        for _ in 0..2 {
+            assert!(f.fill_jpeg(&mut decoder, jpeg));
+            assert_eq!((f.width, f.height), (32, 16));
+            let (y, u, v, cw) = f.planes();
+            // BT.601 limited range red (82, 90, 240) and blue (41, 240, 110).
+            let near = |got: u8, want: u8| got.abs_diff(want) <= 3;
+            for r in [0, 15] {
+                assert!(near(y[r * 32 + 2], 82) && near(y[r * 32 + 29], 41), "{y:?}");
+            }
+            for r in [0, 7] {
+                let (a, b) = (r * cw + 1, r * cw + 14);
+                assert!(near(u[a], 90) && near(v[a], 240), "{u:?} {v:?}");
+                assert!(near(u[b], 240) && near(v[b], 110), "{u:?} {v:?}");
+            }
+        }
+        assert!(!f.fill_jpeg(&mut decoder, b"not a jpeg"));
     }
 
     #[test]
