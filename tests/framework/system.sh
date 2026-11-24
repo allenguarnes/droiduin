@@ -45,7 +45,10 @@
 # accounts (futures failing as with no authenticator), the role and grammatical inflection
 # services, the master sync switch, pipes and socket pairs (through a Parcel too), shared
 # memory (memfd mappings, narrowed protection, parceled), <extra> tags into a Bundle, the default
-# uncaught exception handler, setVisible(false) from onCreate undone after it as in AOSP
+# uncaught exception handler, app core members (navigation sound constants, searchable meta-data
+# and default_searchable, a ResourcesLoader table from a memfd overriding a color, the
+# Activity's media controller, docking and accessibility event, package answers, a <fragment>
+# layout tag), setVisible(false) from onCreate undone after it as in AOSP
 # (the window added once resuming completes), then a framework
 # AsyncTaskLoader through the Activity's LoaderManager (loads off the main thread, delivers on
 # it; restart, destroy) and AsyncTask (pre-execute, progress and
@@ -171,6 +174,12 @@ D/System: osServices fds pipe=hi parcelDup=true socket=yo
 D/System: osServices extras keys=[b, f, i, s] s=text b=true i=7 f=1.5
 D/System: osServices appInfo category=Games description=null compare=0
 D/System: osServices shm size=4096 shared=42 readOnly=EPERM copy=42
+D/System: appCore sounds=3,4,2,7,6 bad=IllegalArgument
+D/System: appCore search hint=Find notes activity=.MainActivity input=1 ime=3 rewrite=true,false voice=true,true,false,3 suggest=com.example.system.suggest,null, ?,2,null parcel=true,com.example.system.suggest redirect=.MainActivity none=null
+D/System: appCore loader before=ff112233 added=ff445566 close=IllegalState emptied=ff112233 refilled=ff445566 removed=ff112233 providers=0
+D/System: appCore activity media=true dock=true,false a11y=true,com.example.system.MainActivity,com.example.system,[System]
+D/System: appCore packages target=35 suspended=false,NameNotFound archive=com.example.system autoRevoke=true
+D/System: appCore fragmentTag found=true inflated=true view=tagged tag=inflated same=true
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true
 D/System: loader 1 finished second@background onMain=true started=true

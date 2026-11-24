@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<searchable xmlns:android="http://schemas.android.com/apk/res/android"
+    android:label="@string/search_label"
+    android:hint="@string/search_hint"
+    android:inputType="text"
+    android:imeOptions="actionSearch"
+    android:searchMode="queryRewriteFromText"
+    android:voiceSearchMode="showVoiceSearchButton|launchRecognizer"
+    android:voiceMaxResults="3"
+    android:searchSuggestAuthority="com.example.system.suggest"
+    android:searchSuggestSelection=" ?"
+    android:searchSuggestThreshold="2">
+    <actionkey android:keycode="KEYCODE_CALL" android:queryActionMsg="call" />
+</searchable>

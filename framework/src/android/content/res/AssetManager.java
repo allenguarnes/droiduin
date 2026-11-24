@@ -31,6 +31,9 @@ public final class AssetManager implements java.lang.AutoCloseable {
      * change whether resources already in use would resolve differently.
      */
     private int mSeenNativeConfigs;
+    /** The ResourcesLoaders whose tables take precedence over the APKs ({@link #setLoaders}). */
+    private java.util.List<android.content.res.loader.ResourcesLoader> mLoaders =
+            java.util.List.of();
     /** Decoded global-pool strings, per cookie, filled on demand. */
     private final String[][] mStrings;
 
@@ -350,6 +353,33 @@ public final class AssetManager implements java.lang.AutoCloseable {
         }
     }
 
+    /** The loaders whose tables override the APKs' values (AOSP's hidden getLoaders). */
+    java.util.List<android.content.res.loader.ResourcesLoader> getLoaders() {
+        synchronized (mLock) {
+            return mLoaders;
+        }
+    }
+
+    /**
+     * Makes {@code loaders}' current provider tables override the APKs' values, later loaders
+     * and providers first; also called again when a loader's providers change.
+     */
+    void setLoaders(java.util.List<android.content.res.loader.ResourcesLoader> loaders) {
+        java.util.ArrayList<byte[]> tables = new java.util.ArrayList<>();
+        for (android.content.res.loader.ResourcesLoader loader : loaders) {
+            for (android.content.res.loader.ResourcesProvider p : loader.getProviders()) {
+                if (p.getTable() != null) {
+                    tables.add(p.getTable());
+                }
+            }
+        }
+        synchronized (mLock) {
+            nativeSetLoaderTables(handle(), tables.toArray(new byte[0][]));
+            mLoaders = java.util.List.copyOf(loaders);
+        }
+    }
+
+    private static native void nativeSetLoaderTables(long ptr, byte[][] tables);
     private static native byte[] nativeOpen(long ptr, int cookie, String path) throws IOException;
     private static native String nativeOpenFd(long ptr, int cookie, String path, long[] outRange)
             throws IOException;

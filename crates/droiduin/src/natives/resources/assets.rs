@@ -3,6 +3,11 @@
 //! caches every theme of that AssetManager shares, and file access to the APKs
 //! (`assets/` listing, entries opened as streams or as file ranges).
 //!
+//! `ResourcesLoader` tables (AOSP `ResourcesProvider.loadFromTable`) override the APKs' simple
+//! values: each table's entries for the current configuration, except strings (they would need
+//! the loader's string pool) and bags. Material Components' dynamic and harmonized colors are
+//! such tables.
+//!
 //! An opened APK is shared by every AssetManager of the process that opens
 //! the same file ([`Apk::shared`]): framework-res is parsed once per process,
 //! not once per AssetManager (an app has at least two: `Resources.getSystem()`
@@ -79,6 +84,11 @@ pub(crate) struct Tables {
     overrides: Option<Overrides>,
     /// The [`palette::generation`] `overrides` belongs to.
     overrides_generation: u64,
+    /// `resources.arsc` tables of the `ResourcesLoader`s, in precedence order (last wins).
+    loaders: Vec<Box<[u8]>>,
+    /// Their values under the current configuration, sorted by resource id:
+    /// `(resid, data type, data)`.
+    loader_values: Vec<(u32, u8, u32)>,
 }
 
 impl Assets {
@@ -105,6 +115,8 @@ impl Assets {
                 bags: Mutex::new(HashMap::new()),
                 overrides: None,
                 overrides_generation: 0,
+                loaders: Vec::new(),
+                loader_values: Vec::new(),
             }),
             apks,
         })
@@ -137,8 +149,23 @@ impl Assets {
             return;
         }
         t.table.set_config(config);
+        if !t.loaders.is_empty() {
+            // The tables parsed when set; they cannot fail now.
+            t.loader_values = loader_values(&t.loaders, config).unwrap_or_default();
+        }
         t.generation += 1;
         t.bags.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// Makes `tables` (whole `resources.arsc` files, lowest precedence first) the loader
+    /// tables; themes rebuild on their next use.
+    pub fn set_loader_tables(&self, tables: Vec<Box<[u8]>>) -> Result<(), String> {
+        let mut t = self.tables.write().unwrap_or_else(|e| e.into_inner());
+        t.loader_values = loader_values(&tables, t.table.config())?;
+        t.loaders = tables;
+        t.generation += 1;
+        t.bags.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
+        Ok(())
     }
 
     fn apk(&self, cookie: usize) -> Result<&Apk, String> {
@@ -393,9 +420,18 @@ impl Tables {
         self.generation
     }
 
-    /// The Material You color replacing framework-res color `resid`, if any.
-    pub fn color_override(&self, resid: u32) -> Option<u32> {
-        palette::lookup(self.overrides.as_deref()?, resid)
+    /// The value replacing resource `resid`, as `(data type, data)`: a loader table's, else
+    /// the Material You color replacing a framework-res color.
+    pub fn value_override(&self, resid: u32) -> Option<(u8, u32)> {
+        if let Ok(i) = self
+            .loader_values
+            .binary_search_by_key(&resid, |&(id, _, _)| id)
+        {
+            let (_, ty, data) = self.loader_values[i];
+            return Some((ty, data));
+        }
+        let argb = palette::lookup(self.overrides.as_deref()?, resid)?;
+        Some((apk::Value::TYPE_INT_COLOR_ARGB8, argb))
     }
 
     /// Style bag `id` with its parents merged, cached until the next
@@ -409,6 +445,37 @@ impl Tables {
         bags.insert(id, bag.clone());
         bag
     }
+}
+
+/// The simple non-string values of `tables` under `config`, a later table's value of an id
+/// replacing an earlier one's; sorted by id.
+fn loader_values(tables: &[Box<[u8]>], config: &Config) -> Result<Vec<(u32, u8, u32)>, String> {
+    let mut values = HashMap::new();
+    for arsc in tables {
+        let mut table =
+            ResourceTable::new(&[&arsc[..]]).map_err(|e| format!("loader table: {e}"))?;
+        table.set_config(config);
+        let packages: Vec<u8> = table.packages().map(|p| p.id).collect();
+        for pkg in packages {
+            for ty in table.types(pkg) {
+                let ty = ty.map_err(|e| format!("loader table: {e}"))?;
+                let base = (pkg as u32) << 24 | (ty.id as u32) << 16;
+                for e in 0..ty.entry_count {
+                    let Ok(Some(entry)) = table.entry(base | e) else {
+                        continue;
+                    };
+                    if let Some(v) = entry.value()
+                        && v.data_type != apk::Value::TYPE_STRING
+                    {
+                        values.insert(base | e, (v.data_type, v.data));
+                    }
+                }
+            }
+        }
+    }
+    let mut v: Vec<(u32, u8, u32)> = values.into_iter().map(|(id, (t, d))| (id, t, d)).collect();
+    v.sort_unstable_by_key(|&(id, _, _)| id);
+    Ok(v)
 }
 
 #[cfg(test)]

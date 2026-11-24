@@ -102,10 +102,10 @@ fn is_undefined(ty: u8, data: u32) -> bool {
 /// itself when `may_be_bag`, else as missing.
 pub(crate) fn get_resource(tables: &Tables, resid: u32, may_be_bag: bool) -> Option<Selected> {
     let t = tables.table();
-    if let Some(argb) = tables.color_override(resid) {
+    if let Some((ty, data)) = tables.value_override(resid) {
         return Some(Selected {
-            ty: Value::TYPE_INT_COLOR_ARGB8,
-            data: argb,
+            ty,
+            data,
             cookie: 0,
             flags: t.spec_flags(resid).unwrap_or(0),
             resid,

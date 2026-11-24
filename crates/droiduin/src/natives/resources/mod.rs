@@ -22,7 +22,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 
 use apk::{Config, PoolStr, ResourceTable};
-use jni::objects::{JClass, JIntArray, JLongArray, JObjectArray, JString};
+use jni::objects::{JByteArray, JClass, JIntArray, JLongArray, JObjectArray, JString};
 use jni::sys::{jboolean, jbyteArray, jint, jintArray, jlong, jobjectArray, jsize, jstring};
 use jni::{JNIEnv, NativeMethod};
 
@@ -81,6 +81,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "(JIILjava/lang/String;IIIIIIIIIIIIIIII)V",
                 set_configuration
             ),
+            m!("nativeSetLoaderTables", "(J[[B)V", set_loader_tables),
             m!("nativeGetResourceValue", "(JIZ[I)Z", get_resource_value),
             m!(
                 "nativeGetPooledString",
@@ -218,6 +219,28 @@ extern "system" fn destroy(_: JNIEnv, _: JClass, h: jlong) {
         // SAFETY: Java calls this once per handle from `create`; themes hold
         // their own references.
         drop(unsafe { Arc::from_raw(h as *const Assets) });
+    }
+}
+
+/// `ResourcesLoader` tables, lowest precedence first ([`Assets::set_loader_tables`]).
+extern "system" fn set_loader_tables(mut env: JNIEnv, _: JClass, h: jlong, tables: JObjectArray) {
+    let result = (|| -> Result<(), String> {
+        let n = env.get_array_length(&tables).map_err(|e| e.to_string())?;
+        let mut v = Vec::with_capacity(n as usize);
+        for i in 0..n {
+            let b = env
+                .get_object_array_element(&tables, i)
+                .map_err(|e| e.to_string())?;
+            let bytes = env
+                .convert_byte_array(JByteArray::from(b))
+                .map_err(|e| e.to_string())?;
+            v.push(bytes.into_boxed_slice());
+        }
+        // SAFETY: Java passes its live handle (see `assets`).
+        unsafe { assets(h) }.set_loader_tables(v)
+    })();
+    if let Err(e) = result {
+        throw(&mut env, "java/lang/IllegalArgumentException", &e);
     }
 }
 
