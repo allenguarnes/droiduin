@@ -718,12 +718,18 @@ public final class MediaCodecInfo {
             }
         }
 
-        /** What FFmpeg's decoder for {@code mime} handles, at the highest level we claim. */
+        /**
+         * What FFmpeg's decoder for {@code mime} handles, at the highest level we claim;
+         * xHE-AAC only with the system's FDK AAC decoder (FFmpeg's lacks USAC's speech mode).
+         */
         static CodecProfileLevel[] forType(String mime) {
             switch (mime) {
                 case "audio/mp4a-latm":
-                    return of(0, AACObjectLC, AACObjectHE, AACObjectHE_PS, AACObjectLD,
-                            AACObjectELD);
+                    return NativeCodec.nXheAac()
+                            ? of(0, AACObjectLC, AACObjectHE, AACObjectHE_PS, AACObjectLD,
+                                    AACObjectELD, AACObjectXHE)
+                            : of(0, AACObjectLC, AACObjectHE, AACObjectHE_PS, AACObjectLD,
+                                    AACObjectELD);
                 case "video/avc":
                     return of(AVCLevel52, AVCProfileConstrainedBaseline, AVCProfileBaseline,
                             AVCProfileMain, AVCProfileHigh, AVCProfileConstrainedHigh);

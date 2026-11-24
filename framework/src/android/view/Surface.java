@@ -98,6 +98,17 @@ public class Surface implements android.os.Parcelable {
         }
     }
 
+    /**
+     * A reference to the native surface ({@code Subsurface.retain}), 0 while invalid; the
+     * caller releases it. For producers drawing natively (MediaCodec output).
+     */
+    @Internal
+    public long retainNative() {
+        synchronized (mLock) {
+            return mNative != 0 ? Subsurface.retain(mNative) : 0;
+        }
+    }
+
     public void clearFrameRate() {
     }
     public int describeContents() {

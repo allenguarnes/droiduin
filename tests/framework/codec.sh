@@ -2,6 +2,9 @@
 # End-to-end MediaCodec test over the system FFmpeg with the codec test APK on the null sink:
 # MediaCodecList lists AAC and H.264 decoders; AAC (M4A and ADTS) and Opus/Ogg decode
 # through MediaExtractor + synchronous MediaCodec to the sine's sample count and RMS;
+# xHE-AAC (tests/apks/codec/speech.xhe, with USAC speech-mode frames FFmpeg lacks) decodes
+# whole and audible, listed as a profile only with the system FDK AAC decoder, and stop()
+# before configure is a no-op;
 # MediaExtractor seeks; H.264 decodes to frames of the right size with the right YUV planes,
 # drawn to a Surface; asynchronous callback mode matches the synchronous output; MediaPlayer
 # plays M4A to completion; MediaMetadataRetriever reads Opus, an H.264 file's size, duration
@@ -19,7 +22,8 @@
 # Fixtures are generated into target/ with the ffmpeg CLI. Skips when FFmpeg
 # (libavcodec.so.61-63 or the CLI) is missing. Timings (D/CodecPerf: µs per decoded frame,
 # encoded frames per second at 720p and 1080p from buffers and from a GL input Surface, per
-# hardware and software encoder) are printed, not compared.
+# hardware and software encoder; µs per frame decoding H.264/HEVC/VP9/AV1 at 720x1280 and
+# 1080x1920 without and with rendering to a SurfaceTexture) are printed, not compared.
 # The encoder probe runs once per prefix and machine configuration: the first run probes and
 # caches the result (data/system/media_codecs.toml), and a second run, which only lists the
 # encoders, reads the cache and lists the same ones. The first-query times of both are printed.
@@ -61,6 +65,22 @@ gen perf.m4a -f lavfi -i "aevalsrc=0.5*sin(440*2*PI*t)|0.3*sin(660*2*PI*t):s=441
     -c:a aac -b:a 128k
 gen perf720.mp4 -f lavfi -i testsrc2=s=1280x720:r=30:d=4 -c:v libx264 -pix_fmt yuv420p \
     -preset veryfast
+cp tests/apks/codec/speech.xhe "$fx/"
+# Portrait video as Instagram serves it, 2 s at 30 fps per codec and size (the encoders the
+# ffmpeg CLI lacks are skipped).
+optional() {
+    gen "$@" 2> /dev/null || rm -f "$fx/$1"
+}
+for size in 720x1280 1080x1920; do
+    src="testsrc2=s=$size:r=30:d=2"
+    gen "surf-avc-$size.mp4" -f lavfi -i "$src" -c:v libx264 -preset veryfast -pix_fmt yuv420p
+    optional "surf-hevc-$size.mp4" -f lavfi -i "$src" -c:v libx265 -preset ultrafast \
+        -x265-params log-level=error -pix_fmt yuv420p
+    optional "surf-vp9-$size.webm" -f lavfi -i "$src" -c:v libvpx-vp9 -deadline realtime \
+        -cpu-used 8 -b:v 3M -pix_fmt yuv420p
+    optional "surf-av1-$size.mp4" -f lavfi -i "$src" -c:v libsvtav1 -preset 12 \
+        -pix_fmt yuv420p
+done
 sh tests/apks/codec/build.sh "$fx" > /dev/null
 
 # A fresh prefix, so the translation is never a stale cached one.
@@ -142,12 +162,15 @@ LINES
     fi
 }
 if has aac; then aac_encoder=created; else aac_encoder=IllegalArgumentException; fi
+# xHE-AAC is a listed profile with the system FDK AAC decoder only.
+if /sbin/ldconfig -p | grep -q 'libfdk-aac\.so\.2 '; then xhe=true; else xhe=false; fi
 want=$(cat <<WANT
 D/Codec: list aac=c2.droiduin.aac.decoder avc=c2.droiduin.avc.decoder listed=true rate48k=true encoder=$aac_encoder
 D/Codec: caps widths=[2, 8192] heightsFor640=[2, 8192] rates=[0, 960] achievable=null aacBitrate=[8000, 510000] pp=true,true,false
 D/Codec: decode sine.m4a tracks=1 mime=audio/mp4a-latm csd0=5B rate=44100 ch=1 formats=1 sine=true eos=true
 D/Codec: decode sine.aac tracks=1 mime=audio/mp4a-latm csd0=2B rate=44100 ch=1 formats=1 sine=true eos=true
 D/Codec: decode sine.opus.ogg tracks=1 mime=audio/opus csd0=19B rate=48000 ch=1 formats=1 sine=true eos=true
+D/Codec: xhe listed=$xhe stopBeforeConfigure=ok units=22 frames=22 samples=true rate=44100 ch=1 formats=1 audible=true eos=true
 D/Codec: seek half=true sync=true start=0 samples>40=true end=-1
 D/Codec: video mime=video/avc csd=true,true size=320x240 frames=10 planes=ok,ok,ok stride=320/160 surfaceFrames>0=true
 D/Codec: async finished=true sameFrames=true formats=1 sine=true onHandler=true

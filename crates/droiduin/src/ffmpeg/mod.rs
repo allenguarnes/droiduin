@@ -8,6 +8,8 @@
 //! - `layout.rs`: the few struct fields we touch directly.
 //! - `codec.rs`: Android MIME types to decoders; frame output as PCM or I420.
 //! - `csd.rs`: codec-specific data and sample framing, Android's form vs FFmpeg's.
+//! - `fdk.rs`: the system's Fraunhofer FDK AAC decoder (also `dlopen`ed), for xHE-AAC, which
+//!   FFmpeg's AAC decoder only partly decodes.
 //! - `format.rs`: demuxing over our own I/O callbacks.
 //! - `audio.rs`: whole audio files to PCM for MediaPlayer.
 //! - `encoders.rs`: the encoders per Android type, probed once per machine configuration
@@ -22,6 +24,7 @@ mod csd;
 pub(crate) mod encode;
 pub(crate) mod encoder_cache;
 pub(crate) mod encoders;
+pub(crate) mod fdk;
 pub(crate) mod format;
 mod layout;
 pub(crate) mod mux;

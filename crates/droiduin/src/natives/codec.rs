@@ -13,9 +13,10 @@ use jni::{
     sys::{jboolean, jint, jlong, jobjectArray, jstring},
 };
 
-use super::audio::take_media;
+use super::{audio::take_media, surface::subsurface};
 use crate::ffmpeg::{
     codec::{self, Decoder, Format, Params, Received},
+    fdk,
     format::{Demuxer, Seek},
 };
 
@@ -38,6 +39,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         class,
         &[
             native("nCodecs", "()[Ljava/lang/String;", codecs as *mut c_void),
+            native("nXheAac", "()Z", xhe_aac as *mut c_void),
             native(
                 "nCreate",
                 "(Ljava/lang/String;IIZ[[B)J",
@@ -56,6 +58,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "nToArgb",
                 "(Ljava/nio/ByteBuffer;II[I)V",
                 to_argb as *mut c_void,
+            ),
+            native(
+                "nRender",
+                "(Ljava/nio/ByteBuffer;IIJ)Z",
+                render as *mut c_void,
             ),
             native("nExtractorOpen", "(J)J", extractor_open as *mut c_void),
             native("nTrackCount", "(J)I", track_count as *mut c_void),
@@ -106,6 +113,11 @@ pub(super) fn throw(env: &mut JNIEnv, class: &str, msg: &str) {
 extern "system" fn codecs(mut env: JNIEnv, _: JClass) -> jobjectArray {
     let list: Vec<&str> = codec::available().flat_map(|c| [c.short, c.mime]).collect();
     string_array(&mut env, &list)
+}
+
+/// Whether the AAC decoder takes xHE-AAC (the system has the FDK decoder).
+extern "system" fn xhe_aac(_: JNIEnv, _: JClass) -> jboolean {
+    (codec::available().any(|c| c.short == "aac") && fdk::available()).into()
 }
 
 /// A `String[]` of `list` (null on a JNI failure).
@@ -294,7 +306,7 @@ extern "system" fn free(_: JNIEnv, _: JClass, handle: jlong) {
     drop(unsafe { Box::from_raw(handle as *mut Decoder) });
 }
 
-/// An I420 direct buffer to ARGB pixels (for drawing a frame on a Surface).
+/// An I420 direct buffer to ARGB pixels (MediaMetadataRetriever's frames as Bitmaps).
 extern "system" fn to_argb(
     mut env: JNIEnv,
     _: JClass,
@@ -304,10 +316,10 @@ extern "system" fn to_argb(
     dst: JIntArray,
 ) {
     let (w, h) = (w.max(0) as usize, h.max(0) as usize);
-    let Ok(p) = env.get_direct_buffer_address(&src) else {
-        return;
-    };
-    let Ok(cap) = env.get_direct_buffer_capacity(&src) else {
+    let (Ok(p), Ok(cap)) = (
+        env.get_direct_buffer_address(&src),
+        env.get_direct_buffer_capacity(&src),
+    ) else {
         return;
     };
     if cap < codec::i420_size(w, h) {
@@ -322,7 +334,58 @@ extern "system" fn to_argb(
         return;
     };
     if px.len() >= w * h {
-        codec::i420_to_argb(src, w, h, &mut px);
+        // SAFETY: the ints viewed as bytes; BGRA bytes are 0xAARRGGBB little-endian ints.
+        let bytes =
+            unsafe { std::slice::from_raw_parts_mut(px.as_mut_ptr().cast::<u8>(), w * h * 4) };
+        codec::i420_to_bgra(src, w, h, bytes, w, h);
+    }
+}
+
+/// Draws an I420 frame from a direct buffer into the native surface `surface` (a reference
+/// the caller holds): a SurfaceTexture's at the frame's own size, as Android's codecs set
+/// their buffers' size, any other stretched to its buffer size. One pass, straight into the
+/// surface's buffer. Whether the frame was stored or shown.
+extern "system" fn render(
+    env: JNIEnv,
+    _: JClass,
+    src: JByteBuffer,
+    w: jint,
+    h: jint,
+    surface: jlong,
+) -> jboolean {
+    let (w, h) = (w.max(0) as usize, h.max(0) as usize);
+    let (Ok(p), Ok(cap)) = (
+        env.get_direct_buffer_address(&src),
+        env.get_direct_buffer_capacity(&src),
+    ) else {
+        return 0;
+    };
+    let Some(sub) = subsurface(surface) else {
+        return 0;
+    };
+    if w == 0 || h == 0 || cap < codec::i420_size(w, h) {
+        return 0;
+    }
+    // SAFETY: a codec output buffer of at least one I420 frame, not written while rendered.
+    let src = unsafe { std::slice::from_raw_parts(p, cap) };
+    if sub.is_texture() {
+        let mut stored = false;
+        sub.store_frame(w as i32, h as i32, |dst| {
+            codec::i420_to_bgra(src, w, h, dst, w, h);
+            stored = true;
+            true
+        });
+        return stored.into();
+    }
+    let posted = sub.post_pixels(|dst, (dw, dh)| {
+        codec::i420_to_bgra(src, w, h, dst, dw as usize, dh as usize);
+    });
+    match posted {
+        Ok(shown) => shown.into(),
+        Err(e) => {
+            eprintln!("W/droiduin: MediaCodec: surface post: {e}");
+            0
+        }
     }
 }
 

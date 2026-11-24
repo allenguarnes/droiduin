@@ -276,6 +276,8 @@ pub(crate) const EAGAIN: c_int = -libc::EAGAIN;
 pub(crate) const EOF: c_int = -0x2046_4F45;
 /// `AVERROR_INVALIDDATA`.
 pub(crate) const INVALIDDATA: c_int = -0x4144_4E49;
+/// `AVERROR_PATCHWELCOME`: the stream uses a feature this FFmpeg doesn't implement.
+pub(crate) const PATCHWELCOME: c_int = -0x4557_4150;
 /// `AV_NOPTS_VALUE`.
 pub(crate) const NOPTS: i64 = i64::MIN;
 /// `AV_INPUT_BUFFER_PADDING_SIZE`.
