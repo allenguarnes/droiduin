@@ -119,6 +119,19 @@ final class TextXmlPullParser implements XmlPullParser {
         reset(in, null);
     }
 
+    /**
+     * The charset named {@code name}, also when it is spelled with underscores: apps pass
+     * {@code android.util.Xml.Encoding.UTF_8.name()} ("UTF_8"), which Android's ICU charsets
+     * accept and the JDK's do not.
+     */
+    private static Charset charset(String name) {
+        try {
+            return Charset.forName(name);
+        } catch (IllegalArgumentException e) {
+            return Charset.forName(name.replace('_', '-'));
+        }
+    }
+
     @Override
     public void setInput(InputStream in, String encoding) throws XmlPullParserException {
         if (in == null) {
@@ -131,7 +144,7 @@ final class TextXmlPullParser implements XmlPullParser {
                 }
                 encoding = detectEncoding(in);
             }
-            reset(new InputStreamReader(in, Charset.forName(encoding)), encoding);
+            reset(new InputStreamReader(in, charset(encoding)), encoding);
         } catch (IOException | IllegalArgumentException e) {
             throw new XmlPullParserException("cannot read with encoding " + encoding + ": " + e,
                     this, e);
