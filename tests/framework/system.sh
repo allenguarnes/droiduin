@@ -2,7 +2,8 @@
 # End-to-end runtime and system-service test: builds the system test APK, runs it with
 # `droiduin run` in a fresh prefix, and checks its log: process name, HandlerThread, override
 # configurations, stored window transitions, JobScheduler bookkeeping (schedule, namespaces,
-# pending, cancel), the inert Wi-Fi service, dynamic shortcuts (ShortcutManager), the user
+# pending, cancel), the inert Wi-Fi service, the always-off Bluetooth adapter (enable request
+# declined, nearby-devices permissions granted), dynamic shortcuts (ShortcutManager), the user
 # (UserHandle, UserManager, calling/creator handles), the inert audio and widget services, the
 # inert telephony, subscription and telecom services, the inert device policy service,
 # TaskDescription, a TextView editor action, the input method service (no input method), input devices (per-device fling limits) and the input service, the Activity title from its label, LruCache, AtomicFile (commit, fail, legacy backup),
@@ -65,6 +66,7 @@ D/System: override wrapper=true base=false created=true again=IllegalState
 D/System: transitions feature=true return=Fade reenter=Slide auto=3 sequential
 D/System: jobs schedule=true pending=(job:7/com.example.system/.Jobs) all=1 reason=9 period=900000 same=true cancelled=null sync=1 all=0
 D/System: wifi enabled=false state=1 scans=0 scan=false ssid=<unknown ssid> 5ghz=false locks=true,false,under,false
+D/System: bluetooth same=true feature=true le=false enabled=false state=10 enable=false discovery=false,false bonded=0 address=02:00:00:00:00:00 scanner=null valid=true,false device=00:11:22:AA:BB:CC,null,10 socket=IOException parcel=true gatt=0
 D/System: accounts all=0 byType=0 authenticators=0 same=true updates=0
 D/System: trust chain=1,true same=true user=false auth=UNKNOWN rejected
 D/System: deviceInfo locales=true,true,true,true,false,true libs=0 config=3,2,1,3.2 archived=null domains={system.example.com=0},true,com.example.system other=NameNotFound
@@ -151,9 +153,21 @@ fully=$(echo "$log" | grep -c '^I/Activity: Fully drawn com.example.system/.Main
     exit 1
 }
 
-# Settings intents: hub pages for what Droiduin owns, desktop modules (KDE here) for what the
+# Bluetooth stays off: the enable request is declined (RESULT_CANCELED, no data), and the
+# nearby-devices permissions are granted (privately, the default) with the normal ones.
+want='D/Bluetooth: result 7 0 null
+D/Bluetooth: permissions 8 [0, 0] normal=0,0'
+got=$(echo "$log" | grep '^D/Bluetooth: ' || true)
+[ "$got" = "$want" ] || {
+    echo "FAIL: Bluetooth results differ:" >&2
+    echo "$got" >&2
+    exit 1
+}
+
+# The enable request first, then settings intents: hub pages for what Droiduin owns, desktop modules (KDE here) for what the
 # desktop owns, nothing for the rest; headless, nothing is started.
-want='I/HostIntents: Opening hub page app:com.example.system with hub
+want='I/HostIntents: Bluetooth stays off; declined android.bluetooth.adapter.action.REQUEST_ENABLE
+I/HostIntents: Opening hub page app:com.example.system with hub
 I/HostIntents: Headless: not running hub --page app:com.example.system
 I/HostIntents: Opening hub page app:com.example.system with hub
 I/HostIntents: Headless: not running hub --page app:com.example.system
