@@ -89,7 +89,7 @@ impl Key {
 
 /// The encoders that open here: from the cache when it is current, else probed (and the
 /// cache rewritten). Logs which, with the time it took.
-pub(super) fn encoders(api: &Api) -> Vec<&'static Backend> {
+pub(super) fn encoders(api: &'static Api) -> Vec<&'static Backend> {
     let t0 = Instant::now();
     let key = Key::of(api);
     let path = Prefix::from_env().ok().map(|p| p.media_codecs());

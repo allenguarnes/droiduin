@@ -5,10 +5,16 @@
 //! open an encoder and then fail on the first frame, or encode nothing: NVIDIA's VA-API driver
 //! only decodes), so the list shows only encoders that work on this machine. The types are
 //! probed in parallel; within one, a candidate is tried only when the ones before it failed
-//! (some print to stderr when they open). [`available`] takes the result from the prefix's
+//! (some print to stderr when they open). A candidate that hangs in its driver does not hold
+//! the probe: after [`PROBE_LIMIT`] the types still probing count as having none, and the
+//! hung candidates are named in the log. [`available`] takes the result from the prefix's
 //! cache (`encoder_cache.rs`), probing only when the machine's configuration changed.
 
-use std::{ffi::CStr, sync::OnceLock};
+use std::{
+    ffi::CStr,
+    sync::{Arc, Mutex, OnceLock, mpsc},
+    time::{Duration, Instant},
+};
 
 use super::{
     api::{self, Api, Ptr},
@@ -336,26 +342,62 @@ pub(crate) fn available() -> &'static [&'static Backend] {
     LIST.get_or_init(|| api::api().map(encoder_cache::encoders).unwrap_or_default())
 }
 
+/// How long the whole probe may take (normally 1-3 s, most of it a hardware runtime's
+/// start). A type still probing then has no encoder.
+const PROBE_LIMIT: Duration = Duration::from_secs(20);
+
 /// Tries the candidates: per type, the first hardware encoder that works, then the first
-/// software one, in [`BACKENDS`] order.
-pub(super) fn probe(api: &Api) -> Vec<&'static Backend> {
-    let opens = |backend: &'static Backend| {
+/// software one, in [`BACKENDS`] order. Types not answered within [`PROBE_LIMIT`] are left
+/// out; their threads are abandoned (the probing process exits, or keeps them parked).
+pub(super) fn probe(api: &'static Api) -> Vec<&'static Backend> {
+    let opens = move |backend: &'static Backend| {
         // SAFETY: a plain lookup.
         let present =
             unsafe { !(api.avcodec_find_encoder_by_name)(backend.ffmpeg.as_ptr()).is_null() };
         present && works(backend)
     };
     // Groups of one type and kind, in table order (each group's entries are adjacent).
-    let groups = BACKENDS.chunk_by(|a, b| a.mime == b.mime && a.is_hardware() == b.is_hardware());
-    std::thread::scope(|s| {
-        let probes: Vec<_> = groups
-            .map(|group| s.spawn(move || group.iter().find(|b| opens(b))))
-            .collect();
-        probes
-            .into_iter()
-            .filter_map(|p| p.join().ok().flatten())
-            .collect()
-    })
+    let groups: Vec<_> = BACKENDS
+        .chunk_by(|a, b| a.mime == b.mime && a.is_hardware() == b.is_hardware())
+        .collect();
+    let (tx, rx) = mpsc::channel();
+    // The candidate each group is trying, to name it if it hangs.
+    let trying: Vec<_> = groups.iter().map(|_| Arc::new(Mutex::new(None))).collect();
+    for (i, &group) in groups.iter().enumerate() {
+        let (sender, trying) = (tx.clone(), trying[i].clone());
+        let spawned = std::thread::Builder::new()
+            .name("encoder-probe".into())
+            .spawn(move || {
+                let found = group.iter().find(|&b| {
+                    *trying.lock().unwrap_or_else(|e| e.into_inner()) = Some(b.ffmpeg);
+                    opens(b)
+                });
+                let _ = sender.send((i, found));
+            });
+        if spawned.is_err() {
+            let _ = tx.send((i, None));
+        }
+    }
+    drop(tx);
+    let deadline = Instant::now() + PROBE_LIMIT;
+    let mut found = vec![None; groups.len()];
+    let mut answered = vec![false; groups.len()];
+    while let Some(left) = deadline.checked_duration_since(Instant::now())
+        && let Ok((i, backend)) = rx.recv_timeout(left)
+    {
+        found[i] = backend;
+        answered[i] = true;
+    }
+    for (i, done) in answered.iter().enumerate() {
+        if !done && let Some(name) = *trying[i].lock().unwrap_or_else(|e| e.into_inner()) {
+            eprintln!(
+                "W/droiduin: media codecs: {} did not answer in {} s; skipped",
+                name.to_string_lossy(),
+                PROBE_LIMIT.as_secs()
+            );
+        }
+    }
+    found.into_iter().flatten().collect()
 }
 
 /// The available encoder FFmpeg names `name`.
