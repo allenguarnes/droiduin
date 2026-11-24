@@ -156,6 +156,12 @@ public class MainActivity extends Activity {
         syncAndWallpaper();
         Widgets.host(this);
         Bindings.wrappers(this);
+        attribution();
+        try {
+            Keys.log();
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
         try {
             Widgets.mediaScanner(this);
             AndroidPaths.log(this);
@@ -614,6 +620,42 @@ public class MainActivity extends Activity {
     }
 
     /** No accounts or sync adapters; no wallpaper (the desktop's is not the app's). */
+    /**
+     * Who the app is to other APIs: its attribution source (Google Play services reads it), a
+     * work source (location requests), the notification delegate, drawing over other apps
+     * (denied), the window root views (none yet: the decor is added after onResume), and
+     * password text as dots.
+     */
+    private void attribution() {
+        android.content.AttributionSource source = getAttributionSource();
+        android.os.Parcel p = android.os.Parcel.obtain();
+        source.writeToParcel(p, 0);
+        p.setDataPosition(0);
+        android.content.AttributionSource back =
+                android.content.AttributionSource.CREATOR.createFromParcel(p);
+        p.recycle();
+        android.os.WorkSource work = new android.os.WorkSource();
+        android.os.WorkSource other = new android.os.WorkSource(work);
+        android.app.NotificationManager nm = getSystemService(android.app.NotificationManager.class);
+        nm.setNotificationDelegate("com.example.delegate");
+        String delegate = nm.getNotificationDelegate();
+        nm.setNotificationDelegate(null);
+        android.widget.TextView pin = new android.widget.TextView(this);
+        pin.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        pin.setText("abc");
+        CharSequence shown = pin.getTransformationMethod().getTransformation(pin.getText(), pin);
+        pin.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
+        Log.d(TAG, "attribution pkg=" + source.getPackageName() + " uid="
+                + (source.getUid() == android.os.Process.myUid()) + " tag="
+                + source.getAttributionTag() + " parcel=" + source.equals(back) + " trusted="
+                + source.isTrusted(this) + " work=" + work.equals(other) + ","
+                + work.diff(other) + " delegate=" + delegate + "," + nm.getNotificationDelegate()
+                + " overlays=" + android.provider.Settings.canDrawOverlays(this) + " windows="
+                + android.view.inspector.WindowInspector.getGlobalWindowViews().size()
+                + " password=" + shown + "," + (pin.getTransformationMethod() == null));
+    }
+
     private void syncAndWallpaper() {
         Object sync = android.content.ContentResolver.addStatusChangeListener(
                 android.content.ContentResolver.SYNC_OBSERVER_TYPE_ACTIVE,

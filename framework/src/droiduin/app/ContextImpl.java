@@ -234,6 +234,26 @@ public final class ContextImpl extends Context {
         return Services.bind(p0, p1, p2, null);
     }
 
+    @Override
+    public boolean bindService(android.content.Intent p0, int p1,
+            java.util.concurrent.Executor p2, android.content.ServiceConnection p3) {
+        if (p2 == null) throw new NullPointerException("executor is null");
+        return Services.bind(p0, p3, p1, p2);
+    }
+
+    /**
+     * Binds an {@code android:isolatedProcess} service, which Android runs in an isolated
+     * process per instance name; with no isolated processes here the binding is refused
+     * (false), as {@code bindService} refuses it.
+     */
+    @Override
+    public boolean bindIsolatedService(android.content.Intent p0, int p1, String p2,
+            java.util.concurrent.Executor p3, android.content.ServiceConnection p4) {
+        if (p2 == null) throw new NullPointerException("null instanceName");
+        if (p3 == null) throw new NullPointerException("null executor");
+        return Services.bind(p0, p4, p1, p3);
+    }
+
     private int ownUid() {
         return getApplicationInfo().uid;
     }

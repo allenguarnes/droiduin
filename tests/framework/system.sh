@@ -26,7 +26,11 @@
 # wallpaper service, device facts a Play client reports (resource locales, shared libraries,
 # ConfigurationInfo, web-link domains, archived packages), a widget host without bound widgets (the app's own provider listed;
 # generated widget previews stored per category), a service bound through one Context wrapper
-# and unbound through another, the WebView feature (absent without the component),
+# and unbound through another, one bound with an executor, an isolated-process service refused,
+# the app's attribution source, a work source, the notification delegate, overlays (denied),
+# the window root views and password dots, the Android Keystore (RSA/OAEP and AES-GCM keys
+# read back, user authentication refused, deletion), the WebView feature (absent without the
+# component),
 # the media scanner without a service, hard-coded Android paths (/sdcard,
 # /storage/emulated/0, /data/data) opened with java.io reaching the prefix, the default
 # uncaught exception handler, then a framework
@@ -126,7 +130,9 @@ D/System: pfd distinct=true detachedOpen=true
 D/System: sync master=true auto=false active=false current=0 badExtra=IllegalArgument wallpaper same=true colors=null supported=false
 D/System: widgetHost ids=1,true bound=false providers=1 provider=true min=110x40 period=1800000 resize=3 category=1 configure=.MainActivity label=Widget view=2,true,0 padding=8 forPackage=0 afterDelete=0
 D/System: widgetPreview set=true both=true listed=3 afterRemove=true empty=0
-D/System: bindWrappers bound=true again=IllegalArgument webview=false,false
+D/System: bindWrappers bound=true again=IllegalArgument executor=true isolated=false,false webview=false,false
+D/System: attribution pkg=com.example.system uid=true tag=null parcel=true trusted=true work=true,false delegate=com.example.delegate,null overlays=false windows=0 password=•••,true
+D/System: keystore init=IllegalArgument subject=CN=fake serial=1 rsa=pin aes=AES,note,iv12 auth=InvalidAlgorithmParameter store=Unsupported aliases=[aes] deleted=true
 D/System: mediaScanner notConnected=IllegalState finished=true connected=true,false connected main=false scanned /sdcard/a.png,null static /sdcard/b.mp3,null
 D/System: androidPaths external=true storage=sdcard primary=true data=true
 D/System: crashHandler=true

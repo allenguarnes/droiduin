@@ -14,6 +14,14 @@ public class ContextWrapper extends android.content.Context {
     public boolean bindService(android.content.Intent p0, android.content.ServiceConnection p1, int p2) {
         return mBase.bindService(p0, p1, p2);
     }
+    @Override
+    public boolean bindService(android.content.Intent p0, int p1, java.util.concurrent.Executor p2, android.content.ServiceConnection p3) {
+        return mBase.bindService(p0, p1, p2, p3);
+    }
+    @Override
+    public boolean bindIsolatedService(android.content.Intent p0, int p1, String p2, java.util.concurrent.Executor p3, android.content.ServiceConnection p4) {
+        return mBase.bindIsolatedService(p0, p1, p2, p3, p4);
+    }
     public int checkCallingOrSelfPermission(String p0) {
         return mBase.checkCallingOrSelfPermission(p0);
     }

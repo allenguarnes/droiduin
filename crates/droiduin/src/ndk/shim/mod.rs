@@ -4,7 +4,7 @@
 //! A lookup asks the translated functions first (libc: [`bionic`], [`fortify`], [`stdio`], [`signal`],
 //! [`netdb`], [`sem`], [`pattern`], [`dl`]; [`log`]; libandroid and friends: [`android`], [`shared_memory`], [`hardware_buffer`],
 //! [`configuration`], [`bitmap`], [`window`], [`activity`], [`looper`], [`input`],
-//! [`choreographer`], [`sensor`]; [`egl`]; [`vulkan`]; [`opensles`]), refuses the names
+//! [`choreographer`], [`trace`], [`sensor`]; [`egl`]; [`vulkan`]; [`opensles`]), refuses the names
 //! whose bionic ABI differs from glibc's and that have no translation yet
 //! ([`UNSUPPORTED`]), then forwards to the host library with the same ABI (`dlsym` on its
 //! own handle, never `RTLD_DEFAULT`, so nothing else in the process, such as libjvm or
@@ -37,6 +37,7 @@ mod sensor;
 mod shared_memory;
 mod signal;
 mod stdio;
+mod trace;
 mod vulkan;
 mod window;
 
@@ -186,6 +187,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| looper::lookup(name))
         .or_else(|| input::lookup(name))
         .or_else(|| choreographer::lookup(name))
+        .or_else(|| trace::lookup(name))
         .or_else(|| sensor::lookup(name))
         .or_else(|| egl::lookup(name))
         .or_else(|| vulkan::lookup(name))

@@ -2697,6 +2697,21 @@ public class TextView extends android.view.View implements android.view.ViewTree
         if (input != null && !(mText instanceof android.text.Editable)) {
             setText(mText);
         }
+        // AOSP: a hidden password variation shows dots; leaving it shows the text again.
+        final int variation = p0 & (android.text.InputType.TYPE_MASK_CLASS
+                | android.text.InputType.TYPE_MASK_VARIATION);
+        final android.text.method.PasswordTransformationMethod dots =
+                android.text.method.PasswordTransformationMethod.getInstance();
+        if (variation == (android.text.InputType.TYPE_CLASS_TEXT
+                        | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD)
+                || variation == (android.text.InputType.TYPE_CLASS_TEXT
+                        | android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)
+                || variation == (android.text.InputType.TYPE_CLASS_NUMBER
+                        | android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD)) {
+            setTransformationMethod(dots);
+        } else if (mTransformation == dots) {
+            setTransformationMethod(null);
+        }
     }
     public void setJustificationMode(int p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setJustificationMode(int)");
