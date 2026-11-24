@@ -105,14 +105,23 @@ impl StaticBuffer {
 }
 
 /// A frame position and the `CLOCK_MONOTONIC` time it was presented, behind a seqlock.
-struct Clock {
+pub(crate) struct Clock {
     seq: AtomicU32,
     frames: AtomicU64,
     nanos: AtomicI64,
 }
 
 impl Clock {
-    fn write(&self, frames: u64, nanos: i64) {
+    pub(crate) const fn new() -> Self {
+        Self {
+            seq: AtomicU32::new(0),
+            frames: AtomicU64::new(0),
+            nanos: AtomicI64::new(0),
+        }
+    }
+
+    /// Writers must not overlap.
+    pub(crate) fn write(&self, frames: u64, nanos: i64) {
         let s = self.seq.load(Ordering::Relaxed);
         self.seq.store(s.wrapping_add(1), Ordering::Relaxed);
         std::sync::atomic::fence(Ordering::Release);
@@ -121,7 +130,7 @@ impl Clock {
         self.seq.store(s.wrapping_add(2), Ordering::Release);
     }
 
-    fn read(&self) -> (u64, i64) {
+    pub(crate) fn read(&self) -> (u64, i64) {
         loop {
             let s = self.seq.load(Ordering::Acquire);
             if s & 1 == 0 {
@@ -209,11 +218,7 @@ impl Stream {
             consumed: AtomicU64::new(0),
             flowing: AtomicBool::new(false),
             underruns: AtomicU32::new(0),
-            clock: Clock {
-                seq: AtomicU32::new(0),
-                frames: AtomicU64::new(0),
-                nanos: AtomicI64::new(0),
-            },
+            clock: Clock::new(),
             epoch: AtomicU32::new(0),
             carry: Mutex::new(Carry {
                 bytes: [0; 64],
