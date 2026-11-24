@@ -770,8 +770,26 @@ public class TextUtils {
         recycle(temp);
         return match;
     }
+    /**
+     * AOSP: each source's first occurrence in the template, marked first and then replaced by
+     * its destination, so a destination is never searched for a later source.
+     */
     public static CharSequence replace(CharSequence p0, String[] p1, CharSequence[] p2) {
-        throw new droiduin.NotImplemented("android.text.TextUtils#replace(java.lang.CharSequence,java.lang.String[],java.lang.CharSequence[])");
+        SpannableStringBuilder tb = new SpannableStringBuilder(p0);
+        for (int i = 0; i < p1.length; i++) {
+            int where = indexOf(tb, p1[i]);
+            if (where >= 0) {
+                tb.setSpan(p1[i], where, where + p1[i].length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+        }
+        for (int i = 0; i < p1.length; i++) {
+            int start = tb.getSpanStart(p1[i]);
+            int end = tb.getSpanEnd(p1[i]);
+            if (start >= 0) {
+                tb.replace(start, end, p2[i]);
+            }
+        }
+        return tb;
     }
     public static String[] split(String p0, String p1) {
         if (p0.length() == 0) {
