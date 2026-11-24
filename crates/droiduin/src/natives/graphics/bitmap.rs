@@ -172,7 +172,7 @@ impl Decoded {
     }
 }
 
-fn decoders() -> [Decoder; 7] {
+pub(super) fn decoders() -> [Decoder; 7] {
     [
         png_decoder::decoder(),
         jpeg_decoder::decoder(),
@@ -258,9 +258,14 @@ pub(crate) fn decode(
     Some(decoded)
 }
 
-fn alloc(info: &ImageInfo) -> Option<Bitmap> {
+pub(super) fn alloc(info: &ImageInfo) -> Option<Bitmap> {
     let mut b = Bitmap::new();
     b.try_alloc_pixels_info(info, None).then_some(b)
+}
+
+/// The Java handle of new immutable pixels `bitmap` (one strong count).
+pub(super) fn immutable_handle(bitmap: Bitmap) -> jlong {
+    Arc::into_raw(Arc::new(NativeBitmap::new(bitmap, None, true))) as jlong
 }
 
 /// Key of a decoded resource image, shared by every AssetManager of the process.
@@ -525,6 +530,58 @@ pub(super) extern "system" fn set_pixels<'l>(
                     IRect::from_xywh(x + k as i32, y + r, 1, 1),
                 );
             }
+        }
+    });
+}
+
+/// The pixels' layout as Android exposes it to `copyPixelsToBuffer`: the bitmap's own color
+/// and alpha types, but ARGB_8888 as RGBA bytes (Android's `kN32`), with tight rows.
+fn raw_info(b: &Bitmap) -> (ImageInfo, usize) {
+    let ct = match b.color_type() {
+        ColorType::BGRA8888 => ColorType::RGBA8888,
+        ct => ct,
+    };
+    let info = ImageInfo::new(b.dimensions(), ct, b.alpha_type(), None);
+    let row = info.min_row_bytes();
+    (info, row)
+}
+
+/// `Bitmap.nCopyPixelsTo(h, out)`: the pixels in Android's memory layout into `out`, which
+/// Java sized to `getByteCount()`.
+pub(super) extern "system" fn copy_pixels_to<'l>(
+    env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    out: JByteArray<'l>,
+) {
+    // SAFETY: Java passes its live handle.
+    let p = unsafe { from_handle(h) }.lock();
+    let (info, row) = raw_info(&p.bitmap);
+    let mut buf = vec![0u8; row * info.height() as usize];
+    if p.bitmap.pixmap().read_pixels(&info, &mut buf, row, (0, 0)) {
+        drop(p);
+        // SAFETY: u8 and i8 share their layout.
+        let signed = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast(), buf.len()) };
+        let _ = env.set_byte_array_region(&out, 0, signed);
+    }
+}
+
+/// `Bitmap.nCopyPixelsFrom(h, src)`: replaces the pixels with `src`, in Android's memory
+/// layout and at least `getByteCount()` long (Java checks).
+pub(super) extern "system" fn copy_pixels_from<'l>(
+    env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    src: JByteArray<'l>,
+) {
+    let Ok(buf) = env.convert_byte_array(&src) else {
+        return;
+    };
+    // SAFETY: Java passes its live handle.
+    unsafe { from_handle(h) }.mutate(|b| {
+        let (info, row) = raw_info(b);
+        if let Some(canvas) = skia_safe::Canvas::from_bitmap(b, None) {
+            let _ = canvas.write_pixels(&info, &buf, row, (0, 0));
         }
     });
 }

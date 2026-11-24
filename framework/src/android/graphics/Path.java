@@ -412,15 +412,20 @@ public class Path {
 
     /** {@code path1 op path2} into this path; false (this path unchanged) if Skia fails. */
     public boolean op(Path path1, Path path2, Op op) {
-        DisplayList dl = sOpBuffer.get();
-        dl.reset();
+        DisplayList dl = scratch();
         path1.write(dl);
         path2.write(dl);
         byte[] result = nOp(dl.buffer(), dl.size(), op.ordinal());
         if (result == null) {
             return false;
         }
-        java.nio.ByteBuffer in = java.nio.ByteBuffer.wrap(result)
+        setRecord(result);
+        return true;
+    }
+
+    /** Replaces this path with {@code record}, a path in the display list layout. */
+    void setRecord(byte[] record) {
+        java.nio.ByteBuffer in = java.nio.ByteBuffer.wrap(record)
                 .order(java.nio.ByteOrder.LITTLE_ENDIAN);
         FillType fill = FillType.values()[in.getInt()];
         int verbs = in.getInt();
@@ -429,7 +434,7 @@ public class Path {
         mFillType = fill;
         // Coordinates in verb order; Java evaluates arguments left to right.
         for (int v = 0; v < verbs; v++) {
-            switch (result[12 + v]) {
+            switch (record[12 + v]) {
                 case VERB_MOVE -> moveTo(in.getFloat(), in.getFloat());
                 case VERB_LINE -> lineTo(in.getFloat(), in.getFloat());
                 case VERB_QUAD -> quadTo(in.getFloat(), in.getFloat(), in.getFloat(),
@@ -441,7 +446,13 @@ public class Path {
                 default -> close();
             }
         }
-        return true;
+    }
+
+    /** The calling thread's operand scratch, reset: write paths into it for a native call. */
+    static DisplayList scratch() {
+        DisplayList dl = sOpBuffer.get();
+        dl.reset();
+        return dl;
     }
 
     private static native byte[] nOp(java.nio.ByteBuffer buf, int size, int op);
@@ -614,8 +625,7 @@ public class Path {
 
     /** Whether this is one convex contour, decided by Skia as on Android. */
     @Deprecated public boolean isConvex() {
-        DisplayList dl = sOpBuffer.get();
-        dl.reset();
+        DisplayList dl = scratch();
         write(dl);
         return nIsConvex(dl.buffer(), dl.size());
     }

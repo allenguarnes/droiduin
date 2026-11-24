@@ -94,6 +94,10 @@ public class Paint {
     private MaskFilter mMaskFilter;
     private android.os.LocaleList mLocales;
     private boolean mElegantTextHeight;
+    /** Stored for the getters; word spacing and hyphen edits are not applied to text. */
+    private float mWordSpacing;
+    private int mStartHyphenEdit;
+    private int mEndHyphenEdit;
 
     public Paint() {
         this(ANTI_ALIAS_FLAG);
@@ -141,6 +145,9 @@ public class Paint {
         mMaskFilter = null;
         mLocales = null; // the default locales
         mElegantTextHeight = false;
+        mWordSpacing = 0;
+        mStartHyphenEdit = 0;
+        mEndHyphenEdit = 0;
         mVersion++;
     }
 
@@ -180,6 +187,9 @@ public class Paint {
         mMaskFilter = src.mMaskFilter;
         mLocales = src.mLocales;
         mElegantTextHeight = src.mElegantTextHeight;
+        mWordSpacing = src.mWordSpacing;
+        mStartHyphenEdit = src.mStartHyphenEdit;
+        mEndHyphenEdit = src.mEndHyphenEdit;
         mVersion++;
     }
 
@@ -971,15 +981,33 @@ public class Paint {
         }
     }
 
-    // Not implemented yet.
     public int getEndHyphenEdit() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getEndHyphenEdit()");
+        return mEndHyphenEdit;
     }
+    /**
+     * {@code p1} becomes {@code p0}'s fill equivalent under this paint's stroke and path
+     * effect (Skia); false when the result is a hairline, to be stroked.
+     */
     public boolean getFillPath(android.graphics.Path p0, android.graphics.Path p1) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getFillPath(android.graphics.Path,android.graphics.Path)");
+        // Only stroke and path effect matter; a bitmap shader could not be written here.
+        Paint stroke = new Paint(this);
+        stroke.setShader(null);
+        stroke.setColorFilter(null);
+        stroke.setMaskFilter(null);
+        stroke.clearShadowLayer();
+        droiduin.graphics.DisplayList dl = Path.scratch();
+        stroke.write(dl);
+        p0.write(dl);
+        byte[] record = nFillPath(dl.buffer(), dl.size());
+        boolean fill = (record[1] & 1) == 0;
+        record[1] &= ~1;
+        p1.setRecord(record);
+        return fill;
     }
+    private static native byte[] nFillPath(java.nio.ByteBuffer buf, int size);
+    /** The paint's own metrics: fonts are not chosen by locale here. */
     public void getFontMetricsForLocale(android.graphics.Paint.FontMetrics p0) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getFontMetricsForLocale(android.graphics.Paint.FontMetrics)");
+        getFontMetrics(p0);
     }
     public void getFontMetricsInt(CharSequence p0, int p1, int p2, int p3, int p4, boolean p5, android.graphics.Paint.FontMetricsInt p6) {
         if (p0 == null) {
@@ -1040,7 +1068,7 @@ public class Paint {
         }
     }
     public void getFontMetricsIntForLocale(android.graphics.Paint.FontMetricsInt p0) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getFontMetricsIntForLocale(android.graphics.Paint.FontMetricsInt)");
+        getFontMetricsInt(p0);
     }
     public String getFontVariationSettings() {
         return mFontVariationSettings;
@@ -1054,14 +1082,60 @@ public class Paint {
     public android.graphics.PathEffect getPathEffect() {
         return mPathEffect;
     }
+    /**
+     * The advance up to {@code p6}, and each char's advance of {@code [p1, p2)} into
+     * {@code p7} from {@code p8} (as {@link #getTextRunAdvances}); AOSP's checks.
+     */
     public float getRunCharacterAdvance(char[] p0, int p1, int p2, int p3, int p4, boolean p5, int p6, float[] p7, int p8) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getRunCharacterAdvance(char[],int,int,int,int,boolean,int,float[],int)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("text cannot be null");
+        }
+        checkRunCharacter(p0.length, p1, p2, p3, p4, p6, p7, p8);
+        if (p2 == p1) {
+            return 0.0f;
+        }
+        float[] adv = p7 != null ? p7 : advanceScratch(p2 - p1);
+        int at = p7 != null ? p8 : 0;
+        float total = getTextRunAdvances(p0, p1, p2 - p1, p3, p4 - p3, p5, adv, at);
+        if (p6 == p2) {
+            return total;
+        }
+        float sum = 0;
+        for (int i = 0; i < p6 - p1; i++) {
+            sum += adv[at + i];
+        }
+        return sum;
     }
     public float getRunCharacterAdvance(CharSequence p0, int p1, int p2, int p3, int p4, boolean p5, int p6, float[] p7, int p8) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getRunCharacterAdvance(java.lang.CharSequence,int,int,int,int,boolean,int,float[],int)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("text cannot be null");
+        }
+        checkRunCharacter(p0.length(), p1, p2, p3, p4, p6, p7, p8);
+        return getRunCharacterAdvance(chars(p0, p3, p4), p1 - p3, p2 - p3, 0, p4 - p3, p5,
+                p6 - p3, p7, p8);
+    }
+    private static void checkRunCharacter(int length, int start, int end, int contextStart,
+            int contextEnd, int offset, float[] advances, int advancesIndex) {
+        if (contextStart < 0 || contextEnd > length) {
+            throw new IndexOutOfBoundsException("Invalid Context Range: " + contextStart + ", "
+                    + contextEnd + " must be in 0, " + length);
+        }
+        if (start < contextStart || contextEnd < end) {
+            throw new IndexOutOfBoundsException("Invalid start/end range: " + start + ", " + end
+                    + " must be in " + contextStart + ", " + contextEnd);
+        }
+        if (offset < start || end < offset) {
+            throw new IndexOutOfBoundsException("Invalid offset position: " + offset
+                    + " must be in " + start + ", " + end);
+        }
+        if (advances != null && advances.length < advancesIndex - start + end) {
+            throw new IndexOutOfBoundsException("Given array doesn't have enough space to receive "
+                    + "the result, advances.length: " + advances.length + " advanceIndex: "
+                    + advancesIndex + " needed space: " + (offset - start));
+        }
     }
     public int getStartHyphenEdit() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getStartHyphenEdit()");
+        return mStartHyphenEdit;
     }
     public java.util.Locale getTextLocale() {
         return getTextLocales().get(0);
@@ -1069,12 +1143,29 @@ public class Paint {
     public android.os.LocaleList getTextLocales() {
         return mLocales != null ? mLocales : android.os.LocaleList.getDefault();
     }
+    /** The glyph outlines of the text drawn at ({@code p3}, {@code p4}), aligned as drawn. */
     public void getTextPath(char[] p0, int p1, int p2, float p3, float p4, android.graphics.Path p5) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getTextPath(char[],int,int,float,float,android.graphics.Path)");
+        if ((p1 | p2) < 0 || p1 + p2 > p0.length) {
+            throw new ArrayIndexOutOfBoundsException();
+        }
+        float x = p3;
+        if (mAlign != Align.LEFT && p2 > 0) {
+            float w = nMeasure(p0, p1, p2, BIDI_DEFAULT_LTR, tf(), mTextSize, mScaleX, mSkewX,
+                    mFlags, mLetterSpacing, mFeatures);
+            x -= mAlign == Align.CENTER ? w / 2 : w;
+        }
+        p5.setRecord(nTextPath(p0, p1, p2, BIDI_DEFAULT_LTR, tf(), mTextSize, mScaleX, mSkewX,
+                mFlags, mLetterSpacing, mFeatures, x, p4));
     }
     public void getTextPath(String p0, int p1, int p2, float p3, float p4, android.graphics.Path p5) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getTextPath(java.lang.String,int,int,float,float,android.graphics.Path)");
+        if ((p1 | p2 | (p2 - p1) | (p0.length() - p2)) < 0) {
+            throw new IndexOutOfBoundsException();
+        }
+        getTextPath(chars(p0, p1, p2), 0, p2 - p1, p3, p4, p5);
     }
+    private static native byte[] nTextPath(char[] text, int start, int count, int bidi,
+            int typeface, float size, float scaleX, float skewX, int flags, float spacing,
+            int features, float x, float y);
     public int getTextRunCursor(char[] p0, int p1, int p2, boolean p3, int p4, int p5) {
         return getTextRunCursor(java.nio.CharBuffer.wrap(p0), p1, p1 + p2, p3, p4, p5);
     }
@@ -1110,7 +1201,7 @@ public class Paint {
         return result == java.text.BreakIterator.DONE ? -1 : result + p1;
     }
     public float getWordSpacing() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getWordSpacing()");
+        return mWordSpacing;
     }
     public android.graphics.Xfermode getXfermode() {
         return mXfermode;
@@ -1128,7 +1219,7 @@ public class Paint {
         return it.next() == p0.length();
     }
     public void setEndHyphenEdit(int p0) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#setEndHyphenEdit(int)");
+        mEndHyphenEdit = p0;
     }
     /**
      * Applies variable font axes to the typeface for measuring and drawing (over its own axis
@@ -1172,7 +1263,7 @@ public class Paint {
         return p0;
     }
     public void setStartHyphenEdit(int p0) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#setStartHyphenEdit(int)");
+        mStartHyphenEdit = p0;
     }
     public void setTextLocale(java.util.Locale p0) {
         setTextLocales(new android.os.LocaleList(java.util.Objects.requireNonNull(p0)));
@@ -1184,7 +1275,7 @@ public class Paint {
         mLocales = p0;
     }
     public void setWordSpacing(float p0) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#setWordSpacing(float)");
+        mWordSpacing = p0;
     }
     public android.graphics.Xfermode setXfermode(android.graphics.Xfermode p0) {
         setBlendMode(p0 != null ? p0.blend : null);

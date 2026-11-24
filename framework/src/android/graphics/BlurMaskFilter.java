@@ -26,6 +26,11 @@ public class BlurMaskFilter extends android.graphics.MaskFilter {
         };
     }
 
+    /** Skia's blur sigma. */
+    float sigma() {
+        return mSigma;
+    }
+
     /** Appends {@code 1, f sigma, i SkBlurStyle}. */
     @Override
     void write(DisplayList dl) {

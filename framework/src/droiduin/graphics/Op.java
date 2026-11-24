@@ -43,6 +43,13 @@ package droiduin.graphics;
  * REORDER_BEGIN       i offset of the section's REORDER_END op (-1 while open: then nodes
  *                     draw in order); starts a reorder section (Canvas.enableZ), as hwui's
  *                     reorder barriers: nodes of negative Z draw here, sorted by Z
+ * CLIP_SHADER         i clipOp, shader; clips to the shader's alpha
+ * DRAW_VERTICES       i mode (Canvas.VertexMode ordinal), i n, i nIndices, i flags (1 texs,
+ *                     2 colors), i object (-1: the paint's shader, used only with texs; else
+ *                     that bitmap's shader, the paint's filter sampling), f[2n] positions,
+ *                     [f[2n] texs], [i[n] argb], u16[nIndices] padded to 4; blended with the
+ *                     shader by modulate, else the vertex colors replace the paint color (as
+ *                     hwui); slot = paint slot + 1, 0 for none
  * REORDER_END         i n, then n x (i node, f[9] matrix at its draw); the section's render
  *                     nodes. Nodes of non-zero Z are skipped at their DRAW_RENDER_NODE; those
  *                     of positive Z draw here sorted by Z (ties in order), with shadows, each
@@ -112,6 +119,8 @@ public final class Op {
     public static final int SAVE_LAYER_EFFECT = 30;
     public static final int REORDER_BEGIN = 31;
     public static final int REORDER_END = 32;
+    public static final int CLIP_SHADER = 33;
+    public static final int DRAW_VERTICES = 34;
 
     public static final int VERB_MOVE = 0;
     public static final int VERB_LINE = 1;

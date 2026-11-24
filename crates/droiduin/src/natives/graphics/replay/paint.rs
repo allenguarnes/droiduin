@@ -208,7 +208,7 @@ impl Replayer {
 
     /// Decodes a shader record (`Shader.writeGradient`, `BitmapShader.write`,
     /// `ComposeShader.write`, `RuntimeShader.write`, or kind 0 for none).
-    fn read_shader(
+    pub(super) fn read_shader(
         &mut self,
         rd: &mut Reader,
         images: &[Option<Image>],

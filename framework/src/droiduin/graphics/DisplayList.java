@@ -317,6 +317,23 @@ public final class DisplayList {
         }
     }
 
+    /** Writes {@code n} ints of {@code a} from {@code off}. Room must be ensured. */
+    public void ints(int[] a, int off, int n) {
+        ByteBuffer b = mBuf;
+        for (int i = off, end = off + n; i < end; i++) {
+            b.putInt(a[i]);
+        }
+    }
+
+    /** Writes {@code n} shorts of {@code a} from {@code off}, padded to 4. Room must be ensured. */
+    public void shorts(short[] a, int off, int n) {
+        ByteBuffer b = mBuf;
+        for (int i = off, end = off + n; i < end; i++) {
+            b.putShort(a[i]);
+        }
+        b.position(b.position() + ((2 * n) & 2));
+    }
+
     /** Writes {@code n} bytes of {@code a}, padded to 4. Room must be ensured. */
     public void bytes(byte[] a, int n) {
         mBuf.put(a, 0, n);

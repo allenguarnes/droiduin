@@ -2,7 +2,9 @@
 # End-to-end graphics test: tests/framework/graphics/GraphicsTest.java records
 # through android.graphics.Canvas under `droiduin exec` with framework.jar,
 # renders a PNG through droiduin.graphics.Debug, probes pixels, checks text
-# measurement, and prints record/replay/measure timings.
+# measurement, and prints record/replay/measure timings. GraphicsApiTest.java then checks the
+# API around the core canvas (regions, extra draws, text and fill paths, bitmap pixels and
+# configs, Camera, Movie, PdfDocument, ColorStateListDrawable) on bitmap canvases.
 set -eu
 cd "$(dirname "$0")/../.."
 fw=target/framework
@@ -12,7 +14,9 @@ out=target/graphicstest
 
 rm -rf "$out" && mkdir -p "$out/classes"
 javac --release 21 -XDignore.symbol.file -nowarn -cp "$fw/framework.jar" -d "$out/classes" \
-    tests/framework/graphics/GraphicsTest.java
+    tests/framework/graphics/GraphicsTest.java tests/framework/graphics/GraphicsApiTest.java
 cargo build -q --release -p droiduin
 target/release/droiduin exec "-J-Djava.class.path=$fw/framework.jar:$out/classes" \
     -J-Djava.awt.headless=true GraphicsTest "$out"
+target/release/droiduin exec "-J-Djava.class.path=$fw/framework.jar:$out/classes" \
+    -J-Djava.awt.headless=true GraphicsApiTest

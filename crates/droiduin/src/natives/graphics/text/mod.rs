@@ -14,9 +14,9 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 
 use jni::objects::{JByteArray, JCharArray, JClass, JFloatArray, JIntArray, JString};
-use jni::sys::{jboolean, jfloat, jint};
+use jni::sys::{jboolean, jbyteArray, jfloat, jint};
 use jni::{JNIEnv, NativeMethod};
-use skia_safe::Rect;
+use skia_safe::{PathBuilder, Point, Rect};
 
 pub(crate) use fonts::{FontKey, font, set_dir};
 pub(crate) use shape::{Style, shape};
@@ -52,6 +52,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nBreak", "([CIIZFIIFFFIFI[F)I", break_text),
             m!("nBounds", "([CIIIIFFFIFI[F)V", bounds),
             m!("nExtent", "([CIIIIFFFIFI[F)Z", extent),
+            m!("nTextPath", "([CIIIIFFFIFIFF)[B", text_path),
             m!("nMetrics", "(IFFFI[F)V", metrics),
             m!("nFeatures", "(Ljava/lang/String;)I", features),
             m!("nVariation", "(I[I[F)I", variation),
@@ -293,6 +294,44 @@ extern "system" fn extent<'l>(
     }
     let _ = env.set_float_array_region(&out, 0, &[ascent, descent]);
     1
+}
+
+/// `Paint.getTextPath`: the outlines of the shaped run's glyphs with its left edge at
+/// (`x`, `y`) (Java applies the text alignment), as a path record.
+#[allow(clippy::too_many_arguments)]
+extern "system" fn text_path<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    text: JCharArray<'l>,
+    start: jint,
+    count: jint,
+    bidi: jint,
+    typeface: jint,
+    size: jfloat,
+    scale_x: jfloat,
+    skew_x: jfloat,
+    flags: jint,
+    spacing: jfloat,
+    features: jint,
+    x: jfloat,
+    y: jfloat,
+) -> jbyteArray {
+    let st = style(
+        bidi, typeface, size, scale_x, skew_x, flags, spacing, features,
+    );
+    let Some(s) = shaped(&mut env, &text, start, count, st) else {
+        return std::ptr::null_mut();
+    };
+    let mut b = PathBuilder::new();
+    for r in &s.runs {
+        for g in r.start..r.end {
+            if let Some(p) = r.font.get_path(s.glyphs[g]) {
+                b.add_path_with_offset(&p, s.pos[g] + Point::new(x, y), None);
+            }
+        }
+    }
+    env.byte_array_from_slice(&super::pathops::encode(&b.detach()))
+        .map_or(std::ptr::null_mut(), |a| a.into_raw())
 }
 
 /// Underline and strike-through placement for `font` as Android's `Paint` reports it

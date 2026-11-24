@@ -1,8 +1,9 @@
 //! Natives of `android.graphics` and `droiduin.graphics`: display list replay into a Skia
 //! `Picture` (the render thread's input), a raster PNG or a bitmap (vector drawable
 //! renditions), text ([`text`]: typefaces, shaped `Paint` measurement, `android.text` line
-//! breaking), bitmaps ([`bitmap`]), `Path.op`/`isConvex` ([`pathops`]) and AGSL runtime
-//! effects ([`runtime_effect`]).
+//! breaking), bitmaps ([`bitmap`]), `Movie` frames ([`movie`]), `Path.op`/`isConvex` and
+//! `Paint.getFillPath` ([`pathops`]), `Region` path scan conversion ([`region`]),
+//! `PdfDocument` ([`pdf`]) and AGSL runtime effects ([`runtime_effect`]).
 //!
 //! Drawing makes no JNI call per op: `Canvas` records into a direct `ByteBuffer`, and one call
 //! per frame ([`record_picture`]) replays it ([`replay`]). The call carries a whole
@@ -11,8 +12,11 @@
 //! pointer; whoever takes ownership frees it (`nFreePicture`).
 
 pub(crate) mod bitmap;
+mod movie;
 mod ninepatch;
 mod pathops;
+mod pdf;
+mod region;
 mod replay;
 mod runtime_effect;
 mod text;
@@ -111,6 +115,8 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nErase", "(JI)V", bitmap::erase),
             m!("nNinePatchChunk", "(J)[B", bitmap::ninepatch_chunk),
             m!("nCompress", "(JII)[B", bitmap::compress),
+            m!("nCopyPixelsTo", "(J[B)V", bitmap::copy_pixels_to),
+            m!("nCopyPixelsFrom", "(J[B)V", bitmap::copy_pixels_from),
         ],
     )?;
     env.register_native_methods(
@@ -118,6 +124,33 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         &[
             m!("nOp", "(Ljava/nio/ByteBuffer;II)[B", pathops::op),
             m!("nIsConvex", "(Ljava/nio/ByteBuffer;I)Z", pathops::is_convex),
+        ],
+    )?;
+    env.register_native_methods(
+        "android/graphics/Paint",
+        &[m!(
+            "nFillPath",
+            "(Ljava/nio/ByteBuffer;I)[B",
+            pathops::fill_path
+        )],
+    )?;
+    env.register_native_methods(
+        "android/graphics/Movie",
+        &[m!("nDecode", "([BII[I)[J", movie::decode)],
+    )?;
+    env.register_native_methods(
+        "android/graphics/pdf/PdfDocument",
+        &[m!("nWrite", "([J[I)[B", pdf::write)],
+    )?;
+    env.register_native_methods(
+        "android/graphics/Region",
+        &[
+            m!(
+                "nSetPath",
+                "(Ljava/nio/ByteBuffer;I[II)[I",
+                region::set_path
+            ),
+            m!("nBoundaryPath", "([II)[B", region::boundary_path),
         ],
     )?;
     env.register_native_methods(
