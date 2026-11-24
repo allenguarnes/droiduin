@@ -39,9 +39,24 @@ final class WriterXmlSerializer implements XmlSerializer {
         if (os == null) {
             throw new IllegalArgumentException("os == null");
         }
-        setOutput(encoding == null ? new OutputStreamWriter(os)
-                : new OutputStreamWriter(os, encoding));
+        setOutput(encoding == null ? new OutputStreamWriter(os) : writer(os, encoding));
         setEncoding(encoding);
+    }
+
+    /**
+     * A writer in {@code encoding}. Android's charsets (ICU) also know {@code UTF_8}-style names,
+     * which androidx uses; the JDK's know them with a hyphen.
+     */
+    private static Writer writer(OutputStream os, String encoding)
+            throws java.io.UnsupportedEncodingException {
+        try {
+            return new OutputStreamWriter(os, encoding);
+        } catch (java.io.UnsupportedEncodingException e) {
+            if (encoding.indexOf('_') < 0) {
+                throw e;
+            }
+            return new OutputStreamWriter(os, encoding.replace('_', '-'));
+        }
     }
 
     @Override

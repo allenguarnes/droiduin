@@ -132,6 +132,10 @@ public class MainActivity extends Activity {
                         android.app.BroadcastOptions.makeBasic()
                                 .setDeliveryGroupPolicy(1).setDeliveryGroupMatchingKey("ns", "k")
                                 .toBundle()).getDeliveryGroupMatchingKey());
+        android.view.Window.OnFrameMetricsAvailableListener metrics = (w, m, d) -> { };
+        getWindow().addOnFrameMetricsAvailableListener(metrics, new android.os.Handler());
+        getWindow().removeOnFrameMetricsAvailableListener(metrics);
+        Log.d(TAG, "ems max=" + shadow.getMaxEms() + " min=" + shadow.getMinEms());
         sendBroadcast(new android.content.Intent("com.example.system.NOBODY"), null,
                 android.app.BroadcastOptions.makeBasic().toBundle());
         handlerThread();

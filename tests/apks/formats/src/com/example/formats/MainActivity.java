@@ -559,6 +559,12 @@ public class MainActivity extends Activity {
             s.setOutput(w);
             s.startTag(null, "t").text("\u00e9\ud83d\ude00").endTag(null, "t").flush();
             sb.append(" writer=").append(w);
+            // androidx's ShortcutInfoCompatSaver names the charset "UTF_8", as Android allows.
+            java.io.ByteArrayOutputStream u = new java.io.ByteArrayOutputStream();
+            s = Xml.newSerializer();
+            s.setOutput(u, "UTF_8");
+            s.startTag(null, "u").text("\u00e9").endTag(null, "u").flush();
+            sb.append(" utf_8=").append(u.size());
         } catch (Exception e) {
             sb.append(' ').append(e);
         }

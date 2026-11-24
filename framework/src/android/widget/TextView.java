@@ -2074,7 +2074,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return mMarqueeRepeatLimit;
     }
     public int getMaxEms() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getMaxEms()");
+        return -1; // AOSP: -1 unless the maximum width is in ems (setMaxEms is not supported yet)
     }
     public int getMaxHeight() {
         return mMaxHeightPx;
@@ -2083,7 +2083,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return mMaxWidthPx;
     }
     public int getMinEms() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getMinEms()");
+        return -1; // AOSP: -1 unless the minimum width is in ems (setMinEms is not supported yet)
     }
     public int getMinHeight() {
         return mMinHeightPx;

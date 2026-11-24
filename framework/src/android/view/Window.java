@@ -191,8 +191,15 @@ public abstract class Window {
         // No window animations.
     }
     public abstract void addContentView(android.view.View p0, android.view.ViewGroup.LayoutParams p1);
+    // ponytail: frame metrics listeners are kept but never called (no per-frame FrameMetrics
+    // yet); report Frames' timings through them when an app needs jank data.
+    private final java.util.List<OnFrameMetricsAvailableListener> mFrameMetricsListeners =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
     public final void addOnFrameMetricsAvailableListener(android.view.Window.OnFrameMetricsAvailableListener p0, android.os.Handler p1) {
-        throw new droiduin.NotImplemented("android.view.Window#addOnFrameMetricsAvailableListener(android.view.Window.OnFrameMetricsAvailableListener,android.os.Handler)");
+        if (p0 == null) {
+            throw new NullPointerException("listener cannot be null");
+        }
+        mFrameMetricsListeners.add(p0);
     }
     public abstract void closeAllPanels();
     public abstract void closePanel(int p0);
@@ -326,8 +333,11 @@ public abstract class Window {
     public void registerScrollCaptureCallback(android.view.ScrollCaptureCallback p0) {
         throw new droiduin.NotImplemented("android.view.Window#registerScrollCaptureCallback(android.view.ScrollCaptureCallback)");
     }
+    /** AOSP: removing a listener that was never added throws. */
     public final void removeOnFrameMetricsAvailableListener(android.view.Window.OnFrameMetricsAvailableListener p0) {
-        throw new droiduin.NotImplemented("android.view.Window#removeOnFrameMetricsAvailableListener(android.view.Window.OnFrameMetricsAvailableListener)");
+        if (!mFrameMetricsListeners.remove(p0)) {
+            throw new IllegalArgumentException("attempt to remove OnFrameMetricsAvailableListener that was never added");
+        }
     }
     public abstract void restoreHierarchyState(android.os.Bundle p0);
     public abstract android.os.Bundle saveHierarchyState();
