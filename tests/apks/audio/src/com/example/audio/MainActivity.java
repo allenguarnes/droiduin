@@ -473,6 +473,9 @@ public class MainActivity extends Activity {
             mp.pause();
             int pos = mp.getCurrentPosition();
             mp.stop();
+            // prepare() also posts onPrepared to the main thread, where this test's listener
+            // would start the player after release() below.
+            mp.setOnPreparedListener(null);
             mp.prepare();
             Log.d(TAG, "mediaplayer " + name + " replay pausedPos>0=" + (pos > 0)
                     + " stoppedPrepared=" + (mp.getCurrentPosition() < 50));

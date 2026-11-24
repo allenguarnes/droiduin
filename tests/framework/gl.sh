@@ -12,7 +12,9 @@
 #    probed.
 # 1b. Headless GLES 1.x (-Dgl.es1=1): a GLSurfaceView with the default context version draws
 #    through the renderer's GL10 object (clear, a fixed-function triangle from a client vertex
-#    array, glReadPixels) and checks the static GLES10 binding on the same context.
+#    array, glReadPixels) and checks the static GLES10 binding on the same context. Skipped
+#    when the driver has no GLES 1.x contexts (Arch's Mesa and libglvnd are built without
+#    them: eglCreateContext fails with EGL_BAD_ALLOC).
 # 2. Live, inside a headless cage through tools/wl-inject (420x900, density 1): both surfaces
 #    are subsurfaces below the window, which punches holes for them. cage renders with
 #    pixman (no dmabuf), so Mesa presents the GL surface through its wl_shm software path;
@@ -105,19 +107,31 @@ DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framew
     -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dgl.es1=1 "$apk" > "$es1" 2>&1 &
 pid=$!
 i=0
+es1_result="GLES 1 fixed function"
 while ! grep -q '^I/Gl: es1 GL10 calls/s' "$es1"; do
     i=$((i + 1))
     if [ $i -gt 300 ] || ! kill -0 $pid 2> /dev/null; then
         kill $pid 2> /dev/null || true
+        if grep -q 'createContext failed: EGL_BAD_ALLOC$' "$es1"; then
+            es1_result="skip: GLES 1 (the driver has no GLES 1.x contexts)"
+            echo "$es1_result"
+            break
+        fi
         fail "headless GLES 1 run did not draw" "$es1"
     fi
     sleep 0.1
 done
 kill $pid 2> /dev/null || true
 wait $pid 2> /dev/null || true
-grep -q '^D/Gl: es1 version true static true lights true ' "$es1" || fail "GLES 1 context" "$es1"
-grep -q '^D/Gl: es1 center #ff9800 corner #2e7d32 error 0x0$' "$es1" ||
-    fail "GLES 1 pixels" "$es1"
+case $es1_result in
+skip:*) ;;
+*)
+    grep -q '^D/Gl: es1 version true static true lights true ' "$es1" ||
+        fail "GLES 1 context" "$es1"
+    grep -q '^D/Gl: es1 center #ff9800 corner #2e7d32 error 0x0$' "$es1" ||
+        fail "GLES 1 pixels" "$es1"
+    ;;
+esac
 
 # ---- 2. live in cage ----
 # SurfaceView at (20,20) 300x200, GLSurfaceView at (20,240) 300x200; the triangle covers the
@@ -207,5 +221,5 @@ renderer=$(sed -n 's/^D\/Gl: gl onSurfaceCreated: //p' "$root/app.log" | head -1
 canvas=$(sed -n 's/^D\/Gl: canvas posted \(.*\)$/\1/p' "$root/app.log" | head -1)
 sed -n 's/^I\/Gl: \(texture 1080x1920.*\)$/  debug natives: \1/p' "$texture"
 sed -n 's/^I\/Gl: \(es1 GL10 calls.*\)$/  debug natives: \1/p' "$es1"
-echo "ok: gl (headless canvas + GL readback; snapshot composites surfaces; GLES 1 fixed function; live subsurfaces in cage: $renderer; canvas" \
+echo "ok: gl (headless canvas + GL readback; snapshot composites surfaces; $es1_result; live subsurfaces in cage: $renderer; canvas" \
     "$canvas; hide + move; TextureView GL + lockCanvas + transform, headless and live)"
