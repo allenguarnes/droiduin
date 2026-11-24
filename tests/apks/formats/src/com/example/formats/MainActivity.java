@@ -355,7 +355,23 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             events.append(' ').append(e);
         }
-        Log.d(TAG, "sax" + events);
+        // The default factory is namespace-aware, as on Android: handlers get localName.
+        final StringBuilder local = new StringBuilder();
+        try {
+            javax.xml.parsers.SAXParserFactory.newInstance().newSAXParser().parse(
+                    new InputSource(new StringReader(
+                            "<svg xmlns=\"urn:s\"><p:path xmlns:p=\"urn:p\"/></svg>")),
+                    new DefaultHandler() {
+                        @Override
+                        public void startElement(String uri, String localName, String qName,
+                                Attributes attributes) {
+                            local.append(' ').append(uri).append('|').append(localName);
+                        }
+                    });
+        } catch (Exception e) {
+            local.append(' ').append(e);
+        }
+        Log.d(TAG, "sax" + events + " factory" + local);
     }
 
     // ---- XmlPullParser edge cases ----

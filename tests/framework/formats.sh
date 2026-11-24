@@ -1,7 +1,7 @@
 #!/bin/sh
 # End-to-end data format test: builds the formats test APK, runs it with `droiduin run` in a
 # fresh prefix, and checks its log: SAX through org.xmlpull.v1.sax2.Driver (prefix mappings,
-# entities, CDATA), XmlPullParser edge cases (tokens, namespaces, DOCTYPE entities, positions,
+# entities, CDATA) and the default SAXParserFactory (namespace-aware, as on Android), XmlPullParser edge cases (tokens, namespaces, DOCTYPE entities, positions,
 # encodings, errors, relaxed mode), org.json round trips and errors, XmlSerializer output (namespaces,
 # escaping, indent) and Xml.parse, Formatter file sizes and IP addresses, DateFormat (Android
 # patterns, skeletons, locale formats), DateUtils.formatDateTime flags, UrlQuerySanitizer
@@ -40,7 +40,7 @@ log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework
 }
 
 got=$(echo "$log" | grep '^D/Formats: ' || true)
-want='D/Formats: sax pm(p=urn:p) <|root> <urn:p|p:item n=1> [a&<b>] </p:item> <|item> </item> </root> /pm(p) end
+want='D/Formats: sax pm(p=urn:p) <|root> <urn:p|p:item n=1> [a&<b>] </p:item> <|item> </item> </root> /pm(p) end factory urn:s|svg urn:p|path
 D/Formats: pull tokens=IGN[|]DOC[ r [<!ENTITY e "E">]]IGN[|]STA(r)4@4:6COM[c]PRO[pi d]TEX[t]ENT(e)CDS[<c>]ENT(lt)STA(p:i)END(p:i)STA(j)END(j)STA(k)TEX[ s ]END(k)END(r) ver=1.0 next=<urn:d|null:r d1 ns2 urn:p|a=1A |b=x y\tz>[tE<c><]<urn:p|p:i d2 ns2 empty></i><urn:d|null:j d2 ns2></j><urn:d|null:k d2 ns2>nextText[ s ]</r> a=1A,x y\tz enc=UTF-16LE:é中,ISO-8859-1:é,UTF-8:é err=1:11,1:7,1:6,1:10,1:9 relaxed=v:&x; &
 D/Formats: json a=1 b=4,true,true,2.5,true long=9007199254740993 str={"a":1,"b":[true,null,2.5,"x\"y(e)"],"c":{"d":9007199254740993},"e":1,"f":"<\/t>\n","g":9223372036854775807,"h":0.1} indent={|  "k": [|    1,|    {}|  ]|} opt=-1,1,null,1.0 err=No value for missing err2=Value </t>| at f of type java.lang.String cannot be converted to int err3=Expected `:` after bad at character 4 of {bad stringer={"n":3,"l":[false]}
 D/Formats: xml doc=<?xml version=`1.0` encoding=`utf-8` standalone=`yes` ?>|<map a:k=`v"&lt;&amp;&#9;` xmlns:a="urn:a">|  <string name="x">a&lt;b&amp;c&gt;(e)</string>|  <n0:e n0:q="1" xmlns:n0="urn:b" /><!-- hi --><![CDATA[x]]]]><![CDATA[>y]]>|</map> writer=<t>&#233;&#128512;</t> parse=<a1<b0[t] end

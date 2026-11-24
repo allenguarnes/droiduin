@@ -5,7 +5,9 @@ package droiduin.app;
  * any app code runs: the VM ({@code java.vm.*}: Dalvik 2.1.0, which has built-in multidex, so
  * MultiDex does nothing), the class library ({@code java.specification.*},
  * {@code java.vendor}, {@code java.runtime.name}), the ABI name ({@code os.arch}) and the
- * default HTTP user agent ({@code http.agent}). Libraries choose their Android code paths
+ * default HTTP user agent ({@code http.agent}), and Android's default SAX parser factory
+ * ({@code javax.xml.parsers.SAXParserFactory}: namespace-aware, see
+ * {@link droiduin.runtime.SaxParserFactory}). Libraries choose their Android code paths
  * from these (OkHttp, Retrofit, libGDX, JNA, Kotlin's stdlib).
  *
  * <p>The JDK itself reads none of them after startup ({@code os.arch} is captured in
@@ -37,6 +39,8 @@ final class VmProperties {
         System.setProperty("java.vendor.url", "http://www.android.com/");
         System.setProperty("java.runtime.name", "Android Runtime");
         System.setProperty("os.arch", android.os.Build.SUPPORTED_ABIS[0]);
+        System.setProperty("javax.xml.parsers.SAXParserFactory",
+                droiduin.runtime.SaxParserFactory.class.getName());
         System.setProperty("http.agent", "Dalvik/2.1.0 (Linux; U; Android "
                 + android.os.Build.VERSION.RELEASE + "; " + android.os.Build.MODEL + " Build/"
                 + android.os.Build.ID + ")");
