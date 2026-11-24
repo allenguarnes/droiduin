@@ -1,6 +1,10 @@
 //! Seat input: `wl_pointer`, `wl_touch` and `wl_keyboard` (xkbcommon via sctk) translated to
 //! [`Event`]s in buffer pixels.
 //!
+//! Pointer motion is coalesced: a motion queued right behind another motion of the same window
+//! (the main thread fell behind) replaces it, as Android batches motion per frame. Presses,
+//! releases, scrolls, touch and keys are kept one for one.
+//!
 //! Key repeat is not synthesized here (sctk only does it with calloop); the framework
 //! generates repeats from `wl_keyboard.repeat_info` ([`Event::RepeatInfo`]).
 
@@ -41,6 +45,22 @@ impl State {
                 modifiers: self.modifiers,
             });
         }
+    }
+
+    fn push_pointer(&mut self, window: WindowId, x: f32, y: f32, kind: PointerKind) {
+        if kind == PointerKind::Motion
+            && let Some(Event::Pointer {
+                window: w,
+                x: last_x,
+                y: last_y,
+                kind: PointerKind::Motion,
+            }) = self.events.back_mut()
+            && *w == window
+        {
+            (*last_x, *last_y) = (x, y);
+            return;
+        }
+        self.events.push_back(Event::Pointer { window, x, y, kind });
     }
 
     fn touch(&mut self, id: i32, pos: Option<(f64, f64)>, kind: TouchKind) {
@@ -115,7 +135,7 @@ impl PointerHandler for State {
                     stop: horizontal.stop || vertical.stop,
                 },
             };
-            self.events.push_back(Event::Pointer { window, x, y, kind });
+            self.push_pointer(window, x, y, kind);
         }
     }
 }

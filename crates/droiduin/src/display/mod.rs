@@ -15,13 +15,19 @@
 //! focusable window, a dialog included.
 //!
 //! SurfaceViews get `wl_subsurface`s of their window (`subsurface`), which app threads fill
-//! directly; reads of the socket off the main thread signal [`Display::wake_fd`].
+//! directly.
+//!
+//! Only other threads read the socket: a reader thread (`reader`) drains it whenever it turns
+//! readable, so a busy main thread never gets the client disconnected, and signals
+//! [`Display::wake_fd`] when events are waiting. Pointer motion queued behind a busy main
+//! thread is coalesced (`input`); everything else is kept in order.
 //!
 //! The seat's clipboard (`wl_data_device` selection) is in `clipboard`: set on the main
 //! thread, read from any thread through a [`Selection`] handle.
 //!
-//! The caller owns the event loop: register [`Display::fd`] with epoll, call [`Display::flush`]
-//! before sleeping and [`Display::dispatch`] when the fd is readable, then drain
+//! The caller owns the event loop: register [`Display::wake_fd`] with epoll, call
+//! [`Display::flush`] before sleeping and, when the fd is readable (and before sleeping),
+//! [`Display::drain_wake`] and [`Display::dispatch_pending`], then drain
 //! [`Display::next_event`]. Nothing here blocks.
 //!
 //! Scaling: with `wp_fractional_scale_v1` + `wp_viewporter`, buffers are rendered at the
@@ -50,6 +56,7 @@ mod idle;
 mod input;
 mod metrics;
 mod output;
+mod reader;
 mod render;
 mod subsurface;
 mod text_input;
@@ -58,7 +65,7 @@ mod window;
 use std::{
     collections::VecDeque,
     io,
-    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
     sync::Arc,
 };
 
@@ -123,13 +130,15 @@ pub use window::Placement;
 pub struct Display {
     /// First field: dropping it joins the render thread before any window is destroyed.
     renderer: Renderer,
+    /// Reads the socket for every queue (`reader`).
+    reader: reader::Reader,
     recorder: PictureRecorder,
     /// Window and size of the frame between `begin_frame` and `present`.
     recording: Option<(WindowId, WindowSize)>,
     conn: Connection,
     queue: EventQueue<State>,
     state: State,
-    /// Eventfd other threads signal after reading the socket (see `subsurface`).
+    /// Eventfd other threads signal after reading the socket (`reader`, `subsurface`).
     wake: Arc<OwnedFd>,
 }
 
@@ -291,16 +300,12 @@ impl Display {
                 .ok()
                 .filter(|t| !t.is_empty()),
         };
-        // SAFETY: plain syscall; the result is checked before it is owned.
-        let wake = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
-        if wake < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `wake` is a fresh fd nothing else owns.
-        let wake = Arc::new(unsafe { OwnedFd::from_raw_fd(wake) });
+        let wake = Arc::new(reader::eventfd()?);
         let renderer = Renderer::spawn(&conn, state.shm.wl_shm(), &qh, gpu_buffers);
+        let reader = reader::Reader::spawn(conn.clone(), wake.clone())?;
         Ok(Display {
             renderer,
+            reader,
             recorder: PictureRecorder::new(),
             recording: None,
             conn,
@@ -411,16 +416,9 @@ impl Display {
         id
     }
 
-    /// The connection fd, for the caller's epoll set (readable = call [`Self::dispatch`]).
-    pub fn fd(&self) -> BorrowedFd<'_> {
-        let fd = self.conn.backend().poll_fd().as_raw_fd();
-        // SAFETY: the socket is owned by the connection, which lives as long as `self`.
-        unsafe { BorrowedFd::borrow_raw(fd) }
-    }
-
     /// An eventfd that turns readable when another thread read the socket, possibly queueing
-    /// events for this one: watch it with the connection fd, drain it with
-    /// [`Self::drain_wake`], then [`Self::dispatch_pending`].
+    /// events for this one: watch it, drain it with [`Self::drain_wake`], then
+    /// [`Self::dispatch_pending`].
     pub fn wake_fd(&self) -> BorrowedFd<'_> {
         self.wake.as_fd()
     }
@@ -435,24 +433,6 @@ impl Display {
     /// The connection, for clients of the same `wl_display` (the app's EGL).
     pub fn connection(&self) -> &Connection {
         &self.conn
-    }
-
-    /// Reads whatever the socket has without blocking and runs the handlers, queueing events.
-    pub fn dispatch(&mut self) -> io::Result<()> {
-        self.queue
-            .dispatch_pending(&mut self.state)
-            .map_err(io_err)?;
-        if let Some(guard) = self.queue.prepare_read() {
-            match guard.read() {
-                Ok(_) => {}
-                Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
-                Err(e) => return Err(io_err(e)),
-            }
-        }
-        self.queue
-            .dispatch_pending(&mut self.state)
-            .map_err(io_err)?;
-        Ok(())
     }
 
     /// Sends queued requests. Call before the epoll wait.
@@ -501,14 +481,15 @@ impl Display {
         }
     }
 
-    /// Runs the handlers for events already read (by any thread), without reading the socket.
-    /// Call before sleeping: another thread's read may have queued events without the fd
-    /// staying readable.
+    /// Runs the handlers for events other threads read, queueing [`Event`]s. Call when
+    /// [`Self::wake_fd`] is readable and before sleeping. Fails once the connection is gone,
+    /// after handling what was read before.
     pub fn dispatch_pending(&mut self) -> io::Result<()> {
+        let lost = self.reader.caught_up();
         self.queue
             .dispatch_pending(&mut self.state)
-            .map(drop)
-            .map_err(io_err)
+            .map_err(io_err)?;
+        lost.map_or(Ok(()), |e| Err(io_err(e)))
     }
 
     /// Logs render-thread frame timings since the last call (stderr).

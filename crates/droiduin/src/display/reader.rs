@@ -1,0 +1,237 @@
+//! The socket reader thread: reads the Wayland connection as soon as it turns readable, so
+//! the compositor's queue to this client never fills while the main thread is busy (a full
+//! queue gets the client disconnected, which would close every window). Events land in their
+//! queues; handling stays with each queue's thread. After a read that moved events, the
+//! reader signals the display's wake eventfd ([`super::Display::wake_fd`]), which the main
+//! Looper watches.
+//!
+//! The main thread never reads the socket itself: in libwayland, a read joins the reads other
+//! threads have prepared, so it would block while this thread waits in `poll`. Other threads
+//! (subsurface producers, the GPU drivers) poll before they read, which is safe.
+//!
+//! "Not responding": when the main thread has left woken-up events undispatched for
+//! [`ANR_AFTER`], the reader logs `W/droiduin: <pkg> not responding (main thread busy N s)`
+//! once per stall, the counterpart of Android's input ANR (no dialog).
+
+use std::{
+    io,
+    os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use wayland_client::{Connection, backend::WaylandError};
+
+/// How long the main thread may leave events undispatched before the stall is logged.
+const ANR_AFTER: Duration = Duration::from_secs(5);
+/// Poll timeout, which bounds how late a stall is noticed.
+const TICK_MS: i32 = 1000;
+
+pub(super) struct Reader {
+    shared: Arc<Shared>,
+    /// Signalled to stop the thread.
+    stop: OwnedFd,
+    thread: Option<JoinHandle<()>>,
+}
+
+struct Shared {
+    /// Signalled after reads that moved events (the main thread's wake fd).
+    wake: Arc<OwnedFd>,
+    /// When the oldest wake the main thread has not dispatched was sent, in ms since
+    /// `epoch` + 1; 0 when the main thread is caught up.
+    pending_since: AtomicU64,
+    epoch: Instant,
+    /// The read error that ended the thread, set before `failed`.
+    error: Mutex<Option<WaylandError>>,
+    failed: AtomicBool,
+}
+
+impl Reader {
+    pub(super) fn spawn(conn: Connection, wake: Arc<OwnedFd>) -> io::Result<Reader> {
+        let stop = eventfd()?;
+        let shared = Arc::new(Shared {
+            wake,
+            pending_since: AtomicU64::new(0),
+            epoch: Instant::now(),
+            error: Mutex::new(None),
+            failed: AtomicBool::new(false),
+        });
+        let thread = {
+            let shared = shared.clone();
+            let stop = stop.try_clone()?;
+            thread::Builder::new()
+                .name("wayland-reader".into())
+                .spawn(move || run(&conn, &shared, &stop))?
+        };
+        Ok(Reader {
+            shared,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    /// The main thread is about to dispatch everything read so far. Returns the error that
+    /// stopped the reader, if any (the connection is gone).
+    pub(super) fn caught_up(&self) -> Option<WaylandError> {
+        self.shared.pending_since.store(0, Ordering::Release);
+        if self.shared.failed.load(Ordering::Acquire) {
+            return self
+                .shared
+                .error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+        }
+        None
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        signal(&self.stop);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn run(conn: &Connection, shared: &Shared, stop: &OwnedFd) {
+    // The stall currently being reported (its `pending_since`), so each is logged once.
+    let mut reported = 0;
+    loop {
+        let Some(guard) = conn.prepare_read() else {
+            // Events another thread read wait in the shared inner queue: move them on.
+            match conn.backend().dispatch_inner_queue() {
+                Ok(n) if n > 0 => shared.woke(),
+                Ok(_) => {}
+                Err(e) => return shared.fail(e),
+            }
+            continue;
+        };
+        let mut fds = [
+            libc::pollfd {
+                fd: guard.connection_fd().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: stop.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        // SAFETY: two valid pollfds over open fds (the socket lives as long as `conn`).
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, TICK_MS) };
+        if fds[1].revents != 0 {
+            return; // dropping the guard cancels the read
+        }
+        if n > 0 && fds[0].revents != 0 {
+            match guard.read() {
+                Ok(n) if n > 0 => shared.woke(),
+                Ok(_) => {}
+                Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => return shared.fail(e),
+            }
+        } else {
+            drop(guard); // timeout or EINTR
+        }
+        reported = shared.check_stall(reported);
+    }
+}
+
+impl Shared {
+    fn now_ms(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64 + 1
+    }
+
+    /// Wakes the main thread, starting the stall clock if it was caught up.
+    fn woke(&self) {
+        let _ = self.pending_since.compare_exchange(
+            0,
+            self.now_ms(),
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+        signal(&self.wake);
+    }
+
+    fn fail(&self, e: WaylandError) {
+        *self.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
+        self.failed.store(true, Ordering::Release);
+        signal(&self.wake);
+    }
+
+    /// Logs a stall that reached [`ANR_AFTER`] and was not reported yet; returns the stall
+    /// now reported.
+    fn check_stall(&self, reported: u64) -> u64 {
+        let since = self.pending_since.load(Ordering::Acquire);
+        if since == 0 || since == reported {
+            return reported;
+        }
+        let busy = self.now_ms().saturating_sub(since);
+        if busy < ANR_AFTER.as_millis() as u64 {
+            return reported;
+        }
+        eprintln!(
+            "W/droiduin: {} not responding (main thread busy {} s)",
+            crate::live_settings::package().unwrap_or("app"),
+            busy / 1000
+        );
+        since
+    }
+}
+
+pub(super) fn eventfd() -> io::Result<OwnedFd> {
+    // SAFETY: plain syscall; the result is checked before it is owned.
+    let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a fresh fd nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Adds one to an eventfd; EAGAIN means a signal is already pending.
+pub(super) fn signal(fd: &impl AsFd) {
+    let one = 1u64.to_ne_bytes();
+    // SAFETY: an 8-byte write to an open eventfd.
+    unsafe { libc::write(fd.as_fd().as_raw_fd(), one.as_ptr().cast(), one.len()) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared() -> Shared {
+        Shared {
+            wake: Arc::new(eventfd().unwrap()),
+            pending_since: AtomicU64::new(0),
+            epoch: Instant::now() - Duration::from_secs(60),
+            error: Mutex::new(None),
+            failed: AtomicBool::new(false),
+        }
+    }
+
+    #[test]
+    fn stall_is_reported_once_after_the_threshold() {
+        let s = shared();
+        s.woke();
+        let first = s.pending_since.load(Ordering::Relaxed);
+        assert_eq!(s.check_stall(0), 0, "fresh wake is no stall");
+        // A second wake keeps the start of the stall.
+        s.woke();
+        assert_eq!(s.pending_since.load(Ordering::Relaxed), first);
+        s.pending_since
+            .store(first - ANR_AFTER.as_millis() as u64, Ordering::Relaxed);
+        let reported = s.check_stall(0);
+        assert_ne!(reported, 0);
+        assert_eq!(s.check_stall(reported), reported, "logged once");
+        // Caught up, then a new stall.
+        s.pending_since.store(0, Ordering::Relaxed);
+        assert_eq!(s.check_stall(reported), reported);
+    }
+}
