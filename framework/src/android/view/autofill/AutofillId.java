@@ -45,6 +45,12 @@ public final class AutofillId implements Parcelable {
         this(0, id, View.NO_ID, NO_SESSION);
     }
 
+    /** A virtual child of {@code hostId} in a content capture session (AOSP's hidden one). */
+    @droiduin.Internal
+    public AutofillId(AutofillId hostId, long virtualChildId, int sessionId) {
+        this(FLAG_IS_VIRTUAL_LONG | FLAG_HAS_SESSION, hostId.mViewId, virtualChildId, sessionId);
+    }
+
     private AutofillId(int flags, int parentId, long virtualChildId, int sessionId) {
         mFlags = flags;
         mViewId = parentId;

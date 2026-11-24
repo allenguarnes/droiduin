@@ -885,6 +885,14 @@ public final class ContextImpl extends Context {
                 false, c -> android.app.GrammaticalInflectionManager.get());
         service(LOCALE_SERVICE, android.app.LocaleManager.class, true,
                 android.app.LocaleManager::create);
+        service(BIOMETRIC_SERVICE, android.hardware.biometrics.BiometricManager.class, false,
+                c -> android.hardware.biometrics.BiometricManager.get());
+        service(PRINT_SERVICE, android.print.PrintManager.class, false,
+                c -> android.print.PrintManager.get());
+        service(CAPTIONING_SERVICE, android.view.accessibility.CaptioningManager.class, true,
+                android.view.accessibility.CaptioningManager::new);
+        service(USB_SERVICE, android.hardware.usb.UsbManager.class, true,
+                android.hardware.usb.UsbManager::create);
         service(DOMAIN_VERIFICATION_SERVICE,
                 android.content.pm.verify.domain.DomainVerificationManager.class, false,
                 c -> android.content.pm.verify.domain.DomainVerificationManager.create(

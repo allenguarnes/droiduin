@@ -121,6 +121,77 @@ final class OsServices {
         Log.d(MainActivity.TAG, "osServices shm size=" + copy.getSize() + " shared=" + seen
                 + " readOnly=" + readOnly + " copy=" + copy.mapReadOnly().getInt(0));
         copy.close();
+        absent(context);
+    }
+
+    /**
+     * Platform features a desktop lacks, as AOSP answers without them: no biometric hardware,
+     * no fingerprint, print, content capture, translation or credential service, captioning
+     * off, no USB device; PrintedPdfDocument page geometry; a scroll capture target.
+     */
+    static void absent(Context context) throws Exception {
+        android.hardware.biometrics.BiometricManager bio =
+                context.getSystemService(android.hardware.biometrics.BiometricManager.class);
+        android.print.PrintManager print =
+                (android.print.PrintManager) context.getSystemService(Context.PRINT_SERVICE);
+        android.print.PrintAttributes attrs = new android.print.PrintAttributes.Builder()
+                .setMediaSize(android.print.PrintAttributes.MediaSize.ISO_A4)
+                .setMinMargins(new android.print.PrintAttributes.Margins(500, 1000, 500, 1000))
+                .build();
+        android.print.pdf.PrintedPdfDocument pdf =
+                new android.print.pdf.PrintedPdfDocument(context, attrs);
+        android.graphics.pdf.PdfDocument.Page page = pdf.startPage(2);
+        String pageInfo = pdf.getPageWidth() + "x" + pdf.getPageHeight() + ","
+                + pdf.getPageContentRect().toShortString() + ","
+                + page.getInfo().getPageNumber();
+        pdf.finishPage(page);
+        pdf.close();
+        android.view.accessibility.CaptioningManager captions =
+                context.getSystemService(android.view.accessibility.CaptioningManager.class);
+        android.view.accessibility.CaptioningManager.CaptioningChangeListener listener =
+                new android.view.accessibility.CaptioningManager.CaptioningChangeListener() {};
+        captions.addCaptioningChangeListener(listener);
+        captions.removeCaptioningChangeListener(listener);
+        android.view.accessibility.CaptioningManager.CaptionStyle style = captions.getUserStyle();
+        android.hardware.usb.UsbManager usb =
+                (android.hardware.usb.UsbManager) context.getSystemService(Context.USB_SERVICE);
+        android.view.View view = new android.view.View(context);
+        android.view.ScrollCaptureTarget target = new android.view.ScrollCaptureTarget(view,
+                new android.graphics.Rect(0, 0, 10, 10), new android.graphics.Point(1, 2),
+                new android.view.ScrollCaptureCallback() {
+                    @Override public void onScrollCaptureSearch(
+                            android.os.CancellationSignal signal,
+                            java.util.function.Consumer<android.graphics.Rect> onReady) {}
+                    @Override public void onScrollCaptureStart(
+                            android.view.ScrollCaptureSession session,
+                            android.os.CancellationSignal signal, Runnable onReady) {}
+                    @Override public void onScrollCaptureImageRequest(
+                            android.view.ScrollCaptureSession session,
+                            android.os.CancellationSignal signal, android.graphics.Rect captureArea,
+                            java.util.function.Consumer<android.graphics.Rect> onComplete) {}
+                    @Override public void onScrollCaptureEnd(Runnable onReady) {}
+                });
+        target.setScrollBounds(new android.graphics.Rect(0, 0, 5, 5));
+        android.service.quicksettings.TileService.requestListeningState(context,
+                new android.content.ComponentName(context, MainActivity.class));
+        Log.d(MainActivity.TAG, "osServices absent biometric="
+                + (bio == context.getSystemService(Context.BIOMETRIC_SERVICE)) + ","
+                + bio.canAuthenticate(
+                        android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                + " fingerprint=" + context.getSystemService("fingerprint")
+                + " print=" + print.print("job", null, null) + "," + print.getPrintJobs().size()
+                + " pdf=" + pageInfo
+                + " capture=" + context.getSystemService("content_capture") + ","
+                + context.getSystemService(
+                        android.view.contentcapture.ContentCaptureManager.class)
+                + " translation=" + context.getSystemService("translation")
+                + " credential=" + context.getSystemService(Context.CREDENTIAL_SERVICE)
+                + " captions=" + captions.isEnabled() + "," + captions.getLocale() + ","
+                + captions.getFontScale() + "," + Integer.toHexString(style.foregroundColor)
+                + "," + style.hasWindowColor()
+                + " usb=" + usb.getDeviceList().size() + "," + usb.getAccessoryList()
+                + " scroll=" + target.getHint() + "," + target.getScrollBounds().width() + ","
+                + (target.getContainingView() == view));
     }
 
     /** {@code <extra>} tags of an XML resource into a Bundle (Resources.parseBundleExtras). */

@@ -1,0 +1,100 @@
+package android.hardware.fingerprint;
+
+/**
+ * The fingerprint reader. A desktop has none Android can use, so {@code
+ * Context.FINGERPRINT_SERVICE} is null, as AOSP gives on a device without
+ * {@code FEATURE_FINGERPRINT}, and apps (and androidx {@code FingerprintManagerCompat}) take their
+ * no-fingerprint path. An instance answers as AOSP's manager does without its service: no
+ * hardware, nothing enrolled, and {@code authenticate} starts nothing. The crypto and result
+ * value classes work.
+ */
+@Deprecated public class FingerprintManager {
+    @Deprecated public static final int FINGERPRINT_ACQUIRED_GOOD = 0;
+    @Deprecated public static final int FINGERPRINT_ACQUIRED_IMAGER_DIRTY = 3;
+    @Deprecated public static final int FINGERPRINT_ACQUIRED_INSUFFICIENT = 2;
+    @Deprecated public static final int FINGERPRINT_ACQUIRED_PARTIAL = 1;
+    @Deprecated public static final int FINGERPRINT_ACQUIRED_TOO_FAST = 5;
+    @Deprecated public static final int FINGERPRINT_ACQUIRED_TOO_SLOW = 4;
+    @Deprecated public static final int FINGERPRINT_ERROR_CANCELED = 5;
+    @Deprecated public static final int FINGERPRINT_ERROR_HW_NOT_PRESENT = 12;
+    @Deprecated public static final int FINGERPRINT_ERROR_HW_UNAVAILABLE = 1;
+    @Deprecated public static final int FINGERPRINT_ERROR_LOCKOUT = 7;
+    @Deprecated public static final int FINGERPRINT_ERROR_LOCKOUT_PERMANENT = 9;
+    @Deprecated public static final int FINGERPRINT_ERROR_NO_FINGERPRINTS = 11;
+    @Deprecated public static final int FINGERPRINT_ERROR_NO_SPACE = 4;
+    @Deprecated public static final int FINGERPRINT_ERROR_TIMEOUT = 3;
+    @Deprecated public static final int FINGERPRINT_ERROR_UNABLE_TO_PROCESS = 2;
+    @Deprecated public static final int FINGERPRINT_ERROR_USER_CANCELED = 10;
+    @Deprecated public static final int FINGERPRINT_ERROR_VENDOR = 8;
+
+    FingerprintManager() {
+    }
+
+    @Deprecated public void authenticate(CryptoObject crypto, android.os.CancellationSignal cancel,
+            int flags, AuthenticationCallback callback, android.os.Handler handler) {
+        if (callback == null) {
+            throw new IllegalArgumentException("Must supply an authentication callback");
+        }
+    }
+
+    @Deprecated public boolean hasEnrolledFingerprints() {
+        return false;
+    }
+
+    @Deprecated public boolean isHardwareDetected() {
+        return false;
+    }
+
+    @Deprecated public abstract static class AuthenticationCallback {
+        @Deprecated public AuthenticationCallback() {
+        }
+        @Deprecated public void onAuthenticationError(int errorCode, CharSequence errString) {
+        }
+        @Deprecated public void onAuthenticationFailed() {
+        }
+        @Deprecated public void onAuthenticationHelp(int helpCode, CharSequence helpString) {
+        }
+        @Deprecated public void onAuthenticationSucceeded(AuthenticationResult result) {
+        }
+    }
+
+    /** Never made here (nothing authenticates); kept for the API. */
+    @Deprecated public static class AuthenticationResult {
+        private CryptoObject mCryptoObject;
+
+        AuthenticationResult() {
+        }
+
+        @Deprecated public CryptoObject getCryptoObject() {
+            return mCryptoObject;
+        }
+    }
+
+    @Deprecated public static final class CryptoObject {
+        private final Object mCrypto;
+
+        @Deprecated public CryptoObject(java.security.Signature signature) {
+            mCrypto = signature;
+        }
+
+        @Deprecated public CryptoObject(javax.crypto.Cipher cipher) {
+            mCrypto = cipher;
+        }
+
+        @Deprecated public CryptoObject(javax.crypto.Mac mac) {
+            mCrypto = mac;
+        }
+
+        @Deprecated public javax.crypto.Cipher getCipher() {
+            return mCrypto instanceof javax.crypto.Cipher c ? c : null;
+        }
+
+        @Deprecated public javax.crypto.Mac getMac() {
+            return mCrypto instanceof javax.crypto.Mac m ? m : null;
+        }
+
+        @Deprecated public java.security.Signature getSignature() {
+            return mCrypto instanceof java.security.Signature s ? s : null;
+        }
+    }
+}
