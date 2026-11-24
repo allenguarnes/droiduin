@@ -1691,9 +1691,52 @@ public class MainActivity extends Activity {
         measure.getPosTan(measure.getLength() / 2, mid, null);
         float[] end = new float[2];
         measure.getPosTan(measure.getLength(), end, null);
+        mediaStore();
         Log.d(TAG, "pathMotion length=" + Math.round(measure.getLength()) + " mid="
                 + Math.round(mid[0]) + "," + Math.round(mid[1]) + " end=" + Math.round(end[0])
                 + "," + Math.round(end[1]));
+    }
+
+    /** MediaStore's helpers over the system media provider (empty: no host media). */
+    @SuppressWarnings("deprecation")
+    private void mediaStore() {
+        android.content.ContentResolver cr = getContentResolver();
+        android.net.Uri image = android.content.ContentUris.withAppendedId(
+                android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, 1);
+        android.database.Cursor mini = android.provider.MediaStore.Images.Thumbnails
+                .queryMiniThumbnail(cr, 1, android.provider.MediaStore.Images.Thumbnails.MINI_KIND,
+                        null);
+        String bitmap;
+        try {
+            bitmap = String.valueOf(android.provider.MediaStore.Images.Media.getBitmap(cr, image));
+        } catch (java.io.IOException e) {
+            bitmap = e.getClass().getSimpleName();
+        }
+        String open;
+        try {
+            open = String.valueOf(android.provider.MediaStore.openAssetFileDescriptor(cr, image,
+                    "r", null));
+        } catch (java.io.IOException e) {
+            open = e.getClass().getSimpleName();
+        }
+        String other;
+        try {
+            other = String.valueOf(android.provider.MediaStore.openFileDescriptor(cr,
+                    android.net.Uri.parse("content://other/x"), "r", null));
+        } catch (IllegalArgumentException | java.io.IOException e) {
+            other = e.getClass().getSimpleName();
+        }
+        Log.d(TAG, "mediaStore thumbs=" + android.provider.MediaStore.Images.Thumbnails
+                .getThumbnail(cr, 1, android.provider.MediaStore.Images.Thumbnails.MICRO_KIND, null)
+                + "," + android.provider.MediaStore.Video.Thumbnails.getThumbnail(cr, 1,
+                        android.provider.MediaStore.Video.Thumbnails.MINI_KIND, null)
+                + " mini=" + (mini != null ? mini.getCount() : -1) + " micro="
+                + android.provider.MediaStore.Images.Thumbnails.getKindSize(
+                        android.provider.MediaStore.Images.Thumbnails.MICRO_KIND)
+                + " bitmap=" + bitmap + " open=" + open + " other=" + other);
+        if (mini != null) {
+            mini.close();
+        }
     }
 
     private static String refused(java.util.concurrent.Callable<String> c) {
