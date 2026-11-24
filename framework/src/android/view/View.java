@@ -2371,10 +2371,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     public void setClickable(boolean clickable) {
-        if (clickable != isClickable()) {
-            setFlagBit(F_CLICKABLE, clickable);
-            refreshDrawableState();
-        }
+        // No refreshDrawableState here, as in AOSP: the drawable state doesn't depend on it, and
+        // a subclass constructor calling setOnClickListener would get drawableStateChanged
+        // before its own fields are set (Instagram's ToastingBadge).
+        setFlagBit(F_CLICKABLE, clickable);
     }
 
     public boolean isLongClickable() {
