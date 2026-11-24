@@ -381,8 +381,8 @@ public final class ActivityTask {
                         + component.flattenToShortString()
                         + "}; have you declared this activity in your AndroidManifest.xml?");
             }
-            if (!blocked && n == 1 && MediaProvider.handlesRequest(intent)) {
-                int result = MediaProvider.runRequest(intent);
+            if (!blocked && n == 1 && MediaWrites.handlesRequest(intent)) {
+                int result = MediaWrites.runRequest(intent);
                 if (requestCode >= 0 && caller != null) {
                     postResult(caller, requestCode, result, null);
                 }
