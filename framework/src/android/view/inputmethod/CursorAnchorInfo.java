@@ -7,11 +7,22 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Cursor and character positions an editor reports to the input method. No input method
- * reads it on the desktop yet, so it is a plain value object (not parcelled).
+ * Cursor and character positions an editor reports to the input method. The input method
+ * manager reads the insertion marker for the desktop's text-input cursor rectangle.
  */
 public final class CursorAnchorInfo implements android.os.Parcelable {
-    public static final android.os.Parcelable.Creator<android.view.inputmethod.CursorAnchorInfo> CREATOR = null;
+    public static final android.os.Parcelable.Creator<android.view.inputmethod.CursorAnchorInfo> CREATOR =
+            new android.os.Parcelable.Creator<CursorAnchorInfo>() {
+        @Override
+        public CursorAnchorInfo createFromParcel(android.os.Parcel in) {
+            return new CursorAnchorInfo(in);
+        }
+
+        @Override
+        public CursorAnchorInfo[] newArray(int size) {
+            return new CursorAnchorInfo[size];
+        }
+    };
     public static final int FLAG_HAS_INVISIBLE_REGION = 2;
     public static final int FLAG_HAS_VISIBLE_REGION = 1;
     public static final int FLAG_IS_RTL = 4;
@@ -33,8 +44,36 @@ public final class CursorAnchorInfo implements android.os.Parcelable {
     private final List<RectF> mVisibleLineBounds;
     private final Matrix mMatrix;
 
+    /** Reads what {@link #writeToParcel} wrote. */
     public CursorAnchorInfo(android.os.Parcel p0) {
-        throw new droiduin.NotImplemented("android.view.inputmethod.CursorAnchorInfo#<init>(android.os.Parcel)");
+        mSelectionStart = p0.readInt();
+        mSelectionEnd = p0.readInt();
+        mComposingTextStart = p0.readInt();
+        mComposingText = android.text.TextUtils.CHAR_SEQUENCE_CREATOR.createFromParcel(p0);
+        mInsertionMarkerFlags = p0.readInt();
+        mInsertionMarkerHorizontal = p0.readFloat();
+        mInsertionMarkerTop = p0.readFloat();
+        mInsertionMarkerBaseline = p0.readFloat();
+        mInsertionMarkerBottom = p0.readFloat();
+        mCharacterBounds = new android.util.SparseArray<>();
+        mCharacterFlags = new android.util.SparseIntArray();
+        for (int i = p0.readInt(); i > 0; i--) {
+            final int index = p0.readInt();
+            mCharacterBounds.put(index, new float[] {
+                    p0.readFloat(), p0.readFloat(), p0.readFloat(), p0.readFloat()});
+            mCharacterFlags.put(index, p0.readInt());
+        }
+        mEditorBoundsInfo = p0.readTypedObject(EditorBoundsInfo.CREATOR);
+        mTextAppearanceInfo = p0.readTypedObject(TextAppearanceInfo.CREATOR);
+        final List<RectF> lines = new ArrayList<>();
+        for (int i = p0.readInt(); i > 0; i--) {
+            lines.add(new RectF(p0.readFloat(), p0.readFloat(), p0.readFloat(), p0.readFloat()));
+        }
+        mVisibleLineBounds = Collections.unmodifiableList(lines);
+        final float[] values = new float[9];
+        p0.readFloatArray(values);
+        mMatrix = new Matrix();
+        mMatrix.setValues(values);
     }
 
     private CursorAnchorInfo(Builder b) {
@@ -105,7 +144,38 @@ public final class CursorAnchorInfo implements android.os.Parcelable {
         return mVisibleLineBounds;
     }
     public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.inputmethod.CursorAnchorInfo#writeToParcel(android.os.Parcel,int)");
+        p0.writeInt(mSelectionStart);
+        p0.writeInt(mSelectionEnd);
+        p0.writeInt(mComposingTextStart);
+        android.text.TextUtils.writeToParcel(mComposingText, p0, p1);
+        p0.writeInt(mInsertionMarkerFlags);
+        p0.writeFloat(mInsertionMarkerHorizontal);
+        p0.writeFloat(mInsertionMarkerTop);
+        p0.writeFloat(mInsertionMarkerBaseline);
+        p0.writeFloat(mInsertionMarkerBottom);
+        p0.writeInt(mCharacterBounds.size());
+        for (int i = 0; i < mCharacterBounds.size(); i++) {
+            final int index = mCharacterBounds.keyAt(i);
+            final float[] r = mCharacterBounds.valueAt(i);
+            p0.writeInt(index);
+            p0.writeFloat(r[0]);
+            p0.writeFloat(r[1]);
+            p0.writeFloat(r[2]);
+            p0.writeFloat(r[3]);
+            p0.writeInt(mCharacterFlags.get(index, 0));
+        }
+        p0.writeTypedObject(mEditorBoundsInfo, p1);
+        p0.writeTypedObject(mTextAppearanceInfo, p1);
+        p0.writeInt(mVisibleLineBounds.size());
+        for (RectF r : mVisibleLineBounds) {
+            p0.writeFloat(r.left);
+            p0.writeFloat(r.top);
+            p0.writeFloat(r.right);
+            p0.writeFloat(r.bottom);
+        }
+        final float[] values = new float[9];
+        mMatrix.getValues(values);
+        p0.writeFloatArray(values);
     }
 
     @Override

@@ -2,13 +2,13 @@ package android.view;
 
 /**
  * A movement event (touch, mouse, stylus). Pure Java: Android backs this class with a native
- * {@code MotionEvent}; here the pointer data lives in arrays of this object. Coordinates are
- * stored in window space; {@link #getX} adds the offset that {@link #offsetLocation}
- * accumulates as the event travels down the view tree, and {@link #getRawX} omits it.
- * Instances are pooled ({@link #obtain} / {@link #recycle}).
- *
- * <p>Batching keeps no history: {@link #addBatch} replaces the current sample, so
- * {@link #getHistorySize} is always 0. Matrix transforms are not implemented.
+ * {@code MotionEvent}; here the samples live in arrays of this object. Axis values are stored
+ * in window space, one sample per {@link #addBatch} plus the current one, and an affine
+ * transform (the offset {@link #offsetLocation} accumulates as the event travels down the view
+ * tree, and any {@link #transform} matrix) maps them to what {@link #getX} and the other
+ * getters return. {@link #getRawX} omits the transform. As in AOSP, the transform does not move
+ * joystick, touchpad or relative-mouse axes, and only the linear part applies to events that
+ * are not from a pointer source. Instances are pooled ({@link #obtain} / {@link #recycle}).
  */
 public final class MotionEvent extends android.view.InputEvent implements android.os.Parcelable {
     public static final int ACTION_BUTTON_PRESS = 11;
@@ -97,7 +97,19 @@ public final class MotionEvent extends android.view.InputEvent implements androi
     public static final int CLASSIFICATION_NONE = 0;
     public static final int CLASSIFICATION_PINCH = 5;
     public static final int CLASSIFICATION_TWO_FINGER_SWIPE = 3;
-    public static final android.os.Parcelable.Creator<android.view.MotionEvent> CREATOR = null;
+    public static final android.os.Parcelable.Creator<android.view.MotionEvent> CREATOR =
+            new android.os.Parcelable.Creator<MotionEvent>() {
+        @Override
+        public MotionEvent createFromParcel(android.os.Parcel in) {
+            in.readInt(); // skip the token: this is a MotionEvent
+            return createFromParcelBody(in);
+        }
+
+        @Override
+        public MotionEvent[] newArray(int size) {
+            return new MotionEvent[size];
+        }
+    };
     public static final int EDGE_BOTTOM = 2;
     public static final int EDGE_LEFT = 4;
     public static final int EDGE_RIGHT = 8;
@@ -111,9 +123,16 @@ public final class MotionEvent extends android.view.InputEvent implements androi
     public static final int TOOL_TYPE_MOUSE = 3;
     public static final int TOOL_TYPE_STYLUS = 2;
     public static final int TOOL_TYPE_UNKNOWN = 0;
-    /** Axes stored per pointer: {@code AXIS_X} (0) through {@code AXIS_GENERIC_16} (47). */
-    private static final int NUM_AXES = 48;
+    /** Axes stored per pointer and sample: AOSP's {@code PointerCoords} holds axes 0 to 63. */
+    private static final int NUM_AXES = 64;
     private static final int MAX_POOL = 10;
+    /** InputEvent's parcel token for a MotionEvent. */
+    static final int PARCEL_TOKEN_MOTION_EVENT = 1;
+    /** Size of the input event HMAC that AOSP's native parcel format carries (all zero here). */
+    private static final int HMAC_SIZE = 32;
+    /** Native {@code MAX_POINTERS} and {@code MAX_SAMPLES} bound what a parcel may claim. */
+    private static final int MAX_POINTERS = 16;
+    private static final int MAX_SAMPLES = 1 << 15;
 
     private static final Object sPoolLock = new Object();
     private static MotionEvent sPool;
@@ -132,17 +151,30 @@ public final class MotionEvent extends android.view.InputEvent implements androi
     private int mMetaState;
     private int mButtonState;
     private int mClassification;
-    private float mXOffset;
-    private float mYOffset;
     private float mXPrecision;
     private float mYPrecision;
     private long mDownTimeNanos;
-    private long mEventTimeNanos;
     private int mPointerCount;
+    /** Historical samples plus the current one (always the last); at least 1. */
+    private int mSampleCount;
     private int[] mPointerIds = new int[2];
     private int[] mToolTypes = new int[2];
-    /** {@code NUM_AXES} values per pointer, x and y in window coordinates. */
+    private long[] mSampleTimesNanos = new long[1];
+    /**
+     * {@code NUM_AXES} values per pointer per sample, sample-major, in window coordinates:
+     * the value of {@code axis} for pointer {@code p} in sample {@code s} is at
+     * {@code (s * mPointerCount + p) * NUM_AXES + axis}.
+     */
     private float[] mAxes = new float[2 * NUM_AXES];
+
+    // Transform from stored to reported coordinates, x' = mSx*x + mKx*y + mTx and
+    // y' = mKy*x + mSy*y + mTy (a Skia matrix without perspective).
+    private float mSx;
+    private float mKx;
+    private float mTx;
+    private float mKy;
+    private float mSy;
+    private float mTy;
 
     private MotionEvent() {
     }
@@ -162,11 +194,17 @@ public final class MotionEvent extends android.view.InputEvent implements androi
         return ev;
     }
 
-    private void ensurePointers(int count) {
+    /** Room for {@code samples} samples of {@code count} pointers; existing data is dropped. */
+    private void ensureCapacity(int count, int samples) {
         if (mPointerIds.length < count) {
             mPointerIds = new int[count];
             mToolTypes = new int[count];
-            mAxes = new float[count * NUM_AXES];
+        }
+        if (mSampleTimesNanos.length < samples) {
+            mSampleTimesNanos = new long[samples];
+        }
+        if (mAxes.length < samples * count * NUM_AXES) {
+            mAxes = new float[samples * count * NUM_AXES];
         }
     }
 
@@ -183,12 +221,17 @@ public final class MotionEvent extends android.view.InputEvent implements androi
         mMetaState = metaState;
         mButtonState = buttonState;
         mClassification = CLASSIFICATION_NONE;
-        mXOffset = 0;
-        mYOffset = 0;
         mXPrecision = xPrecision;
         mYPrecision = yPrecision;
         mDownTimeNanos = downTimeNanos;
-        mEventTimeNanos = eventTimeNanos;
+        mSampleCount = 1;
+        mSampleTimesNanos[0] = eventTimeNanos;
+        setIdentity();
+    }
+
+    private void setIdentity() {
+        mSx = mSy = 1;
+        mKx = mKy = mTx = mTy = 0;
     }
 
     private void setPointers(int pointerCount, int[] ids, int[] toolTypes,
@@ -196,7 +239,7 @@ public final class MotionEvent extends android.view.InputEvent implements androi
         if (pointerCount < 1) {
             throw new IllegalArgumentException("pointerCount must be at least 1");
         }
-        ensurePointers(pointerCount);
+        ensureCapacity(pointerCount, 1);
         mPointerCount = pointerCount;
         java.util.Arrays.fill(mAxes, 0, pointerCount * NUM_AXES, 0f);
         for (int i = 0; i < pointerCount; i++) {
@@ -246,11 +289,13 @@ public final class MotionEvent extends android.view.InputEvent implements androi
         return ev;
     }
 
+    /** As in AOSP, the event comes from {@code SOURCE_CLASS_POINTER} on display 0. */
     public static android.view.MotionEvent obtain(long downTime, long eventTime, int action, float x, float y, float pressure, float size, int metaState, float xPrecision, float yPrecision, int deviceId, int edgeFlags) {
         MotionEvent ev = obtain();
-        ev.initialize(deviceId, InputDevice.SOURCE_UNKNOWN, 0, action, 0, edgeFlags, metaState,
-                0, xPrecision, yPrecision, downTime * 1_000_000L, eventTime * 1_000_000L);
-        ev.ensurePointers(1);
+        ev.initialize(deviceId, InputDevice.SOURCE_CLASS_POINTER, 0, action, 0, edgeFlags,
+                metaState, 0, xPrecision, yPrecision, downTime * 1_000_000L,
+                eventTime * 1_000_000L);
+        ev.ensureCapacity(1, 1);
         ev.mPointerCount = 1;
         ev.mPointerIds[0] = 0;
         ev.mToolTypes[0] = TOOL_TYPE_UNKNOWN;
@@ -262,6 +307,12 @@ public final class MotionEvent extends android.view.InputEvent implements androi
         return ev;
     }
 
+    /** The pointer count is ignored, as in AOSP: the event has one pointer. */
+    @Deprecated public static android.view.MotionEvent obtain(long downTime, long eventTime, int action, int pointerCount, float x, float y, float pressure, float size, int metaState, float xPrecision, float yPrecision, int deviceId, int edgeFlags) {
+        return obtain(downTime, eventTime, action, x, y, pressure, size, metaState, xPrecision,
+                yPrecision, deviceId, edgeFlags);
+    }
+
     public static android.view.MotionEvent obtain(long downTime, long eventTime, int action, float x, float y, int metaState) {
         return obtain(downTime, eventTime, action, x, y, 1.0f, 1.0f, metaState, 1.0f, 1.0f, 0, 0);
     }
@@ -271,27 +322,46 @@ public final class MotionEvent extends android.view.InputEvent implements androi
             throw new IllegalArgumentException("other motion event must not be null");
         }
         MotionEvent ev = obtain();
-        ev.copyFrom(other);
+        ev.copyFrom(other, true);
         return ev;
     }
 
     public static android.view.MotionEvent obtainNoHistory(android.view.MotionEvent other) {
-        return obtain(other); // No event keeps history.
+        if (other == null) {
+            throw new IllegalArgumentException("other motion event must not be null");
+        }
+        MotionEvent ev = obtain();
+        ev.copyFrom(other, false);
+        return ev;
     }
 
-    private void copyFrom(MotionEvent o) {
+    private void copyFrom(MotionEvent o, boolean keepHistory) {
         initialize(o.mDeviceId, o.mSource, o.mDisplayId, o.mAction, o.mFlags, o.mEdgeFlags,
                 o.mMetaState, o.mButtonState, o.mXPrecision, o.mYPrecision, o.mDownTimeNanos,
-                o.mEventTimeNanos);
+                0);
         mActionButton = o.mActionButton;
         mClassification = o.mClassification;
-        mXOffset = o.mXOffset;
-        mYOffset = o.mYOffset;
-        ensurePointers(o.mPointerCount);
-        mPointerCount = o.mPointerCount;
-        System.arraycopy(o.mPointerIds, 0, mPointerIds, 0, mPointerCount);
-        System.arraycopy(o.mToolTypes, 0, mToolTypes, 0, mPointerCount);
-        System.arraycopy(o.mAxes, 0, mAxes, 0, mPointerCount * NUM_AXES);
+        copyTransform(o);
+        final int count = o.mPointerCount;
+        final int first = keepHistory ? 0 : o.mSampleCount - 1;
+        final int samples = o.mSampleCount - first;
+        ensureCapacity(count, samples);
+        mPointerCount = count;
+        mSampleCount = samples;
+        System.arraycopy(o.mPointerIds, 0, mPointerIds, 0, count);
+        System.arraycopy(o.mToolTypes, 0, mToolTypes, 0, count);
+        System.arraycopy(o.mSampleTimesNanos, first, mSampleTimesNanos, 0, samples);
+        System.arraycopy(o.mAxes, first * count * NUM_AXES, mAxes, 0,
+                samples * count * NUM_AXES);
+    }
+
+    private void copyTransform(MotionEvent o) {
+        mSx = o.mSx;
+        mKx = o.mKx;
+        mTx = o.mTx;
+        mKy = o.mKy;
+        mSy = o.mSy;
+        mTy = o.mTy;
     }
 
     public void recycle() {
@@ -315,25 +385,19 @@ public final class MotionEvent extends android.view.InputEvent implements androi
     final MotionEvent split(int idBits) {
         MotionEvent ev = obtain();
         final int oldPointerCount = mPointerCount;
-        ev.ensurePointers(oldPointerCount);
         final int oldAction = mAction;
         final int oldActionMasked = oldAction & ACTION_MASK;
         final int oldActionPointerIndex = (oldAction & ACTION_POINTER_INDEX_MASK)
                 >> ACTION_POINTER_INDEX_SHIFT;
         int newActionPointerIndex = -1;
         int newPointerCount = 0;
+        int[] map = new int[oldPointerCount];
         for (int i = 0; i < oldPointerCount; i++) {
-            final int id = mPointerIds[i];
-            final int idBit = 1 << id;
-            if ((idBit & idBits) != 0) {
+            if (((1 << mPointerIds[i]) & idBits) != 0) {
                 if (i == oldActionPointerIndex) {
                     newActionPointerIndex = newPointerCount;
                 }
-                ev.mPointerIds[newPointerCount] = id;
-                ev.mToolTypes[newPointerCount] = mToolTypes[i];
-                System.arraycopy(mAxes, i * NUM_AXES, ev.mAxes, newPointerCount * NUM_AXES,
-                        NUM_AXES);
-                newPointerCount++;
+                map[newPointerCount++] = i;
             }
         }
         if (newPointerCount == 0) {
@@ -356,12 +420,23 @@ public final class MotionEvent extends android.view.InputEvent implements androi
             newAction = oldAction;
         }
         ev.initialize(mDeviceId, mSource, mDisplayId, newAction, mFlags, mEdgeFlags, mMetaState,
-                mButtonState, mXPrecision, mYPrecision, mDownTimeNanos, mEventTimeNanos);
+                mButtonState, mXPrecision, mYPrecision, mDownTimeNanos, 0);
         ev.mClassification = mClassification;
         ev.mActionButton = mActionButton;
-        ev.mXOffset = mXOffset;
-        ev.mYOffset = mYOffset;
+        ev.copyTransform(this);
+        ev.ensureCapacity(newPointerCount, mSampleCount);
         ev.mPointerCount = newPointerCount;
+        ev.mSampleCount = mSampleCount;
+        System.arraycopy(mSampleTimesNanos, 0, ev.mSampleTimesNanos, 0, mSampleCount);
+        for (int n = 0; n < newPointerCount; n++) {
+            final int i = map[n];
+            ev.mPointerIds[n] = mPointerIds[i];
+            ev.mToolTypes[n] = mToolTypes[i];
+            for (int s = 0; s < mSampleCount; s++) {
+                System.arraycopy(mAxes, (s * oldPointerCount + i) * NUM_AXES, ev.mAxes,
+                        (s * newPointerCount + n) * NUM_AXES, NUM_AXES);
+            }
+        }
         return ev;
     }
 
@@ -374,20 +449,144 @@ public final class MotionEvent extends android.view.InputEvent implements androi
         return idBits;
     }
 
-    private float axis(int pointerIndex, int axis) {
+    // ---- Transform (AOSP libs/input/Input.cpp calculateTransformedAxisValue) ----
+
+    /** Joystick, touchpad and relative-mouse axes are never transformed. */
+    private boolean disregardsTransform() {
+        return isFromSource(InputDevice.SOURCE_CLASS_JOYSTICK)
+                || isFromSource(InputDevice.SOURCE_CLASS_POSITION)
+                || isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE);
+    }
+
+    /** Only pointer events are in display space; others get the transform without offset. */
+    private boolean appliesOffset() {
+        return isFromSource(InputDevice.SOURCE_CLASS_POINTER);
+    }
+
+    private boolean isLinearIdentity() {
+        return mSx == 1 && mSy == 1 && mKx == 0 && mKy == 0;
+    }
+
+    private void checkPointer(int pointerIndex) {
         if (pointerIndex < 0 || pointerIndex >= mPointerCount) {
             throw new IllegalArgumentException("pointerIndex out of range");
         }
+    }
+
+    private int historicalBase(int pointerIndex, int pos) {
+        checkPointer(pointerIndex);
+        if (pos < 0 || pos >= mSampleCount - 1) {
+            throw new IllegalArgumentException("historyPos out of range");
+        }
+        return (pos * mPointerCount + pointerIndex) * NUM_AXES;
+    }
+
+    private int currentBase(int pointerIndex) {
+        checkPointer(pointerIndex);
+        return ((mSampleCount - 1) * mPointerCount + pointerIndex) * NUM_AXES;
+    }
+
+    /** The reported value of {@code axis} for the stored pointer sample at {@code base}. */
+    private float transformed(int base, int axis) {
         if (axis < 0 || axis >= NUM_AXES) {
             return 0;
         }
-        float v = mAxes[pointerIndex * NUM_AXES + axis];
-        if (axis == AXIS_X) {
-            v += mXOffset;
-        } else if (axis == AXIS_Y) {
-            v += mYOffset;
+        final float v = mAxes[base + axis];
+        if (disregardsTransform()) {
+            return v;
         }
-        return v;
+        switch (axis) {
+            case AXIS_X:
+            case AXIS_Y: {
+                final float x = mAxes[base + AXIS_X];
+                final float y = mAxes[base + AXIS_Y];
+                final boolean offset = appliesOffset();
+                return axis == AXIS_X
+                        ? mSx * x + mKx * y + (offset ? mTx : 0)
+                        : mKy * x + mSy * y + (offset ? mTy : 0);
+            }
+            case AXIS_RELATIVE_X:
+            case AXIS_RELATIVE_Y: {
+                final float x = mAxes[base + AXIS_RELATIVE_X];
+                final float y = mAxes[base + AXIS_RELATIVE_Y];
+                return axis == AXIS_RELATIVE_X ? mSx * x + mKx * y : mKy * x + mSy * y;
+            }
+            case AXIS_ORIENTATION:
+                return isLinearIdentity() ? v : transformAngle(v);
+            default:
+                return v;
+        }
+    }
+
+    /**
+     * AOSP {@code transformAngle} for a directional orientation: the clockwise angle from
+     * vertical of the transformed unit vector.
+     */
+    private float transformAngle(float angle) {
+        final float x = (float) Math.sin(angle);
+        final float y = (float) -Math.cos(angle);
+        final float tx = mSx * x + mKx * y;
+        final float ty = mKy * x + mSy * y;
+        return (float) Math.atan2(tx, -ty);
+    }
+
+    private void transformedCoords(int base, PointerCoords out) {
+        out.readFrom(mAxes, base);
+        if (disregardsTransform()) {
+            return;
+        }
+        out.x = transformed(base, AXIS_X);
+        out.y = transformed(base, AXIS_Y);
+        out.orientation = transformed(base, AXIS_ORIENTATION);
+        if (out.getAxisValue(AXIS_RELATIVE_X) != 0 || out.getAxisValue(AXIS_RELATIVE_Y) != 0) {
+            out.setAxisValue(AXIS_RELATIVE_X, transformed(base, AXIS_RELATIVE_X));
+            out.setAxisValue(AXIS_RELATIVE_Y, transformed(base, AXIS_RELATIVE_Y));
+        }
+    }
+
+    /**
+     * Stores reported coordinates at {@code base} by undoing the transform, so a batch added
+     * through {@link #addBatch} reads back as given.
+     */
+    private void storeUntransformed(int base) {
+        if (disregardsTransform()) {
+            return;
+        }
+        final float det = mSx * mSy - mKx * mKy;
+        if (det == 0) {
+            return;
+        }
+        final boolean offset = appliesOffset();
+        final float x = mAxes[base + AXIS_X] - (offset ? mTx : 0);
+        final float y = mAxes[base + AXIS_Y] - (offset ? mTy : 0);
+        if (isLinearIdentity()) {
+            mAxes[base + AXIS_X] = x;
+            mAxes[base + AXIS_Y] = y;
+            return;
+        }
+        mAxes[base + AXIS_X] = (mSy * x - mKx * y) / det;
+        mAxes[base + AXIS_Y] = (mSx * y - mKy * x) / det;
+    }
+
+    public void transform(android.graphics.Matrix matrix) {
+        if (matrix == null) {
+            throw new IllegalArgumentException("matrix must not be null");
+        }
+        float[] m = new float[9];
+        matrix.getValues(m);
+        // New transform = matrix * current (the matrix applies after what is already there).
+        final float sx = m[0] * mSx + m[1] * mKy;
+        final float kx = m[0] * mKx + m[1] * mSy;
+        final float tx = m[0] * mTx + m[1] * mTy + m[2];
+        final float ky = m[3] * mSx + m[4] * mKy;
+        final float sy = m[3] * mKx + m[4] * mSy;
+        final float ty = m[3] * mTx + m[4] * mTy + m[5];
+        mSx = sx;
+        mKx = kx;
+        mTx = tx;
+        mKy = ky;
+        mSy = sy;
+        mTy = ty;
     }
 
     public static String actionToString(int action) {
@@ -412,23 +611,77 @@ public final class MotionEvent extends android.view.InputEvent implements androi
         }
     }
 
+    /** Native axis labels (AOSP InputEventLabels), indexed by axis; null where none. */
+    private static final String[] AXIS_LABELS = {
+        "X", "Y", "PRESSURE", "SIZE", "TOUCH_MAJOR", "TOUCH_MINOR", "TOOL_MAJOR", "TOOL_MINOR",
+        "ORIENTATION", "VSCROLL", "HSCROLL", "Z", "RX", "RY", "RZ", "HAT_X", "HAT_Y",
+        "LTRIGGER", "RTRIGGER", "THROTTLE", "RUDDER", "WHEEL", "GAS", "BRAKE", "DISTANCE",
+        "TILT", "SCROLL", "RELATIVE_X", "RELATIVE_Y", null, null, null,
+        "GENERIC_1", "GENERIC_2", "GENERIC_3", "GENERIC_4", "GENERIC_5", "GENERIC_6",
+        "GENERIC_7", "GENERIC_8", "GENERIC_9", "GENERIC_10", "GENERIC_11", "GENERIC_12",
+        "GENERIC_13", "GENERIC_14", "GENERIC_15", "GENERIC_16", "GESTURE_X_OFFSET",
+        "GESTURE_Y_OFFSET", "GESTURE_SCROLL_X_DISTANCE", "GESTURE_SCROLL_Y_DISTANCE",
+        "GESTURE_PINCH_SCALE_FACTOR", "GESTURE_SWIPE_FINGER_COUNT",
+    };
+    private static final String LABEL_PREFIX = "AXIS_";
+
+    public static String axisToString(int axis) {
+        String label = axis >= 0 && axis < AXIS_LABELS.length ? AXIS_LABELS[axis] : null;
+        return label != null ? LABEL_PREFIX + label : Integer.toString(axis);
+    }
+
+    public static int axisFromString(String symbolicName) {
+        if (symbolicName.startsWith(LABEL_PREFIX)) {
+            String label = symbolicName.substring(LABEL_PREFIX.length());
+            for (int axis = 0; axis < AXIS_LABELS.length; axis++) {
+                if (label.equals(AXIS_LABELS[axis])) {
+                    return axis;
+                }
+            }
+            symbolicName = label;
+        }
+        try {
+            return Integer.parseInt(symbolicName, 10);
+        } catch (NumberFormatException ex) {
+            return -1;
+        }
+    }
+
+    /** Appends a sample; its coordinates are in the event's current (transformed) space. */
     public void addBatch(long eventTime, float x, float y, float pressure, float size, int metaState) {
-        mEventTimeNanos = eventTime * 1_000_000L;
-        mAxes[AXIS_X] = x - mXOffset;
-        mAxes[AXIS_Y] = y - mYOffset;
-        mAxes[AXIS_PRESSURE] = pressure;
-        mAxes[AXIS_SIZE] = size;
+        final int base = appendSample(eventTime);
+        mAxes[base + AXIS_X] = x;
+        mAxes[base + AXIS_Y] = y;
+        mAxes[base + AXIS_PRESSURE] = pressure;
+        mAxes[base + AXIS_SIZE] = size;
+        storeUntransformed(base);
         mMetaState |= metaState;
     }
 
     public void addBatch(long eventTime, android.view.MotionEvent.PointerCoords[] pointerCoords, int metaState) {
-        mEventTimeNanos = eventTime * 1_000_000L;
+        final int first = appendSample(eventTime);
         for (int i = 0; i < mPointerCount; i++) {
-            pointerCoords[i].writeTo(mAxes, i * NUM_AXES);
-            mAxes[i * NUM_AXES + AXIS_X] -= mXOffset;
-            mAxes[i * NUM_AXES + AXIS_Y] -= mYOffset;
+            final int base = first + i * NUM_AXES;
+            pointerCoords[i].writeTo(mAxes, base);
+            storeUntransformed(base);
         }
         mMetaState |= metaState;
+    }
+
+    /** Grows the sample arrays by one zeroed sample; returns its pointer 0 base. */
+    private int appendSample(long eventTime) {
+        final int stride = mPointerCount * NUM_AXES;
+        final int needed = (mSampleCount + 1) * stride;
+        if (mAxes.length < needed) {
+            mAxes = java.util.Arrays.copyOf(mAxes, Math.max(needed, mAxes.length * 2));
+        }
+        if (mSampleTimesNanos.length <= mSampleCount) {
+            mSampleTimesNanos = java.util.Arrays.copyOf(mSampleTimesNanos, mSampleCount * 2);
+        }
+        final int base = mSampleCount * stride;
+        java.util.Arrays.fill(mAxes, base, base + stride, 0f);
+        mSampleTimesNanos[mSampleCount++] = eventTime * 1_000_000L;
+        return base;
     }
 
     public int findPointerIndex(int pointerId) {
@@ -469,11 +722,11 @@ public final class MotionEvent extends android.view.InputEvent implements androi
     }
 
     public float getAxisValue(int axis) {
-        return axis(0, axis);
+        return transformed(currentBase(0), axis);
     }
 
     public float getAxisValue(int axis, int pointerIndex) {
-        return axis(pointerIndex, axis);
+        return transformed(currentBase(pointerIndex), axis);
     }
 
     public int getButtonState() {
@@ -497,11 +750,11 @@ public final class MotionEvent extends android.view.InputEvent implements androi
     }
 
     public long getEventTime() {
-        return mEventTimeNanos / 1_000_000L;
+        return getEventTimeNanos() / 1_000_000L;
     }
 
     public long getEventTimeNanos() {
-        return mEventTimeNanos;
+        return mSampleTimesNanos[mSampleCount - 1];
     }
 
     public int getFlags() {
@@ -509,7 +762,102 @@ public final class MotionEvent extends android.view.InputEvent implements androi
     }
 
     public int getHistorySize() {
-        return 0;
+        return mSampleCount - 1;
+    }
+
+    public long getHistoricalEventTime(int pos) {
+        return getHistoricalEventTimeNanos(pos) / 1_000_000L;
+    }
+
+    public long getHistoricalEventTimeNanos(int pos) {
+        if (pos < 0 || pos >= mSampleCount - 1) {
+            throw new IllegalArgumentException("historyPos out of range");
+        }
+        return mSampleTimesNanos[pos];
+    }
+
+    public float getHistoricalAxisValue(int axis, int pos) {
+        return transformed(historicalBase(0, pos), axis);
+    }
+
+    public float getHistoricalAxisValue(int axis, int pointerIndex, int pos) {
+        return transformed(historicalBase(pointerIndex, pos), axis);
+    }
+
+    public void getHistoricalPointerCoords(int pointerIndex, int pos, android.view.MotionEvent.PointerCoords outPointerCoords) {
+        transformedCoords(historicalBase(pointerIndex, pos), outPointerCoords);
+    }
+
+    public float getHistoricalX(int pos) {
+        return getHistoricalAxisValue(AXIS_X, 0, pos);
+    }
+
+    public float getHistoricalX(int pointerIndex, int pos) {
+        return getHistoricalAxisValue(AXIS_X, pointerIndex, pos);
+    }
+
+    public float getHistoricalY(int pos) {
+        return getHistoricalAxisValue(AXIS_Y, 0, pos);
+    }
+
+    public float getHistoricalY(int pointerIndex, int pos) {
+        return getHistoricalAxisValue(AXIS_Y, pointerIndex, pos);
+    }
+
+    public float getHistoricalPressure(int pos) {
+        return getHistoricalAxisValue(AXIS_PRESSURE, 0, pos);
+    }
+
+    public float getHistoricalPressure(int pointerIndex, int pos) {
+        return getHistoricalAxisValue(AXIS_PRESSURE, pointerIndex, pos);
+    }
+
+    public float getHistoricalSize(int pos) {
+        return getHistoricalAxisValue(AXIS_SIZE, 0, pos);
+    }
+
+    public float getHistoricalSize(int pointerIndex, int pos) {
+        return getHistoricalAxisValue(AXIS_SIZE, pointerIndex, pos);
+    }
+
+    public float getHistoricalTouchMajor(int pos) {
+        return getHistoricalAxisValue(AXIS_TOUCH_MAJOR, 0, pos);
+    }
+
+    public float getHistoricalTouchMajor(int pointerIndex, int pos) {
+        return getHistoricalAxisValue(AXIS_TOUCH_MAJOR, pointerIndex, pos);
+    }
+
+    public float getHistoricalTouchMinor(int pos) {
+        return getHistoricalAxisValue(AXIS_TOUCH_MINOR, 0, pos);
+    }
+
+    public float getHistoricalTouchMinor(int pointerIndex, int pos) {
+        return getHistoricalAxisValue(AXIS_TOUCH_MINOR, pointerIndex, pos);
+    }
+
+    public float getHistoricalToolMajor(int pos) {
+        return getHistoricalAxisValue(AXIS_TOOL_MAJOR, 0, pos);
+    }
+
+    public float getHistoricalToolMajor(int pointerIndex, int pos) {
+        return getHistoricalAxisValue(AXIS_TOOL_MAJOR, pointerIndex, pos);
+    }
+
+    public float getHistoricalToolMinor(int pos) {
+        return getHistoricalAxisValue(AXIS_TOOL_MINOR, 0, pos);
+    }
+
+    public float getHistoricalToolMinor(int pointerIndex, int pos) {
+        return getHistoricalAxisValue(AXIS_TOOL_MINOR, pointerIndex, pos);
+    }
+
+    public float getHistoricalOrientation(int pos) {
+        return getHistoricalAxisValue(AXIS_ORIENTATION, 0, pos);
+    }
+
+    public float getHistoricalOrientation(int pointerIndex, int pos) {
+        return getHistoricalAxisValue(AXIS_ORIENTATION, pointerIndex, pos);
     }
 
     public int getMetaState() {
@@ -517,20 +865,15 @@ public final class MotionEvent extends android.view.InputEvent implements androi
     }
 
     public float getOrientation() {
-        return axis(0, AXIS_ORIENTATION);
+        return getAxisValue(AXIS_ORIENTATION, 0);
     }
 
     public float getOrientation(int pointerIndex) {
-        return axis(pointerIndex, AXIS_ORIENTATION);
+        return getAxisValue(AXIS_ORIENTATION, pointerIndex);
     }
 
     public void getPointerCoords(int pointerIndex, android.view.MotionEvent.PointerCoords outPointerCoords) {
-        if (pointerIndex < 0 || pointerIndex >= mPointerCount) {
-            throw new IllegalArgumentException("pointerIndex out of range");
-        }
-        outPointerCoords.readFrom(mAxes, pointerIndex * NUM_AXES);
-        outPointerCoords.x += mXOffset;
-        outPointerCoords.y += mYOffset;
+        transformedCoords(currentBase(pointerIndex), outPointerCoords);
     }
 
     public int getPointerCount() {
@@ -538,9 +881,7 @@ public final class MotionEvent extends android.view.InputEvent implements androi
     }
 
     public int getPointerId(int pointerIndex) {
-        if (pointerIndex < 0 || pointerIndex >= mPointerCount) {
-            throw new IllegalArgumentException("pointerIndex out of range");
-        }
+        checkPointer(pointerIndex);
         return mPointerIds[pointerIndex];
     }
 
@@ -550,11 +891,11 @@ public final class MotionEvent extends android.view.InputEvent implements androi
     }
 
     public float getPressure() {
-        return axis(0, AXIS_PRESSURE);
+        return getAxisValue(AXIS_PRESSURE, 0);
     }
 
     public float getPressure(int pointerIndex) {
-        return axis(pointerIndex, AXIS_PRESSURE);
+        return getAxisValue(AXIS_PRESSURE, pointerIndex);
     }
 
     public float getRawX() {
@@ -562,7 +903,7 @@ public final class MotionEvent extends android.view.InputEvent implements androi
     }
 
     public float getRawX(int pointerIndex) {
-        return axis(pointerIndex, AXIS_X) - mXOffset;
+        return mAxes[currentBase(pointerIndex) + AXIS_X];
     }
 
     public float getRawY() {
@@ -570,15 +911,15 @@ public final class MotionEvent extends android.view.InputEvent implements androi
     }
 
     public float getRawY(int pointerIndex) {
-        return axis(pointerIndex, AXIS_Y) - mYOffset;
+        return mAxes[currentBase(pointerIndex) + AXIS_Y];
     }
 
     public float getSize() {
-        return axis(0, AXIS_SIZE);
+        return getAxisValue(AXIS_SIZE, 0);
     }
 
     public float getSize(int pointerIndex) {
-        return axis(pointerIndex, AXIS_SIZE);
+        return getAxisValue(AXIS_SIZE, pointerIndex);
     }
 
     public int getSource() {
@@ -586,50 +927,48 @@ public final class MotionEvent extends android.view.InputEvent implements androi
     }
 
     public float getToolMajor() {
-        return axis(0, AXIS_TOOL_MAJOR);
+        return getAxisValue(AXIS_TOOL_MAJOR, 0);
     }
 
     public float getToolMajor(int pointerIndex) {
-        return axis(pointerIndex, AXIS_TOOL_MAJOR);
+        return getAxisValue(AXIS_TOOL_MAJOR, pointerIndex);
     }
 
     public float getToolMinor() {
-        return axis(0, AXIS_TOOL_MINOR);
+        return getAxisValue(AXIS_TOOL_MINOR, 0);
     }
 
     public float getToolMinor(int pointerIndex) {
-        return axis(pointerIndex, AXIS_TOOL_MINOR);
+        return getAxisValue(AXIS_TOOL_MINOR, pointerIndex);
     }
 
     public int getToolType(int pointerIndex) {
-        if (pointerIndex < 0 || pointerIndex >= mPointerCount) {
-            throw new IllegalArgumentException("pointerIndex out of range");
-        }
+        checkPointer(pointerIndex);
         return mToolTypes[pointerIndex];
     }
 
     public float getTouchMajor() {
-        return axis(0, AXIS_TOUCH_MAJOR);
+        return getAxisValue(AXIS_TOUCH_MAJOR, 0);
     }
 
     public float getTouchMajor(int pointerIndex) {
-        return axis(pointerIndex, AXIS_TOUCH_MAJOR);
+        return getAxisValue(AXIS_TOUCH_MAJOR, pointerIndex);
     }
 
     public float getTouchMinor() {
-        return axis(0, AXIS_TOUCH_MINOR);
+        return getAxisValue(AXIS_TOUCH_MINOR, 0);
     }
 
     public float getTouchMinor(int pointerIndex) {
-        return axis(pointerIndex, AXIS_TOUCH_MINOR);
+        return getAxisValue(AXIS_TOUCH_MINOR, pointerIndex);
     }
 
     public float getX() {
-        return axis(0, AXIS_X);
+        return getAxisValue(AXIS_X, 0);
     }
 
     public float getX(int pointerIndex) {
-        return axis(pointerIndex, AXIS_X);
+        return getAxisValue(AXIS_X, pointerIndex);
     }
 
     public float getXPrecision() {
@@ -637,11 +976,11 @@ public final class MotionEvent extends android.view.InputEvent implements androi
     }
 
     public float getY() {
-        return axis(0, AXIS_Y);
+        return getAxisValue(AXIS_Y, 0);
     }
 
     public float getY(int pointerIndex) {
-        return axis(pointerIndex, AXIS_Y);
+        return getAxisValue(AXIS_Y, pointerIndex);
     }
 
     public float getYPrecision() {
@@ -656,8 +995,8 @@ public final class MotionEvent extends android.view.InputEvent implements androi
     }
 
     public void offsetLocation(float deltaX, float deltaY) {
-        mXOffset += deltaX;
-        mYOffset += deltaY;
+        mTx += deltaX;
+        mTy += deltaY;
     }
 
     public void setAction(int action) {
@@ -669,8 +1008,7 @@ public final class MotionEvent extends android.view.InputEvent implements androi
     }
 
     public void setLocation(float x, float y) {
-        mXOffset += x - getX();
-        mYOffset += y - getY();
+        offsetLocation(x - getX(), y - getY());
     }
 
     public void setSource(int source) {
@@ -688,10 +1026,141 @@ public final class MotionEvent extends android.view.InputEvent implements androi
         }
         return msg.append(", buttonState=").append(mButtonState)
                 .append(", metaState=").append(mMetaState)
+                .append(", historySize=").append(getHistorySize())
                 .append(", eventTime=").append(getEventTime())
                 .append(", downTime=").append(getDownTime())
                 .append(", source=0x").append(Integer.toHexString(mSource))
                 .append(" }").toString();
+    }
+
+    // ---- Parcel: AOSP's native MotionEvent::writeToParcel layout ----
+
+    public void writeToParcel(android.os.Parcel out, int flags) {
+        out.writeInt(PARCEL_TOKEN_MOTION_EVENT);
+        out.writeInt(mPointerCount);
+        out.writeInt(mSampleCount);
+        out.writeInt(0); // id
+        out.writeInt(mDeviceId);
+        out.writeInt(mSource);
+        out.writeInt(mDisplayId);
+        out.writeByteArray(new byte[HMAC_SIZE]);
+        out.writeInt(mAction);
+        out.writeInt(mActionButton);
+        out.writeInt(mFlags);
+        out.writeInt(mEdgeFlags);
+        out.writeInt(mMetaState);
+        out.writeInt(mButtonState);
+        out.writeByte((byte) mClassification);
+        writeTransform(out, mSx, mKx, mTx, mKy, mSy, mTy);
+        out.writeFloat(mXPrecision);
+        out.writeFloat(mYPrecision);
+        out.writeFloat(Float.NaN); // raw cursor x: AMOTION_EVENT_INVALID_CURSOR_POSITION
+        out.writeFloat(Float.NaN); // raw cursor y
+        writeTransform(out, 1, 0, 0, 0, 1, 0); // raw transform
+        out.writeLong(mDownTimeNanos);
+        for (int i = 0; i < mPointerCount; i++) {
+            out.writeInt(mPointerIds[i]);
+            out.writeInt(mToolTypes[i]);
+        }
+        for (int s = 0; s < mSampleCount; s++) {
+            out.writeLong(mSampleTimesNanos[s]);
+            for (int i = 0; i < mPointerCount; i++) {
+                final int base = (s * mPointerCount + i) * NUM_AXES;
+                long bits = 0;
+                for (int a = 0; a < NUM_AXES; a++) {
+                    if (mAxes[base + a] != 0) {
+                        bits |= 1L << a;
+                    }
+                }
+                out.writeLong(bits);
+                for (int a = 0; a < NUM_AXES; a++) {
+                    if ((bits & (1L << a)) != 0) {
+                        out.writeFloat(mAxes[base + a]);
+                    }
+                }
+                out.writeBoolean(false); // isResampled
+            }
+        }
+    }
+
+    /** ui::Transform order: dsdx, dtdx, tx, dtdy, dsdy, ty. */
+    private static void writeTransform(android.os.Parcel out, float sx, float kx, float tx,
+            float ky, float sy, float ty) {
+        out.writeFloat(sx);
+        out.writeFloat(ky);
+        out.writeFloat(tx);
+        out.writeFloat(sy);
+        out.writeFloat(kx);
+        out.writeFloat(ty);
+    }
+
+    /** Reads what {@link #writeToParcel} wrote after the token. */
+    static MotionEvent createFromParcelBody(android.os.Parcel in) {
+        final int pointerCount = in.readInt();
+        final int sampleCount = in.readInt();
+        if (pointerCount <= 0 || pointerCount > MAX_POINTERS || sampleCount <= 0
+                || sampleCount > MAX_SAMPLES) {
+            throw new RuntimeException("Bad MotionEvent parcel");
+        }
+        MotionEvent ev = obtain();
+        in.readInt(); // id
+        final int deviceId = in.readInt();
+        final int source = in.readInt();
+        final int displayId = in.readInt();
+        in.createByteArray(); // HMAC
+        final int action = in.readInt();
+        final int actionButton = in.readInt();
+        final int flags = in.readInt();
+        final int edgeFlags = in.readInt();
+        final int metaState = in.readInt();
+        final int buttonState = in.readInt();
+        final int classification = in.readByte();
+        final float sx = in.readFloat();
+        final float ky = in.readFloat();
+        final float tx = in.readFloat();
+        final float sy = in.readFloat();
+        final float kx = in.readFloat();
+        final float ty = in.readFloat();
+        final float xPrecision = in.readFloat();
+        final float yPrecision = in.readFloat();
+        in.readFloat(); // raw cursor x
+        in.readFloat(); // raw cursor y
+        for (int i = 0; i < 6; i++) {
+            in.readFloat(); // raw transform: raw coordinates are stored ones here
+        }
+        final long downTimeNanos = in.readLong();
+        ev.initialize(deviceId, source, displayId, action, flags, edgeFlags, metaState,
+                buttonState, xPrecision, yPrecision, downTimeNanos, 0);
+        ev.mActionButton = actionButton;
+        ev.mClassification = classification;
+        ev.mSx = sx;
+        ev.mKx = kx;
+        ev.mTx = tx;
+        ev.mKy = ky;
+        ev.mSy = sy;
+        ev.mTy = ty;
+        ev.ensureCapacity(pointerCount, sampleCount);
+        ev.mPointerCount = pointerCount;
+        ev.mSampleCount = sampleCount;
+        for (int i = 0; i < pointerCount; i++) {
+            ev.mPointerIds[i] = in.readInt();
+            ev.mToolTypes[i] = in.readInt();
+        }
+        java.util.Arrays.fill(ev.mAxes, 0, sampleCount * pointerCount * NUM_AXES, 0f);
+        for (int s = 0; s < sampleCount; s++) {
+            ev.mSampleTimesNanos[s] = in.readLong();
+            for (int i = 0; i < pointerCount; i++) {
+                final int base = (s * pointerCount + i) * NUM_AXES;
+                final long bits = in.readLong();
+                for (int a = 0; a < NUM_AXES; a++) {
+                    if ((bits & (1L << a)) != 0) {
+                        ev.mAxes[base + a] = in.readFloat();
+                    }
+                }
+                in.readBoolean(); // isResampled
+            }
+        }
+        return ev;
     }
 
     public static final class PointerCoords {
@@ -792,6 +1261,8 @@ public final class MotionEvent extends android.view.InputEvent implements androi
             axes[offset + AXIS_ORIENTATION] = orientation;
             if (mExtra != null) {
                 System.arraycopy(mExtra, 0, axes, offset + AXIS_ORIENTATION + 1, mExtra.length);
+            } else {
+                java.util.Arrays.fill(axes, offset + AXIS_ORIENTATION + 1, offset + NUM_AXES, 0f);
             }
         }
 
@@ -834,89 +1305,5 @@ public final class MotionEvent extends android.view.InputEvent implements androi
             id = other.id;
             toolType = other.toolType;
         }
-    }
-    public static int axisFromString(String p0) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#axisFromString(java.lang.String)");
-    }
-    public static String axisToString(int p0) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#axisToString(int)");
-    }
-    public float getHistoricalAxisValue(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalAxisValue(int,int)");
-    }
-    public float getHistoricalAxisValue(int p0, int p1, int p2) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalAxisValue(int,int,int)");
-    }
-    public long getHistoricalEventTime(int p0) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalEventTime(int)");
-    }
-    public long getHistoricalEventTimeNanos(int p0) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalEventTimeNanos(int)");
-    }
-    public float getHistoricalOrientation(int p0) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalOrientation(int)");
-    }
-    public float getHistoricalOrientation(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalOrientation(int,int)");
-    }
-    public void getHistoricalPointerCoords(int p0, int p1, android.view.MotionEvent.PointerCoords p2) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalPointerCoords(int,int,android.view.MotionEvent.PointerCoords)");
-    }
-    public float getHistoricalPressure(int p0) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalPressure(int)");
-    }
-    public float getHistoricalPressure(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalPressure(int,int)");
-    }
-    public float getHistoricalSize(int p0) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalSize(int)");
-    }
-    public float getHistoricalSize(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalSize(int,int)");
-    }
-    public float getHistoricalToolMajor(int p0) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalToolMajor(int)");
-    }
-    public float getHistoricalToolMajor(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalToolMajor(int,int)");
-    }
-    public float getHistoricalToolMinor(int p0) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalToolMinor(int)");
-    }
-    public float getHistoricalToolMinor(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalToolMinor(int,int)");
-    }
-    public float getHistoricalTouchMajor(int p0) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalTouchMajor(int)");
-    }
-    public float getHistoricalTouchMajor(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalTouchMajor(int,int)");
-    }
-    public float getHistoricalTouchMinor(int p0) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalTouchMinor(int)");
-    }
-    public float getHistoricalTouchMinor(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalTouchMinor(int,int)");
-    }
-    public float getHistoricalX(int p0) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalX(int)");
-    }
-    public float getHistoricalX(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalX(int,int)");
-    }
-    public float getHistoricalY(int p0) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalY(int)");
-    }
-    public float getHistoricalY(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#getHistoricalY(int,int)");
-    }
-    @Deprecated public static android.view.MotionEvent obtain(long p0, long p1, int p2, int p3, float p4, float p5, float p6, float p7, int p8, float p9, float p10, int p11, int p12) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#obtain(long,long,int,int,float,float,float,float,int,float,float,int,int)");
-    }
-    public void transform(android.graphics.Matrix p0) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#transform(android.graphics.Matrix)");
-    }
-    public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.MotionEvent#writeToParcel(android.os.Parcel,int)");
     }
 }

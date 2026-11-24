@@ -65,4 +65,29 @@ public final class ArrayUtils {
         }
         return String.valueOf(value);
     }
+
+    /** Whether {@code array} holds every value of {@code check} (AOSP's char overload). */
+    public static boolean containsAll(char[] array, char[] check) {
+        if (check == null) {
+            return true;
+        }
+        for (char checkItem : check) {
+            if (!contains(array, checkItem)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean contains(char[] array, char value) {
+        if (array == null) {
+            return false;
+        }
+        for (char element : array) {
+            if (element == value) {
+                return true;
+            }
+        }
+        return false;
+    }
 }

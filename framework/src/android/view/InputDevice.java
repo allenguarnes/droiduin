@@ -2,10 +2,31 @@ package android.view;
 
 /**
  * Input devices. Droiduin delivers all Wayland seat input as device 0, a keyboard, mouse and
- * touch screen in one; -1 is the virtual keyboard of synthesized key events.
+ * touch screen in one; -1 is the virtual keyboard of synthesized key events. Neither has
+ * vibrators or sensors: their managers are the host's empty ones. Lights and battery state
+ * need {@code LightsManager} and {@code BatteryState} implementations, which are not here.
  */
 public final class InputDevice implements android.os.Parcelable {
-    public static final android.os.Parcelable.Creator<android.view.InputDevice> CREATOR = null;
+    public static final android.os.Parcelable.Creator<android.view.InputDevice> CREATOR =
+            new android.os.Parcelable.Creator<InputDevice>() {
+        @Override
+        public InputDevice createFromParcel(android.os.Parcel in) {
+            final int id = in.readInt();
+            final String name = in.readString();
+            final int sources = in.readInt();
+            final MotionRange[] ranges = new MotionRange[in.readInt()];
+            for (int i = 0; i < ranges.length; i++) {
+                ranges[i] = new MotionRange(in.readInt(), in.readInt(), in.readFloat(),
+                        in.readFloat());
+            }
+            return new InputDevice(id, name, sources, ranges);
+        }
+
+        @Override
+        public InputDevice[] newArray(int size) {
+            return new InputDevice[size];
+        }
+    };
     public static final int KEYBOARD_TYPE_ALPHABETIC = 2;
     public static final int KEYBOARD_TYPE_NONE = 0;
     public static final int KEYBOARD_TYPE_NON_ALPHABETIC = 1;
@@ -134,7 +155,7 @@ public final class InputDevice implements android.os.Parcelable {
         return 0;
     }
     public android.hardware.SensorManager getSensorManager() {
-        throw new droiduin.NotImplemented("android.view.InputDevice#getSensorManager()");
+        return android.hardware.SensorManager.get();
     }
     public int getSources() {
         return mSources;
@@ -143,10 +164,10 @@ public final class InputDevice implements android.os.Parcelable {
         return 0;
     }
     @Deprecated public android.os.Vibrator getVibrator() {
-        throw new droiduin.NotImplemented("android.view.InputDevice#getVibrator()");
+        return android.os.VibratorManager.defaultVibrator();
     }
     public android.os.VibratorManager getVibratorManager() {
-        throw new droiduin.NotImplemented("android.view.InputDevice#getVibratorManager()");
+        return android.os.VibratorManager.get();
     }
     public boolean[] hasKeys(int... p0) {
         return KeyCharacterMap.deviceHasKeys(p0);
@@ -167,7 +188,16 @@ public final class InputDevice implements android.os.Parcelable {
         return (mSources & p0) == p0;
     }
     public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.InputDevice#writeToParcel(android.os.Parcel,int)");
+        p0.writeInt(mId);
+        p0.writeString(mName);
+        p0.writeInt(mSources);
+        p0.writeInt(mRanges.size());
+        for (MotionRange r : mRanges) {
+            p0.writeInt(r.mAxis);
+            p0.writeInt(r.mSource);
+            p0.writeFloat(r.mMin);
+            p0.writeFloat(r.mMax);
+        }
     }
     public static final class MotionRange {
         private final int mAxis;
@@ -213,7 +243,7 @@ public final class InputDevice implements android.os.Parcelable {
         ViewBehavior() {
         }
         public boolean shouldSmoothScroll(int p0, int p1) {
-            throw new droiduin.NotImplemented("android.view.InputDevice.ViewBehavior#shouldSmoothScroll(int,int)");
+            return false; // AOSP's default: the device does not ask for smooth scrolling
         }
     }
 }

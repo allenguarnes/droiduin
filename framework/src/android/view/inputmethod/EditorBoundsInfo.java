@@ -4,7 +4,21 @@ import android.graphics.RectF;
 
 /** Editor and handwriting bounds reported with {@link CursorAnchorInfo} (value object). */
 public final class EditorBoundsInfo implements android.os.Parcelable {
-    public static final android.os.Parcelable.Creator<android.view.inputmethod.EditorBoundsInfo> CREATOR = null;
+    public static final android.os.Parcelable.Creator<android.view.inputmethod.EditorBoundsInfo> CREATOR =
+            new android.os.Parcelable.Creator<EditorBoundsInfo>() {
+        @Override
+        public EditorBoundsInfo createFromParcel(android.os.Parcel in) {
+            EditorBoundsInfo info = new EditorBoundsInfo();
+            info.mEditorBounds = in.readTypedObject(RectF.CREATOR);
+            info.mHandwritingBounds = in.readTypedObject(RectF.CREATOR);
+            return info;
+        }
+
+        @Override
+        public EditorBoundsInfo[] newArray(int size) {
+            return new EditorBoundsInfo[size];
+        }
+    };
     private RectF mEditorBounds;
     private RectF mHandwritingBounds;
 
@@ -20,7 +34,8 @@ public final class EditorBoundsInfo implements android.os.Parcelable {
         return mHandwritingBounds;
     }
     public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.inputmethod.EditorBoundsInfo#writeToParcel(android.os.Parcel,int)");
+        p0.writeTypedObject(mEditorBounds, p1);
+        p0.writeTypedObject(mHandwritingBounds, p1);
     }
     public static final class Builder {
         private RectF mEditorBounds;

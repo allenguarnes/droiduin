@@ -20,6 +20,13 @@ package android.view.inputmethod;
  * selection, the committed text, then the new preedit as composing text with its cursor.
  * Key events keep working alongside (the compositor sends whatever the input method does not
  * take), and are all there is without the protocol.
+ *
+ * <p>The desktop's input method is not an Android one: the input method lists are empty and
+ * there is no current subtype, and requests to switch or change input methods or subtypes are
+ * ignored as AOSP ignores them from an app that is not the input method. There is no stylus
+ * handwriting either, so AOSP's answers for a device without it apply: handwriting is not
+ * available, delegations report {@code false}, and connectionless handwriting reports
+ * {@code CONNECTIONLESS_HANDWRITING_ERROR_UNSUPPORTED}.
  */
 public final class InputMethodManager {
     private static final String TAG = "InputMethodManager";
@@ -84,10 +91,14 @@ public final class InputMethodManager {
         return false;
     }
     public void acceptStylusHandwritingDelegation(android.view.View p0, String p1, java.util.concurrent.Executor p2, java.util.function.Consumer<java.lang.Boolean> p3) {
-        throw new droiduin.NotImplemented("android.view.inputmethod.InputMethodManager#acceptStylusHandwritingDelegation(android.view.View,java.lang.String,java.util.concurrent.Executor,java.util.function.Consumer)");
+        acceptStylusHandwritingDelegation(p0, p1, 0, p2, p3);
     }
     public void acceptStylusHandwritingDelegation(android.view.View p0, String p1, int p2, java.util.concurrent.Executor p3, java.util.function.Consumer<java.lang.Boolean> p4) {
-        throw new droiduin.NotImplemented("android.view.inputmethod.InputMethodManager#acceptStylusHandwritingDelegation(android.view.View,java.lang.String,int,java.util.concurrent.Executor,java.util.function.Consumer)");
+        java.util.Objects.requireNonNull(p1);
+        java.util.Objects.requireNonNull(p0);
+        java.util.Objects.requireNonNull(p3);
+        java.util.Objects.requireNonNull(p4);
+        p3.execute(() -> p4.accept(false)); // no stylus handwriting: delegation never starts
     }
     public void dispatchKeyEventFromInputMethod(android.view.View p0, android.view.KeyEvent p1) {
         if (p0 != null) {
@@ -173,19 +184,19 @@ public final class InputMethodManager {
     public void sendAppPrivateCommand(android.view.View p0, String p1, android.os.Bundle p2) {
     }
     @Deprecated public void setAdditionalInputMethodSubtypes(String p0, android.view.inputmethod.InputMethodSubtype[] p1) {
-        throw new droiduin.NotImplemented("android.view.inputmethod.InputMethodManager#setAdditionalInputMethodSubtypes(java.lang.String,android.view.inputmethod.InputMethodSubtype[])");
+        // Only the input method that owns the id may add subtypes; the app is not one.
     }
     @Deprecated public boolean setCurrentInputMethodSubtype(android.view.inputmethod.InputMethodSubtype p0) {
-        throw new droiduin.NotImplemented("android.view.inputmethod.InputMethodManager#setCurrentInputMethodSubtype(android.view.inputmethod.InputMethodSubtype)");
+        return false; // needs WRITE_SECURE_SETTINGS, which apps do not hold
     }
     public void setExplicitlyEnabledInputMethodSubtypes(String p0, int[] p1) {
-        throw new droiduin.NotImplemented("android.view.inputmethod.InputMethodManager#setExplicitlyEnabledInputMethodSubtypes(java.lang.String,int[])");
+        // Only the input method that owns the id may change them; the app is not one.
     }
     @Deprecated public void setInputMethod(android.os.IBinder p0, String p1) {
-        throw new droiduin.NotImplemented("android.view.inputmethod.InputMethodManager#setInputMethod(android.os.IBinder,java.lang.String)");
+        // Ignored: only an input method's own token or WRITE_SECURE_SETTINGS may switch.
     }
     @Deprecated public void setInputMethodAndSubtype(android.os.IBinder p0, String p1, android.view.inputmethod.InputMethodSubtype p2) {
-        throw new droiduin.NotImplemented("android.view.inputmethod.InputMethodManager#setInputMethodAndSubtype(android.os.IBinder,java.lang.String,android.view.inputmethod.InputMethodSubtype)");
+        // Ignored: only an input method's own token may switch.
     }
     @Deprecated public boolean shouldOfferSwitchingToNextInputMethod(android.os.IBinder p0) {
         return false;
@@ -216,13 +227,25 @@ public final class InputMethodManager {
     @Deprecated public void showStatusIcon(android.os.IBinder p0, String p1, int p2) {
     }
     public void startConnectionlessStylusHandwriting(android.view.View p0, android.view.inputmethod.CursorAnchorInfo p1, java.util.concurrent.Executor p2, android.view.inputmethod.ConnectionlessHandwritingCallback p3) {
-        throw new droiduin.NotImplemented("android.view.inputmethod.InputMethodManager#startConnectionlessStylusHandwriting(android.view.View,android.view.inputmethod.CursorAnchorInfo,java.util.concurrent.Executor,android.view.inputmethod.ConnectionlessHandwritingCallback)");
+        connectionlessUnsupported(p0, p2, p3);
     }
     public void startConnectionlessStylusHandwritingForDelegation(android.view.View p0, android.view.inputmethod.CursorAnchorInfo p1, java.util.concurrent.Executor p2, android.view.inputmethod.ConnectionlessHandwritingCallback p3) {
-        throw new droiduin.NotImplemented("android.view.inputmethod.InputMethodManager#startConnectionlessStylusHandwritingForDelegation(android.view.View,android.view.inputmethod.CursorAnchorInfo,java.util.concurrent.Executor,android.view.inputmethod.ConnectionlessHandwritingCallback)");
+        connectionlessUnsupported(p0, p2, p3);
     }
     public void startConnectionlessStylusHandwritingForDelegation(android.view.View p0, android.view.inputmethod.CursorAnchorInfo p1, String p2, java.util.concurrent.Executor p3, android.view.inputmethod.ConnectionlessHandwritingCallback p4) {
-        throw new droiduin.NotImplemented("android.view.inputmethod.InputMethodManager#startConnectionlessStylusHandwritingForDelegation(android.view.View,android.view.inputmethod.CursorAnchorInfo,java.lang.String,java.util.concurrent.Executor,android.view.inputmethod.ConnectionlessHandwritingCallback)");
+        connectionlessUnsupported(p0, p3, p4);
+    }
+    /**
+     * What AOSP's input method service answers when the input method does not support
+     * connectionless handwriting: there is no stylus handwriting here.
+     */
+    private static void connectionlessUnsupported(android.view.View view,
+            java.util.concurrent.Executor executor, ConnectionlessHandwritingCallback callback) {
+        java.util.Objects.requireNonNull(view);
+        java.util.Objects.requireNonNull(executor);
+        java.util.Objects.requireNonNull(callback);
+        executor.execute(() -> callback.onError(
+                ConnectionlessHandwritingCallback.CONNECTIONLESS_HANDWRITING_ERROR_UNSUPPORTED));
     }
     public void startStylusHandwriting(android.view.View p0) {
     }
