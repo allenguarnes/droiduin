@@ -42,10 +42,9 @@ thread_local! {
 struct Conn {
     display: Display,
     up: Upcalls,
-    /// The Looper's `EventLoop` handle and the display fd's and wake fd's watch ids in it.
+    /// The Looper's `EventLoop` handle and the display's wake fd watch id in it.
     looper: jlong,
     watch: usize,
-    wake_watch: usize,
 }
 
 impl Conn {
@@ -55,7 +54,6 @@ impl Conn {
         // before the Looper quits and disposes of it.
         let lp = unsafe { event_loop(self.looper) };
         let _ = lp.remove_fd(self.watch);
-        let _ = lp.remove_fd(self.wake_watch);
         lp.set_before_wait(None);
     }
 }
@@ -381,16 +379,12 @@ fn android_keycode(evdev: u32) -> i32 {
     }
 }
 
-/// Dispatches display events (reading the socket if `read`), makes their upcalls, then
-/// flushes. Borrows the connection only between upcalls, which may call back into it.
-fn pump(env: &mut JNIEnv, read: bool) {
+/// Dispatches display events (read by the display's reader thread), makes their upcalls,
+/// then flushes. Borrows the connection only between upcalls, which may call back into it.
+fn pump(env: &mut JNIEnv) {
     let Some((up, result)) = CONN.with_borrow_mut(|c| {
         let c = c.as_mut()?;
-        let result = if read {
-            c.display.dispatch()
-        } else {
-            c.display.dispatch_pending()
-        };
+        let result = c.display.dispatch_pending();
         Some((c.up.clone(), result))
     }) else {
         return;
@@ -516,33 +510,23 @@ extern "system" fn connect(mut env: JNIEnv, class: JClass, queue: JObject) -> jb
     };
     // SAFETY: the handle comes from the calling thread's own live MessageQueue.
     let lp = unsafe { event_loop(looper) };
-    let fd = display.fd().as_raw_fd();
-    let watch = match lp.add_fd(fd, libc::EPOLLIN as u32, Box::new(|env, _| pump(env, true))) {
-        Ok(w) => w,
-        Err(e) => {
-            eprintln!("E/droiduin: display: epoll registration failed: {e}");
-            return 0;
-        }
-    };
-    // App threads that read the socket for their surfaces signal the wake fd. ponytail: the
-    // render thread's GL WSI doesn't; if its reads ever stall frames, signal from there too.
+    // The display's reader thread signals the wake fd when events are waiting.
     let wake = display.wake_fd().as_raw_fd();
-    let wake_watch = match lp.add_fd(
+    let watch = match lp.add_fd(
         wake,
         libc::EPOLLIN as u32,
         Box::new(|env, _| {
             CONN.with_borrow(|c| c.as_ref().map(|c| c.display.drain_wake()));
-            pump(env, false)
+            pump(env)
         }),
     ) {
         Ok(w) => w,
         Err(e) => {
-            let _ = lp.remove_fd(watch);
             eprintln!("E/droiduin: display: epoll registration failed: {e}");
             return 0;
         }
     };
-    lp.set_before_wait(Some(Box::new(|env, _| pump(env, false))));
+    lp.set_before_wait(Some(Box::new(|env, _| pump(env))));
     super::egl::set_connection(display.connection().clone());
     clipboard::attach(Some(display.selection()));
     CONN.set(Some(Conn {
@@ -550,7 +534,6 @@ extern "system" fn connect(mut env: JNIEnv, class: JClass, queue: JObject) -> jb
         up,
         looper,
         watch,
-        wake_watch,
     }));
     1
 }
@@ -880,7 +863,7 @@ extern "system" fn poll(mut env: JNIEnv, _: JClass, timeout_ms: jint) {
     let fd = CONN.with_borrow(|c| {
         let c = c.as_ref()?;
         let _ = c.display.flush();
-        Some(c.display.fd().as_raw_fd())
+        Some(c.display.wake_fd().as_raw_fd())
     });
     let Some(fd) = fd else {
         return;
@@ -892,7 +875,8 @@ extern "system" fn poll(mut env: JNIEnv, _: JClass, timeout_ms: jint) {
     };
     // SAFETY: one valid pollfd; the fd stays open while the connection is held.
     unsafe { libc::poll(&mut p, 1, timeout_ms) };
-    pump(&mut env, true);
+    CONN.with_borrow(|c| c.as_ref().map(|c| c.display.drain_wake()));
+    pump(&mut env);
 }
 
 /// Presents a `Box<Picture>` handle from `DisplayList.recordPicture`, taking ownership.

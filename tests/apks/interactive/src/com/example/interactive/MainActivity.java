@@ -38,11 +38,15 @@ import android.widget.TextView;
  * focused EditText is fed input method edits through the input method manager's display
  * entry, as the compositor's text-input events would be (tag {@code Ime}, see
  * {@link #driveIme}). With {@code interactive.cursor}, rows of views with pointer icons fill
- * the top of the window ({@link #showPointerIcons}).
+ * the top of the window ({@link #showPointerIcons}). With {@code interactive.busy}, the first
+ * click blocks the main thread for 10 s and later clicks log the hover moves the window saw
+ * since the previous one (tag {@code Busy}, see {@link #watchHovers}).
  */
 public class MainActivity extends Activity {
     private TextView status;
     private int clicks;
+    /** Hover moves since the last click ({@code interactive.busy}). */
+    private int hovers;
     private final StringBuilder typed = new StringBuilder();
     private android.os.PowerManager.WakeLock screenLock;
 
@@ -59,6 +63,9 @@ public class MainActivity extends Activity {
                 Log.d("Input", "click " + clicks);
                 if (System.getProperty("interactive.title") != null) {
                     setTitle("Clicked " + clicks);
+                }
+                if (System.getProperty("interactive.busy") != null) {
+                    busyClick(v);
                 }
             }
         });
@@ -82,6 +89,46 @@ public class MainActivity extends Activity {
         }
         if (System.getProperty("interactive.cursor") != null) {
             showPointerIcons();
+        }
+        if (System.getProperty("interactive.busy") != null) {
+            watchHovers();
+        }
+    }
+
+    /**
+     * Wraps the content in a layout that counts the hover moves dispatched to the window,
+     * whichever view is under the pointer.
+     */
+    private void watchHovers() {
+        View root = (View) status.getParent();
+        ((android.view.ViewGroup) root.getParent()).removeView(root);
+        android.widget.FrameLayout counter = new android.widget.FrameLayout(this) {
+            @Override
+            public boolean dispatchHoverEvent(android.view.MotionEvent e) {
+                if (e.getActionMasked() == android.view.MotionEvent.ACTION_HOVER_MOVE) {
+                    hovers++;
+                }
+                return super.dispatchHoverEvent(e);
+            }
+        };
+        counter.addView(root);
+        setContentView(counter);
+    }
+
+    /**
+     * The first click blocks the main thread for 10 s, as an app doing heavy work there; the
+     * others log the hover moves since the previous click. The fourth turns the window green,
+     * which shows it still renders.
+     */
+    private void busyClick(View button) {
+        Log.d("Busy", "click " + clicks + " hovers " + hovers);
+        hovers = 0;
+        if (clicks == 1) {
+            Log.d("Busy", "blocking");
+            android.os.SystemClock.sleep(10_000);
+            Log.d("Busy", "unblocked");
+        } else if (clicks == 4) {
+            ((View) status.getParent()).setBackgroundColor(0xff00ff00);
         }
     }
 

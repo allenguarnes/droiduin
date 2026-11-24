@@ -76,6 +76,7 @@ use wayland_egl::WlEglSurface;
 use super::{
     Display, NoEvents, WindowId,
     metrics::{SCALE_DENOM, px_to_logical},
+    reader,
     window::px_to_logical_signed,
 };
 
@@ -579,7 +580,7 @@ impl Subsurface {
         }
         let r = swap();
         // The swap may have read the socket (a driver waiting on its own queue).
-        signal(&wl.wake);
+        reader::signal(&*wl.wake);
         r
     }
 
@@ -690,20 +691,13 @@ fn wait(
             Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
             Err(e) => return Err(io::Error::other(e)),
         }
-        signal(&wl.wake);
+        reader::signal(&*wl.wake);
     }
 }
 
 fn flush(conn: &Connection) {
     // A full socket (WouldBlock) is flushed by the main thread's next flush.
     let _ = conn.flush();
-}
-
-/// Wakes the main thread so it dispatches events another thread read.
-fn signal(wake: &OwnedFd) {
-    let one = 1u64.to_ne_bytes();
-    // SAFETY: an 8-byte write to the eventfd we own; EAGAIN means a wake is already pending.
-    unsafe { libc::write(wake.as_raw_fd(), one.as_ptr().cast(), one.len()) };
 }
 
 impl Dispatch<WlBuffer, usize> for Events {

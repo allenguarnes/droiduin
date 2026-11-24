@@ -242,7 +242,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let epoll = epoll::create(epoll::CreateFlags::CLOEXEC)?;
     epoll::add(
         &epoll,
-        display.fd(),
+        display.wake_fd(),
         epoll::EventData::new_u64(0),
         epoll::EventFlags::IN,
     )?;
@@ -262,7 +262,8 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut dirty = false;
     let mut t_ms = 0;
     loop {
-        display.dispatch()?;
+        display.drain_wake();
+        display.dispatch_pending()?;
         while let Some(event) = display.next_event() {
             match event {
                 Event::Frame { time_ms, .. } => {
