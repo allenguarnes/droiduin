@@ -117,6 +117,16 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nCompress", "(JII)[B", bitmap::compress),
             m!("nCopyPixelsTo", "(J[B)V", bitmap::copy_pixels_to),
             m!("nCopyPixelsFrom", "(J[B)V", bitmap::copy_pixels_from),
+            m!(
+                "nReadDirect",
+                "(JLjava/nio/ByteBuffer;)V",
+                bitmap::read_direct
+            ),
+            m!(
+                "nWriteDirect",
+                "(JLjava/nio/ByteBuffer;)V",
+                bitmap::write_direct
+            ),
         ],
     )?;
     env.register_native_methods(

@@ -6,7 +6,8 @@
 # API around the core canvas (regions, extra draws, text and fill paths, bitmap pixels and
 # configs, Camera, Movie, glyph-level text (TextRunShaper, drawGlyphs, MeasuredText),
 # AnimatedImageDrawable frames, ImageDecoder EXIF orientation, PdfDocument,
-# ColorStateListDrawable) on bitmap canvases.
+# ColorStateListDrawable) on bitmap canvases. RenderScriptTest.java checks RenderScript's CPU
+# driver (allocations, intrinsic kernel pixels, compiled scripts refused) and times its blur.
 set -eu
 cd "$(dirname "$0")/../.."
 fw=target/framework
@@ -16,9 +17,12 @@ out=target/graphicstest
 
 rm -rf "$out" && mkdir -p "$out/classes"
 javac --release 21 -XDignore.symbol.file -nowarn -cp "$fw/framework.jar" -d "$out/classes" \
-    tests/framework/graphics/GraphicsTest.java tests/framework/graphics/GraphicsApiTest.java
+    tests/framework/graphics/GraphicsTest.java tests/framework/graphics/GraphicsApiTest.java \
+    tests/framework/graphics/RenderScriptTest.java
 cargo build -q --release -p droiduin
 target/release/droiduin exec "-J-Djava.class.path=$fw/framework.jar:$out/classes" \
     -J-Djava.awt.headless=true GraphicsTest "$out"
 target/release/droiduin exec "-J-Djava.class.path=$fw/framework.jar:$out/classes" \
     -J-Djava.awt.headless=true GraphicsApiTest
+target/release/droiduin exec "-J-Djava.class.path=$fw/framework.jar:$out/classes" \
+    -J-Djava.awt.headless=true RenderScriptTest

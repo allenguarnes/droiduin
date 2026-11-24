@@ -749,6 +749,45 @@ public final class Bitmap implements android.os.Parcelable {
 
     private static native void nCopyPixelsFrom(long handle, byte[] src);
 
+    private static native void nReadDirect(long handle, java.nio.ByteBuffer dst);
+
+    private static native void nWriteDirect(long handle, java.nio.ByteBuffer src);
+
+    /**
+     * Copies the pixels in Android's memory layout (as {@link #copyPixelsToBuffer}) into the
+     * direct buffer {@code dst}, which holds at least {@link #getByteCount()} bytes from its
+     * start: RenderScript allocations over a bitmap.
+     */
+    @droiduin.Internal
+    public void readPixelsDirect(java.nio.ByteBuffer dst) {
+        if (!dst.isDirect() || dst.capacity() < getByteCount()) {
+            throw new IllegalArgumentException("Buffer not large enough for pixels");
+        }
+        syncPending();
+        synchronized (DisplayList.HANDLE_LOCK) {
+            checkRecycled("Can't copy a recycled bitmap");
+            nReadDirect(mReleaser.handle, dst);
+        }
+    }
+
+    /**
+     * Replaces the pixels with those of the direct buffer {@code src} (as
+     * {@link #copyPixelsFromBuffer}), whether or not the bitmap is mutable: a RenderScript
+     * allocation writes any bitmap it was copied to.
+     */
+    @droiduin.Internal
+    public void writePixelsDirect(java.nio.ByteBuffer src) {
+        if (!src.isDirect() || src.capacity() < getByteCount()) {
+            throw new IllegalArgumentException("Buffer not large enough for pixels");
+        }
+        syncPending();
+        synchronized (DisplayList.HANDLE_LOCK) {
+            checkRecycled("Can't copy to a recycled bitmap");
+            nWriteDirect(mReleaser.handle, src);
+        }
+        touched();
+    }
+
     /**
      * A bitmap safe to share across processes: this one when it is immutable, else an
      * immutable copy. Every bitmap here lives in process memory, so nothing is moved to
