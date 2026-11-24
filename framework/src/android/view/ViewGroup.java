@@ -2239,7 +2239,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     // ViewParent members with no Droiduin behavior yet
 
     @Deprecated public final void invalidateChild(android.view.View child, android.graphics.Rect dirty) {
-        invalidateInternal();
+        onDescendantInvalidated(child, child);
     }
 
     @Deprecated public android.view.ViewParent invalidateChildInParent(int[] location, android.graphics.Rect dirty) {
@@ -2247,8 +2247,12 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         return null;
     }
 
+    /** As AOSP: marks this group dirty and passes the call up (the root redraws). */
     public void onDescendantInvalidated(android.view.View child, android.view.View target) {
-        invalidateInternal();
+        mPrivateFlags |= PFLAG_INVALIDATED;
+        if (mParent != null) {
+            mParent.onDescendantInvalidated(this, target);
+        }
     }
 
     public void recomputeViewAttributes(android.view.View child) {

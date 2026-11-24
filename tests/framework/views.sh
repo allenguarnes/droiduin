@@ -37,7 +37,8 @@
 # on a window with app-made ones as values, ContentInfo through a Parcel, an ActionProvider on
 # a menu item, temporary detach through a group, overscroll clamping, fading edge flags, the
 # visible rect walk, views by content description, ViewConfiguration handwriting sizes,
-# ImageView.setFrame from a subclass, a KeyEvent through a Parcel), mouse hover exit (moving
+# ImageView.setFrame from a subclass, a KeyEvent through a Parcel, invalidation passed up
+# through onDescendantInvalidated), mouse hover exit (moving
 # off a view, leaving the window), SeekBar (arrow keys,
 # a synthetic drag, listener order), RatingBar (star tints), a synthetic
 # tap on a plain view (not handled) and on the Button (click), window focus, Tab and Enter
@@ -197,6 +198,7 @@ D/Views: detachAndScroll detach=start:true finish:false now=false overScroll=tru
 D/Views: imageFrame changed=true,false size=40x30 drawable=Rect(0, 0 - 40, 30)
 D/Views: keyParcel 5,9,0,96,2,1,3,40,8,1025 gamepad=true,false media=true,false
 D/Views: windowSurface dirty=true covered=true sensitive=false,true,1 thumb=true root=null
+D/Views: descendantInvalidated heard=true,true innerDirty=true
 D/Views: hover enter=true moved=false back=true leave=false
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true

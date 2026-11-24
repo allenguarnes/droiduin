@@ -32,7 +32,8 @@ import javax.imageio.ImageIO;
  * <li>{@code blank <png>}: prints how much structure the picture has: its edge pixels (a
  * neighbor below or to the right differs by more than 48 in summed RGB) in units of the
  * picture's width. A blank window scores 0; real screens score from about 3 (an empty note:
- * three menu icons and a hint) up, however much of them is one background.
+ * three menu icons and a hint) up, however much of them is one background. With
+ * {@code <x> <y> <w> <h>}, only that rect counts (in units of its width).
  * </ul>
  */
 public final class Compat {
@@ -40,17 +41,19 @@ public final class Compat {
         if (args.length == 3 && args[0].equals("scan")) {
             scan(new File(args[1]), new File(args[2]));
         } else if (args.length == 2 && args[0].equals("blank")) {
-            blank(new File(args[1]));
+            BufferedImage img = ImageIO.read(new File(args[1]));
+            blank(img, 0, 0, img.getWidth(), img.getHeight());
+        } else if (args.length == 6 && args[0].equals("blank")) {
+            blank(ImageIO.read(new File(args[1])), Integer.parseInt(args[2]),
+                    Integer.parseInt(args[3]), Integer.parseInt(args[4]), Integer.parseInt(args[5]));
         } else {
             throw new IllegalArgumentException(
-                    "usage: Compat scan <framework.jar> <app.jar> | blank <png>");
+                    "usage: Compat scan <framework.jar> <app.jar> | blank <png> [<x> <y> <w> <h>]");
         }
     }
 
-    static void blank(File png) throws IOException {
-        BufferedImage img = ImageIO.read(png);
-        int w = img.getWidth(), h = img.getHeight();
-        int[] px = img.getRGB(0, 0, w, h, null, 0, w);
+    static void blank(BufferedImage img, int x0, int y0, int w, int h) {
+        int[] px = img.getRGB(x0, y0, w, h, null, 0, w);
         long edges = 0;
         for (int y = 0; y < h; y++) {
             for (int x = 0; x < w; x++) {
