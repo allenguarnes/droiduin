@@ -14,9 +14,10 @@
 //! each starting its own VM.
 //!
 //! `--log` (desktop entries and the hub launch apps with it) sends the process's stdout and
-//! stderr, Java, Rust and native code alike, to `log/<pkg>.log` in the prefix, keeping the run
-//! before as `.log.1`, so a crash leaves a trace. Only the app process does: a run that hands
-//! its intent to a running one leaves that process's log alone.
+//! stderr, Java, Rust and native code alike, to `log/<pkg>.log` in the prefix, keeping nine
+//! earlier runs as `.log.1` (the run before) to `.log.9`, so a crash leaves a trace. Only the
+//! app process does: a run that hands its intent to a running one leaves that process's log
+//! alone.
 //!
 //! Class data sharing: see `cds`.
 //!
@@ -345,12 +346,21 @@ fn process_setup(
     Ok((role.index == 0).then_some(primary))
 }
 
-/// The APK `target` names: an installed package's `base.apk`, else a path to an APK.
-/// Points stdout and stderr at a new `path`, after renaming the previous log to `.log.1`.
+/// Earlier runs' logs kept beside the current one: `.log.1` (the run before) to `.log.N`.
+const OLD_LOGS: u32 = 9;
+
+/// Points stdout and stderr at a new `path`, after shifting the earlier logs up one
+/// (`.log` to `.log.1`, `.log.1` to `.log.2`, ...; the oldest is dropped).
 fn redirect_output(path: &Path) -> std::io::Result<()> {
     use std::os::fd::AsRawFd as _;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
+    }
+    for n in (1..OLD_LOGS).rev() {
+        let _ = fs::rename(
+            path.with_extension(format!("log.{n}")),
+            path.with_extension(format!("log.{}", n + 1)),
+        );
     }
     let _ = fs::rename(path, path.with_extension("log.1"));
     let file = fs::File::create(path)?;
@@ -363,6 +373,7 @@ fn redirect_output(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The APK `target` names: an installed package's `base.apk`, else a path to an APK.
 fn resolve_target(prefix: &Prefix, target: &str) -> Result<PathBuf> {
     let path = Path::new(target);
     if target.ends_with(".apk") || path.is_file() || !manifest::is_valid_package(target) {

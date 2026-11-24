@@ -67,7 +67,7 @@ const USAGE: &str = "usage:
 run starts the app with that intent (an action without a dot is android.intent.action.<A>;
 --view is --action VIEW --data; --ei/--el/--ez are int/long/boolean extras), or hands it to
 the app's running process; with no intent, a running app's window is raised. --log writes
-the app's output to log/<package>.log in the prefix instead (the previous run's: .log.1).
+the app's output to log/<package>.log in the prefix instead (earlier runs': .log.1 to .log.9).
 
 install takes an APK, or a base APK and its split APKs (config splits such as
 split_config.xxhdpi.apk, feature splits) in any order; splits alone are added to the installed
