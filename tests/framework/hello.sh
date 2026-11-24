@@ -112,7 +112,7 @@ EOF
 
 # snapshot <name> <apk>: runs it headless at density 2 and writes $root/<name>.png.
 snapshot() {
-    log=$(DROIDUIN_ROOT=$root/prefix target/debug/droiduin run --framework "$fw" \
+    log=$(DROIDUIN_ROOT=$root/prefix XDG_DATA_HOME=$root/xdg target/debug/droiduin run --framework "$fw" \
         -J-Ddroiduin.headless=1 -J-Ddroiduin.density=2 \
         "-J-Ddroiduin.snapshot=$PWD/$root/$1.png" "$2" 2>&1) || {
         echo "FAIL: droiduin run $2 exited nonzero:" >&2
