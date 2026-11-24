@@ -127,7 +127,7 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/graphics/PathMeasure.java           frameworks/base graphics/java/android/graphics/PathMeasure.java
   framework/src/android/graphics/drawable/{AnimatedStateListDrawable,AnimationDrawable,TransitionDrawable}.java  frameworks/base graphics/java/android/graphics/drawable/
   framework/src/android/graphics/drawable/RippleDrawable.java  also RippleForeground, RippleBackground, RippleComponent (same directory)
-  framework/src/android/text/{Editable,Selection,Spannable,SpannableString,SpannableStringBuilder,SpannableStringInternal,SpannedString,TextUtils}.java  frameworks/base core/java/android/text/
+  framework/src/android/text/{Editable,Selection,Spannable,SpannableString,SpannableStringBuilder,SpannableStringInternal,SpannedString,TextUtils,Highlights,PrecomputedText}.java  frameworks/base core/java/android/text/
   framework/src/android/util/{ArrayMap,ArraySet,ContainerHelpers,LongArray,LongSparseArray,MapCollections,SparseArray,SparseBooleanArray,SparseIntArray,SparseLongArray}.java  frameworks/base core/java/android/util/
   framework/src/android/view/{GestureDetector,VelocityTracker}.java  frameworks/base core/java/android/view/ (VelocityTracker from libs/input VelocityTracker.cpp)
   framework/src/android/widget/{EdgeEffect,EditText,HorizontalScrollView,ImageButton,ImageView,OverScroller,ScrollView,TableLayout,TableRow}.java  frameworks/base core/java/android/widget/
