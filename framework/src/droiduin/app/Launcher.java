@@ -429,6 +429,8 @@ public final class Launcher {
         Thread.setDefaultUncaughtExceptionHandler(new KillApplicationHandler());
         try {
             start(args, start);
+            // The task ended: the process goes as Android ends an idle app's process.
+            droiduin.runtime.NativeLoader.ending();
         } catch (Throwable t) {
             // As on Android, the main thread's uncaught exceptions go through its handler
             // (the app's, or ours by default); it returns only when an app handler swallowed it.
@@ -451,8 +453,9 @@ public final class Launcher {
     /**
      * AOSP {@code RuntimeInit.KillApplicationHandler} with its {@code LoggingHandler}: logs
      * {@code FATAL EXCEPTION: <thread>} and the trace under {@code AndroidRuntime}, then ends
-     * the process with exit code 10. Installed as the default handler before any app code
-     * runs, so apps that wrap {@link Thread#getDefaultUncaughtExceptionHandler()} chain to it.
+     * the process with exit code 10, without shutdown hooks. Installed as the default handler
+     * before any app code runs, so apps that wrap
+     * {@link Thread#getDefaultUncaughtExceptionHandler()} chain to it.
      */
     private static final class KillApplicationHandler implements Thread.UncaughtExceptionHandler {
         private volatile boolean mCrashing;
@@ -471,7 +474,9 @@ public final class Launcher {
             } catch (Throwable t2) {
                 // Logging must not stop the process from ending.
             } finally {
-                System.exit(10);
+                // Android kills the process here (Process.killProcess, then System.exit):
+                // no shutdown hooks or native exit handlers run after a crash.
+                Runtime.getRuntime().halt(10);
             }
         }
     }
@@ -506,6 +511,7 @@ public final class Launcher {
         android.os.Environment.setDataDirectory(dataDir.getAbsoluteFile().getParentFile()
                 .getParentFile());
         droiduin.security.KeystoreProvider.install(dataDir);
+        droiduin.security.CaStoreProvider.install();
         final String applicationClass = args[4].isEmpty() ? null : args[4];
         final int theme = Integer.decode(args[5]);
         final String label = args[6];

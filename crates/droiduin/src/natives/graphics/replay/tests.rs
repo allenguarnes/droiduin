@@ -46,7 +46,7 @@ impl Ops {
                 }
             }
         }
-        self.f(0.0).i(0)
+        self.f(0.0).i(0).i(0)
     }
     /// A paint record up to its shader.
     fn paint_head(&mut self, slot: u32, color: u32) -> &mut Self {
@@ -73,7 +73,7 @@ impl Ops {
         self.i(5).i(mode).i(0);
         self.gradient([0.0, 0.0, 64.0, 0.0], dst.0, dst.1);
         self.gradient([0.0, 0.0, 0.0, 64.0], src.0, src.1);
-        self.i(0).f(0.0).i(0);
+        self.i(0).f(0.0).i(0).i(0);
     }
 }
 
@@ -494,6 +494,26 @@ fn composes_shaders() {
     let (r, pixels) = render(&o.0);
     assert_eq!(r, Ok(()));
     assert_eq!(pixels[32 * 64 + 32], 0xFF000000);
+}
+
+#[test]
+fn blurs_with_a_mask_filter() {
+    let mut o = Ops::default();
+    o.op(op::DRAW_COLOR, 0).i(0xFFFFFFFFu32 as i32).i(3);
+    // A black fill with BlurMaskFilter(radius 8, NORMAL): sigma 0.57735 * 8 + 0.5.
+    o.paint_head(0, 0xFF000000).i(0).i(0).f(0.0).i(0);
+    o.i(1).f(5.1188).i(0);
+    o.op(op::DRAW_RECT, 0).f(16.0).f(16.0).f(48.0).f(48.0);
+    let (r, pixels) = render(&o.0);
+    assert_eq!(r, Ok(()));
+    let px = |x: usize, y: usize| pixels[y * 64 + x] & 0xFF;
+    assert!(px(32, 32) < 0x10, "center stays dark: {:x}", px(32, 32));
+    assert!(
+        px(14, 32) < 0xF0,
+        "blur reaches past the edge: {:x}",
+        px(14, 32)
+    );
+    assert!(px(18, 32) > 0x10, "the edge softens: {:x}", px(18, 32));
 }
 
 #[test]

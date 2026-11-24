@@ -233,7 +233,7 @@ public class TelephonyManager {
         return 0;
     }
     public java.util.List<android.telephony.CellInfo> getAllCellInfo() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getAllCellInfo()");
+        return java.util.Collections.emptyList(); // no cellular radio
     }
     public long getAllowedNetworkTypesForReason(int p0) {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getAllowedNetworkTypesForReason(int)");
@@ -494,7 +494,7 @@ public class TelephonyManager {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#isDataRoamingEnabled()");
     }
     public boolean isDeviceSmsCapable() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#isDeviceSmsCapable()");
+        return false; // no cellular radio
     }
     public boolean isDeviceVoiceCapable() {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#isDeviceVoiceCapable()");

@@ -22,7 +22,9 @@ import java.io.IOException;
  * through the shim's libEGL and GLES 2. Finishes once both are logged, unless
  * -Dndk.live=1 (Escape closes it then). Under -Dndk.native=1 it only starts the
  * android.app.NativeActivity of libnativeactivity.so (EGL), under -Dndk.vulkan=1 the
- * VulkanActivity of libnativevulkan.so, and finishes.
+ * VulkanActivity of libnativevulkan.so, and finishes. Under -Dndk.exit=1 it registers a
+ * native exit handler and calls System.exit(3); under -Dndk.exit=term it registers one and
+ * sends itself SIGTERM.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Ndk";
@@ -36,6 +38,9 @@ public class MainActivity extends Activity {
 
     /** Bound by its Java_ symbol (short form). */
     static native String hello(String who);
+
+    /** Registers a native exit handler (__cxa_atexit); then raises SIGTERM if term. */
+    static native void atExit(boolean term);
 
     /** Overloads: bound by their long-form Java_ symbols. */
     static native int twice(int x);
@@ -109,6 +114,15 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        String exit = System.getProperty("ndk.exit");
+        if (exit != null) {
+            boolean term = exit.equals("term");
+            atExit(term);
+            if (term) {
+                android.os.SystemClock.sleep(10000); // the JVM's signal thread ends the process
+            }
+            System.exit(3);
+        }
         if (System.getProperty("ndk.native") != null || System.getProperty("ndk.vulkan") != null) {
             startActivity(new Intent(this, System.getProperty("ndk.vulkan") != null
                     ? VulkanActivity.class : android.app.NativeActivity.class));

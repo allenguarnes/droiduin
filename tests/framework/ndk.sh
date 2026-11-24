@@ -13,7 +13,8 @@
 # communication preset; "Allow privately" by default, so 200 ms of silence delivered in
 # real time, then again with the microphone denied: creation fails), FileDescriptor.descriptor
 # (ART's name for HotSpot's fd) on the main thread and an attached one, and the error for a
-# missing library, and libndkexec.so (a bionic executable shipped as a library) started with
+# missing library, JNI 21's IsVirtualThread, a native exit handler (run on an attached thread at System.exit, not after
+# SIGTERM), and libndkexec.so (a bionic executable shipped as a library) started with
 # ProcessBuilder (droiduin.runtime.ProcessLauncher runs it through exec-native). Then
 # droiduin exec-native runs it directly from the app's library directory. Then two
 # SurfaceViews: one filled through ANativeWindow_lock (its center probed), one cleared through the shim's libEGL + GLES 2 (read back). Finally the same app
@@ -92,6 +93,24 @@ denied=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framew
 if ! echo "$denied" | grep -qxF 'D/Ndk: sles record create 11'; then
     echo "FAIL: OpenSL ES recorder without the microphone permission:" >&2
     echo "$denied" >&2
+    exit 1
+fi
+# ---- native exit handlers: run on an attached thread at System.exit, never after a signal ----
+status=0
+out=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Dndk.exit=1 tests/apks/ndk/build/ndk.apk 2>&1) || status=$?
+if [ "$status" != 3 ] || ! echo "$out" | grep -qxF 'D/Ndk: exit handler arg 7 env 0' ||
+    ! echo "$out" | grep -qxF 'D/Ndk: virtual thread 0'; then
+    echo "FAIL: exit handler at System.exit: status $status, output:" >&2
+    echo "$out" >&2
+    exit 1
+fi
+status=0
+out=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Dndk.exit=term tests/apks/ndk/build/ndk.apk 2>&1) || status=$?
+if [ "$status" != 143 ] || echo "$out" | grep -q 'exit handler'; then
+    echo "FAIL: exit handler after SIGTERM: status $status, output:" >&2
+    echo "$out" >&2
     exit 1
 fi
 

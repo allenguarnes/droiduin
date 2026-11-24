@@ -1,7 +1,7 @@
 //! The bionic compatibility shim: the system libraries an NDK library may name in
 //! `DT_NEEDED`, and what each of their symbols binds to.
 //!
-//! A lookup asks the translated functions first (libc: [`bionic`], [`fortify`], [`stdio`], [`signal`],
+//! A lookup asks the translated functions first (libc: [`bionic`], [`exit`], [`fortify`], [`stdio`], [`signal`],
 //! [`netdb`], [`sem`], [`pattern`], [`dl`]; [`log`]; libandroid and friends: [`android`], [`shared_memory`], [`hardware_buffer`],
 //! [`configuration`], [`bitmap`], [`window`], [`activity`], [`looper`], [`input`],
 //! [`choreographer`], [`trace`], [`sensor`]; [`egl`]; [`vulkan`]; [`opensles`]; [`media`]), refuses the names
@@ -23,6 +23,7 @@ mod choreographer;
 mod configuration;
 mod dl;
 mod egl;
+mod exit;
 mod fortify;
 mod hardware_buffer;
 mod input;
@@ -51,6 +52,7 @@ use std::{
 use jni::JNIEnv;
 
 pub(crate) use android::set_vm;
+pub(crate) use exit::run_all as run_exit_handlers;
 
 use crate::display::Subsurface;
 
@@ -171,6 +173,7 @@ const UNSUPPORTED: &[&[u8]] = &[
 /// What `name` binds to in system library `lib`.
 pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
     if let Some(a) = bionic::lookup(name)
+        .or_else(|| exit::lookup(name))
         .or_else(|| fortify::lookup(name))
         .or_else(|| stdio::lookup(name))
         .or_else(|| signal::lookup(name))

@@ -1,6 +1,7 @@
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.BlurMaskFilter;
 import android.graphics.ComposePathEffect;
 import android.graphics.CornerPathEffect;
 import android.graphics.DashPathEffect;
@@ -160,7 +161,7 @@ public class GraphicsTest {
         System.out.println("graphics: all checks passed");
     }
 
-    /** Path effects drawn: dashes, rounded corners, stamped shapes. */
+    /** Path effects drawn: dashes, rounded corners, stamped shapes; then a blur mask filter. */
     static void pathEffects(File out) throws Exception {
         DisplayList dl = new DisplayList();
         Canvas c = dl.beginRecording(100, 140);
@@ -185,6 +186,11 @@ public class GraphicsTest {
         c.drawLine(0, 120, 100, 120, p);
         p.setPathEffect(null);
         c.drawLine(0, 130, 100, 130, p);
+        // A filled square with BlurMaskFilter(6, NORMAL): soft past its edge, solid inside.
+        Paint blur = new Paint();
+        blur.setColor(Color.BLACK);
+        blur.setMaskFilter(new BlurMaskFilter(6, BlurMaskFilter.Blur.NORMAL));
+        c.drawRect(60, 40, 90, 70, blur);
         dl.endRecording();
         Debug.renderPng(dl, 100, 140, out.getPath());
         BufferedImage img = ImageIO.read(out);
@@ -196,6 +202,17 @@ public class GraphicsTest {
         probe(img, 20, 120, Color.BLACK, "stamp");
         probe(img, 10, 120, Color.WHITE, "between stamps");
         probe(img, 15, 130, Color.BLACK, "no effect after clearing");
+        probe(img, 75, 55, Color.BLACK, "blurred square inside");
+        int edge = img.getRGB(58, 55) & 0xFF;
+        check("blur past the edge: " + hex(img.getRGB(58, 55)), edge > 0x20 && edge < 0xE0);
+        boolean refused;
+        try {
+            new BlurMaskFilter(0, BlurMaskFilter.Blur.NORMAL);
+            refused = false;
+        } catch (IllegalArgumentException e) {
+            refused = true;
+        }
+        check("blur radius 0 refused", refused);
     }
 
     /** Picture: recorded once, replayed at two offsets of a list and into a bitmap canvas. */

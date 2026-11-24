@@ -210,6 +210,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private int mMaxLines = Integer.MAX_VALUE;
     private int mMinLines;
     private boolean mSingleLine;
+    private float mShadowRadius, mShadowDx, mShadowDy;
+    private int mShadowColor;
     /** Lines are laid out unwrapped and scroll sideways (single line; setHorizontallyScrolling). */
     private boolean mHorizontallyScrolling;
     private TextUtils.TruncateAt mEllipsize;
@@ -2003,7 +2005,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#getHighlights()");
     }
     public final android.content.res.ColorStateList getHintTextColors() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getHintTextColors()");
+        return mHintTextColor;
     }
     public int getHyphenationFrequency() {
         return mHyphenationFrequency;
@@ -2129,16 +2131,16 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return android.text.Selection.getSelectionStart(mText);
     }
     public int getShadowColor() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getShadowColor()");
+        return mShadowColor;
     }
     public float getShadowDx() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getShadowDx()");
+        return mShadowDx;
     }
     public float getShadowDy() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getShadowDy()");
+        return mShadowDy;
     }
     public float getShadowRadius() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getShadowRadius()");
+        return mShadowRadius;
     }
     public boolean getShiftDrawingOffsetForStartOverhang() {
         throw new droiduin.NotImplemented("android.widget.TextView#getShiftDrawingOffsetForStartOverhang()");
@@ -2254,7 +2256,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#isLocalePreferredLineHeightForMinimumUsed()");
     }
     public boolean isSingleLine() {
-        throw new droiduin.NotImplemented("android.widget.TextView#isSingleLine()");
+        return mSingleLine;
     }
     public boolean isSuggestionsEnabled() {
         throw new droiduin.NotImplemented("android.widget.TextView#isSuggestionsEnabled()");
@@ -2869,7 +2871,12 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#setSelectAllOnFocus(boolean)");
     }
     public void setShadowLayer(float p0, float p1, float p2, int p3) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setShadowLayer(float,float,float,int)");
+        mShadowRadius = p0;
+        mShadowDx = p1;
+        mShadowDy = p2;
+        mShadowColor = p3;
+        paint().setShadowLayer(p0, p1, p2, p3);
+        invalidate();
     }
     public void setShiftDrawingOffsetForStartOverhang(boolean p0) {
         throw new droiduin.NotImplemented("android.widget.TextView#setShiftDrawingOffsetForStartOverhang(boolean)");

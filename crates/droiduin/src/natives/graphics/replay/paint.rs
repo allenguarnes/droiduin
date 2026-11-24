@@ -1,16 +1,16 @@
 //! Paint records (`Paint.write`) into a list's paint slots: color, flags, stroke, blend mode,
 //! font, and the nested records a paint carries: shader (gradients, `BitmapShader`,
 //! `ComposeShader`), color
-//! filter, shadow layer and path effect. Also render effect records (`RenderEffect.write`),
+//! filter, shadow layer, path effect and mask filter (blur). Also render effect records (`RenderEffect.write`),
 //! the image filter of `SAVE_LAYER_EFFECT` layers.
 
 use skia_safe::gradient::{Colors, Gradient, Interpolation, shaders};
 use skia_safe::image_filters;
 use skia_safe::path_1d_path_effect;
 use skia_safe::{
-    BlendMode, Color, Color4f, ColorFilter, FilterMode, Font, Image, ImageFilter, MipmapMode,
-    Paint, PaintCap, PaintJoin, PaintStyle, PathEffect, Point, SamplingOptions, Shader, TileMode,
-    color_filters,
+    BlendMode, BlurStyle, Color, Color4f, ColorFilter, FilterMode, Font, Image, ImageFilter,
+    MaskFilter, MipmapMode, Paint, PaintCap, PaintJoin, PaintStyle, PathEffect, Point,
+    SamplingOptions, Shader, TileMode, color_filters,
 };
 
 use super::super::text::{self, FontKey, Style};
@@ -170,6 +170,7 @@ impl Replayer {
         let filter = read_color_filter(rd)?;
         let shadow = read_shadow(rd)?;
         let path_effect = read_path_effect(rd, 0)?;
+        let mask_filter = read_mask_filter(rd)?;
         let font = text::font(key).ok_or(Bad)?;
 
         let slot = &mut self.scopes[self.depth].slots[s];
@@ -193,7 +194,8 @@ impl Replayer {
             .set_shader(shader)
             .set_color_filter(filter)
             .set_image_filter(shadow)
-            .set_path_effect(path_effect);
+            .set_path_effect(path_effect)
+            .set_mask_filter(mask_filter);
         Ok(())
     }
 
@@ -398,6 +400,28 @@ fn read_path_effect(rd: &mut Reader, depth: usize) -> R<Option<PathEffect>> {
                 (Some(a), Some(b)) => Some(PathEffect::sum(a, b)),
                 (a, b) => a.or(b),
             }
+        }
+        _ => return Err(Bad),
+    })
+}
+
+/// Decodes a mask filter record (`MaskFilter.write`): kind 0 none, 1 blur (f sigma, i
+/// SkBlurStyle).
+fn read_mask_filter(rd: &mut Reader) -> R<Option<MaskFilter>> {
+    Ok(match rd.i()? {
+        0 => None,
+        1 => {
+            let sigma = rd.f()?;
+            let style = pick(
+                &[
+                    BlurStyle::Normal,
+                    BlurStyle::Solid,
+                    BlurStyle::Outer,
+                    BlurStyle::Inner,
+                ],
+                rd.i()?,
+            )?;
+            MaskFilter::blur(style, sigma, false)
         }
         _ => return Err(Bad),
     })

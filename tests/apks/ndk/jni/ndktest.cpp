@@ -27,6 +27,8 @@ static void DeleteGlobalRef(JNIEnv *e, jobject o) { fn<void (*)(JNIEnv *, jobjec
 static jfieldID GetFieldID(JNIEnv *e, jclass c, const char *n, const char *s) { return fn<jfieldID (*)(JNIEnv *, jclass, const char *, const char *)>(e, 94)(e, c, n, s); }
 static jint GetIntField(JNIEnv *e, jobject o, jfieldID f) { return fn<jint (*)(JNIEnv *, jobject, jfieldID)>(e, 100)(e, o, f); }
 static unsigned char ExceptionCheck(JNIEnv *e) { return fn<unsigned char (*)(JNIEnv *)>(e, 228)(e); }
+// JNI 21's last function: past the end of an older function table.
+static unsigned char IsVirtualThread(JNIEnv *e, jobject o) { return fn<unsigned char (*)(JNIEnv *, jobject)>(e, 234)(e, o); }
 static jint GetEnv(JavaVM *vm, void **env, jint v) { return ((jint (*)(JavaVM *, void **, jint))(*vm)->slot[6])(vm, env, v); }
 static jint AttachCurrentThread(JavaVM *vm, JNIEnv **env, void *args) { return ((jint (*)(JavaVM *, JNIEnv **, void *))(*vm)->slot[4])(vm, env, args); }
 static jint DetachCurrentThread(JavaVM *vm) { return ((jint (*)(JavaVM *))(*vm)->slot[5])(vm); }
@@ -685,6 +687,25 @@ extern "C" jstring Java_com_example_ndk_MainActivity_descriptor(JNIEnv *env, jcl
     snprintf(out, sizeof out, "main %s thread %s unmapped %s", here, t.got,
              !none && !other && thrown ? "fail" : "found");
     return NewStringUTF(env, out);
+}
+
+// A native exit handler, as C++ static destructors register: on System.exit it runs on a
+// thread attached to the VM (GetEnv works), as bionic's exit() runs it on the calling
+// thread; a process ended by a signal runs none.
+extern "C" int __cxa_atexit(void (*)(void *), void *, void *);
+extern "C" int raise(int);
+static char exit_dso;
+
+static void exit_handler(void *arg) {
+    JNIEnv *env;
+    jint r = GetEnv(the_vm, (void **)&env, 0x10006);
+    __android_log_print(3, "Ndk", "exit handler arg %d env %d", (int)(long)arg, r);
+}
+
+extern "C" void Java_com_example_ndk_MainActivity_atExit(JNIEnv *env, jclass c, unsigned char term) {
+    __android_log_print(3, "Ndk", "virtual thread %d", IsVirtualThread(env, c));
+    __cxa_atexit(exit_handler, (void *)7, &exit_dso);
+    if (term) raise(15);
 }
 
 extern "C" jint JNI_OnLoad(JavaVM *vm, void *) {

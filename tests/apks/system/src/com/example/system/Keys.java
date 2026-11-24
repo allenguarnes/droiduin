@@ -92,5 +92,31 @@ final class Keys {
                 + java.util.Collections.list(again.aliases()) + " deleted="
                 + !again.containsAlias("rsa"));
         again.deleteEntry("aes");
+        caStore();
+    }
+
+    /**
+     * AndroidCAStore, the system CA certificates (the host's bundle here), read-only: every
+     * alias is system:<OpenSSL subject hash>.<n> naming a trusted certificate entry.
+     */
+    private static void caStore() throws Exception {
+        KeyStore ca = KeyStore.getInstance("AndroidCAStore");
+        ca.load(null);
+        boolean named = true;
+        for (String alias : java.util.Collections.list(ca.aliases())) {
+            named &= alias.matches("system:[0-9a-f]{8}\\.[0-9]+") && ca.isCertificateEntry(alias)
+                    && ca.getCertificate(alias) instanceof X509Certificate;
+        }
+        String first = ca.aliases().nextElement();
+        String set;
+        try {
+            ca.setCertificateEntry("user:x", ca.getCertificate(first));
+            set = "ok";
+        } catch (UnsupportedOperationException e) {
+            set = "Unsupported";
+        }
+        Log.d(MainActivity.TAG, "caStore some=" + (ca.size() > 10) + " named=" + named
+                + " back=" + first.equals(ca.getCertificateAlias(ca.getCertificate(first)))
+                + " set=" + set);
     }
 }

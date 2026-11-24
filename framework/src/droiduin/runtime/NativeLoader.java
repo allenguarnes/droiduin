@@ -30,6 +30,43 @@ public final class NativeLoader {
     /** Per class loader: its {@link JniOnLoad}'s {@code call} method. */
     private static final Map<ClassLoader, Method> TRAMPOLINES = new WeakHashMap<>();
 
+    /** Set when the process ends as Android ends an app's process: no exit(). */
+    private static volatile boolean sKilled;
+
+    static {
+        // NDK libraries' exit handlers (C++ static destructors) run on an attached Java
+        // thread, as Android's exit() runs them on the thread that called it; HotSpot's
+        // exit() runs on its VM thread, which JNI can't attach.
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            if (!sKilled) {
+                nRunExitHandlers();
+            }
+        }, "NdkExitHandlers"));
+        // A process ended by a signal never calls exit() on Android: the JVM's handlers for
+        // these run the shutdown hooks (kept, with the same exit status), but no native
+        // exit handler may run while the app's native threads still use what they destroy.
+        for (String name : new String[] {"TERM", "INT", "HUP"}) {
+            try {
+                sun.misc.Signal.handle(new sun.misc.Signal(name), s -> {
+                    sKilled = true;
+                    System.exit(128 + s.getNumber());
+                });
+            } catch (IllegalArgumentException e) {
+                // -Xrs, or the signal is not the JVM's to handle.
+            }
+        }
+    }
+
+    /**
+     * The process is ending without the app calling exit: Android would kill it (its last
+     * Activity finished long ago), so no native exit handler runs. The app's own
+     * {@code System.exit} still runs them, as bionic's exit() does.
+     */
+    @droiduin.Internal
+    public static void ending() {
+        sKilled = true;
+    }
+
     private NativeLoader() {}
 
     public static void loadLibrary(String name) {
@@ -148,4 +185,6 @@ public final class NativeLoader {
 
     /** Defines {@link JniOnLoad} from {@code bytes} in {@code loader} and binds its native. */
     private static native Class<?> nDefineTrampoline(ClassLoader loader, byte[] bytes);
+
+    private static native void nRunExitHandlers();
 }

@@ -228,7 +228,8 @@ public class AudioManager {
         return NativeAudio.newSessionId();
     }
     public java.util.List<android.media.AudioPlaybackConfiguration> getActivePlaybackConfigurations() {
-        throw new droiduin.NotImplemented("android.media.AudioManager#getActivePlaybackConfigurations()");
+        // Other apps' playback isn't visible to an app here (each runs alone in its sandbox).
+        return java.util.Collections.emptyList();
     }
     public java.util.List<android.media.AudioRecordingConfiguration> getActiveRecordingConfigurations() {
         // Other apps' recordings are not visible; this process's own are not reported either.
@@ -399,7 +400,8 @@ public class AudioManager {
         h.post(() -> p0.onAudioDevicesAdded(all));
     }
     public void registerAudioPlaybackCallback(android.media.AudioManager.AudioPlaybackCallback p0, android.os.Handler p1) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#registerAudioPlaybackCallback(android.media.AudioManager.AudioPlaybackCallback,android.os.Handler)");
+        // See getActivePlaybackConfigurations: the list never changes, so it is never called.
+        java.util.Objects.requireNonNull(p0, "illegal null AudioPlaybackCallback argument");
     }
     public void registerAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback p0, android.os.Handler p1) {
         throw new droiduin.NotImplemented("android.media.AudioManager#registerAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback,android.os.Handler)");
@@ -566,7 +568,7 @@ public class AudioManager {
 
     }
     public void unregisterAudioPlaybackCallback(android.media.AudioManager.AudioPlaybackCallback p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#unregisterAudioPlaybackCallback(android.media.AudioManager.AudioPlaybackCallback)");
+        java.util.Objects.requireNonNull(p0, "illegal null AudioPlaybackCallback argument");
     }
     public void unregisterAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback p0) {
         throw new droiduin.NotImplemented("android.media.AudioManager#unregisterAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback)");
