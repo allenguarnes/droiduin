@@ -139,7 +139,8 @@ unsigned glGetError(void);
 // <SLES/OpenSLES.h>, <SLES/OpenSLES_Android.h>: interfaces are pointers to function tables.
 typedef unsigned SLresult;
 typedef const void *SLInterfaceID;
-extern const SLInterfaceID SL_IID_ENGINE, SL_IID_PLAY, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, SL_IID_VOLUME;
+extern const SLInterfaceID SL_IID_ENGINE, SL_IID_PLAY, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, SL_IID_VOLUME,
+    SL_IID_RECORD, SL_IID_ANDROIDCONFIGURATION;
 struct SLObject;
 typedef const SLObject *const *SLObjectItf;
 struct SLObject {
@@ -157,7 +158,9 @@ struct SLEngine {
     void *CreateLEDDevice, *CreateVibraDevice;
     SLresult (*CreateAudioPlayer)(SLEngineItf, SLObjectItf *, SLDataSource *, SLDataSource *, unsigned,
                                   const SLInterfaceID *, const unsigned *);
-    void *CreateAudioRecorder, *CreateMidiPlayer, *CreateListener, *Create3DGroup;
+    SLresult (*CreateAudioRecorder)(SLEngineItf, SLObjectItf *, SLDataSource *, SLDataSource *, unsigned,
+                                    const SLInterfaceID *, const unsigned *);
+    void *CreateMidiPlayer, *CreateListener, *Create3DGroup;
     SLresult (*CreateOutputMix)(SLEngineItf, SLObjectItf *, unsigned, const SLInterfaceID *, const unsigned *);
     void *rest[7];
 };
@@ -168,6 +171,20 @@ struct SLPlay {
     void *GetPlayState, *GetDuration;
     SLresult (*GetPosition)(SLPlayItf, unsigned *);
     void *rest[8];
+};
+struct SLRecord;
+typedef const SLRecord *const *SLRecordItf;
+struct SLRecord {
+    SLresult (*SetRecordState)(SLRecordItf, unsigned);
+    SLresult (*GetRecordState)(SLRecordItf, unsigned *);
+    void *rest[10];
+};
+struct SLConfig;
+typedef const SLConfig *const *SLConfigItf;
+struct SLConfig {
+    SLresult (*SetConfiguration)(SLConfigItf, const char *, const void *, unsigned);
+    SLresult (*GetConfiguration)(SLConfigItf, const char *, unsigned *, void *);
+    void *AcquireJavaProxy, *ReleaseJavaProxy;
 };
 struct SLQueue;
 typedef const SLQueue *const *SLQueueItf;
@@ -546,6 +563,77 @@ extern "C" jstring Java_com_example_ndk_MainActivity_sles(JNIEnv *env, jclass) {
     snprintf(out, sizeof out, "played %d buffers, full queue %u, position %s, %s", sles_count, full,
              pos >= 150 ? ">= 150 ms" : "short", took >= 150 ? "real time" : "too fast");
     __android_log_print(4, "NdkNative", "sles 30 buffers in %ld ms, position %u ms", took, pos);
+    return NewStringUTF(env, out);
+}
+
+// OpenSL ES recorder: mono 16-bit 16 kHz from the default input into 10 ms buffers with the
+// voice communication preset, re-enqueued until 20 are full (200 ms). Under "Allow privately"
+// they hold silence delivered in real time; without the permission creation fails.
+static sem_t rec_done;
+static int rec_count, rec_nonzero;
+static short rec_buf[2][160];
+
+static void rec_callback(SLQueueItf q, void *) {
+    short *b = rec_buf[rec_count & 1];
+    for (int i = 0; i < 160; i++) rec_nonzero |= b[i] != 0;
+    if (++rec_count == 20) {
+        sem_post(&rec_done);
+    } else if (rec_count < 19) {
+        for (int i = 0; i < 160; i++) b[i] = 0x5555;
+        (*q)->Enqueue(q, b, sizeof rec_buf[0]);
+    }
+}
+
+extern "C" jstring Java_com_example_ndk_MainActivity_slesRecord(JNIEnv *env, jclass) {
+    SLObjectItf engine, recorder;
+    SLEngineItf eng;
+    SLRecordItf rec;
+    SLQueueItf queue;
+    SLConfigItf config;
+    char out[128];
+    CHECK(slCreateEngine(&engine, 0, 0, 0, 0, 0));
+    CHECK((*engine)->Realize(engine, 0));
+    CHECK((*engine)->GetInterface(engine, SL_IID_ENGINE, &eng));
+    // SL_DATALOCATOR_IODEVICE, SL_IODEVICE_AUDIOINPUT, SL_DEFAULTDEVICEID_AUDIOINPUT, no device.
+    struct { unsigned type, device, id; void *object; } input = {3, 1, 0xFFFFFFFD, 0};
+    unsigned locator[2] = {0x800007BD, 2};  // SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, 2 buffers
+    unsigned format[7] = {2, 1, 16000000, 16, 16, 4, 2};  // PCM mono 16 kHz 16-bit, FC
+    SLDataSource src = {&input, 0}, sink = {locator, format};
+    const SLInterfaceID ids[] = {SL_IID_ANDROIDSIMPLEBUFFERQUEUE, SL_IID_ANDROIDCONFIGURATION};
+    const unsigned req[] = {1, 1};
+    SLresult created = (*eng)->CreateAudioRecorder(eng, &recorder, &src, &sink, 2, ids, req);
+    if (created != 0) {
+        (*engine)->Destroy(engine);
+        snprintf(out, sizeof out, "create %u", created);
+        return NewStringUTF(env, out);
+    }
+    CHECK((*recorder)->GetInterface(recorder, SL_IID_ANDROIDCONFIGURATION, &config));
+    unsigned preset = 4;  // SL_ANDROID_RECORDING_PRESET_VOICE_COMMUNICATION
+    CHECK((*config)->SetConfiguration(config, "androidRecordingPreset", &preset, sizeof preset));
+    CHECK((*recorder)->Realize(recorder, 0));
+    unsigned got = 0, size = sizeof got;
+    CHECK((*config)->GetConfiguration(config, "androidRecordingPreset", &size, &got));
+    SLresult late = (*config)->SetConfiguration(config, "androidRecordingPreset", &preset, sizeof preset);
+    CHECK((*recorder)->GetInterface(recorder, SL_IID_RECORD, &rec));
+    CHECK((*recorder)->GetInterface(recorder, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, &queue));
+    sem_init(&rec_done, 0, 0);
+    CHECK((*queue)->RegisterCallback(queue, rec_callback, 0));
+    for (int i = 0; i < 2; i++) {
+        for (int k = 0; k < 160; k++) rec_buf[i][k] = 0x5555;
+        CHECK((*queue)->Enqueue(queue, rec_buf[i], sizeof rec_buf[0]));
+    }
+    long t0 = now_us();
+    CHECK((*rec)->SetRecordState(rec, 3));  // SL_RECORDSTATE_RECORDING
+    sem_wait(&rec_done);
+    long took = (now_us() - t0) / 1000;
+    unsigned state = 0;
+    CHECK((*rec)->SetRecordState(rec, 1));  // SL_RECORDSTATE_STOPPED
+    (*rec)->GetRecordState(rec, &state);
+    (*recorder)->Destroy(recorder);
+    (*engine)->Destroy(engine);
+    snprintf(out, sizeof out, "recorded %d buffers, preset %u, late config %u, state %u, %s, %s", rec_count,
+             got, late, state, rec_nonzero ? "sound" : "silence", took >= 180 ? "real time" : "too fast");
+    __android_log_print(4, "NdkNative", "sles record 20 buffers in %ld ms", took);
     return NewStringUTF(env, out);
 }
 

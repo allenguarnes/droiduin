@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Derived from AOSP frameworks/base/core/java/android/widget/TextView.java @ android-15.0.0_r36 (bringPointIntoView, extended paddings)
+// Derived from AOSP frameworks/base/core/java/android/widget/TextView.java @ android-15.0.0_r36 (bringPointIntoView, extended paddings, getVerticalOffset)
 
 package android.widget;
 
@@ -1361,6 +1361,20 @@ public class TextView extends android.view.View implements android.view.ViewTree
         if (w - getCompoundPaddingLeft() - getCompoundPaddingRight() != mLayoutWidth) {
             mLayoutWidth = -1;
         }
+    }
+
+    /**
+     * AOSP's hidden {@code getVerticalOffset}: the text block's offset from the top of the
+     * content box per vertical gravity (apps reach it by reflection, e.g. to place a custom
+     * cursor). The text and the hint share one layout here, so {@code forceNormal} changes
+     * nothing.
+     */
+    int getVerticalOffset(boolean forceNormal) {
+        if (getWidth() <= 0) {
+            return 0;
+        }
+        ensureLayout();
+        return mLayout != null ? verticalOffset() : 0;
     }
 
     /** Offset of the text block from the top of the content box, per vertical gravity. */

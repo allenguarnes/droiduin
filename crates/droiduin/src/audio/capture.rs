@@ -12,7 +12,7 @@
 //! the ring's single consumer; the audio thread is its single producer.
 
 use std::{
-    sync::atomic::{AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering},
     thread,
     time::Duration,
 };
@@ -32,6 +32,13 @@ const RELEASED: u8 = 5;
 #[repr(C, align(16))]
 struct Zeros([u8; 4096]);
 static ZEROS: Zeros = Zeros([0; 4096]);
+
+/// `AudioManager.setMicrophoneMute`: live captures record silence while set.
+static MUTED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn set_muted(muted: bool) {
+    MUTED.store(muted, Ordering::Relaxed);
+}
 
 pub(crate) struct Capture {
     pub(crate) id: u32,
@@ -98,7 +105,17 @@ impl Capture {
         let fb = self.format.frame_bytes();
         let whole = data.len() / fb * fb;
         // A full ring drops the rest (an overrun).
-        self.ring.push(&data[..whole]);
+        if MUTED.load(Ordering::Relaxed) {
+            let chunk = ZEROS.0.len() / fb * fb;
+            let mut left = whole;
+            while left > 0 {
+                let k = left.min(chunk);
+                self.ring.push(&ZEROS.0[..k]);
+                left -= k;
+            }
+        } else {
+            self.ring.push(&data[..whole]);
+        }
         let frames = (whole / fb) as u64;
         let total = self.captured.fetch_add(frames, Ordering::Relaxed) + frames;
         self.clock.write(total, now_nanos);
@@ -227,6 +244,9 @@ mod tests {
     use super::*;
     use crate::audio::stream::Encoding;
 
+    /// Held by tests that push live data: the mute flag is process-wide.
+    static PUSHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn capture(live: bool, rate: u32, buffer_frames: usize) -> Capture {
         let format = Format {
             encoding: Encoding::S16,
@@ -276,6 +296,7 @@ mod tests {
 
     #[test]
     fn live_capture_keeps_whole_frames_in_order_and_drops_on_overflow() {
+        let _pushing = PUSHING.lock().unwrap_or_else(|e| e.into_inner());
         let c = capture(true, 8000, 16);
         c.push(&[1; 8], 1);
         assert!(c.start(), "live needs the backend");
@@ -301,7 +322,23 @@ mod tests {
     }
 
     #[test]
+    fn a_muted_live_capture_keeps_its_frames_as_silence() {
+        let _pushing = PUSHING.lock().unwrap_or_else(|e| e.into_inner());
+        let c = capture(true, 8000, 64);
+        c.start();
+        set_muted(true);
+        c.push(&[7; 12], 1);
+        set_muted(false);
+        c.push(&[9; 4], 2);
+        let mut want = vec![0; 12];
+        want.extend([9; 4]);
+        assert_eq!(read_all(&c, 64, false), want);
+        assert_eq!(c.timestamp(), Some((4, 2)));
+    }
+
+    #[test]
     fn stop_and_release_wake_a_blocked_reader() {
+        let _pushing = PUSHING.lock().unwrap_or_else(|e| e.into_inner());
         for release in [false, true] {
             let c = Arc::new(capture(true, 8000, 1000));
             c.start();

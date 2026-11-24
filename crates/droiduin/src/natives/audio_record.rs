@@ -51,6 +51,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 read_direct as *mut c_void,
             ),
             native("nTimestamp", "(J[J)Z", timestamp as *mut c_void),
+            native("nSetMute", "(Z)V", set_mute as *mut c_void),
         ],
     )
 }
@@ -94,6 +95,11 @@ extern "system" fn create(
         communication != 0,
     );
     Box::into_raw(Box::new(Arc::new(capture))) as jlong
+}
+
+/// `AudioManager.setMicrophoneMute`: silences every live capture of the process.
+extern "system" fn set_mute(_: JNIEnv, _: JClass, muted: jboolean) {
+    audio::capture::set_muted(muted != 0);
 }
 
 /// Whether the capture records the real microphone.

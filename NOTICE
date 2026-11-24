@@ -14,6 +14,8 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/os/Handler.java                     frameworks/base core/java/android/os/Handler.java
   framework/src/android/os/Message.java                     frameworks/base core/java/android/os/Message.java
   framework/src/android/os/ConditionVariable.java           frameworks/base core/java/android/os/ConditionVariable.java
+  framework/src/android/media/audiofx/AudioEffect.java      frameworks/base media/java/android/media/audiofx/AudioEffect.java (effect type ids)
+  framework/src/android/os/VibrationAttributes.java         frameworks/base core/java/android/os/VibrationAttributes.java (usage mapping)
   framework/apache-http/src/**                              external/apache-http src/** and android/src/** (org.apache.http.legacy library; each file names its origin)
   framework/src/org/apache/http/**                          frameworks/base core/java/org/apache/http/**
   framework/src/android/hardware/camera2/CameraCharacteristics.java  frameworks/base core/java/android/hardware/camera2/CameraCharacteristics.java (keys)

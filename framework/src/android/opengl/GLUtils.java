@@ -296,6 +296,8 @@ public final class GLUtils {
 
     private static int native_texImage2D(int target, int level, int internalformat,
             Bitmap bitmap, int type, int border) {
+        // A Canvas on the bitmap may still hold draws; the upload must see them.
+        bitmap.syncPending();
         synchronized (droiduin.graphics.DisplayList.HANDLE_LOCK) {
             return nTexImage2D(target, level, internalformat, bitmap.nativeHandle(), type, border);
         }
@@ -307,6 +309,7 @@ public final class GLUtils {
         if (type == GL_UNSIGNED_SHORT_5_6_5 || type == GL_UNSIGNED_SHORT_4_4_4_4) {
             type = GL_UNSIGNED_BYTE;
         }
+        bitmap.syncPending();
         synchronized (droiduin.graphics.DisplayList.HANDLE_LOCK) {
             return nTexSubImage2D(target, level, xoffset, yoffset, bitmap.nativeHandle(), format,
                     type);

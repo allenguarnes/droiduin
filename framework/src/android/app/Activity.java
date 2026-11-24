@@ -346,8 +346,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     @Deprecated public final android.database.Cursor managedQuery(android.net.Uri p0, String[] p1, String p2, String[] p3, String p4) {
         throw new droiduin.NotImplemented("android.app.Activity#managedQuery(android.net.Uri,java.lang.String[],java.lang.String,java.lang.String[],java.lang.String)");
     }
+    /** The desktop cannot send a window to the back: the task stays, as when not moved. */
     public boolean moveTaskToBack(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#moveTaskToBack(boolean)");
+        return false;
     }
     public boolean navigateUpTo(android.content.Intent upIntent) {
         if (upIntent.getComponent() == null) {

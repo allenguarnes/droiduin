@@ -119,6 +119,8 @@ public class MainActivity extends Activity {
         shortcuts();
         users();
         audio();
+        call();
+        pixelCopy();
         telephony();
         services2();
         lruCache();
@@ -1292,6 +1294,152 @@ public class MainActivity extends Activity {
                 + " pin=" + widgets.isRequestPinAppWidgetSupported()
                 + " providers=" + widgets.getInstalledProviders().size()
                 + " same=" + (getSystemService(APPWIDGET_SERVICE) == widgets));
+    }
+
+    /**
+     * What a VoIP call (WebRTC, Telegram) asks of the platform: the communication audio mode
+     * and its listener, speakerphone and Bluetooth SCO (off), the communication device (the
+     * speaker), output properties, platform effects (none), focus for a voice call, the
+     * microphone mute flag, device callbacks, no proximity wake lock or sensor, an idle call
+     * state, no Telecom feature, and a CallStyle notification's extras.
+     */
+    private void call() {
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        StringBuilder sb = new StringBuilder("call mode=").append(am.getMode());
+        final int[] heard = {-1};
+        AudioManager.OnModeChangedListener modes = mode -> heard[0] = mode;
+        am.addOnModeChangedListener(Runnable::run, modes);
+        am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+        sb.append(',').append(am.getMode()).append(" heard=").append(heard[0]);
+        am.removeOnModeChangedListener(modes);
+        sb.append(" speaker=").append(am.isSpeakerphoneOn());
+        am.setSpeakerphoneOn(true);
+        sb.append(',').append(am.isSpeakerphoneOn());
+        am.setSpeakerphoneOn(false);
+        am.startBluetoothSco();
+        sb.append(" sco=").append(am.isBluetoothScoOn()).append(',')
+                .append(am.isBluetoothScoAvailableOffCall());
+        am.stopBluetoothSco();
+        java.util.List<android.media.AudioDeviceInfo> comms = am.getAvailableCommunicationDevices();
+        sb.append(" comm=").append(am.getCommunicationDevice().getType()).append(",[");
+        for (android.media.AudioDeviceInfo d : comms) {
+            sb.append(d.getType());
+        }
+        sb.append("],").append(am.setCommunicationDevice(comms.get(0)));
+        am.clearCommunicationDevice();
+        sb.append(" props=").append(am.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE))
+                .append(',').append(am.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER));
+        sb.append(" effects=").append(android.media.audiofx.AcousticEchoCanceler.isAvailable())
+                .append(',').append(android.media.audiofx.NoiseSuppressor.isAvailable())
+                .append(',').append(android.media.audiofx.AutomaticGainControl.isAvailable())
+                .append(',').append(android.media.audiofx.AudioEffect.queryEffects().length)
+                .append(',').append(android.media.audiofx.AcousticEchoCanceler.create(1) == null)
+                .append(',').append(android.media.audiofx.AudioEffect.EFFECT_TYPE_AEC);
+        AudioFocusRequest focus = new AudioFocusRequest.Builder(
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(new android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build())
+                .build();
+        sb.append(" focus=").append(am.requestAudioFocus(focus));
+        am.abandonAudioFocusRequest(focus);
+        am.setMicrophoneMute(true);
+        sb.append(" mute=").append(am.isMicrophoneMute());
+        am.setMicrophoneMute(false);
+        sb.append(',').append(am.isMicrophoneMute());
+        HandlerThread devices = new HandlerThread("devices");
+        devices.start();
+        java.util.concurrent.CountDownLatch added = new java.util.concurrent.CountDownLatch(1);
+        final int[] count = {-1};
+        android.media.AudioDeviceCallback cb = new android.media.AudioDeviceCallback() {
+            @Override
+            public void onAudioDevicesAdded(android.media.AudioDeviceInfo[] all) {
+                count[0] = all.length;
+                added.countDown();
+            }
+        };
+        am.registerAudioDeviceCallback(cb, new Handler(devices.getLooper()));
+        try {
+            added.await(5, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        am.unregisterAudioDeviceCallback(cb);
+        devices.quitSafely();
+        sb.append(" devices=").append(count[0]).append(',')
+                .append(am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)[0].getType());
+        am.setMode(AudioManager.MODE_NORMAL);
+        android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+        android.hardware.SensorManager sensors =
+                (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE);
+        android.telephony.TelephonyManager tm =
+                (android.telephony.TelephonyManager) getSystemService(TELEPHONY_SERVICE);
+        sb.append(" proximity=").append(pm.isWakeLockLevelSupported(
+                        android.os.PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK))
+                .append(',').append(sensors.getDefaultSensor(
+                        android.hardware.Sensor.TYPE_PROXIMITY))
+                .append(" callState=").append(tm.getCallState())
+                .append(" telecom=").append(getPackageManager().hasSystemFeature(
+                        android.content.pm.PackageManager.FEATURE_TELECOM));
+        android.app.Person caller = new android.app.Person.Builder().setName("Ada").build();
+        PendingIntent pi = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
+                PendingIntent.FLAG_IMMUTABLE);
+        android.app.Notification n = new android.app.Notification.Builder(this, "calls")
+                .setSmallIcon(android.R.drawable.sym_call_incoming)
+                .setStyle(android.app.Notification.CallStyle.forIncomingCall(caller, pi, pi)
+                        .setIsVideo(true))
+                .build();
+        sb.append(" style=").append(n.extras.getInt(android.app.Notification.EXTRA_CALL_TYPE))
+                .append(',').append(n.extras.getBoolean(android.app.Notification.EXTRA_CALL_IS_VIDEO))
+                .append(',').append(((android.app.Person) n.extras.getParcelable(
+                        android.app.Notification.EXTRA_CALL_PERSON)).getName())
+                .append(',').append(n.extras.getParcelable(
+                        android.app.Notification.EXTRA_HANG_UP_INTENT) == null);
+        android.os.VibrationAttributes ring = new android.os.VibrationAttributes.Builder()
+                .setUsage(android.os.VibrationAttributes.USAGE_RINGTONE).build();
+        sb.append(" vibration=").append(ring.getUsage()).append(',').append(ring.getUsageClass())
+                .append(',').append(new android.os.VibrationAttributes.Builder(
+                        new android.media.AudioAttributes.Builder().setUsage(
+                                android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
+                        .build().equals(ring));
+        Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * PixelCopy of this window before its first layout: an immutable destination is refused,
+     * and the copy reports no data through the listener's Handler.
+     */
+    private void pixelCopy() {
+        StringBuilder sb = new StringBuilder("pixelcopy immutable=");
+        android.graphics.Bitmap fixed = android.graphics.Bitmap.createBitmap(
+                new int[] {0}, 1, 1, android.graphics.Bitmap.Config.ARGB_8888);
+        try {
+            android.view.PixelCopy.request(getWindow(), fixed, status -> { }, null);
+            sb.append("accepted");
+        } catch (IllegalArgumentException e) {
+            sb.append("IllegalArgumentException");
+        }
+        getWindow().getDecorView(); // PixelCopy refuses a window without one
+        HandlerThread thread = new HandlerThread("pixelcopy");
+        thread.start();
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        final int[] result = {-1};
+        final boolean[] onHandler = {false};
+        android.view.PixelCopy.request(getWindow(), android.graphics.Bitmap.createBitmap(4, 4,
+                android.graphics.Bitmap.Config.ARGB_8888), status -> {
+                    result[0] = status;
+                    onHandler[0] = Looper.myLooper() == thread.getLooper();
+                    done.countDown();
+                }, new Handler(thread.getLooper()));
+        try {
+            done.await(5, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        thread.quitSafely();
+        Log.d(TAG, sb.append(" unlaid=").append(result[0]).append(',').append(onHandler[0])
+                .toString());
     }
 
     /** The inert phone, subscription and telecom services. */
