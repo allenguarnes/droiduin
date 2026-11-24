@@ -298,6 +298,8 @@ public final class MediaCodec {
         p[NativeEncoder.P_MODE] = format.getInteger(MediaFormat.KEY_BITRATE_MODE, -1);
         p[NativeEncoder.P_PROFILE] = format.getInteger(MediaFormat.KEY_PROFILE,
                 format.getInteger(MediaFormat.KEY_AAC_PROFILE, 0));
+        p[NativeEncoder.P_PRIORITY] = format.getInteger(MediaFormat.KEY_PRIORITY, -1);
+        p[NativeEncoder.P_LOW_LATENCY] = format.getInteger(MediaFormat.KEY_LOW_LATENCY, 0);
         mRef.handle = NativeEncoder.nCreate(mInfo.ffmpegName(), p, fps, keyInterval);
         if (mSurfaceInput) {
             allocateInputs(0, 0);

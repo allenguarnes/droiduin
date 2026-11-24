@@ -3,11 +3,13 @@ package android.media;
 /**
  * The codecs of the system FFmpeg: one decoder per type ({@code natives/codec.rs}), named
  * {@code c2.droiduin.<type>.decoder}, and the encoders that open on this machine
- * ({@code natives/encoder.rs}): per type a VA-API one, {@code c2.droiduin.<type>.vaapi.encoder},
- * listed first, and a software one, {@code c2.droiduin.<type>.encoder}. The encoders are
- * looked up the first time the list is needed, from the prefix's cache, probed only when the
- * machine's FFmpeg or VA-API setup changed ({@code ffmpeg/encoder_cache.rs}). Without FFmpeg the
- * list is empty, as on a device lacking those codecs.
+ * ({@code natives/encoder.rs}): per type a hardware one (NVENC, Vulkan Video, VA-API or QSV,
+ * the first that encodes here), {@code c2.droiduin.<type>.<accel>.encoder}, and a software one,
+ * {@code c2.droiduin.<type>.encoder}. Hardware encoders come first in the list, as vendor codecs
+ * do on Android. The encoders are looked up the first time the list is needed, from the
+ * prefix's cache, probed only when the machine's FFmpeg, GPU drivers or Vulkan setup changed
+ * ({@code ffmpeg/encoder_cache.rs}). Without FFmpeg the list is empty, as on a device lacking
+ * those codecs.
  */
 public final class MediaCodecList {
     public static final int ALL_CODECS = 1;
@@ -29,19 +31,35 @@ public final class MediaCodecList {
         return sDecoders;
     }
 
-    /** Every codec: the decoders, then the encoders that open here. */
+    /** Every codec: the hardware encoders, the decoders, then the software encoders. */
     static synchronized MediaCodecInfo[] all() {
         if (sAll == null) {
             MediaCodecInfo[] dec = decoders();
             String[] e = NativeEncoder.nEncoders();
-            int n = e.length / 5;
-            MediaCodecInfo[] out = java.util.Arrays.copyOf(dec, dec.length + n);
+            int fields = NativeEncoder.ENCODER_FIELDS;
+            int n = e.length / fields;
+            java.util.List<MediaCodecInfo> hardware = new java.util.ArrayList<>();
+            java.util.List<MediaCodecInfo> software = new java.util.ArrayList<>();
             for (int i = 0; i < n; i++) {
-                String shortName = e[5 * i];
-                boolean hw = "hw".equals(e[5 * i + 3]);
-                String name = "c2.droiduin." + shortName + (hw ? ".vaapi" : "") + ".encoder";
-                out[dec.length + i] = new MediaCodecInfo(name, e[5 * i + 1], e[5 * i + 2], hw,
-                        Integer.parseInt(e[5 * i + 4]));
+                int at = fields * i;
+                String accel = e[at + 3];
+                boolean hw = !"sw".equals(accel);
+                String name = "c2.droiduin." + e[at] + (hw ? "." + accel : "") + ".encoder";
+                MediaCodecInfo info = new MediaCodecInfo(name, e[at + 1], e[at + 2], hw,
+                        Integer.parseInt(e[at + 4]), Integer.parseInt(e[at + 5]),
+                        Integer.parseInt(e[at + 6]), Integer.parseInt(e[at + 7]));
+                (hw ? hardware : software).add(info);
+            }
+            MediaCodecInfo[] out = new MediaCodecInfo[dec.length + n];
+            int k = 0;
+            for (MediaCodecInfo info : hardware) {
+                out[k++] = info;
+            }
+            for (MediaCodecInfo info : dec) {
+                out[k++] = info;
+            }
+            for (MediaCodecInfo info : software) {
+                out[k++] = info;
             }
             sAll = out;
         }

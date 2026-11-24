@@ -22,11 +22,18 @@ final class NativeEncoder {
     static final int P_RATE = 8;
     static final int P_CHANNELS = 9;
     static final int P_FLOAT = 10;
-    static final int PARAMS = 11;
+    /** {@code KEY_PRIORITY} (-1 unset), {@code KEY_LOW_LATENCY} (0 or 1). */
+    static final int P_PRIORITY = 11;
+    static final int P_LOW_LATENCY = 12;
+    static final int PARAMS = 13;
+
+    /** Strings per encoder in {@link #nEncoders}. */
+    static final int ENCODER_FIELDS = 8;
 
     /**
-     * {@code [short, mime, ffmpeg name, "hw" or "sw", bitrate modes bitmask, ...]} of the
-     * encoders that open on this machine (probed once); empty without FFmpeg.
+     * {@code [short, mime, ffmpeg name, accel ("nvenc", "vulkan", "vaapi", "qsv") or "sw",
+     * bitrate modes bitmask, min width, min height, max side, ...]} of the encoders that work
+     * on this machine (probed once); empty without FFmpeg.
      */
     static native String[] nEncoders();
 

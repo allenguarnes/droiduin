@@ -1,11 +1,15 @@
 //! The encoder probe's results ([`encoders::probe`]) kept in the prefix
 //! (`data/system/media_codecs.toml`), so a machine probes once per configuration instead of
-//! once per process: opening every candidate costs from tens of milliseconds to several
-//! hundred (VA-API device setup alone is ~300 ms where the driver can't encode).
+//! once per process: trying every candidate costs from tens of milliseconds to over a second
+//! (VA-API device setup alone is ~300 ms where the driver can't encode; NVENC's and Vulkan's
+//! first open, ~0.5 s each).
 //!
 //! The file records a [`Key`] of everything that can change the answer: Droiduin's version and
-//! encoder table, each FFmpeg library's version, path and mtime, and the VA-API setup (render
-//! nodes and their GPUs, `LIBVA_DRIVER_NAME`, `LIBVA_DRIVERS_PATH`, the driver files' mtimes).
+//! encoder table, each FFmpeg library's version, path and mtime, the VA-API setup (render
+//! nodes and their GPUs, `LIBVA_DRIVER_NAME`, `LIBVA_DRIVERS_PATH`, the driver files' mtimes),
+//! the NVIDIA driver (its version, `libnvidia-encode` and `CUDA_VISIBLE_DEVICES`, for NVENC)
+//! and the Vulkan drivers (the system ICD manifests and their mtimes, `VK_DRIVER_FILES`,
+//! `VK_ICD_FILENAMES`). Only system paths count, which the sandbox shows as the host does.
 //! A missing, corrupt or stale file means a new probe, which rewrites it (atomically).
 //!
 //! Inside the sandbox the prefix's `data/system` is read-only: a stale cache there asks the
@@ -71,6 +75,14 @@ impl Key {
             ("libva_driver_name", env("LIBVA_DRIVER_NAME")),
             ("libva_drivers_path", env("LIBVA_DRIVERS_PATH")),
             ("vaapi_drivers", vaapi_drivers()),
+            (
+                "nvidia",
+                nvidia(Path::new("/proc/driver/nvidia/version"), &lib_dirs()),
+            ),
+            ("cuda_visible_devices", env("CUDA_VISIBLE_DEVICES")),
+            ("vk_driver_files", env("VK_DRIVER_FILES")),
+            ("vk_icd_filenames", env("VK_ICD_FILENAMES")),
+            ("vulkan_icds", stamped(vulkan_icd_dirs(), ".json")),
         ])
     }
 }
@@ -268,10 +280,75 @@ fn render_nodes() -> String {
     nodes.join(" ")
 }
 
+/// The usual system library directories.
+fn lib_dirs() -> Vec<PathBuf> {
+    [
+        "/usr/lib",
+        "/usr/lib64",
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/lib/aarch64-linux-gnu",
+        "/run/opengl-driver/lib",
+    ]
+    .map(PathBuf::from)
+    .into()
+}
+
+/// `<driver version> <libnvidia-encode path>@<mtime>`: the loaded kernel driver's version
+/// line (from `version_file`, `/proc/driver/nvidia/version`) and the NVENC library it pairs
+/// with, the first `libnvidia-encode.so.1` in `dirs` (its versioned file); empty without
+/// either.
+fn nvidia(version_file: &Path, dirs: &[PathBuf]) -> String {
+    let version = fs::read_to_string(version_file).unwrap_or_default();
+    let version = version.lines().next().unwrap_or_default().trim();
+    let lib = dirs
+        .iter()
+        .map(|d| d.join("libnvidia-encode.so.1"))
+        .find_map(|p| p.canonicalize().ok())
+        .map(|p| format!("{}@{}", p.display(), mtime(&p)))
+        .unwrap_or_default();
+    if version.is_empty() && lib.is_empty() {
+        return String::new();
+    }
+    format!("{version} {lib}")
+}
+
+/// The system directories of Vulkan ICD manifests (the loader's, without the user's own,
+/// which the sandbox hides).
+fn vulkan_icd_dirs() -> Vec<PathBuf> {
+    [
+        "/etc/vulkan/icd.d",
+        "/usr/share/vulkan/icd.d",
+        "/usr/local/share/vulkan/icd.d",
+        "/run/opengl-driver/share/vulkan/icd.d",
+    ]
+    .map(PathBuf::from)
+    .into()
+}
+
+/// `<dir>/<file>@<mtime> ...` for the files in `dirs` ending in `suffix`, sorted, each
+/// directory once (`/usr/lib64` is often a link to `/usr/lib`).
+fn stamped(mut dirs: Vec<PathBuf>, suffix: &str) -> String {
+    for d in &mut dirs {
+        if let Ok(real) = d.canonicalize() {
+            *d = real;
+        }
+    }
+    dirs.sort();
+    dirs.dedup();
+    let mut files: Vec<String> = dirs
+        .iter()
+        .flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(suffix))
+        .map(|e| format!("{}@{}", e.path().display(), mtime(&e.path())))
+        .collect();
+    files.sort();
+    files.join(" ")
+}
+
 /// `<dir>/<name>_drv_video.so@<mtime> ...` for the VA-API drivers libva may load: those in
 /// `LIBVA_DRIVERS_PATH`, else in the usual driver directories.
 fn vaapi_drivers() -> String {
-    let mut dirs: Vec<PathBuf> = match std::env::var_os("LIBVA_DRIVERS_PATH") {
+    let dirs: Vec<PathBuf> = match std::env::var_os("LIBVA_DRIVERS_PATH") {
         Some(p) => std::env::split_paths(&p).collect(),
         None => [
             "/usr/lib/dri",
@@ -283,22 +360,7 @@ fn vaapi_drivers() -> String {
         .map(PathBuf::from)
         .into(),
     };
-    // Once each (`/usr/lib64` is often a link to `/usr/lib`).
-    for d in &mut dirs {
-        if let Ok(real) = d.canonicalize() {
-            *d = real;
-        }
-    }
-    dirs.sort();
-    dirs.dedup();
-    let mut drivers: Vec<String> = dirs
-        .iter()
-        .flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten())
-        .filter(|e| e.file_name().to_string_lossy().ends_with("_drv_video.so"))
-        .map(|e| format!("{}@{}", e.path().display(), mtime(&e.path())))
-        .collect();
-    drivers.sort();
-    drivers.join(" ")
+    stamped(dirs, "_drv_video.so")
 }
 
 #[cfg(test)]
@@ -319,9 +381,16 @@ mod tests {
         dir.join(name)
     }
 
+    fn backend(name: &str) -> &'static Backend {
+        BACKENDS
+            .iter()
+            .find(|b| b.ffmpeg.to_bytes() == name.as_bytes())
+            .unwrap()
+    }
+
     fn some() -> Vec<&'static Backend> {
         // Not in table order on purpose: `read` returns table order.
-        vec![&BACKENDS[3], &BACKENDS[1]]
+        vec![backend("libx265"), backend("libx264")]
     }
 
     #[test]
@@ -331,7 +400,7 @@ mod tests {
         let got = read(&path, &key("62.1.100 /l 5")).unwrap();
         assert_eq!(
             got.iter().map(|b| b.ffmpeg).collect::<Vec<_>>(),
-            [BACKENDS[1].ffmpeg, BACKENDS[3].ffmpeg]
+            [c"libx264", c"libx265"]
         );
         write(&path, &key("x"), &[]).unwrap();
         assert_eq!(read(&path, &key("x")).unwrap().len(), 0);
@@ -346,6 +415,74 @@ mod tests {
         let mut longer = key("62.1.100 /l 5");
         longer.0.push(("render_nodes", String::new()));
         assert!(read(&path, &longer).is_none(), "an added key");
+    }
+
+    #[test]
+    fn driver_changes_change_the_key() {
+        let dir = scratch("drivers");
+        let _ = fs::remove_dir_all(&dir);
+        let (icd, lib) = (dir.join("icd.d"), dir.join("lib"));
+        fs::create_dir_all(&icd).unwrap();
+        fs::create_dir_all(&lib).unwrap();
+        let set_mtime = |p: &Path, secs: u64| {
+            let t = UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        };
+
+        // Vulkan: an ICD manifest added, then updated (new mtime); other files don't count.
+        assert_eq!(stamped(vec![icd.clone()], ".json"), "");
+        fs::write(icd.join("README"), "").unwrap();
+        let json = icd.join("nvidia_icd.json");
+        fs::write(&json, "{}").unwrap();
+        set_mtime(&json, 1000);
+        let one = stamped(vec![icd.clone(), icd.join("..").join("icd.d")], ".json");
+        assert_eq!(
+            one,
+            format!("{}@1000000000000", json.canonicalize().unwrap().display())
+        );
+        set_mtime(&json, 2000);
+        assert_ne!(stamped(vec![icd.clone()], ".json"), one);
+
+        // NVIDIA: the kernel driver's version line and the versioned NVENC library.
+        let version = dir.join("version");
+        assert_eq!(nvidia(&version, &[lib.clone()]), "", "no driver");
+        fs::write(
+            &version,
+            "NVRM version: NVIDIA UNIX Open Kernel Module  615.78.08\nGCC\n",
+        )
+        .unwrap();
+        let so = lib.join("libnvidia-encode.so.615.78.08");
+        fs::write(&so, "").unwrap();
+        set_mtime(&so, 5);
+        std::os::unix::fs::symlink(&so, lib.join("libnvidia-encode.so.1")).unwrap();
+        let before = nvidia(&version, &[dir.join("none"), lib.clone()]);
+        assert_eq!(
+            before,
+            format!(
+                "NVRM version: NVIDIA UNIX Open Kernel Module  615.78.08 {}@5000000000",
+                so.canonicalize().unwrap().display()
+            )
+        );
+        fs::write(
+            &version,
+            "NVRM version: NVIDIA UNIX Open Kernel Module  620.1\n",
+        )
+        .unwrap();
+        assert_ne!(nvidia(&version, &[lib.clone()]), before, "driver update");
+    }
+
+    #[test]
+    fn the_key_names_the_hardware_encoder_setup() {
+        let Some(api) = api::api() else { return };
+        let names: Vec<_> = Key::of(api).0.iter().map(|(n, _)| *n).collect();
+        for name in ["render_nodes", "vaapi_drivers", "nvidia", "vulkan_icds"] {
+            assert!(names.contains(&name), "{name}");
+        }
     }
 
     #[test]
