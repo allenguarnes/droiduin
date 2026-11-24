@@ -6,6 +6,7 @@ package android.view;
  * but have no effect yet; {@link #getAttributes} is not implemented.
  */
 public abstract class Window {
+    private android.media.session.MediaController mMediaController;
     public static final int DECOR_CAPTION_SHADE_AUTO = 0;
     public static final int DECOR_CAPTION_SHADE_DARK = 2;
     public static final int DECOR_CAPTION_SHADE_LIGHT = 1;
@@ -246,7 +247,7 @@ public abstract class Window {
     }
     public abstract android.view.LayoutInflater getLayoutInflater();
     public android.media.session.MediaController getMediaController() {
-        throw new droiduin.NotImplemented("android.view.Window#getMediaController()");
+        return mMediaController;
     }
     @Deprecated public abstract int getNavigationBarColor();
     @Deprecated public int getNavigationBarDividerColor() {
@@ -459,7 +460,8 @@ public abstract class Window {
         throw new droiduin.NotImplemented("android.view.Window#setLogo(int)");
     }
     public void setMediaController(android.media.session.MediaController p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setMediaController(android.media.session.MediaController)");
+        // Kept for getMediaController: volume keys never reach a media session here.
+        mMediaController = p0;
     }
     @Deprecated public abstract void setNavigationBarColor(int p0);
     public void setNavigationBarContrastEnforced(boolean enforceContrast) {

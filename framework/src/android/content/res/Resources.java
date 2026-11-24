@@ -616,7 +616,15 @@ public class Resources {
         return loadXmlResourceParser(p0, "layout");
     }
     @Deprecated public android.graphics.Movie getMovie(int p0) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#getMovie(int)");
+        // AOSP: the raw resource, decoded by Movie.
+        final java.io.InputStream is = openRawResource(p0);
+        final android.graphics.Movie movie = android.graphics.Movie.decodeStream(is);
+        try {
+            is.close();
+        } catch (java.io.IOException e) {
+            // Ignored, as AOSP does.
+        }
+        return movie;
     }
     public String getQuantityString(int id, int quantity, java.lang.Object... formatArgs) throws android.content.res.Resources.NotFoundException {
         final String raw = getQuantityText(id, quantity).toString();

@@ -72,7 +72,17 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return onKeyShortcut(p0.getKeyCode(), p0);
     }
     public boolean dispatchPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#dispatchPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent)");
+        // AOSP: the Activity's class, package, full-screen state and title.
+        p0.setClassName(getClass().getName());
+        p0.setPackageName(getPackageName());
+        android.view.WindowManager.LayoutParams params = getWindow().getAttributes();
+        p0.setFullScreen(params.width == android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                && params.height == android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+        CharSequence title = getTitle();
+        if (!android.text.TextUtils.isEmpty(title)) {
+            p0.getText().add(title);
+        }
+        return true;
     }
     public boolean dispatchTouchEvent(android.view.MotionEvent p0) {
         if (p0.getAction() == android.view.MotionEvent.ACTION_DOWN) {
@@ -236,7 +246,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return 3;
     }
     public final android.media.session.MediaController getMediaController() {
-        throw new droiduin.NotImplemented("android.app.Activity#getMediaController()");
+        return getWindow().getMediaController();
     }
     public android.view.MenuInflater getMenuInflater() {
         return new android.view.MenuInflater(this);
@@ -404,7 +414,11 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return false;
     }
     @Deprecated public final android.database.Cursor managedQuery(android.net.Uri p0, String[] p1, String p2, String[] p3, String p4) {
-        throw new droiduin.NotImplemented("android.app.Activity#managedQuery(android.net.Uri,java.lang.String[],java.lang.String,java.lang.String[],java.lang.String)");
+        android.database.Cursor c = getContentResolver().query(p0, p1, p2, p3, p4);
+        if (c != null) {
+            startManagingCursor(c);
+        }
+        return c;
     }
     /** The desktop cannot send a window to the back: the task stays, as when not moved. */
     public boolean moveTaskToBack(boolean p0) {
@@ -501,7 +515,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         if (!"fragment".equals(p1)) {
             return onCreateView(p1, p2, p3);
         }
-        throw new droiduin.NotImplemented("android.app.Activity#onCreateView: <fragment> tags");
+        return mFragments.onCreateView(p0, p1, p2, p3);
     }
     protected void onDestroy() {
         mCalled = true;
@@ -513,6 +527,14 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
                 }
             }
             mManagedDialogs = null;
+        }
+        // AOSP closes the managed cursors here. They are not deactivated on stop and
+        // requeried on restart: they keep their rows meanwhile.
+        synchronized (mManagedCursors) {
+            for (android.database.Cursor c : mManagedCursors) {
+                c.close();
+            }
+            mManagedCursors.clear();
         }
         dispatch(DESTROYED, null);
     }
@@ -1049,7 +1071,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void setLocusContext(android.content.LocusId p0, android.os.Bundle p1) {
     }
     public final void setMediaController(android.media.session.MediaController p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setMediaController(android.media.session.MediaController)");
+        getWindow().setMediaController(p0);
     }
     /** Ignored, as AOSP ignores it on a device without picture-in-picture. */
     public void setPictureInPictureParams(android.app.PictureInPictureParams p0) {
@@ -1090,7 +1112,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#setSecondaryProgress(int)");
     }
     public void setShouldDockBigOverlays(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setShouldDockBigOverlays(boolean)");
+        // A desktop window has no picture-in-picture overlays to dock; the choice is kept.
+        mShouldDockBigOverlays = p0;
     }
     /** No-op: the desktop's lock screen never shows app windows. */
     public void setShowWhenLocked(boolean p0) {
@@ -1156,7 +1179,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#setVrModeEnabled(boolean,android.content.ComponentName)");
     }
     public boolean shouldDockBigOverlays() {
-        throw new droiduin.NotImplemented("android.app.Activity#shouldDockBigOverlays()");
+        return mShouldDockBigOverlays;
     }
     /** True after the user denied the permission's group once (not for good). */
     public boolean shouldShowRequestPermissionRationale(String permission) {
@@ -1290,7 +1313,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#startLockTask()");
     }
     @Deprecated public void startManagingCursor(android.database.Cursor p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#startManagingCursor(android.database.Cursor)");
+        synchronized (mManagedCursors) {
+            mManagedCursors.add(p0);
+        }
     }
     public boolean startNextMatchingActivity(android.content.Intent p0) {
         throw new droiduin.NotImplemented("android.app.Activity#startNextMatchingActivity(android.content.Intent)");
@@ -1311,10 +1336,12 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#stopLockTask()");
     }
     @Deprecated public void stopManagingCursor(android.database.Cursor p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#stopManagingCursor(android.database.Cursor)");
+        synchronized (mManagedCursors) {
+            mManagedCursors.remove(p0);
+        }
     }
     public void takeKeyEvents(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#takeKeyEvents(boolean)");
+        getWindow().takeKeyEvents(p0);
     }
     public void triggerSearch(String p0, android.os.Bundle p1) {
         throw new droiduin.NotImplemented("android.app.Activity#triggerSearch(java.lang.String,android.os.Bundle)");
@@ -1347,6 +1374,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private android.content.Intent mIntent;
     private android.content.ComponentName mComponent;
     private boolean mReportedFullyDrawn;
+    /** As AOSP's default {@code config_dockBigOverlayWindows}. */
+    private boolean mShouldDockBigOverlays = true;
+    private final java.util.ArrayList<android.database.Cursor> mManagedCursors =
+            new java.util.ArrayList<>();
     /** {@link #setImmersive}; null for the manifest's FLAG_IMMERSIVE. */
     private Boolean mImmersive;
     private android.window.SplashScreen mSplashScreen;

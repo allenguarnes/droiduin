@@ -294,7 +294,7 @@ public abstract class PackageManager {
         throw new droiduin.NotImplemented("android.content.pm.PackageManager#getGroupOfPlatformPermission(java.lang.String,java.util.concurrent.Executor,java.util.function.Consumer)");
     }
     public android.content.pm.InstallSourceInfo getInstallSourceInfo(String p0) throws android.content.pm.PackageManager.NameNotFoundException {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getInstallSourceInfo(java.lang.String)");
+        throw new UnsupportedOperationException("getInstallSourceInfo not implemented");
     }
     public abstract java.util.List<android.content.pm.ApplicationInfo> getInstalledApplications(int p0);
     public java.util.List<android.content.pm.ApplicationInfo> getInstalledApplications(android.content.pm.PackageManager.ApplicationInfoFlags p0) {
@@ -324,10 +324,10 @@ public abstract class PackageManager {
     }
     public abstract String getNameForUid(int p0);
     public android.content.pm.PackageInfo getPackageArchiveInfo(String p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getPackageArchiveInfo(java.lang.String,int)");
+        return getPackageArchiveInfo(p0, PackageInfoFlags.of(p1));
     }
     public android.content.pm.PackageInfo getPackageArchiveInfo(String p0, android.content.pm.PackageManager.PackageInfoFlags p1) {
-        return getPackageArchiveInfo(p0, (int) p1.getValue());
+        throw new UnsupportedOperationException("getPackageArchiveInfo not implemented in subclass");
     }
     public abstract int[] getPackageGids(String p0) throws android.content.pm.PackageManager.NameNotFoundException;
     public abstract int[] getPackageGids(String p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException;
@@ -376,7 +376,7 @@ public abstract class PackageManager {
     public abstract android.content.res.Resources getResourcesForActivity(android.content.ComponentName p0) throws android.content.pm.PackageManager.NameNotFoundException;
     public abstract android.content.res.Resources getResourcesForApplication(android.content.pm.ApplicationInfo p0) throws android.content.pm.PackageManager.NameNotFoundException;
     public android.content.res.Resources getResourcesForApplication(android.content.pm.ApplicationInfo p0, android.content.res.Configuration p1) throws android.content.pm.PackageManager.NameNotFoundException {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getResourcesForApplication(android.content.pm.ApplicationInfo,android.content.res.Configuration)");
+        return getResourcesForApplication(p0);
     }
     public abstract android.content.res.Resources getResourcesForApplication(String p0) throws android.content.pm.PackageManager.NameNotFoundException;
     public abstract android.content.pm.ServiceInfo getServiceInfo(android.content.ComponentName p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException;
@@ -396,7 +396,7 @@ public abstract class PackageManager {
     public abstract android.content.pm.FeatureInfo[] getSystemAvailableFeatures();
     public abstract String[] getSystemSharedLibraryNames();
     public int getTargetSdkVersion(String p0) throws android.content.pm.PackageManager.NameNotFoundException {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getTargetSdkVersion(java.lang.String)");
+        throw new UnsupportedOperationException();
     }
     public abstract CharSequence getText(String p0, int p1, android.content.pm.ApplicationInfo p2);
     public abstract android.graphics.drawable.Drawable getUserBadgedDrawableForDensity(android.graphics.drawable.Drawable p0, android.os.UserHandle p1, android.graphics.Rect p2, int p3);
@@ -407,10 +407,10 @@ public abstract class PackageManager {
     }
     public abstract android.content.res.XmlResourceParser getXml(String p0, int p1, android.content.pm.ApplicationInfo p2);
     public boolean hasSigningCertificate(String p0, byte[] p1, int p2) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#hasSigningCertificate(java.lang.String,byte[],int)");
+        throw new UnsupportedOperationException("hasSigningCertificate not implemented in subclass");
     }
     public boolean hasSigningCertificate(int p0, byte[] p1, int p2) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#hasSigningCertificate(int,byte[],int)");
+        throw new UnsupportedOperationException("hasSigningCertificate not implemented in subclass");
     }
     public abstract boolean hasSystemFeature(String p0);
     public abstract boolean hasSystemFeature(String p0, int p1);
@@ -418,10 +418,10 @@ public abstract class PackageManager {
         throw new droiduin.NotImplemented("android.content.pm.PackageManager#isAppArchivable(java.lang.String)");
     }
     public boolean isAutoRevokeWhitelisted(String p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#isAutoRevokeWhitelisted(java.lang.String)");
+        return false;
     }
     public boolean isAutoRevokeWhitelisted() {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#isAutoRevokeWhitelisted()");
+        throw new UnsupportedOperationException("isAutoRevokeWhitelisted not implemented in subclass");
     }
     public boolean isDefaultApplicationIcon(android.graphics.drawable.Drawable p0) {
         throw new droiduin.NotImplemented("android.content.pm.PackageManager#isDefaultApplicationIcon(android.graphics.drawable.Drawable)");
@@ -438,10 +438,10 @@ public abstract class PackageManager {
         throw new droiduin.NotImplemented("android.content.pm.PackageManager#isPackageStopped(java.lang.String)");
     }
     public boolean isPackageSuspended(String p0) throws android.content.pm.PackageManager.NameNotFoundException {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#isPackageSuspended(java.lang.String)");
+        throw new UnsupportedOperationException("isPackageSuspended not implemented");
     }
     public boolean isPackageSuspended() {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#isPackageSuspended()");
+        throw new UnsupportedOperationException("isPackageSuspended not implemented");
     }
     public abstract boolean isPermissionRevokedByPolicy(String p0, String p1);
     public abstract boolean isSafeMode();
