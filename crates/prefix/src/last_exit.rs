@@ -1,0 +1,201 @@
+//! How an app's last run ended: `data/data/<pkg>/.droiduin_exit`, for the hub.
+//!
+//! The `run` process that started the app's processes writes it once the last of them has
+//! ended (it outlives them all: the sandbox's supervisor runs under it); the next run removes
+//! it when it becomes the app's running instance (`instance`). A run that never got that far
+//! (another one was running, or it failed before starting the app) leaves it alone.
+//!
+//! Two lines of text: `status <n>`, the exit code of the app process that ended last (128 +
+//! the signal number when a signal ended it, as shells report it), then, for a crash whose
+//! log says why, `reason <text>`: see [`reason`].
+
+use std::{
+    fs,
+    io::{self, BufRead},
+    path::Path,
+};
+
+/// Signals that stop an app on purpose (the session ending, Ctrl+C): not crashes.
+const STOP_SIGNALS: [i32; 3] = [1, 2, 15];
+
+/// The record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LastExit {
+    pub status: i32,
+    pub reason: Option<String>,
+}
+
+impl LastExit {
+    /// The record at `path`, `None` when there is none (or it is not one).
+    pub fn read(path: &Path) -> io::Result<Option<LastExit>> {
+        let text = match fs::read_to_string(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            text => text?,
+        };
+        let mut status = None;
+        let mut reason = None;
+        for line in text.lines() {
+            match line.split_once(' ') {
+                Some(("status", n)) => status = n.parse().ok(),
+                Some(("reason", r)) => reason = Some(r.to_owned()),
+                _ => {}
+            }
+        }
+        Ok(status.map(|status| LastExit { status, reason }))
+    }
+
+    /// Writes the record to `path` (replacing it whole, so a reader never sees half).
+    pub fn write(&self, path: &Path) -> io::Result<()> {
+        let mut text = format!("status {}\n", self.status);
+        if let Some(r) = &self.reason {
+            text.push_str(&format!("reason {}\n", r.replace('\n', " ")));
+        }
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, text)?;
+        fs::rename(tmp, path)
+    }
+
+    /// Whether the app crashed: a non-zero status other than a stop signal.
+    pub fn crashed(&self) -> bool {
+        self.status != 0 && !STOP_SIGNALS.iter().any(|&s| self.status == 128 + s)
+    }
+
+    /// Why it ended, in a line: the reason, else the signal or exit code.
+    pub fn summary(&self) -> String {
+        if let Some(r) = &self.reason {
+            return r.clone();
+        }
+        match self.status - 128 {
+            sig @ 1..=64 => match signal_name(sig) {
+                Some(name) => format!("Signal {sig} ({name})"),
+                None => format!("Signal {sig}"),
+            },
+            _ => format!("Exit code {}", self.status),
+        }
+    }
+}
+
+fn signal_name(sig: i32) -> Option<&'static str> {
+    Some(match sig {
+        1 => "SIGHUP",
+        2 => "SIGINT",
+        3 => "SIGQUIT",
+        4 => "SIGILL",
+        5 => "SIGTRAP",
+        6 => "SIGABRT",
+        7 => "SIGBUS",
+        8 => "SIGFPE",
+        9 => "SIGKILL",
+        11 => "SIGSEGV",
+        13 => "SIGPIPE",
+        15 => "SIGTERM",
+        _ => return None,
+    })
+}
+
+/// Why a run crashed, from its log (`run --log`): the exception of the first uncaught
+/// exception (`FATAL EXCEPTION`, or one an app's own handler took), else the last error the
+/// CLI printed (`droiduin: <error>`). `None` when the log says neither.
+pub fn reason(log: impl BufRead) -> Option<String> {
+    let mut cli_error = None;
+    // After a crash header: the lines of the trace's tag, from which the first one that is
+    // not the header's own `Process:` line is the exception.
+    let mut trace_of: Option<&str> = None;
+    for line in log.split(b'\n') {
+        let Ok(line) = line else { break };
+        let line = String::from_utf8_lossy(&line);
+        let line = line.trim_end();
+        if let Some(tag) = trace_of {
+            match line.strip_prefix(tag) {
+                Some(rest) if rest.starts_with("Process: ") => continue,
+                Some(rest) if !rest.trim().is_empty() => return Some(rest.trim().to_owned()),
+                _ => trace_of = None,
+            }
+        }
+        if let Some(tag) = crash_header(line) {
+            trace_of = Some(tag);
+        } else if let Some(e) = line.strip_prefix("droiduin: ") {
+            cli_error = Some(e.to_owned());
+        }
+    }
+    cli_error
+}
+
+/// Whether log `line` starts an uncaught exception's report: the tag its trace lines carry.
+pub fn crash_header(line: &str) -> Option<&'static str> {
+    if line.starts_with("E/AndroidRuntime: FATAL EXCEPTION") {
+        Some("E/AndroidRuntime: ")
+    } else if line.starts_with("W/droiduin: uncaught exception on the main thread") {
+        Some("W/droiduin: ")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reason_is_the_first_uncaught_exception() {
+        let log = "I/droiduin: a log\n\
+            E/AndroidRuntime: FATAL EXCEPTION: main\n\
+            E/AndroidRuntime: Process: com.example.x, PID: 2\n\
+            E/AndroidRuntime: java.lang.RuntimeException: boom\n\
+            E/AndroidRuntime: \tat com.example.x.Main.onCreate(Main.java:3)\n\
+            E/AndroidRuntime: FATAL EXCEPTION: other\n\
+            E/AndroidRuntime: java.lang.Error: later\n";
+        assert_eq!(
+            reason(log.as_bytes()).as_deref(),
+            Some("java.lang.RuntimeException: boom")
+        );
+        let handled = "W/droiduin: uncaught exception on the main thread, handed to a.B\n\
+            W/droiduin: java.lang.IllegalStateException: no\n";
+        assert_eq!(
+            reason(handled.as_bytes()).as_deref(),
+            Some("java.lang.IllegalStateException: no")
+        );
+        let cli = "I/droiduin: x\ndroiduin: JDK 21 is too old\n";
+        assert_eq!(reason(cli.as_bytes()).as_deref(), Some("JDK 21 is too old"));
+        assert_eq!(reason("I/Window: First frame\n".as_bytes()), None);
+    }
+
+    #[test]
+    fn summary_and_crashes() {
+        let exit = |status| LastExit {
+            status,
+            reason: None,
+        };
+        assert!(!exit(0).crashed());
+        assert!(!exit(143).crashed());
+        assert!(exit(10).crashed());
+        assert_eq!(exit(139).summary(), "Signal 11 (SIGSEGV)");
+        assert_eq!(exit(1).summary(), "Exit code 1");
+        let why = LastExit {
+            status: 10,
+            reason: Some("java.lang.Error: x".into()),
+        };
+        assert_eq!(why.summary(), "java.lang.Error: x");
+    }
+
+    #[test]
+    fn written_records_read_back() {
+        // Under target/, never /tmp.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/prefix-tests/exit-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".droiduin_exit");
+        assert_eq!(LastExit::read(&path).unwrap(), None);
+        let record = LastExit {
+            status: 10,
+            reason: Some("a\nb".into()),
+        };
+        record.write(&path).unwrap();
+        let back = LastExit::read(&path).unwrap().unwrap();
+        assert_eq!(back.status, 10);
+        assert_eq!(back.reason.as_deref(), Some("a b"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

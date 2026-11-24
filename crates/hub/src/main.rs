@@ -31,6 +31,7 @@ mod paths;
 mod preferences;
 mod prefs;
 mod privacy;
+mod running;
 mod sandbox;
 mod ui;
 

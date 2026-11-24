@@ -26,10 +26,15 @@
 //! forwards termination signals to every app process, reaps orphans (a sandboxed app's
 //! `exec-native` children) without counting them, and exits with the status of the last app
 //! process once none is left.
+//!
+//! The process that outlives them all (the supervisor, or for a sandboxed app the `run`
+//! process waiting for its PID 1) records that status for the hub as it exits ([`finish`];
+//! `prefix::last_exit`), with the crash's reason from the app's log.
 
 use std::{
-    io,
+    fs, io,
     os::fd::{AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd, RawFd},
+    path::PathBuf,
     sync::{
         OnceLock,
         atomic::{AtomicI32, Ordering},
@@ -298,7 +303,7 @@ impl Supervisor<'_> {
             return Some(role);
         }
         if self.children.iter().all(Option::is_none) {
-            std::process::exit(self.status);
+            finish(self.status);
         }
         None
     }
@@ -499,6 +504,44 @@ pub(crate) fn exit_code(status: i32) -> i32 {
     } else {
         128 + libc::WTERMSIG(status)
     }
+}
+
+/// Where [`finish`] records the app's exit, and the log that says why it crashed.
+struct ExitRecord {
+    path: PathBuf,
+    log: Option<PathBuf>,
+}
+
+static EXIT_RECORD: OnceLock<ExitRecord> = OnceLock::new();
+
+/// Makes [`finish`] record the app's exit at `path` (`prefix::last_exit`), with a crash's
+/// reason read from `log` (the run's own output, when it has one).
+pub(crate) fn record_exit(path: PathBuf, log: Option<PathBuf>) {
+    let _ = EXIT_RECORD.set(ExitRecord { path, log });
+}
+
+/// Ends the process that outlived the app's processes with `status`, the last one's, after
+/// recording it (see [`record_exit`]). A sandbox's PID 1 leaves that to the `run` process
+/// waiting for it outside, which sees the host's paths.
+pub(crate) fn finish(status: i32) -> ! {
+    if let Some(r) = EXIT_RECORD.get()
+        && std::process::id() != 1
+    {
+        let mut record = prefix::last_exit::LastExit {
+            status,
+            reason: None,
+        };
+        if record.crashed()
+            && let Some(log) = &r.log
+            && let Ok(file) = fs::File::open(log)
+        {
+            record.reason = prefix::last_exit::reason(io::BufReader::new(file));
+        }
+        if let Err(e) = record.write(&r.path) {
+            eprintln!("W/droiduin: exit not recorded at {}: {e}", r.path.display());
+        }
+    }
+    std::process::exit(status)
 }
 
 /// Where signals go: the app processes (from the supervisor) or the supervisor (from a
