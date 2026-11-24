@@ -91,7 +91,7 @@ fn main() {
             Ok(())
         }
         // Internal: `run` starts it in the background.
-        Some("cds-base") => cds::build_base(&args[1..]),
+        Some("aot-cache") => cds::create(&args[1..]),
         Some("clear-data") => install::clear_data(&args[1..]),
         Some("demo-window") => display::demo::run(&args[1..]),
         // Internal: the framework runs it when the app's shortcuts change.

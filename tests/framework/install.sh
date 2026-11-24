@@ -6,17 +6,17 @@
 #     in the app dir, the packages.list line, the .desktop entry (whose Exec has no
 #     --framework: the prefix's framework at launch time), and hicolor icons at
 #     48/96/192/512 (a monogram: calc has no icon); `list` shows it; `run com.example.calc`
-#     headless writes a snapshot and an app CDS archive and dumps the framework class list,
-#     the next run builds the shared framework base archive in the background, and the run
-#     after that maps the app archive on top of it. Touching framework.jar (a copy) makes
-#     the base stale: the next run falls back to the JDK base and a new base replaces the
-#     old one. Reinstalling keeps the data dir and the cached translation.
+#     headless writes a snapshot and records the app's AOT cache, which a detached process
+#     creates once the run has exited (marked headless), and the runs after that map it.
+#     Touching framework.jar (a copy) makes the cache stale: the next run records again, and
+#     the new cache replaces the old one and the CDS archives of earlier versions.
+#     Reinstalling keeps the data dir, the cached translation and the cache.
 #  2. two icon APKs built here from calc's resources and dex, installed concurrently (both
 #     recorded once in packages.list under its lock): an adaptive icon (color
 #     background, inset shape foreground) drawn through AdaptiveIconDrawable and masked, and
 #     one whose adaptive icons use a <vector> foreground, drawn the same way (not its legacy
 #     PNG). The adaptive one is then upgraded to version 2 with another dex: data kept,
-#     retranslated, the stale CDS archive dropped.
+#     retranslated, the stale AOT cache dropped.
 #     The intents test app: its VIEW filters become MimeType= handlers (myscheme:,
 #     examplescheme:, text/plain; https: and image/* reported, not registered; a non-exported activity's
 #     filter left out) with `--view %u`, its static shortcuts desktop actions (the disabled
@@ -193,37 +193,42 @@ run_calc() {
     log=$("$droiduin" run --framework "$fw" -J-Ddroiduin.headless=1 \
         "-J-Ddroiduin.snapshot=$work/calc.png" com.example.calc 2>&1) ||
         fail "run com.example.calc: $log"
-    echo "$log" | grep -q "JVM start [0-9]* ms ($1)" || fail "run: want CDS '$1': $log"
+    echo "$log" | grep -q "JVM start [0-9]* ms ($1)" || fail "run: want AOT '$1': $log"
 }
-cache=$DROIDUIN_ROOT/data/dalvik-cache
-# wait_base: until the background build has finished (it holds the lock while it runs).
-wait_base() {
+# wait_cache: until the detached creation has consumed the training data and let go of the
+# lock.
+wait_cache() {
     i=0
-    while [ -z "$(find "$cache" -name '*.jsa' -newer "$1")" ]; do
+    while [ -e "$app/aot.aotconf" ]; do
         i=$((i + 1))
-        [ $i -lt 600 ] || fail "no base archive: $(cat "$cache"/*.log)"
+        [ $i -lt 600 ] || fail "no AOT cache: $(cat "$app/aot.log")"
         sleep 0.1
     done
-    flock "$cache"/*.lock true
+    flock "$app/aot.lock" true
+    caches=$(find "$app" -name 'aot-*.aot')
+    [ "$(echo "$caches" | wc -w)" = 1 ] || fail "AOT caches: $caches; $(cat "$app/aot.log")"
 }
-run_calc 'capturing app on JDK base'
-expect_file "$work/calc.png" "$app/app.jsa" "$cache"/*.classlist
+run_calc 'recording the AOT cache'
+expect_file "$work/calc.png"
 echo "$log" | grep -q 'translate [0-9]* ms (cached)' || fail "run retranslated: $log"
 echo "$log" | grep -e '^I/droiduin: ' -e '^I/Launcher: ' | sed 's/^/  run: /'
-run_calc 'app on JDK base'
-echo "$log" | grep -q 'CDS: building the framework base archive' || fail "no base build: $log"
-wait_base "$cache"/*.classlist
-base=$(echo "$cache"/*.jsa)
-run_calc 'app on framework base'
-run_calc 'app on framework base'
+wait_cache
+[ -e "$app/aot.headless" ] || fail "the AOT cache is not marked headless"
+cache=$caches
+grep '^I/droiduin: AOT cache: created' "$app/aot.log" | sed 's/^/  creation: /'
+run_calc 'AOT cache'
+run_calc 'AOT cache'
 echo "$log" | grep -e '^I/droiduin: JVM' | sed 's/^/  run (warm): /'
-# A framework update makes the base stale; the build replaces it.
+# A framework update makes the cache stale; the next creation replaces it and the class data
+# sharing archives of earlier versions.
+: > "$app/app.jsa"
+mkdir -p "$DROIDUIN_ROOT/data/dalvik-cache"
+: > "$DROIDUIN_ROOT/data/dalvik-cache/framework-0-0.jsa"
 touch "$fw/framework.jar"
-run_calc 'app on JDK base'
-wait_base "$fw/framework.jar"
-expect_gone "$base"
-[ "$(find "$cache" -name '*.jsa' | wc -l)" = 1 ] || fail "base archives: $(ls "$cache")"
-run_calc 'app on framework base'
+run_calc 'recording the AOT cache'
+wait_cache
+expect_gone "$cache" "$app/app.jsa" "$DROIDUIN_ROOT/data/dalvik-cache"
+run_calc 'AOT cache'
 
 # --log: the output goes to log/<pkg>.log (nothing on stderr), the run before to .log.1.
 applog=$DROIDUIN_ROOT/log/com.example.calc.log
@@ -235,11 +240,11 @@ done
 grep -q '^I/droiduin: com.example.calc log, started' "$applog" || fail "log: $(cat "$applog")"
 grep -q '^I/droiduin: JVM start' "$applog.1" || fail "previous log: $(cat "$applog.1")"
 
-# Reinstall the same APK: data kept, translation and CDS archive still current.
+# Reinstall the same APK: data kept, translation and AOT cache still current.
 echo kept > "$DROIDUIN_ROOT/data/data/com.example.calc/marker"
 stamp=$(cat "$app/classes.jar.stamp")
 "$droiduin" install --framework "$fw" "$calc" > /dev/null 2>&1 || fail "reinstall calc"
-expect_file "$DROIDUIN_ROOT/data/data/com.example.calc/marker" "$app/app.jsa"
+expect_file "$DROIDUIN_ROOT/data/data/com.example.calc/marker" "$caches"
 [ "$(cat "$app/classes.jar.stamp")" = "$stamp" ] || fail "reinstall changed the stamp"
 [ "$(grep -c '^com.example.calc	' "$DROIDUIN_ROOT/data/system/packages.list")" = 1 ] ||
     fail "reinstall duplicated the packages.list line"
@@ -337,15 +342,15 @@ for size in 48 96 192 512; do
         foreground $((size / 2)) $((size / 2)) '#ffffffff'
 done
 
-# Upgrade to version 2 with another dex: data kept, retranslated, the CDS archive dropped.
+# Upgrade to version 2 with another dex: data kept, retranslated, the AOT cache dropped.
 icons_app=$DROIDUIN_ROOT/data/app/com.example.icons
 echo kept > "$DROIDUIN_ROOT/data/data/com.example.icons/marker"
 stamp=$(cat "$icons_app/classes.jar.stamp")
-: > "$icons_app/app.jsa"
+: > "$icons_app/aot-0.aot"
 "$droiduin" install --framework "$fw" "$work/adaptive2/app.apk" > /dev/null 2>&1 ||
     fail "upgrade icons"
 expect_file "$DROIDUIN_ROOT/data/data/com.example.icons/marker"
-expect_gone "$icons_app/app.jsa"
+expect_gone "$icons_app/aot-0.aot"
 [ "$(cat "$icons_app/classes.jar.stamp")" != "$stamp" ] || fail "upgrade kept the old translation"
 "$droiduin" list | grep -q '^com.example.icons	2.0 (2)	Icon Test$' ||
     fail "list after upgrade: $("$droiduin" list)"
@@ -459,4 +464,4 @@ out=$("$DROIDUIN_ROOT/bin/droiduin" install "$calc" 2>&1) || fail "install after
 [ "$("$DROIDUIN_ROOT/bin/droiduin" list)" = "com.example.calc	1.0 (1)	Calculator" ] ||
     fail "list after setup: $("$DROIDUIN_ROOT/bin/droiduin" list)"
 
-echo "ok: install (failed install, calc, CDS archives, concurrent installs, adaptive and vector icons, upgrade, uninstall, clear-data, setup)"
+echo "ok: install (failed install, calc, AOT cache, concurrent installs, adaptive and vector icons, upgrade, uninstall, clear-data, setup)"

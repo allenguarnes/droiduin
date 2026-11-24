@@ -18,8 +18,8 @@
 #   tests/bench/scroll.sh [--renderer pixman|gles2] [--hidpi] [--cold] [--jfr] [--debug] [app...]
 #
 # JFLAGS adds launcher options to every launch (e.g. JFLAGS=-J-XX:+UseZGC to compare VM flags).
-# Each app first launches until its CDS archives exist (what every launch after the first sees);
-# --cold measures the first launch of a fresh prefix instead (no archives, class list dump).
+# Each app first launches until its AOT cache exists (what every launch after the first sees);
+# --cold measures the first launch of a fresh prefix instead (no cache, recording it).
 # Prints the launch-to-first-frame time of the measured launch.
 # --hidpi runs at output scale 2 (840x1800 px, density 2, the same 420x900 dp layout) instead of
 # 420x900 px at density 1.
@@ -156,16 +156,19 @@ run() {
     flags=
     [ -n "$jfr" ] && flags="-J-XX:StartFlightRecording=settings=${JFC:-profile},method-profiling=max"
     if [ -z "$cold" ]; then
-        # Launch until the base and app CDS archives exist (JFR stays off while droiduin dumps
-        # them, so a JFR run also waits for JFR to start).
+        # Launch until the app's AOT cache exists, waiting for its creation after each launch
+        # (JFR stays off while the VM records the cache, so a JFR run also waits for JFR).
         printf 'wait-log "^I/Window: First frame on screen" 60000\nwait 1500\nkey Escape\nwait-exit 20000\n' > "$dir/warm"
         for _ in 1 2 3 4 5; do
             # shellcheck disable=SC2086
             timeout -k 5 120 "$bin/wl-inject" $size --log "$dir/warm.log" --script "$dir/warm" \
                 2> /dev/null -- "$bin/droiduin" run --framework target/framework $density \
                 $flags ${extra:-} ${JFLAGS:-} "$3" || true
-            sleep 3
-            grep -q "JFR will be disabled\|CDS: building\|cannot be used" "$dir/warm.log" || break
+            sleep 1
+            while [ -e "$dir/prefix/data/app/$3/aot.aotconf" ]; do sleep 0.2; done
+            flock "$dir/prefix/data/app/$3/aot.lock" true 2> /dev/null || true
+            grep -q "JFR will be disabled\|recording the AOT cache\|no AOT cache yet" \
+                "$dir/warm.log" || break
         done
     fi
     stats=$PWD/$dir/frames.txt

@@ -58,7 +58,8 @@
 # out.jar, expected.out, actual.out, *.log, *.err).
 #
 # Environment: ANDROID_HOME (default ~/Android/Sdk), BUILD_TOOLS (default
-# 36.0.0), JAVA_HOME (else the JDK of `java` on PATH; JDK 21 expected),
+# 36.0.0), PLATFORM (d8's android.jar, default android-37.0), JAVA_HOME (else the JDK
+# of `java` on PATH; JDK 25 expected),
 # DROIDUIN (use this binary instead of building target/debug/droiduin; handy
 # for testing the harness itself with a stand-in translator).
 #
@@ -104,6 +105,8 @@ sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
 bt=$sdk/build-tools/${BUILD_TOOLS:-36.0.0}
 d8=$bt/d8
 [ -x "$d8" ] || die "d8 not found at $d8 (set ANDROID_HOME / BUILD_TOOLS)"
+android_jar=$sdk/platforms/${PLATFORM:-android-37.0}/android.jar
+[ -f "$android_jar" ] || die "android.jar not found at $android_jar (set ANDROID_HOME / PLATFORM)"
 [ "$dexdump" = 0 ] || [ -x "$bt/dexdump" ] || die "dexdump not found at $bt/dexdump"
 timeout_cmd=()
 command -v timeout >/dev/null && timeout_cmd=(timeout 120)
@@ -138,7 +141,9 @@ work=$root/target/translate/$variant
 mkdir -p "$work"
 
 jvm_flags=(-XX:-ShowCodeDetailsInExceptionMessages -Xss2m)
-d8_flags=(--min-api "$min_api" --lib "$JAVA_HOME")
+# d8's library is the SDK's android.jar, as for the test APKs: d8 (build-tools 36) cannot read
+# a JDK 25's class files.
+d8_flags=(--min-api "$min_api" --lib "$android_jar")
 [ "$desugar" = 0 ] && d8_flags+=(--no-desugaring)
 [ "$d8_release" = 1 ] && d8_flags+=(--release)
 

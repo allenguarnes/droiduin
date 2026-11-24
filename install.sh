@@ -16,7 +16,14 @@ if [ -z "${DROIDUIN_BUILD_LOCK:-}" ]; then
 fi
 die() { echo "install.sh: $*" >&2; exit 1; }
 command -v cargo > /dev/null || die "cargo not found: install Rust (https://rustup.rs)"
-command -v javac > /dev/null || die "javac not found: install JDK 21 and put it on PATH"
+command -v javac > /dev/null || die "javac not found: install JDK 25 and put it on PATH"
+# Droiduin runs apps on JDK 25 or newer (its AOT cache), found through JAVA_HOME, else PATH.
+jdk=$(javac -version 2>&1 | sed -n 's/^javac \([0-9]*\).*/\1/p')
+[ "${jdk:-0}" -ge 25 ] || die "javac on PATH is JDK ${jdk:-?}: Droiduin needs JDK 25 or newer"
+if [ -n "${JAVA_HOME:-}" ]; then
+    jdk=$(sed -n 's/^JAVA_VERSION="\([0-9]*\).*/\1/p' "$JAVA_HOME/release" 2>/dev/null)
+    [ "${jdk:-0}" -ge 25 ] || die "JAVA_HOME ($JAVA_HOME) is JDK ${jdk:-?}: Droiduin needs JDK 25 or newer"
+fi
 
 cargo build --release            # droiduin and its WebView helper
 cargo build --release -p hub     # Droiduin Hub

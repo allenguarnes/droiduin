@@ -95,8 +95,6 @@ pub(crate) enum Entered {
 pub(crate) struct Setup<'a> {
     /// Host paths the process reads (framework, JDK, APK, ...).
     pub ro: Vec<PathBuf>,
-    /// Host paths the process writes outside its own dirs (a CDS class list).
-    pub rw: Vec<PathBuf>,
     /// App dirs of the installed packages the app sees (`crate::visibility`), bound in
     /// read-only.
     pub packages: Vec<PathBuf>,
@@ -359,16 +357,7 @@ impl Sandbox {
                 outputs.push(dir.to_owned());
             }
         }
-        ro.extend(
-            [
-                "system",
-                "bin",
-                "components/cef",
-                "data/system",
-                "data/dalvik-cache",
-            ]
-            .map(|d| p.join(d)),
-        );
+        ro.extend(["system", "bin", "components/cef", "data/system"].map(|d| p.join(d)));
         if let Ok(exe) = env::current_exe()
             && let Some(dir) = exe.parent()
         {
@@ -400,8 +389,7 @@ impl Sandbox {
         // The resolver configuration often lives under /run (NetworkManager, resolvconf).
         ro.extend(fs::canonicalize("/etc/resolv.conf"));
         ro.push(self.run_dir.clone());
-        let mut rw = setup.rw.clone();
-        rw.extend(outputs);
+        let mut rw = outputs;
         rw.extend(
             [
                 format!("data/data/{}", self.package),
