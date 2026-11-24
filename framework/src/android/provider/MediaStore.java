@@ -2,15 +2,30 @@ package android.provider;
 
 /**
  * Media provider contract: constants and URI helpers. The {@code media} authority is answered by
- * an empty, read-only provider ({@code droiduin.app.SystemProviders}); no host media is exposed.
- * The static helpers (opening media files, the deprecated thumbnail and bitmap loaders) work
- * through the content resolver as AOSP's, so they answer what the provider holds: nothing,
- * a missing file or no thumbnail. Write, trash, delete and favorite requests need a media
- * provider that stores items and still throw.
+ * {@code droiduin.app.MediaProvider}, an index of the shared storage the app sees. The static
+ * helpers (opening media files, the deprecated thumbnail and bitmap loaders, insertImage) work
+ * through the content resolver as AOSP's. The version, generation and the write, trash,
+ * delete and favorite requests come from the provider through {@code call}: a request is
+ * carried out only for the app's own items, else its intent comes back cancelled.
  */
 public final class MediaStore {
-    /** What {@link #getVersion} reports: there is one never-changing (empty) database. */
-    private static final String VERSION = "droiduin";
+    /** {@code call} on the media provider (see droiduin.app.MediaProvider). */
+    private static android.os.Bundle call(android.content.ContentResolver resolver,
+            String method, String arg, android.os.Bundle extras) {
+        android.os.Bundle out = resolver.call(AUTHORITY, method, arg, extras);
+        return out != null ? out : android.os.Bundle.EMPTY;
+    }
+
+    private static android.app.PendingIntent request(android.content.ContentResolver resolver,
+            String kind, java.util.Collection<android.net.Uri> uris, boolean value) {
+        java.util.Objects.requireNonNull(resolver, "resolver");
+        java.util.Objects.requireNonNull(uris, "uris");
+        android.os.Bundle extras = new android.os.Bundle();
+        extras.putParcelableArrayList("uris", new java.util.ArrayList<>(uris));
+        extras.putBoolean("value", value);
+        return call(resolver, "droiduin:request", kind, extras)
+                .getParcelable("value", android.app.PendingIntent.class);
+    }
 
     /** {@code content://media/<volume>/<path...>}, as AOSP builds every collection URI. */
     static android.net.Uri content(String volume, String... path) {
@@ -100,16 +115,16 @@ public final class MediaStore {
         return false;
     }
     public static android.app.PendingIntent createDeleteRequest(android.content.ContentResolver p0, java.util.Collection<android.net.Uri> p1) {
-        throw new droiduin.NotImplemented("android.provider.MediaStore#createDeleteRequest(android.content.ContentResolver,java.util.Collection)");
+        return request(p0, "delete", p1, true);
     }
     public static android.app.PendingIntent createFavoriteRequest(android.content.ContentResolver p0, java.util.Collection<android.net.Uri> p1, boolean p2) {
-        throw new droiduin.NotImplemented("android.provider.MediaStore#createFavoriteRequest(android.content.ContentResolver,java.util.Collection,boolean)");
+        return request(p0, "favorite", p1, p2);
     }
     public static android.app.PendingIntent createTrashRequest(android.content.ContentResolver p0, java.util.Collection<android.net.Uri> p1, boolean p2) {
-        throw new droiduin.NotImplemented("android.provider.MediaStore#createTrashRequest(android.content.ContentResolver,java.util.Collection,boolean)");
+        return request(p0, "trash", p1, p2);
     }
     public static android.app.PendingIntent createWriteRequest(android.content.ContentResolver p0, java.util.Collection<android.net.Uri> p1) {
-        throw new droiduin.NotImplemented("android.provider.MediaStore#createWriteRequest(android.content.ContentResolver,java.util.Collection)");
+        return request(p0, "write", p1, true);
     }
     public static android.net.Uri getDocumentUri(android.content.Context p0, android.net.Uri p1) {
         throw new droiduin.NotImplemented("android.provider.MediaStore#getDocumentUri(android.content.Context,android.net.Uri)");
@@ -118,7 +133,7 @@ public final class MediaStore {
         return java.util.Set.of(VOLUME_EXTERNAL_PRIMARY);
     }
     public static long getGeneration(android.content.Context p0, String p1) {
-        return 0;
+        return call(p0.getContentResolver(), "droiduin:generation", p1, null).getLong("value");
     }
     public static android.net.Uri getMediaScannerUri() {
         return content("none", "media_scanner");
@@ -145,10 +160,10 @@ public final class MediaStore {
         return p0.getBooleanQueryParameter("requireOriginal", false);
     }
     public static String getVersion(android.content.Context p0) {
-        return VERSION;
+        return call(p0.getContentResolver(), "droiduin:version", null, null).getString("value");
     }
     public static String getVersion(android.content.Context p0, String p1) {
-        return VERSION;
+        return getVersion(p0);
     }
     public static String getVolumeName(android.net.Uri p0) {
         java.util.List<String> segments = p0.getPathSegments();
@@ -461,11 +476,43 @@ public final class MediaStore {
             public static android.net.Uri getContentUri(String p0, long p1) {
                 return android.content.ContentUris.withAppendedId(getContentUri(p0), p1);
             }
+            /** Decodes the file at {@code p1} and inserts it as {@link #insertImage(android.content.ContentResolver, android.graphics.Bitmap, String, String)}. */
             @Deprecated public static String insertImage(android.content.ContentResolver p0, String p1, String p2, String p3) throws java.io.FileNotFoundException {
-                throw new droiduin.NotImplemented("android.provider.MediaStore.Images.Media#insertImage(android.content.ContentResolver,java.lang.String,java.lang.String,java.lang.String)");
+                if (!new java.io.File(p1).isFile()) {
+                    throw new java.io.FileNotFoundException(p1);
+                }
+                android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeFile(p1);
+                if (bitmap == null) {
+                    return null;
+                }
+                return insertImage(p0, bitmap, p2, p3);
             }
+            /**
+             * A pending JPEG in {@code Pictures/}, written and then published; on failure the
+             * item is deleted and null returned. Returns the item's URI as a string.
+             */
             @Deprecated public static String insertImage(android.content.ContentResolver p0, android.graphics.Bitmap p1, String p2, String p3) {
-                throw new droiduin.NotImplemented("android.provider.MediaStore.Images.Media#insertImage(android.content.ContentResolver,android.graphics.Bitmap,java.lang.String,java.lang.String)");
+                android.content.ContentValues values = new android.content.ContentValues();
+                values.put(MediaColumns.DISPLAY_NAME, p2 != null && !p2.isEmpty() ? p2 : "Image");
+                values.put(MediaColumns.TITLE, p2);
+                values.put(ImageColumns.DESCRIPTION, p3);
+                values.put(MediaColumns.MIME_TYPE, "image/jpeg");
+                values.put(MediaColumns.IS_PENDING, 1);
+                android.net.Uri uri = p0.insert(EXTERNAL_CONTENT_URI, values);
+                if (uri == null) {
+                    return null;
+                }
+                try (java.io.OutputStream out = p0.openOutputStream(uri)) {
+                    p1.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out);
+                    values.clear();
+                    values.put(MediaColumns.IS_PENDING, 0);
+                    p0.update(uri, values, null, null);
+                    return uri.toString();
+                } catch (java.io.IOException | RuntimeException e) {
+                    android.util.Log.w("MediaStore", "Failed to insert image", e);
+                    p0.delete(uri, null, null);
+                    return null;
+                }
             }
             @Deprecated public static android.database.Cursor query(android.content.ContentResolver p0, android.net.Uri p1, String[] p2) {
                 return p0.query(p1, p2, null, null, DEFAULT_SORT_ORDER);
