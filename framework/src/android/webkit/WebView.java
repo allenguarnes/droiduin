@@ -24,7 +24,8 @@ import android.view.ViewParent;
  * settings {@link WebViewSettings} lists, the main {@link WebViewClient} and
  * {@link WebChromeClient} callbacks, pointer, wheel and key input (and {@code <select>}
  * popups, drawn into the page's frames), the page's cursor (as the view's
- * {@link PointerIcon}), focus, size and density, {@code onPause} and {@code pauseTimers}, the
+ * {@link PointerIcon}), focus, size and density, a height that wraps the page's content
+ * ({@link #onMeasure}), {@code onPause} and {@code pauseTimers}, the
  * renderer priority policy (stored) and {@code saveState}/{@code restoreState} (nothing saved).
  * The rest still throws.
  */
@@ -499,6 +500,9 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     /** {@link #getContentHeight}, CSS px, and when it was last asked for (ms, uptime). */
     private int mContentHeight;
     private long mContentHeightAsked;
+    private boolean mContentHeightQueued;
+    /** The last measure's height spec was not {@code EXACTLY}: the height wraps the page. */
+    private boolean mWrapsHeight;
     private static final long CONTENT_HEIGHT_MS = 250;
     private static final String CONTENT_HEIGHT_SCRIPT = "Math.max("
             + "document.documentElement ? document.documentElement.scrollHeight : 0,"
@@ -667,20 +671,61 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         }
     }
 
-    /** Asks the page for its height; while drawing, at most every {@link #CONTENT_HEIGHT_MS}. */
+    /**
+     * Asks the page for its height; while drawing, at most every {@link #CONTENT_HEIGHT_MS},
+     * with one trailing ask so the last change is seen. A new height lays the view out again
+     * when its height wraps the content ({@link #onMeasure}).
+     */
     private void measureContentHeight(boolean now) {
-        long t = android.os.SystemClock.uptimeMillis();
-        if (!now && t - mContentHeightAsked < CONTENT_HEIGHT_MS) {
+        long wait = mContentHeightAsked + CONTENT_HEIGHT_MS - android.os.SystemClock.uptimeMillis();
+        if (!now && wait > 0) {
+            if (!mContentHeightQueued) {
+                mContentHeightQueued = true;
+                postDelayed(mMeasureContentHeight, wait);
+            }
             return;
         }
-        mContentHeightAsked = t;
+        mContentHeightAsked = android.os.SystemClock.uptimeMillis();
         evaluateJavascript(CONTENT_HEIGHT_SCRIPT, value -> {
+            int height;
             try {
-                mContentHeight = (int) Double.parseDouble(value);
+                height = (int) Double.parseDouble(value);
             } catch (NumberFormatException | NullPointerException e) {
-                // No document yet: keep the last height.
+                return; // No document yet: keep the last height.
+            }
+            if (height != mContentHeight) {
+                mContentHeight = height;
+                if (mWrapsHeight) {
+                    requestLayout();
+                }
             }
         });
+    }
+
+    private final Runnable mMeasureContentHeight = () -> {
+        mContentHeightQueued = false;
+        if (!mDestroyed) {
+            measureContentHeight(true);
+        }
+    };
+
+    /**
+     * A height spec other than {@code EXACTLY} (WRAP_CONTENT, or inside a ScrollView) gets the
+     * page's content height, at most the spec's size, as AOSP's {@code AwLayoutSizer} does.
+     */
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+        int mode = MeasureSpec.getMode(heightMeasureSpec);
+        mWrapsHeight = mode != MeasureSpec.EXACTLY;
+        if (!mWrapsHeight) {
+            return;
+        }
+        int height = (int) Math.ceil(mContentHeight * mDensity);
+        if (mode == MeasureSpec.AT_MOST) {
+            height = Math.min(height, MeasureSpec.getSize(heightMeasureSpec));
+        }
+        setMeasuredDimension(getMeasuredWidth(), height);
     }
 
     private long showFrame(Bitmap target) {

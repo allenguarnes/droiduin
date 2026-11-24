@@ -10,12 +10,15 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
@@ -241,6 +244,10 @@ public class MainActivity extends Activity {
             repaint();
             return;
         }
+        if ("wrap".equals(System.getProperty("webtest.mode"))) {
+            wrap(server);
+            return;
+        }
         if ("checks".equals(System.getProperty("webtest.mode"))) {
             new Checks(this, server).start();
             return;
@@ -345,6 +352,81 @@ public class MainActivity extends Activity {
             }
         });
         web.loadData(REPAINT, "text/html", null);
+    }
+
+    /**
+     * {@code webtest.mode=wrap}: a WebView of MATCH_PARENT x WRAP_CONTENT in a vertical
+     * LinearLayout in a ScrollView, below a 50 px header, with the settings of a payment form
+     * in a messenger. It loads the server's {@code redirect}, which redirects to {@code tall}
+     * (a 1500 px tall page), and logs {@code wrap finished <url>}. Once the view's height
+     * follows the page ({@code wrap height 1500 content 1500}), the page grows to 2000 px and
+     * the height must follow again; then the activity finishes ({@code wrap done}).
+     */
+    private void wrap(String server) {
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        TextView header = new TextView(this);
+        header.setText("header");
+        column.addView(header, new LinearLayout.LayoutParams(-1, 50));
+        final WebView web = new WebView(this);
+        column.addView(web, new LinearLayout.LayoutParams(-1, -2));
+        scroll.addView(column, new ScrollView.LayoutParams(-1, -2));
+        setContentView(scroll);
+        web.getSettings().setJavaScriptEnabled(true);
+        web.getSettings().setDomStorageEnabled(true);
+        web.getSettings().setUseWideViewPort(true);
+        web.getSettings().setSupportZoom(true);
+        web.getSettings().setBuiltInZoomControls(true);
+        web.getSettings().setDisplayZoomControls(false);
+        web.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
+        web.addJavascriptInterface(new Bridge(), "droid");
+        final Handler handler = new Handler(Looper.getMainLooper());
+        final int[] want = {1500};
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return false;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                Log.d(TAG, "wrap finished " + url);
+                if (url.endsWith("/tall")) {
+                    handler.post(new Runnable() {
+                        int tries;
+
+                        @Override
+                        public void run() {
+                            if (web.getHeight() != want[0] && ++tries < 100) {
+                                handler.postDelayed(this, 100);
+                                return;
+                            }
+                            Log.d(TAG, "wrap height " + web.getHeight() + " content "
+                                    + web.getContentHeight());
+                            if (want[0] == 1500) {
+                                want[0] = 2000;
+                                tries = 0;
+                                web.evaluateJavascript(
+                                        "document.getElementById('t').style.height='2000px'",
+                                        null);
+                                handler.postDelayed(this, 100);
+                            } else {
+                                Log.d(TAG, "wrap done");
+                                finish();
+                            }
+                        }
+                    });
+                }
+            }
+        });
+        web.loadUrl(server + "redirect");
+        // A WebView destroyed before its browser exists (the helper creates browsers
+        // asynchronously): closing it must not crash the helper.
+        WebView gone = new WebView(this);
+        gone.loadUrl(server + "tall");
+        gone.destroy();
     }
 
     /**
