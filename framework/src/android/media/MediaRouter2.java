@@ -1,11 +1,16 @@
 package android.media;
 
 /**
- * Inert media router: no route providers run (no casting, no other outputs), so there are no
- * routes and no routing sessions; callbacks are accepted and never called.
+ * Inert media router: no route providers run (no casting, no other outputs), so no routes are
+ * listed and the only routing session is the system one, playing on the device route (the
+ * PC's output); callbacks are accepted and never called.
  */
 public final class MediaRouter2 {
     private static final MediaRouter2 INSTANCE = new MediaRouter2();
+    /** AOSP's system session and device route ids (SystemMediaRoute2Provider). */
+    private static final String SYSTEM_SESSION_ID = "SYSTEM_SESSION";
+    private static final String DEVICE_ROUTE_ID = "DEVICE_ROUTE";
+    private final RoutingController mSystemController = new RoutingController();
     private volatile android.media.RouteListingPreference mRouteListingPreference;
 
     MediaRouter2() {
@@ -14,18 +19,33 @@ public final class MediaRouter2 {
         java.util.Objects.requireNonNull(p0, "token must not be null");
     }
     public android.media.MediaRouter2.RoutingController getController(String p0) {
-        return null;
+        java.util.Objects.requireNonNull(p0, "id must not be null");
+        return p0.equals(SYSTEM_SESSION_ID) ? mSystemController : null;
     }
-    /** Empty: there are no routing sessions (AOSP lists at least the system one). */
     public java.util.List<android.media.MediaRouter2.RoutingController> getControllers() {
-        return new java.util.ArrayList<>();
+        return new java.util.ArrayList<>(java.util.List.of(mSystemController));
+    }
+
+    /** The device route at the music stream's current volume. */
+    private static MediaRoute2Info deviceRoute() {
+        AudioManager am = AudioManager.get();
+        return new MediaRoute2Info.Builder(DEVICE_ROUTE_ID, android.os.Build.MODEL)
+                .setType(MediaRoute2Info.TYPE_BUILTIN_SPEAKER)
+                .addFeature(MediaRoute2Info.FEATURE_LIVE_AUDIO)
+                .addFeature(MediaRoute2Info.FEATURE_LIVE_VIDEO)
+                .setConnectionState(MediaRoute2Info.CONNECTION_STATE_CONNECTED)
+                .setVolumeHandling(MediaRoute2Info.PLAYBACK_VOLUME_VARIABLE)
+                .setVolume(am.getStreamVolume(AudioManager.STREAM_MUSIC))
+                .setVolumeMax(am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+                .build();
     }
     public static android.media.MediaRouter2 getInstance(android.content.Context p0) {
         java.util.Objects.requireNonNull(p0, "context must not be null");
         return INSTANCE;
     }
     public static android.media.MediaRouter2 getInstance(android.content.Context p0, String p1, java.util.concurrent.Executor p2, Runnable p3) {
-        throw new droiduin.NotImplemented("android.media.MediaRouter2#getInstance(android.content.Context,java.lang.String,java.util.concurrent.Executor,java.lang.Runnable)");
+        // Routing another app's media needs a privileged permission no app holds here.
+        throw new SecurityException("Requires MEDIA_ROUTING_CONTROL or MEDIA_CONTENT_CONTROL");
     }
     public android.media.RouteListingPreference getRouteListingPreference() {
         return mRouteListingPreference;
@@ -34,7 +54,7 @@ public final class MediaRouter2 {
         return new java.util.ArrayList<>();
     }
     public android.media.MediaRouter2.RoutingController getSystemController() {
-        throw new droiduin.NotImplemented("android.media.MediaRouter2#getSystemController()");
+        return mSystemController;
     }
     public void registerControllerCallback(java.util.concurrent.Executor p0, android.media.MediaRouter2.ControllerCallback p1) {
         java.util.Objects.requireNonNull(p0, "executor must not be null");
@@ -62,7 +82,8 @@ public final class MediaRouter2 {
         mRouteListingPreference = p0;
     }
     public void setRouteVolume(android.media.MediaRoute2Info p0, int p1) {
-        throw new droiduin.NotImplemented("android.media.MediaRouter2#setRouteVolume(android.media.MediaRoute2Info,int)");
+        java.util.Objects.requireNonNull(p0, "route must not be null");
+        // No provider owns the route: nothing to change (AOSP ignores unknown routes).
     }
     /** False: there is no output switcher. */
     public boolean showSystemOutputSwitcher() {
@@ -72,7 +93,8 @@ public final class MediaRouter2 {
         // No controllers to release.
     }
     public void transferTo(android.media.MediaRoute2Info p0) {
-        throw new droiduin.NotImplemented("android.media.MediaRouter2#transferTo(android.media.MediaRoute2Info)");
+        java.util.Objects.requireNonNull(p0, "route must not be null");
+        // The device route is the only one and already plays: nothing to transfer.
     }
     public void unregisterControllerCallback(android.media.MediaRouter2.ControllerCallback p0) {
         java.util.Objects.requireNonNull(p0, "callback must not be null");
@@ -107,56 +129,64 @@ public final class MediaRouter2 {
         public void onRoutesUpdated(java.util.List<android.media.MediaRoute2Info> p0) {
         }
     }
+    /** The system routing session's controller; AOSP never releases it. */
     public class RoutingController {
         RoutingController() {
         }
         public void deselectRoute(android.media.MediaRoute2Info p0) {
-            throw new droiduin.NotImplemented("android.media.MediaRouter2.RoutingController#deselectRoute(android.media.MediaRoute2Info)");
+            java.util.Objects.requireNonNull(p0, "route must not be null");
+            // Not deselectable (AOSP logs and ignores it).
         }
         public android.os.Bundle getControlHints() {
-            throw new droiduin.NotImplemented("android.media.MediaRouter2.RoutingController#getControlHints()");
+            return null;
         }
         public java.util.List<android.media.MediaRoute2Info> getDeselectableRoutes() {
-            throw new droiduin.NotImplemented("android.media.MediaRouter2.RoutingController#getDeselectableRoutes()");
+            return new java.util.ArrayList<>();
         }
         public String getId() {
-            throw new droiduin.NotImplemented("android.media.MediaRouter2.RoutingController#getId()");
+            return SYSTEM_SESSION_ID;
         }
         public android.media.RoutingSessionInfo getRoutingSessionInfo() {
-            throw new droiduin.NotImplemented("android.media.MediaRouter2.RoutingController#getRoutingSessionInfo()");
+            return new RoutingSessionInfo.Builder(SYSTEM_SESSION_ID, "")
+                    .addSelectedRoute(DEVICE_ROUTE_ID)
+                    .setVolumeHandling(MediaRoute2Info.PLAYBACK_VOLUME_VARIABLE)
+                    .setVolume(getVolume())
+                    .setVolumeMax(getVolumeMax())
+                    .build();
         }
         public java.util.List<android.media.MediaRoute2Info> getSelectableRoutes() {
-            throw new droiduin.NotImplemented("android.media.MediaRouter2.RoutingController#getSelectableRoutes()");
+            return new java.util.ArrayList<>();
         }
         public java.util.List<android.media.MediaRoute2Info> getSelectedRoutes() {
-            throw new droiduin.NotImplemented("android.media.MediaRouter2.RoutingController#getSelectedRoutes()");
+            return new java.util.ArrayList<>(java.util.List.of(deviceRoute()));
         }
         public java.util.List<android.media.MediaRoute2Info> getTransferableRoutes() {
-            throw new droiduin.NotImplemented("android.media.MediaRouter2.RoutingController#getTransferableRoutes()");
+            return new java.util.ArrayList<>();
         }
         public int getVolume() {
-            throw new droiduin.NotImplemented("android.media.MediaRouter2.RoutingController#getVolume()");
+            return AudioManager.get().getStreamVolume(AudioManager.STREAM_MUSIC);
         }
         public int getVolumeHandling() {
-            throw new droiduin.NotImplemented("android.media.MediaRouter2.RoutingController#getVolumeHandling()");
+            return MediaRoute2Info.PLAYBACK_VOLUME_VARIABLE;
         }
         public int getVolumeMax() {
-            throw new droiduin.NotImplemented("android.media.MediaRouter2.RoutingController#getVolumeMax()");
+            return AudioManager.get().getStreamMaxVolume(AudioManager.STREAM_MUSIC);
         }
         public boolean isReleased() {
-            throw new droiduin.NotImplemented("android.media.MediaRouter2.RoutingController#isReleased()");
+            return false;
         }
         public void release() {
-            throw new droiduin.NotImplemented("android.media.MediaRouter2.RoutingController#release()");
+            // The system controller is never released.
         }
         public void selectRoute(android.media.MediaRoute2Info p0) {
-            throw new droiduin.NotImplemented("android.media.MediaRouter2.RoutingController#selectRoute(android.media.MediaRoute2Info)");
+            java.util.Objects.requireNonNull(p0, "route must not be null");
+            // Not selectable (AOSP logs and ignores it).
         }
         public void setVolume(int p0) {
-            throw new droiduin.NotImplemented("android.media.MediaRouter2.RoutingController#setVolume(int)");
+            // AOSP's system provider ignores session volume: apps use AudioManager.
         }
         public boolean wasTransferInitiatedBySelf() {
-            throw new droiduin.NotImplemented("android.media.MediaRouter2.RoutingController#wasTransferInitiatedBySelf()");
+            return false;
         }
     }
     public static final class ScanRequest {

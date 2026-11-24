@@ -896,13 +896,15 @@ public final class MediaCodec {
         throw new droiduin.NotImplemented("android.media.MediaCodec#getOutputFrame(int)");
     }
     public android.media.MediaCodec.ParameterDescriptor getParameterDescriptor(String p0) {
-        throw new droiduin.NotImplemented("android.media.MediaCodec#getParameterDescriptor(java.lang.String)");
+        java.util.Objects.requireNonNull(p0);
+        return null; // No vendor parameters (getSupportedVendorParameters).
     }
     public android.media.MediaCodec.QueueRequest getQueueRequest(int p0) {
         throw new droiduin.NotImplemented("android.media.MediaCodec#getQueueRequest(int)");
     }
     public java.util.List<java.lang.String> getSupportedVendorParameters() {
-        throw new droiduin.NotImplemented("android.media.MediaCodec#getSupportedVendorParameters()");
+        // The FFmpeg decoders expose no vendor parameters.
+        return new java.util.ArrayList<>();
     }
     public static android.media.Image mapHardwareBuffer(android.hardware.HardwareBuffer p0) {
         throw new droiduin.NotImplemented("android.media.MediaCodec#mapHardwareBuffer(android.hardware.HardwareBuffer)");
@@ -914,10 +916,11 @@ public final class MediaCodec {
         throw new droiduin.NotImplemented("android.media.MediaCodec#queueSecureInputBuffers(int,java.util.ArrayDeque,java.util.ArrayDeque)");
     }
     public void subscribeToVendorParameters(java.util.List<java.lang.String> p0) {
-        throw new droiduin.NotImplemented("android.media.MediaCodec#subscribeToVendorParameters(java.util.List)");
+        java.util.Objects.requireNonNull(p0);
+        // No vendor parameters: unknown names are ignored, as Codec2 does.
     }
     public void unsubscribeFromVendorParameters(java.util.List<java.lang.String> p0) {
-        throw new droiduin.NotImplemented("android.media.MediaCodec#unsubscribeFromVendorParameters(java.util.List)");
+        java.util.Objects.requireNonNull(p0);
     }
     public static final class BufferInfo {
         public int flags;
