@@ -23,7 +23,26 @@ package android.view;
  * here.
  */
 public final class PointerIcon implements android.os.Parcelable {
-    public static final android.os.Parcelable.Creator<android.view.PointerIcon> CREATOR = null;
+    /** System icons parcel as their type; custom ones carry their bitmap (Bitmap's parcel). */
+    public static final android.os.Parcelable.Creator<android.view.PointerIcon> CREATOR =
+            new android.os.Parcelable.Creator<PointerIcon>() {
+        @Override
+        public PointerIcon createFromParcel(android.os.Parcel in) {
+            final int type = in.readInt();
+            if (type != TYPE_CUSTOM) {
+                return getSystemIcon(type);
+            }
+            final PointerIcon icon = create(android.graphics.Bitmap.CREATOR.createFromParcel(in),
+                    in.readFloat(), in.readFloat());
+            in.readBoolean(); // AOSP's native drop-shadow flag, unused here
+            return icon;
+        }
+
+        @Override
+        public PointerIcon[] newArray(int size) {
+            return new PointerIcon[size];
+        }
+    };
     public static final int TYPE_ALIAS = 1010;
     public static final int TYPE_ALL_SCROLL = 1013;
     public static final int TYPE_ARROW = 1000;
@@ -187,8 +206,15 @@ public final class PointerIcon implements android.os.Parcelable {
         return mHotSpotY;
     }
 
-    public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.PointerIcon#writeToParcel(android.os.Parcel,int)");
+    public void writeToParcel(android.os.Parcel out, int flags) {
+        out.writeInt(mType);
+        if (mType != TYPE_CUSTOM) {
+            return; // re-created from the type when read
+        }
+        mBitmap.writeToParcel(out, flags);
+        out.writeFloat(mHotSpotX);
+        out.writeFloat(mHotSpotY);
+        out.writeBoolean(false);
     }
 
     @Override

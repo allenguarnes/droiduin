@@ -5,7 +5,10 @@ import android.view.InputEvent;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 
-/** MotionEvent history, transforms, axis names and InputEvent parcel round trips. */
+/**
+ * MotionEvent history, transforms, axis names and InputEvent parcel round trips; InputDevice,
+ * PointerIcon and MotionPredictor on a device without vibrators, sensors or prediction.
+ */
 public class InputEventTest {
     static void check(boolean ok, String what) {
         if (!ok) {
@@ -133,8 +136,39 @@ public class InputEventTest {
                 "KeyEvent through InputEvent.CREATOR");
     }
 
+    static void devices() {
+        InputDevice seat = InputDevice.getDevice(0);
+        check(!seat.getVibrator().hasVibrator(), "no vibrator");
+        check(seat.getVibratorManager().getVibratorIds().length == 0, "no vibrator ids");
+        check(seat.getSensorManager().getSensorList(android.hardware.Sensor.TYPE_ALL).isEmpty(),
+                "no device sensors");
+        Parcel p = Parcel.obtain();
+        seat.writeToParcel(p, 0);
+        p.setDataPosition(0);
+        InputDevice back = InputDevice.CREATOR.createFromParcel(p);
+        check(back.getId() == 0 && back.getName().equals(seat.getName())
+                && back.getSources() == seat.getSources()
+                && back.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_TOUCHSCREEN)
+                        .getMax() == Short.MAX_VALUE, "InputDevice round trip");
+
+        Parcel q = Parcel.obtain();
+        android.view.PointerIcon hand = android.view.PointerIcon.getSystemIcon(
+                new android.content.ContextWrapper(null), android.view.PointerIcon.TYPE_HAND);
+        hand.writeToParcel(q, 0);
+        q.setDataPosition(0);
+        check(android.view.PointerIcon.CREATOR.createFromParcel(q) == hand,
+                "system pointer icon round trip");
+
+        android.view.MotionPredictor predictor = new android.view.MotionPredictor(null);
+        predictor.record(MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 1, 1, 0));
+        check(predictor.predict(16_000_000L) == null
+                && !predictor.isPredictionAvailable(0, InputDevice.SOURCE_STYLUS),
+                "no motion prediction");
+    }
+
     public static void main(String[] args) {
         history();
+        devices();
         transform();
         axisNames();
         parcel();
