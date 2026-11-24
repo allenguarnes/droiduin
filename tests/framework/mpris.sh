@@ -7,6 +7,8 @@
 # (the app releases its session) drops the name.
 set -eu
 cd "$(dirname "$0")/../.."
+# Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
+case ${XDG_DATA_HOME:-} in "$PWD"/target/*) ;; *) export XDG_DATA_HOME="$PWD/target/framework-tests/xdg" ;; esac
 # Settings from the store only; MPRIS only on the bus named below; no sound out.
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework.jar ] || sh framework/build.sh

@@ -10,6 +10,8 @@
 # finds every translation in the code cache. Prints the translation and loader timings.
 set -eu
 cd "$(dirname "$0")/../.."
+# Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
+case ${XDG_DATA_HOME:-} in "$PWD"/target/*) ;; *) export XDG_DATA_HOME="$PWD/target/framework-tests/xdg" ;; esac
 # Settings from the store only, never from the desktop running the test.
 export DROIDUIN_HOST=none
 [ -f target/framework/framework.jar ] || sh framework/build.sh
