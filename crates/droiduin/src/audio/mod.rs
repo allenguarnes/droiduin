@@ -1,4 +1,5 @@
-//! Audio output for `android.media` (AudioTrack, SoundPool, MediaPlayer).
+//! Audio for `android.media`: output (AudioTrack, SoundPool, MediaPlayer) and capture
+//! (AudioRecord).
 //!
 //! Each Java player owns one [`Stream`](stream::Stream): a lock-free source (PCM ring, static
 //! buffer or SoundPool mixer) that an audio thread pulls from. The backend is chosen once, the
@@ -8,7 +9,11 @@
 //! - Null sink (`null.rs`): consumes every playing stream at real-time rate on a thread that
 //!   sleeps while nothing plays, so position and timestamp APIs still advance. Used when
 //!   PipeWire is unreachable (logged once) or `DROIDUIN_AUDIO=null` (tests).
+//!
+//! A [`Capture`](capture::Capture) is a PipeWire input stream from the default source, or
+//! paced silence when the app may only record privately or the backend is the null sink.
 
+pub(crate) mod capture;
 pub(crate) mod decode;
 pub(crate) mod mixer;
 mod null;
@@ -18,6 +23,7 @@ pub(crate) mod stream;
 
 use std::sync::{Arc, OnceLock, atomic::AtomicU32, atomic::Ordering};
 
+use capture::Capture;
 use stream::Stream;
 
 enum Backend {
@@ -63,6 +69,33 @@ pub(crate) fn remove(stream: &Stream) {
         Some(Backend::PipeWire(output)) => output.remove(stream.id),
         Some(Backend::Null(output)) => output.remove(stream.id),
         None => {}
+    }
+}
+
+/// Whether a capture can record the real microphone: PipeWire is reachable (connects on
+/// first use, so only call this for an app allowed to record).
+pub(crate) fn can_capture() -> bool {
+    matches!(backend(), Backend::PipeWire(_))
+}
+
+/// Starts or resumes a live capture.
+pub(crate) fn start_capture(capture: &Arc<Capture>) {
+    if let Some(Backend::PipeWire(output)) = BACKEND.get() {
+        output.start_capture(capture.clone());
+    }
+}
+
+/// Deactivates a live capture's PipeWire stream.
+pub(crate) fn stop_capture(capture: &Capture) {
+    if let Some(Backend::PipeWire(output)) = BACKEND.get() {
+        output.stop_capture(capture.id);
+    }
+}
+
+/// Drops the backend's reference to a live capture.
+pub(crate) fn remove_capture(capture: &Capture) {
+    if let Some(Backend::PipeWire(output)) = BACKEND.get() {
+        output.remove(capture.id);
     }
 }
 

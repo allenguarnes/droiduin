@@ -5,10 +5,12 @@ import android.content.res.AssetFileDescriptor;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioRecord;
 import android.media.AudioTimestamp;
 import android.media.AudioTrack;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaPlayer;
+import android.media.MediaRecorder;
 import android.media.SoundPool;
 import android.os.Bundle;
 import android.os.Looper;
@@ -52,6 +54,16 @@ public class MainActivity extends Activity {
             bench();
             return;
         }
+        // -J-Daudio.record=denied|live: only that AudioRecord check.
+        String record = System.getProperty("audio.record");
+        if ("denied".equals(record)) {
+            recordDenied();
+            return;
+        }
+        if ("live".equals(record)) {
+            recordLive();
+            return;
+        }
         streamTrack();
         floatTrack();
         staticTrack();
@@ -66,6 +78,7 @@ public class MainActivity extends Activity {
         aac();
         retriever(wav);
         volume();
+        record();
     }
 
     // ---- bench (-J-Daudio.bench=1): latency and audio-thread CPU, logged as D/AudioBench ----
@@ -524,5 +537,143 @@ public class MainActivity extends Activity {
         Log.d(TAG, "volume low=" + low + " back=" + am.getStreamVolume(AudioManager.STREAM_MUSIC)
                 + " focus=" + am.requestAudioFocus(null, AudioManager.STREAM_MUSIC,
                         AudioManager.AUDIOFOCUS_GAIN));
+    }
+
+    // ---- AudioRecord (RECORD_AUDIO: Allow privately by default, so silence) ----
+
+    private static boolean allZero(short[] a, int n) {
+        for (int i = 0; i < n; i++) {
+            if (a[i] != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void record() throws Exception {
+        int rate = 16000;
+        int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT);
+        int bad = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_8BIT);
+        AudioRecord rec = new AudioRecord(MediaRecorder.AudioSource.MIC, rate,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, min * 2);
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        android.media.AudioDeviceInfo[] inputs = am.getDevices(AudioManager.GET_DEVICES_INPUTS);
+        Log.d(TAG, "record minBuffer ok=" + (min > 0) + " bad=" + bad + " state="
+                + rec.getState() + " recState=" + rec.getRecordingState() + " routed="
+                + rec.getRoutedDevice().getType() + " inputs=" + inputs.length + ":"
+                + inputs[0].getType() + " session>0=" + (rec.getAudioSessionId() > 0)
+                + " feature=" + getPackageManager().hasSystemFeature(
+                        android.content.pm.PackageManager.FEATURE_MICROPHONE));
+
+        // Blocking reads of 0.5 s take 0.5 s and give zeros.
+        short[] pcm = new short[rate / 2];
+        rec.startRecording();
+        long t0 = SystemClock.elapsedRealtime();
+        int n = rec.read(pcm, 0, pcm.length);
+        long ms = SystemClock.elapsedRealtime() - t0;
+        java.util.Arrays.fill(pcm, (short) 1);
+        int nb = rec.read(pcm, 0, pcm.length, AudioRecord.READ_NON_BLOCKING);
+        android.media.AudioTimestamp ts = new android.media.AudioTimestamp();
+        int tsr = rec.getTimestamp(ts, android.media.AudioTimestamp.TIMEBASE_MONOTONIC);
+        Log.d(TAG, "record read=" + n + " paced=" + (ms >= 450 && ms < 1000) + " zeros="
+                + allZero(pcm, Math.max(0, nb)) + " nonblocking<buffer=" + (nb >= 0 && nb < min)
+                + " recState=" + rec.getRecordingState() + " timestamp=" + tsr + " tsFrames="
+                + near(ts.framePosition, rate / 2.0, 0.3) + " floatRead="
+                + rec.read(new float[4], 0, 4, AudioRecord.READ_BLOCKING) + " badMode="
+                + rec.read(pcm, 0, 4, 7));
+        Log.d("AudioPerf", "record 0.5 s blocking read " + ms + " ms");
+        rec.stop();
+        Log.d(TAG, "record stopped recState=" + rec.getRecordingState() + " read="
+                + rec.read(pcm, 0, pcm.length) + " timestamp="
+                + rec.getTimestamp(ts, android.media.AudioTimestamp.TIMEBASE_MONOTONIC));
+        rec.release();
+        Log.d(TAG, "record released state=" + rec.getState() + " read="
+                + rec.read(pcm, 0, pcm.length));
+
+        // Float stereo from the Builder: float[], bytes and a direct buffer.
+        AudioRecord f = new AudioRecord.Builder()
+                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                .setAudioFormat(new AudioFormat.Builder().setSampleRate(44100)
+                        .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                        .setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build())
+                .build();
+        f.startRecording();
+        float[] floats = new float[4410 * 2];
+        java.util.Arrays.fill(floats, 1f);
+        int fn = f.read(floats, 0, floats.length, AudioRecord.READ_BLOCKING);
+        boolean fzero = true;
+        for (float v : floats) {
+            fzero &= v == 0f;
+        }
+        ByteBuffer direct = ByteBuffer.allocateDirect(800);
+        int dn = f.read(direct, 800);
+        Log.d(TAG, "record float channels=" + f.getChannelCount() + " rate=" + f.getSampleRate()
+                + " format=" + f.getAudioFormat() + " frames=" + f.getBufferSizeInFrames()
+                + " read=" + fn + " zeros=" + fzero + " direct=" + dn + " pos="
+                + direct.position() + " shortRead=" + f.read(new short[4], 0, 4)
+                + " sensitive=" + f.isPrivacySensitive());
+        f.release();
+        try {
+            new AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, 3);
+            Log.d(TAG, "record odd buffer accepted");
+        } catch (IllegalArgumentException e) {
+            Log.d(TAG, "record odd buffer rejected");
+        }
+    }
+
+    /** RECORD_AUDIO denied: the recorder stays uninitialized, as on Android. */
+    private void recordDenied() {
+        AudioRecord rec = new AudioRecord(MediaRecorder.AudioSource.MIC, 16000,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, 3200);
+        String start;
+        try {
+            rec.startRecording();
+            start = "started";
+        } catch (IllegalStateException e) {
+            start = "IllegalStateException";
+        }
+        Log.d(TAG, "record denied check=" + checkSelfPermission(
+                android.Manifest.permission.RECORD_AUDIO) + " state=" + rec.getState()
+                + " read=" + rec.read(new short[16], 0, 16) + " start=" + start);
+        rec.release();
+    }
+
+    /**
+     * RECORD_AUDIO allowed, on a private PipeWire whose default source is a test tone: waits
+     * (up to 20 s, while the test links the capture) for non-zero samples.
+     */
+    private void recordLive() {
+        AudioRecord rec = new AudioRecord(MediaRecorder.AudioSource.MIC, 48000,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, 9600);
+        rec.startRecording();
+        Log.d(TAG, "record live started state=" + rec.getState());
+        short[] pcm = new short[960];
+        long frames = 0;
+        boolean sound = false;
+        long t0 = SystemClock.elapsedRealtime();
+        while (!sound && SystemClock.elapsedRealtime() - t0 < 20000) {
+            int n = rec.read(pcm, 0, pcm.length, AudioRecord.READ_NON_BLOCKING);
+            frames += Math.max(0, n);
+            sound = n > 0 && !allZero(pcm, n);
+            if (n == 0) {
+                SystemClock.sleep(5);
+            }
+        }
+        // Once linked, 0.2 s of blocking reads arrive in about 0.2 s (unlinked, they would
+        // wait forever, as on a device with no input).
+        long t1 = SystemClock.elapsedRealtime();
+        int got = 0;
+        for (int i = 0; sound && i < 10; i++) {
+            got += rec.read(pcm, 0, pcm.length);
+        }
+        long ms = SystemClock.elapsedRealtime() - t1;
+        Log.d(TAG, "record live sound=" + sound + " frames>0=" + (frames > 0) + " read=" + got
+                + " paced=" + (ms > 100 && ms < 600));
+        Log.d("AudioPerf", "record live 0.2 s blocking read " + ms + " ms");
+        rec.stop();
+        rec.release();
     }
 }

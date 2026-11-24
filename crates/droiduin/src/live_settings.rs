@@ -220,7 +220,8 @@ fn revoked(prev: &Permissions, next: &Permissions) -> Vec<Group> {
         .into_iter()
         .filter(|&g| {
             (held(prev, g) && !held(next, g))
-                || (matches!(g, Group::Storage | Group::Location)
+                // Allow -> Allow privately swaps real data for stand-ins.
+                || (g.choices().contains(&Grant::Private)
                     && allowed(prev, g)
                     && !allowed(next, g))
         })

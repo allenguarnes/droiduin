@@ -7,7 +7,11 @@
 # rate / 2), SoundPool loads (raw resource, asset fds; AAC through the system FFmpeg, or failing
 # without it) and plays, MediaPlayer prepareAsync -> start -> completion for WAV/Ogg/MP3/FLAC
 # plus seekTo, replay and stop/prepare, AAC (plays through FFmpeg; without FFmpeg, the error
-# paths), MediaMetadataRetriever and stream volumes.
+# paths), MediaMetadataRetriever and stream volumes, and AudioRecord: with RECORD_AUDIO on
+# Allow privately (the default) it records silence paced in real time (16-bit mono and float
+# stereo from the Builder), denied it stays uninitialized, and allowed it records the default
+# source of a private PipeWire the test starts (its own socket and config, with a test tone as
+# the only source; skipped without pipewire/pw-link), never the desktop's.
 # Timings (D/AudioPerf) are printed, not compared.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -69,6 +73,12 @@ D/Audio: aac start $aac_start
 D/Audio: create missing=null
 D/Audio: retriever ogg=500/Droiduin Sine wav=500/null
 D/Audio: volume low=2 back=5 focus=1
+D/Audio: record minBuffer ok=true bad=-2 state=1 recState=1 routed=15 inputs=1:15 session>0=true feature=true
+D/Audio: record read=8000 paced=true zeros=true nonblocking<buffer=true recState=3 timestamp=0 tsFrames=true floatRead=-3 badMode=-2
+D/Audio: record stopped recState=1 read=0 timestamp=-3
+D/Audio: record released state=0 read=-3
+D/Audio: record float channels=2 rate=44100 format=4 frames=1764 read=8820 zeros=true direct=800 pos=0 shortRead=-3 sensitive=true
+D/Audio: record odd buffer rejected
 D/Audio: done
 WANT
 )
@@ -85,5 +95,109 @@ if echo "$log" | grep -q 'PipeWire'; then
     echo "FAIL: the null sink run mentioned PipeWire" >&2
     exit 1
 fi
+perms=$root/data/system/permissions.toml
+grep -q '^microphone = "private"' "$perms" || {
+    echo "FAIL: the default answer for the microphone was not stored:" >&2
+    cat "$perms" >&2
+    exit 1
+}
 echo "$log" | grep '^D/AudioPerf: '
-echo "ok: audio ($(echo "$got" | wc -l) checks)"
+checks=$(echo "$got" | wc -l)
+
+# Runs only the AudioRecord check $1 (prefix $root-$1) with the microphone answer $2; the
+# rest are more environment assignments.
+record() {
+    mode=$1 answer=$2
+    shift 2
+    prefix=$root-$mode
+    rm -rf "$prefix"
+    mkdir -p "$prefix/data/system"
+    printf '[app."com.example.audio"]\nmicrophone = "%s"\n' "$answer" \
+        > "$prefix/data/system/permissions.toml"
+    env "$@" DROIDUIN_ROOT="$prefix" timeout 120 target/debug/droiduin run \
+        --framework target/framework -J-Ddroiduin.headless=1 -J-Daudio.record="$mode" \
+        tests/apks/audio/build/audio.apk 2>&1
+}
+
+# expect <what> <want> <log>
+expect() {
+    got=$(echo "$3" | grep '^D/Audio: record' || true)
+    if [ "$got" != "$2" ]; then
+        echo "FAIL: $1 differs; want:" >&2
+        echo "$2" >&2
+        echo "full log:" >&2
+        echo "$3" >&2
+        exit 1
+    fi
+    checks=$((checks + $(echo "$2" | wc -l)))
+}
+
+expect denied "D/Audio: record denied check=-1 state=0 read=-3 start=IllegalStateException" \
+    "$(record denied deny)"
+
+if command -v pipewire > /dev/null && command -v pw-link > /dev/null; then
+    # A private PipeWire: its own runtime dir (short, for the socket path), no D-Bus, and only
+    # a test tone as source; nothing links streams, so the test links the capture itself.
+    pw=$(mktemp -d "${TMPDIR:-/tmp}/droiduin-pw.XXXXXX")
+    pw_pid=
+    cleanup() {
+        [ -z "$pw_pid" ] || kill "$pw_pid" 2> /dev/null || true
+        rm -rf "$pw"
+    }
+    trap cleanup EXIT INT TERM
+    cat > "$pw/test.conf" <<'CONF'
+context.properties = { support.dbus = false core.daemon = true core.name = pipewire-0 }
+context.spa-libs = {
+    audio.convert.* = audioconvert/libspa-audioconvert
+    audiotestsrc = audiotestsrc/libspa-audiotestsrc
+    support.* = support/libspa-support
+}
+context.modules = [
+    { name = libpipewire-module-protocol-native }
+    { name = libpipewire-module-access }
+    { name = libpipewire-module-metadata }
+    { name = libpipewire-module-client-node }
+    { name = libpipewire-module-adapter }
+    { name = libpipewire-module-spa-node-factory }
+    { name = libpipewire-module-link-factory }
+]
+context.objects = [
+    { factory = spa-node-factory args = {
+        factory.name = audiotestsrc node.name = test-tone media.class = Audio/Source
+        node.driver = true live = true } }
+]
+CONF
+    env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$pw" PIPEWIRE_RUNTIME_DIR="$pw" \
+        pipewire -c "$pw/test.conf" > "$pw/daemon.log" 2>&1 &
+    pw_pid=$!
+    live_log=$root-live.log
+    record live allow -u DROIDUIN_AUDIO -u PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR="$pw" \
+        > "$live_log" &
+    app=$!
+    # Without a session manager, the test does its job: once the capture's node shows up,
+    # give it a converter port (WirePlumber would) and link the tone to it.
+    pwenv="env PIPEWIRE_RUNTIME_DIR=$pw timeout 5"
+    i=0
+    linked=
+    while [ -z "$linked" ] && [ $i -le 400 ] && kill -0 "$app" 2> /dev/null; do
+        i=$((i + 1))
+        sleep 0.05
+        node=$($pwenv pw-cli ls Node 2> /dev/null |
+            awk '/^\tid /{id=$2} /node.name = "droiduin"/{print id}' | tr -d ,)
+        [ -n "$node" ] || continue
+        port=$($pwenv pw-link -i 2> /dev/null | grep '^droiduin:' || true)
+        if [ -z "$port" ]; then
+            $pwenv pw-cli s "$node" PortConfig '{ direction: Input, mode: convert }' \
+                > /dev/null 2>&1 || true
+            continue
+        fi
+        $pwenv pw-link test-tone:capture_1 "$port" > /dev/null 2>&1 && linked=1
+    done
+    wait "$app" || true
+    expect live "D/Audio: record live started state=1
+D/Audio: record live sound=true frames>0=true read=9600 paced=true" "$(cat "$live_log")"
+    grep '^D/AudioPerf: record live' "$live_log"
+else
+    echo "skip: AudioRecord on PipeWire (no pipewire or pw-link)"
+fi
+echo "ok: audio ($checks checks)"

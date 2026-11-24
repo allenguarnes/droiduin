@@ -118,7 +118,7 @@ fn grant_meaning(group: Group) -> &'static str {
         Group::Phone => "This computer has no phone: apps see none.",
         Group::Sms => "Allowed privately, apps see no messages.",
         Group::Camera => "Allowed privately, apps see no camera.",
-        Group::Microphone => "Allowed privately, apps see no microphone.",
+        Group::Microphone => "Allowed privately, apps record silence.",
         Group::NearbyDevices => "Allowed privately, apps find no devices nearby.",
         Group::BodySensors | Group::PhysicalActivity => {
             "Allowed privately, apps get no sensor readings."

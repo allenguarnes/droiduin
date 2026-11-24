@@ -206,7 +206,9 @@ public class AudioManager {
         throw new droiduin.NotImplemented("android.media.AudioManager#getCommunicationDevice()");
     }
     public android.media.AudioDeviceInfo[] getDevices(int p0) {
-        return new AudioDeviceInfo[0];
+        // Inputs: the built-in microphone (AudioRecord). Outputs are not listed.
+        return (p0 & GET_DEVICES_INPUTS) != 0
+                ? new AudioDeviceInfo[] {AudioDeviceInfo.BUILTIN_MIC} : new AudioDeviceInfo[0];
     }
     public static int getDirectPlaybackSupport(android.media.AudioFormat p0, android.media.AudioAttributes p1) {
         return DIRECT_PLAYBACK_NOT_SUPPORTED;

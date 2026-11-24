@@ -1,0 +1,57 @@
+package android.media;
+
+/**
+ * Natives behind AudioRecord (Rust {@code natives/audio_record.rs}).
+ *
+ * <p>A handle owns a native capture: the real default source through PipeWire, or silence
+ * paced at the capture's rate. Callers serialize reads and {@link #nStart} per handle, wake a
+ * blocked reader with {@link #nInterrupt} and wait it out before {@link #nRelease}.
+ */
+final class NativeAudioRecord {
+    private NativeAudioRecord() {
+    }
+
+    /** {@code nCreate} encodings. */
+    static final int S16 = 0;
+    static final int F32 = 1;
+
+    /**
+     * A capture; {@code real} asks for the real microphone (it records silence anyway when
+     * PipeWire is unreachable or audio is the null sink).
+     */
+    static native long nCreate(int encoding, int channels, int rate, int bufferBytes,
+            int latencyFrames, boolean real, boolean communication);
+    /** Whether the capture records the real microphone. */
+    static native boolean nLive(long capture);
+    static native void nStart(long capture);
+    static native void nStop(long capture);
+    static native void nInterrupt(long capture);
+    static native void nRelease(long capture);
+    static native int nReadBytes(long capture, byte[] data, int off, int len, boolean blocking);
+    static native int nReadShorts(long capture, short[] data, int off, int len, boolean blocking);
+    static native int nReadFloats(long capture, float[] data, int off, int len, boolean blocking);
+    /** Reads into a direct buffer from its start; -2 when it is not direct. */
+    static native int nReadDirect(long capture, java.nio.ByteBuffer data, int len,
+            boolean blocking);
+    /** {frames captured, CLOCK_MONOTONIC nanos}; false when not recording. */
+    static native boolean nTimestamp(long capture, long[] out);
+
+    /** Frees a capture once its owner is unreachable (Cleaner action). */
+    static final class Ref implements Runnable {
+        volatile long handle;
+
+        Ref(long handle) {
+            this.handle = handle;
+        }
+
+        @Override
+        public void run() {
+            long h = handle;
+            handle = 0;
+            if (h != 0) {
+                nInterrupt(h);
+                nRelease(h);
+            }
+        }
+    }
+}

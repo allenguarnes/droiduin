@@ -1,7 +1,8 @@
 //! PipeWire backend: one connection per process, one PipeWire stream per player.
 //!
 //! A dedicated thread runs the PipeWire main loop; Java threads reach it through a
-//! `pipewire::channel`. Streams are created on first start in the player's own format
+//! `pipewire::channel`. Captures (AudioRecord) are input streams from the default source in
+//! the recorder's format, whose real-time callback pushes into the capture's ring. Streams are created on first start in the player's own format
 //! (S16/F32, rate, channels; PipeWire converts to the device) with `RT_PROCESS`, so
 //! [`Stream::render`] runs on PipeWire's real-time data thread. A stream with nothing left to
 //! play drains (`pw_stream_flush(drain)`) and is deactivated from the main loop, so idle
@@ -13,13 +14,17 @@ use pipewire as pw;
 use pw::{properties::properties, spa};
 
 use super::{
+    capture::Capture,
     monotonic_nanos,
-    stream::{Encoding, Render, Stream},
+    stream::{Encoding, Format, Render, Stream},
 };
 
 enum Command {
     Start(Arc<Stream>),
     Pause(u32),
+    StartCapture(Arc<Capture>),
+    StopCapture(u32),
+    /// Removes a stream or capture.
     Remove(u32),
 }
 
@@ -27,11 +32,17 @@ pub(super) struct Output {
     tx: pw::channel::Sender<Command>,
 }
 
-struct Entry {
+struct Entry<T> {
     // Dropped before the stream it listens to.
-    _listener: pw::stream::StreamListener<Arc<Stream>>,
+    _listener: pw::stream::StreamListener<Arc<T>>,
     stream: pw::stream::StreamRc,
-    shared: Arc<Stream>,
+    shared: Arc<T>,
+}
+
+#[derive(Default)]
+struct Streams {
+    outputs: HashMap<u32, Entry<Stream>>,
+    captures: HashMap<u32, Entry<Capture>>,
 }
 
 impl Output {
@@ -57,6 +68,14 @@ impl Output {
         let _ = self.tx.send(Command::Pause(id));
     }
 
+    pub(super) fn start_capture(&self, capture: Arc<Capture>) {
+        let _ = self.tx.send(Command::StartCapture(capture));
+    }
+
+    pub(super) fn stop_capture(&self, id: u32) {
+        let _ = self.tx.send(Command::StopCapture(id));
+    }
+
     pub(super) fn remove(&self, id: u32) {
         let _ = self.tx.send(Command::Remove(id));
     }
@@ -78,37 +97,57 @@ fn run(rx: pw::channel::Receiver<Command>, ready: &std::sync::mpsc::Sender<Resul
         }
     };
     let _ = ready.send(Ok(()));
-    let streams: Rc<RefCell<HashMap<u32, Entry>>> = Rc::default();
+    let streams: Rc<RefCell<Streams>> = Rc::default();
     let _receiver = rx.attach(mainloop.loop_(), move |command| {
         handle(command, &core, &streams);
     });
     mainloop.run();
 }
 
-fn handle(command: Command, core: &pw::core::CoreRc, streams: &RefCell<HashMap<u32, Entry>>) {
+fn handle(command: Command, core: &pw::core::CoreRc, streams: &RefCell<Streams>) {
+    let mut streams = streams.borrow_mut();
     match command {
         Command::Start(shared) => {
-            if let Some(entry) = streams.borrow().get(&shared.id) {
+            if let Some(entry) = streams.outputs.get(&shared.id) {
                 let _ = entry.stream.set_active(true);
                 return;
             }
             let id = shared.id;
             match create(core, shared) {
                 Ok(entry) => {
-                    streams.borrow_mut().insert(id, entry);
+                    streams.outputs.insert(id, entry);
                 }
                 Err(e) => eprintln!("W/droiduin: audio: PipeWire stream failed: {e}"),
             }
         }
         Command::Pause(id) => {
-            if let Some(entry) = streams.borrow().get(&id)
+            if let Some(entry) = streams.outputs.get(&id)
                 && !entry.shared.running.load(Ordering::SeqCst)
             {
                 let _ = entry.stream.set_active(false);
             }
         }
+        Command::StartCapture(shared) => {
+            if let Some(entry) = streams.captures.get(&shared.id) {
+                let _ = entry.stream.set_active(true);
+                return;
+            }
+            let id = shared.id;
+            match create_capture(core, shared) {
+                Ok(entry) => {
+                    streams.captures.insert(id, entry);
+                }
+                Err(e) => eprintln!("W/droiduin: audio: PipeWire capture failed: {e}"),
+            }
+        }
+        Command::StopCapture(id) => {
+            if let Some(entry) = streams.captures.get(&id) {
+                let _ = entry.stream.set_active(false);
+            }
+        }
         Command::Remove(id) => {
-            streams.borrow_mut().remove(&id);
+            streams.outputs.remove(&id);
+            streams.captures.remove(&id);
         }
     }
 }
@@ -125,7 +164,7 @@ fn role(stream_type: usize) -> &'static str {
     }
 }
 
-fn create(core: &pw::core::CoreRc, shared: Arc<Stream>) -> Result<Entry, pw::Error> {
+fn create(core: &pw::core::CoreRc, shared: Arc<Stream>) -> Result<Entry<Stream>, pw::Error> {
     let format = shared.format;
     let latency = format!("{}/{}", shared.latency_frames.max(64), format.rate);
     let stream = pw::stream::StreamRc::new(
@@ -150,6 +189,25 @@ fn create(core: &pw::core::CoreRc, shared: Arc<Stream>) -> Result<Entry, pw::Err
         })
         .register()?;
 
+    let bytes = format_param(format)?;
+    let pod = spa::pod::Pod::from_bytes(&bytes).ok_or(pw::Error::CreationFailed)?;
+    stream.connect(
+        spa::utils::Direction::Output,
+        None,
+        pw::stream::StreamFlags::AUTOCONNECT
+            | pw::stream::StreamFlags::MAP_BUFFERS
+            | pw::stream::StreamFlags::RT_PROCESS,
+        &mut [pod],
+    )?;
+    Ok(Entry {
+        _listener: listener,
+        stream,
+        shared,
+    })
+}
+
+/// The `EnumFormat` param for `format` (S16/F32 interleaved, standard channel positions).
+fn format_param(format: Format) -> Result<Vec<u8>, pw::Error> {
     let mut info = spa::param::audio::AudioInfoRaw::new();
     info.set_format(match format.encoding {
         Encoding::S16 => spa::param::audio::AudioFormat::S16LE,
@@ -179,7 +237,7 @@ fn create(core: &pw::core::CoreRc, shared: Arc<Stream>) -> Result<Entry, pw::Err
         *slot = channel;
     }
     info.set_position(position);
-    let bytes = spa::pod::serialize::PodSerializer::serialize(
+    Ok(spa::pod::serialize::PodSerializer::serialize(
         std::io::Cursor::new(Vec::new()),
         &spa::pod::Value::Object(spa::pod::Object {
             type_: spa::sys::SPA_TYPE_OBJECT_Format,
@@ -189,10 +247,32 @@ fn create(core: &pw::core::CoreRc, shared: Arc<Stream>) -> Result<Entry, pw::Err
     )
     .map_err(|_| pw::Error::CreationFailed)?
     .0
-    .into_inner();
+    .into_inner())
+}
+
+fn create_capture(
+    core: &pw::core::CoreRc,
+    shared: Arc<Capture>,
+) -> Result<Entry<Capture>, pw::Error> {
+    let format = shared.format;
+    let latency = format!("{}/{}", shared.latency_frames.max(64), format.rate);
+    let mut props = properties! {
+        *pw::keys::MEDIA_TYPE => "Audio",
+        *pw::keys::MEDIA_CATEGORY => "Capture",
+        *pw::keys::NODE_LATENCY => latency,
+    };
+    if shared.communication {
+        props.insert(*pw::keys::MEDIA_ROLE, "Communication");
+    }
+    let stream = pw::stream::StreamRc::new(core.clone(), "droiduin", props)?;
+    let listener = stream
+        .add_local_listener_with_user_data(shared.clone())
+        .process(capture)
+        .register()?;
+    let bytes = format_param(format)?;
     let pod = spa::pod::Pod::from_bytes(&bytes).ok_or(pw::Error::CreationFailed)?;
     stream.connect(
-        spa::utils::Direction::Output,
+        spa::utils::Direction::Input,
         None,
         pw::stream::StreamFlags::AUTOCONNECT
             | pw::stream::StreamFlags::MAP_BUFFERS
@@ -204,6 +284,27 @@ fn create(core: &pw::core::CoreRc, shared: Arc<Stream>) -> Result<Entry, pw::Err
         stream,
         shared,
     })
+}
+
+/// The real-time capture callback: queue one buffer's frames.
+fn capture(stream: &pw::stream::Stream, shared: &mut Arc<Capture>) {
+    let now = match stream.time() {
+        Ok(t) if t.now() > 0 => t.now(),
+        _ => monotonic_nanos(),
+    };
+    let Some(mut buffer) = stream.dequeue_buffer() else {
+        return;
+    };
+    if let Some(data) = buffer.datas_mut().first_mut() {
+        let chunk = data.chunk();
+        let (offset, size) = (chunk.offset() as usize, chunk.size() as usize);
+        if let Some(slice) = data.data() {
+            let end = offset.saturating_add(size).min(slice.len());
+            if offset < end {
+                shared.push(&slice[offset..end], now);
+            }
+        }
+    }
 }
 
 /// The real-time callback: fill one buffer from the player's source.
