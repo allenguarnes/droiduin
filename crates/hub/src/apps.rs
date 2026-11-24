@@ -5,6 +5,10 @@
 //! `droiduin` CLI (launch, uninstall, install) or clear an app's data; their progress shows
 //! in an output card. The list reloads when `packages.list` changes.
 //!
+//! Each app shows whether it runs (`running`): its Launch button reads "Launching…" until
+//! its window is up, then "Show" (a launch of a running app brings it forward); a tag says
+//! Running or Crashed, and a crashed app's page says why, with its log.
+//!
 //! A package without a desktop entry has no launcher activity (`droiduin install` writes
 //! entries for apps only): it is an add-on, such as a plugin its app installed through its
 //! `PackageInstaller` (`data/app/<pkg>/installer` names that app). Add-ons can't be launched.
@@ -16,6 +20,7 @@ use std::{
     path::Path,
     process::{Command, Stdio},
     rc::Rc,
+    time::SystemTime,
 };
 
 use gpui::{
@@ -46,7 +51,9 @@ use prefix::{
 use crate::{
     documents, paths,
     prefs::Prefs,
-    privacy, sandbox,
+    privacy,
+    running::{self, Runs, State},
+    sandbox,
     ui::{self, AppIcon, Card, Page, Row},
 };
 
@@ -87,6 +94,7 @@ pub struct AppsPage {
     languages: Vec<String>,
     search: Entity<InputState>,
     output: Option<Output>,
+    runs: Runs,
 }
 
 impl AppsPage {
@@ -123,7 +131,19 @@ impl AppsPage {
         })
         .detach();
         cx.observe(&prefs, |_, _, cx| cx.notify()).detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(running::REFRESH).await;
+                if this.update(cx, |p, cx| p.refresh_runs(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let mut runs = Runs::new(prefix.clone());
+        runs.refresh(packages.iter().map(|p| p.name.as_str()));
         AppsPage {
+            runs,
             packages,
             prefs,
             selected: None,
@@ -171,6 +191,54 @@ impl AppsPage {
     fn set_packages(&mut self, packages: Vec<Package>, cx: &mut Context<Self>) {
         eprintln!("hub: packages.list reloaded ({} apps)", packages.len());
         self.packages = packages;
+        self.refresh_runs(cx);
+        cx.notify();
+    }
+
+    fn refresh_runs(&mut self, cx: &mut Context<Self>) {
+        if self
+            .runs
+            .refresh(self.packages.iter().map(|p| p.name.as_str()))
+        {
+            cx.notify();
+        }
+    }
+
+    /// Launches `package` (or brings it forward when it runs), following the launch until
+    /// its window is up or it ends.
+    fn launch(&mut self, package: &str, cx: &mut Context<Self>) {
+        if self.runs.state(package) == State::Launching {
+            return;
+        }
+        let started = SystemTime::now();
+        let events = self.runs.launch(package);
+        cx.notify();
+        let package = package.to_owned();
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = events.recv().await {
+                let updated = this.update(cx, |p, cx| {
+                    if p.runs.launched(&package, started, event) {
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Shows the part of `p`'s log about its crash in the output card.
+    fn show_crash_log(&mut self, p: &Package, cx: &mut Context<Self>) {
+        let path = self.prefix.log_file(&p.name);
+        eprintln!("hub: {} crash log", p.name);
+        self.output = Some(Output {
+            title: format!("{}'s last run", p.label).into(),
+            outcome: Outcome::Failed,
+            status: Some(paths::tilde(&path).into()),
+            log: running::crash_log(&self.prefix, &p.name, 200),
+        });
         cx.notify();
     }
 
@@ -364,18 +432,72 @@ impl AppsPage {
         });
     }
 
-    /// The Launch button of an app (add-ons have nothing to launch).
-    fn launch(p: &Package) -> Button {
+    /// The Launch button of an app (add-ons have nothing to launch): "Launching…" until
+    /// its window is up, "Show" while it runs.
+    fn launch_button(&self, p: &Package, cx: &mut Context<Self>) -> Button {
         let launch = p.name.clone();
-        Button::new(SharedString::from(format!("launch-{}", p.name)))
-            .icon(IconName::Play)
-            .label("Launch")
-            .accessibility_label(format!("Launch {}", p.label))
-            .on_click(move |_, _, cx| {
-                // Not the list row's click, which opens the app's page.
-                cx.stop_propagation();
-                launch_detached(&launch)
-            })
+        let button = Button::new(SharedString::from(format!("launch-{}", p.name)));
+        let button = match self.runs.state(&p.name) {
+            State::Launching => button.label("Launching…").loading(true).disabled(true),
+            State::Running => button
+                .icon(Icon::new(Lucide::WindowRestore))
+                .label("Show")
+                .accessibility_label(format!("Show {}", p.label)),
+            _ => button
+                .icon(IconName::Play)
+                .label("Launch")
+                .accessibility_label(format!("Launch {}", p.label)),
+        };
+        button.on_click(cx.listener(move |this, _, _, cx| {
+            // Not the list row's click, which opens the app's page.
+            cx.stop_propagation();
+            this.launch(&launch, cx)
+        }))
+    }
+
+    /// The tag after an app's name: Running or Crashed.
+    fn state_tag(&self, p: &Package) -> Option<Tag> {
+        match self.runs.state(&p.name) {
+            State::Running => Some(Tag::success().small().child("Running")),
+            State::Crashed(_) => Some(Tag::danger().small().child("Crashed")),
+            _ => None,
+        }
+    }
+
+    /// Why `p`'s last run crashed, with buttons to see its log.
+    fn crash_card(&self, p: &Package, cx: &mut Context<Self>) -> Option<Card> {
+        let State::Crashed(why) = self.runs.state(&p.name) else {
+            return None;
+        };
+        let log = self.prefix.log_file(&p.name);
+        let has_log = log.is_file();
+        let shown = p.clone();
+        let buttons = h_flex().gap_2().when(has_log, |d| {
+            d.child(
+                Button::new("crash-log")
+                    .label("View log")
+                    .small()
+                    .outline()
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_crash_log(&shown, cx))),
+            )
+            .child(
+                Button::new("crash-log-open")
+                    .icon(Icon::new(Lucide::ExternalLink))
+                    .small()
+                    .ghost()
+                    .accessibility_label("Open the log file")
+                    .tooltip("Open the log file")
+                    .on_click(move |_, _, cx| cx.open_with_system(&log)),
+            )
+        });
+        Some(
+            Card::new().child(
+                Row::new("The app crashed")
+                    .leading(Icon::new(Lucide::TriangleAlert).text_color(cx.theme().danger))
+                    .description(why)
+                    .control(buttons),
+            ),
+        )
     }
 
     /// One app in the list: a click anywhere on it opens its page.
@@ -404,12 +526,13 @@ impl AppsPage {
                                     .font_medium()
                                     .child(p.label.clone()),
                             )
-                            .when(*kind != Kind::App, |d| d.child(add_on_tag())),
+                            .when(*kind != Kind::App, |d| d.child(add_on_tag()))
+                            .children(self.state_tag(p)),
                     )
                     .child(ui::muted(details(p, kind), cx).truncate()),
             )
             .when(*kind == Kind::App, |d| {
-                d.child(Self::launch(p).small().outline())
+                d.child(self.launch_button(p, cx).small().outline())
             })
             .child(
                 Button::new(SharedString::from(format!("open-{}", p.name)))
@@ -479,8 +602,12 @@ impl AppsPage {
         )
         .icon(AppIcon::new(&p.name, &p.label, 56.))
         .when(add_on, |page| page.tag(add_on_tag()))
+        .when_some(self.state_tag(p), |page, tag| page.tag(tag))
         .description(details(p, &kind))
-        .when(!add_on, |page| page.action(Self::launch(p).primary()))
+        .when(!add_on, |page| {
+            page.action(self.launch_button(p, cx).primary())
+        })
+        .children(self.crash_card(p, cx))
         .children(self.output_card(cx))
         .when(add_on, |page| {
             page.child(Alert::info(
@@ -663,24 +790,6 @@ fn kind(has_entry: bool, installer: Option<&str>, packages: &[Package]) -> Kind 
 
 fn add_on_tag() -> Tag {
     Tag::secondary().small().child("Add-on")
-}
-
-/// Starts `droiduin run --log <package>` (its output goes to the prefix's log/) in its own process group, so it outlives the hub. A
-/// thread reaps it.
-fn launch_detached(package: &str) {
-    use std::os::unix::process::CommandExt as _;
-    eprintln!("hub: launch {package}");
-    let child = Command::new(paths::droiduin())
-        .args(["run", "--log", package])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn();
-    match child {
-        Ok(mut child) => _ = std::thread::spawn(move || child.wait()),
-        Err(e) => eprintln!("hub: launching {package} failed: {e}"),
-    }
 }
 
 /// The installed packages; none (logged) if the list is unreadable.

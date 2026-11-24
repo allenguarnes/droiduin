@@ -1,0 +1,279 @@
+//! Whether each app runs: launching from the hub (until its first window is on screen or the
+//! launch ends), running (its instance lock is held, however it started: the hub, the app
+//! menu, another app; `prefix::instance`), or crashed the last time it ran, with why
+//! (`prefix::last_exit`, recorded by the run that started it).
+//!
+//! The states refresh every [`REFRESH`]: per app, one lock tried and one `stat` of its exit
+//! record. A launch from the hub is watched closer, by a thread that reaps its `droiduin run`
+//! process and, until the first frame is on screen, looks for that in the app's new log
+//! every [`POLL`] (at most [`SHOWN_WITHIN`]; an app that shows nothing by then counts as
+//! running).
+
+use std::{
+    collections::HashMap,
+    fs,
+    io::{BufRead as _, BufReader, Read as _},
+    os::unix::{fs::MetadataExt as _, process::ExitStatusExt as _},
+    path::Path,
+    process::{Command, ExitStatus, Stdio},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime},
+};
+
+use gpui::SharedString;
+use prefix::{
+    Prefix,
+    last_exit::{self, LastExit},
+};
+
+use crate::paths;
+
+/// How often every app's state is checked.
+pub const REFRESH: Duration = Duration::from_secs(2);
+/// How often a launch's log is checked for its first frame.
+const POLL: Duration = Duration::from_millis(200);
+/// How long a launch may take to show a window before it counts as running anyway.
+const SHOWN_WITHIN: Duration = Duration::from_secs(60);
+/// What the framework logs once an app's first frame is on screen.
+const FIRST_FRAME: &str = "I/Window: First frame on screen";
+/// The most of a launch's log read when looking for its first frame.
+const LOG_HEAD: u64 = 4 << 20;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum State {
+    Stopped,
+    Launching,
+    Running,
+    /// Its last run crashed, for this reason.
+    Crashed(SharedString),
+}
+
+/// What became of a launch from the hub.
+pub enum Launch {
+    /// Its first window is on screen (or it took too long to show one).
+    Shown,
+    /// Its `droiduin run` process ended, with the last line it printed before its log took
+    /// over (why it could not start).
+    Ended(ExitStatus, Option<String>),
+}
+
+struct Tracked {
+    state: State,
+    /// The exit record's modification time when the state was last read from it.
+    record: Option<SystemTime>,
+}
+
+/// The apps' states.
+pub struct Runs {
+    prefix: Prefix,
+    apps: HashMap<String, Tracked>,
+}
+
+impl Runs {
+    pub fn new(prefix: Prefix) -> Runs {
+        Runs {
+            prefix,
+            apps: HashMap::new(),
+        }
+    }
+
+    pub fn state(&self, package: &str) -> State {
+        self.apps
+            .get(package)
+            .map_or(State::Stopped, |t| t.state.clone())
+    }
+
+    /// Checks `packages` again, except those launching; true when a state changed.
+    pub fn refresh<'a>(&mut self, packages: impl IntoIterator<Item = &'a str>) -> bool {
+        let mut changed = false;
+        for package in packages {
+            let tracked = self.apps.get(package);
+            if tracked.is_some_and(|t| t.state == State::Launching) {
+                continue;
+            }
+            if self.prefix.running(package) {
+                changed |= self.set(package, State::Running);
+                continue;
+            }
+            let path = self.prefix.last_exit(package);
+            let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+            let stale = tracked.is_none_or(|t| t.record != mtime || t.state == State::Running);
+            if stale {
+                let state = recorded(&path).unwrap_or(State::Stopped);
+                changed |= self.set(package, state);
+                if let Some(t) = self.apps.get_mut(package) {
+                    t.record = mtime;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Starts `package` from the hub: launching now, then what `events` (to pass to
+    /// [`Runs::launched`]) tell.
+    pub fn launch(&mut self, package: &str) -> async_channel::Receiver<Launch> {
+        self.set(package, State::Launching);
+        launch(&self.prefix, package)
+    }
+
+    /// Takes `event` of the launch of `package` started at `started`; true when the state
+    /// changed.
+    pub fn launched(&mut self, package: &str, started: SystemTime, event: Launch) -> bool {
+        let state = match event {
+            Launch::Shown => State::Running,
+            // A launch handed to the running app, or one whose app still runs.
+            Launch::Ended(..) if self.prefix.running(package) => State::Running,
+            Launch::Ended(status, error) => {
+                let path = self.prefix.last_exit(package);
+                let fresh = fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| t >= started);
+                match fresh.then(|| recorded(&path)).flatten() {
+                    Some(state) => state,
+                    // It ended before starting the app, which then left no record.
+                    None => {
+                        let status = status
+                            .code()
+                            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
+                        let exit = LastExit {
+                            status,
+                            reason: error,
+                        };
+                        match exit.crashed() {
+                            true => State::Crashed(exit.summary().into()),
+                            false => State::Stopped,
+                        }
+                    }
+                }
+            }
+        };
+        self.set(package, state)
+    }
+
+    fn set(&mut self, package: &str, state: State) -> bool {
+        let tracked = self.apps.entry(package.to_owned()).or_insert(Tracked {
+            state: State::Stopped,
+            record: None,
+        });
+        if tracked.state == state {
+            return false;
+        }
+        match &state {
+            State::Stopped => eprintln!("hub: {package} stopped"),
+            State::Launching => eprintln!("hub: {package} launching"),
+            State::Running => eprintln!("hub: {package} running"),
+            State::Crashed(why) => eprintln!("hub: {package} crashed: {why}"),
+        }
+        tracked.state = state;
+        true
+    }
+}
+
+/// The state the exit record at `path` gives, `None` without one.
+fn recorded(path: &Path) -> Option<State> {
+    let exit = LastExit::read(path).ok()??;
+    Some(match exit.crashed() {
+        true => State::Crashed(exit.summary().into()),
+        false => State::Stopped,
+    })
+}
+
+/// Starts `droiduin run --log <package>` (its output goes to the prefix's log/) in its own
+/// process group, so it outlives the hub, and watches it on a thread of its own.
+fn launch(prefix: &Prefix, package: &str) -> async_channel::Receiver<Launch> {
+    use std::os::unix::process::CommandExt as _;
+    let (tx, rx) = async_channel::unbounded();
+    let log = prefix.log_file(package);
+    // The run replaces the log once it starts the app: a new file is this run's.
+    let old_log = fs::metadata(&log).ok().map(|m| m.ino());
+    let child = Command::new(paths::droiduin())
+        .args(["run", "--log", package])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(e) => {
+            eprintln!("hub: launching {package} failed: {e}");
+            let error = Some(format!("Couldn't start droiduin: {e}"));
+            _ = tx.try_send(Launch::Ended(ExitStatus::from_raw(1 << 8), error));
+            return rx;
+        }
+    };
+    // Its stderr until the log takes over: kept by a thread of its own, since the pipe
+    // ends only when every process holding it does.
+    let last_line = Arc::new(Mutex::new(None));
+    if let Some(stderr) = child.stderr.take() {
+        let last_line = last_line.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines() {
+                let Ok(line) = line else { break };
+                let line = line.trim();
+                if !line.is_empty() {
+                    let line = line.strip_prefix("droiduin: ").unwrap_or(line);
+                    *last_line.lock().unwrap() = Some(line.to_owned());
+                }
+            }
+        });
+    }
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let mut shown = false;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if shown => break child.wait().unwrap_or_default(),
+                Ok(None) => {}
+                Err(_) => break child.wait().unwrap_or_default(),
+            }
+            if first_frame(&log, old_log) || started.elapsed() > SHOWN_WITHIN {
+                shown = true;
+                _ = tx.send_blocking(Launch::Shown);
+            } else {
+                std::thread::sleep(POLL);
+            }
+        };
+        let error = last_line.lock().unwrap().take();
+        _ = tx.send_blocking(Launch::Ended(status, error));
+    });
+    rx
+}
+
+/// Whether the log at `path`, when it is a new one (not inode `old`), says the first frame
+/// is on screen.
+fn first_frame(path: &Path, old: Option<u64>) -> bool {
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    if file.metadata().is_ok_and(|m| Some(m.ino()) == old) {
+        return false;
+    }
+    let mut text = String::new();
+    _ = file.take(LOG_HEAD).read_to_string(&mut text);
+    text.contains(FIRST_FRAME)
+}
+
+/// The part of `package`'s log that tells about its crash: from its first uncaught
+/// exception, else its end; at most `max` lines.
+pub fn crash_log(prefix: &Prefix, package: &str, max: usize) -> Vec<SharedString> {
+    let Ok(file) = fs::File::open(prefix.log_file(package)) else {
+        return Vec::new();
+    };
+    let lines: Vec<String> = BufReader::new(file)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .map(|l| String::from_utf8_lossy(&l).into_owned())
+        .collect();
+    let start = lines
+        .iter()
+        .position(|l| last_exit::crash_header(l).is_some())
+        .unwrap_or(lines.len().saturating_sub(max));
+    lines
+        .into_iter()
+        .skip(start)
+        .take(max)
+        .map(SharedString::from)
+        .collect()
+}

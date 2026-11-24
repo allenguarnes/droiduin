@@ -572,7 +572,7 @@ impl Sandbox {
                 let r = unsafe { libc::waitpid(init, &mut status, 0) };
                 if r == init {
                     let _ = fs::remove_file(&self.attach);
-                    std::process::exit(supervisor::exit_code(status));
+                    supervisor::finish(supervisor::exit_code(status));
                 }
                 continue;
             }

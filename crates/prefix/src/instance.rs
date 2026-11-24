@@ -94,6 +94,13 @@ pub fn claim(dir: &Path, name: &str, message: &[String]) -> io::Result<Instance>
     }
 }
 
+/// Whether a primary holds `<dir>/<name>`, without becoming one or creating anything: a
+/// shared lock tried for a moment (a [`claim`] racing it retries).
+pub fn running(dir: &Path, name: &str) -> bool {
+    File::open(dir.join(format!("{name}.lock")))
+        .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+}
+
 fn forward(sock: &str, message: &[String]) -> io::Result<String> {
     let mut stream = UnixStream::connect(sock)?;
     stream.set_read_timeout(Some(WAIT))?;
@@ -151,9 +158,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("prefix-instance-{}", std::process::id()));
         // A long directory: sun_path would not hold it.
         let dir = dir.join("d".repeat(120));
+        assert!(!running(&dir, "app"));
         let Instance::Primary(primary) = claim(&dir, "app", &[]).unwrap() else {
             panic!("first claim is not the primary");
         };
+        assert!(running(&dir, "app"));
         let server = thread::spawn(move || {
             let request = primary.accept().unwrap();
             let got = request.message.clone();

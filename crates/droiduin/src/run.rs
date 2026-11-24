@@ -17,7 +17,7 @@
 //! stderr, Java, Rust and native code alike, to `log/<pkg>.log` in the prefix, keeping nine
 //! earlier runs as `.log.1` (the run before) to `.log.9`, so a crash leaves a trace. Only the
 //! app process does: a run that hands its intent to a running one leaves that process's log
-//! alone.
+//! alone. How the run ended is recorded for the hub (`supervisor::finish`).
 //!
 //! The app's AOT cache (class data sharing): see `cds`.
 //!
@@ -43,7 +43,7 @@ use std::{
 
 use jni::{JNIEnv, JavaVM, objects::JValue};
 use prefix::{
-    Prefix,
+    APP_INSTANCE, Prefix,
     instance::{self, Instance, Primary},
     packages,
 };
@@ -60,8 +60,6 @@ use crate::{
 };
 
 const LAUNCHER_CLASS: &str = "droiduin/app/Launcher";
-/// `prefix::instance` name of the app process, in its data dir.
-const LAUNCH_SOCKET: &str = ".droiduin_launch";
 
 /// `--framework`, `--vm` and `-J` options shared by `run` and `install`, then the rest.
 pub(crate) struct VmArgs {
@@ -132,13 +130,17 @@ pub fn run(args: &[String]) -> Result<()> {
     // One process per package: a running one gets the intent instead.
     let mut message = vec![env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default()];
     message.extend(intent.args.iter().cloned());
-    let primary = match instance::claim(&data_dir, LAUNCH_SOCKET, &message)? {
+    let primary = match instance::claim(&data_dir, APP_INSTANCE, &message)? {
         Instance::Primary(p) => p,
         Instance::Forwarded(reply) => {
             eprintln!("I/droiduin: {} is running: {reply}", manifest.package);
             return Ok(());
         }
     };
+    // This run's end replaces the last one's record (see `supervisor::finish`).
+    let last_exit = prefix.last_exit(&manifest.package);
+    let _ = fs::remove_file(&last_exit);
+    supervisor::record_exit(last_exit, log.then(|| prefix.log_file(&manifest.package)));
     if !exposed {
         sandbox.expose(&mut intent);
     }
