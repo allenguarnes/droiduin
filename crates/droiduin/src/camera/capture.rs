@@ -310,9 +310,11 @@ fn list(
                         .get("object.serial")
                         .and_then(|s| s.parse().ok())
                         .unwrap_or(global.id);
-                    found
-                        .borrow_mut()
-                        .push((global.id, serial, name.to_owned()));
+                    // A node is announced again when the session manager grants access to it.
+                    let mut found = found.borrow_mut();
+                    if !found.iter().any(|&(_, s, _)| s == serial) {
+                        found.push((global.id, serial, name.to_owned()));
+                    }
                 }
             })
             .register()
