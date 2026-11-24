@@ -13,6 +13,7 @@ use skia_safe::{AlphaType, ColorType, ISize, ImageInfo, image::CachingHint};
 use super::{
     Proc,
     args::{self, Env},
+    desktop_es1,
 };
 use crate::natives::graphics::bitmap;
 
@@ -153,6 +154,9 @@ extern "system" fn get_string(mut env: JNIEnv, _: JClass, name: jint) -> jstring
     let Some(f) = (unsafe { F.get::<unsafe extern "C" fn(u32) -> *const u8>(raw(&env)) }) else {
         return std::ptr::null_mut();
     };
+    if let Some(s) = desktop_es1::string(f, name as u32) {
+        return string(&mut env, s.to_bytes());
+    }
     // SAFETY: plain GL call.
     let p = unsafe { f(name as u32) };
     c_string(&mut env, p)
