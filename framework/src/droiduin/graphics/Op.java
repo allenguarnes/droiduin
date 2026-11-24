@@ -55,15 +55,20 @@ package droiduin.graphics;
  *                     maskFilter
  * shader: i kind (0 none, SHADER_*), then for gradients i tile, i n, f[4] geometry (linear
  *         x0 y0 x1 y1, radial cx cy r -, sweep cx cy - -), i hasMatrix [f[9]], i[n] colors,
- *         i hasPos [f[n]]; for SHADER_IMAGE i object, i tileX, i tileY, i filter,
- *         i hasMatrix [f[9]]; for SHADER_COMPOSE i blendMode (SkBlendMode), i hasMatrix
- *         [f[9]], shader A (dst), shader B (src), nested at most 16 deep
+ *         i hasPos [f[n]]; for SHADER_IMAGE (and SHADER_IMAGE_RAW, sampled without color
+ *         conversion) i object, i tileX, i tileY, i filter, i hasMatrix [f[9]]; for
+ *         SHADER_COMPOSE i blendMode (SkBlendMode), i hasMatrix [f[9]], shader A (dst),
+ *         shader B (src); for SHADER_RUNTIME i effect (native table id), i hasMatrix [f[9]],
+ *         i n, i[n] uniform block, then per child of the effect a shader record (shader
+ *         children) or colorFilter record (color filter children; blenders write nothing);
+ *         nested at most 16 deep
  * colorFilter: i kind (0 none, 1 blend), then i argb, i blendMode
  * maskFilter: i kind (0 none, 1 blur f sigma, i style: SkBlurStyle normal, solid, outer, inner)
  * effect: i kind (RenderEffect.write): 0 the layer's content; 1 blur f radiusX radiusY,
  *         i tile (Shader.TileMode), effect input; 2 offset f dx dy, effect input; 3 color
  *         filter colorFilter, effect input; 4 chain effect outer, effect inner; 5 not drawn,
- *         effect input
+ *         effect input; 6 runtime shader i effect, i child (the shader child bound to the
+ *         layer's content, -1 for none), i n, i[n] uniform block
  *
  * object: index into the list's object table (bitmaps), passed to replay as native handles;
  *         images are drawn with nearest sampling unless the paint has FILTER_BITMAP_FLAG.
@@ -121,4 +126,6 @@ public final class Op {
     public static final int SHADER_SWEEP = 3;
     public static final int SHADER_IMAGE = 4;
     public static final int SHADER_COMPOSE = 5;
+    public static final int SHADER_IMAGE_RAW = 6;
+    public static final int SHADER_RUNTIME = 7;
 }
