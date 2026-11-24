@@ -14,24 +14,28 @@ import java.nio.file.Paths;
  * CLOCK_MONOTONIC like the render thread's own record), when it was first requested, the input
  * dispatch time since the previous frame, its measure+layout, view-tree record and submit
  * (display-list gather, Skia picture, hand-off) times, and the bytes the main thread allocated
- * since the previous frame. Marks (the F12 key) bound the
- * measured window. The file is written at the marks and at JVM exit, with any JFR recording
+ * since the previous frame, and the main thread's CPU time in the frame (wall time minus
+ * this is time the thread waited or was descheduled). Marks (the F12 key) bound the
+ * measured window and carry the main thread's total CPU time, for work outside frames
+ * (activity starts, inflation). The file is written at the marks and at JVM exit, with any JFR recording
  * next to it ({@code <file>.jfr}).
  */
 public final class FrameStats {
     private static final String PATH = System.getProperty("droiduin.framestats");
     public static final boolean ENABLED = PATH != null;
 
-    private static final int FIELDS = 8;
+    private static final int FIELDS = 9;
     private static final int CAPACITY = 1 << 15;
 
     private static long[] sData;
     private static int sCount;
     private static long[] sMarks;
+    private static long[] sMarkCpu;
     private static int sMarkCount;
 
     private static int sDepth;
     private static long sStart;
+    private static long sStartCpu;
     private static long sRequested;
     private static long sInput;
     private static long sLayout;
@@ -52,6 +56,7 @@ public final class FrameStats {
         if (ENABLED) {
             sData = new long[CAPACITY * FIELDS];
             sMarks = new long[64];
+            sMarkCpu = new long[64];
             sThreads = (com.sun.management.ThreadMXBean)
                     java.lang.management.ManagementFactory.getThreadMXBean();
             Runtime.getRuntime().addShutdownHook(new Thread(() -> write(false), "framestats"));
@@ -65,6 +70,7 @@ public final class FrameStats {
         }
         if (sDepth++ == 0) {
             sStart = System.nanoTime();
+            sStartCpu = sThreads.getCurrentThreadCpuTime();
             sDrew = false;
         }
     }
@@ -94,6 +100,7 @@ public final class FrameStats {
             d[o + 5] = sSubmit;
             d[o + 6] = sAllocated == 0 ? 0 : allocated - sAllocated;
             d[o + 7] = sRequested == 0 ? sStart : sRequested;
+            d[o + 8] = sThreads.getCurrentThreadCpuTime() - sStartCpu;
         }
         sAllocated = allocated;
         sInput = sLayout = sRecord = sSubmit = 0;
@@ -146,6 +153,7 @@ public final class FrameStats {
      */
     public static void mark() {
         if (sMarkCount < sMarks.length) {
+            sMarkCpu[sMarkCount] = sThreads.getCurrentThreadCpuTime();
             sMarks[sMarkCount++] = System.nanoTime();
         }
         if (sMarkCount >= 2) {
@@ -163,7 +171,7 @@ public final class FrameStats {
             // Wall clock against nanoTime, to line up other records (JFR) with the marks.
             w.println("w " + System.currentTimeMillis() + " " + System.nanoTime());
             for (int i = 0; i < marks; i++) {
-                w.println("m " + sMarks[i]);
+                w.println("m " + sMarks[i] + " " + sMarkCpu[i]);
             }
             for (int i = 0; i < count; i++) {
                 int o = i * FIELDS;
@@ -179,7 +187,9 @@ public final class FrameStats {
         }
         // A JFR recording started with the run (-XX:StartFlightRecording) is dumped at the
         // marks: the CDS archive dump at exit stops JFR before it writes on its own.
-        if (!jfr) {
+        // Only when a recording runs: initializing JFR late (getFlightRecorder) crashes the VM
+        // while app classes load from the CDS archive.
+        if (!jfr || !jdk.jfr.FlightRecorder.isInitialized()) {
             return;
         }
         try {
