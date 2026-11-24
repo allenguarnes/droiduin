@@ -3,7 +3,7 @@
 //! renditions), text ([`text`]: typefaces, shaped `Paint` measurement, `android.text` line
 //! breaking), bitmaps ([`bitmap`]), `Movie` frames ([`movie`]), `Path.op`/`isConvex` and
 //! `Paint.getFillPath` ([`pathops`]), `Region` path scan conversion ([`region`]),
-//! `PdfDocument` ([`pdf`]) and AGSL runtime effects ([`runtime_effect`]).
+//! `PdfDocument` ([`pdf`]), `PdfRenderer` ([`pdf_renderer`]) and AGSL runtime effects ([`runtime_effect`]).
 //!
 //! Drawing makes no JNI call per op: `Canvas` records into a direct `ByteBuffer`, and one call
 //! per frame ([`record_picture`]) replays it ([`replay`]). The call carries a whole
@@ -16,6 +16,7 @@ mod movie;
 mod ninepatch;
 mod pathops;
 mod pdf;
+mod pdf_renderer;
 mod region;
 mod replay;
 mod runtime_effect;
@@ -141,6 +142,17 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     env.register_native_methods(
         "android/graphics/pdf/PdfDocument",
         &[m!("nWrite", "([J[I)[B", pdf::write)],
+    )?;
+    env.register_native_methods(
+        "android/graphics/pdf/NativePdf",
+        &[
+            m!("nOpen", "(ILjava/lang/String;)J", pdf_renderer::open),
+            m!("nClose", "(J)V", pdf_renderer::close),
+            m!("nInfo", "(J[I)V", pdf_renderer::info),
+            m!("nPageSize", "(JI[I)V", pdf_renderer::page_size),
+            m!("nRender", "(JIII[FZZ)J", pdf_renderer::render),
+            m!("nComposite", "(JJII)V", pdf_renderer::composite),
+        ],
     )?;
     env.register_native_methods(
         "android/graphics/Region",
