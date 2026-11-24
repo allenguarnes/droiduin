@@ -17,6 +17,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU32, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use pipewire as pw;
@@ -275,7 +276,13 @@ impl Capture {
     }
 }
 
-/// Lists the remote's cameras (two round trips: the globals, then their formats).
+/// How long a fresh remote may take to show its cameras: the session manager grants the
+/// portal's client access to the camera nodes just after it connects, so the first round trip
+/// can find none.
+const APPEAR: Duration = Duration::from_secs(1);
+
+/// Lists the remote's cameras (round trips: the globals, until a camera shows up or
+/// [`APPEAR`] passes, then their formats).
 fn list(
     mainloop: &pw::main_loop::MainLoopRc,
     core: &pw::core::CoreRc,
@@ -311,6 +318,11 @@ fn list(
             .register()
     };
     roundtrip(mainloop, core)?;
+    let start = Instant::now();
+    while found.borrow().is_empty() && start.elapsed() < APPEAR {
+        pause(mainloop, Duration::from_millis(50))?;
+        roundtrip(mainloop, core)?;
+    }
     let found = found.take();
     // Bind each node and ask for its formats.
     let mut nodes = Vec::new();
@@ -360,6 +372,18 @@ fn list(
         eprintln!("I/droiduin: camera: the portal's remote lists no camera node");
     }
     Ok((registry, cameras))
+}
+
+/// Runs the loop for `duration` (events arriving meanwhile are handled).
+fn pause(mainloop: &pw::main_loop::MainLoopRc, duration: Duration) -> Result<(), String> {
+    let quit = mainloop.clone();
+    let timer = mainloop.loop_().add_timer(move |_| quit.quit());
+    timer
+        .update_timer(Some(duration), None)
+        .into_result()
+        .map_err(|e| e.to_string())?;
+    mainloop.run();
+    Ok(())
 }
 
 /// Runs the loop until the server answered everything asked so far.
