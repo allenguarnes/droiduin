@@ -8,7 +8,9 @@
 //! (`apk_set::app_apks`); an APK path runs in place (for development) with its translation
 //! cached in the same app dir.
 //!
-//! Intent options after the target (see `launch`) go to the Launcher. A package runs once:
+//! Intent options after the target (see `launch`) go to the Launcher; a link the target's
+//! filters don't take goes to the app that takes it instead (`links::route`), since the
+//! desktop chooses an app's entry by the link's scheme alone. A package runs once:
 //! when it already runs, its intent is handed to its main process and this one exits before
 //! anything else starts. Its processes (`supervisor`) fork from here after the sandbox setup,
 //! each starting its own VM.
@@ -51,7 +53,7 @@ use prefix::{
 use crate::{
     Result, USAGE, cds, exec, install, jvm,
     jvm::JvmClassInfo,
-    launch, live_settings,
+    launch, links, live_settings,
     manifest::{self, Manifest},
     sandbox::{self, Sandbox},
     shortcuts,
@@ -112,8 +114,27 @@ pub fn run(args: &[String]) -> Result<()> {
     if let Ok(root) = prefix.root.canonicalize() {
         prefix.root = root;
     }
-    let apk = resolve_target(&prefix, target)?;
-    let manifest = Manifest::read(&apk)?;
+    let mut apk = resolve_target(&prefix, target)?;
+    let mut manifest = Manifest::read(&apk)?;
+    // The desktop picks an app's entry by a link's scheme alone: a link this app's filters
+    // don't take goes where it belongs (`links::route`).
+    if let Some(uri) = intent.link() {
+        match links::route(uri, &manifest.package, &manifest.links, &prefix) {
+            links::Route::Own => {}
+            links::Route::App(package) => {
+                eprintln!(
+                    "I/droiduin: {uri}: {package} opens it, not {}",
+                    manifest.package
+                );
+                apk = resolve_target(&prefix, &package)?;
+                manifest = Manifest::read(&apk)?;
+            }
+            links::Route::Desktop(id) => {
+                eprintln!("I/droiduin: {uri}: no app opens it, {id} does");
+                return links::open_with(&id, uri);
+            }
+        }
+    }
     let Some(activity) = manifest.activity.clone() else {
         return Err(format!(
             "{}: no launcher activity: it is not an app",

@@ -10,13 +10,26 @@
 //! program counts by scheme. Without this, the Facebook SDK in one app saw a second app's
 //! `fbconnect://cct.<its package>` redirect filter as a competitor for its own
 //! `fbconnect://cct.<package>` and refused the browser (Custom Tab) login.
+//!
+//! Also where a link from the desktop goes ([`route`]). Every app's entry claims the schemes
+//! of its filters, so the desktop launches whichever claims a link's scheme (its default, or
+//! its own pick), and that app's `run` hands a link its filters don't take to the installed
+//! app whose filters do, as Android's resolver would: Facebook's login redirect
+//! `fbconnect://cct.<package>` back from the browser reaches the app it names, whichever
+//! app's entry the desktop chose.
+
+use std::process::{Command, Stdio};
 
 use prefix::{
     Prefix,
     mimeapps::{self, Dirs},
+    packages,
 };
 
-use crate::manifest::{self, Manifest};
+use crate::{
+    Result, desktop,
+    manifest::{self, Manifest},
+};
 
 /// The data of one VIEW + DEFAULT intent filter of an enabled, exported activity that takes
 /// links (schemes, no MIME types), as `IntentFilter` keeps it.
@@ -165,6 +178,72 @@ pub fn desktop_opens(uri: &str, package: &str, prefix: &Prefix) -> bool {
         &mimeapps::desktop_id(package),
         |id| app_takes(prefix, id, &parsed),
     )
+}
+
+/// Where a link the desktop launched an app with goes.
+#[derive(Debug, PartialEq)]
+pub enum Route {
+    /// The app the desktop launched: its filters take the link, or nothing else does
+    /// (its launcher then says no activity handles it and raises the app).
+    Own,
+    /// Another installed app whose filters take the link.
+    App(String),
+    /// A desktop program that is not Droiduin's (its desktop file id).
+    Desktop(String),
+}
+
+/// Where `uri`, which the desktop launched `package` (whose link filters are `own`) with,
+/// goes: `package` when one of `own` takes it, else the installed app with a launcher
+/// activity whose filters take it (the desktop's default for the scheme, which the hub's
+/// Links page sets, when it is one of them; else the first by package name), else the
+/// first program but Droiduin's apps that opens the scheme, else `package` all the same.
+pub fn route(uri: &str, package: &str, own: &[LinkFilter], prefix: &Prefix) -> Route {
+    let Some(parsed) = Uri::parse(uri).filter(|u| !matches!(u.scheme.as_str(), "file" | "content"))
+    else {
+        return Route::Own;
+    };
+    if own.iter().any(|f| f.takes(&parsed)) {
+        return Route::Own;
+    }
+    let takers: Vec<String> = packages::read(&prefix.packages_list())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p.name != package)
+        .filter(|p| {
+            Manifest::read(std::path::Path::new(&p.apk))
+                .is_ok_and(|m| m.activity.is_some() && m.links.iter().any(|f| f.takes(&parsed)))
+        })
+        .map(|p| p.name)
+        .collect();
+    let dirs = Dirs::from_env();
+    let mime = mimeapps::scheme_type(&parsed.scheme);
+    if !takers.is_empty() {
+        let default = dirs.default_app(&mime);
+        let chosen = takers
+            .iter()
+            .find(|p| default.as_deref() == Some(mimeapps::desktop_id(p).as_str()))
+            .unwrap_or(&takers[0]);
+        return Route::App(chosen.clone());
+    }
+    match dirs.handler(&mime, |id| !id.starts_with("droiduin-")) {
+        Some(id) => Route::Desktop(id),
+        None => Route::Own,
+    }
+}
+
+/// Opens `uri` with desktop file id `id`, as the desktop would: its `Exec` command line,
+/// detached (it keeps running after this process ends).
+pub fn open_with(id: &str, uri: &str) -> Result<()> {
+    let exec = Dirs::from_env()
+        .app_exec(id)
+        .ok_or_else(|| format!("{id}: no Exec"))?;
+    let args = desktop::command(&exec, uri).ok_or_else(|| format!("{id}: bad Exec {exec:?}"))?;
+    Command::new(&args[0])
+        .args(&args[1..])
+        .stdin(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{id}: {}: {e}", args[0]))?;
+    Ok(())
 }
 
 /// Whether desktop file id `id` may open `uri`: true unless it is the entry of an app

@@ -1,15 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Another installed app (manifest only) whose filter takes cctscheme links of its own host
-     only, as each app's Facebook SDK redirect activity takes fbconnect://cct.<its package>. -->
+<!-- Another app (the intents app's code under its own package) whose filter takes cctscheme
+     links of its own host only, as each app's Facebook SDK redirect activity takes
+     fbconnect://cct.<its package>; myscheme://quit ends it. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.other">
-    <application android:label="Other" android:hasCode="false">
-        <activity android:name=".RedirectActivity" android:exported="true">
+    <application android:label="Other">
+        <activity android:name="com.example.intents.MainActivity"
+            android:launchMode="singleTop" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name="com.example.intents.ViewActivity"
+            android:launchMode="singleTop" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="cctscheme" android:host="cct.com.example.other" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="myscheme" android:host="quit" />
             </intent-filter>
         </activity>
     </application>

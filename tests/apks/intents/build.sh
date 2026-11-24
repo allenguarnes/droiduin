@@ -4,7 +4,7 @@
 # with static shortcuts (res/xml-v25/shortcuts.xml) that publishes dynamic ones on request, and a
 # singleTop ViewActivity whose VIEW filters (myscheme:, examplescheme://own,
 # cctscheme://cct.com.example.intents, text/plain, https:, image/*) become desktop handlers or
-# are skipped. Also build/other.apk, the manifest of another app (com.example.other) taking
+# are skipped. Also build/other.apk, another app (com.example.other, the same code) taking
 # cctscheme://cct.com.example.other links. Unsigned.
 set -eu
 cd "$(dirname "$0")"
@@ -24,5 +24,5 @@ rm -rf "$out" && mkdir -p "$out/classes"
 javac --release 8 -Xlint:-options -cp "$jar" -d "$out/classes" \
     $(find src "$out/gen" -name '*.java')
 "$bt/d8" --lib "$jar" --min-api 21 --output "$out" $(find "$out/classes" -name '*.class')
-(cd "$out" && zip -q intents.apk classes.dex)
+(cd "$out" && zip -q intents.apk classes.dex && zip -q other.apk classes.dex)
 echo "built $PWD/$out/intents.apk"
