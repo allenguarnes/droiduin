@@ -7,7 +7,7 @@ This guide is for developers who want to change Droiduin. For what Droiduin is a
 Start from the README's requirements. [`install.sh`](install.sh) lists the individual build steps; while developing, rerun only the ones for what you changed. You also need:
 
 - `d8` from the same Android build-tools and the SDK platform's `android.jar` (`platforms/android-37.0`): they build the test APKs and the translator tests' dex;
-- **cage** (a headless Wayland compositor) and `dbus-daemon`, for the end-to-end tests;
+- **cage** (a headless Wayland compositor), `dbus-daemon` and `ss` (iproute2), for the end-to-end tests;
 - `clang` with `lld`, for the NDK test app (`tests/apks/ndk`);
 - `cargo-deny` (`cargo install cargo-deny`), for the license check in `tests/gate.sh`;
 - `libclang`, only to regenerate the CEF bindings with `tools/cefgen`.
