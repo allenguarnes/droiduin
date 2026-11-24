@@ -58,6 +58,8 @@ public class MainActivity extends Activity {
     private HandlerThread mThread;
     private Handler mHandler;
     private String mExpect;
+    /** Camera 0's orientation (degrees). */
+    private int mOrientation;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -103,6 +105,7 @@ public class MainActivity extends Activity {
         camera2Gl(manager);
         camera1();
         camera1Gl();
+        camera1Portrait();
         if ("1".equals(System.getProperty("camera.perf"))) {
             perf(manager);
         }
@@ -141,6 +144,7 @@ public class MainActivity extends Activity {
                 + " keys>20=" + (c.getKeys().size() > 20));
         Camera.CameraInfo info = new Camera.CameraInfo();
         Camera.getCameraInfo(0, info);
+        mOrientation = info.orientation;
         log("camera1 count=" + Camera.getNumberOfCameras() + " facing=" + info.facing
                 + " orientation=" + info.orientation + " openBack=" + openBack());
         // Camcorder profiles exist exactly when the system FFmpeg has H.264 and AAC encoders.
@@ -383,19 +387,29 @@ public class MainActivity extends Activity {
                     + (minChroma == 128 && maxChroma == 128);
         }
         // The test source: 75% color bars (white, yellow, cyan, green, magenta, red, blue)
-        // across the top, in BT.601 Y/U/V.
+        // across the top, in BT.601 Y/U/V. A camera turned 90 degrees (a portrait window)
+        // sees a portrait center crop of it, in the sensor's layout: turned a quarter
+        // counterclockwise, so the bars run down the frame, the rightmost on top.
         int[][] bars = {{180, 128, 128}, {162, 44, 142}, {131, 156, 44}, {112, 72, 58},
                 {84, 184, 198}, {65, 100, 212}, {35, 212, 114}};
+        boolean turned = mOrientation == 90;
+        double crop = turned ? (double) h * h / w : w;
         boolean match = true;
-        int row = h / 4;
+        int checked = 0;
         ByteBuffer u = p[1].getBuffer();
         for (int i = 0; i < bars.length; i++) {
-            int col = (2 * i + 1) * w / 14;
+            double fx = ((2 * i + 1) * w / 14.0 - (w - crop) / 2) / crop;
+            if (fx < 0.1 || fx > 0.9) {
+                continue;
+            }
+            checked++;
+            int col = turned ? w / 4 : (int) (fx * w);
+            int row = turned ? (int) ((1 - fx) * h) : h / 4;
             int c = (row / 2) * w + (col / 2) * 2;
             match &= near(y.get(row * w + col) & 0xff, bars[i][0])
                     && near(u.get(c) & 0xff, bars[i][1]) && near(v.get(c) & 0xff, bars[i][2]);
         }
-        return "bars=" + match + " colors=" + (maxChroma - minChroma > 64);
+        return "bars=" + (match && checked >= 3) + " colors=" + (maxChroma - minChroma > 64);
     }
 
     /** A YUV preview plus a JPEG still from capture(). */
@@ -530,6 +544,200 @@ public class MainActivity extends Activity {
         log("camera1 gl frames=" + got + " " + result.get());
         release(t, gl);
         glThread.quitSafely();
+    }
+
+    /**
+     * Camera 0 as Telegram's camera view draws it: the display orientation from the camera's
+     * orientation (Android's formula, natural rotation), the preview into a GL external
+     * texture drawn with its transform matrix into a window surface on a portrait TextureView
+     * buffer (3:4, the preview's aspect turned), which then grows, as the view does when the
+     * camera opens. A correct pipeline shows the source's center crop upright (the middle
+     * bars cyan, green, magenta at a quarter, half and three quarters across) at the grown
+     * size. Then a picture with the JPEG rotation set to the camera's orientation is upright
+     * (portrait).
+     */
+    private void camera1Portrait() throws Exception {
+        if (!"source".equals(mExpect)) {
+            return;
+        }
+        HandlerThread glThread = new HandlerThread("GLPortrait");
+        glThread.start();
+        Handler gl = new Handler(glThread.getLooper());
+        PortraitView v = new PortraitView();
+        CountDownLatch ready = new CountDownLatch(1);
+        gl.post(() -> {
+            v.init();
+            ready.countDown();
+        });
+        ready.await(5, TimeUnit.SECONDS);
+        if (v.error != null) {
+            log("camera1 portrait skipped: " + v.error);
+            glThread.quitSafely();
+            return;
+        }
+        Camera.CameraInfo info = new Camera.CameraInfo();
+        Camera.getCameraInfo(0, info);
+        int display = (info.orientation + 360) % 360;
+        Camera camera = Camera.open(0);
+        Camera.Parameters p = camera.getParameters();
+        p.setPreviewSize(320, 240);
+        p.setPictureSize(640, 480);
+        p.setRotation(info.orientation);
+        camera.setParameters(p);
+        camera.setDisplayOrientation(display);
+        CountDownLatch shown = new CountDownLatch(1);
+        AtomicReference<String> result = new AtomicReference<>();
+        v.camera.setOnFrameAvailableListener(st -> {
+            String r = v.draw(st);
+            if (r != null && result.compareAndSet(null, r)) {
+                shown.countDown();
+            }
+        }, gl);
+        camera.setPreviewTexture(v.camera);
+        camera.startPreview();
+        boolean got = shown.await(10, TimeUnit.SECONDS);
+        CountDownLatch picture = new CountDownLatch(1);
+        AtomicReference<String> jpeg = new AtomicReference<>();
+        camera.takePicture(null, null, (data, cam) -> {
+            Bitmap bm = data != null ? BitmapFactory.decodeByteArray(data, 0, data.length) : null;
+            jpeg.set(bm != null ? bm.getWidth() + "x" + bm.getHeight() : "null");
+            picture.countDown();
+        });
+        picture.await(10, TimeUnit.SECONDS);
+        camera.stopPreview();
+        camera.release();
+        CountDownLatch released = new CountDownLatch(1);
+        gl.post(() -> {
+            v.release();
+            released.countDown();
+        });
+        released.await(5, TimeUnit.SECONDS);
+        glThread.quitSafely();
+        log("camera1 portrait display=" + display + " shown=" + got + " " + result.get()
+                + " jpeg=" + jpeg.get());
+    }
+
+    /** A camera texture drawn into a window surface on a TextureView-like SurfaceTexture. */
+    private static final class PortraitView {
+        String error;
+        EGLDisplay display;
+        EGLContext context;
+        EGLSurface window;
+        int program;
+        SurfaceTexture camera;
+        SurfaceTexture view;
+        Surface viewSurface;
+        int frames;
+
+        void init() {
+            display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+            int[] version = new int[2];
+            EGLConfig[] configs = new EGLConfig[1];
+            int[] n = new int[1];
+            int[] attrs = {EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+                    EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_NONE};
+            if (!EGL14.eglInitialize(display, version, 0, version, 1)
+                    || !EGL14.eglChooseConfig(display, attrs, 0, configs, 0, 1, n, 0)
+                    || n[0] == 0) {
+                error = "egl";
+                return;
+            }
+            context = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT,
+                    new int[] {EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE}, 0);
+            // The TextureView's buffer while the view is still small.
+            view = new SurfaceTexture(false);
+            view.setDefaultBufferSize(30, 40);
+            viewSurface = new Surface(view);
+            window = EGL14.eglCreateWindowSurface(display, configs[0], viewSurface,
+                    new int[] {EGL14.EGL_NONE}, 0);
+            if (window == null || window == EGL14.EGL_NO_SURFACE
+                    || !EGL14.eglMakeCurrent(display, window, window, context)) {
+                error = "window surface";
+                return;
+            }
+            int[] tex = new int[1];
+            GLES20.glGenTextures(1, tex, 0);
+            GLES20.glBindTexture(GL_TEXTURE_EXTERNAL_OES, tex[0]);
+            GLES20.glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST);
+            GLES20.glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST);
+            program = GLES20.glCreateProgram();
+            String[] src = {"attribute vec2 p; uniform mat4 m; varying vec2 t;"
+                    + "void main() { t = (m * vec4((p + 1.0) * 0.5, 0.0, 1.0)).xy;"
+                    + " gl_Position = vec4(p, 0.0, 1.0); }",
+                    "#extension GL_OES_EGL_image_external : require\n"
+                    + "precision mediump float; varying vec2 t; uniform samplerExternalOES s;"
+                    + "void main() { gl_FragColor = texture2D(s, t); }"};
+            for (int i = 0; i < 2; i++) {
+                int sh = GLES20.glCreateShader(i == 0 ? GLES20.GL_VERTEX_SHADER
+                        : GLES20.GL_FRAGMENT_SHADER);
+                GLES20.glShaderSource(sh, src[i]);
+                GLES20.glCompileShader(sh);
+                GLES20.glAttachShader(program, sh);
+            }
+            GLES20.glBindAttribLocation(program, 0, "p");
+            GLES20.glLinkProgram(program);
+            camera = new SurfaceTexture(tex[0]);
+        }
+
+        /**
+         * Draws the newest camera frame at the window surface's size and swaps; once the
+         * surface has grown, what the top quarter shows. The view grows after the first frame.
+         */
+        String draw(SurfaceTexture st) {
+            st.updateTexImage();
+            float[] m = new float[16];
+            st.getTransformMatrix(m);
+            int[] w = new int[1];
+            int[] h = new int[1];
+            EGL14.eglQuerySurface(display, window, EGL14.EGL_WIDTH, w, 0);
+            EGL14.eglQuerySurface(display, window, EGL14.EGL_HEIGHT, h, 0);
+            GLES20.glViewport(0, 0, w[0], h[0]);
+            GLES20.glUseProgram(program);
+            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "m"), 1, false, m, 0);
+            ByteBuffer quad = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder());
+            quad.asFloatBuffer().put(new float[] {-1, -1, 1, -1, -1, 1, 1, 1});
+            GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, quad);
+            GLES20.glEnableVertexAttribArray(0);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+            String seen = null;
+            if (w[0] == 120 && frames > 1) {
+                // GL rows are bottom up: the picture's top quarter is at 3/4 of the height.
+                ByteBuffer px = ByteBuffer.allocateDirect(w[0] * 4).order(ByteOrder.nativeOrder());
+                GLES20.glReadPixels(0, h[0] * 3 / 4, w[0], 1, GLES20.GL_RGBA,
+                        GLES20.GL_UNSIGNED_BYTE, px);
+                StringBuilder bars = new StringBuilder();
+                for (int q = 1; q <= 3; q++) {
+                    int at = q * w[0] / 4 * 4;
+                    bars.append(q > 1 ? "," : "").append(color(px.get(at) & 0xff,
+                            px.get(at + 1) & 0xff, px.get(at + 2) & 0xff));
+                }
+                seen = "size=" + w[0] + "x" + h[0] + " bars=" + bars;
+            }
+            EGL14.eglSwapBuffers(display, window);
+            if (frames++ == 0) {
+                view.setDefaultBufferSize(120, 160);
+            }
+            return seen;
+        }
+
+        /** A 75% bar's name by its channels. */
+        private static String color(int r, int g, int b) {
+            String[] names = {"black", "blue", "green", "cyan", "red", "magenta", "yellow",
+                    "white"};
+            return names[(r > 95 ? 4 : 0) + (g > 95 ? 2 : 0) + (b > 95 ? 1 : 0)];
+        }
+
+        void release() {
+            camera.release();
+            EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE,
+                    EGL14.EGL_NO_CONTEXT);
+            EGL14.eglDestroySurface(display, window);
+            viewSurface.release();
+            view.release();
+            EGL14.eglDestroyContext(display, context);
+        }
     }
 
     /** A {@link GlTarget} made on {@code gl}'s thread; null (logged) when GL is unavailable. */

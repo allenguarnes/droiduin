@@ -1,7 +1,8 @@
 //! Pixel conversions of camera frames: what a webcam sends (I420, NV12, YUY2, UYVY, RGB, or
 //! MJPEG through FFmpeg's decoder) into a [`Frame`]'s I420, and a frame into what an output wants (NV21 for ImageReader and
-//! preview callbacks, BGRA for Surfaces and JPEG), center-cropped to the output's aspect and
-//! scaled (nearest pixel). One pass per output, no allocation.
+//! preview callbacks, BGRA for Surfaces and JPEG), center-cropped to the upright picture's
+//! aspect, turned and scaled (nearest pixel) as a [`View`] says. One pass per output, no
+//! allocation.
 //!
 //! Colors are BT.601 limited range, as Android cameras produce.
 
@@ -186,90 +187,232 @@ impl Frame {
     }
 
     /// Writes the frame as NV21 (Y plane, then interleaved V/U) of `dw` x `dh` (even) into
-    /// `dst`, which holds at least `dw * dh * 3 / 2` bytes.
-    pub(crate) fn to_nv21(&self, dst: &mut [u8], dw: usize, dh: usize) {
+    /// `dst`, which holds at least `dw * dh * 3 / 2` bytes, as `view` shows it.
+    pub(crate) fn to_nv21(&self, dst: &mut [u8], dw: usize, dh: usize, view: View) {
         let (y, u, v, cw) = self.planes();
-        let map = Map::new(self, dw, dh, false);
+        let map = Map::new(self, dw, dh, view);
+        let w = self.width as usize;
         let (dy, dvu) = dst[..dw * dh * 3 / 2].split_at_mut(dw * dh);
         for r in 0..dh {
-            let sr = map.row(r) * self.width as usize;
             let out = &mut dy[r * dw..][..dw];
-            for (x, o) in out.iter_mut().enumerate() {
-                *o = y[sr + map.col(x)];
+            match map.line(r) {
+                Line::Across(sy, sxs) => {
+                    let row = &y[sy * w..];
+                    for (o, sx) in out.iter_mut().zip(sxs) {
+                        *o = row[sx];
+                    }
+                }
+                Line::Down(sx, sys) => {
+                    for (o, sy) in out.iter_mut().zip(sys) {
+                        *o = y[sy * w + sx];
+                    }
+                }
             }
         }
         for r in 0..dh / 2 {
-            let sr = (map.row(r * 2) / 2) * cw;
-            let out = &mut dvu[r * dw..][..dw];
-            for c in 0..dw / 2 {
-                let s = sr + map.col(c * 2) / 2;
-                out[c * 2] = v[s];
-                out[c * 2 + 1] = u[s];
+            let out = dvu[r * dw..][..dw].as_chunks_mut::<2>().0;
+            match map.line(r * 2) {
+                Line::Across(sy, sxs) => {
+                    let (vr, ur) = (&v[(sy / 2) * cw..], &u[(sy / 2) * cw..]);
+                    for (o, sx) in out.iter_mut().zip(sxs.every_other()) {
+                        *o = [vr[sx / 2], ur[sx / 2]];
+                    }
+                }
+                Line::Down(sx, sys) => {
+                    for (o, sy) in out.iter_mut().zip(sys.every_other()) {
+                        let s = (sy / 2) * cw + sx / 2;
+                        *o = [v[s], u[s]];
+                    }
+                }
             }
         }
     }
 
     /// Writes the frame as opaque BGRA rows (`dw * 4` bytes each) of `dw` x `dh` into `dst`,
-    /// mirrored left to right with `mirror`.
-    pub(crate) fn to_bgra(&self, dst: &mut [u8], dw: usize, dh: usize, mirror: bool) {
+    /// as `view` shows it.
+    pub(crate) fn to_bgra(&self, dst: &mut [u8], dw: usize, dh: usize, view: View) {
         let (y, u, v, cw) = self.planes();
-        let map = Map::new(self, dw, dh, mirror);
+        let map = Map::new(self, dw, dh, view);
         let w = self.width as usize;
+        let bgra = |sx: usize, sy: usize| {
+            let cr = (sy / 2) * cw + sx / 2;
+            let c = i32::from(y[sy * w + sx]) - 16;
+            let d = i32::from(u[cr]) - 128;
+            let e = i32::from(v[cr]) - 128;
+            let c = 298 * c + 128;
+            [
+                ((c + 516 * d) >> 8).clamp(0, 255) as u8,
+                ((c - 100 * d - 208 * e) >> 8).clamp(0, 255) as u8,
+                ((c + 409 * e) >> 8).clamp(0, 255) as u8,
+                255,
+            ]
+        };
         for r in 0..dh {
-            let sr = map.row(r);
-            let (yr, cr) = (sr * w, (sr / 2) * cw);
-            let out = &mut dst[r * dw * 4..][..dw * 4];
-            for (x, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let sx = map.col(x);
-                let c = i32::from(y[yr + sx]) - 16;
-                let d = i32::from(u[cr + sx / 2]) - 128;
-                let e = i32::from(v[cr + sx / 2]) - 128;
-                let c = 298 * c + 128;
-                px[0] = ((c + 516 * d) >> 8).clamp(0, 255) as u8;
-                px[1] = ((c - 100 * d - 208 * e) >> 8).clamp(0, 255) as u8;
-                px[2] = ((c + 409 * e) >> 8).clamp(0, 255) as u8;
-                px[3] = 255;
+            let out = dst[r * dw * 4..][..dw * 4].as_chunks_mut::<4>().0;
+            match map.line(r) {
+                Line::Across(sy, sxs) => {
+                    for (px, sx) in out.iter_mut().zip(sxs) {
+                        *px = bgra(sx, sy);
+                    }
+                }
+                Line::Down(sx, sys) => {
+                    for (px, sy) in out.iter_mut().zip(sys) {
+                        *px = bgra(sx, sy);
+                    }
+                }
             }
         }
     }
 }
 
-/// Where each output pixel comes from: a center crop of the frame to the output's aspect,
-/// scaled to it (16.16 fixed point steps).
+/// How an output shows the frame: the center crop of the frame to `aspect` (the upright
+/// picture), mirrored left to right with `mirror`, turned `turns` quarter turns clockwise,
+/// then scaled to the output (stretched when the turned aspect differs from the output's).
+///
+/// Phones mount the sensor turned against the screen, so a sensor-oriented output (NV21,
+/// encoders) is the upright picture turned back by the camera's orientation, and a preview is
+/// that turned again by the app's display orientation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct View {
+    pub(crate) aspect: (usize, usize),
+    pub(crate) turns: u8,
+    pub(crate) mirror: bool,
+}
+
+impl View {
+    /// An output of `w` x `h` laid out as the sensor sees it (camera orientation
+    /// `orientation` quarter turns), shown turned `turns` from the upright picture.
+    pub(crate) fn sensor(w: usize, h: usize, orientation: u8, turns: u8, mirror: bool) -> View {
+        let aspect = if orientation % 2 == 1 { (h, w) } else { (w, h) };
+        View {
+            aspect,
+            turns: turns % 4,
+            mirror,
+        }
+    }
+}
+
+/// Where each output pixel comes from (16.16 fixed point steps over the crop).
 struct Map {
     x0: usize,
     y0: usize,
     step_x: usize,
     step_y: usize,
-    /// Last output column, when mirrored.
-    mirror: Option<usize>,
+    /// The upright picture's size in output pixels (the output's, turned back).
+    uw: usize,
+    uh: usize,
+    turns: u8,
+    mirror: bool,
 }
 
 impl Map {
-    fn new(f: &Frame, dw: usize, dh: usize, mirror: bool) -> Map {
+    fn new(f: &Frame, dw: usize, dh: usize, view: View) -> Map {
         let (sw, sh) = (f.width as usize, f.height as usize);
         let (dw, dh) = (dw.max(1), dh.max(1));
-        let (cw, ch) = if sw * dh > sh * dw {
-            (sh * dw / dh, sh)
+        let (uw, uh) = if view.turns % 2 == 1 {
+            (dh, dw)
         } else {
-            (sw, sw * dh / dw)
+            (dw, dh)
+        };
+        let (aw, ah) = (view.aspect.0.max(1), view.aspect.1.max(1));
+        let (cw, ch) = if sw * ah > sh * aw {
+            (sh * aw / ah, sh)
+        } else {
+            (sw, sw * ah / aw)
         };
         Map {
             x0: (sw - cw) / 2,
             y0: (sh - ch) / 2,
-            step_x: (cw << 16) / dw,
-            step_y: (ch << 16) / dh,
-            mirror: mirror.then_some(dw - 1),
+            step_x: (cw << 16) / uw,
+            step_y: (ch << 16) / uh,
+            uw,
+            uh,
+            turns: view.turns % 4,
+            mirror: view.mirror,
         }
     }
 
-    fn row(&self, r: usize) -> usize {
-        self.y0 + ((r * self.step_y) >> 16)
+    /// The frame column behind upright picture column `ux`.
+    fn sx(&self, ux: usize) -> usize {
+        self.x0 + ((ux * self.step_x) >> 16)
     }
 
-    fn col(&self, x: usize) -> usize {
-        let x = self.mirror.map_or(x, |last| last - x);
-        self.x0 + ((x * self.step_x) >> 16)
+    /// The frame row behind upright picture row `uy`.
+    fn sy(&self, uy: usize) -> usize {
+        self.y0 + ((uy * self.step_y) >> 16)
+    }
+
+    /// The frame line behind output row `r`: one frame row (unturned or a half turn), else
+    /// one frame column, and the frame coordinates along it for each output pixel.
+    fn line(&self, r: usize) -> Line {
+        let (uw, uh) = (self.uw, self.uh);
+        let flip = |u: usize| if self.mirror { uw - 1 - u } else { u };
+        // Upright coordinates from `start`, `back` or forward, over the crop at `base`.
+        let steps = |base: usize, step: usize, start: usize, back: bool| {
+            let step = step as isize;
+            Steps {
+                base,
+                pos: start as isize * step,
+                delta: if back { -step } else { step },
+            }
+        };
+        let (x0, y0, kx, ky) = (self.x0, self.y0, self.step_x, self.step_y);
+        match self.turns {
+            0 => Line::Across(self.sy(r), steps(x0, kx, flip(0), self.mirror)),
+            2 => Line::Across(
+                self.sy(uh - 1 - r),
+                steps(x0, kx, flip(uw - 1), !self.mirror),
+            ),
+            1 => Line::Down(self.sx(flip(r)), steps(y0, ky, uh - 1, true)),
+            _ => Line::Down(self.sx(flip(uw - 1 - r)), steps(y0, ky, 0, false)),
+        }
+    }
+
+    /// The frame pixel (column, row) behind output pixel (`x`, `y`).
+    #[cfg(test)]
+    fn at(&self, x: usize, y: usize) -> (usize, usize) {
+        match self.line(y) {
+            Line::Across(sy, mut sxs) => (sxs.nth(x).unwrap(), sy),
+            Line::Down(sx, mut sys) => (sx, sys.nth(x).unwrap()),
+        }
+    }
+}
+
+/// The frame line behind an output row: a frame row or column (its index), and the frame
+/// coordinates along it.
+enum Line {
+    Across(usize, Steps),
+    Down(usize, Steps),
+}
+
+/// Frame coordinates along an output row, endless: `base + (pos >> 16)`, `pos` moving by
+/// `delta` (16.16 fixed point) per output pixel.
+#[derive(Clone, Copy)]
+struct Steps {
+    base: usize,
+    pos: isize,
+    delta: isize,
+}
+
+impl Steps {
+    /// Every other coordinate (chroma of 2x2 subsampled outputs).
+    fn every_other(self) -> Steps {
+        Steps {
+            delta: self.delta * 2,
+            ..self
+        }
+    }
+}
+
+impl Iterator for Steps {
+    type Item = usize;
+
+    #[inline]
+    fn next(&mut self) -> Option<usize> {
+        // Past a backward row's end the value would wrap; it is never used then.
+        let at = self.base.wrapping_add((self.pos >> 16) as usize);
+        self.pos += self.delta;
+        Some(at)
     }
 }
 
@@ -360,17 +503,41 @@ mod tests {
             .flatten()
             .collect();
         f.fill(Layout::Rgb, &rgb, 0);
+        let plain = |w, h, mirror| View::sensor(w, h, 0, 0, mirror);
         let mut bgra = [0u8; 4 * 4 * 2];
-        f.to_bgra(&mut bgra, 4, 2, false);
+        f.to_bgra(&mut bgra, 4, 2, plain(4, 2, false));
         // Red, then blue (BGRA), within rounding of the round trip.
         assert_eq!(&bgra[..4], &[0, 1, 255, 255]);
         assert!(bgra[8] > 250 && bgra[10] < 5);
-        f.to_bgra(&mut bgra, 4, 2, true);
+        f.to_bgra(&mut bgra, 4, 2, plain(4, 2, true));
         assert!(bgra[0] > 250 && bgra[2] < 5);
         // A square output keeps the middle columns (red | blue).
         let mut nv21 = [0u8; 2 * 2 * 3 / 2];
-        f.to_nv21(&mut nv21, 2, 2);
+        f.to_nv21(&mut nv21, 2, 2, plain(2, 2, false));
         assert_eq!(nv21, [82, 41, 82, 41, 240, 90]);
+    }
+
+    #[test]
+    fn views_crop_to_the_upright_picture_and_turn() {
+        let f = frame(8, 4);
+        // A phone's back camera (orientation 90) in sensor layout, 4x2: the upright picture
+        // is a 2x4 portrait crop (columns 3..5), turned a quarter counterclockwise, so the
+        // output's top row is the crop's right column, top to bottom.
+        let sensor = Map::new(&f, 4, 2, View::sensor(4, 2, 1, 3, false));
+        assert_eq!(
+            (0..4).map(|x| sensor.at(x, 0)).collect::<Vec<_>>(),
+            [(4, 0), (4, 1), (4, 2), (4, 3)]
+        );
+        assert_eq!(sensor.at(0, 1), (3, 0));
+        // The preview turned back by the display orientation shows the crop upright.
+        let preview = Map::new(&f, 2, 4, View::sensor(4, 2, 1, 0, false));
+        assert_eq!([preview.at(0, 0), preview.at(1, 3)], [(3, 0), (4, 3)]);
+        // Mirrored before turning: a selfie preview, upright.
+        let selfie = Map::new(&f, 2, 4, View::sensor(4, 2, 1, 0, true));
+        assert_eq!(selfie.at(0, 0), (4, 0));
+        // Turned half way.
+        let flipped = Map::new(&f, 8, 4, View::sensor(8, 4, 0, 2, false));
+        assert_eq!(flipped.at(0, 0), (7, 3));
     }
 
     #[test]

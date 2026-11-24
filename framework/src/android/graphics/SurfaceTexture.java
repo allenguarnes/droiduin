@@ -258,6 +258,12 @@ public class SurfaceTexture {
      * timestamp (ns): an encoder's input Surface, which must see every frame, so its EGL
      * swaps are not paced to the display either. Null removes it.
      */
+    /** Whether frames go to a {@link #setFrameSink} (an encoder's input) rather than a view. */
+    @Internal
+    public boolean hasFrameSink() {
+        return mSink != null;
+    }
+
     @Internal
     public void setFrameSink(java.util.function.LongConsumer sink) {
         mSink = sink;

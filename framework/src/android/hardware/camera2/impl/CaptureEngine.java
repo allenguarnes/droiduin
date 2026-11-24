@@ -22,6 +22,8 @@ public final class CaptureEngine {
 
     private final Object mLock = new Object();
     private final Cameras.Info mInfo;
+    /** The camera's orientation when opened ({@link Cameras.Info#orientation}), fixed. */
+    private final int mOrientation;
     private final long mHandle;
     private final Thread mThread;
     private Sink mSink;
@@ -37,6 +39,7 @@ public final class CaptureEngine {
 
     private CaptureEngine(Cameras.Info info, long handle) {
         mInfo = info;
+        mOrientation = info.orientation();
         mHandle = handle;
         mThread = new Thread(this::run, "CameraCapture-" + info.index);
         mThread.setDaemon(true);
@@ -50,6 +53,11 @@ public final class CaptureEngine {
 
     public Cameras.Info info() {
         return mInfo;
+    }
+
+    /** Degrees the sensor's picture turns to be upright, as reported while it is open. */
+    public int orientation() {
+        return mOrientation;
     }
 
     /** Streams at (near) {@code w} x {@code h} and {@code fps} while a sink is set. */
@@ -134,30 +142,42 @@ public final class CaptureEngine {
 
     /**
      * Draws the frame into {@code surface}'s native surface at its buffer size (SurfaceView,
-     * SurfaceTexture); front camera previews are mirrored, as Android's are. False for a
-     * Surface without one.
+     * SurfaceTexture, encoder input): the upright picture of a {@code sensorW} x
+     * {@code sensorH} sensor frame (the buffer's size when 0), mirrored with {@code mirror}
+     * (front camera previews, as Android's are), then turned {@code rotation} degrees
+     * clockwise. Consumers get the pixels as Android shows them after the buffer transform,
+     * so their transform matrix stays plain. False for a Surface without one.
      */
-    public boolean toSurface(android.view.Surface surface, boolean mirror) {
+    public boolean toSurface(android.view.Surface surface, int sensorW, int sensorH,
+            int rotation, boolean mirror) {
         long native_ = surface.nativeHandle();
-        if (native_ == 0 || !CameraNative.nToSurface(mHandle, native_, mirror)) {
+        if (native_ == 0 || !CameraNative.nToSurface(mHandle, native_, sensorW, sensorH,
+                mOrientation, rotation, mirror)) {
             return false;
         }
         android.graphics.SurfaceTexture.onNativeFrame(native_);
         return true;
     }
 
-    /** The frame as NV21 of {@code w} x {@code h} into {@code dst} (direct) from its start. */
+    /**
+     * The frame as NV21 of {@code w} x {@code h} into {@code dst} (direct) from its start, in
+     * the sensor's layout (turned back by {@link #orientation}).
+     */
     public boolean toNv21(java.nio.ByteBuffer dst, int w, int h) {
-        return CameraNative.nToNv21(mHandle, dst, w, h);
+        return CameraNative.nToNv21(mHandle, dst, w, h, mOrientation);
     }
 
     public boolean toNv21(byte[] dst, int w, int h) {
-        return CameraNative.nToNv21Array(mHandle, dst, w, h);
+        return CameraNative.nToNv21Array(mHandle, dst, w, h, mOrientation);
     }
 
-    /** The frame as a JPEG of {@code w} x {@code h}, or null. */
-    public byte[] jpeg(int w, int h, int quality) {
-        return CameraNative.nJpeg(mHandle, w, h, quality);
+    /**
+     * The frame as a JPEG of a {@code w} x {@code h} sensor-layout picture turned
+     * {@code rotation} degrees clockwise (the app's JPEG rotation; 90 and 270 swap the
+     * JPEG's width and height), or null.
+     */
+    public byte[] jpeg(int w, int h, int quality, int rotation) {
+        return CameraNative.nJpeg(mHandle, w, h, quality, mOrientation, rotation);
     }
 
     private void run() {

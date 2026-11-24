@@ -11,7 +11,12 @@
 #   planes, timestamps that match the capture results, the source's colors), a JPEG still
 #   next to a preview, a SurfaceTexture bound to a GL external texture sampled by a shader,
 #   and the old Camera API (NV21 preview callbacks in the app's buffers, a JPEG picture, a
-#   preview into a GL external texture as Telegram's camera views use it); the
+#   preview into a GL external texture as Telegram's camera views use it); the test window
+#   is portrait, so camera 0 is turned 90 degrees as a phone's: NV21 frames are the
+#   source's portrait center crop in the sensor's layout, and a Telegram-like view (display
+#   orientation 90, transform matrix, a window surface on a TextureView buffer that grows)
+#   shows that crop upright at the grown size, and a picture with JPEG rotation 90 is
+#   portrait; the
 #   portal is asked for access and a PipeWire remote; in every run with a camera, camcorder
 #   profiles exist exactly when the system FFmpeg has H.264 and AAC encoders;
 # - Allow privately: the same calls see the stand-in camera's placeholder picture, and the
@@ -153,8 +158,8 @@ camera_run() {
 
 camera_run allow allow source
 expect allow "features any=true front=true back=true ids=[0, 1]
-characteristics facing=1 orientation=0 level=4 af=[0] flash=false yuv=true sameSizes=true jpeg=true nv21=false fps=[[15, 15], [24, 24], [25, 25], [30, 30], [15, 30]] key=android.lens.facing keys>20=true
-camera1 count=2 facing=0 orientation=0 openBack=yes
+characteristics facing=1 orientation=90 level=4 af=[0] flash=false yuv=true sameSizes=true jpeg=true nv21=false fps=[[15, 15], [24, 24], [25, 25], [30, 30], [15, 30]] key=android.lens.facing keys>20=true
+camera1 count=2 facing=0 orientation=90 openBack=yes
 camcorder matchesEncoders=true qvga=true back=true highSpeed=false
 yuv frames=true 320x240 format=35 planes=3 y=320/1 u=320/2 v=320/2 ylen=76800 vulen=38399 increasing=true results=true matched=true sequence=0/0:true
 yuv content bars=true colors=true
@@ -164,6 +169,7 @@ gl frames=true timestamp=true flip=true err=0 varied=true
 camera1 has320=true fps=15000-30000 format=17 focus=fixed badSize=RuntimeException frames=true len=115200 nonzero=true
 camera1 picture=true jpeg=640x480 shutter=1
 camera1 gl frames=true timestamp=true flip=true err=0 varied=true
+camera1 portrait display=90 shown=true size=120x160 bars=cyan,green,magenta jpeg=480x640
 done"
 grep -q 'AccessCamera' "$root/allow.portal" && grep -q 'OpenPipeWireRemote' "$root/allow.portal" || {
     echo "FAIL: Allow did not ask the portal for the camera: $(cat "$root/allow.portal")" >&2
@@ -173,8 +179,8 @@ grep '^D/CameraPerf: ' "$root/allow.log" || true
 
 camera_run private private placeholder
 expect private "features any=true front=true back=true ids=[0, 1]
-characteristics facing=1 orientation=0 level=4 af=[0] flash=false yuv=true sameSizes=true jpeg=true nv21=false fps=[[15, 15], [30, 30], [15, 30]] key=android.lens.facing keys>20=true
-camera1 count=2 facing=0 orientation=0 openBack=yes
+characteristics facing=1 orientation=90 level=4 af=[0] flash=false yuv=true sameSizes=true jpeg=true nv21=false fps=[[15, 15], [30, 30], [15, 30]] key=android.lens.facing keys>20=true
+camera1 count=2 facing=0 orientation=90 openBack=yes
 camcorder matchesEncoders=true qvga=true back=true highSpeed=false
 yuv frames=true 320x240 format=35 planes=3 y=320/1 u=320/2 v=320/2 ylen=76800 vulen=38399 increasing=true results=true matched=true sequence=0/0:true
 yuv content corner=57 center=98 gray=true
@@ -192,8 +198,8 @@ fi
 
 camera_run denied deny denied
 expect denied "features any=true front=true back=true ids=[0, 1]
-characteristics facing=1 orientation=0 level=4 af=[0] flash=false yuv=true sameSizes=true jpeg=true nv21=false fps=[[15, 15], [30, 30], [15, 30]] key=android.lens.facing keys>20=true
-camera1 count=2 facing=0 orientation=0 openBack=refused
+characteristics facing=1 orientation=90 level=4 af=[0] flash=false yuv=true sameSizes=true jpeg=true nv21=false fps=[[15, 15], [30, 30], [15, 30]] key=android.lens.facing keys>20=true
+camera1 count=2 facing=0 orientation=90 openBack=refused
 camcorder matchesEncoders=true qvga=true back=true highSpeed=false
 denied check=-1 camera2=SecurityException camera1=RuntimeException
 done"

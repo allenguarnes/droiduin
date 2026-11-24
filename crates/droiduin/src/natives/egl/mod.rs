@@ -84,6 +84,7 @@ const SURFACE_TYPE: i32 = 0x3033;
 const WIDTH: i32 = 0x3057;
 const HEIGHT: i32 = 0x3056;
 const DRAW: i32 = 0x3059;
+const READ: i32 = 0x305A;
 const WINDOW_BIT: i32 = 0x0004;
 const PBUFFER_BIT: i32 = 0x0001;
 const EXTENSIONS: i32 = 0x3055;
@@ -395,7 +396,9 @@ extern "system" fn create_window_surface(
     let Some(sub) = subsurface(surface) else {
         return fail(BAD_NATIVE_WINDOW);
     };
-    window_surface(dpy as usize, config as usize, sub, &attrs) as jlong
+    let made = window_surface(dpy as usize, config as usize, sub, &attrs);
+    window::follow_size(made, dpy as usize, config as usize);
+    made as jlong
 }
 
 extern "system" fn create_pbuffer_surface(
@@ -433,7 +436,9 @@ extern "system" fn query_surface(
     };
     let mut v = 0;
     // SAFETY: one out-param.
-    let ok = unsafe { (f.eglQuerySurface)(p(dpy), p(surface), attr, &mut v) };
+    let surface = window::real(surface as usize);
+    // SAFETY: one out-param.
+    let ok = unsafe { (f.eglQuerySurface)(p(dpy), surface as *mut c_void, attr, &mut v) };
     if ok != 0 {
         put_ints(&mut env, &out, &[v]);
     }
@@ -482,7 +487,11 @@ extern "system" fn surface_attrib(
 ) -> jboolean {
     match fns() {
         // SAFETY: the driver validates the handles.
-        Some(f) => z(unsafe { (f.eglSurfaceAttrib)(p(dpy), p(surface), attr, value) }),
+        Some(f) => {
+            let surface = window::real(surface as usize) as *mut c_void;
+            // SAFETY: the driver validates the handles.
+            z(unsafe { (f.eglSurfaceAttrib)(p(dpy), surface, attr, value) })
+        }
         None => fail(NOT_INITIALIZED),
     }
 }
@@ -588,7 +597,12 @@ extern "system" fn make_current(
 ) -> jboolean {
     match fns() {
         // SAFETY: the driver validates the handles.
-        Some(f) => z(unsafe { (f.eglMakeCurrent)(p(dpy), p(draw), p(read), p(ctx)) }),
+        Some(f) => {
+            let (draw, read) = (window::real(draw as usize), window::real(read as usize));
+            let (draw, read) = (draw as *mut c_void, read as *mut c_void);
+            // SAFETY: the driver validates the handles.
+            z(unsafe { (f.eglMakeCurrent)(p(dpy), draw, read, p(ctx)) })
+        }
         None => fail(NOT_INITIALIZED),
     }
 }
@@ -600,7 +614,11 @@ extern "system" fn current_context(_: JNIEnv, _: JClass) -> jlong {
 
 extern "system" fn current_surface(_: JNIEnv, _: JClass, which: jint) -> jlong {
     // SAFETY: plain EGL call.
-    fns().map_or(0, |f| j(unsafe { (f.eglGetCurrentSurface)(which) }))
+    fns().map_or(0, |f| {
+        // SAFETY: plain EGL call.
+        let real = unsafe { (f.eglGetCurrentSurface)(which) };
+        window::app(real as usize) as jlong
+    })
 }
 
 extern "system" fn current_display(_: JNIEnv, _: JClass) -> jlong {
