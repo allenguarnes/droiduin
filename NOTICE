@@ -292,6 +292,10 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/bluetooth/le/ScanCallback.java      packages/modules/Bluetooth framework/java/android/bluetooth/le/ScanCallback.java
   framework/src/android/bluetooth/le/AdvertiseCallback.java packages/modules/Bluetooth framework/java/android/bluetooth/le/AdvertiseCallback.java
   framework/src/android/bluetooth/le/BluetoothLeUtils.java  packages/modules/Bluetooth framework/java/android/bluetooth/le/BluetoothLeUtils.java (+ BluetoothUuid.parseUuidFrom)
+  framework/src/android/text/DynamicLayout.java             frameworks/base core/java/android/text/DynamicLayout.java
+  framework/src/android/text/AndroidCharacter.java          frameworks/base core/java/android/text/AndroidCharacter.java
+  framework/src/android/widget/VideoView.java               frameworks/base core/java/android/widget/VideoView.java
+  framework/src/android/net/nsd/NsdServiceInfo.java         packages/modules/Connectivity framework-t/src/android/net/nsd/NsdServiceInfo.java
 
 Fonts fetched at build time by framework/fonts/build.sh (not committed) are AOSP's
 Roboto (Apache-2.0, external/roboto-fonts) and Droid Sans Mono (Apache-2.0,
@@ -313,7 +317,9 @@ This product includes data from the Unicode Common Locale Data Repository (CLDR 
 https://cldr.unicode.org), licensed under the Unicode License v3: list patterns in
 framework/src/android/icu/text/ListPatterns.java, relative time patterns in
 framework/src/android/icu/text/RelativeTimePatterns.java and number symbol tables in
-framework/src/android/icu/text/DecimalFormatSymbols.java. Copyright © 1991-2024 Unicode,
+framework/src/android/icu/text/DecimalFormatSymbols.java; and Unicode Character Database
+data (BidiMirroring.txt, Unicode 15.1) in framework/src/android/text/AndroidCharacter.java,
+under the same license. Copyright © 1991-2024 Unicode,
 Inc. Permission is hereby granted, free of charge, to any person obtaining a copy of data
 files and any associated documentation to deal in the data files without restriction,
 including without limitation the rights to use, copy, modify, merge, publish, distribute,
