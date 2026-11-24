@@ -58,7 +58,7 @@ use crate::desc::{self, internal};
 use crate::dex::*;
 use crate::translate::types::{
     DOUBLE, FLOAT, INT, LONG, MethodTypes, REF, RefType, RegType, TypeId, WIDE, can_throw,
-    cat_of_desc, infer, kind_mask, method_name, num_cat, unary_cats,
+    cat_of_desc, infer, method_name, move_cats, num_cat, unary_cats,
 };
 use crate::translate::{ClassKind, Translator, meta};
 use crate::{Error, Result};
@@ -165,12 +165,17 @@ fn throw_code(
         .map(|&t| width(cat_of_desc(&dex.type_desc(t))))
         .sum();
     let mut c = cf.code();
+    throw_new(&mut c, error, message);
+    c.finish(recv + params)
+}
+
+/// `throw new <error>(message)`, `error` an internal name.
+fn throw_new(c: &mut CodeBuilder, error: &str, message: &str) {
     c.new_(error);
     c.dup();
     c.ldc_str(message);
     c.invokespecial(error, "<init>", "(Ljava/lang/String;)V");
     c.athrow();
-    c.finish(recv + params)
 }
 
 /// Everything one method's code generation reads.
@@ -563,12 +568,17 @@ impl Gen<'_, '_> {
                 Emitted::Nothing
             }
         };
+        if let Some(msg) = self.types.rejection(i) {
+            // ART rejects the class; only this path fails here (see `MethodTypes::rejected`).
+            throw_new(&mut self.c, "java/lang/VerifyError", msg);
+            return Ok(Emitted::Ends);
+        }
         let insn = &self.insns[i].1;
         match insn {
             // Consumed by the preceding invoke / filled-new-array, or by the handler trampoline.
             Nop | MoveResult { .. } | MoveException { .. } => return Ok(Emitted::Nothing),
             Move { kind, dst, src } => {
-                let cats = self.post(i, *dst) & kind_mask(*kind);
+                let cats = self.post(i, *dst) & move_cats(*kind, pre[*src as usize]);
                 for cat in each_cat(cats) {
                     self.load(cat, *src);
                     self.store(cat, *dst);
@@ -1180,6 +1190,92 @@ mod tests {
                 "Main"
             ),
             "good\ngood\njava.lang.NoClassDefFoundError: Missing\n"
+        );
+    }
+
+    #[test]
+    fn ill_typed_operand_throws_verify_error_on_its_path() {
+        // R8 has left an interface call on an int (an unboxed enum): ART rejects the
+        // class; only the path through that call fails here.
+        let mut b = DexBuilder::default();
+        let obj = "Ljava/lang/Object;";
+        let println_o = b.method("Ljava/io/PrintStream;", "println", &[obj], "V");
+        let println_i = b.method("Ljava/io/PrintStream;", "println", &["I"], "V");
+        let out = b.field("Ljava/lang/System;", "Ljava/io/PrintStream;", "out");
+        let compare = b.method("Ljava/lang/Comparable;", "compareTo", &[obj], "I");
+        let pick = b.method("LT;", "pick", &["I", "Z"], "I");
+        let main = b.method("LMain;", "main", &["[Ljava/lang/String;"], "V");
+        let t = ClassDef {
+            ty: b.t("LT;"),
+            access: access::PUBLIC,
+            superclass: Some(b.t(obj)),
+            direct_methods: vec![method(
+                pick,
+                3,
+                2,
+                vec![
+                    0x0238,
+                    0x0007, // 0: if-eqz v2, 7
+                    0x2012, // 2: const/4 v0, 2
+                    0x2072,
+                    compare as u16,
+                    0x0001, // 3: invoke-interface {v1, v0}, Comparable.compareTo
+                    0x010a, // 6: move-result v1
+                    0x010f, // 7: return v1
+                ],
+                vec![],
+            )],
+            ..ClassDef::default()
+        };
+        let main_def = ClassDef {
+            ty: b.t("LMain;"),
+            access: access::PUBLIC,
+            superclass: Some(b.t(obj)),
+            direct_methods: vec![method(
+                main,
+                3,
+                1,
+                vec![
+                    0x5012, // 0: const/4 v0, 5
+                    0x0112, // 1: const/4 v1, 0
+                    0x2071,
+                    pick as u16,
+                    0x0010, // 2: invoke-static {v0, v1}, T.pick
+                    0x000a, // 5: move-result v0
+                    0x0162,
+                    out as u16, // 6: sget-object v1, System.out
+                    0x206e,
+                    println_i as u16,
+                    0x0001, // 8: invoke-virtual {v1, v0}, println(I)
+                    0x5012, // 11: const/4 v0, 5
+                    0x1112, // 12: const/4 v1, 1
+                    0x2071,
+                    pick as u16,
+                    0x0010, // 13: invoke-static {v0, v1}, T.pick
+                    0x000e, // 16: return-void
+                    0x000d, // 17: move-exception v0
+                    0x0162,
+                    out as u16, // 18: sget-object v1, System.out
+                    0x206e,
+                    println_o as u16,
+                    0x0001, // 20: invoke-virtual {v1, v0}, println(Object)
+                    0x000e, // 23: return-void
+                ],
+                vec![Try {
+                    start: 13,
+                    end: 16,
+                    catches: vec![(b.t("Ljava/lang/VerifyError;"), 17)],
+                    catch_all: None,
+                }],
+            )],
+            ..ClassDef::default()
+        };
+        b.0.classes = vec![t, main_def];
+        let info = SomeMissing;
+        let out = run_on_jvm(std::slice::from_ref(&b.0), &info, "ill_typed", "Main");
+        assert_eq!(
+            out,
+            "5\njava.lang.VerifyError: LT;->pick(IZ)I @0x0003: v1 must be ref but is int\n"
         );
     }
 }

@@ -18,23 +18,52 @@ fn cats_name(c: u8) -> String {
         .join("|")
 }
 
-type Msg<T> = std::result::Result<T, String>;
+/// Why an instruction does not type-check.
+struct Fault {
+    msg: String,
+    /// An operand holds a value, but of a category the instruction cannot take: ART's
+    /// verifier rejects the class (a hard failure). The instruction throws `VerifyError`
+    /// instead, so the rest of the class still runs (see [`MethodTypes::rejected`]).
+    operand: bool,
+}
+
+impl From<String> for Fault {
+    fn from(msg: String) -> Self {
+        Fault {
+            msg,
+            operand: false,
+        }
+    }
+}
+
+impl From<&str> for Fault {
+    fn from(msg: &str) -> Self {
+        msg.to_string().into()
+    }
+}
+
+type Msg<T> = std::result::Result<T, Fault>;
 
 fn get(f: &[RegType], r: Reg) -> Msg<RegType> {
     f.get(r as usize)
         .copied()
-        .ok_or_else(|| format!("v{r} out of range"))
+        .ok_or_else(|| format!("v{r} out of range").into())
 }
 
 /// Checks that `r` is valid in at least one category of `mask`.
 fn need(f: &[RegType], r: Reg, mask: u8) -> Msg<RegType> {
     let v = get(f, r)?;
     if v.cats & mask == 0 {
-        return Err(format!(
-            "v{r} must be {} but is {}",
-            cats_name(mask),
-            cats_name(v.cats)
-        ));
+        return Err(Fault {
+            msg: format!(
+                "v{r} must be {} but is {}",
+                cats_name(mask),
+                cats_name(v.cats)
+            ),
+            // No valid value (a conflict or a dead wide half) stays an error: in valid code it
+            // can only come from the inference itself.
+            operand: v.cats != 0,
+        });
     }
     Ok(v)
 }
@@ -44,7 +73,7 @@ fn set(f: &mut [RegType], r: Reg, v: RegType) -> Msg<()> {
     let (r, n) = (r as usize, f.len());
     let wide = v.cats & WIDE != 0;
     if r >= n || (wide && r + 1 >= n) {
-        return Err(format!("write of v{r} out of range"));
+        return Err(format!("write of v{r} out of range").into());
     }
     if r > 0 && f[r - 1].cats & WIDE != 0 {
         f[r - 1] = f[r - 1].only(!WIDE);
@@ -110,9 +139,8 @@ impl Ctx<'_> {
         match insn {
             Nop | Goto { .. } | ReturnVoid => {}
             Move { kind, dst, src } => {
-                let m = kind_mask(*kind);
-                let v = need(f, *src, m)?.only(m);
-                set(f, *dst, v)?;
+                let v = need(f, *src, kind_mask(*kind))?;
+                set(f, *dst, v.only(move_cats(*kind, v)))?;
             }
             MoveResult { kind, dst } => {
                 let m = kind_mask(*kind);
@@ -120,7 +148,8 @@ impl Ctx<'_> {
                     return Err(format!(
                         "move-result into v{dst} without a pending {}",
                         cats_name(m)
-                    ));
+                    )
+                    .into());
                 }
                 set(f, *dst, result.only(m))?;
             }
@@ -212,7 +241,7 @@ impl Ctx<'_> {
             If { a, b, .. } => {
                 let common = get(f, *a)?.cats & get(f, *b)?.cats & (INT | REF);
                 if common == 0 {
-                    return Err(format!("v{a} and v{b} share no int or ref value"));
+                    return Err(format!("v{a} and v{b} share no int or ref value").into());
                 }
             }
             IfZ { reg, .. } => {
@@ -284,7 +313,7 @@ impl Ctx<'_> {
             InvokeCustom { call_site, args } => {
                 let proto = match d.call_sites.get(*call_site as usize).and_then(|s| s.get(2)) {
                     Some(EncodedValue::MethodType(p)) => *p,
-                    _ => return Err(format!("call site {call_site} has no method type")),
+                    _ => return Err(format!("call site {call_site} has no method type").into()),
                 };
                 return self.invoke(f, proto, false, args);
             }
@@ -315,7 +344,7 @@ impl Ctx<'_> {
         let c = self
             .table
             .elem_cat(self.dex, t, kind)
-            .ok_or_else(|| format!("v{array} is an array of unknown type ({t:?})"))?;
+            .ok_or_else(|| Fault::from(format!("v{array} is an array of unknown type ({t:?})")))?;
         if c != REF {
             return Ok(RegType::prim(c));
         }
@@ -437,7 +466,7 @@ pub fn infer(
     // can see a state no path ends in (`null` not yet joined with an array type), so an
     // error counts only if it still stands when the worklist is empty; a failed visit flows
     // nothing on.
-    let mut failed: Vec<(usize, String)> = Vec::new();
+    let mut failed: Vec<(usize, Fault)> = Vec::new();
     while let Some(i) = w.list.pop() {
         w.queued[i] = false;
         let (addr, insn) = &insns[i];
@@ -514,14 +543,21 @@ pub fn infer(
             w.flow(i + 1, &cur);
         }
     }
-    if let Some((i, m)) = failed.into_iter().min_by_key(|f| f.0) {
-        return Err(fail(insns[i].0, m));
+    failed.sort_unstable_by_key(|f| f.0);
+    if let Some(k) = failed.iter().position(|f| !f.1.operand) {
+        let (i, f) = failed.swap_remove(k);
+        return Err(fail(insns[i].0, f.msg));
     }
+    let rejected = failed
+        .into_iter()
+        .map(|(i, f)| (i, format!("{} @{:#06x}: {}", name(), insns[i].0, f.msg)))
+        .collect();
     Ok(MethodTypes {
         regs: n,
         ghost: ctor.then_some(regs as Reg),
         slots: w.slots,
         reached: w.reached,
+        rejected,
         table: ctx.table,
     })
 }
@@ -674,8 +710,53 @@ mod tests {
             }
         );
         assert_eq!(reg(&t, 3, 2), RegType::prim(INT));
-        let e = run(&s, prog(1)).unwrap_err();
-        assert!(e.0.contains("LT;->m()V @0x0001: v0 must be ref"), "{e}");
+        // A non-zero constant is no reference: ART rejects the instance-of.
+        let t = run(&s, prog(1)).unwrap();
+        assert_eq!(
+            t.rejected(),
+            [(
+                1,
+                "LT;->m()V @0x0001: v0 must be ref but is int|float".to_string()
+            )]
+        );
+        assert_eq!(t.frame(2), None);
+    }
+
+    #[test]
+    fn moves_keep_zero_constants() {
+        // ART copies a zero constant's type through any move: `move` then a null use,
+        // `move-object` then an int use.
+        let mut s = setup(&[], "I", 3);
+        let obj = ty(&mut s.0, "Ljava/lang/Object;");
+        let t = run(
+            &s,
+            vec![
+                Const { dst: 0, value: 0 },
+                Move {
+                    kind: ValueKind::Single,
+                    dst: 1,
+                    src: 0,
+                },
+                Move {
+                    kind: ValueKind::Object,
+                    dst: 2,
+                    src: 0,
+                },
+                InstanceOf {
+                    dst: 0,
+                    src: 1,
+                    ty: obj,
+                },
+                Return {
+                    kind: ValueKind::Single,
+                    src: 2,
+                },
+            ],
+        )
+        .unwrap();
+        assert!(t.rejected().is_empty(), "{:?}", t.rejected());
+        assert_eq!(reg(&t, 3, 1), reg(&t, 1, 0));
+        assert_eq!(reg(&t, 3, 2), reg(&t, 1, 0));
     }
 
     #[test]
@@ -711,7 +792,7 @@ mod tests {
         assert_eq!(reg(&t, 3, 0), RegType::prim(INT | FLOAT));
         assert_eq!(reg(&t, 3, 1), RegType::prim(FLOAT));
         assert_eq!(reg(&t, 3, 2), RegType::prim(INT));
-        assert!(run(&s, prog(2)).is_err());
+        assert_eq!(run(&s, prog(2)).unwrap().rejected()[0].0, 3);
     }
 
     #[test]
@@ -780,7 +861,11 @@ mod tests {
         };
         let t = run(&s, prog(Nop)).unwrap();
         assert_eq!(reg(&t, 4, 0), RegType::prim(INT | FLOAT));
-        assert!(run(&s, prog(MonitorEnter { reg: 0 })).is_err());
+        let t = run(&s, prog(MonitorEnter { reg: 0 })).unwrap();
+        assert_eq!(
+            t.rejection(4),
+            Some("LT;->m(I)V @0x0004: v0 must be ref but is int|float")
+        );
     }
 
     #[test]

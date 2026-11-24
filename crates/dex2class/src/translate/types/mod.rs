@@ -238,6 +238,12 @@ pub struct MethodTypes {
     /// `move-result` value (cats 0 = none), set only after invokes and `filled-new-array`.
     slots: Vec<RegType>,
     reached: Vec<bool>,
+    /// Instructions with an operand of a category they cannot take, by index, with the
+    /// error message: code ART's verifier rejects (the whole class, VerifyError on first
+    /// use). Codegen makes each throw `VerifyError` instead, so only the path through it
+    /// fails. Never in code d8 or javac emits; R8 has produced it (an interface call on an
+    /// unboxed enum's int).
+    rejected: Vec<(usize, String)>,
     table: TypeTable,
 }
 
@@ -274,6 +280,17 @@ impl MethodTypes {
             .get(i)
             .filter(|&&r| r)
             .map(|_| &self.slots[i * w..i * w + self.regs])
+    }
+
+    /// The rejected instructions (see the field), sorted by index.
+    pub fn rejected(&self) -> &[(usize, String)] {
+        &self.rejected
+    }
+
+    /// The error message if instruction `i` is rejected.
+    pub fn rejection(&self, i: usize) -> Option<&str> {
+        let k = self.rejected.binary_search_by_key(&i, |r| r.0).ok()?;
+        Some(&self.rejected[k].1)
     }
 
     /// Descriptor of `t`, e.g. `Ljava/lang/String;` or `[I`.
@@ -323,6 +340,16 @@ pub(crate) fn new_instance_class(insns: &[(Addr, Insn)], addr: Addr) -> Option<u
     match insns[i].1 {
         Insn::NewInstance { ty, .. } => Some(ty),
         _ => None,
+    }
+}
+
+/// Categories a `move` of `kind` carries from a source holding `v`. ART copies the
+/// source's type as is (`RegisterLine::CopyRegister1`), so a zero constant stays int,
+/// float and null through `move` and `move-object` alike.
+pub(crate) fn move_cats(kind: ValueKind, v: RegType) -> u8 {
+    match v.ref_type {
+        Some(RefType::Null) if kind != ValueKind::Wide => v.cats & (INT | FLOAT | REF),
+        _ => kind_mask(kind),
     }
 }
 
