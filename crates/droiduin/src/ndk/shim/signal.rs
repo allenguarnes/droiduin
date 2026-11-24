@@ -43,7 +43,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"sigdelset" | b"sigdelset64" => delset as *const () as usize,
         b"sigismember" | b"sigismember64" => ismember as *const () as usize,
         b"sigaction" | b"sigaction64" => sigaction as *const () as usize,
-        b"sigprocmask" | b"sigprocmask64" => sigprocmask as *const () as usize,
+        b"sigprocmask" | b"sigprocmask64" => droiduin_ndk_sigprocmask as *const () as usize,
         b"pthread_sigmask" | b"pthread_sigmask64" => pthread_sigmask as *const () as usize,
         b"sigsuspend" | b"sigsuspend64" => sigsuspend as *const () as usize,
         b"sigpending" | b"sigpending64" => sigpending as *const () as usize,
@@ -413,19 +413,62 @@ std::arch::global_asm!(
     "pop rdi",
     "2:",
     "jmp {longjmp}",
+    // sigprocmask realigns the stack first: breakpad's x86_64 getcontext (assembly) calls
+    // it with the stack 8 bytes off the ABI's 16-byte alignment, which bionic's C version
+    // tolerates and ours (SSE stores to the stack) does not.
+    ".globl droiduin_ndk_sigprocmask",
+    ".hidden droiduin_ndk_sigprocmask",
+    "droiduin_ndk_sigprocmask:",
+    "push rbp",
+    "mov rbp, rsp",
+    "and rsp, -16",
+    "call {sigprocmask}",
+    "leave",
+    "ret",
     setjmp = sym _setjmp,
     longjmp = sym longjmp,
+    sigprocmask = sym sigprocmask,
 );
 
 unsafe extern "C" {
     fn droiduin_ndk_setjmp();
     fn droiduin_ndk_sigsetjmp();
     fn droiduin_ndk_siglongjmp();
+    fn droiduin_ndk_sigprocmask();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sigprocmask_takes_a_stack_off_alignment() {
+        let mut old: Set = 0;
+        let r: u64;
+        // SAFETY: calls sigprocmask(SIG_BLOCK, NULL, &old) with rsp 8 bytes off 16-byte
+        // alignment at the call, as breakpad's getcontext does; rsp is restored after.
+        unsafe {
+            std::arch::asm!(
+                "mov r12, rsp",
+                "and rsp, -16",
+                "sub rsp, 8",
+                "call {f}",
+                "mov rsp, r12",
+                f = sym droiduin_ndk_sigprocmask,
+                inout("rdi") 0u64 => _,
+                inout("rsi") 0u64 => _,
+                inout("rdx") &raw mut old => _,
+                out("r12") _,
+                lateout("rax") r,
+                clobber_abi("C"),
+            );
+        }
+        assert_eq!(r as c_int, 0);
+        let mut cur: sigset_t = unsafe { std::mem::zeroed() };
+        // SAFETY: querying this thread's mask.
+        unsafe { ::libc::pthread_sigmask(::libc::SIG_BLOCK, std::ptr::null(), &mut cur) };
+        assert_eq!(old, narrow(&cur));
+    }
 
     #[test]
     fn sets_are_one_word() {

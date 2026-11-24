@@ -69,6 +69,11 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 sig: "(Ljava/lang/ClassLoader;[B)Ljava/lang/Class;".into(),
                 fn_ptr: define_trampoline as *mut c_void,
             },
+            NativeMethod {
+                name: "nRunExitHandlers".into(),
+                sig: "()V".into(),
+                fn_ptr: run_exit_handlers as *mut c_void,
+            },
         ],
     )?;
     env.register_native_methods(
@@ -133,6 +138,11 @@ fn register_trampoline(env: &mut JNIEnv, class: &JClass) -> jni::errors::Result<
             fn_ptr: call_on_load as *mut c_void,
         }],
     )
+}
+
+/// `NativeLoader.nRunExitHandlers`: the NDK libraries' exit handlers, from a shutdown hook.
+extern "system" fn run_exit_handlers(_env: JNIEnv, _class: JClass) {
+    ndk::shim::run_exit_handlers();
 }
 
 fn throw_link_error(env: &mut JNIEnv, msg: &str) {

@@ -122,22 +122,25 @@ pub(crate) fn install(vm: *mut JavaVM) -> Result<(), String> {
 
         let mut table: *mut JNINativeInterface_ = ptr::null_mut();
         let err = get_table(env, &mut table);
+        // The table is patched in HotSpot's own copy, which has the JVM's size:
+        // SetJNIFunctionTable copies that many bytes, more than jni-sys's struct holds
+        // (JDK 21 added IsVirtualThread), so a copy of ours would hand it garbage.
         let result = if err != 0 || table.is_null() {
             Err(format!("GetJNIFunctionTable failed ({err})"))
         } else {
-            let mut patched = *table;
-            deallocate(env, table.cast());
-            match patched.GetFieldID {
+            let r = match (*table).GetFieldID {
                 Some(orig) => {
                     let _ = GET_FIELD_ID.set(orig);
-                    patched.GetFieldID = Some(get_field_id);
-                    match set_table(env, &patched) {
+                    (*table).GetFieldID = Some(get_field_id);
+                    match set_table(env, table) {
                         0 => Ok(()),
                         e => Err(format!("SetJNIFunctionTable failed ({e})")),
                     }
                 }
                 None => Err("no GetFieldID".into()),
-            }
+            };
+            deallocate(env, table.cast());
+            r
         };
         dispose(env);
         result

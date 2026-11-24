@@ -11,7 +11,8 @@
 # semaphores, an A-law decode through libmediandk's AMediaCodec (an unknown type refused),
 # an OpenSL ES buffer queue played on the null sink, FileDescriptor.descriptor
 # (ART's name for HotSpot's fd) on the main thread and an attached one, and the error for a
-# missing library, and libndkexec.so (a bionic executable shipped as a library) started with
+# missing library, JNI 21's IsVirtualThread, a native exit handler (run on an attached thread at System.exit, not after
+# SIGTERM), and libndkexec.so (a bionic executable shipped as a library) started with
 # ProcessBuilder (droiduin.runtime.ProcessLauncher runs it through exec-native). Then
 # droiduin exec-native runs it directly from the app's library directory. Then two
 # SurfaceViews: one filled through ANativeWindow_lock (its center probed), one cleared through the shim's libEGL + GLES 2 (read back). Finally the same app
@@ -79,6 +80,25 @@ fi
 if echo "$log" | grep -q 'NotImplemented\|^Exception in thread'; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
     echo "$log" >&2
+    exit 1
+fi
+
+# ---- native exit handlers: run on an attached thread at System.exit, never after a signal ----
+status=0
+out=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Dndk.exit=1 tests/apks/ndk/build/ndk.apk 2>&1) || status=$?
+if [ "$status" != 3 ] || ! echo "$out" | grep -qxF 'D/Ndk: exit handler arg 7 env 0' ||
+    ! echo "$out" | grep -qxF 'D/Ndk: virtual thread 0'; then
+    echo "FAIL: exit handler at System.exit: status $status, output:" >&2
+    echo "$out" >&2
+    exit 1
+fi
+status=0
+out=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Dndk.exit=term tests/apks/ndk/build/ndk.apk 2>&1) || status=$?
+if [ "$status" != 143 ] || echo "$out" | grep -q 'exit handler'; then
+    echo "FAIL: exit handler after SIGTERM: status $status, output:" >&2
+    echo "$out" >&2
     exit 1
 fi
 
