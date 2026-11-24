@@ -11,6 +11,7 @@ import android.content.res.Resources;
 import android.content.res.loader.ResourcesLoader;
 import android.content.res.loader.ResourcesProvider;
 import android.media.session.MediaSession;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
@@ -32,7 +33,9 @@ import java.io.ByteArrayOutputStream;
 /**
  * App core members: navigation sound constants, searchable meta-data, a ResourcesLoader table
  * (Material Components' pattern: a memfd), Activity members (media controller, docking,
- * accessibility event, key events), package answers and a {@code <fragment>} layout tag.
+ * accessibility event, key events), package answers, a {@code <fragment>} layout tag, a
+ * TabHost, shared element snapshots, a ShareActionProvider's sub-menu, and
+ * DownloadManager against a loopback HTTP server (a redirect, a request header, a 404).
  */
 final class AppCore {
     private AppCore() {}
@@ -57,6 +60,8 @@ final class AppCore {
         activity(a);
         packages(a);
         fragmentTag(a);
+        widgets(a);
+        download(a);
     }
 
     private static void search(Activity a) {
@@ -182,6 +187,179 @@ final class AppCore {
                 + " inflated=" + (f instanceof TagFragment && ((TagFragment) f).inflated)
                 + " view=" + ((TextView) child).getText() + " tag=" + child.getTag()
                 + " same=" + (f != null && f.getView() == child));
+    }
+
+    private static void widgets(Activity a) {
+        // As apps inflate it: the one-argument constructor has no tab layout (AOSP too).
+        android.widget.TabHost host = new android.widget.TabHost(a, null);
+        android.widget.LinearLayout column = new android.widget.LinearLayout(a);
+        android.widget.TabWidget tabs = new android.widget.TabWidget(a);
+        tabs.setId(android.R.id.tabs);
+        android.widget.FrameLayout content = new android.widget.FrameLayout(a);
+        content.setId(android.R.id.tabcontent);
+        column.addView(tabs);
+        column.addView(content);
+        host.addView(column);
+        host.setup();
+        StringBuilder changes = new StringBuilder();
+        host.setOnTabChangedListener(tag -> changes.append(tag));
+        for (String tag : new String[] {"a", "b"}) {
+            host.addTab(host.newTabSpec(tag).setIndicator(tag.toUpperCase())
+                    .setContent(t -> {
+                        TextView v = new TextView(a);
+                        v.setText("page " + t);
+                        return v;
+                    }));
+        }
+        host.setCurrentTabByTag("b");
+        TextView indicator = (TextView) tabs.getChildTabViewAt(1).findViewById(android.R.id.title);
+        String tabLine = host.getCurrentTabTag() + "," + host.getCurrentTab() + ","
+                + tabs.getTabCount() + "," + indicator.getText() + ","
+                + ((TextView) host.getCurrentView()).getText() + "," + changes;
+
+        android.app.SharedElementCallback callback = new android.app.SharedElementCallback() {};
+        android.widget.ImageView image = new android.widget.ImageView(a);
+        android.graphics.Bitmap red = android.graphics.Bitmap.createBitmap(4, 3,
+                android.graphics.Bitmap.Config.ARGB_8888);
+        red.eraseColor(0xffff0000);
+        image.setImageBitmap(red);
+        android.os.Parcelable snap = callback.onCaptureSharedElementSnapshot(image,
+                new android.graphics.Matrix(), new android.graphics.RectF(0, 0, 4, 3));
+        View snapView = callback.onCreateSnapshotView(a, snap);
+        View plain = new View(a);
+        plain.setBackgroundColor(0xff00ff00);
+        plain.layout(0, 0, 5, 2);
+        android.os.Parcelable viewSnap = callback.onCaptureSharedElementSnapshot(plain,
+                new android.graphics.Matrix(), new android.graphics.RectF(0, 0, 5, 2));
+        android.graphics.Bitmap viewBitmap = (android.graphics.Bitmap) viewSnap;
+        String snapLine = (snap instanceof Bundle) + "," + snapView.getClass().getSimpleName()
+                + "," + viewBitmap.getWidth() + "x" + viewBitmap.getHeight() + ","
+                + Integer.toHexString(viewBitmap.getPixel(2, 1)) + ","
+                + callback.onCreateSnapshotView(a, viewSnap).getClass().getSimpleName();
+
+        android.widget.ShareActionProvider share = new android.widget.ShareActionProvider(a);
+        share.setShareHistoryFileName("history.xml");
+        share.setShareIntent(new android.content.Intent(android.content.Intent.ACTION_SEND)
+                .setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, "hi"));
+        android.view.SubMenu sub = new android.widget.PopupMenu(a, plain).getMenu()
+                .addSubMenu("Share");
+        share.onPrepareSubMenu(sub);
+        Log.d(MainActivity.TAG, "appCore widgets tabs=" + tabLine + " snapshot=" + snapLine
+                + " share=" + share.hasSubMenu() + "," + (share.onCreateActionView() == null)
+                + "," + sub.size() + "," + sub.getItem(0).getTitle());
+    }
+
+    /**
+     * Serves {@code /r} (a redirect to {@code /hello.txt}), {@code /hello.txt} (echoing the
+     * X-Probe header) and 404 for anything else, one connection at a time.
+     */
+    private static java.net.ServerSocket server() throws java.io.IOException {
+        java.net.ServerSocket server = new java.net.ServerSocket(0, 8,
+                java.net.InetAddress.getLoopbackAddress());
+        Thread t = new Thread(() -> {
+            while (true) {
+                try (java.net.Socket s = server.accept()) {
+                    java.io.BufferedReader in = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(s.getInputStream(), "UTF-8"));
+                    String path = in.readLine().split(" ")[1];
+                    String probe = "";
+                    for (String h; (h = in.readLine()) != null && !h.isEmpty(); ) {
+                        if (h.toLowerCase(java.util.Locale.ROOT).startsWith("x-probe:")) {
+                            probe = h.substring(8).trim();
+                        }
+                    }
+                    String head;
+                    String body = "";
+                    if (path.equals("/r")) {
+                        head = "HTTP/1.1 302 Found\r\nLocation: /hello.txt";
+                    } else if (path.equals("/hello.txt")) {
+                        body = "hello " + probe;
+                        head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8";
+                    } else {
+                        head = "HTTP/1.1 404 Not Found";
+                    }
+                    s.getOutputStream().write((head + "\r\nContent-Length: " + body.length()
+                            + "\r\nConnection: close\r\n\r\n" + body).getBytes("UTF-8"));
+                } catch (java.io.IOException e) {
+                    return;
+                }
+            }
+        }, "http");
+        t.setDaemon(true);
+        t.start();
+        return server;
+    }
+
+    /** Waits for download {@code id} to end; its cursor row. */
+    private static android.database.Cursor finished(android.app.DownloadManager dm, long id)
+            throws InterruptedException {
+        for (int i = 0; i < 500; i++) {
+            android.database.Cursor c = dm.query(new android.app.DownloadManager.Query()
+                    .setFilterById(id));
+            c.moveToFirst();
+            int status = c.getInt(c.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_STATUS));
+            if (status == android.app.DownloadManager.STATUS_SUCCESSFUL
+                    || status == android.app.DownloadManager.STATUS_FAILED) {
+                return c;
+            }
+            c.close();
+            Thread.sleep(10);
+        }
+        throw new IllegalStateException("download " + id + " did not finish");
+    }
+
+    private static void download(Activity a) throws Exception {
+        android.app.DownloadManager dm = a.getSystemService(android.app.DownloadManager.class);
+        a.registerReceiver(new android.content.BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, android.content.Intent intent) {
+                Log.d(MainActivity.TAG, "appCore downloadComplete id=" + intent.getLongExtra(
+                        android.app.DownloadManager.EXTRA_DOWNLOAD_ID, -1));
+                context.unregisterReceiver(this);
+            }
+        }, new android.content.IntentFilter(android.app.DownloadManager.ACTION_DOWNLOAD_COMPLETE),
+                Context.RECEIVER_EXPORTED);
+        java.net.ServerSocket server = server();
+        String base = "http://127.0.0.1:" + server.getLocalPort();
+        long id = dm.enqueue(new android.app.DownloadManager.Request(Uri.parse(base + "/r"))
+                .addRequestHeader("X-Probe", "world").setTitle("Hello")
+                .setDestinationInExternalFilesDir(a, null, "hello.txt"));
+        android.database.Cursor c = finished(dm, id);
+        java.io.File file = new java.io.File(Uri.parse(c.getString(c.getColumnIndexOrThrow(
+                android.app.DownloadManager.COLUMN_LOCAL_URI))).getPath());
+        String text;
+        try (InputStream in = a.getContentResolver().openInputStream(
+                dm.getUriForDownloadedFile(id))) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            for (int b; (b = in.read()) >= 0; ) {
+                out.write(b);
+            }
+            text = out.toString("UTF-8");
+        }
+        String row = c.getString(c.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_TITLE))
+                + "," + c.getLong(c.getColumnIndexOrThrow(
+                        android.app.DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                + "," + dm.getMimeTypeForDownloadedFile(id) + "," + file.getName();
+        c.close();
+        long missing = dm.enqueue(new android.app.DownloadManager.Request(
+                Uri.parse(base + "/missing")));
+        c = finished(dm, missing);
+        String failed = c.getInt(c.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_STATUS))
+                + "," + c.getInt(c.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_REASON));
+        c.close();
+        server.close();
+        String bad;
+        try {
+            new android.app.DownloadManager.Request(Uri.parse("ftp://example.com/a"));
+            bad = "accepted";
+        } catch (IllegalArgumentException e) {
+            bad = "IllegalArgument";
+        }
+        int removed = dm.remove(id, missing);
+        Log.d(MainActivity.TAG, "appCore download text=" + text + " row=" + row
+                + " failed=" + failed + " bad=" + bad + " removed=" + removed + ","
+                + file.exists() + " left=" + dm.query(new android.app.DownloadManager.Query())
+                        .getCount());
     }
 
     /** Created by the {@code <fragment>} tag of layout/fragment_tag. */

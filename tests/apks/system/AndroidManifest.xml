@@ -24,7 +24,14 @@
         <activity android:name=".AppCore$Redirect" android:exported="false">
             <meta-data android:name="android.app.default_searchable" android:value=".MainActivity" />
         </activity>
-        <activity android:name=".AppCore$Plain" android:exported="false" />
+        <activity android:name=".AppCore$Plain" android:exported="false"
+            android:label="Plain share">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
         <receiver android:name=".Widgets$Provider" android:label="Widget" android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
