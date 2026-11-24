@@ -479,6 +479,7 @@ public final class Launcher {
         // dataDir is <prefix>/data/data/<package>.
         android.os.Environment.setDataDirectory(dataDir.getAbsoluteFile().getParentFile()
                 .getParentFile());
+        droiduin.security.KeystoreProvider.install(dataDir);
         final String applicationClass = args[4].isEmpty() ? null : args[4];
         final int theme = Integer.decode(args[5]);
         final String label = args[6];
