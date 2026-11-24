@@ -39,10 +39,14 @@ struct Running {
 
 impl Output {
     pub(super) fn spawn() -> Self {
+        Self::with_tick(TICK)
+    }
+
+    fn with_tick(tick: Duration) -> Self {
         let (tx, rx) = mpsc::channel();
         thread::Builder::new()
             .name("droiduin-audio-null".into())
-            .spawn(move || run(&rx))
+            .spawn(move || run(&rx, tick))
             .expect("spawn null audio thread");
         Self { tx }
     }
@@ -71,7 +75,7 @@ fn apply(command: Command, running: &mut Vec<Running>) {
     }
 }
 
-fn run(rx: &Receiver<Command>) {
+fn run(rx: &Receiver<Command>, tick_every: Duration) {
     let mut running: Vec<Running> = Vec::new();
     let mut scratch = vec![0u8; 64 * 1024];
     loop {
@@ -81,7 +85,7 @@ fn run(rx: &Receiver<Command>) {
                 Err(_) => return,
             }
         }
-        match rx.recv_timeout(TICK) {
+        match rx.recv_timeout(tick_every) {
             Ok(command) => {
                 apply(command, &mut running);
                 while let Ok(command) = rx.try_recv() {
@@ -117,4 +121,75 @@ fn tick(r: &mut Running, now: i64, scratch: &mut [u8]) -> bool {
         r.done += n as u64;
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::atomic::Ordering, time::Instant};
+
+    use super::*;
+    use crate::audio::{
+        ring::ByteRing,
+        stream::{Encoding, Format, STOPPED, Source},
+    };
+
+    /// AudioTrack's `pause; flush; write(NON_BLOCKING); play; stop` while the sink is ticking:
+    /// the stop must drain what was written and reach `STOPPED`.
+    #[test]
+    fn stop_after_pause_flush_replay_drains() {
+        let output = Output::with_tick(Duration::from_micros(50));
+        let format = Format {
+            encoding: Encoding::S16,
+            channels: 1,
+            rate: 1_000_000,
+        };
+        let stream = Arc::new(Stream::new(
+            1,
+            format,
+            3,
+            Source::Ring(ByteRing::new(256)),
+            0,
+        ));
+        let data = [1u8; 1024];
+        let write = |len: usize, blocking: bool| {
+            stream.write(len, blocking, |dst, off| {
+                dst.copy_from_slice(&data[off..off + dst.len()])
+            })
+        };
+        let mut seed = 0x9e37_79b9_u32;
+        let mut jitter = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            Duration::from_micros(u64::from(seed % 200))
+        };
+        for i in 0..200 {
+            if stream.play() {
+                output.start(stream.clone());
+            }
+            // Blocking writes keep the ring full while the sink plays it.
+            assert_eq!(write(384, true), 384);
+            // Pause with the ring full, part-drained or underrunning.
+            thread::sleep(jitter());
+            // What the AudioTrack natives do.
+            stream.pause();
+            stream.running.store(false, Ordering::SeqCst);
+            stream.flush();
+            assert_eq!(write(1024, false), 256, "non-blocking write fills the ring");
+            if stream.play() {
+                output.start(stream.clone());
+            }
+            stream.stop();
+            let start = Instant::now();
+            while stream.state() != STOPPED {
+                assert!(
+                    start.elapsed() < Duration::from_secs(1),
+                    "iteration {i}: stuck at head {} with {} frames queued",
+                    stream.position(monotonic_nanos()),
+                    stream.queued_frames()
+                );
+                thread::yield_now();
+            }
+        }
+    }
 }
