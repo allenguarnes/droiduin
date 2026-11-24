@@ -246,7 +246,20 @@ final class AppCore {
         share.onPrepareSubMenu(sub);
         Log.d(MainActivity.TAG, "appCore widgets tabs=" + tabLine + " snapshot=" + snapLine
                 + " share=" + share.hasSubMenu() + "," + (share.onCreateActionView() == null)
-                + "," + sub.size() + "," + sub.getItem(0).getTitle());
+                + "," + sub.size() + "," + sub.getItem(0).getTitle() + " backup=" + backupAgent(a));
+    }
+
+    /** An app's backup agent and its helpers can be made (nothing runs them). */
+    private static String backupAgent(Context a) {
+        android.app.backup.BackupAgentHelper agent = new android.app.backup.BackupAgentHelper() {
+            @Override
+            public void onCreate() {
+                addHelper("prefs", new android.app.backup.SharedPreferencesBackupHelper(a, "p"));
+                addHelper("files", new android.app.backup.FileBackupHelper(a, "f"));
+            }
+        };
+        agent.onCreate();
+        return String.valueOf(agent.getBaseContext());
     }
 
     /**

@@ -49,7 +49,7 @@
 # and default_searchable, a ResourcesLoader table from a memfd overriding a color, the
 # Activity's media controller, docking and accessibility event, package answers, a <fragment>
 # layout tag, a TabHost, shared element snapshots, a ShareActionProvider sub-menu (with the
-# host's share handler), DownloadManager over a loopback server), setVisible(false) from onCreate undone after it as in AOSP
+# host's share handler), a backup agent with helpers, DownloadManager over a loopback server), setVisible(false) from onCreate undone after it as in AOSP
 # (the window added once resuming completes), then a framework
 # AsyncTaskLoader through the Activity's LoaderManager (loads off the main thread, delivers on
 # it; restart, destroy) and AsyncTask (pre-execute, progress and
@@ -188,7 +188,7 @@ D/System: appCore loader before=ff112233 added=ff445566 close=IllegalState empti
 D/System: appCore activity media=true dock=true,false a11y=true,com.example.system.MainActivity,com.example.system,[System]
 D/System: appCore packages target=35 suspended=false,NameNotFound archive=com.example.system autoRevoke=true
 D/System: appCore fragmentTag found=true inflated=true view=tagged tag=inflated same=true
-D/System: appCore widgets tabs=b,1,2,B,page b,ab snapshot=true,ImageView,5x2,ff00ff00,View share=true,true,2,Plain share
+D/System: appCore widgets tabs=b,1,2,B,page b,ab snapshot=true,ImageView,5x2,ff00ff00,View share=true,true,2,Plain share backup=null
 D/System: appCore download text=hello world row=Hello,11,text/plain,hello.txt failed=16,404 bad=IllegalArgument removed=2,false left=0
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true
