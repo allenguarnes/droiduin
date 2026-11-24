@@ -70,6 +70,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "(JI)Ljava/lang/String;",
                 track_language as *mut c_void,
             ),
+            native(
+                "nMetadata",
+                "(JLjava/lang/String;)Ljava/lang/String;",
+                metadata as *mut c_void,
+            ),
             native("nSelect", "(JIZ)V", select as *mut c_void),
             native("nSample", "(J[J)Z", sample as *mut c_void),
             native(
@@ -365,6 +370,20 @@ extern "system" fn track_language(env: JNIEnv, _: JClass, handle: jlong, t: jint
         .get(t.max(0) as usize)
         .and_then(|t| t.language.as_deref())
         .and_then(|l| env.new_string(l).ok())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+/// A container or first-stream metadata value (FFmpeg key: `"title"`, `"artist"`, ...).
+extern "system" fn metadata(mut env: JNIEnv, _: JClass, handle: jlong, key: JString) -> jstring {
+    let Ok(key) = env.get_string(&key).map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(key) = std::ffi::CString::new(key) else {
+        return std::ptr::null_mut();
+    };
+    demuxer(handle)
+        .metadata(&key)
+        .and_then(|v| env.new_string(v).ok())
         .map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 

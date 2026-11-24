@@ -829,7 +829,19 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
         setSource(NativeAudio.nMedia(null, p0, p1, p2, null), null, null);
     }
     public void setDataSource(android.media.MediaDataSource p0) throws java.lang.IllegalArgumentException, java.lang.IllegalStateException {
-        throw new droiduin.NotImplemented("android.media.MediaPlayer#setDataSource(android.media.MediaDataSource)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("null data source");
+        }
+        synchronized (mLock) {
+            if (mState != IDLE) {
+                throw new IllegalStateException("setDataSource called in state " + mState);
+            }
+        }
+        try {
+            setSource(NativeAudio.nMedia(null, null, 0, -1, p0), null, null);
+        } catch (java.io.IOException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        }
     }
     public void setDisplay(android.view.SurfaceHolder p0) {
         // Audio only: no video output.
@@ -913,7 +925,11 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
         throw new droiduin.NotImplemented("android.media.MediaPlayer#setSyncParams(android.media.SyncParams)");
     }
     public void setVideoScalingMode(int p0) {
-        throw new droiduin.NotImplemented("android.media.MediaPlayer#setVideoScalingMode(int)");
+        if (p0 != VIDEO_SCALING_MODE_SCALE_TO_FIT
+                && p0 != VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING) {
+            throw new IllegalArgumentException("Scaling mode " + p0 + " is not supported");
+        }
+        // Audio only: no video output to scale.
     }
     public void setVolume(float p0, float p1) {
         synchronized (mLock) {

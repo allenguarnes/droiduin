@@ -4,7 +4,8 @@
 # through MediaExtractor + synchronous MediaCodec to the sine's sample count and RMS;
 # MediaExtractor seeks; H.264 decodes to frames of the right size with the right YUV planes,
 # drawn to a Surface; asynchronous callback mode matches the synchronous output; MediaPlayer
-# plays M4A to completion; MediaMetadataRetriever reads Opus. Fixtures are generated into
+# plays M4A to completion; MediaMetadataRetriever reads Opus, an H.264 file's size, duration
+# and frames, and an M4A's tags and cover art through a MediaDataSource. Fixtures are generated into
 # target/ with the ffmpeg CLI. Skips when FFmpeg (libavcodec.so.61-63 or the CLI) is missing.
 # Timings (D/CodecPerf: µs per frame) are printed, not compared.
 set -eu
@@ -36,6 +37,9 @@ gen sine.aac -f lavfi -i "$sine" -c:a aac -b:a 64k -f adts
 gen sine.opus.ogg -f lavfi -i "aevalsrc=0.5*sin(440*2*PI*t):s=48000:d=1" -c:a libopus \
     -b:a 64k -f ogg
 gen red.mp4 -f lavfi -i color=c=red:s=320x240:r=10:d=1 -c:v libx264 -pix_fmt yuv420p
+gen cover.m4a -f lavfi -i "$sine" -f lavfi -i color=c=blue:s=32x32:r=1:d=1 -map 0 -map 1 \
+    -c:a aac -b:a 64k -c:v mjpeg -disposition:v:0 attached_pic \
+    -metadata title=Sine -metadata artist=Droiduin
 gen perf.m4a -f lavfi -i "aevalsrc=0.5*sin(440*2*PI*t)|0.3*sin(660*2*PI*t):s=44100:d=10" \
     -c:a aac -b:a 128k
 gen perf720.mp4 -f lavfi -i testsrc2=s=1280x720:r=30:d=4 -c:v libx264 -pix_fmt yuv420p \
@@ -62,6 +66,7 @@ D/Codec: seek half=true sync=true start=0 samples>40=true end=-1
 D/Codec: video mime=video/avc csd=true,true size=320x240 frames=10 planes=ok,ok,ok stride=320/160 surfaceFrames>0=true
 D/Codec: async finished=true sameFrames=true formats=1 sine=true onHandler=true
 D/Codec: mediaplayer m4a duration~1s=true completed=true paced=true opusRetriever~1s=true
+D/Codec: retriever video=yes 320x240 duration~1s=true frame=320x240 red=true scaled=160x120 frames=3 noCover=true dataSource~1s=true tags=Sine/Droiduin/null cover=true
 D/Codec: done
 WANT
 )

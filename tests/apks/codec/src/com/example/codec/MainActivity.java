@@ -56,6 +56,7 @@ public class MainActivity extends Activity {
         video();
         async();
         player();
+        retriever();
         perf();
     }
 
@@ -372,6 +373,71 @@ public class MainActivity extends Activity {
         Log.d(TAG, "mediaplayer m4a duration~1s=" + (Math.abs(duration - 1000) < 60)
                 + " completed=" + done + " paced=" + (ms > 800) + " opusRetriever~1s="
                 + (opus != null && Math.abs(Integer.parseInt(opus) - 1000) < 60));
+    }
+
+    /** MediaMetadataRetriever over the FFmpeg demuxer: video metadata, frames, tags, cover. */
+    private void retriever() throws Exception {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try (AssetFileDescriptor afd = getAssets().openFd("red.mp4")) {
+            r.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+        }
+        String video = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) + " "
+                + r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH) + "x"
+                + r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
+        int ms = Integer.parseInt(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
+        android.graphics.Bitmap frame = r.getFrameAtTime(500_000,
+                MediaMetadataRetriever.OPTION_CLOSEST);
+        int px = frame.getPixel(160, 120);
+        boolean red = android.graphics.Color.red(px) > 200 && android.graphics.Color.green(px) < 60;
+        android.graphics.Bitmap scaled = r.getScaledFrameAtTime(0,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 160, 160);
+        int frames = r.getFramesAtIndex(2, 3).size();
+        byte[] noCover = r.getEmbeddedPicture();
+        r.release();
+
+        byte[] bytes;
+        try (java.io.InputStream in = getAssets().open("cover.m4a")) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            for (int n; (n = in.read(buf)) > 0; ) {
+                out.write(buf, 0, n);
+            }
+            bytes = out.toByteArray();
+        }
+        r = new MediaMetadataRetriever();
+        r.setDataSource(new android.media.MediaDataSource() {
+            @Override
+            public int readAt(long position, byte[] buffer, int offset, int size) {
+                if (position >= bytes.length) {
+                    return -1;
+                }
+                int n = (int) Math.min(size, bytes.length - position);
+                System.arraycopy(bytes, (int) position, buffer, offset, n);
+                return n;
+            }
+
+            @Override
+            public long getSize() {
+                return bytes.length;
+            }
+
+            @Override
+            public void close() {
+            }
+        });
+        int coverMs = Integer.parseInt(
+                r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
+        byte[] cover = r.getEmbeddedPicture();
+        String tags = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE) + "/"
+                + r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST) + "/"
+                + r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO);
+        r.release();
+        Log.d(TAG, "retriever video=" + video + " duration~1s=" + (Math.abs(ms - 1000) < 60)
+                + " frame=" + frame.getWidth() + "x" + frame.getHeight() + " red=" + red
+                + " scaled=" + scaled.getWidth() + "x" + scaled.getHeight() + " frames=" + frames
+                + " noCover=" + (noCover == null) + " dataSource~1s="
+                + (Math.abs(coverMs - 1000) < 60) + " tags=" + tags + " cover=" + (cover != null
+                        && (cover[0] & 0xff) == 0xff && (cover[1] & 0xff) == 0xd8));
     }
 
     /** µs per decoded frame over the perf fixtures, decode only (no rendering). */

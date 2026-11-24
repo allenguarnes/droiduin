@@ -45,6 +45,8 @@ final class NativeCodec {
     static native String nTrackFormat(long extractor, int track, long[] out);
     static native byte[][] nTrackCsd(long extractor, int track);
     static native String nTrackLanguage(long extractor, int track);
+    /** A container or first-stream metadata value (FFmpeg key: "title", "artist", ...). */
+    static native String nMetadata(long extractor, String key);
     static native void nSelect(long extractor, int track, boolean selected);
     /** The current sample: out = {track, timeUs, flags, size}; false at the end. */
     static native boolean nSample(long extractor, long[] out);
