@@ -164,13 +164,13 @@ public final class Configuration implements java.lang.Comparable<android.content
         return (uiMode & UI_MODE_NIGHT_MASK) == UI_MODE_NIGHT_YES;
     }
     public boolean isScreenHdr() {
-        throw new droiduin.NotImplemented("android.content.res.Configuration#isScreenHdr()");
+        return (colorMode & COLOR_MODE_HDR_MASK) == COLOR_MODE_HDR_YES;
     }
     public boolean isScreenRound() {
         return (screenLayout & SCREENLAYOUT_ROUND_MASK) == SCREENLAYOUT_ROUND_YES;
     }
     public boolean isScreenWideColorGamut() {
-        throw new droiduin.NotImplemented("android.content.res.Configuration#isScreenWideColorGamut()");
+        return (colorMode & COLOR_MODE_WIDE_COLOR_GAMUT_MASK) == COLOR_MODE_WIDE_COLOR_GAMUT_YES;
     }
     public static boolean needNewResources(int p0, int p1) {
         p1 |= android.content.pm.ActivityInfo.CONFIG_ASSETS_PATHS

@@ -306,7 +306,40 @@ public class TextUtils {
         return false;
     }
     public static CharSequence expandTemplate(CharSequence p0, java.lang.CharSequence... p1) {
-        throw new droiduin.NotImplemented("android.text.TextUtils#expandTemplate(java.lang.CharSequence,java.lang.CharSequence...)");
+        if (p1.length > 9) {
+            throw new IllegalArgumentException("max of 9 values are supported");
+        }
+        SpannableStringBuilder ssb = new SpannableStringBuilder(p0);
+        try {
+            int i = 0;
+            while (i < ssb.length()) {
+                if (ssb.charAt(i) == '^') {
+                    char next = ssb.charAt(i + 1);
+                    if (next == '^') {
+                        ssb.delete(i + 1, i + 2);
+                        ++i;
+                        continue;
+                    } else if (Character.isDigit(next)) {
+                        int which = Character.getNumericValue(next) - 1;
+                        if (which < 0) {
+                            throw new IllegalArgumentException(
+                                    "template requests value ^" + (which + 1));
+                        }
+                        if (which >= p1.length) {
+                            throw new IllegalArgumentException("template requests value ^"
+                                    + (which + 1) + "; only " + p1.length + " provided");
+                        }
+                        ssb.replace(i, i + 2, p1[which]);
+                        i += p1[which].length();
+                        continue;
+                    }
+                }
+                ++i;
+            }
+        } catch (IndexOutOfBoundsException ignore) {
+            // ^ is the last character in the string.
+        }
+        return ssb;
     }
     public static int getCapsMode(CharSequence cs, int off, int reqModes) {
         if (off < 0) {

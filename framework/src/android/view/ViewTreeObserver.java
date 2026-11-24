@@ -38,6 +38,7 @@ public final class ViewTreeObserver {
     private CopyOnWriteArrayList<OnPreDrawListener> mOnPreDrawListeners;
     private boolean mInDispatchOnDraw;
     private ArrayList<OnDrawListener> mOnDrawListeners;
+    private ArrayList<Runnable> mOnFrameCommitListeners;
     private boolean mAlive = true;
 
     ViewTreeObserver() {
@@ -59,6 +60,13 @@ public final class ViewTreeObserver {
                 mOnDrawListeners.addAll(observer.mOnDrawListeners);
             } else {
                 mOnDrawListeners = observer.mOnDrawListeners;
+            }
+        }
+        if (observer.mOnFrameCommitListeners != null) {
+            if (mOnFrameCommitListeners != null) {
+                mOnFrameCommitListeners.addAll(observer.captureFrameCommitCallbacks());
+            } else {
+                mOnFrameCommitListeners = observer.captureFrameCommitCallbacks();
             }
         }
         mOnTouchModeChangeListeners = merge(mOnTouchModeChangeListeners,
@@ -302,8 +310,20 @@ public final class ViewTreeObserver {
     public void addOnWindowVisibilityChangeListener(android.view.ViewTreeObserver.OnWindowVisibilityChangeListener p0) {
         throw new droiduin.NotImplemented("android.view.ViewTreeObserver#addOnWindowVisibilityChangeListener(android.view.ViewTreeObserver.OnWindowVisibilityChangeListener)");
     }
-    public void registerFrameCommitCallback(Runnable p0) {
-        throw new droiduin.NotImplemented("android.view.ViewTreeObserver#registerFrameCommitCallback(java.lang.Runnable)");
+    /** Runs {@code callback} once on the UI thread after the next frame is handed to the compositor. */
+    public void registerFrameCommitCallback(Runnable callback) {
+        checkIsAlive();
+        if (mOnFrameCommitListeners == null) {
+            mOnFrameCommitListeners = new ArrayList<>();
+        }
+        mOnFrameCommitListeners.add(callback);
+    }
+
+    /** Takes the frame commit callbacks registered so far (AOSP captureFrameCommitCallbacks). */
+    ArrayList<Runnable> captureFrameCommitCallbacks() {
+        ArrayList<Runnable> ret = mOnFrameCommitListeners;
+        mOnFrameCommitListeners = null;
+        return ret;
     }
     public void removeOnSystemGestureExclusionRectsChangedListener(java.util.function.Consumer<java.util.List<android.graphics.Rect>> p0) {
         throw new droiduin.NotImplemented("android.view.ViewTreeObserver#removeOnSystemGestureExclusionRectsChangedListener(java.util.function.Consumer)");
@@ -311,8 +331,12 @@ public final class ViewTreeObserver {
     public void removeOnWindowVisibilityChangeListener(android.view.ViewTreeObserver.OnWindowVisibilityChangeListener p0) {
         throw new droiduin.NotImplemented("android.view.ViewTreeObserver#removeOnWindowVisibilityChangeListener(android.view.ViewTreeObserver.OnWindowVisibilityChangeListener)");
     }
-    public boolean unregisterFrameCommitCallback(Runnable p0) {
-        throw new droiduin.NotImplemented("android.view.ViewTreeObserver#unregisterFrameCommitCallback(java.lang.Runnable)");
+    public boolean unregisterFrameCommitCallback(Runnable callback) {
+        checkIsAlive();
+        if (mOnFrameCommitListeners == null) {
+            return false;
+        }
+        return mOnFrameCommitListeners.remove(callback);
     }
 
     public static interface OnDrawListener {

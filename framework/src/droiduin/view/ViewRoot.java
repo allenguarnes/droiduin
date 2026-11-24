@@ -583,6 +583,15 @@ public final class ViewRoot implements ViewParent {
             }
             sink.end(canvas);
         }
+        final java.util.ArrayList<Runnable> commits =
+                ViewAccess.get().captureFrameCommitCallbacks(mAttachInfo.treeObserver);
+        if (commits != null) {
+            mAttachInfo.handler.postAtFrontOfQueue(() -> {
+                for (Runnable r : commits) {
+                    r.run();
+                }
+            });
+        }
         if (FrameStats.ENABLED) {
             FrameStats.record(mid - start);
             FrameStats.submit(System.nanoTime() - mid);

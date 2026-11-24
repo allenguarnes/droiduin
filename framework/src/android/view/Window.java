@@ -217,7 +217,7 @@ public abstract class Window {
         return mWindowAttributes;
     }
     public int getColorMode() {
-        throw new droiduin.NotImplemented("android.view.Window#getColorMode()");
+        return getAttributes().getColorMode();
     }
     public final android.view.Window getContainer() {
         throw new droiduin.NotImplemented("android.view.Window#getContainer()");
@@ -231,7 +231,7 @@ public abstract class Window {
         throw new droiduin.NotImplemented("android.view.Window#getDefaultFeatures(android.content.Context)");
     }
     public float getDesiredHdrHeadroom() {
-        throw new droiduin.NotImplemented("android.view.Window#getDesiredHdrHeadroom()");
+        return getAttributes().getDesiredHdrHeadroom();
     }
     public android.transition.Transition getEnterTransition() {
         return mTransitions[0];
@@ -322,7 +322,8 @@ public abstract class Window {
         return false;
     }
     public boolean isWideColorGamut() {
-        throw new droiduin.NotImplemented("android.view.Window#isWideColorGamut()");
+        return getColorMode() == android.content.pm.ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
+                && getContext().getResources().getConfiguration().isScreenWideColorGamut();
     }
     public final void makeActive() {
         throw new droiduin.NotImplemented("android.view.Window#makeActive()");
@@ -356,7 +357,7 @@ public abstract class Window {
         dispatchWindowAttributesChanged(mWindowAttributes);
     }
     public void setBackgroundBlurRadius(int p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setBackgroundBlurRadius(int)");
+        // As AOSP's base Window; cross-window blur is not supported, so the radius is ignored.
     }
     public abstract void setBackgroundDrawable(android.graphics.drawable.Drawable p0);
     public void setBackgroundDrawableResource(int p0) {
@@ -368,7 +369,9 @@ public abstract class Window {
         throw new droiduin.NotImplemented("android.view.Window#setClipToOutline(boolean)");
     }
     public void setColorMode(int p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setColorMode(int)");
+        final android.view.WindowManager.LayoutParams attrs = getAttributes();
+        attrs.setColorMode(p0);
+        dispatchWindowAttributesChanged(attrs);
     }
     public void setContainer(android.view.Window p0) {
         throw new droiduin.NotImplemented("android.view.Window#setContainer(android.view.Window)");
@@ -395,7 +398,9 @@ public abstract class Window {
         }
     }
     public void setDesiredHdrHeadroom(float p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setDesiredHdrHeadroom(float)");
+        final android.view.WindowManager.LayoutParams attrs = getAttributes();
+        attrs.setDesiredHdrHeadroom(p0);
+        dispatchWindowAttributesChanged(attrs);
     }
     public void setDimAmount(float p0) {
         mWindowAttributes.dimAmount = p0;

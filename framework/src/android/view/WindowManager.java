@@ -45,9 +45,13 @@ public interface WindowManager extends android.view.ViewManager {
     public static final String PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI = "android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI";
     public static final int SCREEN_RECORDING_STATE_NOT_VISIBLE = 0;
     public static final int SCREEN_RECORDING_STATE_VISIBLE = 1;
+    /** Called at once with the current (always false) state, as AOSP does on registration. */
     public default void addCrossWindowBlurEnabledListener(java.util.function.Consumer<java.lang.Boolean> p0) {
+        p0.accept(isCrossWindowBlurEnabled());
     }
     public default void addCrossWindowBlurEnabledListener(java.util.concurrent.Executor p0, java.util.function.Consumer<java.lang.Boolean> p1) {
+        boolean enabled = isCrossWindowBlurEnabled();
+        p0.execute(() -> p1.accept(enabled));
     }
     public default void addProposedRotationListener(java.util.concurrent.Executor p0, java.util.function.IntConsumer p1) {
     }
@@ -73,8 +77,9 @@ public interface WindowManager extends android.view.ViewManager {
         return new WindowMetrics(new android.graphics.Rect(0, 0, width, height),
                 new WindowInsets.Builder().build(), m.density);
     }
+    /** Windows are not blurred across: blur behind and background blur radii are ignored. */
     public default boolean isCrossWindowBlurEnabled() {
-        throw new droiduin.NotImplemented("android.view.WindowManager#isCrossWindowBlurEnabled()");
+        return false;
     }
     public default android.window.InputTransferToken registerBatchedSurfaceControlInputReceiver(android.window.InputTransferToken p0, android.view.SurfaceControl p1, android.view.Choreographer p2, android.view.SurfaceControlInputReceiver p3) {
         throw new droiduin.NotImplemented("android.view.WindowManager#registerBatchedSurfaceControlInputReceiver(android.window.InputTransferToken,android.view.SurfaceControl,android.view.Choreographer,android.view.SurfaceControlInputReceiver)");
@@ -269,6 +274,7 @@ public interface WindowManager extends android.view.ViewManager {
         private boolean mFitInsetsIgnoringVisibility;
         private int mBlurBehindRadius;
         private int mColorMode;
+        private float mDesiredHdrHeadroom;
 
         @Override
         public String toString() {
@@ -391,6 +397,7 @@ public interface WindowManager extends android.view.ViewManager {
             mFitInsetsIgnoringVisibility = p0.mFitInsetsIgnoringVisibility;
             mBlurBehindRadius = p0.mBlurBehindRadius;
             mColorMode = p0.mColorMode;
+            mDesiredHdrHeadroom = p0.mDesiredHdrHeadroom;
             surfaceInsets.set(p0.surfaceInsets);
             hasManualSurfaceInsets = p0.hasManualSurfaceInsets;
             preservePreviousSurfaceInsets = p0.preservePreviousSurfaceInsets;
@@ -429,7 +436,7 @@ public interface WindowManager extends android.view.ViewManager {
             return mColorMode;
         }
         public float getDesiredHdrHeadroom() {
-            throw new droiduin.NotImplemented("android.view.WindowManager.LayoutParams#getDesiredHdrHeadroom()");
+            return mDesiredHdrHeadroom;
         }
         public int getFitInsetsSides() {
             return mFitInsetsSides;
@@ -467,7 +474,15 @@ public interface WindowManager extends android.view.ViewManager {
             mColorMode = p0;
         }
         public void setDesiredHdrHeadroom(float p0) {
-            throw new droiduin.NotImplemented("android.view.WindowManager.LayoutParams#setDesiredHdrHeadroom(float)");
+            if (!Float.isFinite(p0)) {
+                throw new IllegalArgumentException("desiredHeadroom must be finite: " + p0);
+            }
+            if (p0 != 0 && (p0 < 1.0f || p0 > 10000.0f)) {
+                throw new IllegalArgumentException(
+                        "desiredHeadroom must be 0.0 or in the range [1.0, 10000.0f], received: "
+                                + p0);
+            }
+            mDesiredHdrHeadroom = p0;
         }
         public void setFitInsetsIgnoringVisibility(boolean p0) {
             mFitInsetsIgnoringVisibility = p0;

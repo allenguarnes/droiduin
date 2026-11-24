@@ -3723,6 +3723,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         public void dispatchOnScrollChanged(ViewTreeObserver observer) {
             observer.dispatchOnScrollChanged();
         }
+
+        @Override
+        public java.util.ArrayList<Runnable> captureFrameCommitCallbacks(
+                ViewTreeObserver observer) {
+            return observer.captureFrameCommitCallbacks();
+        }
     }
 
     public static interface OnAttachStateChangeListener {

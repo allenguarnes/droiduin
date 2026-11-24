@@ -1,6 +1,10 @@
 package android.speech;
 
-/** Speech recognition: no recognition service is installed, so none is available. */
+/**
+ * Speech recognition: no recognition service is installed, so none is available. As on an
+ * AOSP device without one, recognizers can be created, and starting one (or checking support)
+ * reports {@link #ERROR_CLIENT} to the listener on the main thread.
+ */
 public class SpeechRecognizer {
     public static final String CONFIDENCE_SCORES = "confidence_scores";
     public static final String DETECTED_LANGUAGE = "detected_language";
@@ -33,25 +37,52 @@ public class SpeechRecognizer {
     public static final String RESULTS_ALTERNATIVES = "results_alternatives";
     public static final String RESULTS_RECOGNITION = "results_recognition";
     public static final String TOP_LOCALE_ALTERNATIVES = "top_locale_alternatives";
+    private final android.os.Handler mHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private volatile android.speech.RecognitionListener mListener;
+
     SpeechRecognizer() {
     }
+
+    private static void checkIsCalledFromMainThread() {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            throw new RuntimeException(
+                    "SpeechRecognizer should be used only from the application's main thread");
+        }
+    }
+
+    /** AOSP connectToSystemService without a recognizer component: the listener gets ERROR_CLIENT. */
+    private void reportNoService() {
+        mHandler.post(() -> {
+            android.speech.RecognitionListener l = mListener;
+            if (l != null) {
+                l.onError(ERROR_CLIENT);
+            }
+        });
+    }
     public void cancel() {
-        throw new droiduin.NotImplemented("android.speech.SpeechRecognizer#cancel()");
+        checkIsCalledFromMainThread();
     }
     public void checkRecognitionSupport(android.content.Intent p0, java.util.concurrent.Executor p1, android.speech.RecognitionSupportCallback p2) {
-        throw new droiduin.NotImplemented("android.speech.SpeechRecognizer#checkRecognitionSupport(android.content.Intent,java.util.concurrent.Executor,android.speech.RecognitionSupportCallback)");
+        java.util.Objects.requireNonNull(p0, "intent must not be null");
+        java.util.Objects.requireNonNull(p2, "listener must not be null");
+        reportNoService();
     }
     public static android.speech.SpeechRecognizer createOnDeviceSpeechRecognizer(android.content.Context p0) {
-        throw new droiduin.NotImplemented("android.speech.SpeechRecognizer#createOnDeviceSpeechRecognizer(android.content.Context)");
+        throw new UnsupportedOperationException("On-device recognition is not available");
     }
     public static android.speech.SpeechRecognizer createSpeechRecognizer(android.content.Context p0) {
-        throw new droiduin.NotImplemented("android.speech.SpeechRecognizer#createSpeechRecognizer(android.content.Context)");
+        return createSpeechRecognizer(p0, null);
     }
     public static android.speech.SpeechRecognizer createSpeechRecognizer(android.content.Context p0, android.content.ComponentName p1) {
-        throw new droiduin.NotImplemented("android.speech.SpeechRecognizer#createSpeechRecognizer(android.content.Context,android.content.ComponentName)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("Context cannot be null");
+        }
+        checkIsCalledFromMainThread();
+        return new SpeechRecognizer();
     }
     public void destroy() {
-        throw new droiduin.NotImplemented("android.speech.SpeechRecognizer#destroy()");
+        mListener = null;
     }
     public static boolean isOnDeviceRecognitionAvailable(android.content.Context p0) {
         return false;
@@ -60,18 +91,25 @@ public class SpeechRecognizer {
         return false;
     }
     public void setRecognitionListener(android.speech.RecognitionListener p0) {
-        throw new droiduin.NotImplemented("android.speech.SpeechRecognizer#setRecognitionListener(android.speech.RecognitionListener)");
+        checkIsCalledFromMainThread();
+        mListener = p0;
     }
     public void startListening(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.speech.SpeechRecognizer#startListening(android.content.Intent)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("intent must not be null");
+        }
+        checkIsCalledFromMainThread();
+        reportNoService();
     }
     public void stopListening() {
-        throw new droiduin.NotImplemented("android.speech.SpeechRecognizer#stopListening()");
+        checkIsCalledFromMainThread();
     }
     public void triggerModelDownload(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.speech.SpeechRecognizer#triggerModelDownload(android.content.Intent)");
+        java.util.Objects.requireNonNull(p0, "intent must not be null");
+        reportNoService();
     }
     public void triggerModelDownload(android.content.Intent p0, java.util.concurrent.Executor p1, android.speech.ModelDownloadListener p2) {
-        throw new droiduin.NotImplemented("android.speech.SpeechRecognizer#triggerModelDownload(android.content.Intent,java.util.concurrent.Executor,android.speech.ModelDownloadListener)");
+        java.util.Objects.requireNonNull(p0, "intent must not be null");
+        reportNoService();
     }
 }
