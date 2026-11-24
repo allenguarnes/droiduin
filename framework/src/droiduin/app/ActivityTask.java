@@ -317,6 +317,9 @@ public final class ActivityTask {
                 int i = task.indexOf(activity);
                 if (i >= 0) {
                     task.mStack.get(i).mTranslucent = translucent;
+                    if (activity.getWindow() instanceof droiduin.view.PhoneWindow w) {
+                        w.setTranslucent(translucent);
+                    }
                     task.updateVisibility(null);
                 }
             }

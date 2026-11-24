@@ -110,6 +110,9 @@ public class SurfaceView extends View {
         super.onAttachedToWindow();
         mAttached = true;
         mRoot = mAttachInfo != null ? mAttachInfo.root : null;
+        if (mParent != null) {
+            mParent.requestTransparentRegion(this); // as AOSP: the window shows through
+        }
         ViewTreeObserver observer = getViewTreeObserver();
         observer.addOnPreDrawListener(mDrawListener);
         observer.addOnScrollChangedListener(mScrollListener);

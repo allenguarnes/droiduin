@@ -518,6 +518,7 @@ impl Backend for Vulkan {
         surface: &WlSurface,
         width: i32,
         height: i32,
+        clear: Color,
     ) -> io::Result<Option<&Canvas>> {
         if self.windows.len() <= window {
             self.windows.resize_with(window + 1, || None);
@@ -562,7 +563,7 @@ impl Backend for Vulkan {
         win.current = Some(i);
         let canvas = img.skia.canvas();
         // Swapchain images start undefined; the frame is a full redraw.
-        canvas.clear(Color::TRANSPARENT);
+        canvas.clear(clear);
         Ok(Some(canvas))
     }
 

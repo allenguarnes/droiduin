@@ -46,6 +46,9 @@ public abstract class Window {
     private android.view.WindowManager mWindowManager;
     private boolean mCloseOnTouchOutside;
     private boolean mSetCloseOnTouchOutside;
+    /** The app set a format ({@link #setFormat}); the default no longer applies. */
+    private boolean mHaveWindowFormat;
+    private int mDefaultWindowFormat = android.graphics.PixelFormat.OPAQUE;
 
     public Window(android.content.Context context) {
         mContext = context;
@@ -382,8 +385,13 @@ public abstract class Window {
     @Deprecated public void setDecorFitsSystemWindows(boolean decorFitsSystemWindows) {
         mDecorFitsSystemWindows = decorFitsSystemWindows;
     }
+    /** As AOSP: the format the window has unless the app sets one ({@link #setFormat}). */
     protected void setDefaultWindowFormat(int p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setDefaultWindowFormat(int)");
+        mDefaultWindowFormat = p0;
+        if (!mHaveWindowFormat) {
+            mWindowAttributes.format = p0;
+            dispatchWindowAttributesChanged(mWindowAttributes);
+        }
     }
     public void setDesiredHdrHeadroom(float p0) {
         throw new droiduin.NotImplemented("android.view.Window#setDesiredHdrHeadroom(float)");
@@ -408,13 +416,19 @@ public abstract class Window {
     public abstract void setFeatureDrawableUri(int p0, android.net.Uri p1);
     public abstract void setFeatureInt(int p0, int p1);
     /**
-     * Recorded in the attributes, as on Android. The surface's pixel format does not follow it:
-     * windows are always 32-bit with alpha, which covers every format an app asks for.
-     * {@code UNKNOWN} goes back to the default, opaque.
+     * Recorded in the attributes, as on Android; {@code UNKNOWN} goes back to the default
+     * ({@link #setDefaultWindowFormat}). An Activity window whose format has no alpha is
+     * opaque: black where nothing is drawn. Surfaces are 32-bit either way, which covers every
+     * format an app asks for.
      */
     public void setFormat(int p0) {
-        mWindowAttributes.format = p0 != android.graphics.PixelFormat.UNKNOWN ? p0
-                : android.graphics.PixelFormat.OPAQUE;
+        if (p0 != android.graphics.PixelFormat.UNKNOWN) {
+            mWindowAttributes.format = p0;
+            mHaveWindowFormat = true;
+        } else {
+            mWindowAttributes.format = mDefaultWindowFormat;
+            mHaveWindowFormat = false;
+        }
         dispatchWindowAttributesChanged(mWindowAttributes);
     }
     public void setFrameRateBoostOnTouchEnabled(boolean p0) {

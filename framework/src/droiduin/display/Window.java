@@ -39,6 +39,9 @@ import droiduin.view.ViewRoot;
  * on a background thread and posts back is in the picture. An app that finishes first is
  * snapshotted at its last frame.
  *
+ * <p>An opaque root ({@link FrameSink#setOpaque}) makes the toplevel opaque: its frames start
+ * from black and, without SurfaceView holes, its surface is its opaque region.
+ *
  * <p>Desktop integration: the toplevel's {@code app_id} is the app's desktop file id; its
  * title follows the attached Activity's title ({@link #titleChanged}, else its label), and
  * dialogs take their own title or the app label. The window opens at the size it last had
@@ -87,6 +90,9 @@ public final class Window extends Surface implements FrameSink {
     private boolean mCloseRequested;
     /** The compositor's last activation state, for roots swapped in later. */
     private boolean mFocused = true;
+    /** Opacity last told to the display ({@link #setOpaque}). */
+    private boolean mOpaque;
+    private boolean mHoles;
 
     private boolean mConfigured;
     private int mWidth;
@@ -478,6 +484,15 @@ public final class Window extends Surface implements FrameSink {
                 mLastBusyMs = now;
                 mHandler.postDelayed(mSettleSnapshot, SNAPSHOT_POLL_MS);
             }
+        }
+    }
+
+    @Override
+    public void setOpaque(boolean opaque, boolean holes) {
+        if (mId >= 0 && (opaque != mOpaque || holes != mHoles)) {
+            mOpaque = opaque;
+            mHoles = holes;
+            Bridge.setOpaque(mId, opaque, holes);
         }
     }
 

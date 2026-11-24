@@ -4,8 +4,10 @@
 //! soon as the compositor sends `wl_buffer.release`; a third buffer is added only when both are
 //! still held. Each buffer keeps a Skia `Surface` wrapping its mapped pixels, so steady-state
 //! frames allocate nothing. Format: `ARGB8888` (little-endian BGRA bytes, premultiplied);
-//! every frame starts from a transparent clear, as on the GPU backends, so windows that do not
-//! cover their surface (rounded popups) show what is behind them.
+//! every frame starts from the window's clear color, as on the GPU backends: transparent, so
+//! windows that do not cover their surface (rounded popups) show what is behind them, or
+//! opaque black for opaque windows (which also set an opaque region, so the format's alpha
+//! costs the compositor nothing).
 
 use std::io;
 
@@ -40,6 +42,7 @@ impl Backend for Raster {
         _: &WlSurface,
         width: i32,
         height: i32,
+        clear: Color,
     ) -> io::Result<Option<&Canvas>> {
         if self.windows.len() <= window {
             self.windows.resize_with(window + 1, || None);
@@ -48,7 +51,7 @@ impl Backend for Raster {
             Some(chain) => chain,
             slot => slot.insert(Swapchain::new(&self.shm)?),
         };
-        chain.acquire(width, height)
+        chain.acquire(width, height, clear)
     }
 
     fn present(
@@ -128,9 +131,9 @@ impl Swapchain {
         })
     }
 
-    /// Hands out a canvas over a free buffer of `width × height` px, or `None` if the
-    /// compositor holds every buffer. Resizing drops the old buffers.
-    fn acquire(&mut self, width: i32, height: i32) -> io::Result<Option<&Canvas>> {
+    /// Hands out a canvas over a free buffer of `width × height` px, cleared to `clear`, or
+    /// `None` if the compositor holds every buffer. Resizing drops the old buffers.
+    fn acquire(&mut self, width: i32, height: i32, clear: Color) -> io::Result<Option<&Canvas>> {
         let size = ISize::new(width, height);
         if size != self.size {
             self.slots.clear();
@@ -165,7 +168,7 @@ impl Swapchain {
         let canvas = self.slots[i].surface.canvas();
         // A reused buffer still holds an older frame: drawing over it would pile up every
         // translucent pixel (a rounded popup's shadowed corners turn black).
-        canvas.clear(Color::TRANSPARENT);
+        canvas.clear(clear);
         Ok(Some(canvas))
     }
 

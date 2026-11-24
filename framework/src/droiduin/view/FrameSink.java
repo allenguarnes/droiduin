@@ -29,4 +29,13 @@ public interface FrameSink {
      */
     default void keepScreenOn(boolean on) {
     }
+
+    /**
+     * Whether frames are opaque: {@code opaque} frames start from opaque black instead of
+     * transparent. {@code holes}: a SurfaceView below the window shows through a transparent
+     * hole in it, so what is behind the window is still drawn. Told before every frame;
+     * Activity windows only.
+     */
+    default void setOpaque(boolean opaque, boolean holes) {
+    }
 }
