@@ -137,6 +137,8 @@ impl AotCache {
             vec![
                 "-XX:AOTMode=record".to_owned(),
                 format!("-XX:AOTConfiguration={}", config.display()),
+                // Recording warns about every class it skips, into the app's log.
+                "-Xlog:aot=error".to_owned(),
             ],
             "recording the AOT cache".to_owned(),
         ))
