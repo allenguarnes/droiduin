@@ -17,6 +17,9 @@ final class NativeCodec {
     /** {@code [short, mime, ...]} of the installed FFmpeg's decoders; empty without FFmpeg. */
     static native String[] nCodecs();
 
+    /** Whether the AAC decoder takes xHE-AAC (the system's FDK AAC decoder is there). */
+    static native boolean nXheAac();
+
     /** A decoder; throws IllegalArgumentException. */
     static native long nCreate(String mime, int rate, int channels, boolean floatPcm,
             byte[][] csd);
@@ -34,6 +37,12 @@ final class NativeCodec {
     static native void nFree(long codec);
     /** An I420 frame to ARGB pixels. */
     static native void nToArgb(java.nio.ByteBuffer i420, int width, int height, int[] argb);
+    /**
+     * Draws an I420 frame into native surface {@code surface} (a reference the caller holds):
+     * a SurfaceTexture's at the frame's size, others stretched to their buffer size. Whether
+     * it was stored or shown.
+     */
+    static native boolean nRender(java.nio.ByteBuffer i420, int width, int height, long surface);
 
     /** Opens a {@code NativeAudio.nMedia} handle (consumed); throws IOException. */
     static native long nExtractorOpen(long media) throws java.io.IOException;

@@ -34,11 +34,11 @@ public final class MediaCodec {
     // pump(): on the calling thread in synchronous mode, on a per-codec "MediaCodec" thread in
     // asynchronous mode, whose events go to the callback's Handler. Input buffers are direct
     // ByteBuffers fed to FFmpeg as-is; each output (PCM or I420 for decoders, packets for
-    // encoders) is written straight into a direct output buffer. A decoder's Surface output
-    // gets a CPU copy of each rendered frame drawn through Surface.lockCanvas. An encoder's
-    // input Surface is a SurfaceTexture's: every frame produced into it (EGL swap, Canvas post,
-    // camera frame) reaches onInputFrame synchronously on the producing thread, which encodes
-    // it at its eglPresentationTimeANDROID time.
+    // encoders) is written straight into a direct output buffer. A decoder renders to its
+    // Surface by converting each frame to BGRA straight into the native surface's buffer. An
+    // encoder's input Surface is a SurfaceTexture's: every frame produced into it (EGL swap,
+    // Canvas post, camera frame) reaches onInputFrame synchronously on the producing thread,
+    // which encodes it at its eglPresentationTimeANDROID time.
     private static final int UNINITIALIZED = 0;
     private static final int CONFIGURED = 1;
     private static final int EXECUTING = 2;
@@ -117,10 +117,6 @@ public final class MediaCodec {
             }
         }
     };
-
-    private int[] mArgb;
-    private android.graphics.Bitmap mFrame;
-    private final android.graphics.Rect mDst = new android.graphics.Rect();
 
     /** Frees the native codec once its MediaCodec is unreachable or released. */
     private static final class NativeRef implements Runnable {
@@ -1017,27 +1013,25 @@ public final class MediaCodec {
         releaseOutputBuffer(index, true);
     }
 
-    /** Draws an I420 frame scaled to the Surface (stage 1: a CPU copy). */
+    /**
+     * Draws an I420 frame into the Surface's native surface in one native pass (YUV to BGRA
+     * straight into its buffer): a SurfaceTexture gets it at the video's size, as Android's
+     * codecs size their buffers, and its consumer scales; a SurfaceView's buffer gets it
+     * stretched.
+     */
     private void render(java.nio.ByteBuffer frame) {
-        android.view.Surface s = mSurface;
         int w = mWidth;
         int h = mHeight;
-        if (!s.isValid() || w <= 0 || h <= 0) {
+        long handle = w > 0 && h > 0 ? mSurface.retainNative() : 0;
+        if (handle == 0) {
             return;
         }
-        if (mArgb == null || mArgb.length != w * h) {
-            mArgb = new int[w * h];
-            mFrame = android.graphics.Bitmap.createBitmap(w, h,
-                    android.graphics.Bitmap.Config.ARGB_8888);
-        }
-        NativeCodec.nToArgb(frame, w, h, mArgb);
-        mFrame.setPixels(mArgb, 0, w, 0, 0, w, h);
-        android.graphics.Canvas c = s.lockCanvas(null);
         try {
-            mDst.set(0, 0, c.getWidth(), c.getHeight());
-            c.drawBitmap(mFrame, null, mDst, null);
+            if (NativeCodec.nRender(frame, w, h, handle)) {
+                android.graphics.SurfaceTexture.onNativeFrame(handle);
+            }
         } finally {
-            s.unlockCanvasAndPost(c);
+            droiduin.display.Subsurface.release(handle);
         }
     }
 
@@ -1151,8 +1145,13 @@ public final class MediaCodec {
     }
     public void stop() {
         synchronized (mLock) {
-            if (mState == RELEASED || mState == UNINITIALIZED) {
+            if (mState == RELEASED) {
                 throw new IllegalStateException("stop in state " + mState);
+            }
+            if (mState == UNINITIALIZED) {
+                // Already stopped (created or reset): AOSP's native codec is in its
+                // "initialized" state, the target of stop, and returns OK.
+                return;
             }
             teardown();
             mState = UNINITIALIZED;

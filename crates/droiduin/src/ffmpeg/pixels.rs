@@ -4,7 +4,7 @@
 //! described by [`Planes`] so one routine serves planar (yuv420p) and semi-planar (nv12)
 //! frames.
 //!
-//! RGB to YUV uses BT.601 limited range, the matrix the decoders' `i420_to_argb` inverts.
+//! RGB to YUV uses BT.601 limited range, the matrix the decoders' `i420_to_bgra` inverts.
 
 /// One plane of a 4:2:0 picture: `step` bytes between samples of a row, `stride` between rows.
 #[derive(Clone, Copy)]

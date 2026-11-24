@@ -65,6 +65,11 @@ public class MainActivity extends Activity {
         for (String asset : new String[] {"sine.m4a", "sine.aac", "sine.opus.ogg"}) {
             audio(asset);
         }
+        try {
+            xhe();
+        } catch (RuntimeException e) {
+            Log.d(TAG, "xhe failed: " + e);
+        }
         seek();
         video();
         async();
@@ -73,6 +78,7 @@ public class MainActivity extends Activity {
         thumbnails();
         new Encoding(this).run();
         perf();
+        surfacePerf();
     }
 
     private void list() {
@@ -231,6 +237,92 @@ public class MainActivity extends Activity {
         if (!pcm.sine(rate)) {
             Log.d(TAG, asset + " frames=" + pcm.frames + " rms=" + pcm.rms());
         }
+    }
+
+    /**
+     * xHE-AAC (USAC) speech.xhe as ExoPlayer feeds it (csd-0 = the AudioSpecificConfig, one
+     * access unit per buffer), stopped once before configure the way Instagram's codec
+     * preallocator does: every access unit comes out as a 2048-sample frame, audible (FDK
+     * decodes the speech-mode frames FFmpeg can't; without FDK those are silence), and the
+     * decoder lists xHE-AAC only when FDK is there.
+     */
+    private void xhe() throws Exception {
+        byte[] file;
+        try (java.io.InputStream in = getAssets().open("speech.xhe")) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            for (int n; (n = in.read(buf)) > 0; ) {
+                out.write(buf, 0, n);
+            }
+            file = out.toByteArray();
+        }
+        ByteBuffer src = ByteBuffer.wrap(file);
+        src.position(4);
+        byte[] asc = new byte[src.getShort() & 0xffff];
+        src.get(asc);
+        MediaFormat f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 44100, 1);
+        f.setString(MediaFormat.KEY_CODECS_STRING, "mp4a.40.42");
+        f.setByteBuffer("csd-0", ByteBuffer.wrap(asc));
+        MediaCodec c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+        boolean xheListed = false;
+        for (MediaCodecInfo.CodecProfileLevel pl : c.getCodecInfo()
+                .getCapabilitiesForType(MediaFormat.MIMETYPE_AUDIO_AAC).profileLevels) {
+            xheListed |= pl.profile == MediaCodecInfo.CodecProfileLevel.AACObjectXHE;
+        }
+        String stopped = "ok";
+        try {
+            c.stop();
+        } catch (IllegalStateException e) {
+            stopped = "ISE";
+        }
+        c.configure(f, null, null, 0);
+        c.start();
+        Pcm pcm = new Pcm();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        int units = 0;
+        int outFrames = 0;
+        boolean inEos = false;
+        long pts = 0;
+        while (!pcm.eos) {
+            if (!inEos) {
+                int i = c.dequeueInputBuffer(TIMEOUT_US);
+                if (i >= 0) {
+                    if (src.remaining() >= 2) {
+                        int n = src.getShort() & 0xffff;
+                        ByteBuffer b = c.getInputBuffer(i);
+                        b.put(file, src.position(), n);
+                        src.position(src.position() + n);
+                        c.queueInputBuffer(i, 0, n, pts, 0);
+                        pts += 2048 * 1_000_000L / 44100;
+                        units++;
+                    } else {
+                        c.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                        inEos = true;
+                    }
+                }
+            }
+            int o = c.dequeueOutputBuffer(info, TIMEOUT_US);
+            if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                MediaFormat out = c.getOutputFormat();
+                pcm.rate = out.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                pcm.channels = out.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                pcm.formats++;
+            } else if (o >= 0) {
+                if (info.size > 0) {
+                    pcm.add(c.getOutputBuffer(o), info);
+                    outFrames++;
+                }
+                pcm.eos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                c.releaseOutputBuffer(o, false);
+            }
+        }
+        c.stop();
+        c.release();
+        Log.d(TAG, "xhe listed=" + xheListed + " stopBeforeConfigure=" + stopped + " units="
+                + units + " frames=" + outFrames + " samples=" + (pcm.frames == 2048L * units)
+                + " rate=" + pcm.rate + " ch=" + pcm.channels + " formats=" + pcm.formats
+                + " audible=" + (pcm.rms() > 0.05) + " eos=" + pcm.eos);
+        Log.d("CodecPerf", "xhe rms=" + String.format(java.util.Locale.ROOT, "%.3f", pcm.rms()));
     }
 
     private void seek() throws Exception {
@@ -505,6 +597,76 @@ public class MainActivity extends Activity {
                 + "," + exif.getAttribute(android.media.ExifInterface.TAG_MAKE) + " image40="
                 + (Math.max(thumb.getWidth(), thumb.getHeight()) == 40) + " extract=" + center.getWidth()
                 + "x" + center.getHeight());
+    }
+
+    /**
+     * Decode to a Surface, as ExoPlayer plays video into a TextureView's SurfaceTexture: per
+     * fixture (H.264, HEVC, VP9, AV1 at 720x1280 and 1080x1920, generated by codec.sh), µs per
+     * frame decoding only, then decoding and rendering each frame (releaseOutputBuffer with
+     * render) into a SurfaceTexture of the video's size, and the frames that reached it.
+     */
+    private void surfacePerf() throws Exception {
+        for (String asset : getAssets().list("")) {
+            if (!asset.startsWith("surf-")) {
+                continue;
+            }
+            long decode = decodeTo(asset, false);
+            long render = decodeTo(asset, true);
+            Log.d("CodecPerf", "surface " + asset + " " + (decode & 0xffff) + " frames: decode "
+                    + (decode >> 16) + " us/frame, decode+render " + (render >> 16)
+                    + " us/frame (render " + ((render >> 16) - (decode >> 16))
+                    + "), shown " + mShown.get());
+        }
+    }
+
+    private final AtomicInteger mShown = new AtomicInteger();
+
+    /** Decodes {@code asset}'s video, rendering to a SurfaceTexture if {@code render}: µs per frame << 16 | frames. */
+    private long decodeTo(String asset, boolean render) throws Exception {
+        MediaExtractor ex = extractor(asset);
+        int t = track(ex, "video/");
+        MediaFormat f = ex.getTrackFormat(t);
+        ex.selectTrack(t);
+        SurfaceTexture st = null;
+        Surface surface = null;
+        mShown.set(0);
+        if (render) {
+            st = new SurfaceTexture(false);
+            st.setDefaultBufferSize(f.getInteger(MediaFormat.KEY_WIDTH),
+                    f.getInteger(MediaFormat.KEY_HEIGHT));
+            st.setOnFrameAvailableListener(s -> mShown.incrementAndGet(), null);
+            surface = new Surface(st);
+        }
+        MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+        c.configure(f, surface, null, 0);
+        c.start();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        boolean inEos = false;
+        boolean outEos = false;
+        int frames = 0;
+        long start = System.nanoTime();
+        while (!outEos) {
+            if (!inEos) {
+                int i = c.dequeueInputBuffer(TIMEOUT_US);
+                if (i >= 0) {
+                    inEos = !feed(c, ex, i);
+                }
+            }
+            int o = c.dequeueOutputBuffer(info, TIMEOUT_US);
+            if (o >= 0) {
+                frames += info.size > 0 ? 1 : 0;
+                outEos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                c.releaseOutputBuffer(o, render && info.size > 0);
+            }
+        }
+        long us = (System.nanoTime() - start) / 1000;
+        c.release();
+        ex.release();
+        if (surface != null) {
+            surface.release();
+            st.release();
+        }
+        return us / Math.max(1, frames) << 16 | frames;
     }
 
     /** µs per decoded frame over the perf fixtures, decode only (no rendering). */

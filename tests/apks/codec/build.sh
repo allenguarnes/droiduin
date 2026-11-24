@@ -14,7 +14,7 @@ out=build
 
 rm -rf "$out" && mkdir -p "$out/classes"
 "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml -A "$assets" \
-    -0 m4a -0 aac -0 ogg -0 mp4 \
+    -0 m4a -0 aac -0 ogg -0 mp4 -0 webm \
     --min-sdk-version 23 --target-sdk-version 35 --version-code 1 --version-name 1.0 \
     -o "$out/codec.apk"
 javac --release 8 -Xlint:-options -cp "$jar" -d "$out/classes" $(find src -name '*.java')

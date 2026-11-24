@@ -5,12 +5,17 @@
 //! The codec opens at the first data buffer, so csd that arrives as `BUFFER_FLAG_CODEC_CONFIG`
 //! input still becomes extradata. One `AVPacket` and one `AVFrame` are reused for the whole
 //! life of the decoder.
+//!
+//! xHE-AAC (AAC object type 42) goes to the system FDK decoder when there is one (`fdk.rs`):
+//! FFmpeg's lacks USAC's speech mode. Without FDK, an audio packet FFmpeg doesn't implement
+//! (`AVERROR_PATCHWELCOME`) becomes a frame of silence, warned about once, so playback keeps
+//! its clock (players time video by the audio position) instead of failing.
 
 use std::ffi::{CStr, c_int};
 
 use super::{
     api::{self, Api, ChannelLayout, Ptr},
-    csd,
+    csd, fdk,
     layout::{self, frame, packet},
 };
 
@@ -135,6 +140,17 @@ pub(crate) enum Received {
     End,
 }
 
+/// The frame [`Decoder::receive`] announced, until [`Decoder::copy`] or
+/// [`Decoder::release`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    None,
+    /// FFmpeg's decoded frame.
+    Frame,
+    /// Silence for a packet FFmpeg couldn't decode, at this pts.
+    Silence(i64),
+}
+
 /// `BUFFER_FLAG_CODEC_CONFIG` / `BUFFER_FLAG_END_OF_STREAM`.
 pub(crate) const FLAG_CONFIG: i32 = 2;
 pub(crate) const FLAG_EOS: i32 = 4;
@@ -155,7 +171,15 @@ pub(crate) struct Decoder {
     csd: Vec<Vec<u8>>,
     pkt: Ptr,
     frame: Ptr,
-    held: bool,
+    held: Held,
+    /// A packet FFmpeg doesn't implement, to come out as silence: its pts.
+    silence: Option<i64>,
+    /// Samples per channel of the last audio frame, the length of a silent one.
+    audio_samples: usize,
+    /// The xHE-AAC decoder, instead of FFmpeg's, for AAC object type 42.
+    fdk: Option<fdk::Decoder>,
+    /// Silence was warned about.
+    warned: bool,
     /// An end-of-stream flush packet is still to be sent.
     eos_pending: bool,
     format: Format,
@@ -229,7 +253,7 @@ impl Decoder {
 
     /// The output format of the frames seen so far.
     pub(crate) fn format(&self) -> Format {
-        self.format
+        self.fdk.as_ref().map_or(self.format, fdk::Decoder::format)
     }
 
     fn with(
@@ -255,7 +279,11 @@ impl Decoder {
             csd,
             pkt,
             frame,
-            held: false,
+            held: Held::None,
+            silence: None,
+            audio_samples: 0,
+            fdk: None,
+            warned: false,
             eos_pending: false,
             format: Format::None,
             live: false,
@@ -266,7 +294,45 @@ impl Decoder {
         Ok(decoder)
     }
 
+    /// The codec is open (FFmpeg's or FDK).
+    fn is_open(&self) -> bool {
+        !self.ctx.is_null() || self.fdk.is_some()
+    }
+
+    /// The AudioSpecificConfig of an AAC decoder: the stream's extradata or csd-0.
+    fn aac_config(&self) -> Option<&[u8]> {
+        if self.name != "aac" {
+            return None;
+        }
+        if self.stream.is_null() {
+            return self.csd.first().map(Vec::as_slice);
+        }
+        // SAFETY: our parameters; extradata is `size` bytes when non-null.
+        unsafe {
+            let data: *const u8 = layout::get(self.stream, layout::par::EXTRADATA);
+            let size: c_int = layout::get(self.stream, layout::par::EXTRADATA_SIZE);
+            (!data.is_null() && size > 0).then(|| std::slice::from_raw_parts(data, size as usize))
+        }
+    }
+
     fn open(&mut self) -> Result<(), String> {
+        let asc = self.aac_config();
+        if let Some(asc) = asc
+            && csd::aac_object_type(asc) == Some(42)
+            && let Some(fdk) = fdk::Decoder::new(asc, self.params.float)
+        {
+            self.fdk = Some(fdk?);
+            return Ok(());
+        }
+        self.open_ffmpeg()
+    }
+
+    fn open_ffmpeg(&mut self) -> Result<(), String> {
+        // Silence lasts a USAC frame until FFmpeg has decoded one.
+        self.audio_samples = self
+            .aac_config()
+            .and_then(csd::usac_frame_length)
+            .unwrap_or(1024);
         let api = self.api;
         let video = self.video;
         // SAFETY: fresh FFmpeg objects; extradata is av_malloc'd with zeroed padding and owned
@@ -345,7 +411,7 @@ impl Decoder {
     /// again.
     pub(crate) fn queue(&mut self, data: &[u8], pts_us: i64, flags: i32) -> Result<bool, String> {
         if flags & FLAG_CONFIG != 0 {
-            if self.ctx.is_null() {
+            if !self.is_open() {
                 self.csd.push(data.to_vec());
                 return Ok(true);
             }
@@ -354,13 +420,19 @@ impl Decoder {
                 return Ok(true);
             }
         }
-        if self.ctx.is_null() {
+        if !self.is_open() {
             if data.is_empty() && flags & FLAG_EOS != 0 {
                 // Ended before any data: nothing to decode.
                 self.eos_pending = true;
                 return Ok(true);
             }
             self.open()?;
+        }
+        if let Some(fdk) = &mut self.fdk {
+            return fdk.queue(data, pts_us, flags & FLAG_EOS != 0);
+        }
+        if self.silence.is_some() {
+            return Ok(false);
         }
         if !data.is_empty() {
             let api = self.api;
@@ -379,8 +451,18 @@ impl Decoder {
             if ret == api::EAGAIN {
                 return Ok(false);
             }
-            // A damaged packet is dropped, as Android's software decoders do.
-            if ret < 0 && ret != api::EOF && ret != api::INVALIDDATA {
+            if ret == api::PATCHWELCOME && !self.video {
+                if !self.warned {
+                    self.warned = true;
+                    eprintln!(
+                        "W/droiduin: {}: the stream uses a feature this FFmpeg lacks; \
+                         decoding those frames as silence",
+                        self.name
+                    );
+                }
+                self.silence = Some(pts_us);
+            } else if ret < 0 && ret != api::EOF && ret != api::INVALIDDATA {
+                // A damaged packet is dropped, as Android's software decoders do.
                 self.check(ret)?;
             }
         }
@@ -403,7 +485,10 @@ impl Decoder {
 
     /// The next output event.
     pub(crate) fn receive(&mut self) -> Result<Received, String> {
-        if self.held {
+        if let Some(fdk) = &mut self.fdk {
+            return Ok(fdk.receive());
+        }
+        if self.held != Held::None {
             return Ok(Received::Frame {
                 pts_us: self.pts(),
                 size: self.frame_size(),
@@ -429,16 +514,23 @@ impl Decoder {
             }
             break;
         }
-        match ret {
+        // Frames from earlier packets come out before a silent one.
+        let held = match ret {
+            api::EAGAIN | api::EOF if self.silence.is_some() => {
+                Held::Silence(self.silence.take().unwrap_or(0))
+            }
             api::EAGAIN => return Ok(Received::Again),
             api::EOF => return Ok(Received::End),
-            r if r < 0 => {
-                self.check(r)?;
-            }
-            _ => {}
-        }
-        self.held = true;
+            r if r < 0 => return Err(format!("{}: {}", self.name, self.api.error(r))),
+            _ => Held::Frame,
+        };
+        self.held = held;
         let format = self.frame_format();
+        if held == Held::Frame && !self.video {
+            // SAFETY: a live audio frame.
+            let n: c_int = unsafe { layout::get(self.frame, frame::NB_SAMPLES) };
+            self.audio_samples = n.max(0) as usize;
+        }
         if format != self.format {
             self.format = format;
             return Ok(Received::Format(format));
@@ -450,6 +542,9 @@ impl Decoder {
     }
 
     fn pts(&self) -> i64 {
+        if let Held::Silence(pts) = self.held {
+            return pts;
+        }
         // SAFETY: a live frame.
         let pts: i64 = unsafe { layout::get(self.frame, frame::PTS) };
         if pts == api::NOPTS { 0 } else { pts }
@@ -482,9 +577,10 @@ impl Decoder {
     fn frame_size(&self) -> usize {
         match self.format {
             Format::Audio { channels, .. } => {
-                // SAFETY: a live frame.
-                let n: c_int = unsafe { layout::get(self.frame, frame::NB_SAMPLES) };
-                n.max(0) as usize * channels.max(0) as usize * if self.params.float { 4 } else { 2 }
+                // The last frame's length is the silent one's (set when a frame is held).
+                self.audio_samples
+                    * channels.max(0) as usize
+                    * if self.params.float { 4 } else { 2 }
             }
             Format::Video { width, height } => i420_size(width as usize, height as usize),
             Format::None => 0,
@@ -494,7 +590,10 @@ impl Decoder {
     /// Writes the held frame into `dst` (at least its size) and releases it; returns the bytes
     /// written, or an error for a sample/pixel format we don't convert.
     pub(crate) fn copy(&mut self, dst: &mut [u8]) -> Result<usize, String> {
-        if !self.held {
+        if let Some(fdk) = &mut self.fdk {
+            return fdk.copy(dst);
+        }
+        if self.held == Held::None {
             return Ok(0);
         }
         let size = self.frame_size();
@@ -502,6 +601,10 @@ impl Decoder {
             Err(format!("output buffer too small ({} < {size})", dst.len()))
         } else {
             match self.format {
+                Format::Audio { .. } if self.held != Held::Frame => {
+                    dst[..size].fill(0);
+                    Ok(())
+                }
                 Format::Audio { channels, .. } => {
                     self.copy_pcm(&mut dst[..size], channels as usize)
                 }
@@ -517,11 +620,14 @@ impl Decoder {
 
     /// Drops the held frame.
     pub(crate) fn release(&mut self) {
-        if self.held {
+        if let Some(fdk) = &mut self.fdk {
+            fdk.release();
+        }
+        if self.held == Held::Frame {
             // SAFETY: our frame.
             unsafe { (self.api.av_frame_unref)(self.frame) };
-            self.held = false;
         }
+        self.held = Held::None;
     }
 
     fn copy_pcm(&self, dst: &mut [u8], channels: usize) -> Result<(), String> {
@@ -632,7 +738,11 @@ impl Decoder {
     /// Drops queued input and output (MediaCodec.flush); the codec stays configured.
     pub(crate) fn flush(&mut self) {
         self.release();
+        self.silence = None;
         self.eos_pending = false;
+        if let Some(fdk) = &mut self.fdk {
+            fdk.flush();
+        }
         if !self.ctx.is_null() {
             // SAFETY: an open context.
             unsafe { (self.api.avcodec_flush_buffers)(self.ctx) };
@@ -693,25 +803,80 @@ pub(crate) fn i420_size(w: usize, h: usize) -> usize {
     w * h + 2 * (w.div_ceil(2) * h.div_ceil(2))
 }
 
-/// I420 (BT.601, limited range) to `0xAARRGGBB` pixels, for drawing frames to a Surface.
-pub(crate) fn i420_to_argb(src: &[u8], w: usize, h: usize, dst: &mut [i32]) {
+/// An I420 frame (`w` x `h`, rows of `w` bytes) to opaque BGRA rows of `dw` x `dh` (`dw * 4`
+/// bytes each) in `dst`, for drawing frames to a Surface: stretched to that size with the
+/// nearest pixel when it differs. BT.601, limited range. Bands of rows go to worker threads
+/// for large frames (a 1080x1920 frame is ~8 MB of output).
+pub(crate) fn i420_to_bgra(src: &[u8], w: usize, h: usize, dst: &mut [u8], dw: usize, dh: usize) {
+    if w == 0 || h == 0 || dw == 0 || dh == 0 || src.len() < i420_size(w, h) {
+        return;
+    }
+    let dst = &mut dst[..dw * dh * 4];
+    let threads = if dw * dh >= 512 * 512 {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
+    } else {
+        1
+    };
+    let band = dh.div_ceil(threads);
+    if threads == 1 {
+        bgra_rows(src, (w, h), dst, (dw, dh), 0);
+        return;
+    }
+    std::thread::scope(|scope| {
+        for (i, rows) in dst.chunks_mut(band * dw * 4).enumerate() {
+            scope.spawn(move || bgra_rows(src, (w, h), rows, (dw, dh), i * band));
+        }
+    });
+}
+
+/// Rows `first..` of [`i420_to_bgra`]'s output, as many as `out` holds.
+fn bgra_rows(
+    src: &[u8],
+    (w, h): (usize, usize),
+    out: &mut [u8],
+    (dw, dh): (usize, usize),
+    first: usize,
+) {
     let cw = w.div_ceil(2);
     let (y, uv) = src.split_at(w * h);
     let (u, v) = uv.split_at(cw * h.div_ceil(2));
-    for r in 0..h {
-        for col in 0..w {
-            let c = (r / 2) * cw + col / 2;
-            let yy = (i32::from(y[r * w + col]) - 16) * 298;
-            let (uu, vv) = (i32::from(u[c]) - 128, i32::from(v[c]) - 128);
-            let px = |x: i32| ((x + 128) >> 8).clamp(0, 255);
-            let (rr, gg, bb) = (
-                px(yy + 409 * vv),
-                px(yy - 100 * uu - 208 * vv),
-                px(yy + 516 * uu),
-            );
-            dst[r * w + col] = (0xff << 24) | (rr << 16) | (gg << 8) | bb;
+    let same = (w, h) == (dw, dh);
+    // 16.16 fixed-point source steps per output pixel.
+    let (sx, sy) = ((w << 16) / dw, (h << 16) / dh);
+    for (i, row) in out.chunks_exact_mut(dw * 4).enumerate() {
+        let r = first + i;
+        let sr = if same { r } else { (r * sy) >> 16 };
+        let (yr, ur, vr) = (
+            &y[sr * w..][..w],
+            &u[(sr / 2) * cw..][..cw],
+            &v[(sr / 2) * cw..][..cw],
+        );
+        let px = row.as_chunks_mut::<4>().0;
+        if same {
+            // Two pixels per chroma sample.
+            for (x, pair) in px.chunks_mut(2).enumerate() {
+                let (d, e) = (i32::from(ur[x]) - 128, i32::from(vr[x]) - 128);
+                let (bu, guv, rv) = (516 * d, -100 * d - 208 * e, 409 * e);
+                for (k, p) in pair.iter_mut().enumerate() {
+                    *p = bgra(yr[2 * x + k], bu, guv, rv);
+                }
+            }
+        } else {
+            for (x, p) in px.iter_mut().enumerate() {
+                let s = (x * sx) >> 16;
+                let (d, e) = (i32::from(ur[s / 2]) - 128, i32::from(vr[s / 2]) - 128);
+                *p = bgra(yr[s], 516 * d, -100 * d - 208 * e, 409 * e);
+            }
         }
     }
+}
+
+/// One BT.601 limited-range pixel as BGRA bytes, from luma and the chroma terms.
+#[inline(always)]
+fn bgra(y: u8, bu: i32, guv: i32, rv: i32) -> [u8; 4] {
+    let c = (i32::from(y) - 16) * 298 + 128;
+    let px = |x: i32| (x >> 8).clamp(0, 255) as u8;
+    [px(c + bu), px(c + guv), px(c + rv), 255]
 }
 
 #[cfg(test)]
@@ -745,9 +910,112 @@ mod tests {
         assert_eq!(i420_size(1280, 720), 1280 * 720 * 3 / 2);
         assert_eq!(i420_size(3, 3), 9 + 2 * 4);
         // 2x2 white then black luma; neutral chroma.
-        let mut out = [0; 4];
-        i420_to_argb(&[235, 235, 16, 16, 128, 128], 2, 2, &mut out);
-        assert_eq!(out, [-1, -1, 0xff00_0000u32 as i32, 0xff00_0000u32 as i32]);
+        let src = [235, 235, 16, 16, 128, 128];
+        let mut out = [0; 16];
+        i420_to_bgra(&src, 2, 2, &mut out, 2, 2);
+        let white = [255u8; 4];
+        let black = [0, 0, 0, 255];
+        assert_eq!(out, [white, white, black, black].concat()[..]);
+        // Stretched to 4x1: the top row; to 1x2: the left column.
+        let mut wide = [0; 16];
+        i420_to_bgra(&src, 2, 2, &mut wide, 4, 1);
+        assert_eq!(wide, [white; 4].concat()[..]);
+        let mut tall = [0; 8];
+        i420_to_bgra(&src, 2, 2, &mut tall, 1, 2);
+        assert_eq!(tall, [white, black].concat()[..]);
+        // Solid red (BT.601 81/90/240), odd size, in bands across threads.
+        let (w, h) = (721, 1281);
+        let mut red = vec![81; w * h];
+        red.resize(i420_size(w, h) - w.div_ceil(2) * h.div_ceil(2), 90);
+        red.resize(i420_size(w, h), 240);
+        let mut out = vec![0; w * h * 4];
+        i420_to_bgra(&red, w, h, &mut out, w, h);
+        assert!(
+            out.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[2] > 250 && p[1] < 5 && p[0] < 5)
+        );
+    }
+
+    /// Decodes tests/apks/codec/speech.xhe (see gen-xhe.sh) access unit by access unit:
+    /// (frames, samples per channel, RMS, all-zero frames).
+    fn decode_xhe(d: &mut Decoder) -> (usize, usize, f64, usize) {
+        let file = include_bytes!("../../../../tests/apks/codec/speech.xhe");
+        let asc_len = usize::from(u16::from_be_bytes([file[4], file[5]]));
+        let mut at = 6 + asc_len;
+        let (mut frames, mut samples, mut sum, mut zero) = (0, 0, 0.0, 0);
+        let mut out = vec![0u8; 1 << 16];
+        let mut pending: Option<&[u8]> = None;
+        let mut eos = false;
+        loop {
+            if pending.is_none() && at + 2 <= file.len() {
+                let n = usize::from(u16::from_be_bytes([file[at], file[at + 1]]));
+                pending = Some(&file[at + 2..at + 2 + n]);
+                at += 2 + n;
+            }
+            match pending {
+                Some(au) => {
+                    if d.queue(au, 0, 0).unwrap() {
+                        pending = None;
+                    }
+                }
+                None if !eos => {
+                    d.queue(&[], 0, FLAG_EOS).unwrap();
+                    eos = true;
+                }
+                None => {}
+            }
+            loop {
+                match d.receive().unwrap() {
+                    Received::Format(_) => {}
+                    Received::Frame { .. } => {
+                        let n = d.copy(&mut out).unwrap();
+                        let pcm: Vec<f64> = out[..n]
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|b| f64::from(i16::from_le_bytes(*b)) / 32768.0)
+                            .collect();
+                        frames += 1;
+                        samples += pcm.len();
+                        sum += pcm.iter().map(|v| v * v).sum::<f64>();
+                        zero += usize::from(pcm.iter().all(|&v| v == 0.0));
+                    }
+                    Received::Again => break,
+                    Received::End => return (frames, samples, (sum / samples as f64).sqrt(), zero),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn xhe_aac_decodes_every_access_unit() {
+        if api::api().is_none() {
+            return;
+        }
+        let aac = CODECS.iter().find(|c| c.short == "aac").unwrap();
+        let file = include_bytes!("../../../../tests/apks/codec/speech.xhe");
+        let asc = file[6..6 + usize::from(u16::from_be_bytes([file[4], file[5]]))].to_vec();
+        let params = Params {
+            rate: 44100,
+            channels: 1,
+            float: false,
+        };
+        // FFmpeg alone: the speech-mode frames are silent, the rest decode.
+        let mut d = Decoder::new(aac, params, vec![asc.clone()]).unwrap();
+        d.open_ffmpeg().unwrap();
+        let (frames, samples, rms, zero) = decode_xhe(&mut d);
+        assert_eq!((frames, samples), (22, 22 * 2048));
+        assert!(zero > 0 && zero < frames, "{zero} silent frames");
+        assert!(rms > 0.05, "rms {rms}");
+        // FDK, when the system has it: every frame.
+        if fdk::available() {
+            let mut d = Decoder::new(aac, params, vec![asc]).unwrap();
+            let (frames, samples, rms, zero) = decode_xhe(&mut d);
+            assert_eq!((frames, samples, zero), (22, 22 * 2048, 0));
+            assert!((rms - 0.185).abs() < 0.02, "rms {rms}");
+        }
     }
 
     #[test]

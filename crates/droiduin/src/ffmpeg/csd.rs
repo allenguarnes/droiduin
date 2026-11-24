@@ -168,6 +168,59 @@ pub(crate) fn adts(b: &[u8]) -> Option<(usize, [u8; 2])> {
     Some((len, asc))
 }
 
+/// The audio object type of an AAC AudioSpecificConfig (ISO/IEC 14496-3 1.6.2.1): 2 for
+/// AAC-LC, 5 for HE-AAC, 42 for xHE-AAC (USAC), ...
+pub(crate) fn aac_object_type(asc: &[u8]) -> Option<u8> {
+    let mut bits = Bits::new(asc);
+    match bits.take(5)? {
+        31 => Some(32 + bits.take(6)? as u8),
+        aot => Some(aot as u8),
+    }
+}
+
+/// Output samples per channel of each frame of a USAC (xHE-AAC) AudioSpecificConfig, from
+/// its `coreSbrFrameLengthIndex` (ISO/IEC 23003-3 table 72); `None` for other configs.
+pub(crate) fn usac_frame_length(asc: &[u8]) -> Option<usize> {
+    let mut bits = Bits::new(asc);
+    if bits.take(5)? != 31 || bits.take(6)? != 42 - 32 {
+        return None;
+    }
+    // samplingFrequencyIndex (+ explicit rate), channelConfiguration, then UsacConfig's
+    // usacSamplingFrequencyIndex (+ explicit rate).
+    if bits.take(4)? == 0xf {
+        bits.take(24)?;
+    }
+    bits.take(4)?;
+    if bits.take(5)? == 0x1f {
+        bits.take(24)?;
+    }
+    [768, 1024, 2048, 2048, 4096]
+        .get(bits.take(3)? as usize)
+        .copied()
+}
+
+/// MSB-first bit reader.
+struct Bits<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Bits<'a> {
+    fn new(b: &'a [u8]) -> Self {
+        Self { b, at: 0 }
+    }
+
+    fn take(&mut self, n: usize) -> Option<u32> {
+        let mut v = 0;
+        for _ in 0..n {
+            let byte = *self.b.get(self.at / 8)?;
+            v = v << 1 | u32::from(byte >> (7 - self.at % 8) & 1);
+            self.at += 1;
+        }
+        Some(v)
+    }
+}
+
 /// avcC -> [SPS..., PPS...] as separate Annex-B buffers: csd-0 the SPSs, csd-1 the PPSs.
 fn avcc_parameter_sets(b: &[u8]) -> Option<Vec<Vec<u8>>> {
     let mut i = 5;
@@ -234,6 +287,18 @@ fn xiph_split(b: &[u8]) -> Option<Vec<&[u8]>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aac_object_types_and_usac_frame_lengths() {
+        // AAC-LC 44.1 kHz stereo; HE-AAC; xHE-AAC 44.1 kHz mono with 2:1 SBR (2048 out).
+        assert_eq!(aac_object_type(&[0x12, 0x10]), Some(2));
+        assert_eq!(aac_object_type(&[0x2b, 0x92, 0x08]), Some(5));
+        let usac = [0xf9, 0x48, 0x24, 0x61, 0x3c];
+        assert_eq!(aac_object_type(&usac), Some(42));
+        assert_eq!(usac_frame_length(&usac), Some(2048));
+        assert_eq!(usac_frame_length(&[0x12, 0x10]), None);
+        assert_eq!(aac_object_type(&[]), None);
+    }
 
     #[test]
     fn vorbis_headers_round_trip() {
