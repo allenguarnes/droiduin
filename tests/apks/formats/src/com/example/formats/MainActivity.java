@@ -635,7 +635,7 @@ public class MainActivity extends Activity {
         String[][] skeletons = {
             {"en-US", "MMMd"}, {"en-US", "hm"}, {"en-US", "Hm"}, {"en-US", "jms"},
             {"en-US", "dMMMMyyyy"}, {"de-DE", "dMMMMyyyy"}, {"en-GB", "yMd"},
-            {"en-US", "EEEEMMMMd"}, {"fr-FR", "MMMEd"},
+            {"en-US", "EEEEMMMMd"}, {"fr-FR", "MMMEd"}, {"en-US", "MMMM d"},
         };
         for (String[] k : skeletons) {
             sb.append(" ").append(k[0]).append(':').append(k[1]).append('=')

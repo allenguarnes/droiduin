@@ -88,13 +88,20 @@ public class DateFormat {
         final int[] counts = new int[order.length()];
         for (int i = 0; i < skeleton.length(); i++) {
             char c = skeleton.charAt(i);
+            if (!(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z')) {
+                continue; // ICU ignores non-letters in a skeleton ("MMMM d" is "MMMMd")
+            }
             switch (c) {
                 case 'L' -> c = 'M';
                 case 'c', 'e' -> c = 'E';
                 case 'k' -> c = 'H';
                 case 'K' -> c = 'h';
-                case 'u', 'Y' -> c = 'y';
-                case 'a', 'b' -> c = 0;
+                case 'u', 'Y', 'r', 'U' -> c = 'y';
+                case 'q' -> c = 'Q';
+                case 'Z', 'O', 'X', 'x', 'V' -> c = 'z';
+                // ponytail: fractions, day-of-year/week-in-month, Julian day and day periods
+                // other than a/b are dropped rather than matched.
+                case 'a', 'b', 'S', 'A', 'D', 'F', 'W', 'g' -> c = 0;
                 default -> { }
             }
             if (c == 0) {
