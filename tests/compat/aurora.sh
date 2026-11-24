@@ -3,13 +3,11 @@
 # with real Wayland input in a headless cage (tools/wl-inject, 420x900, density 1; screenshots
 # in target/compat/aurora/). Its startup reads an R8-obfuscated HiddenApiBypass, which the
 # translator recognizes by shape (its class initializer would reach sun.misc.Unsafe).
-# - Run 1, fresh data: the onboarding's Welcome page, Next to its Permissions page (whose
-#   app-links row asks DomainVerificationManager), Finish. Aurora then restarts itself through
-#   ProcessPhoenix, whose activity runs in another process on Android; here it shares the
-#   app's process and ends it, so the run stops at "Finishing onboarding".
-# - Run 2: past onboarding (seeded: Aurora saves its onboarding settings on a background
-#   thread that the restart races), the login screen (Google and Anonymous buttons).
-# No run touches the network. Both must log no crash and no NotImplemented member
+# - Fresh data: the onboarding's Welcome page, Next to its Permissions page (whose app-links
+#   row asks DomainVerificationManager), Finish. Aurora then restarts itself through
+#   ProcessPhoenix, whose activity runs in its own process (:phoenix): it kills the main
+#   process and starts it again, which shows the login screen (Google and Anonymous buttons).
+# It never touches the network, and must log no crash and no NotImplemented member
 # (droiduin.trace_not_implemented).
 #
 # usage: tests/compat/aurora.sh   (AURORA_APK: default ~/Downloads/com.aurora.store_76.apk)
@@ -60,38 +58,22 @@ expect-pixel 220 32 #475d92 20
 expect-pixel 205 32 #c5c6d0 20
 click 312 863
 wait-log "Finishing onboarding" 30000
-EOF
-# The app ending itself (ProcessPhoenix) may end the run early: judged by the log instead.
-aurora onboarding || true
-grep -q "Finishing onboarding" "$root/onboarding.log" || {
-    echo "FAIL: onboarding did not finish; log: $root/onboarding.log" >&2
-    exit 1
-}
-
-prefs=$root/prefix/data/data/$pkg/shared_prefs
-mkdir -p "$prefs"
-cat > "$prefs/${pkg}_preferences.xml" << 'EOF'
-<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
-<map>
-    <boolean name="PREFERENCE_INTRO" value="true" />
-</map>
-EOF
-cat > "$root/login.steps" << EOF
-wait-log "^I/Window: First frame on screen" 180000
+wait-log "exited with 137" 30000
+wait-log "^I/Launcher: Started by another process" 60000
 wait 8000
 screenshot $root/login.png
 expect-pixel 140 590 #475d92 20
 EOF
-aurora login || {
-    echo "FAIL: Aurora run login; log: $root/login.log" >&2
+aurora onboarding || {
+    echo "FAIL: Aurora onboarding and restart; log: $root/onboarding.log" >&2
     exit 1
 }
 
 fail=0
-for log in "$root/onboarding.log" "$root/login.log"; do
-    if grep -E "^E/AndroidRuntime|FATAL|NotImplemented" "$log" > /dev/null; then
+for log in "$root/onboarding.log"; do
+    if grep -E "^(\[[^]]*\] )?E/AndroidRuntime|FATAL|NotImplemented" "$log" > /dev/null; then
         echo "FAIL: crash or NotImplemented in $log:" >&2
-        grep -E "^E/AndroidRuntime|FATAL|NotImplemented" "$log" | head -n 5 >&2
+        grep -E "^(\[[^]]*\] )?E/AndroidRuntime|FATAL|NotImplemented" "$log" | head -n 5 >&2
         fail=1
     fi
 done

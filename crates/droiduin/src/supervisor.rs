@@ -1,0 +1,619 @@
+//! The app's processes: one per `android:process` name that declares an activity
+//! (`Manifest::processes`, after the main process, index 0), each its own JVM; components of
+//! any other process name run in the main process. The supervisor, a single-threaded process
+//! with no VM (PID 1 of a sandboxed app's PID namespace, else the `run` process itself), forks
+//! them and carries one-way envelopes between them; there is no Binder.
+//!
+//! An app process asks for an activity or service start in another process over the control
+//! socket, a `SOCK_SEQPACKET` socket shared by all of them: a request is a little-endian `u16`
+//! header, then an envelope of at most [`MAX_ENVELOPE`] bytes. The header's low 15 bits index
+//! the process list; [`IF_RUNNING`] drops the envelope when that process does not run instead
+//! of starting it; [`SIGNAL`] is a signal for another app process (`Process.killProcess`), with
+//! its pid and signal number as two `i32`s, refused for any pid the supervisor did not start. A
+//! SIGKILL is waited for before the next request, so a start that follows it (ProcessPhoenix:
+//! kill the main process, then start it again) finds the process gone.
+//!
+//! The supervisor never reads envelopes. A running process gets them in its inbox, a
+//! `SOCK_SEQPACKET` pair made when it was forked; a process that does not run is forked with
+//! the envelope already in its inbox ([`Start::Envelope`]), and its startup reads it there.
+//! Envelopes come from the framework (`droiduin.app.Processes`): the xdg-activation token, a
+//! NUL, then a `Parcel`; only [`first_token`] looks into one, in the new process.
+//!
+//! Requests run one at a time in arrival order, and a process's requests are all handled
+//! before its exit counts, so a process may start another and exit at once (crash screens).
+//! While no main process runs, the supervisor also watches the launch socket (`launch`): a
+//! desktop launch then forks a main process ([`Start::Launch`]) that takes it. The supervisor
+//! forwards termination signals to every app process, reaps orphans (a sandboxed app's
+//! `exec-native` children) without counting them, and exits with the status of the last app
+//! process once none is left.
+
+use std::{
+    io,
+    os::fd::{AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd, RawFd},
+    sync::{
+        OnceLock,
+        atomic::{AtomicI32, Ordering},
+    },
+};
+
+/// Most processes an app gets; the manifest's further process names run in the main process.
+pub(crate) const MAX_PROCESSES: usize = 16;
+/// Largest envelope: one socket message (the default socket buffer holds ~208 KiB).
+pub(crate) const MAX_ENVELOPE: usize = 200 * 1024;
+/// Header bit: deliver only to a running process, never start it.
+pub(crate) const IF_RUNNING: u16 = 0x8000;
+/// Header of a signal request.
+pub(crate) const SIGNAL: u16 = u16::MAX;
+
+/// How an app process came to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Start {
+    /// The main process of the `run` that started the app.
+    First,
+    /// A main process for a desktop launch while none ran: the launch waits on the launch
+    /// socket.
+    Launch,
+    /// Started for the envelope that waits in its inbox.
+    Envelope,
+}
+
+/// What an app process is: its index in the process list and how it started.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Role {
+    pub index: usize,
+    pub start: Start,
+}
+
+/// This app process's ends of the control socket and of its inbox.
+struct Channel {
+    control: OwnedFd,
+    inbox: OwnedFd,
+}
+
+static CHANNEL: OnceLock<Channel> = OnceLock::new();
+
+/// Sends `envelope` for process `header` (an index, maybe with [`IF_RUNNING`]) to the
+/// supervisor. Returns once it is queued: the sender may exit right after.
+pub(crate) fn send(header: u16, envelope: &[u8]) -> io::Result<()> {
+    if envelope.len() > MAX_ENVELOPE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "envelope of {} bytes is over {MAX_ENVELOPE}",
+                envelope.len()
+            ),
+        ));
+    }
+    let mut msg = Vec::with_capacity(2 + envelope.len());
+    msg.extend_from_slice(&header.to_le_bytes());
+    msg.extend_from_slice(envelope);
+    send_on(&channel()?.control, &msg, 0)
+}
+
+/// Asks the supervisor to send `sig` to app process `pid`.
+pub(crate) fn signal(pid: i32, sig: i32) -> io::Result<()> {
+    let mut msg = SIGNAL.to_le_bytes().to_vec();
+    msg.extend_from_slice(&pid.to_le_bytes());
+    msg.extend_from_slice(&sig.to_le_bytes());
+    send_on(&channel()?.control, &msg, 0)
+}
+
+/// The next envelope in this process's inbox, waiting for it; `None` once the supervisor is
+/// gone.
+pub(crate) fn receive() -> io::Result<Option<Vec<u8>>> {
+    let inbox = channel()?.inbox.as_raw_fd();
+    let mut buf = vec![0u8; MAX_ENVELOPE];
+    loop {
+        // SAFETY: recv(2) into a live buffer of its length.
+        let n = unsafe { libc::recv(inbox, buf.as_mut_ptr().cast(), buf.len(), 0) };
+        match n {
+            0 => return Ok(None),
+            n if n > 0 => {
+                buf.truncate(n as usize);
+                return Ok(Some(buf));
+            }
+            _ => {
+                let e = io::Error::last_os_error();
+                if e.kind() != io::ErrorKind::Interrupted {
+                    return Err(e);
+                }
+            }
+        }
+    }
+}
+
+/// The activation token of the envelope waiting in the inbox (left there), empty for none.
+pub(crate) fn first_token() -> io::Result<String> {
+    let inbox = channel()?.inbox.as_raw_fd();
+    let mut buf = vec![0u8; 4096];
+    // SAFETY: recv(2) into a live buffer of its length; MSG_PEEK leaves the message queued.
+    let n = unsafe { libc::recv(inbox, buf.as_mut_ptr().cast(), buf.len(), libc::MSG_PEEK) };
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    buf.truncate(n as usize);
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(0);
+    Ok(String::from_utf8_lossy(&buf[..end]).into_owned())
+}
+
+fn channel() -> io::Result<&'static Channel> {
+    CHANNEL
+        .get()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no supervisor"))
+}
+
+/// send(2) of one message; `flags` besides MSG_NOSIGNAL (a gone peer is EPIPE).
+fn send_on(fd: &OwnedFd, msg: &[u8], flags: libc::c_int) -> io::Result<()> {
+    loop {
+        // SAFETY: send(2) of a live buffer.
+        let n = unsafe {
+            libc::send(
+                fd.as_raw_fd(),
+                msg.as_ptr().cast(),
+                msg.len(),
+                flags | libc::MSG_NOSIGNAL,
+            )
+        };
+        if n >= 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+}
+
+/// A checked request (see the module docs).
+#[derive(Debug, PartialEq)]
+enum Request<'a> {
+    Deliver {
+        index: usize,
+        if_running: bool,
+        envelope: &'a [u8],
+    },
+    Signal {
+        pid: i32,
+        sig: i32,
+    },
+}
+
+/// Checks request `msg` for a list of `count` processes.
+fn parse(msg: &[u8], count: usize) -> Result<Request<'_>, &'static str> {
+    let (Some(&lo), Some(&hi)) = (msg.first(), msg.get(1)) else {
+        return Err("short request");
+    };
+    let header = u16::from_le_bytes([lo, hi]);
+    let body = &msg[2..];
+    if header == SIGNAL {
+        let [a, b, c, d, e, f, g, h] = *body else {
+            return Err("bad signal request");
+        };
+        let pid = i32::from_le_bytes([a, b, c, d]);
+        let sig = i32::from_le_bytes([e, f, g, h]);
+        if pid <= 0 || !(1..=64).contains(&sig) {
+            return Err("bad signal request");
+        }
+        return Ok(Request::Signal { pid, sig });
+    }
+    let index = (header & !IF_RUNNING) as usize;
+    if index >= count {
+        return Err("no such process");
+    }
+    if body.is_empty() {
+        return Err("empty envelope");
+    }
+    if body.len() > MAX_ENVELOPE {
+        return Err("envelope too large");
+    }
+    Ok(Request::Deliver {
+        index,
+        if_running: header & IF_RUNNING != 0,
+        envelope: body,
+    })
+}
+
+/// A running app process.
+struct Child {
+    pid: libc::pid_t,
+    pidfd: OwnedFd,
+    inbox: OwnedFd,
+}
+
+struct Supervisor<'a> {
+    names: &'a [String],
+    /// The launch socket, watched while no main process runs.
+    listener: Option<BorrowedFd<'a>>,
+    /// The supervisor's end of the control socket, and the end app processes share.
+    control: OwnedFd,
+    shared: OwnedFd,
+    children: Vec<Option<Child>>,
+    /// The exit status of the app process that ended last.
+    status: i32,
+}
+
+/// Becomes the supervisor of `names` (main process first) and starts the main process.
+/// Returns only in app processes, after `enter` (the sandbox's per-process setup); the
+/// supervisor exits once no app process is left. Single-threaded callers only.
+pub(crate) fn supervise(
+    names: &[String],
+    listener: Option<BorrowedFd>,
+    enter: impl FnOnce() -> io::Result<()>,
+) -> Role {
+    let (control, shared) = seqpacket().unwrap_or_else(|e| {
+        eprintln!("E/droiduin: no control socket for the app's processes: {e}");
+        std::process::exit(1)
+    });
+    let mut s = Supervisor {
+        names,
+        listener,
+        control,
+        shared,
+        children: names.iter().map(|_| None).collect(),
+        status: 0,
+    };
+    forward_signals(false);
+    let role = match s.start(0, Start::First, None) {
+        Some(role) => role,
+        None => loop {
+            if let Some(role) = s.step() {
+                break role;
+            }
+        },
+    };
+    // In the new app process: the supervisor's descriptors go with `s`.
+    drop(s);
+    if let Err(e) = enter() {
+        eprintln!("E/droiduin: entering the sandbox failed: {e}");
+        std::process::exit(1);
+    }
+    role
+}
+
+impl Supervisor<'_> {
+    /// Waits for and handles what happened; `Some` in a newly forked app process.
+    fn step(&mut self) -> Option<Role> {
+        let mut fds = vec![pollfd(self.control.as_raw_fd())];
+        fds.extend(
+            self.children
+                .iter()
+                .flatten()
+                .map(|c| pollfd(c.pidfd.as_raw_fd())),
+        );
+        let watch = self.listener.filter(|_| self.children[0].is_none());
+        if let Some(l) = watch {
+            fds.push(pollfd(l.as_raw_fd()));
+        }
+        // SAFETY: poll(2) on a live array of its length; EINTR just loops.
+        unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) };
+        self.reap();
+        if let Some(role) = self.drain() {
+            return Some(role);
+        }
+        let launch = watch.is_some() && fds.last().is_some_and(|f| f.revents != 0);
+        if launch
+            && self.children[0].is_none()
+            && let Some(role) = self.start(0, Start::Launch, None)
+        {
+            return Some(role);
+        }
+        if self.children.iter().all(Option::is_none) {
+            std::process::exit(self.status);
+        }
+        None
+    }
+
+    /// Reaps every ended child: app processes, and orphans that are not counted.
+    fn reap(&mut self) {
+        loop {
+            let mut status = 0;
+            // SAFETY: waitpid(2) for any child, not blocking.
+            let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
+            if pid <= 0 {
+                return;
+            }
+            self.exited(pid, status);
+        }
+    }
+
+    fn exited(&mut self, pid: libc::pid_t, status: i32) {
+        let Some(i) = self
+            .children
+            .iter()
+            .position(|c| c.as_ref().is_some_and(|c| c.pid == pid))
+        else {
+            return; // an orphan
+        };
+        self.children[i] = None;
+        TARGETS[i].store(0, Ordering::Relaxed);
+        self.status = exit_code(status);
+        eprintln!(
+            "I/droiduin: process {} (pid {pid}) exited with {}",
+            self.names[i], self.status
+        );
+    }
+
+    /// Handles every queued request; `Some` in a newly forked app process.
+    fn drain(&mut self) -> Option<Role> {
+        let mut buf = vec![0u8; 2 + MAX_ENVELOPE];
+        loop {
+            // SAFETY: recv(2) into a live buffer of its length; MSG_TRUNC returns the
+            // message's full length, so an oversized one is seen as such.
+            let n = unsafe {
+                libc::recv(
+                    self.control.as_raw_fd(),
+                    buf.as_mut_ptr().cast(),
+                    buf.len(),
+                    libc::MSG_DONTWAIT | libc::MSG_TRUNC,
+                )
+            };
+            if n < 0 {
+                return None; // drained (or interrupted: the next wake retries)
+            }
+            let n = n as usize;
+            if n > buf.len() {
+                eprintln!("W/droiduin: request of {n} bytes dropped: envelope too large");
+                continue;
+            }
+            match parse(&buf[..n], self.names.len()) {
+                Ok(Request::Signal { pid, sig }) => self.signal(pid, sig),
+                Ok(Request::Deliver {
+                    index,
+                    if_running,
+                    envelope,
+                }) => match &self.children[index] {
+                    // Not waiting on a stuck process: the supervisor serves them all.
+                    Some(c) => {
+                        if let Err(e) = send_on(&c.inbox, envelope, libc::MSG_DONTWAIT) {
+                            eprintln!("W/droiduin: envelope for {} lost: {e}", self.names[index]);
+                        }
+                    }
+                    None if if_running => {}
+                    None => {
+                        if let Some(role) = self.start(index, Start::Envelope, Some(envelope)) {
+                            return Some(role);
+                        }
+                    }
+                },
+                Err(why) => eprintln!("W/droiduin: request dropped: {why}"),
+            }
+        }
+    }
+
+    /// Sends `sig` to app process `pid`; a SIGKILL is waited for.
+    fn signal(&mut self, pid: libc::pid_t, sig: i32) {
+        if !self.children.iter().flatten().any(|c| c.pid == pid) {
+            eprintln!("W/droiduin: signal {sig} to {pid} refused: not one of the app's processes");
+            return;
+        }
+        // SAFETY: kill(2) of our own child, not yet reaped.
+        unsafe { libc::kill(pid, sig) };
+        if sig != libc::SIGKILL {
+            return;
+        }
+        let mut status = 0;
+        // SAFETY: waitpid(2) for that child.
+        while unsafe { libc::waitpid(pid, &mut status, 0) } < 0 {
+            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                return;
+            }
+        }
+        self.exited(pid, status);
+    }
+
+    /// Forks app process `index` with `envelope` in its inbox; `Some` in the new process.
+    fn start(&mut self, index: usize, start: Start, envelope: Option<&[u8]>) -> Option<Role> {
+        let name = &self.names[index];
+        let made = seqpacket().and_then(|(ours, theirs)| {
+            if let Some(e) = envelope {
+                send_on(&ours, e, 0)?;
+            }
+            Ok((ours, theirs, self.shared.try_clone()?))
+        });
+        let (ours, theirs, control) = match made {
+            Ok(fds) => fds,
+            Err(e) => {
+                eprintln!("W/droiduin: process {name} not started: {e}");
+                return None;
+            }
+        };
+        // SAFETY: fork(2) in a single-threaded process.
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            drop(ours);
+            child_setup();
+            let _ = CHANNEL.set(Channel {
+                control,
+                inbox: theirs,
+            });
+            return Some(Role { index, start });
+        }
+        if pid < 0 {
+            eprintln!(
+                "W/droiduin: process {name} not started: {}",
+                io::Error::last_os_error()
+            );
+            return None;
+        }
+        // SAFETY: pidfd_open(2) of our child; it stays a zombie until reaped.
+        let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as RawFd;
+        if pidfd < 0 {
+            eprintln!("E/droiduin: no pidfd: {}", io::Error::last_os_error());
+            std::process::exit(1);
+        }
+        TARGETS[index].store(pid, Ordering::Relaxed);
+        self.children[index] = Some(Child {
+            pid,
+            // SAFETY: pidfd_open returned a new descriptor we own.
+            pidfd: unsafe { OwnedFd::from_raw_fd(pidfd) },
+            inbox: ours,
+        });
+        eprintln!("I/droiduin: process {name} started (pid {pid})");
+        None
+    }
+}
+
+/// A new app process: dies with the supervisor, and takes signals itself again.
+fn child_setup() {
+    // SAFETY: prctl(2) and signal(2) with integer arguments.
+    unsafe {
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+        for sig in FORWARDED {
+            libc::signal(sig, libc::SIG_DFL);
+        }
+        libc::signal(libc::SIGUSR1, libc::SIG_DFL);
+    }
+}
+
+fn pollfd(fd: RawFd) -> libc::pollfd {
+    libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    }
+}
+
+/// A connected `SOCK_SEQPACKET` pair, close-on-exec.
+fn seqpacket() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0; 2];
+    // SAFETY: socketpair(2) into a two-element array.
+    let r = unsafe {
+        libc::socketpair(
+            libc::AF_UNIX,
+            libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC,
+            0,
+            fds.as_mut_ptr(),
+        )
+    };
+    if r != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: socketpair returned two new descriptors we own.
+    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+}
+
+/// A wait status as a shell shows it: the exit code, or 128 + the signal.
+pub(crate) fn exit_code(status: i32) -> i32 {
+    if libc::WIFEXITED(status) {
+        libc::WEXITSTATUS(status)
+    } else {
+        128 + libc::WTERMSIG(status)
+    }
+}
+
+/// Where signals go: the app processes (from the supervisor) or the supervisor (from a
+/// sandboxed app's `run`, slot 0).
+static TARGETS: [AtomicI32; MAX_PROCESSES] = [const { AtomicI32::new(0) }; MAX_PROCESSES];
+
+const FORWARDED: [libc::c_int; 4] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
+
+/// Makes `pid` the target of forwarded signals (a sandboxed app's `run`: PID 1).
+pub(crate) fn set_signal_target(pid: libc::pid_t) {
+    TARGETS[0].store(pid, Ordering::Relaxed);
+}
+
+extern "C" fn forward(sig: libc::c_int) {
+    // SIGUSR1: the host process took a permission back; end the namespace.
+    let sig = if sig == libc::SIGUSR1 {
+        libc::SIGKILL
+    } else {
+        sig
+    };
+    for target in &TARGETS {
+        let pid = target.load(Ordering::Relaxed);
+        if pid > 0 {
+            // SAFETY: kill(2) is async-signal-safe.
+            unsafe { libc::kill(pid, sig) };
+        }
+    }
+}
+
+/// Forwards termination signals to the targets (and with `revoke`, SIGUSR1 as SIGKILL).
+pub(crate) fn forward_signals(revoke: bool) {
+    let mut signals = FORWARDED.to_vec();
+    if revoke {
+        signals.push(libc::SIGUSR1);
+    }
+    for sig in signals {
+        // SAFETY: sigaction(2) with a zeroed struct naming an async-signal-safe handler.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = forward as *const () as usize;
+            action.sa_flags = libc::SA_RESTART;
+            libc::sigaction(sig, &action, std::ptr::null_mut());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(header: u16, body: &[u8]) -> Vec<u8> {
+        let mut msg = header.to_le_bytes().to_vec();
+        msg.extend_from_slice(body);
+        msg
+    }
+
+    #[test]
+    fn checks_process_index_and_size() {
+        let msg = request(1, b"env");
+        assert_eq!(
+            parse(&msg, 2),
+            Ok(Request::Deliver {
+                index: 1,
+                if_running: false,
+                envelope: b"env"
+            })
+        );
+        let msg = request(1 | IF_RUNNING, b"env");
+        assert!(matches!(
+            parse(&msg, 2),
+            Ok(Request::Deliver {
+                index: 1,
+                if_running: true,
+                ..
+            })
+        ));
+        assert_eq!(parse(&request(2, b"env"), 2), Err("no such process"));
+        assert_eq!(parse(&request(0x7ffe, b"env"), 2), Err("no such process"));
+        assert_eq!(parse(&request(0, b""), 2), Err("empty envelope"));
+        assert_eq!(parse(&[0], 2), Err("short request"));
+        let big = vec![1u8; MAX_ENVELOPE + 1];
+        assert_eq!(parse(&request(0, &big), 2), Err("envelope too large"));
+        assert!(parse(&request(0, &big[1..]), 2).is_ok());
+    }
+
+    #[test]
+    fn checks_signal_requests() {
+        let body = [7i32.to_le_bytes(), 9i32.to_le_bytes()].concat();
+        assert_eq!(
+            parse(&request(SIGNAL, &body), 1),
+            Ok(Request::Signal { pid: 7, sig: 9 })
+        );
+        assert_eq!(
+            parse(&request(SIGNAL, &body[..7]), 1),
+            Err("bad signal request")
+        );
+        let body = [7i32.to_le_bytes(), 0i32.to_le_bytes()].concat();
+        assert_eq!(parse(&request(SIGNAL, &body), 1), Err("bad signal request"));
+        let body = [(-1i32).to_le_bytes(), 9i32.to_le_bytes()].concat();
+        assert_eq!(parse(&request(SIGNAL, &body), 1), Err("bad signal request"));
+    }
+
+    /// An envelope sent before the receiving end is read stays queued, whole.
+    #[test]
+    fn envelopes_cross_a_seqpacket_pair() {
+        let (a, b) = seqpacket().unwrap();
+        let big = vec![7u8; MAX_ENVELOPE];
+        send_on(&a, b"tok\0rest", 0).unwrap();
+        let _ = CHANNEL.set(Channel {
+            control: a,
+            inbox: b,
+        });
+        assert_eq!(first_token().unwrap(), "tok");
+        assert_eq!(receive().unwrap().unwrap(), b"tok\0rest");
+        send_on(&channel().unwrap().control, &big, 0).unwrap();
+        assert_eq!(receive().unwrap().unwrap(), big);
+    }
+}

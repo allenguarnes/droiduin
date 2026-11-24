@@ -28,7 +28,9 @@ import java.util.concurrent.Executor;
  * ({@code onRebind} next time if it returned true), and {@code onDestroy} once the service is
  * neither started nor bound with {@code BIND_AUTO_CREATE}. Binders are the service's own
  * objects: {@code onServiceConnected} hands over exactly what {@code onBind} returned.
- * Services live as long as the process; nothing restarts them.
+ * Services live as long as the process; nothing restarts them. A service of another of the
+ * app's processes ({@link Processes}) is started there if that process runs; binding and
+ * stopping stay in this process.
  */
 public final class Services {
     private static final String TAG = "Services";
@@ -136,6 +138,11 @@ public final class Services {
         }
         final Intent copy = new Intent(intent).setComponent(
                 new ComponentName(info.packageName, info.name));
+        int process = Processes.indexOf(info.processName);
+        if (process != Processes.index()) {
+            Processes.startService(process, copy);
+            return copy.getComponent();
+        }
         final Record r;
         final int startId;
         synchronized (sLock) {

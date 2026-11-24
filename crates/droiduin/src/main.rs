@@ -22,6 +22,7 @@ mod ndk;
 mod run;
 mod sandbox;
 mod setup;
+mod supervisor;
 mod shortcuts;
 mod translate;
 mod visibility;

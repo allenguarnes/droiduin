@@ -8,7 +8,7 @@ import java.util.ArrayList;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * The app's content providers, all in this process. As AOSP
+ * The app's content providers of this process ({@link Processes}). As AOSP
  * {@code ActivityThread.handleBindApplication} does, the bootstrap creates every enabled
  * {@code <provider>} of the manifest after {@code Application.attachBaseContext} and before
  * {@code Application.onCreate}, highest {@code initOrder} first, and attaches it to the
@@ -31,7 +31,8 @@ public final class Providers {
         ArrayList<ProviderInfo> infos = new ArrayList<>();
         for (ManifestInfo.ComponentEntry e : pm.providers()) {
             ProviderInfo info = (ProviderInfo) e.info;
-            if (info.isEnabled() && info.name != null && info.authority != null) {
+            if (info.isEnabled() && info.name != null && info.authority != null
+                    && Processes.isLocal(info)) {
                 infos.add(info);
             }
         }

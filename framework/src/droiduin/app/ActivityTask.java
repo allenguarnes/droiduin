@@ -39,6 +39,10 @@ import java.util.List;
  * is swapped into it, so starting an Activity opens no new toplevel, but asks the compositor
  * to focus the window if it lacks focus. Closing the window finishes the whole task.
  *
+ * <p>An Activity of another of the app's processes ({@link Processes}) is started there: the
+ * envelope goes out before {@code startActivity} returns, since callers often exit right
+ * after (crash screens, ProcessPhoenix); no result comes back.
+ *
  * <p>Intents from outside the app (a later {@code droiduin run}, see {@link Launcher}) start
  * like the app's own, but only its own activities handle them. Focus requests may carry an
  * xdg-activation token from the desktop ({@link #offerActivationToken}): one a later launch
@@ -114,9 +118,15 @@ public final class ActivityTask {
         sCurrent = this;
     }
 
-    /** Launches the task's first Activity (the launcher Activity). */
-    void start(Launcher first) {
+    /**
+     * Launches the task's first Activity (the launcher Activity, or an envelope's last), with
+     * {@code belowInfos}/{@code belowIntents} under it, created when the user goes back.
+     */
+    void start(Launcher first, List<ActivityInfo> belowInfos, List<Intent> belowIntents) {
         mTemplate = first;
+        for (int i = 0; i < belowInfos.size(); i++) {
+            mStack.add(first.create(belowInfos.get(i), belowIntents.get(i), null, -1));
+        }
         mStack.add(first);
         first.launchOrThrow();
     }
@@ -340,6 +350,15 @@ public final class ActivityTask {
                 return;
             }
             throw new ActivityNotFoundException("No Activity found to handle " + intent);
+        }
+        int process = Processes.indexOf(infos[n - 1].processName);
+        if (process != Processes.index()) {
+            if (requestCode >= 0) {
+                android.util.Log.w("ActivityTask", "No result from another process for "
+                        + resolved[n - 1]);
+            }
+            Processes.startActivities(process, resolved, takeActivationToken());
+            return;
         }
         mPendingLaunches++;
         mMain.post(new Runnable() {
