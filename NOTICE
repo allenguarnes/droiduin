@@ -221,6 +221,9 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/graphics/drawable/{RotateDrawable,LevelListDrawable}.java  frameworks/base graphics/java/android/graphics/drawable/
   framework/src/android/view/WindowManager.java (LayoutParams.setSurfaceInsets)  frameworks/base core/java/android/view/WindowManager.java
   framework/src/android/view/{ViewOverlay,ViewGroupOverlay}.java  frameworks/base core/java/android/view/
+  framework/src/android/view/{DragEvent,DisplayCutout,RoundedCorner,ContentInfo,ActionProvider}.java  frameworks/base core/java/android/view/
+  framework/src/android/app/AppComponentFactory.java  frameworks/base core/java/android/app/
+  framework/src/android/content/Intent.java (URI encoding and parsing)  frameworks/base core/java/android/content/
   framework/src/android/graphics/ColorMatrix.java           frameworks/base libs/hwui/apex/java/android/graphics/ColorMatrix.java
   framework/src/android/graphics/ColorMatrixColorFilter.java  frameworks/base graphics/java/android/graphics/ColorMatrixColorFilter.java
   framework/src/android/app/NativeActivity.java             frameworks/base core/java/android/app/NativeActivity.java
