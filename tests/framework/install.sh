@@ -27,8 +27,9 @@
 #     the binary with a fake droiduin-hub beside it and the framework at ../framework)
 #     installs both binaries, the framework and the hub's desktop entry (opening APKs with
 #     `--install %f`) into a fresh prefix,
-#     twice (then once more from itself, framework in place), and that prefix's droiduin
-#     installs an app without --framework.
+#     twice (then once more from itself, framework in place, and warns when another
+#     droiduin comes first on PATH), and that prefix's droiduin installs an app without
+#     --framework.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -448,6 +449,12 @@ fi
 out=$(PATH="$DROIDUIN_ROOT/bin:/usr/bin:/bin" \
     "$DROIDUIN_ROOT/bin/droiduin" setup --framework "$sfw" 2>&1) || fail "setup on PATH: $out"
 echo "$out" | grep -q 'to PATH' && fail "PATH hint although bin is on PATH: $out"
+# Another droiduin earlier on PATH (an old `cargo install`) shadows the installation.
+mkdir -p "$work/shadow" && printf '#!/bin/sh\n' > "$work/shadow/droiduin" && chmod +x "$work/shadow/droiduin"
+out=$(PATH="$work/shadow:$DROIDUIN_ROOT/bin:/usr/bin:/bin" \
+    "$DROIDUIN_ROOT/bin/droiduin" setup --framework "$sfw" 2>&1) || fail "setup shadowed: $out"
+echo "$out" | grep -q "^$work/shadow/droiduin comes first on PATH" ||
+    fail "setup shadowed: no warning: $out"
 out=$("$DROIDUIN_ROOT/bin/droiduin" install "$calc" 2>&1) || fail "install after setup: $out"
 [ "$("$DROIDUIN_ROOT/bin/droiduin" list)" = "com.example.calc	1.0 (1)	Calculator" ] ||
     fail "list after setup: $("$DROIDUIN_ROOT/bin/droiduin" list)"

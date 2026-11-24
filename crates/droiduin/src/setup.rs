@@ -105,12 +105,24 @@ pub fn run(args: &[String]) -> Result<()> {
             );
         }
     }
-    let on_path = env::var_os("PATH").is_some_and(|p| env::split_paths(&p).any(|d| d == bin));
-    if !on_path {
-        println!(
+    // The `droiduin` a shell runs: the first on PATH. Another one (an old `cargo install`)
+    // there would shadow this installation.
+    let first = env::var_os("PATH").and_then(|p| {
+        env::split_paths(&p)
+            .map(|d| d.join("droiduin"))
+            .find(|f| f.is_file())
+    });
+    match first {
+        Some(f) if f != droiduin => println!(
+            "{} comes first on PATH and is not this installation: remove it, or put {} before it.",
+            f.display(),
+            bin.display()
+        ),
+        None => println!(
             "Add {} to PATH to run droiduin from a shell.",
             bin.display()
-        );
+        ),
+        _ => {}
     }
     Ok(())
 }
