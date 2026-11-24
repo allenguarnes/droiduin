@@ -64,6 +64,9 @@ public class MainActivity extends Activity {
     private final Handler mHandler = new Handler(Looper.getMainLooper());
 
     /** Logs each broadcast it receives; optionally appends to the result or aborts. */
+    /** Result receivers of the ordered broadcasts that ran (the unregister step waits for them). */
+    private static int sResults;
+
     private static final class Receiver extends BroadcastReceiver {
         private final String mName;
         private final boolean mAbort;
@@ -89,6 +92,9 @@ public class MainActivity extends Activity {
                 }
             }
             Log.d(TAG, line);
+            if (mName.startsWith("result")) {
+                sResults++;
+            }
         }
     }
 
@@ -889,6 +895,12 @@ public class MainActivity extends Activity {
         mHandler.postDelayed(new Runnable() {
             @Override
             public void run() {
+                // Both ordered broadcasts end with their result receiver; under load that can
+                // take longer than the delay, so wait for both.
+                if (sResults < 2) {
+                    mHandler.postDelayed(this, 10);
+                    return;
+                }
                 unregisterReceiver(mR1);
                 String twice;
                 try {
