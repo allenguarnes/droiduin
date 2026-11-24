@@ -144,6 +144,8 @@ public class MainActivity extends Activity {
         storageStats();
         vmProperties();
         os();
+        osDescriptors();
+        debug();
         textToSpeech();
         syncAndWallpaper();
         Widgets.host(this);
@@ -520,6 +522,89 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             Log.d(TAG, "os " + e);
         }
+    }
+
+    /** Descriptor, memory and process calls, straight on libc (an Android path to the prefix). */
+    private void osDescriptors() {
+        try {
+            String path = "/data/data/" + getPackageName() + "/files/fd.bin";
+            java.io.FileDescriptor fd = android.system.Os.open(path,
+                    android.system.OsConstants.O_RDWR | android.system.OsConstants.O_CREAT
+                            | android.system.OsConstants.O_TRUNC, 0600);
+            int wrote = android.system.Os.write(fd, "hello".getBytes("UTF-8"), 0, 5);
+            int pwrote = android.system.Os.pwrite(fd, java.nio.ByteBuffer.wrap(
+                    "!?".getBytes("UTF-8")), 5);
+            long seek = android.system.Os.lseek(fd, 0, android.system.OsConstants.SEEK_SET);
+            java.nio.ByteBuffer direct = java.nio.ByteBuffer.allocateDirect(5);
+            android.system.Os.read(fd, direct);
+            byte[] tail = new byte[2];
+            android.system.Os.pread(fd, tail, 0, 2, 3);
+            long size = android.system.Os.fstat(fd).st_size;
+            android.system.Os.ftruncate(fd, 3);
+            android.system.Os.fsync(fd);
+            android.system.Os.fdatasync(fd);
+            android.system.Os.posix_fallocate(fd, 0, 4096);
+            long allocated = android.system.Os.fstat(fd).st_size;
+            long mapped = android.system.Os.mmap(0, 4096, android.system.OsConstants.PROT_READ,
+                    android.system.OsConstants.MAP_SHARED, fd, 0);
+            android.system.Os.msync(mapped, 4096, android.system.OsConstants.MS_SYNC);
+            android.system.Os.munmap(mapped, 4096);
+            java.io.FileDescriptor copy = android.system.Os.dup(fd);
+            boolean dupOk = copy.valid() && android.system.Os.fstat(copy).st_ino
+                    == android.system.Os.fstat(fd).st_ino;
+            int flags = android.system.Os.fcntlInt(fd, android.system.OsConstants.F_GETFL, 0);
+            android.system.Os.close(copy);
+            android.system.Os.close(fd);
+            java.io.FileDescriptor[] pipe = android.system.Os.pipe();
+            android.system.Os.write(pipe[1], new byte[] {'o', 'k'}, 0, 2);
+            byte[] piped = new byte[2];
+            android.system.Os.read(pipe[0], piped, 0, 2);
+            String seekPipe;
+            try {
+                android.system.Os.lseek(pipe[0], 0, android.system.OsConstants.SEEK_CUR);
+                seekPipe = "seeked";
+            } catch (android.system.ErrnoException e) {
+                seekPipe = android.system.OsConstants.errnoName(e.errno);
+            }
+            boolean tty = android.system.Os.isatty(pipe[0]);
+            android.system.Os.close(pipe[0]);
+            android.system.Os.close(pipe[1]);
+            String missing;
+            try {
+                android.system.Os.open(path + ".missing", android.system.OsConstants.O_RDONLY, 0);
+                missing = "opened";
+            } catch (android.system.ErrnoException e) {
+                missing = e.getMessage();
+            }
+            int oldMask = android.system.Os.umask(022);
+            android.system.Os.umask(oldMask);
+            int dumpable = android.system.Os.prctl(3 /* PR_GET_DUMPABLE */, 0, 0, 0, 0);
+            Log.d(TAG, "os fd wrote=" + wrote + "," + pwrote + " seek=" + seek + " read="
+                    + new String(new byte[] {direct.get(0), direct.get(4)}, "UTF-8") + ","
+                    + direct.position() + " pread=" + new String(tail, "UTF-8") + " size=" + size
+                    + " allocated=" + allocated + " mapped=" + (mapped != 0) + " dup=" + dupOk
+                    + " rdwr=" + ((flags & android.system.OsConstants.O_ACCMODE)
+                            == android.system.OsConstants.O_RDWR)
+                    + " valid=" + fd.valid() + " pipe=" + new String(piped, "UTF-8") + ","
+                    + seekPipe + " tty=" + tty + " missing="
+                    + missing + " prctl=" + (dumpable >= 0));
+            new java.io.File(path).delete();
+        } catch (Exception e) {
+            Log.d(TAG, "os fd " + e);
+        }
+    }
+
+    /** Process figures: native heap, memory, CPU time and GC stats under ART's names. */
+    private void debug() {
+        android.os.Debug.MemoryInfo info = new android.os.Debug.MemoryInfo();
+        android.os.Debug.getMemoryInfo(info);
+        Log.d(TAG, "debug heap=" + (android.os.Debug.getNativeHeapSize() > 0) + ","
+                + (android.os.Debug.getNativeHeapAllocatedSize() > 0)
+                + " pss=" + (android.os.Debug.getPss() > 0) + "," + (info.getTotalPss() > 0)
+                + " cpu=" + (android.os.Debug.threadCpuTimeNanos() > 0)
+                + " gc=" + (android.os.Debug.getRuntimeStat("art.gc.gc-count") != null)
+                + " unknown=" + android.os.Debug.getRuntimeStat("nope")
+                + " classes=" + (android.os.Debug.getLoadedClassCount() > 0));
     }
 
     /** No accounts or sync adapters; no wallpaper (the desktop's is not the app's). */

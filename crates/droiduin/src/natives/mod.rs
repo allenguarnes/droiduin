@@ -6,6 +6,7 @@ mod audio;
 mod class_jar;
 mod clipboard;
 mod codec;
+mod debug;
 mod dex_loader;
 mod display;
 pub(crate) mod documents;
@@ -41,6 +42,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     audio::register(env)?;
     clipboard::register(env)?;
     codec::register(env)?;
+    debug::register(env)?;
     dex_loader::register(env)?;
     display::register(env)?;
     documents::register(env)?;
