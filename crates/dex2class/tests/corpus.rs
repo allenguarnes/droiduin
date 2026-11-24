@@ -115,10 +115,16 @@ fn d8_jar_corpus() {
                 infer_time += t1.elapsed();
                 decode_time += t1 - t;
                 insns += d.len();
-                if let Err(e) = r {
-                    failed += 1;
-                    groups.entry(error_group(&e.0)).or_insert((0, e.0)).0 += 1;
-                }
+                // d8 output always verifies: a rejected instruction is an inference bug.
+                let e = match r {
+                    Err(e) => e.0,
+                    Ok(t) => match t.rejected().first() {
+                        Some((_, m)) => m.clone(),
+                        None => continue,
+                    },
+                };
+                failed += 1;
+                groups.entry(error_group(&e)).or_insert((0, e)).0 += 1;
             }
         }
     }
