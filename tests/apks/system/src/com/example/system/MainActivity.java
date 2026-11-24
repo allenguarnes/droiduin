@@ -169,7 +169,35 @@ public class MainActivity extends Activity {
             throw new RuntimeException(e);
         }
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
+        // Hidden until onResume shows it (Spotify's pattern): no window at resume.
+        setVisible(false);
+        mShowOnResume = true;
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
+    }
+
+    private boolean mShowOnResume;
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (mShowOnResume) {
+            mShowOnResume = false;
+            final boolean hidden = getWindow().getDecorView().isAttachedToWindow();
+            // The window is added once resuming completes, as on Android.
+            getWindow().getDecorView().addOnAttachStateChangeListener(
+                    new android.view.View.OnAttachStateChangeListener() {
+                        @Override
+                        public void onViewAttachedToWindow(android.view.View v) {
+                            v.removeOnAttachStateChangeListener(this);
+                            Log.d(TAG, "visible atResume=" + hidden + " attachedAfter=true");
+                        }
+
+                        @Override
+                        public void onViewDetachedFromWindow(android.view.View v) {
+                        }
+                    });
+            setVisible(true);
+        }
     }
 
     /**
@@ -646,6 +674,27 @@ public class MainActivity extends Activity {
         pin.setText("abc");
         CharSequence shown = pin.getTransformationMethod().getTransformation(pin.getText(), pin);
         pin.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
+        android.content.pm.PackageManager.ComponentEnabledSetting setting =
+                new android.content.pm.PackageManager.ComponentEnabledSetting(
+                        new android.content.ComponentName(this, Bindings.Bound.class),
+                        android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        android.content.pm.PackageManager.DONT_KILL_APP);
+        getPackageManager().setComponentEnabledSettings(java.util.Collections.singletonList(setting));
+        int disabled = getPackageManager().getComponentEnabledSetting(setting.getComponentName());
+        getPackageManager().setComponentEnabledSetting(setting.getComponentName(),
+                android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, 0);
+        String slashed;
+        try {
+            slashed = String.valueOf(getClassLoader().loadClass("com/example/system/Keys")
+                    == Keys.class);
+        } catch (ClassNotFoundException e) {
+            slashed = e.toString();
+        }
+        Activity.ScreenCaptureCallback capture = () -> { };
+        registerScreenCaptureCallback(Runnable::run, capture);
+        unregisterScreenCaptureCallback(capture);
+        Log.d(TAG, "components setting=" + setting.getEnabledState() + "," + disabled
+                + " slashedClass=" + slashed + " screenCapture=ok");
         Log.d(TAG, "attribution pkg=" + source.getPackageName() + " uid="
                 + (source.getUid() == android.os.Process.myUid()) + " tag="
                 + source.getAttributionTag() + " parcel=" + source.equals(back) + " trusted="

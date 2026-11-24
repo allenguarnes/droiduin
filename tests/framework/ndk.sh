@@ -8,7 +8,8 @@
 # __android_log_print, a C++ exception and std::to_string through libc++_shared,
 # AAssetManager_open, AndroidBitmap pixels written natively and read in Java, ELF TLS
 # (__thread through __tls_get_addr and TLS descriptors) on two threads, getaddrinfo, regex,
-# semaphores, an OpenSL ES buffer queue played on the null sink, FileDescriptor.descriptor
+# semaphores, an A-law decode through libmediandk's AMediaCodec (an unknown type refused),
+# an OpenSL ES buffer queue played on the null sink, FileDescriptor.descriptor
 # (ART's name for HotSpot's fd) on the main thread and an attached one, and the error for a
 # missing library, and libndkexec.so (a bionic executable shipped as a library) started with
 # ProcessBuilder (droiduin.runtime.ProcessLauncher runs it through exec-native). Then
@@ -49,6 +50,7 @@ D/Ndk: tls main 6 60 thread 5 9 then 77
 D/Ndk: net 127.0.0.1:80 family 2 canon ok
 D/Ndk: regex comp 0 nsub 2 exec 0 [4,10) [4,7) [8,10) miss 1
 D/Ndk: sem wait 0 timedwait -1 errno 110
+D/Ndk: media configure 0 start 0 decoded 320 bytes eos 1 format 8000,1 changed 1 first 8 stop 0
 D/Ndk: sles played 30 buffers, full queue 7, position >= 150 ms, real time
 D/Ndk: descriptor main PK thread PK unmapped fail
 D/Ndk: missing true

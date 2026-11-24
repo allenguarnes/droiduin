@@ -4,7 +4,7 @@
 //! A lookup asks the translated functions first (libc: [`bionic`], [`fortify`], [`stdio`], [`signal`],
 //! [`netdb`], [`sem`], [`pattern`], [`dl`]; [`log`]; libandroid and friends: [`android`], [`shared_memory`], [`hardware_buffer`],
 //! [`configuration`], [`bitmap`], [`window`], [`activity`], [`looper`], [`input`],
-//! [`choreographer`], [`trace`], [`sensor`]; [`egl`]; [`vulkan`]; [`opensles`]), refuses the names
+//! [`choreographer`], [`trace`], [`sensor`]; [`egl`]; [`vulkan`]; [`opensles`]; [`media`]), refuses the names
 //! whose bionic ABI differs from glibc's and that have no translation yet
 //! ([`UNSUPPORTED`]), then forwards to the host library with the same ABI (`dlsym` on its
 //! own handle, never `RTLD_DEFAULT`, so nothing else in the process, such as libjvm or
@@ -29,6 +29,7 @@ mod input;
 mod jvm_signals;
 mod log;
 mod looper;
+mod media;
 mod netdb;
 mod opensles;
 mod pattern;
@@ -111,7 +112,7 @@ const fn sys(name: &'static str, host: Option<&'static str>) -> SystemLib {
 }
 
 /// The NDK's stable system libraries that apps link against and we provide.
-static SYSTEM_LIBS: [SystemLib; 15] = [
+static SYSTEM_LIBS: [SystemLib; 16] = [
     sys("libc.so", Some("libc.so.6")),
     sys("libm.so", Some("libm.so.6")),
     // glibc 2.34+ has dlopen and friends in libc; ours come from the translated table.
@@ -131,6 +132,7 @@ static SYSTEM_LIBS: [SystemLib; 15] = [
     sys("libGLESv2.so", Some("libGLESv2.so.2")),
     sys("libGLESv3.so", Some("libGLESv2.so.2")),
     sys("libOpenSLES.so", None),
+    sys("libmediandk.so", None),
     // The host's Vulkan loader; the Android WSI is translated to Wayland's.
     sys("libvulkan.so", Some("libvulkan.so.1")),
 ];
@@ -192,6 +194,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| egl::lookup(name))
         .or_else(|| vulkan::lookup(name))
         .or_else(|| opensles::lookup(name))
+        .or_else(|| media::lookup(name))
     {
         return Some(a);
     }

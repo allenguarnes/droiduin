@@ -62,6 +62,9 @@ public class MainActivity extends Activity {
     /** regcomp/regexec with bionic's regex_t and regmatch_t. */
     static native String regex();
 
+    /** AMediaCodec/AMediaFormat (libmediandk): an A-law decode. */
+    static native String media();
+
     /** sem_init/sem_post/sem_wait/sem_timedwait. */
     static native String sem();
 
@@ -124,6 +127,7 @@ public class MainActivity extends Activity {
         Log.d(TAG, "net " + net());
         Log.d(TAG, "regex " + regex());
         Log.d(TAG, "sem " + sem());
+        Log.d(TAG, "media " + media());
         Log.d(TAG, "sles " + sles());
         try (FileInputStream in = new FileInputStream(getPackageCodePath())) {
             Log.d(TAG, "descriptor " + descriptor(in.getFD()));
