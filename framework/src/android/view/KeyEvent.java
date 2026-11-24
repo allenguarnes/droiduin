@@ -1127,9 +1127,9 @@ public class KeyEvent extends android.view.InputEvent implements android.os.Parc
     }
 
     /** InputEvent's parcel token for a KeyEvent. */
-    private static final int PARCEL_TOKEN_KEY_EVENT = 2;
+    static final int PARCEL_TOKEN_KEY_EVENT = 2;
 
-    private static KeyEvent createFromParcelBody(android.os.Parcel in) {
+    static KeyEvent createFromParcelBody(android.os.Parcel in) {
         in.readInt(); // id
         int deviceId = in.readInt();
         int source = in.readInt();
