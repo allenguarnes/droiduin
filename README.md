@@ -19,7 +19,7 @@ Most ways of running Android apps on Linux run a *whole Android phone* inside yo
 
 That means an Android app under Droiduin:
 
-- **opens in a normal window** you can resize, tile and move between workspaces;
+- **opens in a normal window** you can resize (unless you lock its size or shape in the Hub), tile and move between workspaces;
 - **shows up in your app menu**, opens the file types and links it says it handles, and lists its shortcuts as menu actions;
 - **uses your desktop's services**: notifications in your notification center, your media keys and media controls, your input method for typing, your screen reader, your dark mode, accent color and font size;
 - **keeps your personal data to itself**: each app runs in a sandbox that hides your home folder and other personal files, and lets it reach only the desktop services it needs. Android's permissions come with an extra answer, **Allow privately**: the app works as if allowed but gets stand-in data you control instead of yours (a place you pick instead of your location, empty contacts and calendar, storage of its own instead of your folders);
@@ -92,7 +92,8 @@ In plain words:
 - **Real apps:** in our compatibility test of 49 open-source apps from F-Droid, 47 start and draw their main screen. Calculators, note-taking apps, music players, podcast and radio apps, file managers and more.
 - **Android 15 (API level 35)** is the target. Apps built with classic Android views and with Jetpack Compose both run.
 - **Graphics:** GPU drawing, animations, vector graphics, custom fonts, OpenGL ES and Vulkan games through the native-code loader.
-- **Media:** audio playback and recording, video and audio decoding and encoding through your system's FFmpeg (the encoders its build has, with hardware ones (NVENC, Vulkan Video, VA-API or Intel QSV) used first when they actually encode on your GPU), MP4, WebM, 3GP and Ogg writing (MediaMuxer, MediaRecorder), media controls on your desktop.
+- **Window sizes:** apps open at a default size you choose in the Hub (phone, tall phone, tablet, landscape or your own) and remember their last size. Screens made for one orientation keep their shape, with bars only when the desktop holds the window at another size (maximized, tiled). Per app: resizable, a locked size or a locked ratio.
+- **Media:** audio playback and recording, video and audio decoding and encoding through your system's FFmpeg (the encoders its build has, with hardware ones (NVENC, Vulkan Video, VA-API or Intel QSV) used first when they actually encode on your GPU), MP4, WebM, 3GP and Ogg writing (MediaMuxer, MediaRecorder), xHE-AAC audio through your system's libfdk-aac, media controls on your desktop.
 - **Desktop:** notifications, clipboard, input methods (IBus, Fcitx; not yet in in-app web pages), screen readers (AT-SPI), location (GeoClue), dark mode and accent color sync, file and link handlers, including links between apps (a link opens in the Droiduin app that accepts its address, or in your desktop's program for it), with the default for links several apps accept chosen in the Hub; app shortcuts; opening and saving files and picking folders through your desktop's file chooser (Android's document picker), where an app keeps only what you picked and the Hub lists it per app with a Remove button; printing through your desktop's print dialog (Android's print APIs, WebView pages included).
 - **Camera:** the PC's webcam through Android's camera APIs (Camera2, which CameraX uses, and the older Camera), reached through your desktop's camera portal. Allowed privately, apps see a placeholder picture instead of your camera.
 - **Keys:** Android's app keystore (`AndroidKeyStore`) keeps each app's keys in its own data folder. They aren't backed by secure hardware: the sandbox and file permissions protect them.
@@ -122,7 +123,7 @@ Droiduin doesn't have release packages yet. Building from source is the way to i
 - **JDK 25** or newer, with `javac` and `java` on your `PATH`. Droiduin runs apps on the JDK that `JAVA_HOME` names, else the one of `java` on your `PATH`; apps started from the app menu look it up the same way, so set it for your whole desktop session, not only in a terminal.
 - **Rust**, stable, through [rustup](https://rustup.rs).
 - **Android SDK build-tools 36.0.0**, for the `aapt2` tool that builds Android's system resources. The build looks in `~/Android/Sdk/build-tools/36.0.0/`; set `ANDROID_HOME` (or `AAPT2`) if yours is elsewhere. You can get it with Android Studio or the command-line `sdkmanager "build-tools;36.0.0"`.
-- Optional: **FFmpeg** 7 or newer (libavcodec 61, 62 or 63) for audio and video, and **PipeWire** for sound.
+- Optional: **FFmpeg** 7 or newer (libavcodec 61, 62 or 63) for audio and video, **libfdk-aac** 2 or newer for xHE-AAC audio (used by Instagram reels; most desktops have it as a PipeWire dependency), and **PipeWire** for sound.
 
 ### Build and install
 
@@ -148,7 +149,7 @@ droiduin list                    # installed apps
 droiduin uninstall com.example.someapp
 ```
 
-Or open **Droiduin Hub** from your app menu to install apps (double-click an `.apk` works too), launch them (the Hub shows when an app is launching, running or has crashed, with the reason and its log), manage them and their permissions (allow, allow privately, don't allow), choose what new permission requests get and the custom location that apps allowed privately see, change Android settings such as dark mode and font size, and install the WebView engine.
+Or open **Droiduin Hub** from your app menu to install apps (double-click an `.apk` works too), launch them (the Hub shows when an app is launching, running or has crashed, with the reason and its log), manage them and their permissions (allow, allow privately, don't allow), choose what new permission requests get and the custom location that apps allowed privately see, change Android settings such as dark mode and font size, set app window sizes, and install the WebView engine.
 
 Everything Droiduin stores lives in `~/.droiduin`, apart from the menu entries and icons it adds to `~/.local/share`.
 
@@ -178,6 +179,7 @@ Droiduin stands on the work of these projects:
 - **[Skia](https://skia.org)**, through [rust-skia](https://github.com/rust-skia/rust-skia): all drawing and text.
 - **[Chromium Embedded Framework](https://bitbucket.org/chromiumembedded/cef):** the engine behind `WebView`.
 - **[FFmpeg](https://ffmpeg.org):** audio and video decoding, encoding and muxing.
+- **[Fraunhofer FDK AAC](https://github.com/mstorsjo/fdk-aac)** (the system's library, loaded at runtime; Android's own AAC decoder): xHE-AAC audio.
 - **[hayro](https://github.com/LaurenzV/hayro)** (Apache-2.0/MIT): PDF page rendering (Android's PdfRenderer).
 - **[GPUI](https://www.gpui.rs)** and [gpui-component](https://github.com/longbridge/gpui-component): Droiduin Hub's interface.
 - **[Smithay Client Toolkit](https://github.com/Smithay/client-toolkit)** and [wayland-rs](https://github.com/Smithay/wayland-rs): windows and input on Wayland.
