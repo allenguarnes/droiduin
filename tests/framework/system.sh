@@ -30,12 +30,13 @@
 # the app's attribution source, a work source, the notification delegate, overlays (denied),
 # the window root views and password dots, component settings in bulk, a class loaded by its
 # JNI-style name, a screen capture callback (never called), the Android Keystore (RSA/OAEP and AES-GCM keys
-# read back, user authentication refused, deletion), the WebView feature (absent without the
+# read back, user authentication refused, deletion), AndroidCAStore (the host's CA bundle,
+# read-only, Android's system:<hash>.<n> aliases), the WebView feature (absent without the
 # component),
 # the media scanner without a service, hard-coded Android paths (/sdcard,
 # /storage/emulated/0, /data/data) opened with java.io reaching the prefix, the default
-# uncaught exception handler, the Activity hidden with setVisible(false) and shown from onResume
-# (its window added once resuming completes), then a framework
+# uncaught exception handler, setVisible(false) from onCreate undone after it as in AOSP
+# (the window added once resuming completes), then a framework
 # AsyncTaskLoader through the Activity's LoaderManager (loads off the main thread, delivers on
 # it; restart, destroy) and AsyncTask (pre-execute, progress and
 # result on the main thread in order; cancel while running). A second run crashes a thread
@@ -67,11 +68,11 @@ log=$(XDG_CURRENT_DESKTOP=KDE DROIDUIN_ROOT=$root target/debug/droiduin run \
     exit 1
 }
 
-# The Activity hidden in onCreate (setVisible) gets its window after resuming; that line
+# The Activity hidden in onCreate (setVisible) still gets its window after resuming; that line
 # lands among the loader's, in either order.
 visible='D/System: visible atResume=false attachedAfter=true'
 if ! echo "$log" | grep -qxF "$visible"; then
-    echo "FAIL: setVisible(false) then (true) did not attach the window after resume:" >&2
+    echo "FAIL: setVisible(false) in onCreate kept the window from attaching after resume:" >&2
     echo "$log" >&2
     exit 1
 fi
@@ -115,7 +116,7 @@ D/System: battery same=true capacity=true status=true charging=true unsupported=
 D/System: appOps same=true usage=0 camera=0 contacts=1 alert=3 pip=0 other=1 started=0 active=true,false watch=+- op=android:camera,null unknown=IllegalArgument
 D/System: usageStats same=true events=false,false type=0 stats=0 bucket=10 inactive=false
 D/System: vmRuntime is64Bit=true vmInstructionSet=x86_64 vmVersion=2.1.0 getTargetSdkVersion=35 isJavaDebuggable=false exempt=ok same=true nonMovable=UnsupportedOperationException addressOf=UnsupportedOperationException
-D/System: serviceManager get=null check=null list=0 themeResId=true,0
+D/System: serviceManager get=android.view.IWindowManager check=null list=3 themeResId=true,0
 D/System: reports op=com.example.system,true referrer=null
 D/System: referrer named=android-app://x.y
 D/System: sysUi heard=4
@@ -144,6 +145,7 @@ D/System: bindWrappers bound=true again=IllegalArgument executor=true isolated=f
 D/System: components setting=2,2 slashedClass=true screenCapture=ok
 D/System: attribution pkg=com.example.system uid=true tag=null parcel=true trusted=true work=true,false delegate=com.example.delegate,null overlays=false windows=0 password=•••,true
 D/System: keystore init=IllegalArgument subject=CN=fake serial=1 rsa=pin aes=AES,note,iv12 auth=InvalidAlgorithmParameter store=Unsupported aliases=[aes] deleted=true
+D/System: caStore some=true named=true back=true set=Unsupported
 D/System: mediaScanner notConnected=IllegalState finished=true connected=true,false connected main=false scanned /sdcard/a.png,null static /sdcard/b.mp3,null
 D/System: androidPaths external=true storage=sdcard primary=true data=true
 D/System: crashHandler=true

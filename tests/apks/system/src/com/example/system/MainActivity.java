@@ -169,7 +169,8 @@ public class MainActivity extends Activity {
             throw new RuntimeException(e);
         }
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));
-        // Hidden until onResume shows it (Spotify's pattern): no window at resume.
+        // Hidden in onCreate (Spotify's pattern): AOSP's performCreate undoes it after
+        // onCreate (no windowNoDisplay), so the window is added once resuming completes.
         setVisible(false);
         mShowOnResume = true;
         getLoaderManager().initLoader(1, null, mLoaderCallbacks);
@@ -183,7 +184,8 @@ public class MainActivity extends Activity {
         if (mShowOnResume) {
             mShowOnResume = false;
             final boolean hidden = getWindow().getDecorView().isAttachedToWindow();
-            // The window is added once resuming completes, as on Android.
+            // The window is added once resuming completes, as on Android, with no
+            // setVisible(true).
             getWindow().getDecorView().addOnAttachStateChangeListener(
                     new android.view.View.OnAttachStateChangeListener() {
                         @Override
@@ -196,7 +198,6 @@ public class MainActivity extends Activity {
                         public void onViewDetachedFromWindow(android.view.View v) {
                         }
                     });
-            setVisible(true);
         }
     }
 
@@ -321,16 +322,17 @@ public class MainActivity extends Activity {
 
     /**
      * The hidden ServiceManager by reflection, as Shizuku's SystemServiceHelper looks it up:
-     * no binder services, so lookups find nothing. Also the hidden Context.getThemeResId.
+     * core services are placeholder binders answering their descriptor, other names find
+     * nothing. Also the hidden Context.getThemeResId.
      */
     private void serviceManager() {
         StringBuilder sb = new StringBuilder("serviceManager");
         try {
             Class<?> c = Class.forName("android.os.ServiceManager");
-            sb.append(" get=").append(c.getMethod("getService", String.class)
-                    .invoke(null, "activity"));
+            sb.append(" get=").append(((android.os.IBinder) c.getMethod("getService",
+                    String.class).invoke(null, "window")).getInterfaceDescriptor());
             sb.append(" check=").append(c.getMethod("checkService", String.class)
-                    .invoke(null, "package"));
+                    .invoke(null, "media.camera"));
             sb.append(" list=").append(((String[]) c.getMethod("listServices").invoke(null))
                     .length);
             // Context.getThemeResId, hidden too: the Activity's theme, none on the app.
@@ -338,7 +340,7 @@ public class MainActivity extends Activity {
                     Context.class.getDeclaredMethod("getThemeResId");
             sb.append(" themeResId=").append((int) themeResId.invoke(this) != 0).append(',')
                     .append(themeResId.invoke(getApplicationContext()));
-        } catch (ReflectiveOperationException e) {
+        } catch (ReflectiveOperationException | android.os.RemoteException e) {
             sb.append(' ').append(e);
         }
         Log.d(TAG, sb.toString());

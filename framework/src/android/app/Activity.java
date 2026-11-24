@@ -1433,16 +1433,18 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     }
 
     final void performCreate(android.os.Bundle icicle) {
-        // AOSP attach: a theme with windowNoDisplay shows no window unless setVisible(true).
-        android.content.res.TypedArray a = getTheme().obtainStyledAttributes(
-                new int[] {android.R.attr.windowNoDisplay});
-        mVisibleFromClient = !a.getBoolean(0, false);
-        a.recycle();
         dispatch(PRE_CREATED, icicle);
         mCalled = false;
         mFragments.dispatchState(FragmentManagerImpl.CREATED);
         onCreate(icicle);
         checkCalled("onCreate()");
+        // As AOSP performCreate, after onCreate: a theme with windowNoDisplay shows no window
+        // unless setVisible(true), and a setVisible(false) from onCreate is undone otherwise
+        // (Spotify hides its activities in onCreate and relies on that).
+        android.content.res.TypedArray a = getTheme().obtainStyledAttributes(
+                new int[] {android.R.attr.windowNoDisplay});
+        mVisibleFromClient = !a.getBoolean(0, false);
+        a.recycle();
         mFragments.dispatchState(FragmentManagerImpl.ACTIVITY_CREATED);
         dispatch(POST_CREATED, icicle);
     }
