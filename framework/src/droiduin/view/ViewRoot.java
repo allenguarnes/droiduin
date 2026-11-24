@@ -555,6 +555,17 @@ public final class ViewRoot implements ViewParent {
             ViewAccess.get().dispatchOnScrollChanged(mAttachInfo.treeObserver);
         }
         mAttachInfo.treeObserver.dispatchOnDraw();
+        // Frame commit callbacks run once this draw returns (the frame is handed over in it, or
+        // drawn by a covering root, or dropped without a sink).
+        final java.util.ArrayList<Runnable> commits =
+                ViewAccess.get().captureFrameCommitCallbacks(mAttachInfo.treeObserver);
+        if (commits != null) {
+            mAttachInfo.handler.postAtFrontOfQueue(() -> {
+                for (Runnable r : commits) {
+                    r.run();
+                }
+            });
+        }
         final FrameSink sink = mSink;
         if (sink == null && mCoveredBy != null) {
             // Drawn in the covering root's frames.

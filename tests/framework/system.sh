@@ -111,7 +111,18 @@ if ! echo "$log" | grep -qxF "$vsync"; then
     echo "$log" >&2
     exit 1
 fi
-got=$(echo "$log" | grep '^D/System: ' | grep -vxF -e "$visible" -e "$complete" -e "$vsync" || true)
+# Speech recognition errors and frame commit callbacks are posted: no fixed point either.
+for async in 'D/System: longTail speech available=false error=5' \
+        'D/System: longTail frameCommit ran unregistered=true'; do
+    if ! echo "$log" | grep -qxF "$async"; then
+        echo "FAIL: missing posted line: $async" >&2
+        echo "$log" >&2
+        exit 1
+    fi
+done
+got=$(echo "$log" | grep '^D/System: ' | grep -vxF -e "$visible" -e "$complete" -e "$vsync" \
+    -e 'D/System: longTail speech available=false error=5' \
+    -e 'D/System: longTail frameCommit ran unregistered=true' || true)
 want='D/System: process com.example.system com.example.system pid=true tid=true isolated=false app=true
 D/System: transition running=false
 D/System: small shadow=2.0,1.0,3.0,ff112233 single=true hint=true cells=0 sms=false playback=0 localeMin=false bounds=true replace=^2 and y ^1 broadcastOptions=ns:k
@@ -120,6 +131,7 @@ D/System: addView guarded=true
 D/System: handlerThread before=true prepared=true own=true ran=Worker tid=true quit=true alive=false after=true
 D/System: override wrapper=true base=false created=true again=IllegalState
 D/System: transitions feature=true return=Fade reenter=Slide auto=3 sequential
+D/System: transitionXml count=5 ordering=1 duration=250 fade=2 delay=10 clip=true target=true edge=3 reparent=false arc=45.0 scene=true,true,true same=true
 D/System: jobs schedule=true pending=(job:7/com.example.system/.Jobs) all=1 reason=9 period=900000 same=true cancelled=null sync=1 all=0
 D/System: wifi scans=0 scan=false ssid=<unknown ssid> mac=02:00:00:00:00:00 5ghz=false locks=true,false,under,false
 D/System: bluetooth same=true feature=true le=false enabled=false state=10 enable=false discovery=false,false bonded=0 address=02:00:00:00:00:00 scanner=null valid=true,false device=00:11:22:AA:BB:CC,null,10 socket=IOException parcel=true gatt=0
@@ -192,6 +204,7 @@ D/System: contexts tag=probe,probe,probe own=null pkg=com.example.system device=
 D/System: intentUris plain=https://x.org/p?q=1#Intent;action=com.example.GO;category=com.example.CAT;launchFlags=0x10000001;component=com.example.system/.X;S.s=a%20b%3Bc;i.n=7;B.t=true;end scheme=intent://x.org/p?q=1#Intent;scheme=https;action=com.example.GO;category=com.example.CAT;launchFlags=0x10000001;component=com.example.system/.X;S.s=a%20b%3Bc;i.n=7;B.t=true;end back=com.example.GO,https://x.org/p?q=1,[com.example.CAT],10000000,com.example.system.X,a b;c,7,true,true unsafe=10000001 app=com.example.app,https://x.org/path,android.intent.action.VIEW,v,android-app://com.example.app/https/x.org/path#Intent;S.k=v;end old=com.example.OLD,content://c/1,2,v,3 web=android.intent.action.VIEW,https://x.org/ bad=uri end not found selector=[android.intent.category.APP_MUSIC] mime=text/html,http://x.org chooser=content://c/2,1 filter=true icon=com.example.system,android:drawable/ic_menu_add fds=false
 D/System: keystore init=IllegalArgument subject=CN=fake serial=1 rsa=pin aes=AES,note,iv12 auth=InvalidAlgorithmParameter store=Unsupported aliases=[aes] deleted=true
 D/System: caStore some=true named=true back=true set=Unsupported
+D/System: keystore legacy type=EC subject=CN=legacy serial=7 verify=true
 D/System: mediaScanner notConnected=IllegalState finished=true connected=true,false connected main=false scanned /sdcard/a.png,null static /sdcard/b.mp3,null
 D/System: androidPaths external=true storage=sdcard primary=true data=true
 D/System: osServices accounts service=true userData=null added=false removed=false visibility=3 token=AuthenticatorException:bind failure callback=true features=null,null choose=android/.accounts.ChooseTypeAndAccountActivity
@@ -212,6 +225,8 @@ D/System: appCore download text=hello world row=Hello,11,text/plain,hello.txt fa
 D/System: longTail pfd before=ok read=hi after=IOException:Remote error: boom closed=ok detached=FileDescriptorDetachedException:null detects=true socket=true datagram=true unconnected=null listener=ok
 D/System: longTail gnss gpsStatus=Unsupported measurements=true nmea=false
 D/System: longTail notification small=Title/Short big=Big title/Long text headsUp=Title/Short
+D/System: longTail health type=UidHealthStats cpu=true measurements=2 timers=0 gps=IndexOutOfBounds other=Security
+D/System: longTail memoryFile length=16 back=hello stream=h purging=false closed=IOException
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true
 D/System: loader 1 finished second@background onMain=true started=true

@@ -119,6 +119,10 @@ public final class SharedMemory implements java.io.Closeable, android.os.Parcela
         mProtect = p0;
         return true;
     }
+    /** The memfd (AOSP's hidden getFileDescriptor), for MemoryFile. */
+    java.io.FileDescriptor getFileDescriptor() {
+        return mFd.getFileDescriptor();
+    }
     public static void unmap(java.nio.ByteBuffer p0) {
         if (!(p0 instanceof java.nio.MappedByteBuffer)) {
             throw new IllegalArgumentException(

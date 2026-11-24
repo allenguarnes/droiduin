@@ -3,7 +3,8 @@ package android.os;
 /**
  * Process and runtime figures: the native heap from glibc's malloc, memory from
  * {@code /proc/self/smaps_rollup}, GC and class counts from the JVM's management beans (under
- * ART's {@code art.gc.*} stat names). Method tracing, heap dumps and debuggers are not
+ * ART's {@code art.gc.*} stat names). Heap dumps are the JVM's HPROF (HotSpot format, not
+ * ART's); there is no binder, so binder counts are 0. Method tracing and debuggers are not
  * implemented.
  */
 public final class Debug {
@@ -20,7 +21,11 @@ public final class Debug {
         throw new droiduin.NotImplemented("android.os.Debug#changeDebugPort(int)");
     }
     public static void dumpHprofData(String p0) throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.os.Debug#dumpHprofData(java.lang.String)");
+        java.io.File file = new java.io.File(p0);
+        // AOSP overwrites; HotSpot refuses an existing file.
+        file.delete();
+        java.lang.management.ManagementFactory.getPlatformMXBean(
+                com.sun.management.HotSpotDiagnosticMXBean.class).dumpHeap(file.getPath(), true);
     }
     public static boolean dumpService(String p0, java.io.FileDescriptor p1, String[] p2) {
         throw new droiduin.NotImplemented("android.os.Debug#dumpService(java.lang.String,java.io.FileDescriptor,java.lang.String[])");
@@ -29,19 +34,19 @@ public final class Debug {
         throw new droiduin.NotImplemented("android.os.Debug#enableEmulatorTraceOutput()");
     }
     public static int getBinderDeathObjectCount() {
-        throw new droiduin.NotImplemented("android.os.Debug#getBinderDeathObjectCount()");
+        return 0;
     }
     public static int getBinderLocalObjectCount() {
-        throw new droiduin.NotImplemented("android.os.Debug#getBinderLocalObjectCount()");
+        return 0;
     }
     public static int getBinderProxyObjectCount() {
-        throw new droiduin.NotImplemented("android.os.Debug#getBinderProxyObjectCount()");
+        return 0;
     }
     public static int getBinderReceivedTransactions() {
-        throw new droiduin.NotImplemented("android.os.Debug#getBinderReceivedTransactions()");
+        return 0;
     }
     public static int getBinderSentTransactions() {
-        throw new droiduin.NotImplemented("android.os.Debug#getBinderSentTransactions()");
+        return 0;
     }
     @Deprecated public static int getGlobalAllocCount() {
         throw new droiduin.NotImplemented("android.os.Debug#getGlobalAllocCount()");

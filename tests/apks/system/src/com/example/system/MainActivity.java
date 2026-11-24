@@ -196,7 +196,7 @@ public class MainActivity extends Activity {
         contexts();
         intentUris();
         try {
-            Keys.log();
+            Keys.log(this);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -1150,6 +1150,40 @@ public class MainActivity extends Activity {
                 + " reenter=" + w.getReenterTransition().getClass().getSimpleName()
                 + " auto=" + auto.getTransitionCount()
                 + (auto.getOrdering() == TransitionSet.ORDERING_SEQUENTIAL ? " sequential" : ""));
+        transitionXml();
+    }
+
+    /** A transition set inflated from res/transition/sweep.xml, and a Scene entered from a layout. */
+    private void transitionXml() {
+        android.content.res.Resources res = getResources();
+        TransitionSet set = (TransitionSet) android.transition.TransitionInflater.from(this)
+                .inflateTransition(res.getIdentifier("sweep", "transition", getPackageName()));
+        Fade fade = (Fade) set.getTransitionAt(0);
+        android.transition.ChangeBounds bounds =
+                (android.transition.ChangeBounds) set.getTransitionAt(1);
+        Slide slide = (Slide) set.getTransitionAt(2);
+        android.transition.ChangeTransform transform =
+                (android.transition.ChangeTransform) set.getTransitionAt(3);
+        android.transition.ArcMotion arc =
+                (android.transition.ArcMotion) set.getTransitionAt(4).getPathMotion();
+        int textId = res.getIdentifier("scene_text", "id", getPackageName());
+
+        android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        android.transition.Scene scene = android.transition.Scene.getSceneForLayout(root,
+                res.getIdentifier("scene_text", "layout", getPackageName()), this);
+        boolean[] entered = {false};
+        scene.setEnterAction(() -> entered[0] = true);
+        android.transition.TransitionManager.go(scene, set);
+        Log.d(TAG, "transitionXml count=" + set.getTransitionCount() + " ordering="
+                + set.getOrdering() + " duration=" + set.getDuration() + " fade=" + fade.getMode()
+                + " delay=" + fade.getStartDelay() + " clip=" + bounds.getResizeClip()
+                + " target=" + bounds.getTargetIds().equals(java.util.Arrays.asList(textId))
+                + " edge=" + slide.getSlideEdge() + " reparent=" + transform.getReparent()
+                + " arc=" + arc.getMaximumAngle() + " scene="
+                + (android.transition.Scene.getCurrentScene(root) == scene) + "," + entered[0]
+                + "," + (root.getChildAt(0).getId() == textId) + " same="
+                + (android.transition.Scene.getSceneForLayout(root, res.getIdentifier(
+                        "scene_text", "layout", getPackageName()), this) == scene));
     }
 
     /** A Toolbar and the decor action bar. */

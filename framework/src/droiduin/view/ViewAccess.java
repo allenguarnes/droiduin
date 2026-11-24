@@ -56,4 +56,8 @@ public abstract class ViewAccess {
             boolean inTouchMode);
 
     public abstract void dispatchOnScrollChanged(ViewTreeObserver observer);
+
+    /** The frame commit callbacks registered since the last frame, or null; the list is cleared. */
+    public abstract java.util.ArrayList<Runnable> captureFrameCommitCallbacks(
+            ViewTreeObserver observer);
 }

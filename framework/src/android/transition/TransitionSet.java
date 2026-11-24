@@ -10,7 +10,11 @@ public class TransitionSet extends android.transition.Transition {
     public TransitionSet() {
     }
     public TransitionSet(android.content.Context p0, android.util.AttributeSet p1) {
-        throw new droiduin.NotImplemented("android.transition.TransitionSet#<init>(android.content.Context,android.util.AttributeSet)");
+        super(p0, p1);
+        android.content.res.TypedArray a = p0.obtainStyledAttributes(p1,
+                new int[] {android.R.attr.transitionOrdering});
+        setOrdering(a.getInt(0, ORDERING_TOGETHER));
+        a.recycle();
     }
     public android.transition.TransitionSet addListener(android.transition.Transition.TransitionListener p0) {
         return (TransitionSet) super.addListener(p0);
@@ -83,7 +87,8 @@ public class TransitionSet extends android.transition.Transition {
     }
     public android.transition.TransitionSet setDuration(long p0) {
         super.setDuration(p0);
-        if (p0 >= 0) {
+        // Null while Transition(Context, AttributeSet) runs, as in AOSP.
+        if (p0 >= 0 && mTransitions != null) {
             for (Transition t : mTransitions) {
                 t.setDuration(p0);
             }
@@ -92,8 +97,10 @@ public class TransitionSet extends android.transition.Transition {
     }
     public android.transition.TransitionSet setInterpolator(android.animation.TimeInterpolator p0) {
         super.setInterpolator(p0);
-        for (Transition t : mTransitions) {
-            t.setInterpolator(p0);
+        if (mTransitions != null) {
+            for (Transition t : mTransitions) {
+                t.setInterpolator(p0);
+            }
         }
         return this;
     }

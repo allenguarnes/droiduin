@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TransitionInflater: a set of every transition tag MainActivity.transitionXml reads back. -->
+<transitionSet xmlns:android="http://schemas.android.com/apk/res/android"
+    android:transitionOrdering="sequential" android:duration="250">
+    <fade android:fadingMode="fade_out" android:startDelay="10" />
+    <changeBounds android:resizeClip="true">
+        <targets>
+            <target android:targetId="@+id/scene_text" />
+        </targets>
+    </changeBounds>
+    <slide android:slideEdge="left" />
+    <changeTransform android:reparent="false" />
+    <changeImageTransform>
+        <arcMotion android:maximumAngle="45" />
+    </changeImageTransform>
+</transitionSet>

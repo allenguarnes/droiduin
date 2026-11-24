@@ -7,6 +7,9 @@ public class AutoTransition extends android.transition.TransitionSet {
                 .addTransition(new Fade(Fade.IN));
     }
     public AutoTransition(android.content.Context p0, android.util.AttributeSet p1) {
-        throw new droiduin.NotImplemented("android.transition.AutoTransition#<init>(android.content.Context,android.util.AttributeSet)");
+        super(p0, p1);
+        setOrdering(ORDERING_SEQUENTIAL);
+        addTransition(new Fade(Fade.OUT)).addTransition(new ChangeBounds())
+                .addTransition(new Fade(Fade.IN));
     }
 }

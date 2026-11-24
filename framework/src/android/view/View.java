@@ -986,6 +986,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             throw new IllegalArgumentException("The key must be an application-specific "
                     + "resource id.");
         }
+        setTagInternal(key, tag);
+    }
+
+    /** {@link #setTag(int, Object)} for framework keys, which it refuses (AOSP's hidden API). */
+    @droiduin.Internal
+    public void setTagInternal(int key, Object tag) {
         if (mKeyedTagKeys == null) {
             mKeyedTagKeys = new int[] {key};
             mKeyedTagValues = new Object[] {tag};
@@ -3722,6 +3728,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         @Override
         public void dispatchOnScrollChanged(ViewTreeObserver observer) {
             observer.dispatchOnScrollChanged();
+        }
+
+        @Override
+        public java.util.ArrayList<Runnable> captureFrameCommitCallbacks(
+                ViewTreeObserver observer) {
+            return observer.captureFrameCommitCallbacks();
         }
     }
 

@@ -25,7 +25,9 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Scan-ranked members apps call that need the runtime: reliable descriptor pairs and socket
- * descriptors, GNSS answers without a receiver, standard notification views, vsync callbacks.
+ * descriptors, GNSS answers without a receiver, standard notification views, vsync callbacks,
+ * speech recognition without a recognition service (ERROR_CLIENT), frame commit callbacks,
+ * health snapshots of the own uid, MemoryFile.
  */
 final class LongTail {
     private LongTail() {
@@ -36,6 +38,93 @@ final class LongTail {
         gnss(context);
         notificationViews(context);
         vsync();
+        speech(context);
+        frameCommit(context);
+        health(context);
+        memoryFile();
+    }
+
+    private static void health(Context context) {
+        android.os.health.SystemHealthManager m =
+                context.getSystemService(android.os.health.SystemHealthManager.class);
+        android.os.health.HealthStats s = m.takeMyUidSnapshot();
+        int user = android.os.health.UidHealthStats.MEASUREMENT_USER_CPU_TIME_MS;
+        String other;
+        try {
+            m.takeUidSnapshot(android.os.Process.myUid() + 1);
+            other = "none";
+        } catch (SecurityException e) {
+            other = "Security";
+        }
+        String missing;
+        try {
+            s.getTimer(android.os.health.UidHealthStats.TIMER_GPS_SENSOR);
+            missing = "none";
+        } catch (IndexOutOfBoundsException e) {
+            missing = "IndexOutOfBounds";
+        }
+        Log.d(MainActivity.TAG, "longTail health type=" + s.getDataType() + " cpu="
+                + (s.hasMeasurement(user) && s.getMeasurement(user) > 0) + " measurements="
+                + s.getMeasurementKeyCount() + " timers=" + s.getTimerKeyCount() + " gps="
+                + missing + " other=" + other);
+    }
+
+    private static void memoryFile() throws IOException {
+        android.os.MemoryFile f = new android.os.MemoryFile("tail", 16);
+        f.writeBytes("hello".getBytes(), 0, 3, 5);
+        byte[] back = new byte[5];
+        f.readBytes(back, 3, 0, 5);
+        java.io.InputStream in = f.getInputStream();
+        in.skip(3);
+        int h = in.read();
+        int length = f.length();
+        f.close();
+        String closed;
+        try {
+            f.readBytes(back, 0, 0, 1);
+            closed = "none";
+        } catch (IOException e) {
+            closed = "IOException";
+        }
+        Log.d(MainActivity.TAG, "longTail memoryFile length=" + length + " back="
+                + new String(back) + " stream=" + (char) h + " purging=" + f.isPurgingAllowed()
+                + " closed=" + closed);
+    }
+
+    private static void speech(Context context) {
+        android.speech.SpeechRecognizer r =
+                android.speech.SpeechRecognizer.createSpeechRecognizer(context);
+        r.setRecognitionListener(new android.speech.RecognitionListener() {
+            @Override public void onReadyForSpeech(android.os.Bundle b) {}
+            @Override public void onBeginningOfSpeech() {}
+            @Override public void onRmsChanged(float v) {}
+            @Override public void onBufferReceived(byte[] b) {}
+            @Override public void onEndOfSpeech() {}
+            @Override public void onResults(android.os.Bundle b) {}
+            @Override public void onPartialResults(android.os.Bundle b) {}
+            @Override public void onEvent(int t, android.os.Bundle b) {}
+
+            @Override
+            public void onError(int error) {
+                Log.d(MainActivity.TAG, "longTail speech available="
+                        + android.speech.SpeechRecognizer.isRecognitionAvailable(context)
+                        + " error=" + error);
+                r.destroy();
+            }
+        });
+        r.startListening(new android.content.Intent(
+                android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH));
+    }
+
+    /** A frame commit callback runs once, after the next frame; an unregistered one never. */
+    private static void frameCommit(Context context) {
+        android.view.ViewTreeObserver o =
+                ((android.app.Activity) context).getWindow().getDecorView().getViewTreeObserver();
+        Runnable removed = () -> Log.d(MainActivity.TAG, "longTail frameCommit removed ran");
+        o.registerFrameCommitCallback(removed);
+        boolean unregistered = o.unregisterFrameCommitCallback(removed);
+        o.registerFrameCommitCallback(() -> Log.d(MainActivity.TAG,
+                "longTail frameCommit ran unregistered=" + unregistered));
     }
 
     private static String error(ParcelFileDescriptor pfd) {

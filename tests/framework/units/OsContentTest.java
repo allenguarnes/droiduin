@@ -23,7 +23,8 @@ import java.util.UUID;
 /**
  * Small android.os/app/content value classes: Rational, Account, batches of provider
  * operations with back references, ResultReceiver through a parcel, ParcelUuid, LocusId,
- * picture-in-picture params, ProgressStyle and RemoteInput data results.
+ * picture-in-picture params, ProgressStyle and RemoteInput data results; AssistContent,
+ * ChooserTarget, GeomagneticField and the legacy KeyPairGeneratorSpec builder.
  */
 public class OsContentTest {
     static void check(boolean ok, String what) {
@@ -124,6 +125,54 @@ public class OsContentTest {
         Map<String, Uri> data = RemoteInput.getDataResultsFromIntent(intent, "reply");
         check(data.size() == 1 && "content://x/1".equals(data.get("image/png").toString())
                 && RemoteInput.getDataResultsFromIntent(intent, "other") == null, "data results");
+        android.app.assist.AssistContent assist = new android.app.assist.AssistContent();
+        assist.setWebUri(Uri.parse("https://x.org/a"));
+        assist.getExtras().putInt("n", 1);
+        Parcel ap = Parcel.obtain();
+        assist.writeToParcel(ap, 0);
+        ap.setDataPosition(0);
+        android.app.assist.AssistContent assistBack =
+                android.app.assist.AssistContent.CREATOR.createFromParcel(ap);
+        check(assist.isAppProvidedWebUri() && "https://x.org/a".equals(assistBack.getWebUri().toString())
+                && assistBack.getExtras().getInt("n") == 1, "assist content");
+
+        android.service.chooser.ChooserTarget target = new android.service.chooser.ChooserTarget(
+                "Ada", null, 0.5f, new android.content.ComponentName("p", "p.A"), null);
+        check(target.getScore() == 0.5f && "Ada".equals(target.getTitle().toString()),
+                "chooser target");
+
+        // NOAA WMM2020 calculator, 2020-01-01: London 0.18 deg E, San Francisco 13.1 deg E.
+        long jan2020 = 1577836800000L;
+        float london = new android.hardware.GeomagneticField(51.5f, -0.13f, 0, jan2020)
+                .getDeclination();
+        float sf = new android.hardware.GeomagneticField(37.77f, -122.42f, 0, jan2020)
+                .getDeclination();
+        check(Math.abs(london - 0.2f) < 0.6f && Math.abs(sf - 13.1f) < 0.6f,
+                "declination " + london + "," + sf);
+
+        android.security.KeyPairGeneratorSpec.Builder spec =
+                new android.security.KeyPairGeneratorSpec.Builder(new android.content.ContextWrapper(null))
+                        .setAlias("k").setSubject(new javax.security.auth.x500.X500Principal("CN=k"))
+                        .setSerialNumber(java.math.BigInteger.ONE)
+                        .setStartDate(new java.util.Date(0)).setEndDate(new java.util.Date(1000));
+        String badType;
+        try {
+            spec.setKeyType("DSA");
+            badType = "none";
+        } catch (java.security.NoSuchAlgorithmException e) {
+            badType = "NoSuchAlgorithm";
+        }
+        String noDates;
+        try {
+            new android.security.KeyPairGeneratorSpec.Builder(new android.content.ContextWrapper(null))
+                    .setAlias("k").build();
+            noDates = "none";
+        } catch (IllegalArgumentException e) {
+            noDates = "IllegalArgument";
+        }
+        check(spec.build().getKeySize() == -1 && spec.build().getKeyType() == null
+                && badType.equals("NoSuchAlgorithm") && noDates.equals("IllegalArgument"),
+                "legacy key spec " + badType + "," + noDates);
         System.out.println("ok: OsContentTest");
     }
 }

@@ -23,7 +23,7 @@ import javax.crypto.spec.GCMParameterSpec;
 final class Keys {
     private Keys() {}
 
-    static void log() throws Exception {
+    static void log(android.content.Context context) throws Exception {
         KeyPairGenerator pairs = KeyPairGenerator.getInstance("RSA", "AndroidKeyStore");
         String init;
         try {
@@ -93,6 +93,36 @@ final class Keys {
                 + !again.containsAlias("rsa"));
         again.deleteEntry("aes");
         caStore();
+        legacy(context);
+    }
+
+    /**
+     * The deprecated KeyPairGeneratorSpec (Instagram, Ghost Commander): its key type overrides
+     * the generator's algorithm, its subject and serial name the certificate, and the pair signs.
+     */
+    @SuppressWarnings("deprecation")
+    private static void legacy(android.content.Context context) throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA", "AndroidKeyStore");
+        g.initialize(new android.security.KeyPairGeneratorSpec.Builder(context)
+                .setAlias("legacy").setKeyType("EC")
+                .setSubject(new javax.security.auth.x500.X500Principal("CN=legacy"))
+                .setSerialNumber(java.math.BigInteger.valueOf(7))
+                .setStartDate(new java.util.Date(0))
+                .setEndDate(new java.util.Date(4102444800000L)).build());
+        java.security.KeyPair pair = g.generateKeyPair();
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        X509Certificate cert = (X509Certificate) ks.getCertificate("legacy");
+        java.security.Signature s = java.security.Signature.getInstance("SHA256withECDSA");
+        s.initSign((PrivateKey) ks.getKey("legacy", null));
+        s.update(new byte[] {1, 2});
+        byte[] sig = s.sign();
+        s.initVerify(cert.getPublicKey());
+        s.update(new byte[] {1, 2});
+        Log.d(MainActivity.TAG, "keystore legacy type=" + pair.getPublic().getAlgorithm()
+                + " subject=" + cert.getSubjectX500Principal().getName() + " serial="
+                + cert.getSerialNumber() + " verify=" + s.verify(sig));
+        ks.deleteEntry("legacy");
     }
 
     /**

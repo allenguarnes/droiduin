@@ -6,6 +6,15 @@ public class TransitionManager {
 
     public TransitionManager() {
     }
+
+    /** AOSP changeScene with the transition skipped: the old scene exits, the new one enters. */
+    private static void changeScene(Scene scene) {
+        Scene old = Scene.getCurrentScene(scene.getSceneRoot());
+        if (old != null) {
+            old.exit();
+        }
+        scene.enter();
+    }
     public static void beginDelayedTransition(android.view.ViewGroup p0) {
         // Not animated.
     }
@@ -16,18 +25,18 @@ public class TransitionManager {
         // Nothing runs.
     }
     public static void go(android.transition.Scene p0) {
-        throw new droiduin.NotImplemented("android.transition.TransitionManager#go(android.transition.Scene)");
+        changeScene(p0);
     }
     public static void go(android.transition.Scene p0, android.transition.Transition p1) {
-        throw new droiduin.NotImplemented("android.transition.TransitionManager#go(android.transition.Scene,android.transition.Transition)");
+        changeScene(p0);
     }
     public void setTransition(android.transition.Scene p0, android.transition.Transition p1) {
-        throw new droiduin.NotImplemented("android.transition.TransitionManager#setTransition(android.transition.Scene,android.transition.Transition)");
+        // Transitions are not played, so the choice is not kept.
     }
     public void setTransition(android.transition.Scene p0, android.transition.Scene p1, android.transition.Transition p2) {
-        throw new droiduin.NotImplemented("android.transition.TransitionManager#setTransition(android.transition.Scene,android.transition.Scene,android.transition.Transition)");
+        // Transitions are not played, so the choice is not kept.
     }
     public void transitionTo(android.transition.Scene p0) {
-        throw new droiduin.NotImplemented("android.transition.TransitionManager#transitionTo(android.transition.Scene)");
+        changeScene(p0);
     }
 }

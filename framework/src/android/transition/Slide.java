@@ -9,7 +9,11 @@ public class Slide extends android.transition.Visibility {
         setSlideEdge(p0);
     }
     public Slide(android.content.Context p0, android.util.AttributeSet p1) {
-        throw new droiduin.NotImplemented("android.transition.Slide#<init>(android.content.Context,android.util.AttributeSet)");
+        super(p0, p1);
+        android.content.res.TypedArray a = p0.obtainStyledAttributes(p1,
+                new int[] {android.R.attr.slideEdge});
+        setSlideEdge(a.getInt(0, android.view.Gravity.BOTTOM));
+        a.recycle();
     }
     public int getSlideEdge() {
         return mSlideEdge;

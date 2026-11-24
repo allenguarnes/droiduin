@@ -11,7 +11,7 @@ import android.text.method.TimeKeyListener;
 
 import java.util.Locale;
 
-/** Transformation methods and the phone/date/time key listeners. */
+/** Transformation methods, the phone/date/time key listeners and TextUtils templates. */
 public class TextMethodTest {
     static void check(boolean ok, String what) {
         if (!ok) {
@@ -47,9 +47,23 @@ public class TextMethodTest {
                 "date-time input type");
     }
 
+    static void templates() {
+        CharSequence t = android.text.TextUtils.expandTemplate("^1 owes ^2 ^^ ^", "Ada", "3");
+        check(t.toString().equals("Ada owes 3 ^ ^"), "template " + t);
+        String missing;
+        try {
+            android.text.TextUtils.expandTemplate("^3", "a");
+            missing = "none";
+        } catch (IllegalArgumentException e) {
+            missing = e.getMessage();
+        }
+        check(missing.equals("template requests value ^3; only 1 provided"), missing);
+    }
+
     public static void main(String[] args) {
         transformations();
         listeners();
+        templates();
         System.out.println("ok TextMethodTest");
     }
 }
