@@ -70,20 +70,30 @@ public class AudioEffect {
     public static final int SUCCESS = 0;
     AudioEffect() {
     }
+
+    /** A platform effect of {@code type}: never available, as AOSP reports a missing type. */
+    AudioEffect(java.util.UUID type) {
+        throw new IllegalArgumentException("Effect type: " + type + " not supported.");
+    }
+
+    /** What instance members would throw: no effect is ever initialized. */
+    static IllegalStateException uninitialized() {
+        return new IllegalStateException("AudioEffect not initialized: no effect engine");
+    }
     protected void finalize() {
         release();
     }
     public android.media.audiofx.AudioEffect.Descriptor getDescriptor() throws java.lang.IllegalStateException {
-        throw new droiduin.NotImplemented("android.media.audiofx.AudioEffect#getDescriptor()");
+        throw uninitialized();
     }
     public boolean getEnabled() throws java.lang.IllegalStateException {
-        throw new droiduin.NotImplemented("android.media.audiofx.AudioEffect#getEnabled()");
+        throw uninitialized();
     }
     public int getId() throws java.lang.IllegalStateException {
-        throw new droiduin.NotImplemented("android.media.audiofx.AudioEffect#getId()");
+        throw uninitialized();
     }
     public boolean hasControl() throws java.lang.IllegalStateException {
-        throw new droiduin.NotImplemented("android.media.audiofx.AudioEffect#hasControl()");
+        throw uninitialized();
     }
     public static android.media.audiofx.AudioEffect.Descriptor[] queryEffects() {
         return new Descriptor[0];
@@ -92,13 +102,13 @@ public class AudioEffect {
         // Nothing to free: no effect is ever created.
     }
     public void setControlStatusListener(android.media.audiofx.AudioEffect.OnControlStatusChangeListener p0) {
-        throw new droiduin.NotImplemented("android.media.audiofx.AudioEffect#setControlStatusListener(android.media.audiofx.AudioEffect.OnControlStatusChangeListener)");
+        throw uninitialized();
     }
     public void setEnableStatusListener(android.media.audiofx.AudioEffect.OnEnableStatusChangeListener p0) {
-        throw new droiduin.NotImplemented("android.media.audiofx.AudioEffect#setEnableStatusListener(android.media.audiofx.AudioEffect.OnEnableStatusChangeListener)");
+        throw uninitialized();
     }
     public int setEnabled(boolean p0) throws java.lang.IllegalStateException {
-        throw new droiduin.NotImplemented("android.media.audiofx.AudioEffect#setEnabled(boolean)");
+        throw uninitialized();
     }
     public static class Descriptor {
         public String connectMode;
