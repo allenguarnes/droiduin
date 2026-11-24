@@ -11,7 +11,7 @@
 # recreate, removed), the Window.Callback panel defaults, default key modes and key shortcut dispatch (menu shortcuts), transition overrides and the requested
 # orientation (from the manifest, then stored), window modes (never multi-window), app start
 # records (none), a notification's bubble metadata (stored), fragment lifecycle callbacks,
-# fragments in a container (add, replace, remove), a fragment options menu, activity options, an action mode asked of
+# fragments in a container (add, replace, remove), a fragment options menu, a DialogFragment (its dialog shown while started, dismissed with the fragment) and a target fragment, activity options, an action mode asked of
 # the window callback and the desktop no-ops (lock screen, backup, legacy media buttons);
 # then Main finishes and starts Second at once, and Second still starts (a trampoline).
 # Then a live phase in a headless cage (wl-inject): a click on Main starts Second in the same
@@ -209,6 +209,7 @@ modes multi=false pip=false starts=0 bubble=chat,300,true,false noTarget=NullPoi
 fragments container view:a+parent destroyView:a view:b+parent destroyView:b added=true,true,true,true replaced=false,true,1,b,true removed=0,true,null
 fragments menu shown=true item=true selected=true picked=true hidden=true
 members options=1,1,2 display=0 actionMode=null,1 restore=-1
+fragments dialog shown=true,true,true dismissed=false,null,false user=false target=true,7
 onPause
 onStop
 onDestroy'

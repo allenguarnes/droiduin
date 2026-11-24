@@ -222,14 +222,9 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
     }
 
     /** A descriptor this object closes with {@link #close}. */
-    private static ParcelFileDescriptor owning(java.io.FileDescriptor fd) {
-        return new ParcelFileDescriptor(fd, () -> {
-            try {
-                android.system.Os.close(fd);
-            } catch (android.system.ErrnoException e) {
-                throw e.rethrowAsIOException();
-            }
-        }, null);
+    static ParcelFileDescriptor owning(java.io.FileDescriptor fd) {
+        // A JDK stream closes a shared descriptor once, whoever closes it first.
+        return new ParcelFileDescriptor(fd, new java.io.FileInputStream(fd), null);
     }
 
     /** Set by {@link #detachFd}: closing no longer closes the descriptor. */

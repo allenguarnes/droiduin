@@ -321,7 +321,8 @@ public final class JobSchedulerImpl extends JobScheduler {
         private final Job mJob;
         private final JobParameters mParams;
         private final ArrayList<JobWorkItem> mDispatched = new ArrayList<>();
-        private JobService mService;
+        private android.app.Service mService;
+        private JobServiceEngine mEngine;
         private boolean mDone;
         /** dequeueWork returned null: finish once the dispatched work is complete. */
         private boolean mFinishWhenDrained;
@@ -336,7 +337,7 @@ public final class JobSchedulerImpl extends JobScheduler {
             String name = mJob.info.getService().getClassName();
             try {
                 Class<?> cls = Class.forName(name, true, app.getClassLoader());
-                mService = (JobService) cls.getDeclaredConstructor().newInstance();
+                mService = (android.app.Service) cls.getDeclaredConstructor().newInstance();
             } catch (InvocationTargetException e) {
                 if (e.getCause() instanceof RuntimeException r) {
                     throw r;
@@ -350,7 +351,13 @@ public final class JobSchedulerImpl extends JobScheduler {
             }
             mService.attach(app, (android.app.Application) app);
             mService.onCreate();
-            if (!mService.onStartJob(mParams)) {
+            // As the system binds the job service: its binder leads to the engine.
+            mEngine = JobServiceEngine.of(mService.onBind(
+                    new android.content.Intent().setComponent(mJob.info.getService())));
+            if (mEngine == null) {
+                throw new IllegalStateException(name + " is not a job service");
+            }
+            if (!mEngine.onStartJob(mParams)) {
                 finish(false);
             }
         }
@@ -411,7 +418,7 @@ public final class JobSchedulerImpl extends JobScheduler {
                 mDone = true;
             }
             mParams.mStopReason = reason;
-            mService.onStopJob(mParams); // a cancelled job is not rescheduled
+            mEngine.onStopJob(mParams); // a cancelled job is not rescheduled
             mService.onDestroy();
         }
 

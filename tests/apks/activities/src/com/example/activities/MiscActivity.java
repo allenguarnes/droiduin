@@ -212,6 +212,47 @@ public class MiscActivity extends LoggingActivity {
         log("fragments menu shown=" + shown + " item=" + (menu.findItem(4242) != null)
                 + " selected=" + selected + " picked=" + m.picked + " hidden="
                 + (hidden.findItem(4242) == null));
+        dialogFragments(fm);
+    }
+
+    /**
+     * A DialogFragment shows its view in its dialog while started; dismissing it (or its
+     * dialog) removes the fragment. Target fragments are kept.
+     */
+    private void dialogFragments(android.app.FragmentManager fm) {
+        android.app.DialogFragment d = new android.app.DialogFragment() {
+            @Override
+            public android.view.View onCreateView(android.view.LayoutInflater inflater,
+                    android.view.ViewGroup container, Bundle state) {
+                android.view.View v = new android.view.View(inflater.getContext());
+                v.setTag("content");
+                return v;
+            }
+        };
+        d.show(fm, "dialog");
+        fm.executePendingTransactions();
+        android.app.Dialog dialog = d.getDialog();
+        String shown = d.getShowsDialog() + "," + dialog.isShowing() + ","
+                + (dialog.findViewById(android.R.id.content) != null
+                        && d.getView().getParent() != null);
+        d.dismiss();
+        fm.executePendingTransactions();
+        String dismissed = dialog.isShowing() + "," + d.getDialog() + "," + d.isAdded();
+        final android.app.DialogFragment e = new android.app.DialogFragment();
+        e.show(fm, "user");
+        fm.executePendingTransactions();
+        e.getDialog().dismiss(); // as the user closing it; the listener runs from the queue
+        final String first = "fragments dialog shown=" + shown + " dismissed=" + dismissed;
+        getWindow().getDecorView().post(new Runnable() {
+            @Override
+            public void run() {
+                getFragmentManager().executePendingTransactions();
+                android.app.Fragment target = new android.app.Fragment();
+                e.setTargetFragment(target, 7);
+                log(first + " user=" + e.isAdded() + " target="
+                        + (e.getTargetFragment() == target) + "," + e.getTargetRequestCode());
+            }
+        });
     }
 
     /** A fragment adding one options-menu item, id 4242. */

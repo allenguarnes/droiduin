@@ -124,7 +124,7 @@ public class ActivityOptions {
         return animation(p0.getContext(), ANIM_THUMBNAIL_SCALE_UP);
     }
     public void requestUsageTimeReport(android.app.PendingIntent p0) {
-        throw new droiduin.NotImplemented("android.app.ActivityOptions#requestUsageTimeReport(android.app.PendingIntent)");
+        // No usage time is tracked, so the report is never sent.
     }
     public void setAllowPassThroughOnTouchOutside(boolean p0) {
         mAllowPassThroughOnTouchOutside = p0;

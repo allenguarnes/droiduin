@@ -3,10 +3,27 @@ package android.app;
 /**
  * A text or choice input attached to a notification action: plain data. Desktop notification
  * servers have no inline reply, so no results are ever delivered; the static result helpers
- * read and write the {@link #RESULTS_CLIP_LABEL} extras bundle of an intent.
+ * read and write extras bundles of an intent (text results in one, data results in one per
+ * MIME type, under AOSP's keys).
  */
 public final class RemoteInput implements android.os.Parcelable {
-    public static final android.os.Parcelable.Creator<android.app.RemoteInput> CREATOR = null;
+    public static final android.os.Parcelable.Creator<android.app.RemoteInput> CREATOR =
+            new android.os.Parcelable.Creator<RemoteInput>() {
+                public RemoteInput createFromParcel(android.os.Parcel in) {
+                    RemoteInput r = new RemoteInput();
+                    r.mResultKey = in.readString();
+                    r.mLabel = in.readCharSequence();
+                    r.mChoices = in.readCharSequenceArray();
+                    r.mAllowFreeForm = in.readInt() != 0;
+                    r.mEditChoices = in.readInt();
+                    r.mExtras = in.readBundle();
+                    r.mDataTypes.addAll(in.createStringArrayList());
+                    return r;
+                }
+                public RemoteInput[] newArray(int size) {
+                    return new RemoteInput[size];
+                }
+            };
     public static final int EDIT_CHOICES_BEFORE_SENDING_AUTO = 0;
     public static final int EDIT_CHOICES_BEFORE_SENDING_DISABLED = 1;
     public static final int EDIT_CHOICES_BEFORE_SENDING_ENABLED = 2;
@@ -25,8 +42,21 @@ public final class RemoteInput implements android.os.Parcelable {
     private final java.util.Set<String> mDataTypes = new java.util.HashSet<>();
     private static final String EXTRA_RESULTS = "android.remoteinput.resultsBundle";
     private static final String EXTRA_SOURCE = "android.remoteinput.resultsSource";
+    /** AOSP's prefix of the per-MIME-type data results bundles. */
+    private static final String EXTRA_DATA_RESULTS = "android.remoteinput.dataTypeResultsData";
     public static void addDataResultToIntent(android.app.RemoteInput p0, android.content.Intent p1, java.util.Map<java.lang.String, android.net.Uri> p2) {
-        throw new droiduin.NotImplemented("android.app.RemoteInput#addDataResultToIntent(android.app.RemoteInput,android.content.Intent,java.util.Map)");
+        for (java.util.Map.Entry<String, android.net.Uri> e : p2.entrySet()) {
+            if (e.getKey() == null) {
+                continue;
+            }
+            String key = EXTRA_DATA_RESULTS + e.getKey();
+            android.os.Bundle results = p1.getBundleExtra(key);
+            if (results == null) {
+                results = new android.os.Bundle();
+            }
+            results.putString(p0.getResultKey(), e.getValue().toString());
+            p1.putExtra(key, results);
+        }
     }
     public static void addResultsToIntent(android.app.RemoteInput[] p0, android.content.Intent p1, android.os.Bundle p2) {
         android.os.Bundle results = p1.getBundleExtra(EXTRA_RESULTS);
@@ -54,7 +84,21 @@ public final class RemoteInput implements android.os.Parcelable {
         return mChoices;
     }
     public static java.util.Map<java.lang.String, android.net.Uri> getDataResultsFromIntent(android.content.Intent p0, String p1) {
-        throw new droiduin.NotImplemented("android.app.RemoteInput#getDataResultsFromIntent(android.content.Intent,java.lang.String)");
+        android.os.Bundle extras = p0.getExtras();
+        if (extras == null) {
+            return null;
+        }
+        java.util.Map<String, android.net.Uri> results = new java.util.HashMap<>();
+        for (String key : extras.keySet()) {
+            if (key.startsWith(EXTRA_DATA_RESULTS) && key.length() > EXTRA_DATA_RESULTS.length()) {
+                android.os.Bundle b = extras.getBundle(key);
+                String uri = b != null ? b.getString(p1) : null;
+                if (uri != null && !uri.isEmpty()) {
+                    results.put(key.substring(EXTRA_DATA_RESULTS.length()), android.net.Uri.parse(uri));
+                }
+            }
+        }
+        return results.isEmpty() ? null : results;
     }
     public int getEditChoicesBeforeSending() {
         return mEditChoices;
@@ -81,7 +125,13 @@ public final class RemoteInput implements android.os.Parcelable {
         p0.putExtra(EXTRA_SOURCE, p1);
     }
     public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.app.RemoteInput#writeToParcel(android.os.Parcel,int)");
+        p0.writeString(mResultKey);
+        p0.writeCharSequence(mLabel);
+        p0.writeCharSequenceArray(mChoices);
+        p0.writeInt(mAllowFreeForm ? 1 : 0);
+        p0.writeInt(mEditChoices);
+        p0.writeBundle(mExtras);
+        p0.writeStringList(new java.util.ArrayList<>(mDataTypes));
     }
     public static final class Builder {
         private final RemoteInput mInput = new RemoteInput();

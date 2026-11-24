@@ -54,7 +54,10 @@ public class KeyguardManager {
         java.util.Objects.requireNonNull(p0);
     }
     public void requestDismissKeyguard(android.app.Activity p0, android.app.KeyguardManager.KeyguardDismissCallback p1) {
-        throw new droiduin.NotImplemented("android.app.KeyguardManager#requestDismissKeyguard(android.app.Activity,android.app.KeyguardManager.KeyguardDismissCallback)");
+        // AOSP (PhoneWindowManager.dismissKeyguardLw): with no keyguard showing, the request fails.
+        if (p1 != null) {
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(p1::onDismissError);
+        }
     }
     @java.lang.FunctionalInterface public static interface DeviceLockedStateListener {
         public void onDeviceLockedStateChanged(boolean p0);

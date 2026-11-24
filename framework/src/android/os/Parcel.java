@@ -684,7 +684,8 @@ public final class Parcel {
         }
     }
 
-    private void writeCharSequenceArray(CharSequence[] val) {
+    @droiduin.Internal
+    public void writeCharSequenceArray(CharSequence[] val) {
         if (val == null) {
             writeInt(-1);
             return;
@@ -695,7 +696,8 @@ public final class Parcel {
         }
     }
 
-    private CharSequence[] readCharSequenceArray() {
+    @droiduin.Internal
+    public CharSequence[] readCharSequenceArray() {
         int n = readArrayLength(4);
         if (n < 0) {
             return null;

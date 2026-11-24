@@ -4,7 +4,8 @@
 # initOrder between Application.attachBaseContext and onCreate, ContentResolver calls to the
 # app's providers (query/insert/getType/call, observers, an AsyncQueryHandler query, unknown
 # authorities), file://,
-# android.resource:// and provider file streams, the app's own PackageInfo and component
+# android.resource:// and provider file streams, asset descriptors (typed provider opens, raw
+# resources) and a batch of provider operations, the app's own PackageInfo and component
 # lookups, the activity service, started/bound/intent services, a manifest receiver, sticky
 # broadcasts (battery, the app's own, the connectivity state) and runtime-only ones, an
 # alarm's PendingIntent, a JobService run, the connectivity service, every system service by
@@ -42,6 +43,7 @@ D/Components: provider insert=content://com.example.components.data/names/1 rows
 D/Components: provider async token=7 cookie=c rows=2 looper=true
 D/Components: provider unknown query=null type=null insert=IllegalArgument disabled=null
 D/Components: streams file=file text res=raw resource fd=file text size=10 provider=file text type=text/plain unknown=FileNotFound
+D/Components: assets typed=file text,10 image=FileNotFound raw=true batch=3,4 backRef=3 unknown=IllegalArgument
 D/Components: package version=4.2/42 services=4 providers=3 receivers=2 activities=null resolve=com.example.components.Providers$Data meta greeting=hello count=3 flag=true label=Label text res=true
 D/Components: package other=NameNotFound receivers disabled=0 default=1 services=1
 D/Components: activity manager class>0=true large>=class=true lowRam=false mem=true processes=1 monkey=false same=true

@@ -3,7 +3,8 @@ package android.content.pm;
 /**
  * A shortcut the app publishes (dynamic shortcuts are kept by the in-process
  * {@link ShortcutManager}). Built with {@link Builder}; the manager returns copies flagged
- * dynamic. Capabilities, persons, the user handle and parceling are not implemented.
+ * dynamic, for this user. Persons are checked and dropped (only the system's conversation
+ * surfaces read them). Capabilities and parceling are not implemented.
  */
 public final class ShortcutInfo implements android.os.Parcelable {
     public static final android.os.Parcelable.Creator<android.content.pm.ShortcutInfo> CREATOR = null;
@@ -162,7 +163,7 @@ public final class ShortcutInfo implements android.os.Parcelable {
     }
 
     public android.os.UserHandle getUserHandle() {
-        throw new droiduin.NotImplemented("android.content.pm.ShortcutInfo#getUserHandle()");
+        return android.os.Process.myUserHandle();
     }
 
     public boolean hasKeyFieldsOnly() {
@@ -324,7 +325,12 @@ public final class ShortcutInfo implements android.os.Parcelable {
             throw new droiduin.NotImplemented("android.content.pm.ShortcutInfo.Builder#setPerson(android.app.Person)");
         }
         public android.content.pm.ShortcutInfo.Builder setPersons(android.app.Person[] p0) {
-            throw new droiduin.NotImplemented("android.content.pm.ShortcutInfo.Builder#setPersons(android.app.Person[])");
+            java.util.Objects.requireNonNull(p0, "persons cannot be null");
+            for (android.app.Person person : p0) {
+                java.util.Objects.requireNonNull(person, "persons cannot contain null");
+            }
+            // Only the system's conversation surfaces read persons; none exist here.
+            return this;
         }
 
         public Builder setRank(int rank) {

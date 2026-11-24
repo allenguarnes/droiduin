@@ -935,6 +935,17 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         return FEATURE_CAMERA_ANY.equals(name) || FEATURE_CAMERA_FRONT.equals(name);
     }
 
+    /** Permissions are never revoked for disuse here, so every app is exempt. */
+    @Override
+    public boolean isAutoRevokeWhitelisted() {
+        return true;
+    }
+
+    @Override
+    public boolean isAutoRevokeWhitelisted(String p0) {
+        return true;
+    }
+
     @Override
     public boolean isInstantApp() {
         return false; // apps are installed, never instant
