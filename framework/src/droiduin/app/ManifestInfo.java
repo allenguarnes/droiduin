@@ -597,6 +597,12 @@ public final class ManifestInfo {
                 }
             }
             case android.R.attr.taskAffinity -> info.taskAffinity = p.getAttributeValue(i);
+            case android.R.attr.process -> {
+                String process = p.getAttributeValue(i);
+                if (process != null) {
+                    info.processName = process.startsWith(":") ? pkg + process : process;
+                }
+            }
             case android.R.attr.parentActivityName ->
                     info.parentActivityName = className(pkg, p.getAttributeValue(i));
             default -> { }

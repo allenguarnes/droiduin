@@ -24,6 +24,7 @@ mod ndk;
 mod run;
 mod sandbox;
 mod setup;
+mod supervisor;
 mod shortcuts;
 mod signers;
 mod translate;

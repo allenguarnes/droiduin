@@ -1,0 +1,67 @@
+//! `droiduin.app.Processes` natives: the app process's side of the supervisor's channel
+//! (`crate::supervisor`): sending envelopes and signal requests, and reading the inbox.
+
+use std::{ffi::c_void, ptr};
+
+use jni::{
+    JNIEnv, NativeMethod,
+    objects::{JByteArray, JClass},
+    sys::{jboolean, jbyteArray, jint},
+};
+
+use crate::supervisor;
+
+/// Binds the natives, if `droiduin.app.Processes` is on the classpath.
+pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    let class = match env.find_class("droiduin/app/Processes") {
+        Ok(class) => class,
+        Err(jni::errors::Error::JavaException) => return env.exception_clear(),
+        Err(e) => return Err(e),
+    };
+    let native = |name: &str, sig: &str, fn_ptr: *mut c_void| NativeMethod {
+        name: name.into(),
+        sig: sig.into(),
+        fn_ptr,
+    };
+    env.register_native_methods(
+        class,
+        &[
+            native("nSend", "(I[B)Z", send as *mut c_void),
+            native("nReceive", "()[B", receive as *mut c_void),
+            native("nSignal", "(II)Z", signal as *mut c_void),
+        ],
+    )
+}
+
+/// Sends `envelope` with request header `header`; false (logged) when it could not be sent.
+extern "system" fn send(env: JNIEnv, _: JClass, header: jint, envelope: JByteArray) -> jboolean {
+    let Ok(bytes) = env.convert_byte_array(&envelope) else {
+        return 0;
+    };
+    match supervisor::send(header as u16, &bytes) {
+        Ok(()) => 1,
+        Err(e) => {
+            eprintln!("W/droiduin: envelope not sent: {e}");
+            0
+        }
+    }
+}
+
+/// The next envelope of the inbox, waiting for it; null once there will be none.
+extern "system" fn receive(env: JNIEnv, _: JClass) -> jbyteArray {
+    match supervisor::receive() {
+        Ok(Some(bytes)) => env
+            .byte_array_from_slice(&bytes)
+            .map_or(ptr::null_mut(), |a| a.into_raw()),
+        Ok(None) => ptr::null_mut(),
+        Err(e) => {
+            eprintln!("W/droiduin: inbox closed: {e}");
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Asks the supervisor to send `sig` to app process `pid`; false when it could not ask.
+extern "system" fn signal(_: JNIEnv, _: JClass, pid: jint, sig: jint) -> jboolean {
+    supervisor::signal(pid, sig).is_ok() as jboolean
+}

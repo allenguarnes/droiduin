@@ -23,6 +23,7 @@ mod notifications;
 mod os;
 mod packages;
 mod permissions;
+mod processes;
 mod resources;
 mod settings;
 mod sqlite;
@@ -56,6 +57,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     os::register(env)?;
     packages::register(env)?;
     permissions::register(env)?;
+    processes::register(env)?;
     resources::register(env)?;
     class_jar::register(env)?;
     settings::register(env)?;

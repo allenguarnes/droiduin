@@ -16,6 +16,8 @@
 //!   an app archive left on top of a stale base is recreated rather than disabling CDS.
 //!   An archive captured headless (icon rendering, tests) lacks the display classes: the
 //!   first live run drops it once (marker `app.jsa.headless`) and recaptures it.
+//! - An app's **later processes** (`crate::supervisor`) only read the archives (see
+//!   [`later_process`]).
 //!
 
 use std::{
@@ -79,6 +81,23 @@ pub(crate) fn archive_opts(
     opts.push(format!("-XX:SharedArchiveFile={}", files.display()));
     opts.push("-XX:+AutoCreateSharedArchive".to_owned());
     Ok((opts, summary))
+}
+
+/// [`archive_opts`]' options for an app process after the first: only the first dumps the
+/// class list, and only a main process creates the app archive at exit (another process may
+/// map it meanwhile); a secondary process maps the app archive only once it exists.
+pub(crate) fn later_process(opts: Vec<String>, main: bool, app: &Path) -> Vec<String> {
+    let app_files = format!(":{}", app.display());
+    opts.into_iter()
+        .filter(|o| !o.starts_with("-XX:DumpLoadedClassList="))
+        .filter(|o| main || o != "-XX:+AutoCreateSharedArchive")
+        .filter_map(|o| match o.strip_prefix("-XX:SharedArchiveFile=") {
+            Some(files) if !main && !app.is_file() => files
+                .strip_suffix(&app_files)
+                .map(|base| format!("-XX:SharedArchiveFile={base}")),
+            _ => Some(o),
+        })
+        .collect()
 }
 
 /// The shared static CDS archive for one framework.jar and the host JDK (module docs).
@@ -256,5 +275,32 @@ mod tests {
         assert_eq!(summary(false), "app on JDK base");
         assert!(app.is_file());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn later_processes_only_read_archives() {
+        let app = Path::new("/nonexistent/app.jsa");
+        let opts = || {
+            [
+                "-XX:DumpLoadedClassList=/l",
+                "-XX:SharedArchiveFile=/b.jsa:/nonexistent/app.jsa",
+                "-XX:+AutoCreateSharedArchive",
+                "-Dx=1",
+            ]
+            .map(String::from)
+            .to_vec()
+        };
+        assert_eq!(
+            later_process(opts(), true, app),
+            [
+                "-XX:SharedArchiveFile=/b.jsa:/nonexistent/app.jsa",
+                "-XX:+AutoCreateSharedArchive",
+                "-Dx=1"
+            ]
+        );
+        assert_eq!(
+            later_process(opts(), false, app),
+            ["-XX:SharedArchiveFile=/b.jsa", "-Dx=1"]
+        );
     }
 }

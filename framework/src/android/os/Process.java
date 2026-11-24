@@ -1,8 +1,8 @@
 package android.os;
 
 public class Process {
-    // Droiduin: the app is one host process; its name is the package name (set by the
-    // launcher), as for an Android app without android:process.
+    // Droiduin: the name of this app process (set by the launcher): the package name for the
+    // main one, else its android:process name (droiduin.app.Processes).
     private static volatile String sProcessName;
 
     @droiduin.Internal
@@ -121,8 +121,9 @@ public class Process {
     }
     /**
      * SIGKILL to this process halts it at once (no shutdown hooks, status 137, as the kernel
-     * ends it); SIGUSR1 to it is ignored (ART's GC request; it would end HotSpot); anything
-     * else goes through kill(1).
+     * ends it); SIGUSR1 to it is ignored (ART's GC request; it would end HotSpot); any other
+     * signal goes to the app's own processes only, through their supervisor
+     * ({@link droiduin.app.Processes}).
      */
     public static final void sendSignal(int p0, int p1) {
         if (p0 == myPid()) {
@@ -132,14 +133,8 @@ public class Process {
                 return;
             }
         }
-        try {
-            new ProcessBuilder("kill", "-" + p1, Integer.toString(p0))
-                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                    .redirectError(ProcessBuilder.Redirect.DISCARD).start().waitFor();
-        } catch (java.io.IOException e) {
-            android.util.Log.w("Process", "Cannot send signal " + p1 + " to " + p0 + ": " + e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        if (!droiduin.app.Processes.signal(p0, p1)) {
+            android.util.Log.w("Process", "Cannot send signal " + p1 + " to " + p0);
         }
     }
     // ponytail: priorities are accepted and ignored (all app threads share the host default);

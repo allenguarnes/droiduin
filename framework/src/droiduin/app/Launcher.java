@@ -29,6 +29,9 @@ import java.io.File;
  * resolves to through the manifest's intent filters, else the launcher activity starts with
  * {@code MAIN}/{@code LAUNCHER}.
  *
+ * <p>In a process other than the main one ({@link Processes}), or one started for an envelope,
+ * the first activities are the envelope's instead.
+ *
  * <p>Later {@code droiduin run}s of the same package reach this process through
  * {@link #onLaunch}: their intent starts like {@code startActivity} from outside the app
  * ({@code onNewIntent} for {@code singleTop}/{@code singleTask} activities), and no intent
@@ -395,7 +398,7 @@ public final class Launcher {
         }
         final long start = System.nanoTime();
         final String packageName = args[0];
-        android.os.Process.setProcessName(packageName);
+        android.os.Process.setProcessName(Processes.init(packageName));
         VmProperties.install();
         Thread.setDefaultUncaughtExceptionHandler(new KillApplicationHandler());
         try {
@@ -529,7 +532,36 @@ public final class Launcher {
 
         android.content.pm.ActivityInfo info = null;
         Intent intent = null;
-        if (args.length > 8) {
+        // Started for another process's envelope: its activities, the last on top.
+        java.util.ArrayList<android.content.pm.ActivityInfo> belowInfos =
+                new java.util.ArrayList<>();
+        java.util.ArrayList<Intent> belowIntents = new java.util.ArrayList<>();
+        if (Processes.startedByEnvelope()) {
+            Processes.Envelope first = Processes.receive(loader);
+            if (first != null && first.kind == Processes.ACTIVITY) {
+                Log.i(TAG, "Started by another process of the app");
+                ActivityTask.offerActivationToken(first.token);
+                for (Intent i : first.intents) {
+                    java.util.List<android.content.pm.ResolveInfo> found = pm.queryOwn(i,
+                            android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+                    if (found.isEmpty()) {
+                        Log.w(TAG, "No activity handles " + i);
+                        continue;
+                    }
+                    if (info != null) {
+                        belowInfos.add(info);
+                        belowIntents.add(intent);
+                    }
+                    info = found.get(0).activityInfo;
+                    intent = i.setComponent(new ComponentName(packageName, info.name));
+                }
+            }
+        }
+        if (info == null && !Processes.isMainProcess()) {
+            Log.w(TAG, "Nothing to start in this process");
+            return;
+        }
+        if (info == null && args.length > 8) {
             intent = parseIntent(packageName, args, 8)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             java.util.List<android.content.pm.ResolveInfo> found = pm.queryOwn(intent,
@@ -561,8 +593,9 @@ public final class Launcher {
         ActivityTask task = new ActivityTask(packageName, pm, window, mainLooper);
         Launcher launcher = new Launcher(access, packageName, apkPath, dataDir, loader,
                 mainLooper, resources, app, window, task, info, intent, null, -1);
-        task.start(launcher);
+        task.start(launcher, belowInfos, belowIntents);
         startLaunches(packageName, task, mainLooper);
+        Processes.startInbox(new Handler(mainLooper), loader);
         if (droiduin.explore.Explorer.ENABLED) {
             droiduin.explore.Explorer.start(mainLooper);
         }

@@ -51,7 +51,7 @@ flowchart TB
 
     install["<b>Install</b>, once per app<br/><i>translate Android bytecode to Java bytecode,<br/>unpack resources and native libraries,<br/>add to the app menu and file handlers</i>"]
 
-    subgraph run["One Linux process per app"]
+    subgraph run["The app's Linux processes (usually one)"]
         direction TB
         app["The app's code"]
         fw["Droiduin's Android framework<br/><i>android.* APIs, in Java</i>"]

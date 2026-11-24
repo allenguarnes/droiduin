@@ -7,9 +7,10 @@
 //! (`apk_set::app_apks`); an APK path runs in place (for development) with its translation
 //! cached in the same app dir.
 //!
-//! Intent options after the target (see `launch`) go to the Launcher. A package runs in one
-//! process: when it already runs, its intent is handed to that process and this one exits
-//! before anything else starts.
+//! Intent options after the target (see `launch`) go to the Launcher. A package runs once:
+//! when it already runs, its intent is handed to its main process and this one exits before
+//! anything else starts. Its processes (`supervisor`) fork from here after the sandbox setup,
+//! each starting its own VM.
 //!
 //! `--log` (desktop entries and the hub launch apps with it) sends the process's stdout and
 //! stderr, Java, Rust and native code alike, to `log/<pkg>.log` in the prefix, keeping the run
@@ -39,7 +40,7 @@ use std::{
 use jni::{JNIEnv, JavaVM, objects::JValue};
 use prefix::{
     Prefix,
-    instance::{self, Instance},
+    instance::{self, Instance, Primary},
     packages,
 };
 
@@ -50,6 +51,7 @@ use crate::{
     manifest::{self, Manifest},
     sandbox::{self, Sandbox},
     shortcuts,
+    supervisor::{self, Role, Start},
     translate::AppJar,
 };
 
@@ -216,13 +218,23 @@ pub fn run(args: &[String]) -> Result<()> {
         .iter()
         .map(|p| prefix.app_dir(&p.name))
         .collect();
-    let entered = sandbox.enter(sandbox::Setup {
+    let mut processes = vec![manifest.package.clone()];
+    processes.extend(manifest.processes.iter().cloned());
+    processes.truncate(supervisor::MAX_PROCESSES);
+    let (entered, role) = sandbox.enter(sandbox::Setup {
         ro,
         rw,
         packages,
         vm_opts: &vm_args.opts,
         headless,
+        processes: &processes,
+        listener: Some(std::os::fd::AsFd::as_fd(&primary)),
     });
+    let primary = process_setup(role, primary, &processes, &mut opts, &mut intent, &archive)?;
+    if role.start != Start::First {
+        // Translated by the first process, unless that failed.
+        jar = AppJar::check(&apk, &app_dir)?;
+    }
     if entered == sandbox::Entered::Host {
         opts.extend(storage_props);
     }
@@ -277,10 +289,57 @@ pub fn run(args: &[String]) -> Result<()> {
     launcher_args.extend(intent.args);
     let launcher_args: Vec<&String> = launcher_args.iter().collect();
     let mut env = vm.get_env()?;
-    launch::serve(primary, env.get_java_vm()?);
+    if let Some(primary) = primary {
+        launch::serve(primary, env.get_java_vm()?);
+    }
     live_settings::attach_vm(env.get_java_vm()?);
     exec::run_main(&mut env, LAUNCHER_CLASS, &launcher_args)?;
     exit_vm(&mut env)
+}
+
+/// Readies app process `role` (see `supervisor`) before its VM starts: its VM options, the
+/// activation token for its first window, and the intent of the desktop launch that started
+/// it. Returns the launch socket for the main process to serve.
+fn process_setup(
+    role: Role,
+    primary: Primary,
+    processes: &[String],
+    opts: &mut Vec<String>,
+    intent: &mut launch::Intent,
+    archive: &Path,
+) -> Result<Option<Primary>> {
+    opts.push(format!("-Ddroiduin.processes={}", processes.join(",")));
+    opts.push(format!("-Ddroiduin.process={}", role.index));
+    if role.start == Start::First {
+        return Ok(Some(primary));
+    }
+    *opts = cds::later_process(std::mem::take(opts), role.index == 0, archive);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    opts.push(format!(
+        "-Ddroiduin.launch_ms={}",
+        now.unwrap_or_default().as_millis()
+    ));
+    let token = match role.start {
+        Start::Launch => {
+            let request = primary.accept()?;
+            let token = request.message.first().cloned().unwrap_or_default();
+            intent.args = request.message.get(1..).unwrap_or_default().to_vec();
+            let _ = request.reply("delivered");
+            token
+        }
+        _ => {
+            opts.push("-Ddroiduin.process.envelope=1".to_owned());
+            supervisor::first_token()?
+        }
+    };
+    // SAFETY: the process is single-threaded here (no other thread reads the environment).
+    unsafe {
+        match token.is_empty() {
+            true => env::remove_var("XDG_ACTIVATION_TOKEN"),
+            false => env::set_var("XDG_ACTIVATION_TOKEN", token),
+        }
+    }
+    Ok((role.index == 0).then_some(primary))
 }
 
 /// The APK `target` names: an installed package's `base.apk`, else a path to an APK.

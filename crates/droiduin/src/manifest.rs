@@ -20,6 +20,7 @@ const ATTR_ICON: u32 = 0x0101_0002;
 const ATTR_NAME: u32 = 0x0101_0003;
 const ATTR_ENABLED: u32 = 0x0101_000e;
 const ATTR_EXPORTED: u32 = 0x0101_0010;
+const ATTR_PROCESS: u32 = 0x0101_0011;
 const ATTR_RESOURCE: u32 = 0x0101_0025;
 const ATTR_MIME_TYPE: u32 = 0x0101_0026;
 const ATTR_SCHEME: u32 = 0x0101_0027;
@@ -75,6 +76,10 @@ pub struct Manifest {
     pub permissions: Vec<String>,
     /// `<queries><package android:name>`: the other packages it declares it looks at.
     pub queries: Vec<String>,
+    /// `android:process` names of `<activity>` elements other than the package's own, in
+    /// manifest order without repeats (`:name` qualified with the package): the app's
+    /// processes besides the main one.
+    pub processes: Vec<String>,
 }
 
 /// The `<activity>` or `<activity-alias>` being read.
@@ -162,6 +167,7 @@ impl Manifest {
         let (mut handlers, mut skipped) = (Vec::new(), Vec::new());
         let mut permissions = Vec::new();
         let mut queries = Vec::new();
+        let mut processes: Vec<String> = Vec::new();
         let mut in_queries = false;
         loop {
             match p.next()? {
@@ -210,6 +216,17 @@ impl Manifest {
                             };
                             let target = string_attr(&p, attr.0, attr.1)?
                                 .ok_or_else(|| format!("<{name}> without android:{}", attr.1))?;
+                            if name == "activity"
+                                && let Some(process) = string_attr(&p, ATTR_PROCESS, "process")?
+                            {
+                                let process = match process.starts_with(':') {
+                                    true => format!("{pkg}{process}"),
+                                    false => process,
+                                };
+                                if process != pkg && !processes.contains(&process) {
+                                    processes.push(process);
+                                }
+                            }
                             component = Some(Component {
                                 target: qualify(pkg, &target),
                                 enabled: enabled(&p)?,
@@ -305,6 +322,7 @@ impl Manifest {
             shortcuts,
             permissions,
             queries,
+            processes,
             package,
         })
     }

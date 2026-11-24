@@ -11,10 +11,12 @@
 //! - the `run` process itself, which enters a new user, mount and PID namespace, builds the
 //!   view ([`mounts`]), then waits: it forwards signals, and binds files that later "open
 //!   with" runs pass in (a socket only host processes reach, `<runtime>/droiduin/<pkg>.attach`).
-//! - PID 1 of the namespace: reaps, forwards signals, exits with the app.
-//! - the app (PID 2): mounts a fresh `/proc`, pivots into the view, seals it, leaves the
-//!   terminal's session, sets no-new-privileges, closes inherited directory descriptors,
-//!   and returns to `run` to start the VM.
+//! - PID 1 of the namespace: mounts a fresh `/proc` in the view and becomes the supervisor of
+//!   the app's processes (`crate::supervisor`), which never pivots and is not dumpable (an
+//!   app process could otherwise trace it, and it still sees the host).
+//! - each app process (the main one is PID 2): pivots into the view, seals it, becomes
+//!   dumpable again, leaves the terminal's session, sets no-new-privileges, closes inherited
+//!   directory descriptors, and returns to `run` to start its VM.
 //!
 //! The view hides the home, `/mnt`, `/media`, `/run` (but the Wayland and PipeWire sockets
 //! and the resolver), `/tmp`, `/var/tmp`, the prefix (but this app's dirs) and most of
@@ -32,7 +34,7 @@
 //! `data/media/private/<pkg>`. `Android/data/<pkg>` stays in `data/media/0` in every mode.
 //!
 //! Without unprivileged user namespaces (or with `DROIDUIN_NO_USERNS=1`, for tests) the app
-//! runs on the host with a warning, the framework maps storage from properties
+//! runs on the host with a warning, the `run` process supervising its processes, the framework maps storage from properties
 //! (`droiduin.storage`, `droiduin.storage.<Folder>`), and `data/system/sandbox_status`
 //! tells the hub.
 
@@ -50,14 +52,17 @@ use std::{
         },
     },
     path::{Path, PathBuf},
-    sync::atomic::{AtomicI32, Ordering},
 };
 
 pub(crate) use host::run as host_main;
 use prefix::Prefix;
 use settings::{Folder, Grant, Group, Permissions, UserDirs};
 
-use crate::{dbus_proxy::Bus, launch};
+use crate::{
+    dbus_proxy::Bus,
+    launch,
+    supervisor::{self, Role},
+};
 
 /// Where a sandboxed app finds the host socket.
 pub(crate) const HOST_SOCKET_ENV: &str = "DROIDUIN_HOST_SOCKET";
@@ -99,6 +104,10 @@ pub(crate) struct Setup<'a> {
     /// `droiduin.desktop_settings`) and paths they name.
     pub vm_opts: &'a [String],
     pub headless: bool,
+    /// The app's process names, main first (`crate::supervisor`).
+    pub processes: &'a [String],
+    /// The launch socket, which the supervisor watches while no main process runs.
+    pub listener: Option<std::os::fd::BorrowedFd<'a>>,
 }
 
 /// One app's sandbox, from its permissions at launch.
@@ -290,38 +299,42 @@ impl Sandbox {
         props
     }
 
-    /// Enters the sandbox (or the Android paths only, with Full access). Returns in the app
-    /// process; other processes of a sandboxed run never return. Single-threaded callers
-    /// only.
-    pub(crate) fn enter(self, setup: Setup) -> Entered {
+    /// Enters the sandbox (or the Android paths only, with Full access) and starts the app's
+    /// processes under their supervisor. Returns in each app process with its role; the
+    /// supervisor and the other processes of a sandboxed run never return. Single-threaded
+    /// callers only.
+    pub(crate) fn enter(self, setup: Setup) -> (Entered, Role) {
+        let host = |setup: &Setup| {
+            let role = supervisor::supervise(setup.processes, setup.listener, || Ok(()));
+            (Entered::Host, role)
+        };
         if no_userns() {
             let why = "user namespaces turned off (DROIDUIN_NO_USERNS)";
             self.status(Err(why));
             eprintln!("W/droiduin: not sandboxed on this system: {why}");
-            return Entered::Host;
+            return host(&setup);
         }
         if self.full_access {
             let view = self.view(&setup, false);
             let result = mounts::unshare_user(libc::CLONE_NEWNS)
                 .and_then(|()| mounts::build(&view))
                 .and_then(|()| mounts::pivot(&view.root, &cwd()));
-            return match result {
-                Ok(()) => Entered::FullAccess,
-                Err(e) => {
-                    eprintln!("W/droiduin: Android paths not mapped (host root): {e}");
-                    Entered::Host
-                }
-            };
+            if let Err(e) = result {
+                eprintln!("W/droiduin: Android paths not mapped (host root): {e}");
+                return host(&setup);
+            }
+            let role = supervisor::supervise(setup.processes, setup.listener, || Ok(()));
+            return (Entered::FullAccess, role);
         }
         match self.sandbox(&setup) {
-            Ok(()) => Entered::Sandboxed,
+            Ok(role) => (Entered::Sandboxed, role),
             Err(e) => {
                 self.status(Err(&e.to_string()));
                 eprintln!(
                     "W/droiduin: not sandboxed on this system ({e}); the app runs with your \
                      full access"
                 );
-                Entered::Host
+                host(&setup)
             }
         }
     }
@@ -434,8 +447,8 @@ impl Sandbox {
         }
     }
 
-    /// See the module docs. Returns in the app process only.
-    fn sandbox(&self, setup: &Setup) -> io::Result<()> {
+    /// See the module docs. Returns in app processes only.
+    fn sandbox(&self, setup: &Setup) -> io::Result<Role> {
         let t0 = std::time::Instant::now();
         let view = self.view(setup, true);
         fs::create_dir_all(&view.root)?;
@@ -453,7 +466,7 @@ impl Sandbox {
             return Err(io::Error::last_os_error());
         }
         if init == 0 {
-            return run_init(&view.root, &cwd);
+            return Ok(run_init(&view.root, &cwd, setup));
         }
         self.status(Ok(()));
         eprintln!("I/droiduin: sandboxed in {} us", t0.elapsed().as_micros());
@@ -538,8 +551,8 @@ impl Sandbox {
     /// The `run` process of a sandboxed app: forwards signals to PID 1, binds files that
     /// later runs pass in, and exits with PID 1's status.
     fn wait(&self, init: libc::pid_t, root: &Path) -> ! {
-        TARGET.store(init, Ordering::Relaxed);
-        forward_signals(true);
+        supervisor::set_signal_target(init);
+        supervisor::forward_signals(true);
         let _ = fs::remove_file(&self.attach);
         let listener = UnixListener::bind(&self.attach).ok();
         // SAFETY: pidfd_open(2) of our child.
@@ -568,7 +581,7 @@ impl Sandbox {
                 let r = unsafe { libc::waitpid(init, &mut status, 0) };
                 if r == init {
                     let _ = fs::remove_file(&self.attach);
-                    std::process::exit(exit_code(status));
+                    std::process::exit(supervisor::exit_code(status));
                 }
                 continue;
             }
@@ -631,47 +644,31 @@ impl Sandbox {
     }
 }
 
-/// PID 1 of the app's namespace: starts the app (which returns), then reaps until it ends.
-fn run_init(root: &Path, cwd: &Path) -> io::Result<()> {
+/// PID 1 of the app's namespace: see the module docs. Returns in app processes only.
+fn run_init(root: &Path, cwd: &Path, setup: &Setup) -> Role {
     // SAFETY: prctl(2) with integer arguments.
-    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) };
-    // SAFETY: fork(2); this process is single-threaded.
-    let app = unsafe { libc::fork() };
-    if app == 0 {
-        return enter_app(root, cwd).inspect_err(|e| {
-            eprintln!("E/droiduin: entering the sandbox failed: {e}");
-            std::process::exit(1)
-        });
+    unsafe {
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+        libc::prctl(libc::PR_SET_DUMPABLE, 0);
     }
-    // The app could otherwise trace this process, which still sees the host.
-    // SAFETY: prctl(2) with integer arguments.
-    unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
-    if app < 0 {
+    if let Err(e) = mounts::proc(root) {
+        eprintln!("E/droiduin: entering the sandbox failed: {e}");
         std::process::exit(1);
     }
-    TARGET.store(app, Ordering::Relaxed);
-    forward_signals(false);
-    loop {
-        let mut status = 0;
-        // SAFETY: waitpid(2) for any child.
-        match unsafe { libc::waitpid(-1, &mut status, 0) } {
-            pid if pid == app => std::process::exit(exit_code(status)),
-            -1 if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted => {
-                std::process::exit(1)
-            }
-            _ => {}
-        }
-    }
+    supervisor::supervise(setup.processes, setup.listener, || enter_app(root, cwd))
 }
 
-/// The app process: see the module docs.
+/// An app process: see the module docs.
 fn enter_app(root: &Path, cwd: &Path) -> io::Result<()> {
-    mounts::proc(root)?;
     // SAFETY: unshare(2) of the mount namespace; single-threaded.
     if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
         return Err(io::Error::last_os_error());
     }
     mounts::pivot(root, cwd)?;
+    // Dumpable again only now that the process sees nothing but the view (sealing it writes
+    // the process's own uid map, which needs it).
+    // SAFETY: prctl(2) with integer arguments.
+    unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1) };
     mounts::lock()?;
     // SAFETY: setsid(2) and prctl(2) take no pointers.
     unsafe {
@@ -752,46 +749,6 @@ fn cwd() -> PathBuf {
 
 fn no_userns() -> bool {
     env::var_os("DROIDUIN_NO_USERNS").is_some_and(|v| v == "1")
-}
-
-fn exit_code(status: i32) -> i32 {
-    if libc::WIFEXITED(status) {
-        libc::WEXITSTATUS(status)
-    } else {
-        128 + libc::WTERMSIG(status)
-    }
-}
-
-/// Where signals go: PID 1 (from `run`) or the app (from PID 1).
-static TARGET: AtomicI32 = AtomicI32::new(0);
-
-extern "C" fn forward(sig: libc::c_int) {
-    let target = TARGET.load(Ordering::Relaxed);
-    // SIGUSR1: the host process took a permission back; end the namespace.
-    let sig = if sig == libc::SIGUSR1 {
-        libc::SIGKILL
-    } else {
-        sig
-    };
-    // SAFETY: kill(2) is async-signal-safe.
-    unsafe { libc::kill(target, sig) };
-}
-
-/// Forwards termination signals to [`TARGET`] (and with `revoke`, SIGUSR1 as SIGKILL).
-fn forward_signals(revoke: bool) {
-    let mut signals = vec![libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
-    if revoke {
-        signals.push(libc::SIGUSR1);
-    }
-    for sig in signals {
-        // SAFETY: sigaction(2) with a zeroed struct naming an async-signal-safe handler.
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = forward as *const () as usize;
-            action.sa_flags = libc::SA_RESTART;
-            libc::sigaction(sig, &action, std::ptr::null_mut());
-        }
-    }
 }
 
 /// The host socket, when this process runs sandboxed.

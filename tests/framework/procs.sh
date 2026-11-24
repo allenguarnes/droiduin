@@ -1,0 +1,144 @@
+#!/bin/sh
+# End-to-end multi-process test: the procs test APK (tests/apks/procs) runs headless, sandboxed
+# and with DROIDUIN_NO_USERNS=1, through one session:
+# - the main process starts a service of a process name without activities (:worker), which
+#   runs in the main process, and fails to kill a process that is not the app's (a sleep this
+#   test started, which lives on);
+# - it restarts the app as ProcessPhoenix does: an activity in :phoenix kills the main
+#   process (exit 137), starts it again and exits; the new main process has its own statics;
+# - the new main process crashes; its crash handler opens a crash screen in :crash and exits
+#   with 10; the crash screen starts a service of :crash, in its own process;
+# - a `droiduin run` while only the crash screen runs reaches a new main process, whose
+#   activity ends the session.
+# Asserted from the shared log: each process's name and pid, Application.onCreate once per
+# process, the exit codes, the order where it is fixed, and that the outer `run` ends after
+# the last process (every exit is logged by then).
+set -eu
+cd "$(dirname "$0")/../.."
+export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+sh tests/apks/procs/build.sh > /dev/null
+cargo build -q -p droiduin
+
+t=$PWD/target/framework-tests/procs
+apk=$PWD/tests/apks/procs/build/procs.apk
+pkg=com.example.procs
+d=$PWD/target/debug/droiduin
+rm -rf "$t"
+mkdir -p "$t/home"
+# Nothing of the desktop session: no bus is reachable.
+export HOME="$t/home" XDG_DATA_HOME="$t/xdg"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$t/no-bus" DBUS_SYSTEM_BUS_ADDRESS="unix:path=$t/no-bus"
+unset AT_SPI_BUS_ADDRESS XDG_ACTIVATION_TOKEN
+sleep 600 &
+victim=$!
+run=
+trap 'kill $victim $run 2>/dev/null || true' EXIT
+
+fail=0
+check() { # check <mode> <what> <want> <got>
+    if [ "$3" != "$4" ]; then
+        echo "FAIL ($1): $2" >&2
+        printf '%s\n' "$3" > "$t/want.txt"
+        printf '%s\n' "$4" > "$t/got.txt"
+        diff -u "$t/want.txt" "$t/got.txt" >&2 || true
+        fail=1
+    fi
+}
+
+# session <mode> [VAR=value...]: runs the session, then checks its log.
+session() {
+    mode=$1
+    shift
+    root=$t/$mode
+    log=$root.log
+    env "$@" DROIDUIN_ROOT="$root" timeout 180 "$d" run --framework target/framework \
+        -J-Ddroiduin.headless=1 "$apk" --component .MainActivity --ei "victim=$victim" > "$log" 2>&1 &
+    run=$!
+    for _ in $(seq 600); do
+        grep -q "D/Procs: crash screen pid" "$log" && break
+        sleep 0.1
+    done
+    env "$@" DROIDUIN_ROOT="$root" timeout 60 "$d" run --framework target/framework \
+        -J-Ddroiduin.headless=1 "$apk" --component .MainActivity --extra from=desktop \
+        > "$root.second.log" 2>&1 || true
+    status=0
+    wait $run || status=$?
+    run=
+    check "$mode" "outer run exit status" 0 "$status"
+    check "$mode" "the second run reaches the new main process" \
+        "I/droiduin: $pkg is running: delivered" "$(cat "$root.second.log")"
+
+    procs=$(grep 'D/Procs: app onCreate' "$log" | sed 's/.*process=\([^ ]*\) .*named=\(.*\)/\1 \2/')
+    check "$mode" "Application.onCreate once per process, in order" "$pkg true
+$pkg:phoenix true
+$pkg true
+$pkg:crash true
+$pkg true" "$procs"
+    pids=$(grep 'D/Procs: app onCreate' "$log" | sed 's/.* pid=\([0-9]*\).*/\1/')
+    check "$mode" "a pid per process" 5 "$(echo "$pids" | sort -u | wc -l | tr -d ' ')"
+    p1=$(echo "$pids" | sed -n 1p)
+    p2=$(echo "$pids" | sed -n 2p)
+    p3=$(echo "$pids" | sed -n 3p)
+    p4=$(echo "$pids" | sed -n 4p)
+    p5=$(echo "$pids" | sed -n 5p)
+
+    steps=$(grep -E 'D/Procs: |I/droiduin: process .* exited' "$log" \
+        | grep -v 'app onCreate' | sed 's/^\[[^]]*\] //')
+    check "$mode" "the session's steps" "$(sort << EOF
+D/Procs: main onCreate stage=0 counter=0 pid=$p1 from=null
+D/Procs: WorkerService onCreate process=$pkg pid=$p1
+D/Procs: phoenix onCreate counter=0 pid=$p2
+I/droiduin: process $pkg (pid $p1) exited with 137
+D/Procs: main onCreate stage=1 counter=0 pid=$p3 from=null
+I/droiduin: process $pkg:phoenix (pid $p2) exited with 0
+D/Procs: crashed: stage 1 crash
+I/droiduin: process $pkg (pid $p3) exited with 10
+D/Procs: crash screen pid=$p4 counter=0
+D/Procs: CrashService onCreate process=$pkg:crash pid=$p4
+D/Procs: main onCreate stage=2 counter=0 pid=$p5 from=desktop
+D/Procs: crash screen done
+I/droiduin: process $pkg:crash (pid $p4) exited with 0
+I/droiduin: process $pkg (pid $p5) exited with 0
+EOF
+)" "$(echo "$steps" | sort)"
+    # before <a> <b>: step a comes first.
+    before() {
+        a=$(echo "$steps" | grep -n -F "$1" | head -n 1 | cut -d: -f1)
+        b=$(echo "$steps" | grep -n -F "$2" | head -n 1 | cut -d: -f1)
+        [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] || {
+            echo "FAIL ($mode): '$1' not before '$2'" >&2
+            fail=1
+        }
+    }
+    before "exited with 137" "main onCreate stage=1"
+    before "crash screen pid" "main onCreate stage=2"
+    # Every process's exit is in the log when the outer run returns (the step set above), and
+    # the crash screen comes after the crash: the crashing process may still be exiting (its
+    # VM writes the CDS archive), as on Android.
+    before "crashed: stage 1 crash" "crash screen pid"
+    # Lines of other processes than the main one carry their name.
+    check "$mode" "the crash screen's lines carry its name" 1 \
+        "$(grep -c "^\[$pkg:crash\] D/Procs: crash screen pid" "$log")"
+    grep -q "signal 9 to $victim refused" "$log" || {
+        echo "FAIL ($mode): killing a process that is not the app's was not refused" >&2
+        fail=1
+    }
+    kill -0 $victim || {
+        echo "FAIL ($mode): a process that is not the app's was killed" >&2
+        fail=1
+    }
+    if grep -q 'NotImplemented' "$log"; then
+        echo "FAIL ($mode): NotImplemented in $log" >&2
+        fail=1
+    fi
+}
+
+session sandbox
+session host DROIDUIN_NO_USERNS=1
+if [ "$fail" != 0 ]; then
+    echo "logs: $t/*.log" >&2
+    exit 1
+fi
+echo "ok: procs (sandboxed and unsandboxed)"

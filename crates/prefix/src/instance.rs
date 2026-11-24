@@ -127,6 +127,14 @@ impl Primary {
     }
 }
 
+/// The listening socket, for a process that only watches it (the app supervisor, while no
+/// app process serves it).
+impl std::os::fd::AsFd for Primary {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.listener.as_fd()
+    }
+}
+
 impl Request {
     /// Sends the reply line (without a newline in it) and closes the connection.
     pub fn reply(mut self, text: &str) -> io::Result<()> {
