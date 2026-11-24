@@ -4,12 +4,18 @@ import android.content.Intent;
 
 /**
  * "result": answers and finishes (then sets another result, which is ignored); "clear": goes back to Main with CLEAR_TOP; "back": Back;
- * "trampoline" (started by a finishing Main): finishes, which ends the app.
+ * "trampoline" (started by a finishing Main): finishes, which ends the app. In the live
+ * phase a click starts Translucent.
  */
 public class SecondActivity extends LoggingActivity {
     @Override
     int color() {
         return 0xffc03030;
+    }
+
+    @Override
+    Class<?> clickTarget() {
+        return TranslucentActivity.class;
     }
 
     @Override

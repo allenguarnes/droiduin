@@ -15,4 +15,9 @@
         <item name="android:fontFeatureSettings">smcp</item>
         <item name="android:textLocale">fr-FR</item>
     </style>
+    <!-- A launch theme: a drawable (layer-list) window background on a non-floating window. -->
+    <color name="splash">#ff2050a0</color>
+    <style name="Splash" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowBackground">@drawable/splash</item>
+    </style>
 </resources>

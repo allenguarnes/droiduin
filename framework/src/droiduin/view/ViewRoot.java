@@ -41,6 +41,10 @@ import java.util.HashSet;
  * instead wins. Window focus is the window manager's: the app's topmost focusable window
  * has it while any of the app's surfaces has the compositor's keyboard focus.
  *
+ * <p>An Activity window under a translucent one stays drawn: the translucent window's root
+ * draws it first ({@link #setUnderlay}), in its own frames, sized as itself; the covered root
+ * keeps its traversals (layout) but has no sink, and its redraws request the covering root's.
+ *
  * <p>With the system property {@code droiduin.dump_views=1}, the hierarchy (class, id,
  * window bounds) is logged after the first layout.
  */
@@ -93,6 +97,10 @@ public final class ViewRoot implements ViewParent {
     private boolean mKeepScreenOn;
     /** A view's keep-screen-on or visibility, or the window flags, changed since. */
     private boolean mAttributesChanged = true;
+    /** The root drawn under this one (the Activity below a translucent one), or null. */
+    private ViewRoot mUnderlay;
+    /** The root this one is drawn under, or null. */
+    private ViewRoot mCoveredBy;
 
     /** A root for {@code view}, sized {@code width} x {@code height} px until told otherwise. */
     public ViewRoot(View view, int width, int height) {
@@ -125,14 +133,25 @@ public final class ViewRoot implements ViewParent {
         ViewAccess.get().assignParent(mView, null);
         mAdded = false;
         setKeepScreenOn(false);
+        setUnderlay(null);
+        if (mCoveredBy != null) {
+            mCoveredBy.setUnderlay(null);
+        }
         // An editor served in this window is not any more.
         android.view.inputmethod.InputMethodManager.get().focusChanged(mView);
         WindowManagerGlobal.getInstance().doRemoveView(this);
         droiduin.a11y.AtSpi.windowRemoved(mView);
     }
 
-    /** Draws the view tree, then the dim scrim when a window above dims this one. */
+    /**
+     * Draws the underlay (if any), the view tree, then the dim scrim when a window above dims
+     * this one.
+     */
     public void drawContent(Canvas canvas) {
+        if (mUnderlay != null) {
+            mUnderlay.mAttachInfo.drawingTime = SystemClock.uptimeMillis();
+            mUnderlay.drawContent(canvas);
+        }
         mView.draw(canvas);
         if (mDimAmount > 0) {
             canvas.drawColor(Math.round(Math.min(mDimAmount, 1f) * 255) << 24);
@@ -145,6 +164,29 @@ public final class ViewRoot implements ViewParent {
             mDimAmount = amount;
             invalidate();
         }
+    }
+
+    /**
+     * Draws {@code below} under this root's content in each frame, at this root's size (the
+     * Activity below a translucent one); null for none. {@code below} has no sink of its own
+     * meanwhile: its redraws request this root's.
+     */
+    public void setUnderlay(ViewRoot below) {
+        if (below == mUnderlay) {
+            return;
+        }
+        if (mUnderlay != null && mUnderlay.mCoveredBy == this) {
+            mUnderlay.mCoveredBy = null;
+        }
+        mUnderlay = below;
+        if (below != null) {
+            if (below.mCoveredBy != null && below.mCoveredBy != this) {
+                below.mCoveredBy.mUnderlay = null;
+            }
+            below.mCoveredBy = this;
+            below.setWindowSize(mWidth, mHeight);
+        }
+        invalidate();
     }
 
     public View getView() {
@@ -168,6 +210,9 @@ public final class ViewRoot implements ViewParent {
             mView.forceLayout();
             requestLayout();
             WindowManagerGlobal.getInstance().windowResized(this);
+        }
+        if (mUnderlay != null) {
+            mUnderlay.setWindowSize(width, height);
         }
     }
 
@@ -506,6 +551,11 @@ public final class ViewRoot implements ViewParent {
         }
         mAttachInfo.treeObserver.dispatchOnDraw();
         final FrameSink sink = mSink;
+        if (sink == null && mCoveredBy != null) {
+            // Drawn in the covering root's frames.
+            mCoveredBy.invalidate();
+            return;
+        }
         if (sink == null) {
             if (!sLoggedNoSink) {
                 sLoggedNoSink = true;

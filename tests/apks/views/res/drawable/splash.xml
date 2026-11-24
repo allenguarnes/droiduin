@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A launch theme's window background: a color with a centered bitmap (8 dp red square). -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/splash" />
+    <item>
+        <bitmap android:gravity="center" android:src="@drawable/cursor_bits" />
+    </item>
+</layer-list>
