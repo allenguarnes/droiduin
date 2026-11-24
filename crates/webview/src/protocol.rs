@@ -409,6 +409,10 @@ messages! {
         21 Pause { view: u32, paused: bool },
         /// `pauseTimers`/`resumeTimers`: freezes or thaws every view's pages.
         22 PauseTimers { paused: bool },
+        /// The page as a PDF (`WebView.createPrintDocumentAdapter`) on paper of `width` x
+        /// `height` inches with these margins (inches); answered by [`Event::Pdf`] with the
+        /// same `id`.
+        23 PrintPdf { view: u32, id: u32, width: f32, height: f32, top: f32, bottom: f32, left: f32, right: f32 },
     }
 }
 
@@ -446,6 +450,8 @@ messages! {
         15 CookieSet { id: u32, ok: bool },
         /// The page wants this cursor over the view: an Android `PointerIcon.TYPE_*` value.
         16 Cursor { view: u32, icon: i32 },
+        /// The PDF of [`Request::PrintPdf`] `id`, or why there is none (`data` empty).
+        17 Pdf { view: u32, id: u32, data: Vec<u8>, error: String },
     }
 }
 
@@ -556,6 +562,16 @@ mod tests {
                 paused: true,
             },
             Request::PauseTimers { paused: false },
+            Request::PrintPdf {
+                view: 8,
+                id: 2,
+                width: 8.5,
+                height: 11.0,
+                top: 0.25,
+                bottom: 0.5,
+                left: 0.0,
+                right: 1.0,
+            },
         ];
         let mut buf = Vec::new();
         for r in &all {

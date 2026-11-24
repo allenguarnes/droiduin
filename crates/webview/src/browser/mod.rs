@@ -72,6 +72,8 @@ pub struct View {
     devtools_ids: AtomicI32,
     /// DevTools message id to `evaluateJavascript` id.
     evaluations: Mutex<HashMap<i32, u32>>,
+    /// DevTools message id to `PrintPdf` id.
+    prints: Mutex<HashMap<i32, u32>>,
     devtools: Mutex<Option<Ref<cef_registration_t>>>,
     /// Extra headers for the next main-frame navigation (`loadUrl` with headers).
     headers: Mutex<Option<String>>,
@@ -111,6 +113,7 @@ impl View {
             buttons: Mutex::new(0),
             devtools_ids: AtomicI32::new(1),
             evaluations: Mutex::new(HashMap::new()),
+            prints: Mutex::new(HashMap::new()),
             devtools: Mutex::new(None),
             headers: Mutex::new(None),
             pause: Mutex::new(Pause::default()),
@@ -253,6 +256,29 @@ impl View {
                         view: self.id,
                         id,
                         json: "null".into(),
+                    });
+                }
+            }
+            Request::PrintPdf {
+                id,
+                width,
+                height,
+                top,
+                bottom,
+                left,
+                right,
+                ..
+            } => {
+                let msg = self.devtools_ids.fetch_add(1, Ordering::Relaxed);
+                self.prints.lock().unwrap().insert(msg, id);
+                let paper = [width, height, top, bottom, left, right];
+                if !self.send_devtools(&devtools::print_to_pdf(msg, paper)) {
+                    self.prints.lock().unwrap().remove(&msg);
+                    helper().send(&Event::Pdf {
+                        view: self.id,
+                        id,
+                        data: Vec::new(),
+                        error: "the page is gone".into(),
                     });
                 }
             }

@@ -114,10 +114,10 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         throw new droiduin.NotImplemented("android.webkit.WebView#copyBackForwardList()");
     }
     @Deprecated public android.print.PrintDocumentAdapter createPrintDocumentAdapter() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#createPrintDocumentAdapter()");
+        return createPrintDocumentAdapter("default");
     }
     public android.print.PrintDocumentAdapter createPrintDocumentAdapter(String p0) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#createPrintDocumentAdapter(java.lang.String)");
+        return new WebViewPrintAdapter(this, p0);
     }
     public android.webkit.WebMessagePort[] createWebMessageChannel() {
         throw new droiduin.NotImplemented("android.webkit.WebView#createWebMessageChannel()");
@@ -132,6 +132,10 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
             WebViewHost.nClose(mId);
         }
         mPendingScripts.clear();
+        for (ValueCallback<String> printed : mPendingPdfs.values()) {
+            printed.onReceiveValue("the WebView was destroyed");
+        }
+        mPendingPdfs.clear();
         mFrame = null;
     }
     public static void disableWebView() {
@@ -155,6 +159,28 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
             mPendingScripts.put(id, p1);
         }
         WebViewHost.nEvaluate(mId, id, p0);
+    }
+    /**
+     * Writes the page as a PDF of {@code attributes}' paper and margins into {@code out}, then
+     * calls {@code done} on the main thread with null, or why it could not.
+     */
+    void printPdf(android.print.PrintAttributes attributes, android.os.ParcelFileDescriptor out,
+            ValueCallback<String> done) {
+        if (!ensureCreated()) {
+            WebViewHost.post(() -> done.onReceiveValue("no WebView component"));
+            return;
+        }
+        int id = mNextScript++;
+        mPendingPdfs.put(id, done);
+        android.print.PrintAttributes.MediaSize media = attributes.getMediaSize();
+        android.print.PrintAttributes.Margins margins = attributes.getMinMargins();
+        if (margins == null) {
+            margins = android.print.PrintAttributes.Margins.NO_MARGINS;
+        }
+        WebViewHost.nPrintPdf(mId, id, out.getFd(), media.getWidthMils() / 1000f,
+                media.getHeightMils() / 1000f, margins.getTopMils() / 1000f,
+                margins.getBottomMils() / 1000f, margins.getLeftMils() / 1000f,
+                margins.getRightMils() / 1000f);
     }
     @Deprecated public static String findAddress(String p0) {
         throw new droiduin.NotImplemented("android.webkit.WebView#findAddress(java.lang.String)");
@@ -516,6 +542,9 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     private int mNextScript = 1;
     private final java.util.HashMap<Integer, ValueCallback<String>> mPendingScripts =
             new java.util.HashMap<>();
+    /** PDFs asked for ({@link #printPdf}), by id (from {@link #mNextScript}). */
+    private final java.util.HashMap<Integer, ValueCallback<String>> mPendingPdfs =
+            new java.util.HashMap<>();
     /** The page as last painted (the helper's frame, see {@link #showFrame}). */
     private Bitmap mFrame;
     /** When the last load was asked for (nanoTime), until its first frame; 0 after. */
@@ -769,6 +798,13 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                     mChromeClient.onReceivedTitle(this, s1);
                 }
                 break;
+            case WebViewHost.EV_PDF: {
+                ValueCallback<String> done = mPendingPdfs.remove(a);
+                if (done != null) {
+                    done.onReceiveValue(b != 0 ? null : s1);
+                }
+                break;
+            }
             case WebViewHost.EV_CURSOR:
                 showCursor(PointerIcon.getSystemIcon(getContext(), a));
                 break;

@@ -2,8 +2,9 @@
 //! `send_dev_tools_message`, in the browser process, so no renderer-side code is needed):
 //! `Runtime.evaluate` for `evaluateJavascript`, overrides for settings that change after
 //! creation (`Emulation`, `Page.setFontSizes`), and what CEF's C API lacks: clearing the
-//! cache and the session history, freezing pages (`pauseTimers`). Plus the little JSON this takes: string escaping, and finding the
-//! evaluated value in a method result.
+//! cache and the session history, freezing pages (`pauseTimers`), and `Page.printToPDF` for
+//! printing. Plus the little JSON this takes: string escaping, finding the evaluated value in
+//! a method result, and the printed PDF's base64.
 
 /// `Runtime.evaluate` of `script`, returning its value as JSON.
 pub fn evaluate(id: i32, script: &str) -> String {
@@ -50,6 +51,48 @@ pub fn set_user_agent(id: i32, user_agent: &str) -> String {
     quote(user_agent, &mut out);
     out.push_str("}}");
     out
+}
+
+/// `Page.printToPDF` on paper of `width` x `height` inches with margins `top`, `bottom`,
+/// `left`, `right` (inches), at the page's own scale and without CSS page sizes, as Android's
+/// WebView prints.
+pub fn print_to_pdf(id: i32, [width, height, top, bottom, left, right]: [f32; 6]) -> String {
+    format!(
+        "{{\"id\":{id},\"method\":\"Page.printToPDF\",\"params\":{{\"paperWidth\":{width},\"paperHeight\":{height},\"marginTop\":{top},\"marginBottom\":{bottom},\"marginLeft\":{left},\"marginRight\":{right},\"preferCSSPageSize\":false}}}}"
+    )
+}
+
+/// The PDF of a `Page.printToPDF` result (`{"data":"<base64>"}`).
+pub fn printed_pdf(result: &str) -> Option<Vec<u8>> {
+    let (start, end) = field(result.as_bytes(), 0, "data")?;
+    base64(result.as_bytes().get(start + 1..end.checked_sub(1)?)?)
+}
+
+/// Decodes standard base64 (padded; as Chromium's JSON writes it, no escapes inside).
+fn base64(text: &[u8]) -> Option<Vec<u8>> {
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let text = text
+        .strip_suffix(b"==")
+        .or_else(|| text.strip_suffix(b"="))
+        .unwrap_or(text);
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut bits, mut n) = (0u32, 0);
+    for &c in text {
+        bits = bits << 6 | u32::from(value(c)?);
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+        }
+    }
+    Some(out)
 }
 
 /// Appends `s` as a JSON string.
@@ -191,6 +234,28 @@ mod tests {
             clear_browser_cache(4),
             r#"{"id":4,"method":"Network.clearBrowserCache"}"#
         );
+    }
+
+    #[test]
+    fn print_to_pdf_message_and_result() {
+        assert_eq!(
+            print_to_pdf(5, [8.5, 11.0, 0.25, 0.5, 0.0, 1.0]),
+            r#"{"id":5,"method":"Page.printToPDF","params":{"paperWidth":8.5,"paperHeight":11,"marginTop":0.25,"marginBottom":0.5,"marginLeft":0,"marginRight":1,"preferCSSPageSize":false}}"#
+        );
+        assert_eq!(
+            printed_pdf(r#"{"data":"JVBERi0xLjQK"}"#).as_deref(),
+            Some(&b"%PDF-1.4\n"[..])
+        );
+        assert_eq!(
+            printed_pdf(r#"{"data": "YQ=="}"#).as_deref(),
+            Some(&b"a"[..])
+        );
+        assert_eq!(
+            printed_pdf(r#"{"data":"YWI="}"#).as_deref(),
+            Some(&b"ab"[..])
+        );
+        assert_eq!(printed_pdf(r#"{"data":"a!"}"#), None);
+        assert_eq!(printed_pdf("{}"), None);
     }
 
     #[test]

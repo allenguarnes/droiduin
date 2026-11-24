@@ -49,6 +49,7 @@ final class WebViewHost {
     static final int EV_CONSOLE = 12;
     static final int EV_ASSET_REQUEST = 13;
     static final int EV_CURSOR = 16;
+    static final int EV_PDF = 17;
 
     // Request constants (webview::protocol::{nav, mouse, key}).
     static final int NAV_RELOAD = 0;
@@ -335,5 +336,8 @@ final class WebViewHost {
     static native void nClearHistory(int view);
     static native void nPause(int view, boolean paused);
     static native void nPauseTimers(boolean paused);
+    /** The page as a PDF into {@code fd} (inches); answered by {@link #EV_PDF}. */
+    static native void nPrintPdf(int view, int id, int fd, float width, float height,
+            float top, float bottom, float left, float right);
     static native void nBridgeServe();
 }

@@ -11,7 +11,7 @@
 #    headless cage through tools/wl-inject (1280x720, density 1) with a private D-Bus bus
 #    (tests/hub/bus.conf) and DROIDUIN_AUDIO=null: the page's red box (expect-pixel), a click
 #    on its link reaching shouldOverrideUrlLoading with a gesture, evaluateJavascript("6*7")
-#    returning 42, typing into its <input> (the page sets its title to what was typed), its
+#    returning 42, its print adapter writing a 1-page A4 PDF, typing into its <input> (the page sets its title to what was typed), its
 #    <select> popup opened and an option picked by clicks, and the JavaScript bridge
 #    (addJavascriptInterface: values both ways on the JavaBridge thread, unannotated methods
 #    hidden, exceptions, DOM storage off, the round-trip time of 1000 calls). Renderers must
@@ -264,6 +264,7 @@ inject=$!
 watch_renderers $inject "$root/renderers"
 wait $inject || fail "wl-inject failed" "$log"
 check "$log" "page finished" '^D/WebTest: finished data progress=100$'
+check "$log" "print adapter" '^D/WebTest: print magic=true pages=1 box=0 0 59[0-9.]* 84[0-9.]*$'
 check "$log" "console" '^D/WebTest: console script ran$'
 check "$log" "sandbox" "^webview: renderers run in Chromium's namespace sandbox$"
 # JavaScript bridge: values both ways, on the JavaBridge thread; only annotated methods.

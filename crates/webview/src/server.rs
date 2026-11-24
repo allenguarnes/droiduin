@@ -263,7 +263,8 @@ fn on_ui(request: Request) {
                 | Request::Focus { view, .. }
                 | Request::ClearCache { view }
                 | Request::ClearHistory { view }
-                | Request::Pause { view, .. } => *view,
+                | Request::Pause { view, .. }
+                | Request::PrintPdf { view, .. } => *view,
                 _ => return,
             };
             match helper.view(id) {
@@ -274,6 +275,13 @@ fn on_ui(request: Request) {
                             view,
                             id,
                             json: "null".into(),
+                        });
+                    } else if let Request::PrintPdf { view, id, .. } = request {
+                        helper.send(&Event::Pdf {
+                            view,
+                            id,
+                            data: Vec::new(),
+                            error: "no such view".into(),
                         });
                     }
                 }
