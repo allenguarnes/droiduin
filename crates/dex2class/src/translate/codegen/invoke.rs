@@ -158,39 +158,7 @@ impl Gen<'_, '_> {
 
     /// Dex method handle `h` as a JVM method handle constant.
     pub(super) fn handle(&self, h: u32) -> Result<JHandle> {
-        let d = self.dex;
-        let mh = d
-            .method_handles
-            .get(h as usize)
-            .ok_or_else(|| Error(format!("method handle {h} out of range")))?;
-        let kind = match mh.kind {
-            0 => HandleKind::PutStatic,
-            1 => HandleKind::GetStatic,
-            2 => HandleKind::PutField,
-            3 => HandleKind::GetField,
-            4 => HandleKind::InvokeStatic,
-            5 => HandleKind::InvokeVirtual,
-            6 => HandleKind::NewInvokeSpecial,
-            7 => HandleKind::InvokeSpecial,
-            8 => HandleKind::InvokeInterface,
-            k => return Err(Error(format!("method handle {h}: unknown kind {k}"))),
-        };
-        let (class, name, desc) = if mh.kind <= 3 {
-            let f = d.fields[mh.target as usize];
-            (f.class, f.name, d.type_desc(f.ty).into_owned())
-        } else {
-            let m = d.methods[mh.target as usize];
-            (m.class, m.name, meta::method_descriptor(d, m.proto)?)
-        };
-        let interface = matches!(kind, HandleKind::InvokeStatic | HandleKind::InvokeSpecial)
-            && self.t.is_interface(class);
-        Ok(JHandle {
-            kind,
-            owner: internal(&d.type_desc(class)).to_owned(),
-            name: d.str(name).into_owned(),
-            desc,
-            interface,
-        })
+        method_handle(self.t, h)
     }
 
     /// A call site's extra static argument.
@@ -284,6 +252,43 @@ impl Translator<'_> {
         }
         answer
     }
+}
+
+/// Dex method handle `h` as a JVM method handle constant.
+pub(super) fn method_handle(t: &Translator, h: u32) -> Result<JHandle> {
+    let d = t.dex;
+    let mh = d
+        .method_handles
+        .get(h as usize)
+        .ok_or_else(|| Error(format!("method handle {h} out of range")))?;
+    let kind = match mh.kind {
+        0 => HandleKind::PutStatic,
+        1 => HandleKind::GetStatic,
+        2 => HandleKind::PutField,
+        3 => HandleKind::GetField,
+        4 => HandleKind::InvokeStatic,
+        5 => HandleKind::InvokeVirtual,
+        6 => HandleKind::NewInvokeSpecial,
+        7 => HandleKind::InvokeSpecial,
+        8 => HandleKind::InvokeInterface,
+        k => return Err(Error(format!("method handle {h}: unknown kind {k}"))),
+    };
+    let (class, name, desc) = if mh.kind <= 3 {
+        let f = d.fields[mh.target as usize];
+        (f.class, f.name, d.type_desc(f.ty).into_owned())
+    } else {
+        let m = d.methods[mh.target as usize];
+        (m.class, m.name, meta::method_descriptor(d, m.proto)?)
+    };
+    let interface = matches!(kind, HandleKind::InvokeStatic | HandleKind::InvokeSpecial)
+        && t.is_interface(class);
+    Ok(JHandle {
+        kind,
+        owner: internal(&d.type_desc(class)).to_owned(),
+        name: d.str(name).into_owned(),
+        desc,
+        interface,
+    })
 }
 
 #[cfg(test)]

@@ -18,8 +18,11 @@
 //!   exception, then jumps to the handler instruction, so a handler that is also
 //!   a branch target sees an empty stack. See [`exceptions`].
 //! - **Size:** a method over the JVM's 64 KB code limit is split into chained
-//!   parts where no control flow crosses ([`split`]); big `fill-array-data` tables are
+//!   parts where no control flow crosses ([`split`]), else regions of it move into
+//!   helpers called from where they were ([`outline`]); big `fill-array-data` tables are
 //!   string constants copied in at run time ([`fill`]).
+//! - **Static values** a `ConstantValue` cannot carry are assigned at the start of
+//!   `<clinit>` ([`statics`]).
 //! - **Frames** ([`frames`]) are registered after the whole method is emitted, at
 //!   every instruction the type checker needs one: branch and switch targets,
 //!   code after an unconditional transfer, handler instructions, trampolines.
@@ -36,8 +39,10 @@ mod fill;
 mod frames;
 mod init;
 mod invoke;
+mod outline;
 mod redirect;
 mod split;
+mod statics;
 
 pub(crate) use bypass::{Marks as BypassMarks, stub_code as bypass_stub_code};
 use exceptions::Trampoline;
@@ -45,6 +50,8 @@ pub(crate) use frames::FrameBuf;
 use frames::{Locals, width};
 pub(crate) use init::{SyntheticInit, synthetic_init, synthetic_inits};
 pub(crate) use redirect::is_bypass_class;
+use split::TOO_LONG;
+pub(crate) use statics::{any as has_runtime_statics, clinit as statics_clinit};
 
 use crate::class::{ArithOp, ClassFile, Code, CodeBuilder, Cond, JStr, JType, Label};
 use crate::desc::{self, internal};
@@ -99,6 +106,7 @@ pub(crate) fn method_code(
     };
     let insns = decode(&code.insns).map_err(|e| fail(None, e))?;
     let types = infer(dex, def.ty, method, &insns)?;
+    let clinit = access::STATIC | access::CONSTRUCTOR;
     let body = Body {
         t,
         def,
@@ -106,17 +114,23 @@ pub(crate) fn method_code(
         code,
         insns: &insns,
         types: &types,
+        statics: method.access & clinit == clinit && statics::any(dex, def),
     };
     // Over 32 KB, a conditional branch may widen to `goto_w`, whose fallthrough
     // then needs a frame. Rare, so only then rebuild with one after every branch.
     // Over 64 KB, the method is split into parts.
     let mut layout = None;
-    match body.emit(cf, buf, false, None, &mut layout, None) {
+    match body.emit(cf, buf, false, Scope::Whole, &mut layout, None) {
         Err((_, e)) if e.0.contains("widened to goto_w") => {
-            body.emit(cf, buf, true, None, &mut layout, None)
+            body.emit(cf, buf, true, Scope::Whole, &mut layout, None)
         }
-        Err((at, e)) if e.0.contains(split::TOO_LONG) => match layout {
-            Some(layout) => split::emit_parts(&body, cf, buf, &layout),
+        Err((at, e)) if e.0.contains(TOO_LONG) => match layout {
+            Some(layout) => split::emit_parts(&body, cf, buf, &layout).or_else(|(at, e)| {
+                match e.0.contains(split::UNSPLITTABLE) {
+                    true => outline::emit_outlined(&body, cf, buf, &layout),
+                    false => Err((at, e)),
+                }
+            }),
             _ => Err((at, e)),
         },
         r => r,
@@ -167,6 +181,21 @@ struct Body<'a> {
     code: &'a crate::dex::Code,
     insns: &'a [(Addr, Insn)],
     types: &'a MethodTypes,
+    /// A `<clinit>` that first assigns static values ([`statics`]).
+    statics: bool,
+}
+
+/// What [`Body::emit`] emits.
+#[derive(Clone, Copy)]
+enum Scope<'p, 'l> {
+    /// The whole method.
+    Whole,
+    /// One part of a split method ([`split`]).
+    Part(&'p split::Part<'l>),
+    /// The method around its outlined regions ([`outline`]).
+    Caller(&'p outline::Caller<'l>),
+    /// One outlined region's helper.
+    Helper(&'p outline::Helper<'l>),
 }
 
 /// What an instruction emitted.
@@ -177,10 +206,13 @@ enum Emitted {
     Falls,
     /// Code ending in an unconditional transfer (goto, return, throw, switch).
     Ends,
+    /// Nothing: the instruction is in a region outlined into a helper ([`outline`]).
+    Outlined,
 }
 
 impl Body<'_> {
-    /// Emits the method, or with `part`, one part of it (see [`split`]). `cond_frames`
+    /// Emits what `scope` says: the method, a part of it (see [`split`]), or the method
+    /// around outlined regions or one of their helpers (see [`outline`]). `cond_frames`
     /// registers a frame after every conditional branch. Leaves the final slot map in
     /// `layout`, also when the code turns out too long. With `touched`, records there the
     /// slots the instructions read and write. Errors carry the address of the failing
@@ -190,7 +222,7 @@ impl Body<'_> {
         cf: &mut ClassFile,
         buf: &mut FrameBuf,
         cond_frames: bool,
-        part: Option<&split::Part>,
+        scope: Scope,
         layout: &mut Option<Locals>,
         touched: Option<&mut split::Touched>,
     ) -> std::result::Result<Code, (Option<Addr>, Error)> {
@@ -223,15 +255,38 @@ impl Body<'_> {
             ends: false,
             tramps: Vec::new(),
             missing: None,
+            outline: None,
+            replays: Vec::new(),
+            helper: None,
+            stub_frames: Vec::new(),
         };
 
-        let range = match part {
-            Some(p) => {
+        // Instructions that need a frame beyond those `frames` finds (see `outline`).
+        let mut need = Vec::new();
+        let mut cs = 0;
+        let range = match scope {
+            Scope::Part(p) => {
                 g.locals = p.layout.clone();
                 g.carrier = p.enter(&mut g.c, &mut g.locals);
+                if p.range.start == 0 && self.statics {
+                    statics::assign(self.t, self.def, &mut g.c).map_err(|e| (None, e))?;
+                }
                 p.range.clone()
             }
-            None => {
+            Scope::Helper(h) => {
+                g.locals = h.layout.clone();
+                cs = g.locals.extra();
+                g.helper = Some(cs);
+                if !h.probe {
+                    g.carrier = Some((&h.region.keep, cs));
+                }
+                g.helper_entries(self, buf, h, cs, &mut need);
+                h.region.range.clone()
+            }
+            Scope::Whole | Scope::Caller(_) => {
+                if let Scope::Caller(caller) = scope {
+                    g.locals = caller.layout.clone();
+                }
                 // Parameters first: they take the JVM parameter slots in order. A
                 // constructor's ghost takes the receiver's slot, and the receiver register
                 // a copy, when the dex overwrites it while `this` is uninitialized.
@@ -252,28 +307,67 @@ impl Body<'_> {
                     let s = g.locals.slot(recv, REF);
                     g.c.store(JType::Ref, s);
                 }
+                if let Scope::Caller(caller) = scope {
+                    cs = g.locals.extra();
+                    if !caller.probe {
+                        g.carrier = Some((&caller.keep, cs));
+                    }
+                    g.caller_prologue(self, buf, caller, cs);
+                    g.outline = Some(caller);
+                    for (r, region) in caller.regions.iter().enumerate() {
+                        for e in &region.entries {
+                            if let outline::Entry::Switch(s) = *e {
+                                let l = g.c.new_label();
+                                g.replays.push((s, r, l));
+                            }
+                        }
+                    }
+                }
+                if self.statics {
+                    statics::assign(self.t, self.def, &mut g.c).map_err(|e| (None, e))?;
+                }
                 0..insns.len()
             }
         };
 
         let mut emitted = vec![Emitted::Nothing; insns.len()];
-        for i in range {
+        let (mut i, mut next_region) = (range.start, 0);
+        while i < range.end {
+            if let Some(caller) = g.outline
+                && let Some(region) = caller.regions.get(next_region)
+                && region.range.start == i
+            {
+                g.caller_stubs(self, buf, caller, next_region, cs);
+                emitted[region.range.clone()].fill(Emitted::Outlined);
+                need.extend_from_slice(&region.exits);
+                need.push(region.range.end);
+                i = region.range.end;
+                next_region += 1;
+                continue;
+            }
             g.c.bind(g.labels[i]);
             if let Some(pre) = self.types.frame(i) {
                 g.split = can_throw(&insns[i].1).then_some(i);
                 emitted[i] = g.insn(i, pre).map_err(|e| (Some(insns[i].0), e))?;
             }
+            i += 1;
         }
         g.split = None;
         if let Some(class) = g.missing.take() {
             return Err((None, Error(format!("{MISSING}{class}"))));
         }
-        if let Some(next) = part.and_then(|p| p.next.as_ref()) {
-            next.call(&mut g.c, g.ret);
+        match scope {
+            Scope::Part(p) => {
+                if let Some(next) = &p.next {
+                    next.call(&mut g.c, g.ret);
+                }
+            }
+            Scope::Helper(h) => g.helper_exits(self, buf, h, cs),
+            _ => {}
         }
         let none = |e| (None, e);
         g.exceptions(&code.tries, &emitted).map_err(none)?;
-        g.frames(&emitted, cond_frames, buf);
+        g.frames(&emitted, cond_frames, buf, &need);
         let max_locals = g.locals.max().map_err(none)?;
         *layout = Some(g.locals);
         g.c.finish(max_locals).map_err(none)
@@ -311,6 +405,15 @@ struct Gen<'a, 'c> {
     tramps: Vec<Trampoline>,
     /// The first class a verifier check of the code so far needs but cannot load.
     missing: Option<String>,
+    /// Emitting the method around outlined regions ([`outline`]).
+    outline: Option<&'c outline::Caller<'c>>,
+    /// In such a caller: `(switch, region, label)`, where the switch sends the keys that
+    /// lead into the region (the helper replays the switch).
+    replays: Vec<(usize, usize, Label)>,
+    /// In an outlined region's helper: the carrier's slot.
+    helper: Option<u16>,
+    /// Frames of the stubs `outline` adds.
+    stub_frames: Vec<(Label, outline::StubFrame)>,
 }
 
 impl Gen<'_, '_> {
@@ -472,7 +575,14 @@ impl Gen<'_, '_> {
                 }
                 return Ok(code(cats != 0));
             }
-            ReturnVoid => self.c.return_void(),
+            ReturnVoid => match self.helper {
+                Some(cs) => self.helper_return(cs, None),
+                None => self.c.return_void(),
+            },
+            Return { src, .. } if self.helper.is_some() => {
+                let cs = self.helper.unwrap_or_default();
+                self.helper_return(cs, Some((pre, *src)));
+            }
             Return { src, .. } => {
                 if self.ret == REF {
                     self.load_ref(pre, *src, self.ret_ty);
@@ -602,7 +712,10 @@ impl Gen<'_, '_> {
                 if targets.is_empty() {
                     return Ok(Emitted::Nothing);
                 }
-                let ls: Vec<Label> = targets.iter().map(|&t| self.label(t)).collect();
+                let ls: Vec<Label> = targets
+                    .iter()
+                    .map(|&t| self.switch_label(i, self.at(t)))
+                    .collect();
                 self.load(INT, *reg);
                 self.c.tableswitch(*first_key, &ls, self.labels[i + 1]);
             }
@@ -610,8 +723,10 @@ impl Gen<'_, '_> {
                 if cases.is_empty() {
                     return Ok(Emitted::Nothing);
                 }
-                let pairs: Vec<(i32, Label)> =
-                    cases.iter().map(|&(k, t)| (k, self.label(t))).collect();
+                let pairs: Vec<(i32, Label)> = cases
+                    .iter()
+                    .map(|&(k, t)| (k, self.switch_label(i, self.at(t))))
+                    .collect();
                 self.load(INT, *reg);
                 self.c.lookupswitch(&pairs, self.labels[i + 1]);
             }

@@ -149,6 +149,8 @@ struct Handler {
 
 const GOTO: u8 = 0xa7;
 const WIDE: u8 = 0xc4;
+/// Bytes a `CONSTANT_Utf8` holds (JVMS §4.4.7).
+const MAX_UTF8: usize = 0xFFFF;
 
 /// Assembles one method's bytecode with symbolic operands.
 ///
@@ -313,9 +315,50 @@ impl<'a> CodeBuilder<'a> {
     }
 
     /// Push a `java.lang.String` constant. Accepts `&str` or [`JStr`] (raw MUTF-8).
+    ///
+    /// A string over the 65535 bytes a `CONSTANT_Utf8` holds is built at run time from
+    /// constants of at most that size and interned, so it is the same object as every
+    /// other load of the same literal, as a constant would be (JLS §3.10.5).
     pub fn ldc_str(&mut self, s: impl Into<JStr>) {
-        let i = self.pool.string(&s.into());
+        let s = s.into();
+        if s.as_bytes().len() > MAX_UTF8 {
+            return self.long_str(s.as_bytes());
+        }
+        let i = self.pool.string(&s);
         self.ldc_index(i, 1);
+    }
+
+    /// `new StringBuilder(c0).append(c1)…toString().intern()` over chunks of `mutf8` cut
+    /// between characters (a surrogate pair may be cut between its halves: the chunks still
+    /// concatenate to the same UTF-16 units).
+    fn long_str(&mut self, mutf8: &[u8]) {
+        const SB: &str = "java/lang/StringBuilder";
+        self.new_(SB);
+        self.dup();
+        let mut rest = mutf8;
+        let mut first = true;
+        while !rest.is_empty() {
+            let mut cut = rest.len().min(MAX_UTF8);
+            // MUTF-8 continuation bytes are 0b10xx_xxxx.
+            while cut < rest.len() && rest[cut] & 0xc0 == 0x80 {
+                cut -= 1;
+            }
+            let i = self.pool.string(&JStr::from_mutf8(&rest[..cut]));
+            self.ldc_index(i, 1);
+            if first {
+                self.invokespecial(SB, "<init>", "(Ljava/lang/String;)V");
+                first = false;
+            } else {
+                self.invokevirtual(
+                    SB,
+                    "append",
+                    "(Ljava/lang/String;)Ljava/lang/StringBuilder;",
+                );
+            }
+            rest = &rest[cut..];
+        }
+        self.invokevirtual(SB, "toString", "()Ljava/lang/String;");
+        self.invokevirtual("java/lang/String", "intern", "()Ljava/lang/String;");
     }
 
     /// Push a `java.lang.Class` constant (internal name or array descriptor).

@@ -47,9 +47,13 @@ pub(crate) fn class_file(t: &Translator, def: &ClassDef) -> Result<ClassFile> {
     for (i, f) in def.static_fields.iter().enumerate() {
         let mut jf = field(dex, f)?;
         // Dex applies static values to non-final fields too; so does the JVM (§4.7.2).
+        // The rest are assigned at the start of `<clinit>` (see `codegen::statics`).
         if let Some(v) = def.static_values.get(i) {
-            jf.constant_value = constant_value(dex, v, &jf.descriptor)
+            let sv = static_value(dex, v, &jf.descriptor)
                 .map_err(|e| Error(format!("field {}: {}", jf.name, e.0)))?;
+            if let StaticValue::Constant(c) = sv {
+                jf.constant_value = Some(c);
+            }
         }
         cf.fields.push(jf);
     }
@@ -217,13 +221,28 @@ fn field(dex: &Dex, f: &Field) -> Result<JField> {
     Ok(jf)
 }
 
-/// `ConstantValue` for a static field with descriptor `desc` and dex static value `v`.
-/// `Null` (the default value) needs no attribute.
-fn constant_value(dex: &Dex, v: &EncodedValue, desc: &str) -> Result<Option<Constant>> {
+/// How a static field's dex static value reaches the field.
+#[derive(Debug, PartialEq)]
+pub(crate) enum StaticValue {
+    /// `null` or zero: the field's default value.
+    Default,
+    /// A `ConstantValue` attribute.
+    Constant(Constant),
+    /// Assigned at the start of `<clinit>`, before its code, as ART assigns every static
+    /// value before running it: class literals, method types and handles, enum constants,
+    /// arrays, strings in non-`String` fields and strings too long for the constant pool.
+    Runtime,
+}
+
+/// How static field with descriptor `desc` gets dex static value `v`.
+pub(crate) fn static_value(dex: &Dex, v: &EncodedValue, desc: &str) -> Result<StaticValue> {
     use EncodedValue as V;
+    if is_runtime_static(dex, v, desc) {
+        return Ok(StaticValue::Runtime);
+    }
     let int_like = matches!(desc, "Z" | "B" | "C" | "S" | "I");
     let (c, fits) = match *v {
-        V::Null => return Ok(None),
+        V::Null => return Ok(StaticValue::Default),
         V::Boolean(x) => (Constant::Int(x as i32), int_like),
         V::Byte(x) => (Constant::Int(x as i32), int_like),
         V::Short(x) => (Constant::Int(x as i32), int_like),
@@ -233,12 +252,13 @@ fn constant_value(dex: &Dex, v: &EncodedValue, desc: &str) -> Result<Option<Cons
         V::Float(x) => (Constant::Float(x), desc == "F"),
         V::Double(x) => (Constant::Double(x), desc == "D"),
         V::String(s) => (Constant::String(jstr(dex, s)), desc == "Ljava/lang/String;"),
-        _ => {
+        V::Field(_) | V::Method(_) | V::Annotation(_) => {
             return Err(Error(format!(
-                "static value of kind {} is not a constant",
+                "static value of kind {} is not supported",
                 kind(v)
             )));
         }
+        _ => (Constant::Int(0), false),
     };
     if !fits {
         return Err(Error(format!(
@@ -246,7 +266,18 @@ fn constant_value(dex: &Dex, v: &EncodedValue, desc: &str) -> Result<Option<Cons
             kind(v)
         )));
     }
-    Ok(Some(c))
+    Ok(StaticValue::Constant(c))
+}
+
+/// Whether static value `v` of a field with descriptor `desc` is [`StaticValue::Runtime`].
+pub(crate) fn is_runtime_static(dex: &Dex, v: &EncodedValue, desc: &str) -> bool {
+    use EncodedValue as V;
+    desc.starts_with(['L', '['])
+        && match *v {
+            V::String(s) => desc != "Ljava/lang/String;" || dex.strings[s as usize].len() > 0xFFFF,
+            V::Type(_) | V::MethodType(_) | V::MethodHandle(_) | V::Enum(_) | V::Array(_) => true,
+            _ => false,
+        }
 }
 
 /// Dex annotation types under `dalvik/annotation/` that we map to attributes.
@@ -677,23 +708,30 @@ mod tests {
     fn static_values() {
         let mut b = DexBuilder::default();
         let s = V::String(b.s("hi"));
+        let long = V::String(b.s(&"x".repeat(0x10000)));
         let dex = b.0;
-        let cv = |v: &V, d: &str| constant_value(&dex, v, d);
-        assert_eq!(cv(&V::Boolean(true), "Z").unwrap(), Some(Constant::Int(1)));
+        let cv = |v: &V, d: &str| static_value(&dex, v, d);
+        let c = |c| Ok(StaticValue::Constant(c));
+        assert_eq!(cv(&V::Boolean(true), "Z"), c(Constant::Int(1)));
+        assert_eq!(cv(&V::Char(0xffff), "C"), c(Constant::Int(0xffff)));
+        assert_eq!(cv(&V::Byte(-1), "B"), c(Constant::Int(-1)));
+        assert_eq!(cv(&V::Long(-5), "J"), c(Constant::Long(-5)));
         assert_eq!(
-            cv(&V::Char(0xffff), "C").unwrap(),
-            Some(Constant::Int(0xffff))
+            cv(&s, "Ljava/lang/String;"),
+            c(Constant::String("hi".into()))
         );
-        assert_eq!(cv(&V::Byte(-1), "B").unwrap(), Some(Constant::Int(-1)));
-        assert_eq!(cv(&V::Long(-5), "J").unwrap(), Some(Constant::Long(-5)));
-        assert_eq!(
-            cv(&s, "Ljava/lang/String;").unwrap(),
-            Some(Constant::String("hi".into()))
-        );
-        assert_eq!(cv(&V::Null, "Ljava/lang/Object;").unwrap(), None);
+        assert_eq!(cv(&V::Null, "Ljava/lang/Object;"), Ok(StaticValue::Default));
         assert!(cv(&V::Int(1), "J").is_err());
-        assert!(cv(&s, "Ljava/lang/Object;").is_err());
-        assert!(cv(&V::Type(0), "Ljava/lang/Class;").is_err());
+        assert!(cv(&V::Type(0), "I").is_err());
+        for (v, d) in [
+            (&s, "Ljava/lang/Object;"),
+            (&long, "Ljava/lang/String;"),
+            (&V::Type(0), "Ljava/lang/Class;"),
+            (&V::Enum(0), "LE;"),
+            (&V::Array(vec![V::Int(1)]), "[I"),
+        ] {
+            assert_eq!(cv(v, d), Ok(StaticValue::Runtime), "{d}");
+        }
     }
 
     #[test]
