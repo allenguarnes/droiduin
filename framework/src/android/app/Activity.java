@@ -237,8 +237,29 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public android.content.SharedPreferences getPreferences(int p0) {
         throw new droiduin.NotImplemented("android.app.Activity#getPreferences(int)");
     }
+    /**
+     * As AOSP: the intent's EXTRA_REFERRER or EXTRA_REFERRER_NAME, else the calling package
+     * as {@code android-app://}; null for a desktop launch (no caller).
+     */
     public android.net.Uri getReferrer() {
-        throw new droiduin.NotImplemented("android.app.Activity#getReferrer()");
+        android.content.Intent intent = getIntent();
+        if (intent != null) {
+            try {
+                android.net.Uri referrer = intent.getParcelableExtra(android.content.Intent.EXTRA_REFERRER,
+                        android.net.Uri.class);
+                if (referrer != null) {
+                    return referrer;
+                }
+                String name = intent.getStringExtra(android.content.Intent.EXTRA_REFERRER_NAME);
+                if (name != null) {
+                    return android.net.Uri.parse(name);
+                }
+            } catch (RuntimeException e) {
+                // A malformed extra: fall back to the caller, as AOSP does.
+            }
+        }
+        String caller = getCallingPackage();
+        return caller != null ? android.net.Uri.parse("android-app://" + caller) : null;
     }
     public int getRequestedOrientation() {
         if (mRequestedOrientation != null) {

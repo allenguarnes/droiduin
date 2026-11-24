@@ -304,7 +304,8 @@ public class MainActivity extends Activity {
 
     /**
      * The op package (the app's own, through the Activity's wrapper too), memory callbacks
-     * (no-ops) and reportFullyDrawn (one log line however often it is called).
+     * (no-ops), reportFullyDrawn (one log line however often it is called) and the referrer
+     * (none for a desktop launch, else the intent's EXTRA_REFERRER_NAME).
      */
     private void activityReports() {
         onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
@@ -312,7 +313,11 @@ public class MainActivity extends Activity {
         reportFullyDrawn();
         reportFullyDrawn();
         Log.d(TAG, "reports op=" + getOpPackageName() + ","
-                + getApplicationContext().getOpPackageName().equals(getPackageName()));
+                + getApplicationContext().getOpPackageName().equals(getPackageName())
+                + " referrer=" + getReferrer());
+        getIntent().putExtra(android.content.Intent.EXTRA_REFERRER_NAME, "android-app://x.y");
+        Log.d(TAG, "referrer named=" + getReferrer());
+        getIntent().removeExtra(android.content.Intent.EXTRA_REFERRER_NAME);
         // System UI visibility listeners hear dispatches down the tree (public flags only).
         final StringBuilder sysUi = new StringBuilder();
         android.widget.FrameLayout parent = new android.widget.FrameLayout(this);
