@@ -452,6 +452,9 @@ impl Sandbox {
         let t0 = std::time::Instant::now();
         let view = self.view(setup, true);
         fs::create_dir_all(&view.root)?;
+        // Bound read-only even when missing (a new prefix), so files the host process writes
+        // there later (settings, the media codec cache) show inside.
+        fs::create_dir_all(self.prefix.join("data/system"))?;
         self.prepare_run_dir()?;
         self.start_host(setup)?;
         mounts::unshare_user(libc::CLONE_NEWNS | libc::CLONE_NEWPID)?;

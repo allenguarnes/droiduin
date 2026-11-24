@@ -17,6 +17,9 @@
 # Fixtures are generated into target/ with the ffmpeg CLI. Skips when FFmpeg
 # (libavcodec.so.61-63 or the CLI) is missing. Timings (D/CodecPerf: µs per decoded frame,
 # encoded frames per second at 720p) are printed, not compared.
+# The encoder probe runs once per prefix and machine configuration: the first run probes and
+# caches the result (data/system/media_codecs.toml), and a second run, which only lists the
+# encoders, reads the cache and lists the same ones. The first-query times of both are printed.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test; no sound out.
@@ -58,6 +61,7 @@ sh tests/apks/codec/build.sh "$fx" > /dev/null
 # A fresh prefix, so the translation is never a stale cached one.
 root=target/framework-tests/codec
 rm -rf "$root"
+export XDG_DATA_HOME="$root/xdg"
 log=$(DROIDUIN_ROOT=$root timeout 120 target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.headless=1 tests/apks/codec/build/codec.apk 2>&1) || {
     echo "FAIL: droiduin run exited nonzero:" >&2
@@ -138,5 +142,37 @@ if echo "$log" | grep -q 'PipeWire'; then
     echo "FAIL: the null sink run mentioned PipeWire" >&2
     exit 1
 fi
+# The second run reads the first one's probe from the prefix.
+probe=$(echo "$log" | grep '^I/droiduin: media codecs: ' || true)
+case "$probe" in
+*"encoders probed"*) ;;
+*)
+    echo "FAIL: the first run did not probe the encoders: $probe" >&2
+    exit 1
+    ;;
+esac
+log2=$(DROIDUIN_ROOT=$root timeout 120 target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 tests/apks/codec/build/codec.apk --component .MainActivity \
+    --ez encodersOnly=true 2>&1) || {
+    echo "FAIL: the second droiduin run exited nonzero:" >&2
+    echo "$log2" >&2
+    exit 1
+}
+cached=$(echo "$log2" | grep '^I/droiduin: media codecs: ' || true)
+listed2=$(echo "$log2" | grep '^D/CodecPerf: encoders:' || true)
+case "$cached" in
+*"encoders from cache"*) ;;
+*)
+    echo "FAIL: the second run did not read the encoder cache: $cached" >&2
+    echo "$log2" >&2
+    exit 1
+    ;;
+esac
+if [ "$listed2" != "$listed" ]; then
+    echo "FAIL: the cached encoders differ: '$listed2', probed '$listed'" >&2
+    exit 1
+fi
 echo "$log" | grep '^D/CodecPerf: '
+echo "first query, probed: ${probe#I/droiduin: media codecs: }"
+echo "first query, cached: ${cached#I/droiduin: media codecs: }"
 echo "ok: codec ($(echo "$got" | wc -l) checks)"

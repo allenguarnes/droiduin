@@ -10,6 +10,7 @@
 //! data/dalvik-cache/     the shared framework CDS archive and its class list (see droiduin `run`)
 //! data/system/packages.list   installed packages (see `packages`)
 //! data/system/sandbox_status  whether the app sandbox works on this system
+//! data/system/media_codecs.toml  the media encoders that open on this machine (droiduin's probe)
 //! data/media/0/          shared storage (`/sdcard`) of apps whose storage permission is Allow
 //! data/media/private/<pkg>/   app-only shared storage of the others
 //! log/<pkg>.log          output of the app's last run started with `run --log`; the run before: .log.1
@@ -111,6 +112,12 @@ impl Prefix {
     /// found no usable user namespaces (apps then run unsandboxed).
     pub fn sandbox_status(&self) -> PathBuf {
         self.root.join("data/system/sandbox_status")
+    }
+
+    /// `data/system/media_codecs.toml`: the media encoders that open on this machine, kept
+    /// with what the answer depends on, so apps don't probe them at every launch.
+    pub fn media_codecs(&self) -> PathBuf {
+        self.root.join("data/system/media_codecs.toml")
     }
 
     pub fn packages_list(&self) -> PathBuf {

@@ -70,7 +70,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
 }
 
 /// `[short, mime, ffmpeg name, "hw" or "sw", bitrate modes, ...]` for every encoder that
-/// opens here (probed on the first call).
+/// opens here (worked out on the first call, see `ffmpeg::encoder_cache`).
 extern "system" fn encoders(mut env: JNIEnv, _: JClass) -> jobjectArray {
     let list: Vec<String> = encoders::available()
         .iter()
