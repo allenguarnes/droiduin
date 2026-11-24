@@ -10,7 +10,8 @@
 //! on its old `acquired` semaphore) finished, which makes the swap safe without fences.
 //!
 //! `vkCreateInstance` (loader, layer and driver discovery) takes 150-200 ms and needs no
-//! display, so [`prewarm`] starts it while the VM boots and [`Vulkan::new`] takes it over.
+//! display, so [`prewarm`] starts it while the VM boots (unless Vulkan will not be used) and
+//! [`Vulkan::new`] takes it over.
 
 use std::{
     ffi::{CStr, c_void},
@@ -36,14 +37,16 @@ use super::Backend;
 
 type Created = Result<(Entry, Instance), String>;
 
-/// The instance [`prewarm`] is creating, until [`Vulkan::new`] or [`discard`] takes it.
-static EARLY: Mutex<Option<JoinHandle<Created>>> = Mutex::new(None);
+/// The instance [`prewarm`] is creating (`None` once it decided against Vulkan), until
+/// [`Vulkan::new`] or [`discard`] takes it.
+static EARLY: Mutex<Option<JoinHandle<Option<Created>>>> = Mutex::new(None);
 
-/// Starts creating the instance on a thread of its own.
-pub(super) fn prewarm() {
+/// Creates the instance on a thread of its own if `decide`, run first on that thread, says
+/// Vulkan will be used.
+pub(super) fn prewarm(decide: impl FnOnce() -> bool + Send + 'static) {
     let thread = std::thread::Builder::new()
         .name("droiduin-vk-init".into())
-        .spawn(create_instance);
+        .spawn(move || decide().then(create_instance));
     if let Ok(t) = thread {
         *EARLY.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
     }
@@ -55,7 +58,7 @@ pub(super) fn discard() {
     let early = EARLY.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(early) = early {
         std::thread::spawn(move || {
-            if let Ok(Ok((_entry, instance))) = early.join() {
+            if let Ok(Some(Ok((_entry, instance)))) = early.join() {
                 // SAFETY: nothing was created from this instance.
                 unsafe { instance.destroy_instance(None) };
             }
@@ -133,8 +136,8 @@ impl Vulkan {
     pub(super) fn new(display: *mut c_void) -> Result<(Vulkan, String), String> {
         let early = EARLY.lock().unwrap_or_else(|e| e.into_inner()).take();
         let (entry, instance) = match early.map(JoinHandle::join) {
-            Some(Ok(created)) => created?,
-            Some(Err(_)) | None => create_instance()?,
+            Some(Ok(Some(created))) => created?,
+            _ => create_instance()?,
         };
         // The instance is destroyed on every error path below.
         // SAFETY: `instance` was created above and nothing else uses it yet.

@@ -98,11 +98,15 @@ use smithay_client_toolkit::{
     shm::{Shm, ShmHandler},
 };
 use wayland_client::{
-    Connection, EventQueue, Proxy, QueueHandle,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     backend::WaylandError,
-    globals::registry_queue_init,
+    globals::{GlobalList, GlobalListContents, registry_queue_init},
     protocol::{
-        wl_keyboard, wl_output, wl_subcompositor::WlSubcompositor, wl_surface::WlSurface, wl_touch,
+        wl_keyboard, wl_output,
+        wl_registry::{self, WlRegistry},
+        wl_subcompositor::WlSubcompositor,
+        wl_surface::WlSurface,
+        wl_touch,
     },
 };
 
@@ -203,9 +207,41 @@ struct NoEvents;
 /// User data for a window's `wp_fractional_scale_v1`.
 struct ScaleOf(WindowId);
 
-/// Starts GPU renderer setup that needs no connection, so it overlaps VM startup.
+/// Starts GPU renderer setup ahead of the first window, so it overlaps VM startup.
 pub(crate) fn prewarm() {
     render::prewarm();
+}
+
+/// Whether the compositor takes GPU buffers, asked on a short-lived connection of its own, for
+/// renderer setup before the display connects.
+fn probe() -> io::Result<bool> {
+    let conn = Connection::connect_to_env().map_err(io_err)?;
+    let (globals, _) = registry_queue_init::<Probe>(&conn).map_err(io_err)?;
+    Ok(takes_gpu_buffers(&globals))
+}
+
+/// [`probe`]'s event queue state: it reads the initial global list only.
+struct Probe;
+
+impl Dispatch<WlRegistry, GlobalListContents> for Probe {
+    fn event(
+        _: &mut Probe,
+        _: &WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Probe>,
+    ) {
+    }
+}
+
+/// GPU buffers reach the compositor as dmabufs (or through legacy `wl_drm`). Without either,
+/// a GPU backend can only present through a software rasterizer, if at all.
+fn takes_gpu_buffers(globals: &GlobalList) -> bool {
+    globals.contents().with_list(|list| {
+        list.iter()
+            .any(|g| g.interface == "zwp_linux_dmabuf_v1" || g.interface == "wl_drm")
+    })
 }
 
 fn io_err(e: impl std::error::Error + Send + Sync + 'static) -> io::Error {
@@ -222,12 +258,7 @@ impl Display {
             let m: WpFractionalScaleManagerV1 = globals.bind(&qh, 1..=1, NoEvents).ok()?;
             Some((m, v))
         });
-        // GPU buffers reach the compositor as dmabufs (or through legacy `wl_drm`). Without
-        // either, a GPU backend can only present through a software rasterizer, if at all.
-        let gpu_buffers = globals.contents().with_list(|list| {
-            list.iter()
-                .any(|g| g.interface == "zwp_linux_dmabuf_v1" || g.interface == "wl_drm")
-        });
+        let gpu_buffers = takes_gpu_buffers(&globals);
         let data_devices = DataDeviceManagerState::bind(&globals, &qh).ok();
         let state = State {
             registry: RegistryState::new(&globals),

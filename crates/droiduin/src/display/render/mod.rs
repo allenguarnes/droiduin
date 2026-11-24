@@ -85,18 +85,34 @@ enum Kind {
     Raster,
 }
 
-/// Backends to try, in order, for a `DROIDUIN_RENDERER` value, given whether the compositor
-/// takes GPU buffers. Raster always comes last.
-/// Starts the Vulkan backend's slow, display-independent setup (see `vulkan`) unless
-/// `DROIDUIN_RENDERER` rules Vulkan out. The `droiduin.renderer` setting and the
-/// compositor's dmabuf support are only known later; a backend other than Vulkan discards it.
+/// Starts the Vulkan backend's slow setup (see `vulkan`) on a thread, unless
+/// `DROIDUIN_RENDERER` rules Vulkan out. The thread first asks the compositor whether it takes
+/// GPU buffers (a short-lived connection of its own) and reads the `droiduin.renderer`
+/// setting, and stops there when Vulkan would not come first, so a compositor without dmabuf
+/// costs no Vulkan work. The render thread makes the final choice; another backend discards
+/// what was made.
 pub(super) fn prewarm() {
     let env = std::env::var("DROIDUIN_RENDERER").ok();
-    if order(env.as_deref(), true).is_ok_and(|kinds| kinds[0] == Kind::Vulkan) {
-        vulkan::prewarm();
+    if !vulkan_first(env.as_deref(), true) {
+        return;
     }
+    vulkan::prewarm(move || {
+        let Ok(gpu_buffers) = super::probe() else {
+            return false;
+        };
+        // The settings thread, started just before this one, takes about 0.2 ms, less than
+        // the probe; if it has not finished, this reads as auto, the default.
+        let choice = env.or_else(|| crate::live_settings::renderer().map(str::to_owned));
+        vulkan_first(choice.as_deref(), gpu_buffers)
+    });
 }
 
+fn vulkan_first(choice: Option<&str>, gpu_buffers: bool) -> bool {
+    order(choice, gpu_buffers).is_ok_and(|kinds| kinds[0] == Kind::Vulkan)
+}
+
+/// Backends to try, in order, for a `DROIDUIN_RENDERER` value, given whether the compositor
+/// takes GPU buffers. Raster always comes last.
 fn order(choice: Option<&str>, gpu_buffers: bool) -> Result<&'static [Kind], ()> {
     match choice {
         None | Some("" | "auto") if gpu_buffers => Ok(&[Kind::Vulkan, Kind::Gl, Kind::Raster]),
@@ -551,6 +567,15 @@ mod tests {
         assert_eq!(order(Some("auto"), false), Ok(&[Kind::Raster][..]));
         // An explicit choice is still honored.
         assert_eq!(order(Some("gl"), false), Ok(&[Kind::Gl, Kind::Raster][..]));
+    }
+
+    #[test]
+    fn prewarm_only_where_vulkan_comes_first() {
+        assert!(vulkan_first(None, true));
+        assert!(!vulkan_first(None, false));
+        assert!(vulkan_first(Some("vulkan"), false));
+        assert!(!vulkan_first(Some("gl"), true));
+        assert!(!vulkan_first(Some("metal"), true));
     }
 
     #[test]
