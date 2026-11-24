@@ -754,12 +754,25 @@ pub(crate) fn request(request: &[&str]) -> io::Result<()> {
     request_values(request, false).map(drop)
 }
 
+/// [`request`] with its own reply timeout, for one the host bounds itself past
+/// [`SEND_TIMEOUT`].
+pub(crate) fn request_within(request: &[&str], timeout: std::time::Duration) -> io::Result<()> {
+    request_reply(request, Some(timeout)).map(drop)
+}
+
 /// [`request`], for one that answers with values (`ok`, then each value after a NUL);
 /// `wait_user` for one that waits on the user (a file chooser), with no timeout.
 pub(crate) fn request_values(request: &[&str], wait_user: bool) -> io::Result<Vec<String>> {
+    request_reply(request, (!wait_user).then_some(SEND_TIMEOUT))
+}
+
+/// Sends `request` to the host, waiting `timeout` for the reply (`None`: for good); its values.
+fn request_reply(
+    request: &[&str],
+    timeout: Option<std::time::Duration>,
+) -> io::Result<Vec<String>> {
     let socket = host_socket().ok_or_else(|| io::Error::other("not sandboxed"))?;
     let request: Vec<String> = request.iter().map(|s| (*s).to_owned()).collect();
-    let timeout = (!wait_user).then_some(SEND_TIMEOUT);
     let reply = send_with(&socket, &request, timeout)?;
     let mut parts = reply.split('\0');
     match parts.next() {

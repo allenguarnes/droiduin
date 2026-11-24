@@ -110,6 +110,10 @@ pub fn create_vm(lib: &Path, opts: &[String]) -> Result<JavaVM> {
             extraInfo: ptr::null_mut(),
         })
         .collect();
+    raw_opts.push(JavaVMOption {
+        optionString: c"exit".as_ptr().cast_mut(),
+        extraInfo: exit_hook as *mut c_void,
+    });
     let mut init = JavaVMInitArgs {
         version: JNI_VERSION_1_6,
         nOptions: raw_opts.len() as jint,
@@ -123,6 +127,37 @@ pub fn create_vm(lib: &Path, opts: &[String]) -> Result<JavaVM> {
         return Err(format!("JNI_CreateJavaVM failed with code {rc}").into());
     }
     Ok(unsafe { JavaVM::from_raw(vm)? })
+}
+
+/// How long the C library's exit handlers may run once the VM has shut down.
+const EXIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// HotSpot's `exit` hook: the VM calls it to end the process, after its own shutdown (shutdown
+/// hooks, which run the app's native `atexit` handlers too). It runs the C library's exit
+/// handlers as `exit` does, but no longer than [`EXIT_LIMIT`]: NVIDIA's NVDEC library
+/// (`libnvcuvid`, loaded with NVENC) has an exit handler that deadlocked with its own worker
+/// threads and left the process hanging after the app was done.
+extern "C" fn exit_hook(code: jint) {
+    extern "C" fn backstop(code: *mut c_void) -> *mut c_void {
+        std::thread::sleep(EXIT_LIMIT);
+        let msg = b"W/droiduin: exit handlers did not finish; leaving without them\n";
+        // SAFETY: write(2) of a static buffer, then ends the process (exit is already under
+        // way, so nothing is left to clean up).
+        unsafe {
+            libc::write(2, msg.as_ptr().cast(), msg.len());
+            libc::_exit(code as usize as i32)
+        }
+    }
+    // SAFETY: starts a detached thread running `backstop`, whose argument is the exit status
+    // (not a pointer), then exits as the VM would have.
+    unsafe {
+        let mut thread = std::mem::zeroed();
+        let status = code as u32 as usize as *mut c_void;
+        if libc::pthread_create(&mut thread, ptr::null(), backstop, status) == 0 {
+            libc::pthread_detach(thread);
+        }
+        libc::exit(code)
+    }
 }
 
 /// [`ClassInfo`] answered by a JVM's system class loader: either a VM this process
