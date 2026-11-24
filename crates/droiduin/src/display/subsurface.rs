@@ -29,6 +29,17 @@
 //! pbuffer back into the heap buffer ([`Subsurface::store_frame`]), and the consumer copies
 //! the latest frame out ([`Subsurface::read_frame`]).
 //!
+//! Clipping: Wayland does not clip a subsurface to its parent; the window grows to the
+//! subsurface's bounds instead. A placement carries the view's visible part in the window
+//! ([`SubPlacement::clip`]), and the subsurface shows only that: placed at it, sized to it,
+//! and with the matching part of the buffer as the `wp_viewport` source ([`Crop`]). The source
+//! must lie inside the attached buffer (a protocol error otherwise), so it is set against the
+//! size of the buffer actually committed: by producers right before their commits (under the
+//! lock, which an EGL swap holds throughout), and by the main thread, which commits the child
+//! itself so a static frame follows scrolling. A fully clipped surface loses its role
+//! (unmapped) until it shows again. Vulkan presents buffers this code never sees, so those
+//! surfaces are not cropped ([`Subsurface::set_foreign`]).
+//!
 //! Spec: wayland.xml (`wl_subcompositor`, `wl_subsurface`, `wl_shm`), viewporter.xml.
 
 use std::{
@@ -86,6 +97,8 @@ pub struct Subsurface {
     dead: AtomicBool,
     /// Last stacking applied: 0 none, 1 above the parent, 2 below.
     z: AtomicU8,
+    /// A producer commits buffers this code does not see (Vulkan): never cropped.
+    foreign: AtomicBool,
     /// Last opacity placed ([`SubPlacement::opaque`]): EGL window surfaces present without
     /// alpha and shm buffers are XRGB when set.
     opaque: AtomicBool,
@@ -122,6 +135,51 @@ struct Io {
     events: Events,
     pixels: Option<Pixels>,
     egl: Option<WlEglSurface>,
+    crop: Crop,
+}
+
+/// The part of the buffer a clipped surface shows: set by the main thread, sent as the
+/// `wp_viewport` source against each committed buffer's size.
+#[derive(Default)]
+struct Crop {
+    /// The visible part of the view relative to its rect (x, y, width, height px), and the
+    /// rect's size; `None` shows the whole buffer.
+    part: Option<([i32; 4], (i32, i32))>,
+    /// Size of the buffer last committed; `None` before the first commit.
+    buffer: Option<(i32, i32)>,
+    /// The source last sent, wl_fixed units (1/256); `None` unset.
+    sent: Option<[i32; 4]>,
+}
+
+impl Crop {
+    /// The source rect for a buffer of `size`, in wl_fixed units, inside the buffer.
+    fn source(&self, size: (i32, i32)) -> Option<[i32; 4]> {
+        let ([x, y, w, h], (rw, rh)) = self.part?;
+        // In whole wl_fixed steps, at least one, kept inside the buffer: rounding never puts it
+        // past the buffer's edge (a protocol error).
+        let axis = |v: i32, len: i32, full: i32, buffer: i32| {
+            let fixed = |v: i32| (v as i64 * buffer as i64 * 256 / full.max(1) as i64) as i32;
+            let len = fixed(len).clamp(1, buffer * 256);
+            (fixed(v).clamp(0, buffer * 256 - len), len)
+        };
+        let (sx, sw) = axis(x, w, rw, size.0);
+        let (sy, sh) = axis(y, h, rh, size.1);
+        Some([sx, sy, sw, sh])
+    }
+
+    /// Sends the source for a buffer of `size` about to be (or already) committed, if it
+    /// changed.
+    fn apply(&mut self, viewport: Option<&WpViewport>, size: (i32, i32)) {
+        let Some(v) = viewport else {
+            return;
+        };
+        let want = self.source(size);
+        if want != self.sent {
+            let [x, y, w, h] = want.map_or([-1.0; 4], |s| s.map(|v| v as f64 / 256.0));
+            v.set_source(x, y, w, h);
+            self.sent = want;
+        }
+    }
 }
 
 /// What the subsurface's event queue reports.
@@ -255,6 +313,7 @@ impl Subsurface {
             size: AtomicU64::new(0),
             dead: AtomicBool::new(false),
             z: AtomicU8::new(0),
+            foreign: AtomicBool::new(false),
             opaque: AtomicBool::new(false),
             texture,
             paced: AtomicBool::new(true),
@@ -266,10 +325,16 @@ impl Subsurface {
                 events: Events::default(),
                 pixels: None,
                 egl: None,
+                crop: Crop::default(),
             }),
         };
         s.set_size(width, height);
         Arc::new(s)
+    }
+
+    /// A producer outside this code (Vulkan) commits to the surface: it is never cropped.
+    pub fn set_foreign(&self) {
+        self.foreign.store(true, Ordering::Release);
     }
 
     pub fn is_headless(&self) -> bool {
@@ -438,6 +503,8 @@ impl Subsurface {
             }
         }
         paint(bufs.pixels(i), size, dirty);
+        io.crop.apply(wl.viewport.as_ref(), size);
+        io.crop.buffer = Some(size);
         let s = &wl.surface;
         s.attach(Some(&bufs.buffers[i]), 0, 0);
         match dirty {
@@ -477,39 +544,43 @@ impl Subsurface {
         Ok(io.egl.as_ref().map(|w| w.ptr().cast_mut()))
     }
 
-    /// Before an EGL swap: resizes the `wl_egl_window` to the buffer size, and with `paced`
-    /// waits for the previous swap's frame callback and requests the next one (it lands with
-    /// the swap's commit).
-    pub fn before_swap(&self, paced: bool) {
+    /// Runs an EGL swap (`swap`) of this surface: resizes the `wl_egl_window` to the buffer
+    /// size, and with `paced` waits for the previous swap's frame callback and requests the
+    /// next one (it lands with the swap's commit). Holds the lock throughout, so the crop sent
+    /// for the frame's size is the one its commit applies.
+    pub fn swap<R>(&self, paced: bool, swap: impl FnOnce() -> R) -> R {
         let Some(wl) = &self.wl else {
-            return;
+            return swap();
         };
         let (w, h) = self.size();
         let mut io = self.lock();
         let io = &mut *io;
-        if let Some(win) = &io.egl
-            && win.get_size() != (w as i32, h as i32)
-        {
-            win.resize(w as i32, h as i32, 0, 0);
+        // The frame being swapped was drawn at the window's size before this resize.
+        let frame = io.egl.as_ref().map(|win| {
+            let frame = win.get_size();
+            if frame != (w as i32, h as i32) {
+                win.resize(w as i32, h as i32, 0, 0);
+            }
+            frame
+        });
+        if paced && !self.dead.load(Ordering::Acquire) {
+            let queue = io.queue.as_mut().expect("wl subsurface has a queue");
+            if let Err(e) = wait(wl, queue, &mut io.events, FRAME_TIMEOUT, |e| {
+                !e.frame_pending
+            }) {
+                eprintln!("W/droiduin: surface frame wait: {e}");
+            }
+            wl.surface.frame(&wl.qh, ());
+            io.events.frame_pending = true;
         }
-        if !paced || self.dead.load(Ordering::Acquire) {
-            return;
+        if let Some(frame) = frame {
+            io.crop.apply(wl.viewport.as_ref(), frame);
+            io.crop.buffer = Some(frame);
         }
-        let queue = io.queue.as_mut().expect("wl subsurface has a queue");
-        if let Err(e) = wait(wl, queue, &mut io.events, FRAME_TIMEOUT, |e| {
-            !e.frame_pending
-        }) {
-            eprintln!("W/droiduin: surface frame wait: {e}");
-        }
-        wl.surface.frame(&wl.qh, ());
-        io.events.frame_pending = true;
-    }
-
-    /// After a swap that may have read the socket (a driver waiting on its own queue).
-    pub fn after_swap(&self) {
-        if let Some(wl) = &self.wl {
-            signal(&wl.wake);
-        }
+        let r = swap();
+        // The swap may have read the socket (a driver waiting on its own queue).
+        signal(&wl.wake);
+        r
     }
 
     /// Center pixel of the last software frame (ARGB), for headless self-tests.
@@ -681,6 +752,9 @@ pub struct SubPlacement {
     /// The SurfaceView's format has no alpha (Android's default): the compositor is told the
     /// surface is opaque and the alpha producers leave in its pixels is not shown.
     pub opaque: bool,
+    /// The part of `rect` that shows (cut by the view's ancestors and the window): x, y,
+    /// width, height; empty hides the surface.
+    pub clip: [i32; 4],
 }
 
 impl Display {
@@ -717,6 +791,7 @@ impl Display {
             size: AtomicU64::new(1 << 32 | 1),
             dead: AtomicBool::new(false),
             z: AtomicU8::new(0),
+            foreign: AtomicBool::new(false),
             opaque: AtomicBool::new(false),
             texture: false,
             paced: AtomicBool::new(true),
@@ -728,40 +803,69 @@ impl Display {
                 events: Events::default(),
                 pixels: None,
                 egl: None,
+                crop: Crop::default(),
             }),
         }))
     }
 
-    /// Moves, resizes and restacks a subsurface of window `parent`. Position and stacking
-    /// apply with the window's next commit; the size with the producer's next one.
+    /// Moves, resizes, clips and restacks a subsurface of window `parent`. Position and
+    /// stacking apply with the window's next commit; size and crop at once when a frame is
+    /// up (the child is committed here), else with the producer's first commit.
     pub fn place_subsurface(&mut self, sub: &Subsurface, parent: WindowId, place: &SubPlacement) {
         sub.set_size(place.buffer.0, place.buffer.1);
-        let (Some(wl), Some(win)) = (&sub.wl, self.state.win(parent)) else {
+        let (Some(wl), Some(win), Some(subcompositor)) =
+            (&sub.wl, self.state.win(parent), &self.state.subcompositor)
+        else {
             return;
         };
+        if sub.dead.load(Ordering::Acquire) {
+            return;
+        }
         let scale = win.size.scale_120;
         let [x, y, w, h] = place.rect;
-        if let Some(role) = wl.role.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            role.set_position(
-                px_to_logical_signed(x, scale),
-                px_to_logical_signed(y, scale),
+        // Cropping needs the viewport and a producer whose buffer sizes this code sees.
+        let crop = wl.viewport.is_some() && !sub.foreign.load(Ordering::Acquire);
+        let [cx, cy, cw, ch] = if crop { place.clip } else { place.rect };
+        let mut io = sub.lock();
+        let mut role = wl.role.lock().unwrap_or_else(|e| e.into_inner());
+        if cw <= 0 || ch <= 0 {
+            // Fully clipped: unmapped (a subsurface can't be sized to nothing).
+            if let Some(r) = role.take() {
+                r.destroy();
+                sub.z.store(0, Ordering::Release);
+            }
+            return;
+        }
+        let parent_surface = win.shell.wl_surface();
+        let remapped = role.is_none();
+        let role = role.get_or_insert_with(|| {
+            let r = subcompositor.get_subsurface(
+                &wl.surface,
+                parent_surface,
+                &self.queue.handle(),
+                NoEvents,
             );
-            let z = if place.above { 1 } else { 2 };
-            if sub.z.swap(z, Ordering::AcqRel) != z {
-                let parent = win.shell.wl_surface();
-                if place.above {
-                    role.place_above(parent);
-                } else {
-                    role.place_below(parent);
-                }
+            r.set_desync();
+            r
+        });
+        role.set_position(
+            px_to_logical_signed(cx, scale),
+            px_to_logical_signed(cy, scale),
+        );
+        let z = if place.above { 1 } else { 2 };
+        if sub.z.swap(z, Ordering::AcqRel) != z {
+            if place.above {
+                role.place_above(parent_surface);
+            } else {
+                role.place_below(parent_surface);
             }
         }
         let (lw, lh) = (
-            px_to_logical(w.max(1) as u32, scale).max(1) as i32,
-            px_to_logical(h.max(1) as u32, scale).max(1) as i32,
+            px_to_logical(cw as u32, scale).max(1) as i32,
+            px_to_logical(ch as u32, scale).max(1) as i32,
         );
-        // The opaque region is surface-local (logical) and applies with the producer's next
-        // commit; compositors then draw the surface without blending.
+        // The opaque region is surface-local (logical); compositors then draw the surface
+        // without blending.
         sub.opaque.store(place.opaque, Ordering::Release);
         match Region::new(&self.state.compositor) {
             Ok(region) if place.opaque => {
@@ -771,10 +875,27 @@ impl Display {
             _ => wl.surface.set_opaque_region(None),
         }
         match &wl.viewport {
-            Some(v) => v.set_destination(lw, lh),
+            Some(v) => {
+                v.set_destination(lw, lh);
+                io.crop.part = (crop && [cx, cy, cw, ch] != place.rect)
+                    .then_some(([cx - x, cy - y, cw, ch], (w, h)));
+                // Before any commit there is no buffer to be outside of; producers resend the
+                // source for their own size.
+                let size = io
+                    .crop
+                    .buffer
+                    .unwrap_or((place.buffer.0 as i32, place.buffer.1 as i32));
+                io.crop.apply(Some(v), size);
+            }
             None => wl
                 .surface
                 .set_buffer_scale((scale / SCALE_DENOM).max(1) as i32),
+        }
+        // A frame is up: show the new geometry with it now, not at the producer's next frame
+        // (a paused video, a GL view drawn on demand). Vulkan commits for itself.
+        if crop && (io.crop.buffer.is_some() || remapped) {
+            wl.surface.commit();
+            flush(&wl.conn);
         }
     }
 
@@ -787,5 +908,39 @@ impl Display {
         {
             role.destroy();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn crop(part: [i32; 4], rect: (i32, i32)) -> Crop {
+        Crop {
+            part: Some((part, rect)),
+            ..Crop::default()
+        }
+    }
+
+    #[test]
+    fn source_scales_the_visible_part_into_the_buffer() {
+        // Left third of a 600x300 view, buffer at the view's size and at half of it.
+        let c = crop([0, 0, 200, 150], (600, 300));
+        assert_eq!(c.source((600, 300)), Some([0, 0, 200 * 256, 150 * 256]));
+        assert_eq!(c.source((300, 150)), Some([0, 0, 100 * 256, 75 * 256]));
+        assert_eq!(Crop::default().source((600, 300)), None);
+    }
+
+    #[test]
+    fn source_never_leaves_the_buffer() {
+        // 1/3 of 100 px does not land on a wl_fixed step: floored, and the right edge clamped.
+        let c = crop([1, 0, 2, 3], (3, 3));
+        let [x, _, w, _] = c.source((100, 100)).unwrap();
+        assert!(x + w <= 100 * 256);
+        assert_eq!(x, 100 * 256 / 3);
+        // A buffer smaller than the part's scale still yields an in-buffer rect.
+        let c = crop([299, 0, 1, 1], (300, 300));
+        let [x, _, w, _] = c.source((1, 1)).unwrap();
+        assert!(x >= 0 && w > 0 && x + w <= 256);
     }
 }

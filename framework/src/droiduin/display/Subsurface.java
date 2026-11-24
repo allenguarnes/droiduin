@@ -32,12 +32,14 @@ public final class Subsurface {
      * {@code width} x {@code height} px), with buffers of {@code bufferWidth} x
      * {@code bufferHeight} px scaled to it, above the window or below it. An {@code opaque}
      * surface (the SurfaceView's format has no alpha, Android's default) shows without the
-     * alpha its producers leave in its pixels, as SurfaceFlinger does.
+     * alpha its producers leave in its pixels, as SurfaceFlinger does. Only the part inside
+     * {@code clip} (window px; the view's visible rect) shows; an empty one hides the surface.
      */
     public static void place(long handle, ViewRoot root, int x, int y, int width, int height,
-            int bufferWidth, int bufferHeight, boolean above, boolean opaque) {
+            int bufferWidth, int bufferHeight, boolean above, boolean opaque,
+            android.graphics.Rect clip) {
         nPlace(handle, Bridge.windowIdOf(root), x, y, width, height, bufferWidth, bufferHeight,
-                above, opaque);
+                above, opaque, clip.left, clip.top, clip.width(), clip.height());
     }
 
     /** Unmaps the surface for good; draws still in flight land nowhere. */
@@ -75,7 +77,8 @@ public final class Subsurface {
 
     /** Resizes a headless or texture surface's buffers. Any thread. */
     public static void resize(long handle, int width, int height) {
-        nPlace(handle, -1, 0, 0, width, height, width, height, false, false);
+        nPlace(handle, -1, 0, 0, width, height, width, height, false, false, 0, 0, width,
+                height);
     }
 
     /** Frames produced into a texture surface so far. */
@@ -125,7 +128,7 @@ public final class Subsurface {
         if (handles == null) {
             return;
         }
-        int[] place = new int[5];
+        int[] place = new int[9];
         for (long handle : handles) {
             try {
                 long size = nFrameSize(handle);
@@ -137,8 +140,11 @@ public final class Subsurface {
                 // ponytail: the surface's PixelFormat is not known here; below-window frames
                 // are drawn opaque (the default), on-top ones with their alpha (overlays).
                 if (nCopyFrame(handle, frame.nativeHandle(), !above) >= 0) {
+                    int save = canvas.save();
+                    canvas.clipRect(place[5], place[6], place[5] + place[7], place[6] + place[8]);
                     canvas.drawBitmap(frame, null, new android.graphics.Rect(place[0], place[1],
                             place[0] + place[2], place[1] + place[3]), null);
+                    canvas.restoreToCount(save);
                 }
             } finally {
                 nRelease(handle);
@@ -152,7 +158,8 @@ public final class Subsurface {
     private static native boolean nPlacement(long handle, int[] out);
     private static native long nCreate(int window, int width, int height);
     private static native void nPlace(long handle, int window, int x, int y, int width,
-            int height, int bufferWidth, int bufferHeight, boolean above, boolean opaque);
+            int height, int bufferWidth, int bufferHeight, boolean above, boolean opaque,
+            int clipX, int clipY, int clipWidth, int clipHeight);
     private static native void nDestroy(long handle);
     private static native long nRetain(long handle);
     private static native void nRelease(long handle);

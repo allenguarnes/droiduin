@@ -11,5 +11,6 @@
         </activity>
         <activity android:name=".TextureActivity" />
         <activity android:name=".Gles1Activity" />
+        <activity android:name=".ClipActivity" />
     </application>
 </manifest>

@@ -47,7 +47,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         class,
         &[
             native("nCreate", "(III)J", create as *mut c_void),
-            native("nPlace", "(JIIIIIIIZZ)V", place as *mut c_void),
+            native("nPlace", "(JIIIIIIIZZIIII)V", place as *mut c_void),
             native("nDestroy", "(J)V", destroy as *mut c_void),
             native("nRetain", "(J)J", retain as *mut c_void),
             native("nRelease", "(J)V", release as *mut c_void),
@@ -117,6 +117,10 @@ extern "system" fn place(
     buffer_height: jint,
     above: jboolean,
     opaque: jboolean,
+    clip_x: jint,
+    clip_y: jint,
+    clip_width: jint,
+    clip_height: jint,
 ) {
     if handle == 0 {
         return;
@@ -127,6 +131,7 @@ extern "system" fn place(
         buffer: (buffer_width.max(1) as u32, buffer_height.max(1) as u32),
         above: above != 0,
         opaque: opaque != 0,
+        clip: [clip_x, clip_y, clip_width, clip_height],
     };
     if sub.is_headless() || window < 0 {
         sub.place_headless(&place);
@@ -307,8 +312,8 @@ extern "system" fn headless(env: JNIEnv, _: JClass) -> jlongArray {
     }
 }
 
-/// Writes a headless surface's placement into `out` (x, y, width, height, above 0/1); false
-/// when it has none.
+/// Writes a headless surface's placement into `out` (x, y, width, height, above 0/1, then the
+/// clip's x, y, width, height); false when it has none.
 extern "system" fn placement(env: JNIEnv, _: JClass, handle: jlong, out: JIntArray) -> jboolean {
     if handle == 0 {
         return 0;
@@ -317,7 +322,8 @@ extern "system" fn placement(env: JNIEnv, _: JClass, handle: jlong, out: JIntArr
         return 0;
     };
     let [x, y, w, h] = p.rect;
-    env.set_int_array_region(&out, 0, &[x, y, w, h, p.above as i32])
+    let [cx, cy, cw, ch] = p.clip;
+    env.set_int_array_region(&out, 0, &[x, y, w, h, p.above as i32, cx, cy, cw, ch])
         .is_ok()
         .into()
 }

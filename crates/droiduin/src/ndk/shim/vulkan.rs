@@ -254,6 +254,8 @@ unsafe extern "system" fn create_android_surface(
     };
     // SAFETY: a live wl_egl_window of the subsurface.
     let (version, surface) = unsafe { ((*egl).version, (*egl).surface) };
+    // The swapchain commits buffers of sizes the subsurface never sees: not croppable.
+    sub.set_foreign();
     if version != WL_EGL_WINDOW_VERSION || surface.is_null() {
         eprintln!("E/droiduin: vkCreateAndroidSurfaceKHR: wl_egl_window version {version}");
         return vk::Result::ERROR_INITIALIZATION_FAILED;
