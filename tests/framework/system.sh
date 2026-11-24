@@ -164,6 +164,7 @@ D/System: osServices accounts service=true userData=null added=false removed=fal
 D/System: osServices role=false,false grammar=0,2,0 masterSync=false adapters=0
 D/System: osServices fds pipe=hi parcelDup=true socket=yo
 D/System: osServices extras keys=[b, f, i, s] s=text b=true i=7 f=1.5
+D/System: osServices appInfo category=Games description=null compare=0
 D/System: osServices shm size=4096 shared=42 readOnly=EPERM copy=42
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true

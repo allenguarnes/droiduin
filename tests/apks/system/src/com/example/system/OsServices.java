@@ -111,6 +111,13 @@ final class OsServices {
         SharedMemory copy = SharedMemory.CREATOR.createFromParcel(parcel);
         shm.close();
         extras(context);
+        android.content.pm.PackageManager pm = context.getPackageManager();
+        android.content.pm.ApplicationInfo self = context.getApplicationInfo();
+        Log.d(MainActivity.TAG, "osServices appInfo category="
+                + android.content.pm.ApplicationInfo.getCategoryTitle(context,
+                        android.content.pm.ApplicationInfo.CATEGORY_GAME)
+                + " description=" + self.loadDescription(pm) + " compare="
+                + new android.content.pm.ApplicationInfo.DisplayNameComparator(pm).compare(self, self));
         Log.d(MainActivity.TAG, "osServices shm size=" + copy.getSize() + " shared=" + seen
                 + " readOnly=" + readOnly + " copy=" + copy.mapReadOnly().getInt(0));
         copy.close();

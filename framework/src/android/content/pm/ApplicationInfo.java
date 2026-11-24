@@ -133,56 +133,81 @@ public class ApplicationInfo extends android.content.pm.PackageItemInfo implemen
         uid = p0.uid;
     }
     public boolean areAttributionsUserVisible() {
-        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#areAttributionsUserVisible()");
+        return false; // the manifest default; attributions are not read here
     }
     public int describeContents() {
-        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#describeContents()");
+        return 0;
     }
     public void dump(android.util.Printer p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#dump(android.util.Printer,java.lang.String)");
+        p0.println(p1 + "packageName=" + packageName + " processName=" + processName);
+        p0.println(p1 + "className=" + className + " taskAffinity=" + taskAffinity);
+        p0.println(p1 + "theme=0x" + Integer.toHexString(theme) + " flags=0x"
+                + Integer.toHexString(flags));
+        p0.println(p1 + "sourceDir=" + sourceDir + " dataDir=" + dataDir);
+        p0.println(p1 + "targetSdkVersion=" + targetSdkVersion + " enabled=" + enabled);
     }
     public static CharSequence getCategoryTitle(android.content.Context p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#getCategoryTitle(android.content.Context,int)");
+        String name = switch (p1) {
+            case CATEGORY_GAME -> "app_category_game";
+            case CATEGORY_AUDIO -> "app_category_audio";
+            case CATEGORY_VIDEO -> "app_category_video";
+            case CATEGORY_IMAGE -> "app_category_image";
+            case CATEGORY_SOCIAL -> "app_category_social";
+            case CATEGORY_NEWS -> "app_category_news";
+            case CATEGORY_MAPS -> "app_category_maps";
+            case CATEGORY_PRODUCTIVITY -> "app_category_productivity";
+            case CATEGORY_ACCESSIBILITY -> "app_category_accessibility";
+            default -> null;
+        };
+        int id = name == null ? 0
+                : android.content.res.Resources.getSystem().getIdentifier(name, "string", "android");
+        return id != 0 ? android.content.res.Resources.getSystem().getText(id) : null;
     }
     public int getGwpAsanMode() {
-        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#getGwpAsanMode()");
+        return GWP_ASAN_DEFAULT;
     }
     public java.util.Set<java.lang.String> getKnownActivityEmbeddingCerts() {
-        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#getKnownActivityEmbeddingCerts()");
+        return java.util.Collections.emptySet();
     }
     public int getMemtagMode() {
-        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#getMemtagMode()");
+        return MEMTAG_DEFAULT;
     }
     public int getNativeHeapZeroInitialized() {
-        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#getNativeHeapZeroInitialized()");
+        return ZEROINIT_DEFAULT;
     }
     public int getRequestRawExternalStorageAccess() {
-        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#getRequestRawExternalStorageAccess()");
+        return RAW_EXTERNAL_STORAGE_ACCESS_DEFAULT;
     }
     public boolean isAudioPlaybackCaptureAllowed() {
-        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#isAudioPlaybackCaptureAllowed()");
+        // The manifest default: allowed from API 29 on.
+        return targetSdkVersion >= 29;
     }
     public boolean isProfileable() {
-        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#isProfileable()");
+        return true; // AOSP default: profileable by the system
     }
     public boolean isProfileableByShell() {
-        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#isProfileableByShell()");
+        return (flags & FLAG_DEBUGGABLE) != 0;
     }
     public boolean isResourceOverlay() {
-        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#isResourceOverlay()");
+        return false;
     }
     public boolean isVirtualPreload() {
-        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#isVirtualPreload()");
+        return false;
     }
     public CharSequence loadDescription(android.content.pm.PackageManager p0) {
-        throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo#loadDescription(android.content.pm.PackageManager)");
+        return descriptionRes != 0 ? p0.getText(packageName, descriptionRes, this) : null;
     }
     public static class DisplayNameComparator implements java.util.Comparator<android.content.pm.ApplicationInfo> {
+        private static final java.text.Collator COLLATOR = java.text.Collator.getInstance();
+        private final android.content.pm.PackageManager mPm;
         public DisplayNameComparator(android.content.pm.PackageManager p0) {
-            throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo.DisplayNameComparator#<init>(android.content.pm.PackageManager)");
+            mPm = p0;
         }
         public final int compare(android.content.pm.ApplicationInfo p0, android.content.pm.ApplicationInfo p1) {
-            throw new droiduin.NotImplemented("android.content.pm.ApplicationInfo.DisplayNameComparator#compare(android.content.pm.ApplicationInfo,android.content.pm.ApplicationInfo)");
+            CharSequence a = mPm.getApplicationLabel(p0);
+            CharSequence b = mPm.getApplicationLabel(p1);
+            return COLLATOR.compare((a != null ? a : p0.packageName).toString(),
+                    (b != null ? b : p1.packageName).toString());
         }
     }
 }
