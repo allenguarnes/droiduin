@@ -39,6 +39,13 @@
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget" />
         </receiver>
         <service android:name=".Bindings$Bound" android:exported="false" />
+        <service android:name=".OsServices$Authenticator" android:exported="true">
+            <intent-filter>
+                <action android:name="android.accounts.AccountAuthenticator" />
+            </intent-filter>
+            <meta-data android:name="android.accounts.AccountAuthenticator"
+                android:resource="@xml/authenticator" />
+        </service>
         <service android:name=".Bindings$Isolated" android:exported="false"
             android:process=":isolated" android:isolatedProcess="true" />
     </application>
