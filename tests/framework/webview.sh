@@ -22,6 +22,10 @@
 #    and the features built on DevTools methods (see there). A second run pretends user
 #    namespaces are missing: the server's page and a WebSocket to it are refused.
 #    The first page is local (a data: URL); the link's navigation is cancelled.
+#    Then a WebView of MATCH_PARENT x WRAP_CONTENT in a ScrollView loads the server's page
+#    through a redirect: onPageFinished fires for it, the view's height follows the page's
+#    content height as it loads and grows, and a WebView destroyed before its browser exists
+#    does not crash the helper.
 #    Then the repaint check: frames drawn straight from the helper's triple-buffered shared
 #    memory stay correct while consecutive frames change different rectangles (180 frames
 #    as fast as Chromium paints; each box must show its last color), followed by 240 timed
@@ -157,6 +161,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         global cached
         log.write(self.requestline + "\n" + str(self.headers))
         body, kind, extra = {"/page": PAGE, "/b": B, "/b2": B}.get(self.path), "text/html", {}
+        if self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", "/tall")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/tall":
+            body = b"<html><body style=margin:0><div id=t style=height:1500px;background:#0f0></div></body></html>"
         if self.path == "/cached":
             cached += 1
             body, kind, extra = str(cached).encode(), "text/plain", {"Cache-Control": "max-age=3600"}
@@ -363,6 +375,27 @@ if grep -q '^GET /ws' "$root/server.log"; then
     fail "a WebSocket connected without a sandbox" "$log"
 fi
 echo "ok: webview with CEF $version"
+
+# WRAP_CONTENT in a ScrollView (MainActivity.wrap): the view's height follows the page's,
+# onPageFinished fires for a page reached through a redirect, and the helper survives the
+# activity finishing.
+log=$root/wrap.log
+cat > "$root/steps" <<'EOF2'
+wait-log "^D/WebTest: wrap done$" 60000
+wait-exit 15000
+EOF2
+DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+    "-J-Dwebtest.server=$server" -J-Dwebtest.mode=wrap "$apk" ||
+    fail "wl-inject failed (wrap)" "$log"
+check "$log" "redirect finished" '^D/WebTest: wrap finished http://127.0.0.1:[0-9]*/tall$'
+check "$log" "wrap height" '^D/WebTest: wrap height 1500 content 1500$'
+check "$log" "wrap height after growing" '^D/WebTest: wrap height 2000 content 2000$'
+if grep -q -e '^webview: bad message' -e '^webview: droiduin-webview exited: .*status(139)' "$log"; then
+    fail "droiduin-webview crashed (wrap)" "$log"
+fi
+echo "ok: webview WRAP_CONTENT"
 
 # Repaints: three 100x100 boxes at (0,0), (400,300) and the bottom-right corner of the
 # 1280x720 output end blue, yellow and cyan over white.
