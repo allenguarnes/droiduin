@@ -63,4 +63,26 @@ public final class Preconditions {
         }
         return value;
     }
+
+    /** AOSP: {@code string} when it is neither null nor empty. */
+    public static <T extends CharSequence> T checkStringNotEmpty(final T string) {
+        if (android.text.TextUtils.isEmpty(string)) {
+            throw new IllegalArgumentException();
+        }
+        return string;
+    }
+
+    /** AOSP: {@code value} when neither it nor any element is null. */
+    public static <T> T[] checkArrayElementsNotNull(final T[] value, final String valueName) {
+        if (value == null) {
+            throw new NullPointerException(valueName + " must not be null");
+        }
+        for (int i = 0; i < value.length; ++i) {
+            if (value[i] == null) {
+                throw new NullPointerException(
+                        String.format(java.util.Locale.US, "%s[%d] must not be null", valueName, i));
+            }
+        }
+        return value;
+    }
 }
