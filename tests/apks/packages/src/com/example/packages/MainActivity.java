@@ -234,6 +234,10 @@ public class MainActivity extends Activity {
         PackageInfo p = getPackageManager().getPackageInfo(SPLIT, 0);
         log("split installed " + p.versionName + " splits=" + Arrays.toString(p.splitNames)
                 + " sources=" + p.applicationInfo.splitSourceDirs.length);
+        // The app installed it, so it sees it: its launch intent starts it on the host.
+        Intent launch = getPackageManager().getLaunchIntentForPackage(SPLIT);
+        log("split launch " + launch.getComponent().flattenToShortString());
+        startActivity(launch);
     }
 
     /** Writes {@code apk} to a new session and commits it; the session id. */

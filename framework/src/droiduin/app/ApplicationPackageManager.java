@@ -595,7 +595,12 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     @Override
     public android.content.Intent getLaunchIntentForPackage(String p0) {
         if (!mPackageName.equals(p0)) {
-            return null;
+            android.content.ComponentName other = otherLauncher(p0);
+            return other == null ? null : new android.content.Intent(
+                    android.content.Intent.ACTION_MAIN)
+                    .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+                    .setComponent(other)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
         }
         android.content.Intent main = new android.content.Intent(android.content.Intent.ACTION_MAIN)
                 .addCategory(android.content.Intent.CATEGORY_LAUNCHER).setPackage(p0);
@@ -607,6 +612,26 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
                 .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
                 .setClassName(p0, found.get(0).activityInfo.name)
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
+    /**
+     * The launcher activity of {@code packageName}, an installed package the app sees other
+     * than itself, or null (none, or not seen). Starting it launches that app on the host
+     * ({@link HostIntents#launch}).
+     */
+    android.content.ComponentName otherLauncher(String packageName) {
+        PackageRecord r = mPackageName.equals(packageName) ? null : record(packageName);
+        if (r == null) {
+            return null;
+        }
+        android.content.Intent main = new android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_LAUNCHER);
+        for (ManifestInfo.ActivityEntry e : r.activities()) {
+            if (e.info.isEnabled() && bestMatch(e.filters, main, false) != null) {
+                return new android.content.ComponentName(packageName, e.info.name);
+            }
+        }
+        return null;
     }
 
     @Override

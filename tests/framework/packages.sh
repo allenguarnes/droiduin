@@ -14,7 +14,8 @@
 #   (no base, two bases, a split twice, another version code, another signer); a session of
 #   the base and its splits installs them, and the app reads a string only its xxhdpi split
 #   has, sees its German split's locale and runs its feature split's code; the same through
-#   the CLI with splits added to an installed base, and a base alone dropping them;
+#   the CLI with splits added to an installed base, and a base alone dropping them; the
+#   installing app gets the split app's launch intent, and starting it launches that app;
 # - uninstall (DROIDUIN_NO_USERNS=1: the in-process path): PackageInstaller.uninstall.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -110,8 +111,10 @@ check "split refused: nothing installed" "" "$(ls "$t/prefix/data/app" | grep sp
 # has, sees its German split's locale and runs its feature split's code.
 check "split session" "D/Packages: split session names=[base.apk, split_config.de.apk, split_config.xxhdpi.apk, split_feature.apk]
 D/Packages: split status 0 $split INSTALL_SUCCEEDED
-D/Packages: split installed 2.0 splits=[config.de, config.xxhdpi, feature] sources=3" \
+D/Packages: split installed 2.0 splits=[config.de, config.xxhdpi, feature] sources=3
+D/Packages: split launch $split/.MainActivity" \
     "$(step splits)"
+check "split launched" 1 "$(grep -c "Headless: not running .* run --log $split\$" "$t/splits.log")"
 split_files() {
     ls "$t/prefix/data/app/$split" | grep apk | tr '\n' ' '
 }

@@ -25,6 +25,8 @@ import android.util.Log;
  * never leave the app. A link that comes back to this app (it is the desktop's default for
  * the scheme) arrives as a launch intent, which never goes to the host again, so nothing
  * loops;
+ * <li>another installed app's launcher activity, which the app sees, starts that app
+ * ({@link #launch}), as the hub's Launch does;
  * <li>{@code BluetoothAdapter.ACTION_REQUEST_ENABLE} and {@code ACTION_REQUEST_DISCOVERABLE}
  * are declined without asking, as a user saying no would: Bluetooth is always off;
  * <li>{@code ACTION_SEND} and {@code ACTION_SEND_MULTIPLE} are logged and dropped;
@@ -109,6 +111,16 @@ final class HostIntents {
     }
 
     private static final String SETTINGS_PREFIX = "android.settings.";
+
+    /**
+     * Starts installed app {@code packageName} ({@code droiduin run --log}); in the sandbox
+     * the host checks that the app sees it.
+     */
+    static void launch(String packageName) {
+        String droiduin = ProcessHandle.current().info().command().orElse("droiduin");
+        Log.i(TAG, "Launching " + packageName);
+        run(new String[] {"launch", packageName}, false, droiduin, "run", "--log", packageName);
+    }
 
     /** Requests to turn Bluetooth on, declined: the adapter is always off. */
     private static final java.util.Set<String> BLUETOOTH_REQUESTS = java.util.Set.of(

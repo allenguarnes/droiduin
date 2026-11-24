@@ -13,6 +13,8 @@
 //!   - `open <uri>`: a URI of any well-formed scheme but local data and scripts (`file`,
 //!     `content`, `android.resource`, `javascript`, `data`), with `xdg-open` (or the
 //!     `droiduin.xdg_open` property), so links reach the browser, mail or another app;
+//!   - `launch <package>`: starts an installed app the app sees (`crate::visibility`) with
+//!     `droiduin run --log`, as the hub's Launch does;
 //!   - `hub <page>`: the hub at a page (`droiduin.hub`, else the prefix's, else `PATH`'s);
 //!   - `settings <program> <module>`: the desktop's settings app (`systemsettings`,
 //!     `gnome-control-center` or `droiduin.desktop_settings`);
@@ -483,6 +485,19 @@ impl Host {
         }
     }
 
+    /// Whether the app sees installed package `package` (`crate::visibility`).
+    fn sees(&self, package: &str) -> io::Result<bool> {
+        let list = prefix::packages::read(&self.prefix.packages_list())?;
+        let Some(me) = list.iter().find(|p| p.name == self.package) else {
+            return Ok(false);
+        };
+        let manifest = crate::manifest::Manifest::read(Path::new(&me.apk))
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        Ok(crate::visibility::visible(&self.prefix, &manifest)?
+            .iter()
+            .any(|p| p.name == package))
+    }
+
     fn handle_simple(&self, strs: &[&str]) -> io::Result<()> {
         let refuse = |why: &str| {
             Err(io::Error::new(
@@ -506,6 +521,16 @@ impl Host {
                     return refuse("not a URI that opens on the host");
                 }
                 detach(self.prop("droiduin.xdg_open").unwrap_or("xdg-open"), &[uri])
+            }
+            ["launch", package] => {
+                if !self.sees(package)? {
+                    return refuse("not an installed package the app sees");
+                }
+                let droiduin = env::current_exe()?;
+                let droiduin = droiduin
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("exe path"))?;
+                detach(droiduin, &["run", "--log", package])
             }
             ["hub", page] => {
                 let ok = !page.starts_with('-')

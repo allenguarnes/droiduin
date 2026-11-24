@@ -334,6 +334,18 @@ public final class ActivityTask {
             ComponentName component = intent.getComponent();
             // The explorer keeps the app in its process: what would leave it is recorded.
             final boolean blocked = n == 1 && droiduin.explore.Explorer.blocksExternal(intents[i]);
+            // Another app's launch (its launcher activity, or MAIN for its package) starts it.
+            String other = component != null ? component.getPackageName() : intent.getPackage();
+            ComponentName launcher = blocked || n != 1 || other == null
+                    ? null : mPackageManager.otherLauncher(other);
+            if (launcher != null && (component != null ? launcher.equals(component)
+                    : Intent.ACTION_MAIN.equals(intent.getAction()))) {
+                HostIntents.launch(other);
+                if (requestCode >= 0 && caller != null) {
+                    postResult(caller, requestCode, Activity.RESULT_CANCELED, null);
+                }
+                return;
+            }
             if (component != null && !blocked) {
                 throw new ActivityNotFoundException("Unable to find explicit activity class {"
                         + component.flattenToShortString()
