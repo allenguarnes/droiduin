@@ -21,6 +21,7 @@ import android.content.ContentResolver;
 import android.content.res.AssetFileDescriptor;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
+import android.graphics.drawable.AnimatedImageDrawable;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.NinePatchDrawable;
@@ -41,10 +42,12 @@ import java.util.concurrent.Callable;
  * AOSP's decoder API over {@link BitmapFactory}'s Skia decode: each source is read into memory,
  * the header gives the {@link ImageInfo}, and the full decode samples down by a power of two
  * before an exact filtered scale to the target size, then crops and post-processes. Every
- * allocator gives plain ARGB_8888 pixels (as {@link Bitmap} treats HARDWARE). Images are never
- * animated: {@code decodeDrawable} gives the first frame of a GIF or animated WebP. Target
- * color spaces, unpremultiplied pixels, alpha masks and partial images are not honored; a
- * scaled, cropped or post-processed bitmap stays mutable.
+ * allocator gives plain ARGB_8888 pixels (as {@link Bitmap} treats HARDWARE). The EXIF
+ * orientation (JPEG, WebP, PNG) is applied as AOSP's: sizes are those of the oriented image.
+ * {@code decodeDrawable} gives an {@link AnimatedImageDrawable} for a GIF or WebP of more than
+ * one frame, a bitmap drawable otherwise. Target color spaces, unpremultiplied pixels, alpha
+ * masks and partial images are not honored; a scaled, cropped, oriented or post-processed
+ * bitmap stays mutable.
  */
 public final class ImageDecoder implements AutoCloseable {
     public static final int ALLOCATOR_DEFAULT = 0;
@@ -242,9 +245,12 @@ public final class ImageDecoder implements AutoCloseable {
         private final Size mSize;
         private final String mMimeType;
 
-        ImageInfo(Size size, String mimeType) {
+        private final ImageDecoder mDecoder;
+
+        ImageInfo(Size size, String mimeType, ImageDecoder decoder) {
             mSize = size;
             mMimeType = mimeType;
+            mDecoder = decoder;
         }
 
         public Size getSize() {
@@ -256,7 +262,7 @@ public final class ImageDecoder implements AutoCloseable {
         }
 
         public boolean isAnimated() {
-            return false;
+            return mDecoder.isAnimated();
         }
 
         public ColorSpace getColorSpace() {
@@ -302,6 +308,10 @@ public final class ImageDecoder implements AutoCloseable {
     private final int mWidth;
     private final int mHeight;
     private final String mMimeType;
+    /** EXIF orientation, 1..8 (1 = as stored); {@link #mWidth}/{@link #mHeight} are oriented. */
+    private final int mOrigin;
+    /** Whether the image has more than one frame; null until asked. */
+    private Boolean mAnimated;
     private boolean mClosed;
 
     private int mDesiredWidth;
@@ -329,8 +339,10 @@ public final class ImageDecoder implements AutoCloseable {
             throw new DecodeException(DecodeException.SOURCE_MALFORMED_DATA,
                     "Failed to create image decoder: Input contained an error.", null, source);
         }
-        mWidth = bounds.outWidth;
-        mHeight = bounds.outHeight;
+        mOrigin = bounds.origin >= 1 && bounds.origin <= 8 ? bounds.origin : 1;
+        boolean swap = mOrigin >= 5;
+        mWidth = swap ? bounds.outHeight : bounds.outWidth;
+        mHeight = swap ? bounds.outWidth : bounds.outHeight;
         mDesiredWidth = mWidth;
         mDesiredHeight = mHeight;
         mMimeType = bounds.outMimeType;
@@ -521,7 +533,20 @@ public final class ImageDecoder implements AutoCloseable {
     }
 
     private ImageInfo info() {
-        return new ImageInfo(new Size(mWidth, mHeight), mMimeType);
+        return new ImageInfo(new Size(mWidth, mHeight), mMimeType, this);
+    }
+
+    /** GIF and WebP may hold several frames; counted once per decoder. */
+    private boolean isAnimated() {
+        if (mAnimated == null) {
+            mAnimated = mayAnimate() && AnimatedImageDrawable.isAnimated(mData, mOffset, mLength);
+        }
+        return mAnimated;
+    }
+
+    private boolean mayAnimate() {
+        return mAnimated != Boolean.FALSE
+                && (mMimeType.equals("image/gif") || mMimeType.equals("image/webp"));
     }
 
     public static Drawable decodeDrawable(Source src, OnHeaderDecodedListener listener)
@@ -551,6 +576,23 @@ public final class ImageDecoder implements AutoCloseable {
                 throw new IllegalStateException("Cannot decode a mutable Drawable!");
             }
             int srcDensity = decoder.computeDensity(src);
+            if (decoder.mayAnimate()) {
+                decoder.checkState();
+                Picture post = null;
+                if (decoder.mPostProcessor != null) {
+                    post = new Picture();
+                    decoder.mPostProcessor.onPostProcess(
+                            post.beginRecording(decoder.mDesiredWidth, decoder.mDesiredHeight));
+                    post.endRecording();
+                }
+                AnimatedImageDrawable d = AnimatedImageDrawable.open(decoder.mData,
+                        decoder.mOffset, decoder.mLength, decoder.mDesiredWidth,
+                        decoder.mDesiredHeight, decoder.mCropRect, post, srcDensity,
+                        src.computeDstDensity());
+                if (d != null) {
+                    return d;
+                }
+            }
             Bitmap bm = decoder.decodeBitmapInternal();
             bm.setDensity(srcDensity);
             Resources res = src.getResources();
@@ -620,6 +662,38 @@ public final class ImageDecoder implements AutoCloseable {
         return srcDensity;
     }
 
+    /**
+     * {@code bm} (as stored) turned to EXIF orientation {@code origin} and scaled to
+     * {@code width} x {@code height} (oriented) in one filtered draw; the matrices are Skia's
+     * {@code SkEncodedOriginToMatrix}.
+     */
+    static Bitmap orient(Bitmap bm, int origin, int width, int height) {
+        float w = bm.getWidth();
+        float h = bm.getHeight();
+        // x' = a x + b y + c, y' = d x + e y + f, onto the oriented image at stored scale.
+        float[] v;
+        switch (origin) {
+            case 2: v = new float[] {-1, 0, w, 0, 1, 0}; break; // mirrored horizontally
+            case 3: v = new float[] {-1, 0, w, 0, -1, h}; break; // rotated 180
+            case 4: v = new float[] {1, 0, 0, 0, -1, h}; break; // mirrored vertically
+            case 5: v = new float[] {0, 1, 0, 1, 0, 0}; break; // transposed
+            case 6: v = new float[] {0, -1, h, 1, 0, 0}; break; // rotated 90 clockwise
+            case 7: v = new float[] {0, -1, h, -1, 0, w}; break; // transversed
+            case 8: v = new float[] {0, 1, 0, -1, 0, w}; break; // rotated 270 clockwise
+            default: return bm;
+        }
+        Matrix m = new Matrix();
+        m.setValues(new float[] {v[0], v[1], v[2], v[3], v[4], v[5], 0, 0, 1});
+        float ow = origin >= 5 ? h : w;
+        float oh = origin >= 5 ? w : h;
+        m.postScale(width / ow, height / oh);
+        Bitmap out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888, bm.hasAlpha());
+        Canvas c = new Canvas(out);
+        c.drawBitmap(bm, m, new Paint(Paint.FILTER_BITMAP_FLAG));
+        c.setBitmap(null);
+        return out;
+    }
+
     /** Whether the PNG carries a nine-patch chunk ({@code npTc}). */
     private boolean isNinePatch() {
         for (int i = mOffset, end = mOffset + mLength - 4; i < end; i++) {
@@ -641,6 +715,9 @@ public final class ImageDecoder implements AutoCloseable {
         while (mWidth / (sample * 2) >= mDesiredWidth && mHeight / (sample * 2) >= mDesiredHeight) {
             sample *= 2;
         }
+        if (mOrigin != 1) {
+            opts.inMutable = false;
+        }
         opts.inSampleSize = sample;
         Bitmap bm = BitmapFactory.decodeByteArray(mData, mOffset, mLength, opts);
         if (bm == null) {
@@ -651,7 +728,9 @@ public final class ImageDecoder implements AutoCloseable {
             }
             throw e;
         }
-        if (bm.getWidth() != mDesiredWidth || bm.getHeight() != mDesiredHeight) {
+        if (mOrigin != 1) {
+            bm = orient(bm, mOrigin, mDesiredWidth, mDesiredHeight);
+        } else if (bm.getWidth() != mDesiredWidth || bm.getHeight() != mDesiredHeight) {
             bm = Bitmap.createScaledBitmap(bm, mDesiredWidth, mDesiredHeight, true);
         }
         Rect crop = mCropRect;

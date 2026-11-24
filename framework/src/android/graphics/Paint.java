@@ -880,6 +880,21 @@ public class Paint {
     // ---- natives: text arguments are (text, start, count, bidi mode, typeface id, size,
     // scaleX, skewX, flags, letter spacing, features id) ----
 
+    /**
+     * {@code text[start, start + count)} shaped as one directional run, packed as
+     * {@code natives/graphics/text} {@code glyphs} documents; for {@code TextRunShaper}.
+     */
+    @droiduin.Internal
+    public int[] shapeGlyphs(char[] text, int start, int count, boolean isRtl) {
+        checkRange(text.length, start, start + count);
+        return nGlyphs(text, start, count, isRtl ? BIDI_FORCE_RTL : BIDI_FORCE_LTR, tf(),
+                mTextSize, mScaleX, mSkewX, mFlags, mLetterSpacing, mFeatures);
+    }
+
+    private static native int[] nGlyphs(char[] text, int start, int count, int bidi,
+            int typeface, float size, float scaleX, float skewX, int flags, float spacing,
+            int features);
+
     private static native float nMeasure(char[] text, int start, int count, int bidi,
             int typeface, float size, float scaleX, float skewX, int flags, float letterSpacing,
             int features);

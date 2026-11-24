@@ -56,6 +56,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nMetrics", "(IFFFI[F)V", metrics),
             m!("nFeatures", "(Ljava/lang/String;)I", features),
             m!("nVariation", "(I[I[F)I", variation),
+            m!("nGlyphs", "([CIIIIFFFIFI)[I", glyphs),
         ],
     )?;
     env.register_native_methods(
@@ -63,6 +64,14 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         &[
             m!("nCreate", "(Ljava/lang/String;IZ)I", typeface_create),
             m!("nCreateFromData", "([BI[I[FII[I)I", typeface_from_data),
+        ],
+    )?;
+    env.register_native_methods(
+        "android/graphics/fonts/Font",
+        &[
+            m!("nInfo", "(I)[I", face_info),
+            m!("nFile", "(I)Ljava/lang/String;", face_file),
+            m!("nData", "(I)[B", face_data),
         ],
     )?;
     env.register_native_methods(
@@ -294,6 +303,109 @@ extern "system" fn extent<'l>(
     }
     let _ = env.set_float_array_region(&out, 0, &[ascent, descent]);
     1
+}
+
+/// `Paint.nGlyphs` (for `TextRunShaper`): the shaped run's glyphs, packed into one `int[]` (floats as their
+/// bits): `[n, advance, ascent, descent, nFonts, nFonts x (face id, flags: 1 fake bold,
+/// 2 fake italic), n x (glyph id, font index, x, y)]`. Ascent and descent are the font extent
+/// over every font used, as minikin's; fonts are table ids from [`fonts::face_id`].
+#[allow(clippy::too_many_arguments)]
+extern "system" fn glyphs<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    text: JCharArray<'l>,
+    start: jint,
+    count: jint,
+    bidi: jint,
+    typeface: jint,
+    size: jfloat,
+    scale_x: jfloat,
+    skew_x: jfloat,
+    flags: jint,
+    spacing: jfloat,
+    features: jint,
+) -> jni::sys::jintArray {
+    let st = style(
+        bidi, typeface, size, scale_x, skew_x, flags, spacing, features,
+    );
+    let Some(s) = shaped(&mut env, &text, start, count, st) else {
+        return std::ptr::null_mut();
+    };
+    let n = s.glyphs.len();
+    let mut out: Vec<jint> = Vec::with_capacity(5 + 2 * s.runs.len() + 4 * n);
+    let (mut ascent, mut descent) = (0f32, 0f32);
+    for r in &s.runs {
+        let (_, m) = r.font.metrics();
+        ascent = ascent.min(m.ascent);
+        descent = descent.max(m.descent);
+    }
+    let bits = |f: f32| f.to_bits() as jint;
+    out.extend([
+        n as jint,
+        bits(s.advance),
+        bits(ascent),
+        bits(descent),
+        s.runs.len() as jint,
+    ]);
+    for r in &s.runs {
+        // Synthesis the face needed, not the paint's own fake bold or skew.
+        let fake_bold = r.font.is_embolden() && flags & fonts::FAKE_BOLD == 0;
+        let fake_italic = r.font.skew_x() != skew_x;
+        out.push(fonts::face_id(&r.font.typeface()));
+        out.push(jint::from(fake_bold) | jint::from(fake_italic) << 1);
+    }
+    for (k, r) in s.runs.iter().enumerate() {
+        for g in r.start..r.end {
+            let p = s.pos[g];
+            out.extend([jint::from(s.glyphs[g]), k as jint, bits(p.x), bits(p.y)]);
+        }
+    }
+    let Ok(array) = env.new_int_array(out.len() as jint) else {
+        return std::ptr::null_mut();
+    };
+    if env.set_int_array_region(&array, 0, &out).is_err() {
+        return std::ptr::null_mut();
+    }
+    array.into_raw()
+}
+
+/// `Font.nInfo(id)`: `[weight, italic, ttc index, n, n x (axis tag, value bits)]`, or null for
+/// an unknown id.
+extern "system" fn face_info<'l>(env: JNIEnv<'l>, _: JClass<'l>, id: jint) -> jni::sys::jintArray {
+    let Some(info) = fonts::face_info(id) else {
+        return std::ptr::null_mut();
+    };
+    let mut out = vec![
+        info.weight,
+        jint::from(info.italic),
+        info.ttc_index as jint,
+        info.axes.len() as jint,
+    ];
+    for (tag, value) in info.axes {
+        out.extend([tag as jint, value.to_bits() as jint]);
+    }
+    let Ok(array) = env.new_int_array(out.len() as jint) else {
+        return std::ptr::null_mut();
+    };
+    if env.set_int_array_region(&array, 0, &out).is_err() {
+        return std::ptr::null_mut();
+    }
+    array.into_raw()
+}
+
+/// `Font.nFile(id)`: the path of the face's font file, or null for a font loaded from memory.
+extern "system" fn face_file<'l>(env: JNIEnv<'l>, _: JClass<'l>, id: jint) -> jni::sys::jstring {
+    fonts::face_info(id)
+        .and_then(|i| i.file)
+        .and_then(|f| env.new_string(f.to_string_lossy()).ok())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+/// `Font.nData(id)`: the face's font file bytes, or null.
+extern "system" fn face_data<'l>(env: JNIEnv<'l>, _: JClass<'l>, id: jint) -> jbyteArray {
+    fonts::face_data(id)
+        .and_then(|b| env.byte_array_from_slice(&b).ok())
+        .map_or(std::ptr::null_mut(), |a| a.into_raw())
 }
 
 /// `Paint.getTextPath`: the outlines of the shaped run's glyphs with its left edge at

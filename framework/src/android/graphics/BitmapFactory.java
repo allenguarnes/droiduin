@@ -72,7 +72,7 @@ public class BitmapFactory {
             opts = new Options();
         }
         resourceDensities(res, value, opts);
-        int[] info = new int[4];
+        int[] info = new int[5];
         long h;
         try {
             h = res.decodeImage(value, id, sourceDensity(opts), targetDensity(opts), info);
@@ -142,7 +142,7 @@ public class BitmapFactory {
 
     private static Bitmap decode(byte[] data, int offset, int length, Rect outPadding,
             Options opts) {
-        int[] info = new int[4];
+        int[] info = new int[5];
         boolean bounds = opts != null && opts.inJustDecodeBounds;
         long h = nDecode(data, offset, length, sourceDensity(opts), targetDensity(opts), bounds,
                 opts != null && opts.inMutable, info);
@@ -152,6 +152,7 @@ public class BitmapFactory {
                 opts.outWidth = info[0];
                 opts.outHeight = info[1];
                 opts.outConfig = Bitmap.Config.ARGB_8888;
+                opts.origin = info[4];
             } else {
                 opts.outWidth = -1;
                 opts.outHeight = -1;
@@ -265,6 +266,8 @@ public class BitmapFactory {
         public int outHeight;
         public String outMimeType;
         public int outWidth;
+        /** EXIF orientation of the image (1 = as stored): BitmapFactory ignores it, ImageDecoder applies it. */
+        int origin = 1;
 
         public Options() {
         }

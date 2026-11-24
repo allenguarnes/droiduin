@@ -52,6 +52,12 @@ public class Typeface {
         mItalic = italic;
     }
 
+    /** Index into the native typeface table. */
+    @droiduin.Internal
+    public int nativeId() {
+        return mId;
+    }
+
     public static Typeface create(String familyName, int style) {
         if (familyName == null) {
             return defaultFromStyle(style);
@@ -129,6 +135,23 @@ public class Typeface {
         Typeface t = sById[id];
         if (t == null) {
             t = new Typeface(id, family, base, weight, italic);
+            sById[id] = t;
+        }
+        return t;
+    }
+
+    /**
+     * The typeface of native face {@code id} as it is (a font shaping picked, see
+     * {@code Font.ofFace}): the existing object for that id, else one of its own family.
+     */
+    @droiduin.Internal
+    public static synchronized Typeface ofFace(int id, int weight, boolean italic) {
+        if (id >= sById.length) {
+            sById = java.util.Arrays.copyOf(sById, Math.max(id + 1, sById.length * 2));
+        }
+        Typeface t = sById[id];
+        if (t == null) {
+            t = new Typeface(id, "\0" + id, weight, weight, italic);
             sById[id] = t;
         }
         return t;

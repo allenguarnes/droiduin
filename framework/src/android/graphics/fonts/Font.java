@@ -3,9 +3,18 @@ package android.graphics.fonts;
 /**
  * One font file (or collection face) at a style, registered with the native typeface table
  * when built; its {@link #typeface} is what families and {@code Typeface} build on.
+ *
+ * <p>Fonts that text shaping picked ({@code PositionedGlyphs.getFont}) come from
+ * {@link #ofFace}: one object per native face, with the system file (or, for fonts loaded from
+ * memory, the bytes read on first {@link #getBuffer}).
  */
 public final class Font {
+    /** {@link #ofFace} results by native face id. */
+    private static Font[] sFaces = new Font[16];
+
     private final byte[] mData;
+    /** {@link #getBuffer}'s buffer once made. */
+    private java.nio.ByteBuffer mBuffer;
     private final java.io.File mFile;
     private final FontStyle mStyle;
     private final int mTtcIndex;
@@ -18,9 +27,44 @@ public final class Font {
         mFile = file;
         mStyle = style;
         mTtcIndex = ttcIndex;
-        mAxes = axes;
+        mAxes = axes == null || axes.length == 0 ? null : axes;
         mTypeface = typeface;
     }
+
+    /** The font of native face {@code id} (a font shaping used); null for an unknown id. */
+    @droiduin.Internal
+    public static synchronized Font ofFace(int id) {
+        if (id < sFaces.length && sFaces[id] != null) {
+            return sFaces[id];
+        }
+        int[] info = nInfo(id);
+        if (info == null) {
+            return null;
+        }
+        int n = info[3];
+        FontVariationAxis[] axes = new FontVariationAxis[n];
+        for (int i = 0; i < n; i++) {
+            int tag = info[4 + 2 * i];
+            String t = new String(new char[] {(char) (tag >>> 24), (char) (tag >>> 16 & 0xff),
+                    (char) (tag >>> 8 & 0xff), (char) (tag & 0xff)});
+            axes[i] = new FontVariationAxis(t, Float.intBitsToFloat(info[5 + 2 * i]));
+        }
+        boolean italic = info[1] != 0;
+        String path = nFile(id);
+        Font f = new Font(null, path == null ? null : new java.io.File(path),
+                new FontStyle(info[0], italic ? FontStyle.FONT_SLANT_ITALIC
+                        : FontStyle.FONT_SLANT_UPRIGHT),
+                info[2], axes, android.graphics.Typeface.ofFace(id, info[0], italic));
+        if (id >= sFaces.length) {
+            sFaces = java.util.Arrays.copyOf(sFaces, Math.max(id + 1, sFaces.length * 2));
+        }
+        sFaces[id] = f;
+        return f;
+    }
+
+    private static native int[] nInfo(int id);
+    private static native String nFile(int id);
+    private static native byte[] nData(int id);
 
     /** This font alone, at its own style. */
     @droiduin.Internal
@@ -30,8 +74,32 @@ public final class Font {
     public android.graphics.fonts.FontVariationAxis[] getAxes() {
         return mAxes == null ? null : mAxes.clone();
     }
+    /** The font file: the loaded bytes, else the file mapped read-only, else the face's data. */
     public java.nio.ByteBuffer getBuffer() {
-        return java.nio.ByteBuffer.wrap(mData).asReadOnlyBuffer();
+        java.nio.ByteBuffer b;
+        synchronized (this) {
+            b = mBuffer;
+            if (b == null) {
+                b = mBuffer = buffer();
+            }
+        }
+        return b.duplicate();
+    }
+
+    private java.nio.ByteBuffer buffer() {
+        if (mData != null) {
+            return java.nio.ByteBuffer.wrap(mData).asReadOnlyBuffer();
+        }
+        if (mFile != null) {
+            try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(
+                    mFile.toPath())) {
+                return ch.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, ch.size());
+            } catch (java.io.IOException e) {
+                // Fall back to the bytes Skia holds.
+            }
+        }
+        byte[] data = nData(mTypeface.nativeId());
+        return java.nio.ByteBuffer.wrap(data == null ? new byte[0] : data).asReadOnlyBuffer();
     }
     public java.io.File getFile() {
         return mFile;
@@ -42,8 +110,12 @@ public final class Font {
     public android.os.LocaleList getLocaleList() {
         return android.os.LocaleList.getEmptyLocaleList();
     }
-    public void getMetrics(android.graphics.Paint p0, android.graphics.Paint.FontMetrics p1) {
-        throw new droiduin.NotImplemented("android.graphics.fonts.Font#getMetrics(android.graphics.Paint,android.graphics.Paint.FontMetrics)");
+    /** The metrics of this font at the paint's size, scale and skew. */
+    public void getMetrics(android.graphics.Paint paint, android.graphics.Paint.FontMetrics out) {
+        android.graphics.Paint p = new android.graphics.Paint(paint);
+        p.setFontVariationSettings(null);
+        p.setTypeface(mTypeface);
+        p.getFontMetrics(out);
     }
     public int getSourceIdentifier() {
         throw new droiduin.NotImplemented("android.graphics.fonts.Font#getSourceIdentifier()");
@@ -54,6 +126,27 @@ public final class Font {
     public int getTtcIndex() {
         return mTtcIndex;
     }
+    /** As AOSP: the same font data, collection index, style and axes. */
+    @Override
+    public boolean equals(Object o) {
+        if (o == this) {
+            return true;
+        }
+        if (!(o instanceof Font f) || mTtcIndex != f.mTtcIndex || !mStyle.equals(f.mStyle)
+                || !java.util.Arrays.equals(mAxes, f.mAxes)) {
+            return false;
+        }
+        if (mTypeface == f.mTypeface || mFile != null && mFile.equals(f.mFile)) {
+            return true;
+        }
+        return getBuffer().equals(f.getBuffer());
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(mStyle, mTtcIndex, java.util.Arrays.hashCode(mAxes));
+    }
+
     @Override
     public String toString() {
         return "Font {path=" + mFile + ", style=" + mStyle + ", ttcIndex=" + mTtcIndex
