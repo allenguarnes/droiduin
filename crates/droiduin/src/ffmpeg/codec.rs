@@ -65,9 +65,14 @@ pub(crate) const CODECS: &[Codec] = &[
     c("video/mpeg2", c"mpeg2video", "mpeg2"),
 ];
 
-/// `AVCodec *` decoding `codec`, if this FFmpeg has one.
-fn find(api: &Api, codec: &Codec) -> Option<(c_int, Ptr)> {
-    let id = api.codec_id(codec.ffmpeg)?;
+/// Whether this FFmpeg can decode FFmpeg codec `ffmpeg` (`"mjpeg"`, ...).
+pub(crate) fn decodes(ffmpeg: &CStr) -> bool {
+    api::api().is_some_and(|api| find(api, ffmpeg).is_some())
+}
+
+/// `AVCodec *` decoding FFmpeg codec `ffmpeg`, if this FFmpeg has one.
+fn find(api: &Api, ffmpeg: &CStr) -> Option<(c_int, Ptr)> {
+    let id = api.codec_id(ffmpeg)?;
     // SAFETY: a plain lookup.
     let dec = unsafe { (api.avcodec_find_decoder)(id) };
     (!dec.is_null()).then_some((id, dec))
@@ -78,7 +83,7 @@ pub(crate) fn available() -> impl Iterator<Item = &'static Codec> {
     let api = api::api();
     CODECS
         .iter()
-        .filter(move |c| api.is_some_and(|api| find(api, c).is_some()))
+        .filter(move |c| api.is_some_and(|api| find(api, c.ffmpeg).is_some()))
 }
 
 /// Our MIME type for FFmpeg codec `name` (a stream's codec), if we decode it.
@@ -154,6 +159,8 @@ pub(crate) struct Decoder {
     /// An end-of-stream flush packet is still to be sent.
     eos_pending: bool,
     format: Format,
+    /// Decodes on the calling thread: each frame comes out of the packet that carried it.
+    live: bool,
 }
 
 // SAFETY: the FFmpeg objects are owned and used by one thread at a time (Java serializes).
@@ -167,8 +174,8 @@ impl Decoder {
         csd: Vec<Vec<u8>>,
     ) -> Result<Self, String> {
         let api = api::api().ok_or("FFmpeg is not available")?;
-        let (id, av_codec) =
-            find(api, codec).ok_or_else(|| format!("no FFmpeg decoder for {}", codec.mime))?;
+        let (id, av_codec) = find(api, codec.ffmpeg)
+            .ok_or_else(|| format!("no FFmpeg decoder for {}", codec.mime))?;
         Self::with(
             api,
             codec.ffmpeg_name(),
@@ -209,6 +216,22 @@ impl Decoder {
         Ok(d)
     }
 
+    /// A video decoder for FFmpeg codec `ffmpeg` without frame threads, so it adds no frames
+    /// of delay (camera MJPEG); see [`decodes`].
+    pub(crate) fn live(ffmpeg: &'static CStr) -> Result<Self, String> {
+        let api = api::api().ok_or("FFmpeg is not available")?;
+        let name = ffmpeg.to_str().unwrap_or("?");
+        let (id, av_codec) = find(api, ffmpeg).ok_or_else(|| format!("no FFmpeg {name}"))?;
+        let mut d = Self::with(api, name, true, id, av_codec, Params::default(), Vec::new())?;
+        d.live = true;
+        Ok(d)
+    }
+
+    /// The output format of the frames seen so far.
+    pub(crate) fn format(&self) -> Format {
+        self.format
+    }
+
     fn with(
         api: &'static Api,
         name: &'static str,
@@ -235,6 +258,7 @@ impl Decoder {
             held: false,
             eos_pending: false,
             format: Format::None,
+            live: false,
         };
         if pkt.is_null() || frame.is_null() {
             return Err("out of memory".into());
@@ -259,8 +283,8 @@ impl Decoder {
                 self.check(self.build_parameters(ctx))?;
             }
             if video {
-                // Frame and slice threads, as many as cores.
-                (api.av_opt_set_int)(ctx, c"threads".as_ptr(), 0, 0);
+                // Frame and slice threads, as many as cores; one thread when live.
+                (api.av_opt_set_int)(ctx, c"threads".as_ptr(), i64::from(self.live), 0);
             }
             (api.av_opt_set)(ctx, c"pkt_timebase".as_ptr(), c"1/1000000".as_ptr(), 0);
             let ret = (api.avcodec_open2)(ctx, self.av_codec, std::ptr::null_mut());
@@ -562,6 +586,15 @@ impl Decoder {
                 for r in 0..ch {
                     u[r * cw..][..cw].copy_from_slice(row(1, r, cw));
                     v[r * cw..][..cw].copy_from_slice(row(2, r, cw));
+                }
+            } else if fmt == ids.yuv422p || fmt == ids.yuvj422p {
+                // Chroma of the even rows (camera MJPEG is 4:2:2).
+                for r in 0..h {
+                    y[r * w..][..w].copy_from_slice(row(0, r, w));
+                }
+                for r in 0..ch {
+                    u[r * cw..][..cw].copy_from_slice(row(1, r * 2, cw));
+                    v[r * cw..][..cw].copy_from_slice(row(2, r * 2, cw));
                 }
             } else if fmt == ids.nv12 || fmt == ids.nv21 {
                 for r in 0..h {

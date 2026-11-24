@@ -1,11 +1,12 @@
 //! Real cameras: the portal's PipeWire remote, connected once per process on a thread of its
 //! own (`crate::pipewire_loop`). At connection the camera nodes (`media.class = Video/Source`,
 //! `media.role = Camera`) are listed with their `EnumFormat`s, which become the cameras'
-//! modes; then each started [`Stream`] is a PipeWire input stream on one node in one raw
-//! format, whose buffers are converted into the session's [`Feed`] on that thread.
+//! modes; then each started [`Stream`] is a PipeWire input stream on one node in one format,
+//! whose buffers are converted into the session's [`Feed`] on that thread.
 //!
-//! Raw formats only (I420, NV12, YUY2, UYVY, RGB); a size the camera offers only as MJPEG is
-//! not listed. Linking the stream to the node is the session manager's job (WirePlumber), as
+//! Formats: raw (I420, NV12, YUY2, UYVY, RGB) and, when the system FFmpeg decodes it, MJPEG,
+//! which USB webcams send at their largest sizes at full rate (a raw 1080p fits USB 2 only
+//! at about 5 fps). Per size the format with the highest rate wins, raw on a tie. Linking the stream to the node is the session manager's job (WirePlumber), as
 //! for any PipeWire client.
 
 use std::{
@@ -139,6 +140,8 @@ struct Capture {
     work: Frame,
     layout: Layout,
     size: (u32, u32),
+    /// The decoder of an MJPEG stream.
+    mjpeg: Option<crate::ffmpeg::codec::Decoder>,
 }
 
 impl Thread {
@@ -186,11 +189,16 @@ impl Thread {
             },
         )
         .map_err(|e| e.to_string())?;
+        let mjpeg = match layout {
+            Layout::Mjpeg => Some(crate::ffmpeg::codec::Decoder::live(c"mjpeg")?),
+            _ => None,
+        };
         let capture = Capture {
             feed,
             work: Frame::default(),
             layout,
             size,
+            mjpeg,
         };
         let listener = stream
             .add_local_listener_with_user_data(capture)
@@ -267,9 +275,15 @@ impl Capture {
         };
         let end = (offset + size).min(bytes.len());
         let src = &bytes[offset.min(end)..end];
-        let (w, h) = self.size;
-        self.work.resize(w, h);
-        if self.work.fill(self.layout, src, stride) {
+        let filled = match &mut self.mjpeg {
+            Some(decoder) => self.work.fill_jpeg(decoder, src),
+            None => {
+                let (w, h) = self.size;
+                self.work.resize(w, h);
+                self.work.fill(self.layout, src, stride)
+            }
+        };
+        if filled {
             self.work.timestamp = now;
             self.feed.publish(&mut self.work);
         }
@@ -350,14 +364,15 @@ fn list(
         nodes.push((*serial, name.clone(), node, listener, params));
     }
     roundtrip(mainloop, core)?;
+    let mjpeg = crate::ffmpeg::codec::decodes(c"mjpeg");
     let cameras = nodes
         .into_iter()
         .filter_map(|(serial, name, _node, _listener, params)| {
             let params = params.borrow();
-            let modes = modes(&params);
+            let modes = modes(&params, mjpeg);
             if modes.is_empty() {
                 eprintln!(
-                    "I/droiduin: camera: {name}: no raw mode among {} formats",
+                    "I/droiduin: camera: {name}: no usable mode among {} formats",
                     params.len()
                 );
             }
@@ -423,9 +438,10 @@ const RANGE_SIZES: [(u32, u32); 5] = [(1280, 720), (640, 480), (640, 360), (320,
 /// Rates listed for a camera whose rates are a range.
 const RANGE_RATES: [u32; 3] = [15, 24, 30];
 
-/// The modes of a node's `EnumFormat` pods: per size, the raw layout with the highest rate
-/// (on a tie, the first of I420, NV12, YUY2, UYVY, RGB); largest first.
-fn modes(params: &[Vec<u8>]) -> Vec<Mode> {
+/// The modes of a node's `EnumFormat` pods: per size, the layout with the highest rate (on a
+/// tie, the first of I420, NV12, YUY2, UYVY, RGB, MJPEG); MJPEG only with `mjpeg` (FFmpeg
+/// decodes it); largest first.
+fn modes(params: &[Vec<u8>], mjpeg: bool) -> Vec<Mode> {
     let mut modes: Vec<Mode> = Vec::new();
     for bytes in params {
         let Ok((_, Value::Object(object))) =
@@ -440,21 +456,20 @@ fn modes(params: &[Vec<u8>]) -> Vec<Mode> {
                 .find(|p| p.key == key.as_raw())
                 .map(|p| &p.value)
         };
-        let raw = matches!(
-            prop(FormatProperties::MediaSubtype),
-            Some(Value::Id(Id(spa::sys::SPA_MEDIA_SUBTYPE_raw)))
-        );
-        if !raw {
-            continue;
-        }
-        let layouts: Vec<Layout> = match prop(FormatProperties::VideoFormat) {
-            Some(Value::Id(id)) => vec![*id],
-            Some(Value::Choice(ChoiceValue::Id(Choice(_, choice)))) => choices(choice),
-            _ => Vec::new(),
-        }
-        .into_iter()
-        .filter_map(|id| layout_of(VideoFormat(id.0)))
-        .collect();
+        let layouts: Vec<Layout> = match prop(FormatProperties::MediaSubtype) {
+            Some(Value::Id(Id(spa::sys::SPA_MEDIA_SUBTYPE_raw))) => {
+                match prop(FormatProperties::VideoFormat) {
+                    Some(Value::Id(id)) => vec![*id],
+                    Some(Value::Choice(ChoiceValue::Id(Choice(_, choice)))) => choices(choice),
+                    _ => Vec::new(),
+                }
+                .into_iter()
+                .filter_map(|id| layout_of(VideoFormat(id.0)))
+                .collect()
+            }
+            Some(Value::Id(Id(spa::sys::SPA_MEDIA_SUBTYPE_mjpg))) if mjpeg => vec![Layout::Mjpeg],
+            _ => continue,
+        };
         let sizes: Vec<(u32, u32)> = match prop(FormatProperties::VideoSize) {
             Some(Value::Rectangle(r)) => vec![(r.width, r.height)],
             Some(Value::Choice(ChoiceValue::Rectangle(Choice(_, choice)))) => match choice {
@@ -560,39 +575,44 @@ fn layout_of(format: VideoFormat) -> Option<Layout> {
     })
 }
 
-fn spa_format(layout: Layout) -> VideoFormat {
-    match layout {
+/// The raw format of `layout` (`None`: MJPEG).
+fn spa_format(layout: Layout) -> Option<VideoFormat> {
+    Some(match layout {
         Layout::I420 => VideoFormat::I420,
         Layout::Nv12 => VideoFormat::NV12,
         Layout::Yuy2 => VideoFormat::YUY2,
         Layout::Uyvy => VideoFormat::UYVY,
         Layout::Rgb => VideoFormat::RGB,
-    }
+        Layout::Mjpeg => return None,
+    })
 }
 
-/// The `EnumFormat` the stream offers: one raw layout and size, the rate preferred.
+/// The `EnumFormat` the stream offers: one layout (raw or MJPEG) and size, the rate
+/// preferred.
 fn format_pod(layout: Layout, (w, h): (u32, u32), fps: u32) -> Result<Vec<u8>, String> {
     let property = |key: FormatProperties, value| Property {
         key: key.as_raw(),
         flags: PropertyFlags::empty(),
         value,
     };
+    let raw = spa_format(layout);
+    let subtype = match raw {
+        Some(_) => spa::sys::SPA_MEDIA_SUBTYPE_raw,
+        None => spa::sys::SPA_MEDIA_SUBTYPE_mjpg,
+    };
     let object = Object {
         type_: spa::sys::SPA_TYPE_OBJECT_Format,
         id: ParamType::EnumFormat.as_raw(),
-        properties: vec![
+        properties: [
             property(
                 FormatProperties::MediaType,
                 Value::Id(Id(spa::sys::SPA_MEDIA_TYPE_video)),
             ),
-            property(
-                FormatProperties::MediaSubtype,
-                Value::Id(Id(spa::sys::SPA_MEDIA_SUBTYPE_raw)),
-            ),
-            property(
-                FormatProperties::VideoFormat,
-                Value::Id(Id(spa_format(layout).0)),
-            ),
+            property(FormatProperties::MediaSubtype, Value::Id(Id(subtype))),
+        ]
+        .into_iter()
+        .chain(raw.map(|f| property(FormatProperties::VideoFormat, Value::Id(Id(f.0)))))
+        .chain([
             property(
                 FormatProperties::VideoSize,
                 Value::Rectangle(Rectangle {
@@ -614,7 +634,8 @@ fn format_pod(layout: Layout, (w, h): (u32, u32), fps: u32) -> Result<Vec<u8>, S
                     },
                 ))),
             ),
-        ],
+        ])
+        .collect(),
     };
     serialize(object)
 }
@@ -648,4 +669,110 @@ fn serialize(object: Object) -> Result<Vec<u8>, String> {
     PodSerializer::serialize(io::Cursor::new(Vec::new()), &Value::Object(object))
         .map(|(cursor, _)| cursor.into_inner())
         .map_err(|e| format!("{e:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An `EnumFormat` pod: `subtype`, raw `format` (if any), sizes and rates as enums.
+    fn pod(
+        subtype: u32,
+        format: Option<VideoFormat>,
+        sizes: &[(u32, u32)],
+        fps: &[u32],
+    ) -> Vec<u8> {
+        let property = |key: FormatProperties, value| Property {
+            key: key.as_raw(),
+            flags: PropertyFlags::empty(),
+            value,
+        };
+        let mut properties = vec![property(
+            FormatProperties::MediaSubtype,
+            Value::Id(Id(subtype)),
+        )];
+        properties
+            .extend(format.map(|f| property(FormatProperties::VideoFormat, Value::Id(Id(f.0)))));
+        let rects: Vec<Rectangle> = sizes
+            .iter()
+            .map(|&(width, height)| Rectangle { width, height })
+            .collect();
+        properties.push(property(
+            FormatProperties::VideoSize,
+            Value::Choice(ChoiceValue::Rectangle(Choice(
+                ChoiceFlags::empty(),
+                ChoiceEnum::Enum {
+                    default: rects[0],
+                    alternatives: rects.clone(),
+                },
+            ))),
+        ));
+        let rates: Vec<Fraction> = fps.iter().map(|&num| Fraction { num, denom: 1 }).collect();
+        properties.push(property(
+            FormatProperties::VideoFramerate,
+            Value::Choice(ChoiceValue::Fraction(Choice(
+                ChoiceFlags::empty(),
+                ChoiceEnum::Enum {
+                    default: rates[0],
+                    alternatives: rates.clone(),
+                },
+            ))),
+        ));
+        serialize(Object {
+            type_: spa::sys::SPA_TYPE_OBJECT_Format,
+            id: ParamType::EnumFormat.as_raw(),
+            properties,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn modes_take_the_faster_format_per_size() {
+        // A USB 2 webcam: YUY2 is slow at large sizes, MJPEG is 30 fps everywhere.
+        let (raw, mjpg) = (
+            spa::sys::SPA_MEDIA_SUBTYPE_raw,
+            spa::sys::SPA_MEDIA_SUBTYPE_mjpg,
+        );
+        let params = [
+            pod(raw, Some(VideoFormat::YUY2), &[(1920, 1080)], &[5]),
+            pod(raw, Some(VideoFormat::YUY2), &[(640, 480)], &[30, 15]),
+            pod(mjpg, None, &[(1920, 1080), (640, 480)], &[30, 15]),
+            pod(mjpg, None, &[(1280, 720)], &[30]),
+        ];
+        let got: Vec<_> = modes(&params, true)
+            .into_iter()
+            .map(|m| (m.width, m.fps, m.layout))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (1920, vec![15, 30], Some(Layout::Mjpeg)),
+                (1280, vec![30], Some(Layout::Mjpeg)),
+                // A tie: raw needs no decode.
+                (640, vec![15, 30], Some(Layout::Yuy2)),
+            ]
+        );
+        // Without an MJPEG decoder: raw only.
+        let got: Vec<_> = modes(&params, false)
+            .into_iter()
+            .map(|m| (m.width, m.fps, m.layout))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (1920, vec![5], Some(Layout::Yuy2)),
+                (640, vec![15, 30], Some(Layout::Yuy2)),
+            ]
+        );
+        // The stream asks for MJPEG without a raw format.
+        let offer = format_pod(Layout::Mjpeg, (1920, 1080), 30).unwrap();
+        let Ok((_, Value::Object(o))) =
+            spa::pod::deserialize::PodDeserializer::deserialize_any_from(&offer)
+        else {
+            panic!("bad pod");
+        };
+        let keys: Vec<u32> = o.properties.iter().map(|p| p.key).collect();
+        assert!(!keys.contains(&FormatProperties::VideoFormat.as_raw()));
+        assert!(o.properties.iter().any(|p| p.value == Value::Id(Id(mjpg))));
+    }
 }
