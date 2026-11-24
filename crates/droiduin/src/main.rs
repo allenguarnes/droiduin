@@ -1,5 +1,17 @@
 //! droiduin: run Android apps natively on Linux/Wayland.
 
+/// `eprintln!` that writes each line with one `write` call. The std macro writes each piece of
+/// its format separately, so a line from another thread or from the JVM (all share fd 2 and
+/// the app log) could land in the middle of it.
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let mut line = format!($($arg)*);
+        line.push('\n');
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
+    }};
+}
+
 mod a11y;
 mod apk_set;
 mod audio;
@@ -24,9 +36,9 @@ mod ndk;
 mod run;
 mod sandbox;
 mod setup;
-mod supervisor;
 mod shortcuts;
 mod signers;
+mod supervisor;
 mod translate;
 mod visibility;
 mod webview;
