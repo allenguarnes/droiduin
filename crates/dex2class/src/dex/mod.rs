@@ -31,6 +31,8 @@ pub mod access {
     pub const INTERFACE: u32 = 0x0200;
     pub const ABSTRACT: u32 = 0x0400;
     pub const ANNOTATION: u32 = 0x2000;
+    /// Methods: a constructor or static initializer.
+    pub const CONSTRUCTOR: u32 = 0x10000;
     /// Methods: `synchronized` in the source but not marked `ACC_SYNCHRONIZED`
     /// (dex marks only native methods that way).
     pub const DECLARED_SYNCHRONIZED: u32 = 0x20000;

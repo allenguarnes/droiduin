@@ -49,8 +49,14 @@ impl Gen<'_, '_> {
             runs.clear();
             let mut open = false;
             for (i, &e) in emitted.iter().enumerate().take(b).skip(a) {
-                if e == Emitted::Nothing {
-                    continue;
+                match e {
+                    Emitted::Nothing => continue,
+                    // The helper call there must not be covered.
+                    Emitted::Outlined => {
+                        open = false;
+                        continue;
+                    }
+                    _ => {}
                 }
                 if !can_throw(&self.insns[i].1) {
                     open = false;

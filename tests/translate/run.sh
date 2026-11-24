@@ -41,6 +41,8 @@
 #   //@runtime <Class>...             framework/src/droiduin/runtime/<Class>.java (pure
 #       JDK stand-ins the translator redirects calls to) are compiled onto the translated
 #       half's class path; without it those calls end in NoClassDefFoundError.
+#   //@repeat <N> ... //@end           the lines between are repeated N times, with `$i`
+#       replaced by 0..N-1: big generated methods stay small in the source.
 # Both halves run with -XX:-ShowCodeDetailsInExceptionMessages, since helpful
 # NPE messages name bytecodes and locals that differ after translation.
 #
@@ -154,6 +156,20 @@ show() {
     done
 }
 
+# expand_repeats: stdin to stdout with each `//@repeat N` ... `//@end` block repeated N
+# times, `$i` replaced by the repetition's index.
+expand_repeats() {
+    awk '
+        /^[ \t]*\/\/@repeat / { n = $2; body = ""; rep = 1; next }
+        rep && /^[ \t]*\/\/@end/ {
+            for (i = 0; i < n; i++) { t = body; gsub(/\$i/, i, t); printf "%s", t }
+            rep = 0; next
+        }
+        rep { body = body $0 "\n"; next }
+        { print }
+    '
+}
+
 # run_case <Name>: prints "STATUS Name [reason]" then optional details.
 run_case() {
     local name=$1 dir=$work/$1 rc rc2 rc_t
@@ -161,6 +177,11 @@ run_case() {
 
     # 1. expected half
     local sources=("$cases_dir/$name.java")
+    if grep -q '^[[:space:]]*//@repeat ' "$cases_dir/$name.java"; then
+        mkdir -p "$dir/src"
+        expand_repeats <"$cases_dir/$name.java" >"$dir/src/$name.java"
+        sources=("$dir/src/$name.java")
+    fi
     [ -d "$cases_dir/$name" ] && mapfile -t -O 1 sources < <(find "$cases_dir/$name" -name '*.java' | sort)
     if ! "$javac" --release 8 -Xlint:-options -encoding UTF-8 -d "$dir/classes" \
         "${sources[@]}" >"$dir/javac.log" 2>&1; then

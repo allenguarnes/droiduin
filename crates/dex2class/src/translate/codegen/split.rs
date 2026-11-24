@@ -28,7 +28,7 @@
 use std::ops::Range;
 
 use super::frames::{FrameBuf, Locals};
-use super::{Body, jt};
+use super::{Body, Scope, jt};
 use crate::Error;
 use crate::class::{self, ClassFile, Code, CodeBuilder, JType, Method as JMethod, VType};
 use crate::dex::{Addr, Insn, Try, access};
@@ -36,6 +36,8 @@ use crate::translate::types::{REF, RefType};
 
 /// What the class writer reports for too long code.
 pub(super) const TOO_LONG: &str = "exceeds 65535 bytes";
+/// What [`emit_parts`] reports when no boundary can start a part.
+pub(super) const UNSPLITTABLE: &str = "cannot be split:";
 
 /// JVM limit on a static method's parameter slots (JVMS §4.3.3).
 const MAX_PARAM_SLOTS: usize = 255;
@@ -113,12 +115,12 @@ impl Touched {
         v[s] = true;
     }
 
-    fn written(&self, slot: usize) -> bool {
+    pub(super) fn written(&self, slot: usize) -> bool {
         self.written.get(slot).copied().unwrap_or(false)
     }
 
     /// Slots read or written.
-    fn any(&self) -> Vec<bool> {
+    pub(super) fn any(&self) -> Vec<bool> {
         let n = self.read.len().max(self.written.len());
         let at = |v: &[bool], k: usize| v.get(k).copied().unwrap_or(false);
         (0..n)
@@ -264,7 +266,7 @@ fn slots(v: &VType) -> u16 {
 }
 
 /// The JVM type of a slot holding `v`.
-fn jtype(v: &VType) -> JType {
+pub(super) fn jtype(v: &VType) -> JType {
     match v {
         VType::Int => JType::Int,
         VType::Float => JType::Float,
@@ -286,7 +288,7 @@ fn box_class(v: &VType) -> Option<(&'static str, &'static str, &'static str)> {
 }
 
 /// Boxes a value of slot type `v` on the stack for the carrier.
-fn boxed(c: &mut CodeBuilder, v: &VType) {
+pub(super) fn boxed(c: &mut CodeBuilder, v: &VType) {
     if let Some((class, _, prim)) = box_class(v) {
         c.invokestatic(class, "valueOf", &format!("({prim})L{class};"));
     }
@@ -297,7 +299,7 @@ fn boxed(c: &mut CodeBuilder, v: &VType) {
 /// verifier accepts any reference for one, and dex does not guarantee the cast would
 /// succeed. A class missing at run time is only ever `null` here, which the cast lets
 /// through without loading it.
-fn unbox(c: &mut CodeBuilder, v: &VType) {
+pub(super) fn unbox(c: &mut CodeBuilder, v: &VType) {
     if let Some((class, method, prim)) = box_class(v) {
         c.checkcast(class);
         c.invokevirtual(class, method, &format!("(){prim}"));
@@ -331,7 +333,7 @@ pub(super) fn emit_parts(
         let Some(m) = boundary(body, layout, buf, &cuttable, a, b) else {
             let at = body.insns[a].0;
             let why = format!(
-                "code {TOO_LONG} and cannot be split: no boundary from {at:#06x} on can start a \
+                "code {TOO_LONG} and {UNSPLITTABLE} no boundary from {at:#06x} on can start a \
                  part (each is spanned by a branch or try block, or holds an uninitialized \
                  object)"
             );
@@ -373,7 +375,7 @@ pub(super) fn emit_parts(
                 let mut t = Touched::default();
                 // Only the record counts: the probe has no call on (its code falls off the
                 // end), and real errors come again from the emission below.
-                let _ = body.emit(cf, buf, false, Some(&probe), &mut None, Some(&mut t));
+                let _ = body.emit(cf, buf, false, Scope::Part(&probe), &mut None, Some(&mut t));
                 Some(t)
             } else {
                 None
@@ -433,7 +435,7 @@ pub(super) fn emit_parts(
                 next: call,
             };
             let mut unused = None;
-            let code = match body.emit(cf, buf, false, Some(&part), &mut unused, None) {
+            let code = match body.emit(cf, buf, false, Scope::Part(&part), &mut unused, None) {
                 Ok(code) => code,
                 Err((_, e)) if e.0.contains(TOO_LONG) => {
                     retry = Some(k);
@@ -526,6 +528,17 @@ fn boundary_frame(
     if matches!(body.insns[i].1, Insn::MoveResult { .. }) {
         return None;
     }
+    frame_locals(body, layout, buf, i)
+}
+
+/// The frame locals (by slot) at instruction `i`, if it is reached and holds no
+/// uninitialized object.
+pub(super) fn frame_locals(
+    body: &Body,
+    layout: &Locals,
+    buf: &mut FrameBuf,
+    i: usize,
+) -> Option<Vec<VType>> {
     let regs = body.types.frame(i)?;
     let uninit = regs.iter().any(|r| {
         r.cats & REF != 0 && matches!(r.ref_type, Some(RefType::Uninit(_) | RefType::UninitThis))

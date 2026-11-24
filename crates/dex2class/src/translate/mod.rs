@@ -158,6 +158,13 @@ impl<'a> Translator<'a> {
             };
             cf.methods.push(method);
         }
+        // Static values assigned at run time need a static initializer to run in.
+        if !cf.methods.iter().any(|m| m.name == "<clinit>")
+            && codegen::has_runtime_statics(dex, def)
+        {
+            let clinit = codegen::statics_clinit(self, def, &mut cf).map_err(in_class)?;
+            cf.methods.push(clinit);
+        }
         for init in self
             .app
             .inits_of(self.app.class_at(self.dex_index, class_idx))

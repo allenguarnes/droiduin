@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 
+use super::outline::StubFrame;
 use super::{Emitted, Gen};
 use crate::class::{Label, VType};
 use crate::desc::internal;
@@ -174,12 +175,26 @@ impl Gen<'_, '_> {
     /// A label of an instruction that emitted nothing is bound at the next one that
     /// did, so a frame needed there is that instruction's (code-free instructions
     /// only drop values or, for `move-exception`, mirror the trampoline's store).
-    pub(super) fn frames(&mut self, emitted: &[Emitted], cond_frames: bool, buf: &mut FrameBuf) {
+    ///
+    /// `also` lists more instructions that need one, and stubs added by
+    /// [`super::outline`] get theirs.
+    pub(super) fn frames(
+        &mut self,
+        emitted: &[Emitted],
+        cond_frames: bool,
+        buf: &mut FrameBuf,
+        also: &[usize],
+    ) {
         use Insn::*;
         let n = self.insns.len();
         let mut need = vec![false; n];
+        for &i in also {
+            if let Some(x) = need.get_mut(i) {
+                *x = true;
+            }
+        }
         for i in 0..n {
-            if emitted[i] == Emitted::Nothing {
+            if matches!(emitted[i], Emitted::Nothing | Emitted::Outlined) {
                 continue;
             }
             let next = i + 1 < n;
@@ -213,7 +228,7 @@ impl Gen<'_, '_> {
         let mut pending = false;
         for i in 0..n {
             pending |= need[i];
-            if pending && emitted[i] != Emitted::Nothing {
+            if pending && !matches!(emitted[i], Emitted::Nothing | Emitted::Outlined) {
                 pending = false;
                 self.frame_at(buf, self.labels[i], i, &[]);
             }
@@ -226,12 +241,33 @@ impl Gen<'_, '_> {
             };
             self.frame_at(buf, t.label, t.handler, &[VType::Object(catch)]);
         }
+        for k in 0..self.stub_frames.len() {
+            let (at, kind) = self.stub_frames[k];
+            let i = match kind {
+                StubFrame::Insn(i) | StubFrame::Bare(i) => i,
+            };
+            if !self.fill_frame(buf, at, i) {
+                continue;
+            }
+            if let (StubFrame::Bare(_), Some(cs)) = (kind, self.helper) {
+                buf.only(&[], cs);
+            }
+            self.c.frame(at, &buf.locals, &[]);
+        }
     }
 
     /// Registers at `at` the locals of instruction `i`'s pre-frame, and `stack`.
     fn frame_at(&mut self, buf: &mut FrameBuf, at: Label, i: usize, stack: &[VType]) {
+        if self.fill_frame(buf, at, i) {
+            self.c.frame(at, &buf.locals, stack);
+        }
+    }
+
+    /// Fills `buf` with the frame locals of instruction `i` (for a frame at `at`), if it
+    /// is reached: only the touched slots and the carrier where code has one.
+    fn fill_frame(&mut self, buf: &mut FrameBuf, at: Label, i: usize) -> bool {
         let Some(regs) = self.types.frame(i) else {
-            return; // Not reached, so not emitted: the writer reports the gap.
+            return false; // Not reached, so not emitted: the writer reports the gap.
         };
         let (dex, types, news) = (self.dex, self.types, &self.news);
         let uninit = |a: Addr| match news.binary_search_by_key(&a, |x| x.0) {
@@ -242,7 +278,7 @@ impl Gen<'_, '_> {
         if let Some((keep, carrier)) = self.carrier {
             buf.only(keep, carrier);
         }
-        self.c.frame(at, &buf.locals, stack);
+        true
     }
 }
 
