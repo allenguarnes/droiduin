@@ -17,7 +17,8 @@ import javax.microedition.khronos.opengles.GL11;
 /**
  * A GLSurfaceView with the default EGL context client version (GLES 1.x), rendering through
  * the renderer's {@link GL10} object: clears to green (#2e7d32), draws a fixed-function
- * orange (#ff9800) triangle from a client vertex array, and reads its center and corner back.
+ * orange (#ff9800) triangle from a client vertex array (placed and colored through ES 1 only
+ * single-precision and fixed-point calls), and reads its center and corner back.
  * Also checks the static {@link GLES10} binding and a GL11 query on the same context.
  */
 public class Gles1Activity extends Activity {
@@ -53,17 +54,22 @@ public class Gles1Activity extends Activity {
             width = w;
             height = h;
             gl.glViewport(0, 0, w, h);
+            // Projection [0, 2] and a translation by 1 cancel out, with the ES 1 only
+            // single-precision and fixed-point calls: if either were dropped, the triangle
+            // would miss the center.
             gl.glMatrixMode(GL10.GL_PROJECTION);
             gl.glLoadIdentity();
+            gl.glOrthof(0f, 2f, 0f, 2f, -1f, 1f);
             gl.glMatrixMode(GL10.GL_MODELVIEW);
             gl.glLoadIdentity();
+            gl.glTranslatex(0x10000, 0x10000, 0);
         }
 
         @Override
         public void onDrawFrame(GL10 gl) {
             gl.glClearColor(0x2e / 255f, 0x7d / 255f, 0x32 / 255f, 1f);
             gl.glClear(GL10.GL_COLOR_BUFFER_BIT);
-            gl.glColor4f(1f, 0x98 / 255f, 0f, 1f);
+            gl.glColor4x(0x10000, 0x98 * 0x10000 / 255, 0, 0x10000);
             gl.glEnableClientState(GL10.GL_VERTEX_ARRAY);
             triangle.position(0);
             gl.glVertexPointer(2, GL10.GL_FLOAT, 0, triangle);

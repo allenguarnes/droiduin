@@ -32,6 +32,10 @@
 //! host libEGL and picks the app's display, [`window`] keeps window surfaces (pacing,
 //! swap interval, pending errors), [`readback`] serves SurfaceTexture consumers.
 //!
+//! GLES 1.x contexts fall back to a desktop OpenGL compatibility-profile context when the
+//! driver has none (Mesa built without GLES 1): see [`create_context`] and
+//! `gl::desktop_es1`, which emulates the ES 1 entry points desktop GL lacks.
+//!
 //! Errors: failures detected here (a released Surface, no libEGL) are reported through a
 //! per-thread pending error that `eglGetError` returns first, as the driver's would be.
 //!
@@ -88,6 +92,12 @@ const PLATFORM_SURFACELESS_MESA: u32 = 0x31DD;
 const PLATFORM_DEVICE_EXT: u32 = 0x313F;
 const TRACK_REFERENCES_KHR: isize = 0x3352;
 const RECORDABLE_ANDROID: i32 = 0x3142;
+const CONTEXT_CLIENT_VERSION: i32 = 0x3098;
+const OPENGL_ES_API: u32 = 0x30A0;
+const OPENGL_API: u32 = 0x30A2;
+const BAD_ALLOC: i32 = 0x3003;
+const BAD_CONFIG: i32 = 0x3005;
+const BAD_MATCH: i32 = 0x3009;
 
 pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     texture::register(env)?;
@@ -497,7 +507,67 @@ extern "system" fn create_context(
         return 0;
     };
     // SAFETY: a NONE-terminated list; the driver validates the handles.
-    j(unsafe { (f.eglCreateContext)(p(dpy), p(config), p(share), attrs.as_ptr()) })
+    let ctx = unsafe { (f.eglCreateContext)(p(dpy), p(config), p(share), attrs.as_ptr()) };
+    if !ctx.is_null() {
+        return j(ctx);
+    }
+    // SAFETY: plain EGL call, before any other resets the error.
+    let error = unsafe { (f.eglGetError)() };
+    if !matches!(error, BAD_ALLOC | BAD_CONFIG | BAD_MATCH) || !wants_es1(f, &attrs) {
+        return fail(error);
+    }
+    match desktop_es1_context(f, p(dpy), p(config), p(share), &attrs) {
+        Some(ctx) => j(ctx),
+        None => fail(error),
+    }
+}
+
+/// Whether `attrs` (for `eglCreateContext`) ask for a GLES 1.x context: the bound API is
+/// GLES and the client version is 1, or unset.
+fn wants_es1(f: &display::Fns, attrs: &[i32]) -> bool {
+    // SAFETY: plain EGL call.
+    let api = unsafe { (f.eglQueryAPI)() };
+    api == OPENGL_ES_API
+        && attrs
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .find(|[k, _]| *k == CONTEXT_CLIENT_VERSION)
+            .is_none_or(|[_, v]| *v == 1)
+}
+
+/// A desktop OpenGL compatibility-profile context standing in for the GLES 1.x one the
+/// driver failed to create (it keeps every other attribute), or `None` if that fails too.
+/// The bound API stays GLES for the app.
+fn desktop_es1_context(
+    f: &display::Fns,
+    dpy: Dpy,
+    config: Handle,
+    share: Handle,
+    attrs: &[i32],
+) -> Option<Handle> {
+    let desktop: Vec<i32> = attrs
+        .chunks(2)
+        .filter(|kv| kv[0] != CONTEXT_CLIENT_VERSION)
+        .flatten()
+        .copied()
+        .collect();
+    // SAFETY: plain EGL calls; a NONE-terminated list.
+    let ctx = unsafe {
+        if (f.eglBindAPI)(OPENGL_API) == 0 {
+            return None;
+        }
+        let ctx = (f.eglCreateContext)(dpy, config, share, desktop.as_ptr());
+        (f.eglBindAPI)(OPENGL_ES_API);
+        ctx
+    };
+    if ctx.is_null() {
+        return None;
+    }
+    static LOGGED: std::sync::Once = std::sync::Once::new();
+    LOGGED.call_once(|| eprintln!("I/droiduin: GLES 1 runs on a desktop OpenGL context"));
+    super::gl::desktop_es1::activate();
+    Some(ctx)
 }
 
 extern "system" fn destroy_context(_: JNIEnv, _: JClass, dpy: jlong, ctx: jlong) -> jboolean {

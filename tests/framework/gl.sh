@@ -12,9 +12,10 @@
 #    probed.
 # 1b. Headless GLES 1.x (-Dgl.es1=1): a GLSurfaceView with the default context version draws
 #    through the renderer's GL10 object (clear, a fixed-function triangle from a client vertex
-#    array, glReadPixels) and checks the static GLES10 binding on the same context. Skipped
-#    when the driver has no GLES 1.x contexts (Arch's Mesa and libglvnd are built without
-#    them: eglCreateContext fails with EGL_BAD_ALLOC).
+#    array, placed and colored through glOrthof/glTranslatex/glColor4x, glReadPixels) and
+#    checks the static GLES10 binding on the same context. Where the driver has no GLES 1.x
+#    contexts (Arch's Mesa and libglvnd are built without them), this runs on the desktop
+#    OpenGL context that stands in for one; skipped only if that fails too.
 # 2. Live, inside a headless cage through tools/wl-inject (420x900, density 1): both surfaces
 #    are subsurfaces below the window, which punches holes for them. cage renders with
 #    pixman (no dmabuf), so Mesa presents the GL surface through its wl_shm software path;
@@ -115,7 +116,7 @@ while ! grep -q '^I/Gl: es1 GL10 calls/s' "$es1"; do
     if [ $i -gt 300 ] || ! kill -0 $pid 2> /dev/null; then
         kill $pid 2> /dev/null || true
         if grep -q 'createContext failed: EGL_BAD_ALLOC$' "$es1"; then
-            es1_result="skip: GLES 1 (the driver has no GLES 1.x contexts)"
+            es1_result="skip: GLES 1 (the driver has no GLES 1.x or desktop OpenGL contexts)"
             echo "$es1_result"
             break
         fi
@@ -132,6 +133,9 @@ skip:*) ;;
         fail "GLES 1 context" "$es1"
     grep -q '^D/Gl: es1 center #ff9800 corner #2e7d32 error 0x0$' "$es1" ||
         fail "GLES 1 pixels" "$es1"
+    if grep -q '^I/droiduin: GLES 1 runs on a desktop OpenGL context$' "$es1"; then
+        es1_result="$es1_result on desktop OpenGL"
+    fi
     ;;
 esac
 
