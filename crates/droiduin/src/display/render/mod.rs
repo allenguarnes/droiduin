@@ -87,6 +87,16 @@ enum Kind {
 
 /// Backends to try, in order, for a `DROIDUIN_RENDERER` value, given whether the compositor
 /// takes GPU buffers. Raster always comes last.
+/// Starts the Vulkan backend's slow, display-independent setup (see `vulkan`) unless
+/// `DROIDUIN_RENDERER` rules Vulkan out. The `droiduin.renderer` setting and the
+/// compositor's dmabuf support are only known later; a backend other than Vulkan discards it.
+pub(super) fn prewarm() {
+    let env = std::env::var("DROIDUIN_RENDERER").ok();
+    if order(env.as_deref(), true).is_ok_and(|kinds| kinds[0] == Kind::Vulkan) {
+        vulkan::prewarm();
+    }
+}
+
 fn order(choice: Option<&str>, gpu_buffers: bool) -> Result<&'static [Kind], ()> {
     match choice {
         None | Some("" | "auto") if gpu_buffers => Ok(&[Kind::Vulkan, Kind::Gl, Kind::Raster]),
@@ -406,6 +416,9 @@ impl Ctx {
             };
             match made {
                 Ok((backend, device)) => {
+                    if kind != Kind::Vulkan {
+                        vulkan::discard();
+                    }
                     eprintln!(
                         "droiduin: renderer {kind:?} on {device} (init {:.1} ms)",
                         start.elapsed().as_secs_f64() * 1e3

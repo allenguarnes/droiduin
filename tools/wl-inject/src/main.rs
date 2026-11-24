@@ -138,11 +138,10 @@ fn run_step(s: &mut Session, step: &Step, log: Option<&Path>) -> Result<(), Stri
             s.button(Button::Left.code(), true);
         }
         Step::Up => s.button(Button::Left.code(), false),
-        Step::Drag { from, to, ms } => {
+        Step::Drag { from, to, ms, hz } => {
             s.motion(from.0, from.1)?;
             s.button(Button::Left.code(), true);
-            // One motion per ~16 ms frame, at least one.
-            let n = (*ms / 16).max(1) as i32;
+            let n = (*ms * *hz / 1000).max(1) as i32;
             for i in 1..=n {
                 s.sleep(Duration::from_millis(*ms / n as u64))?;
                 s.motion(
@@ -151,6 +150,15 @@ fn run_step(s: &mut Session, step: &Step, log: Option<&Path>) -> Result<(), Stri
                 )?;
             }
             s.button(Button::Left.code(), false);
+        }
+        Step::Swipe { x, y, dy, ms, hz } => {
+            s.motion(*x, *y)?;
+            let n = (*ms * *hz / 1000).max(1) as i32;
+            for i in 0..n {
+                s.sleep(Duration::from_millis(*ms / n as u64))?;
+                s.swipe(f64::from(dy * (i + 1) / n - dy * i / n));
+            }
+            s.swipe_end();
         }
         Step::Scroll { x, y, dx, dy } => {
             s.motion(*x, *y)?;

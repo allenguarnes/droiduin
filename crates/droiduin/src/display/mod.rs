@@ -203,6 +203,11 @@ struct NoEvents;
 /// User data for a window's `wp_fractional_scale_v1`.
 struct ScaleOf(WindowId);
 
+/// Starts GPU renderer setup that needs no connection, so it overlaps VM startup.
+pub(crate) fn prewarm() {
+    render::prewarm();
+}
+
 fn io_err(e: impl std::error::Error + Send + Sync + 'static) -> io::Error {
     io::Error::other(e)
 }

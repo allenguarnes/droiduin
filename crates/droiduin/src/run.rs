@@ -250,6 +250,9 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     // Threads only from here: entering the sandbox needs a single-threaded process.
     let settings = live_settings::start(&prefix.root);
+    if !headless {
+        crate::display::prewarm();
+    }
     opts.extend(vm_args.opts);
     let t0 = Instant::now();
     let vm = app_vm(&framework, &class_path, vm_args.lib.as_deref(), opts)?;
