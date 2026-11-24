@@ -28,10 +28,16 @@ import android.graphics.text.MeasuredText;
 import android.graphics.text.PositionedGlyphs;
 import android.graphics.text.TextRunShaper;
 import android.graphics.pdf.PdfDocument;
+import android.graphics.pdf.PdfRenderer;
+import android.graphics.pdf.RenderParams;
 import android.hardware.HardwareBuffer;
 import android.os.Parcel;
+import android.os.ParcelFileDescriptor;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.IntBuffer;
@@ -49,8 +55,8 @@ import javax.imageio.stream.ImageOutputStream;
  * regions, the extra Canvas draws (vertices, bitmap mesh, region, double round rect, positioned
  * text, int[] bitmaps, shader clips), Paint text and fill paths, Bitmap pixels, configs, color
  * spaces and parceling, the 3D Camera, Movie, glyph-level text (TextRunShaper, drawGlyphs,
- * MeasuredText), AnimatedImageDrawable, ImageDecoder EXIF orientation, PdfDocument,
- * ColorStateListDrawable, Gainmap,
+ * MeasuredText), AnimatedImageDrawable, ImageDecoder EXIF orientation, PdfDocument and
+ * PdfRenderer, ColorStateListDrawable, Gainmap,
  * LightingColorFilter and HardwareBuffer's unsupported-device answers.
  */
 public class GraphicsApiTest {
@@ -67,6 +73,7 @@ public class GraphicsApiTest {
         animatedImage();
         exifOrientation();
         pdf();
+        pdfRenderer();
         drawables();
         if (failures > 0) {
             System.out.println(failures + " FAILED");
@@ -602,6 +609,130 @@ public class GraphicsApiTest {
             closed = true;
         }
         check("pdf closed", closed);
+    }
+
+    /** Renders a PdfDocument-written file back: sizes, pixels, transform, clip, state checks. */
+    static void pdfRenderer() throws Exception {
+        PdfDocument doc = new PdfDocument();
+        PdfDocument.Page page = doc.startPage(new PdfDocument.PageInfo.Builder(200, 300, 1).create());
+        Paint p = new Paint();
+        p.setColor(Color.RED);
+        page.getCanvas().drawRect(20, 30, 80, 90, p);
+        p.setColor(Color.BLACK);
+        p.setTextSize(30);
+        page.getCanvas().drawText("Droiduin", 20, 200, p);
+        doc.finishPage(page);
+        page = doc.startPage(new PdfDocument.PageInfo.Builder(400, 100, 2).create());
+        page.getCanvas().drawColor(Color.BLUE);
+        doc.finishPage(page);
+        File file = new File("target/graphicstest/renderer.pdf");
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            doc.writeTo(out);
+        }
+        doc.close();
+
+        PdfRenderer r = new PdfRenderer(
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY));
+        check("pdf renderer count " + r.getPageCount(), r.getPageCount() == 2);
+        check("pdf renderer print scaling", r.shouldScaleForPrinting());
+        PdfRenderer.Page p0 = r.openPage(0);
+        check("pdf page size " + p0.getWidth() + "x" + p0.getHeight(),
+                p0.getWidth() == 200 && p0.getHeight() == 300 && p0.getIndex() == 0);
+        check("pdf one page open", throwsIse(() -> r.openPage(1)));
+
+        // No clip, no transform: the page fills the bitmap, drawn over its pixels.
+        Bitmap b = Bitmap.createBitmap(200, 300, Bitmap.Config.ARGB_8888);
+        b.eraseColor(Color.WHITE);
+        p0.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+        check("pdf rect " + Integer.toHexString(b.getPixel(50, 60)), b.getPixel(50, 60) == Color.RED
+                && b.getPixel(15, 60) == Color.WHITE && b.getPixel(85, 60) == Color.WHITE
+                && b.getPixel(50, 95) == Color.WHITE);
+        int ink = 0;
+        for (int y = 175; y < 205; y++) {
+            for (int x = 20; x < 180; x++) {
+                ink += b.getPixel(x, y) != Color.WHITE ? 1 : 0;
+            }
+        }
+        check("pdf text ink " + ink, ink > 300 && b.getPixel(100, 250) == Color.WHITE);
+
+        // A transform scales the page 2x into a larger bitmap.
+        Bitmap big = Bitmap.createBitmap(400, 600, Bitmap.Config.ARGB_8888);
+        Matrix m = new Matrix();
+        m.setScale(2, 2);
+        p0.render(big, null, m, PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
+        check("pdf transform", big.getPixel(150, 170) == Color.RED
+                && big.getPixel(30, 50) == Color.TRANSPARENT
+                && big.getPixel(165, 185) == Color.TRANSPARENT);
+
+        // A clip without a transform stretches the page into the clip only.
+        Bitmap clipped = Bitmap.createBitmap(200, 300, Bitmap.Config.ARGB_8888);
+        clipped.eraseColor(Color.GREEN);
+        p0.render(clipped, new Rect(100, 0, 200, 300), null,
+                PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+        check("pdf clip", clipped.getPixel(125, 60) == Color.RED
+                && clipped.getPixel(50, 60) == Color.GREEN
+                && clipped.getPixel(105, 60) == Color.GREEN);
+        check("pdf bad clip", throwsIae(() -> p0.render(b, new Rect(0, 0, 201, 10), null,
+                PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)));
+        check("pdf bad config", throwsIae(() -> p0.render(
+                Bitmap.createBitmap(10, 10, Bitmap.Config.RGB_565), null, null,
+                PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)));
+
+        // Release-build render time for a typical screen-sized page (1080 px wide).
+        Bitmap screen = Bitmap.createBitmap(1080, 1620, Bitmap.Config.ARGB_8888);
+        Matrix fit = new Matrix();
+        fit.setScale(5.4f, 5.4f);
+        int runs = 20;
+        long t0 = System.nanoTime();
+        for (int i = 0; i < runs; i++) {
+            p0.render(screen, null, fit, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+        }
+        System.out.printf("pdf render 1080x1620: %.2f ms/page%n",
+                (System.nanoTime() - t0) / 1e6 / runs);
+
+        p0.close();
+        check("pdf page closed", throwsIse(() -> p0.render(b, null, null,
+                PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)) && throwsIse(p0::close));
+        PdfRenderer.Page p1 = r.openPage(1);
+        Bitmap wide = Bitmap.createBitmap(400, 100, Bitmap.Config.ARGB_8888);
+        p1.render(wide, null, null, new RenderParams.Builder(RenderParams.RENDER_MODE_FOR_DISPLAY)
+                .setRenderFlags(RenderParams.FLAG_RENDER_TEXT_ANNOTATIONS).build());
+        check("pdf page 2", p1.getWidth() == 400 && p1.getHeight() == 100
+                && wide.getPixel(390, 90) == Color.BLUE);
+        check("pdf close with page open", throwsIse(r::close));
+        p1.close();
+        r.close();
+        check("pdf renderer closed", throwsIse(r::getPageCount) && throwsIse(() -> r.openPage(0)));
+
+        File junk = new File("target/graphicstest/junk.pdf");
+        try (FileOutputStream out = new FileOutputStream(junk)) {
+            out.write("not a pdf".getBytes("US-ASCII"));
+        }
+        boolean ioe = false;
+        try {
+            new PdfRenderer(ParcelFileDescriptor.open(junk, ParcelFileDescriptor.MODE_READ_ONLY));
+        } catch (IOException e) {
+            ioe = true;
+        }
+        check("pdf junk", ioe);
+    }
+
+    static boolean throwsIse(Runnable r) {
+        try {
+            r.run();
+        } catch (IllegalStateException e) {
+            return true;
+        }
+        return false;
+    }
+
+    static boolean throwsIae(Runnable r) {
+        try {
+            r.run();
+        } catch (IllegalArgumentException e) {
+            return true;
+        }
+        return false;
     }
 
     static void drawables() {
