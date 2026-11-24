@@ -1,5 +1,7 @@
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.BitmapRegionDecoder;
 import android.graphics.BlurMaskFilter;
 import android.graphics.Camera;
 import android.graphics.Canvas;
@@ -7,6 +9,7 @@ import android.graphics.Color;
 import android.graphics.ColorSpace;
 import android.graphics.Gainmap;
 import android.graphics.ImageDecoder;
+import android.graphics.ImageFormat;
 import android.graphics.LightingColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
@@ -19,6 +22,7 @@ import android.graphics.RectF;
 import android.graphics.Region;
 import android.graphics.RegionIterator;
 import android.graphics.Shader;
+import android.graphics.YuvImage;
 import android.graphics.drawable.AnimatedImageDrawable;
 import android.graphics.drawable.Animatable2;
 import android.graphics.drawable.ColorStateListDrawable;
@@ -56,7 +60,8 @@ import javax.imageio.stream.ImageOutputStream;
  * text, int[] bitmaps, shader clips), Paint text and fill paths, Bitmap pixels, configs, color
  * spaces and parceling, the 3D Camera, Movie, glyph-level text (TextRunShaper, drawGlyphs,
  * MeasuredText), AnimatedImageDrawable, ImageDecoder EXIF orientation, PdfDocument and
- * PdfRenderer, ColorStateListDrawable, Gainmap,
+ * PdfRenderer, BitmapRegionDecoder regions and samples, YuvImage NV21 to JPEG,
+ * ColorStateListDrawable, Gainmap,
  * LightingColorFilter and HardwareBuffer's unsupported-device answers.
  */
 public class GraphicsApiTest {
@@ -74,6 +79,8 @@ public class GraphicsApiTest {
         exifOrientation();
         pdf();
         pdfRenderer();
+        regionDecoder();
+        yuvImage();
         drawables();
         if (failures > 0) {
             System.out.println(failures + " FAILED");
@@ -776,6 +783,80 @@ public class GraphicsApiTest {
             }
         }
         return true;
+    }
+
+    /** A PNG of four 8x8 quadrants (red, green / blue, white), cut by BitmapRegionDecoder. */
+    static void regionDecoder() throws Exception {
+        Bitmap src = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(src);
+        Paint p = new Paint();
+        int[] colors = {Color.RED, Color.GREEN, Color.BLUE, Color.WHITE};
+        for (int i = 0; i < 4; i++) {
+            p.setColor(colors[i]);
+            c.drawRect((i % 2) * 8, (i / 2) * 8, (i % 2) * 8 + 8, (i / 2) * 8 + 8, p);
+        }
+        java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+        src.compress(Bitmap.CompressFormat.PNG, 100, png);
+        BitmapRegionDecoder d = BitmapRegionDecoder.newInstance(
+                new java.io.ByteArrayInputStream(png.toByteArray()));
+        check("region size", d.getWidth() == 16 && d.getHeight() == 16);
+        Bitmap green = d.decodeRegion(new Rect(8, 0, 16, 8), null);
+        check("region green " + Integer.toHexString(green.getPixel(4, 4)),
+                green.getWidth() == 8 && green.getPixel(4, 4) == Color.GREEN);
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inSampleSize = 2;
+        Bitmap half = d.decodeRegion(new Rect(0, 8, 16, 16), o);
+        check("region sampled " + half.getWidth() + "x" + half.getHeight(),
+                half.getWidth() == 8 && half.getHeight() == 4
+                        && half.getPixel(1, 2) == Color.BLUE && half.getPixel(6, 2) == Color.WHITE
+                        && o.outWidth == 8);
+        Bitmap past = d.decodeRegion(new Rect(12, 12, 20, 20), null);
+        check("region past the edge", past.getWidth() == 8 && past.getPixel(1, 1) == Color.WHITE
+                && Color.alpha(past.getPixel(6, 6)) == 0);
+        String outside;
+        try {
+            d.decodeRegion(new Rect(16, 0, 20, 4), null);
+            outside = "none";
+        } catch (IllegalArgumentException e) {
+            outside = "IllegalArgument";
+        }
+        d.recycle();
+        String recycled;
+        try {
+            d.getWidth();
+            recycled = "none";
+        } catch (IllegalStateException e) {
+            recycled = "IllegalState";
+        }
+        check("region errors " + outside + "," + recycled, outside.equals("IllegalArgument")
+                && recycled.equals("IllegalState") && d.isRecycled());
+        String notImage;
+        try {
+            BitmapRegionDecoder.newInstance(new byte[] {1, 2, 3, 4}, 0, 4);
+            notImage = "none";
+        } catch (java.io.IOException e) {
+            notImage = "IOException";
+        }
+        check("region of non-image " + notImage, notImage.equals("IOException"));
+    }
+
+    /** A 4x4 NV21 frame, left half black and right half white, compressed to a JPEG. */
+    static void yuvImage() throws Exception {
+        byte[] nv21 = new byte[4 * 4 * 3 / 2];
+        for (int y = 0; y < 4; y++) {
+            for (int x = 0; x < 4; x++) {
+                nv21[y * 4 + x] = (byte) (x < 2 ? 0 : 255);
+            }
+        }
+        java.util.Arrays.fill(nv21, 16, nv21.length, (byte) 128);
+        YuvImage yuv = new YuvImage(nv21, ImageFormat.NV21, 4, 4, null);
+        check("yuv strides", java.util.Arrays.equals(yuv.getStrides(), new int[] {4, 4}));
+        java.io.ByteArrayOutputStream jpeg = new java.io.ByteArrayOutputStream();
+        check("yuv compress", yuv.compressToJpeg(new Rect(0, 0, 4, 4), 95, jpeg));
+        Bitmap b = BitmapFactory.decodeByteArray(jpeg.toByteArray(), 0, jpeg.size());
+        check("yuv jpeg " + (b == null ? null : Integer.toHexString(b.getPixel(0, 1)) + ","
+                + Integer.toHexString(b.getPixel(3, 1))), b != null && b.getWidth() == 4
+                && Color.red(b.getPixel(0, 1)) < 40 && Color.red(b.getPixel(3, 1)) > 215);
     }
 
     static void check(String what, boolean ok) {

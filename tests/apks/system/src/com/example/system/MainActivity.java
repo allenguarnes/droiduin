@@ -196,7 +196,7 @@ public class MainActivity extends Activity {
         contexts();
         intentUris();
         try {
-            Keys.log();
+            Keys.log(this);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }

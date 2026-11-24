@@ -111,7 +111,18 @@ if ! echo "$log" | grep -qxF "$vsync"; then
     echo "$log" >&2
     exit 1
 fi
-got=$(echo "$log" | grep '^D/System: ' | grep -vxF -e "$visible" -e "$complete" -e "$vsync" || true)
+# Speech recognition errors and frame commit callbacks are posted: no fixed point either.
+for async in 'D/System: longTail speech available=false error=5' \
+        'D/System: longTail frameCommit ran unregistered=true'; do
+    if ! echo "$log" | grep -qxF "$async"; then
+        echo "FAIL: missing posted line: $async" >&2
+        echo "$log" >&2
+        exit 1
+    fi
+done
+got=$(echo "$log" | grep '^D/System: ' | grep -vxF -e "$visible" -e "$complete" -e "$vsync" \
+    -e 'D/System: longTail speech available=false error=5' \
+    -e 'D/System: longTail frameCommit ran unregistered=true' || true)
 want='D/System: process com.example.system com.example.system pid=true tid=true isolated=false app=true
 D/System: transition running=false
 D/System: small shadow=2.0,1.0,3.0,ff112233 single=true hint=true cells=0 sms=false playback=0 localeMin=false bounds=true replace=^2 and y ^1 broadcastOptions=ns:k
@@ -192,6 +203,7 @@ D/System: contexts tag=probe,probe,probe own=null pkg=com.example.system device=
 D/System: intentUris plain=https://x.org/p?q=1#Intent;action=com.example.GO;category=com.example.CAT;launchFlags=0x10000001;component=com.example.system/.X;S.s=a%20b%3Bc;i.n=7;B.t=true;end scheme=intent://x.org/p?q=1#Intent;scheme=https;action=com.example.GO;category=com.example.CAT;launchFlags=0x10000001;component=com.example.system/.X;S.s=a%20b%3Bc;i.n=7;B.t=true;end back=com.example.GO,https://x.org/p?q=1,[com.example.CAT],10000000,com.example.system.X,a b;c,7,true,true unsafe=10000001 app=com.example.app,https://x.org/path,android.intent.action.VIEW,v,android-app://com.example.app/https/x.org/path#Intent;S.k=v;end old=com.example.OLD,content://c/1,2,v,3 web=android.intent.action.VIEW,https://x.org/ bad=uri end not found selector=[android.intent.category.APP_MUSIC] mime=text/html,http://x.org chooser=content://c/2,1 filter=true icon=com.example.system,android:drawable/ic_menu_add fds=false
 D/System: keystore init=IllegalArgument subject=CN=fake serial=1 rsa=pin aes=AES,note,iv12 auth=InvalidAlgorithmParameter store=Unsupported aliases=[aes] deleted=true
 D/System: caStore some=true named=true back=true set=Unsupported
+D/System: keystore legacy type=EC subject=CN=legacy serial=7 verify=true
 D/System: mediaScanner notConnected=IllegalState finished=true connected=true,false connected main=false scanned /sdcard/a.png,null static /sdcard/b.mp3,null
 D/System: androidPaths external=true storage=sdcard primary=true data=true
 D/System: osServices accounts service=true userData=null added=false removed=false visibility=3 token=AuthenticatorException:bind failure callback=true features=null,null choose=android/.accounts.ChooseTypeAndAccountActivity

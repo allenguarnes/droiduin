@@ -25,7 +25,8 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Scan-ranked members apps call that need the runtime: reliable descriptor pairs and socket
- * descriptors, GNSS answers without a receiver, standard notification views, vsync callbacks.
+ * descriptors, GNSS answers without a receiver, standard notification views, vsync callbacks,
+ * speech recognition without a recognition service (ERROR_CLIENT), frame commit callbacks.
  */
 final class LongTail {
     private LongTail() {
@@ -36,6 +37,44 @@ final class LongTail {
         gnss(context);
         notificationViews(context);
         vsync();
+        speech(context);
+        frameCommit(context);
+    }
+
+    private static void speech(Context context) {
+        android.speech.SpeechRecognizer r =
+                android.speech.SpeechRecognizer.createSpeechRecognizer(context);
+        r.setRecognitionListener(new android.speech.RecognitionListener() {
+            @Override public void onReadyForSpeech(android.os.Bundle b) {}
+            @Override public void onBeginningOfSpeech() {}
+            @Override public void onRmsChanged(float v) {}
+            @Override public void onBufferReceived(byte[] b) {}
+            @Override public void onEndOfSpeech() {}
+            @Override public void onResults(android.os.Bundle b) {}
+            @Override public void onPartialResults(android.os.Bundle b) {}
+            @Override public void onEvent(int t, android.os.Bundle b) {}
+
+            @Override
+            public void onError(int error) {
+                Log.d(MainActivity.TAG, "longTail speech available="
+                        + android.speech.SpeechRecognizer.isRecognitionAvailable(context)
+                        + " error=" + error);
+                r.destroy();
+            }
+        });
+        r.startListening(new android.content.Intent(
+                android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH));
+    }
+
+    /** A frame commit callback runs once, after the next frame; an unregistered one never. */
+    private static void frameCommit(Context context) {
+        android.view.ViewTreeObserver o =
+                ((android.app.Activity) context).getWindow().getDecorView().getViewTreeObserver();
+        Runnable removed = () -> Log.d(MainActivity.TAG, "longTail frameCommit removed ran");
+        o.registerFrameCommitCallback(removed);
+        boolean unregistered = o.unregisterFrameCommitCallback(removed);
+        o.registerFrameCommitCallback(() -> Log.d(MainActivity.TAG,
+                "longTail frameCommit ran unregistered=" + unregistered));
     }
 
     private static String error(ParcelFileDescriptor pfd) {
