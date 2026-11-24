@@ -56,7 +56,8 @@ public class MainActivity extends Activity {
         try {
             providers();
             files();
-        } catch (IOException e) {
+            assets();
+        } catch (Exception e) {
             throw new RuntimeException(e);
         }
         packages();
@@ -178,6 +179,55 @@ public class MainActivity extends Activity {
         Log.d(TAG, "streams file=" + viaFile + " res=" + viaRes + " fd=" + viaFd
                 + " provider=" + viaStream + " type=" + cr.getType(shared)
                 + " unknown=" + missing);
+    }
+
+    /**
+     * Asset descriptors (provider files as typed opens, raw resources) and a batch of
+     * operations on the Data provider, the second insert naming the first's row.
+     */
+    private void assets() throws Exception {
+        ContentResolver cr = getContentResolver();
+        Uri shared = Uri.parse("content://com.example.components.files/note.txt");
+        String asset;
+        try (android.content.res.AssetFileDescriptor afd = cr.openAssetFileDescriptor(shared, "r")) {
+            asset = readLine(afd.createInputStream()) + "," + afd.getLength();
+        }
+        String image;
+        try {
+            cr.openTypedAssetFileDescriptor(shared, "image/*", null);
+            image = "opened";
+        } catch (FileNotFoundException e) {
+            image = "FileNotFound";
+        }
+        long raw;
+        try (android.content.res.AssetFileDescriptor afd = cr.openAssetFileDescriptor(
+                Uri.parse("android.resource://" + getPackageName() + "/raw/hello"), "r")) {
+            raw = afd.getLength();
+        }
+        Uri names = Uri.parse(DATA);
+        java.util.ArrayList<android.content.ContentProviderOperation> ops =
+                new java.util.ArrayList<>();
+        ops.add(android.content.ContentProviderOperation.newInsert(names)
+                .withValue("name", "cy").build());
+        ops.add(android.content.ContentProviderOperation.newInsert(names)
+                .withValueBackReference("name", 0).build());
+        android.content.ContentProviderResult[] results =
+                cr.applyBatch("com.example.components.data", ops);
+        String unknown;
+        try {
+            cr.applyBatch("nobody", ops);
+            unknown = "applied";
+        } catch (IllegalArgumentException e) {
+            unknown = "IllegalArgument";
+        }
+        String last;
+        try (Cursor c = cr.query(names, null, null, null, null)) {
+            c.moveToLast();
+            last = c.getString(1);
+        }
+        Log.d(TAG, "assets typed=" + asset + " image=" + image + " raw=" + (raw > 0)
+                + " batch=" + results[0].uri.getLastPathSegment() + ","
+                + results[1].uri.getLastPathSegment() + " backRef=" + last + " unknown=" + unknown);
     }
 
     private static String readLine(InputStream in) throws IOException {

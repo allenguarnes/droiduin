@@ -11,7 +11,7 @@
 # recreate, removed), the Window.Callback panel defaults, default key modes and key shortcut dispatch (menu shortcuts), transition overrides and the requested
 # orientation (from the manifest, then stored), window modes (never multi-window), app start
 # records (none), a notification's bubble metadata (stored), fragment lifecycle callbacks,
-# fragments in a container (add, replace, remove), a fragment options menu, activity options, an action mode asked of
+# fragments in a container (add, replace, remove), a fragment options menu, a DialogFragment (its dialog shown while started, dismissed with the fragment) and a target fragment, activity options, an action mode asked of
 # the window callback, the desktop no-ops (lock screen, backup, legacy media buttons) and
 # answers (no picture-in-picture, bubbles or voice interaction; immersive mode, per-Activity
 # preferences, splash screen, state dump, trackball), and Second started through an
@@ -212,6 +212,7 @@ fragments container view:a+parent destroyView:a view:b+parent destroyView:b adde
 fragments menu shown=true item=true selected=true picked=true hidden=true
 members options=1,1,2 display=0 actionMode=null,1 restore=-1
 desktop pip=false,3 bubble=false voice=null,false,false,false immersive=false,true prefs=1 splash=true dump=true,true trackball=false
+fragments dialog shown=true,true,true dismissed=false,null,false user=false target=true,7
 onPause
 onStop
 onRestart

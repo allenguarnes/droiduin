@@ -4,14 +4,38 @@ package android.app;
  * A framework (deprecated) Fragment, managed by {@link FragmentManagerImpl}: it gets
  * attach/create/start/resume callbacks and the reverse as its Activity moves. One added to a
  * container gets a view ({@link #onCreateView}) put into the container before
- * {@link #onActivityCreated}, and removed after {@link #onDestroyView}. Menus, transitions,
- * child managers and state saving are not implemented.
+ * {@link #onActivityCreated}, and removed after {@link #onDestroyView}; one without a
+ * container gets an unattached view. Menus, transitions, child managers and state saving are
+ * not implemented.
  */
 @Deprecated public class Fragment implements android.content.ComponentCallbacks2, android.view.View.OnCreateContextMenuListener {
     @Deprecated public Fragment() {
     }
     @Deprecated public void dump(String p0, java.io.FileDescriptor p1, java.io.PrintWriter p2, String[] p3) {
-        throw new droiduin.NotImplemented("android.app.Fragment#dump(java.lang.String,java.io.FileDescriptor,java.io.PrintWriter,java.lang.String[])");
+        p2.print(p0);
+        p2.print("mFragmentId=#");
+        p2.print(Integer.toHexString(mContainerId));
+        p2.print(" mTag=");
+        p2.println(mTag);
+        p2.print(p0);
+        p2.print("mState=");
+        p2.print(mState);
+        p2.print(" mRemoving=");
+        p2.print(mRemoving);
+        p2.print(" mUserVisibleHint=");
+        p2.println(mUserVisibleHint);
+        if (mTarget != null) {
+            p2.print(p0);
+            p2.print("mTarget=");
+            p2.print(mTarget);
+            p2.print(" mTargetRequestCode=");
+            p2.println(mTargetRequestCode);
+        }
+        if (mView != null) {
+            p2.print(p0);
+            p2.print("mView=");
+            p2.println(mView);
+        }
     }
     @Deprecated public final boolean equals(Object p0) {
         return super.equals(p0);
@@ -93,16 +117,16 @@ package android.app;
         return mTag;
     }
     @Deprecated public final android.app.Fragment getTargetFragment() {
-        throw new droiduin.NotImplemented("android.app.Fragment#getTargetFragment()");
+        return mTarget;
     }
     @Deprecated public final int getTargetRequestCode() {
-        throw new droiduin.NotImplemented("android.app.Fragment#getTargetRequestCode()");
+        return mTargetRequestCode;
     }
     @Deprecated public final CharSequence getText(int p0) {
         return getResources().getText(p0);
     }
     @Deprecated public boolean getUserVisibleHint() {
-        throw new droiduin.NotImplemented("android.app.Fragment#getUserVisibleHint()");
+        return mUserVisibleHint;
     }
     @Deprecated public android.view.View getView() {
         return mView;
@@ -366,10 +390,23 @@ package android.app;
         throw new droiduin.NotImplemented("android.app.Fragment#setSharedElementReturnTransition(android.transition.Transition)");
     }
     @Deprecated public void setTargetFragment(android.app.Fragment p0, int p1) {
-        throw new droiduin.NotImplemented("android.app.Fragment#setTargetFragment(android.app.Fragment,int)");
+        FragmentManager mine = getFragmentManager();
+        FragmentManager theirs = p0 != null ? p0.getFragmentManager() : null;
+        if (mine != null && theirs != null && mine != theirs) {
+            throw new IllegalArgumentException("Fragment " + p0
+                    + " must share the same FragmentManager to be set as a target fragment");
+        }
+        for (Fragment check = p0; check != null; check = check.mTarget) {
+            if (check == this) {
+                throw new IllegalArgumentException("Setting " + p0 + " as the target of " + this
+                        + " would create a target cycle");
+            }
+        }
+        mTarget = p0;
+        mTargetRequestCode = p1;
     }
     @Deprecated public void setUserVisibleHint(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Fragment#setUserVisibleHint(boolean)");
+        mUserVisibleHint = p0;
     }
     @Deprecated public boolean shouldShowRequestPermissionRationale(String p0) {
         throw new droiduin.NotImplemented("android.app.Fragment#shouldShowRequestPermissionRationale(java.lang.String)");
@@ -408,6 +445,9 @@ package android.app;
     private android.view.ViewGroup mContainer;
     private android.view.LayoutInflater mLayoutInflater;
     private boolean mRemoving;
+    private Fragment mTarget;
+    private int mTargetRequestCode;
+    private boolean mUserVisibleHint = true;
 
     void attachTo(Activity activity, FragmentManager manager, String tag, int containerId) {
         mActivity = activity;
@@ -423,22 +463,26 @@ package android.app;
     }
 
     /**
-     * A fragment in a container: its view from {@link #onCreateView}, added to the container
-     * (AOSP: on the way to ACTIVITY_CREATED, so the Activity's content view exists).
+     * The fragment's view from {@link #onCreateView}, added to its container if it has one
+     * (AOSP: on the way to ACTIVITY_CREATED, so the Activity's content view exists). A
+     * fragment without a container gets its view too and keeps it unattached, as a
+     * DialogFragment's dialog content.
      */
     private void createView() {
-        if (mContainerId == 0) {
-            return;
-        }
-        final android.view.ViewGroup container = mActivity.findViewById(mContainerId);
-        if (container == null) {
-            throw new IllegalArgumentException("No view found for id 0x"
-                    + Integer.toHexString(mContainerId) + " for fragment " + this);
+        android.view.ViewGroup container = null;
+        if (mContainerId != 0) {
+            container = mActivity.findViewById(mContainerId);
+            if (container == null) {
+                throw new IllegalArgumentException("No view found for id 0x"
+                        + Integer.toHexString(mContainerId) + " for fragment " + this);
+            }
         }
         mContainer = container;
         mView = onCreateView(getLayoutInflater(), container, null);
         if (mView != null) {
-            container.addView(mView);
+            if (container != null) {
+                container.addView(mView);
+            }
             onViewCreated(mView, null);
             ((FragmentManagerImpl) mFragmentManager).dispatchLifecycle(this,
                     FragmentManagerImpl.Event.VIEW_CREATED);
@@ -447,13 +491,10 @@ package android.app;
 
     /** Takes the view down: {@link #onDestroyView}, then out of its container. */
     private void destroyView() {
-        if (mContainer == null) {
-            return;
-        }
         call("onDestroyView()", this::onDestroyView);
         ((FragmentManagerImpl) mFragmentManager).dispatchLifecycle(this,
                 FragmentManagerImpl.Event.VIEW_DESTROYED);
-        if (mView != null) {
+        if (mView != null && mContainer != null) {
             mContainer.removeView(mView);
         }
         mView = null;

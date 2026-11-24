@@ -7,10 +7,19 @@ package android.app;
  * subject to {@code FLAG_NO_CREATE}, {@code FLAG_CANCEL_CURRENT} and
  * {@code FLAG_UPDATE_CURRENT}. Sending starts the activities or service, or sends the
  * broadcast, through the app's context. A fill-in intent goes through
- * {@link android.content.Intent#fillIn} with this PendingIntent's flags, as on Android.
+ * {@link android.content.Intent#fillIn} with this PendingIntent's flags, as on Android. A
+ * {@link android.os.Parcel} carries the same instance (parcels stay in the process).
  */
 public final class PendingIntent implements android.os.Parcelable {
-    public static final android.os.Parcelable.Creator<android.app.PendingIntent> CREATOR = null;
+    public static final android.os.Parcelable.Creator<android.app.PendingIntent> CREATOR =
+            new android.os.Parcelable.Creator<PendingIntent>() {
+                public PendingIntent createFromParcel(android.os.Parcel in) {
+                    return readPendingIntentOrNullFromParcel(in);
+                }
+                public PendingIntent[] newArray(int size) {
+                    return new PendingIntent[size];
+                }
+            };
     public static final int FLAG_ALLOW_UNSAFE_IMPLICIT_INTENT = 16777216;
     public static final int FLAG_CANCEL_CURRENT = 268435456;
     public static final int FLAG_IMMUTABLE = 67108864;
@@ -87,7 +96,8 @@ public final class PendingIntent implements android.os.Parcelable {
         return mKind == KIND_SERVICE;
     }
     public static android.app.PendingIntent readPendingIntentOrNullFromParcel(android.os.Parcel p0) {
-        throw new droiduin.NotImplemented("android.app.PendingIntent#readPendingIntentOrNullFromParcel(android.os.Parcel)");
+        android.os.IBinder b = p0.readStrongBinder();
+        return b instanceof Token ? ((Token) b).mIntent : null;
     }
     public void send() throws android.app.PendingIntent.CanceledException {
         send(null, 0, null, null, null, null, null);
@@ -189,10 +199,10 @@ public final class PendingIntent implements android.os.Parcelable {
         }
     }
     public static void writePendingIntentOrNullToParcel(android.app.PendingIntent p0, android.os.Parcel p1) {
-        throw new droiduin.NotImplemented("android.app.PendingIntent#writePendingIntentOrNullToParcel(android.app.PendingIntent,android.os.Parcel)");
+        p1.writeStrongBinder(p0 != null ? p0.mToken : null);
     }
     public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.app.PendingIntent#writeToParcel(android.os.Parcel,int)");
+        p0.writeStrongBinder(mToken);
     }
     public static class CanceledException extends android.util.AndroidException {
         public CanceledException() {
@@ -265,5 +275,16 @@ public final class PendingIntent implements android.os.Parcelable {
     @Override
     public String toString() {
         return "PendingIntent{" + mKind + " " + mIntents[mIntents.length - 1] + "}";
+    }
+
+    /** What a parcel carries for this PendingIntent, as AOSP's IIntentSender binder. */
+    private final Token mToken = new Token(this);
+
+    private static final class Token extends android.os.Binder {
+        final PendingIntent mIntent;
+
+        Token(PendingIntent intent) {
+            mIntent = intent;
+        }
     }
 }

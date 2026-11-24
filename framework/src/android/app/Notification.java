@@ -720,7 +720,7 @@ public class Notification implements android.os.Parcelable {
     }
     public static class Builder {
         private final android.content.Context mContext;
-        private final Notification mN = new Notification();
+        private Notification mN = new Notification();
         private android.os.Bundle mUserExtras = new android.os.Bundle();
         private final java.util.ArrayList<Action> mActions = new java.util.ArrayList<>();
         private final java.util.ArrayList<Person> mPersons = new java.util.ArrayList<>();
@@ -805,7 +805,18 @@ public class Notification implements android.os.Parcelable {
             return mStyle;
         }
         public static android.app.Notification.Builder recoverBuilder(android.content.Context p0, android.app.Notification p1) {
-            throw new droiduin.NotImplemented("android.app.Notification.Builder#recoverBuilder(android.content.Context,android.app.Notification)");
+            // AOSP's adopting constructor, without restoring the Style object: its extras (template
+            // included) stay in the notification's extras, so a rebuilt notification keeps them.
+            Builder b = new Builder(p0, p1.getChannelId());
+            b.mN = p1.clone();
+            if (p1.actions != null) {
+                java.util.Collections.addAll(b.mActions, p1.actions);
+            }
+            java.util.ArrayList<Person> people = p1.extras.getParcelableArrayList(EXTRA_PEOPLE_LIST, Person.class);
+            if (people != null) {
+                b.mPersons.addAll(people);
+            }
+            return b;
         }
         public android.app.Notification.Builder setActions(android.app.Notification.Action... p0) {
             mActions.clear();
@@ -1467,105 +1478,145 @@ public class Notification implements android.os.Parcelable {
             }
         }
     }
+    /**
+     * A progress bar with segments and points (data only: desktop notification servers show
+     * no custom progress). AOSP's maximum is the segments' total length, else 100.
+     */
     public static class ProgressStyle extends android.app.Notification.Style {
+        private final java.util.ArrayList<Point> mPoints = new java.util.ArrayList<>();
+        private final java.util.ArrayList<Segment> mSegments = new java.util.ArrayList<>();
+        private int mProgress;
+        private boolean mIndeterminate;
+        private boolean mStyledByProgress = true;
+        private android.graphics.drawable.Icon mStartIcon;
+        private android.graphics.drawable.Icon mEndIcon;
+        private android.graphics.drawable.Icon mTrackerIcon;
         public ProgressStyle() {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#<init>()");
         }
         public android.app.Notification.ProgressStyle addProgressPoint(android.app.Notification.ProgressStyle.Point p0) {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#addProgressPoint(android.app.Notification.ProgressStyle.Point)");
+            mPoints.add(p0);
+            return this;
         }
         public android.app.Notification.ProgressStyle addProgressSegment(android.app.Notification.ProgressStyle.Segment p0) {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#addProgressSegment(android.app.Notification.ProgressStyle.Segment)");
+            mSegments.add(p0);
+            return this;
         }
         public int getProgress() {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#getProgress()");
+            return mProgress;
         }
         public android.graphics.drawable.Icon getProgressEndIcon() {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#getProgressEndIcon()");
+            return mEndIcon;
         }
         public int getProgressMax() {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#getProgressMax()");
+            if (mSegments.isEmpty()) {
+                return 100;
+            }
+            int max = 0;
+            for (Segment segment : mSegments) {
+                max += segment.mLength;
+            }
+            return max;
         }
         public java.util.List<android.app.Notification.ProgressStyle.Point> getProgressPoints() {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#getProgressPoints()");
+            return mPoints;
         }
         public java.util.List<android.app.Notification.ProgressStyle.Segment> getProgressSegments() {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#getProgressSegments()");
+            return mSegments;
         }
         public android.graphics.drawable.Icon getProgressStartIcon() {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#getProgressStartIcon()");
+            return mStartIcon;
         }
         public android.graphics.drawable.Icon getProgressTrackerIcon() {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#getProgressTrackerIcon()");
+            return mTrackerIcon;
         }
         public boolean isProgressIndeterminate() {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#isProgressIndeterminate()");
+            return mIndeterminate;
         }
         public boolean isStyledByProgress() {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#isStyledByProgress()");
+            return mStyledByProgress;
         }
         public android.app.Notification.ProgressStyle setProgress(int p0) {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#setProgress(int)");
+            mProgress = p0;
+            return this;
         }
         public android.app.Notification.ProgressStyle setProgressEndIcon(android.graphics.drawable.Icon p0) {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#setProgressEndIcon(android.graphics.drawable.Icon)");
+            mEndIcon = p0;
+            return this;
         }
         public android.app.Notification.ProgressStyle setProgressIndeterminate(boolean p0) {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#setProgressIndeterminate(boolean)");
+            mIndeterminate = p0;
+            return this;
         }
         public android.app.Notification.ProgressStyle setProgressPoints(java.util.List<android.app.Notification.ProgressStyle.Point> p0) {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#setProgressPoints(java.util.List)");
+            mPoints.clear();
+            mPoints.addAll(p0);
+            return this;
         }
         public android.app.Notification.ProgressStyle setProgressSegments(java.util.List<android.app.Notification.ProgressStyle.Segment> p0) {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#setProgressSegments(java.util.List)");
+            mSegments.clear();
+            mSegments.addAll(p0);
+            return this;
         }
         public android.app.Notification.ProgressStyle setProgressStartIcon(android.graphics.drawable.Icon p0) {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#setProgressStartIcon(android.graphics.drawable.Icon)");
+            mStartIcon = p0;
+            return this;
         }
         public android.app.Notification.ProgressStyle setProgressTrackerIcon(android.graphics.drawable.Icon p0) {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#setProgressTrackerIcon(android.graphics.drawable.Icon)");
+            mTrackerIcon = p0;
+            return this;
         }
         public android.app.Notification.ProgressStyle setStyledByProgress(boolean p0) {
-            throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle#setStyledByProgress(boolean)");
+            mStyledByProgress = p0;
+            return this;
         }
         public static final class Point {
+            private final int mPosition;
+            private int mId;
+            private int mColor;
             public Point(int p0) {
-                throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle.Point#<init>(int)");
+                mPosition = p0;
             }
             public int getColor() {
-                throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle.Point#getColor()");
+                return mColor;
             }
             public int getId() {
-                throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle.Point#getId()");
+                return mId;
             }
             public int getPosition() {
-                throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle.Point#getPosition()");
+                return mPosition;
             }
             public android.app.Notification.ProgressStyle.Point setColor(int p0) {
-                throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle.Point#setColor(int)");
+                mColor = p0;
+                return this;
             }
             public android.app.Notification.ProgressStyle.Point setId(int p0) {
-                throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle.Point#setId(int)");
+                mId = p0;
+                return this;
             }
         }
         public static final class Segment {
+            private final int mLength;
+            private int mId;
+            private int mColor;
             public Segment(int p0) {
-                throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle.Segment#<init>(int)");
+                mLength = p0;
             }
             public int getColor() {
-                throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle.Segment#getColor()");
+                return mColor;
             }
             public int getId() {
-                throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle.Segment#getId()");
+                return mId;
             }
             public int getLength() {
-                throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle.Segment#getLength()");
+                return mLength;
             }
             public android.app.Notification.ProgressStyle.Segment setColor(int p0) {
-                throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle.Segment#setColor(int)");
+                mColor = p0;
+                return this;
             }
             public android.app.Notification.ProgressStyle.Segment setId(int p0) {
-                throw new droiduin.NotImplemented("android.app.Notification.ProgressStyle.Segment#setId(int)");
+                mId = p0;
+                return this;
             }
         }
     }

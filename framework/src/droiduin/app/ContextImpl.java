@@ -875,6 +875,12 @@ public final class ContextImpl extends Context {
                 c -> android.app.SearchManager.get());
         service(KEYGUARD_SERVICE, android.app.KeyguardManager.class, false,
                 c -> android.app.KeyguardManager.get());
+        service(ACCOUNT_SERVICE, android.accounts.AccountManager.class, false,
+                c -> android.accounts.AccountManager.get(c));
+        service(ROLE_SERVICE, android.app.role.RoleManager.class, false,
+                c -> android.app.role.RoleManager.get());
+        service(GRAMMATICAL_INFLECTION_SERVICE, android.app.GrammaticalInflectionManager.class,
+                false, c -> android.app.GrammaticalInflectionManager.get());
         service(DOMAIN_VERIFICATION_SERVICE,
                 android.content.pm.verify.domain.DomainVerificationManager.class, false,
                 c -> android.content.pm.verify.domain.DomainVerificationManager.create(

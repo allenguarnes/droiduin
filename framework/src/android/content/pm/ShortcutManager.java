@@ -81,7 +81,9 @@ public class ShortcutManager {
     }
 
     public android.content.Intent createShortcutResultIntent(android.content.pm.ShortcutInfo p0) {
-        throw new droiduin.NotImplemented("android.content.pm.ShortcutManager#createShortcutResultIntent(android.content.pm.ShortcutInfo)");
+        java.util.Objects.requireNonNull(p0, "shortcut");
+        // AOSP's answer without a launcher that pins shortcuts (isRequestPinShortcutSupported).
+        return null;
     }
     /** AOSP: disabled shortcuts leave the dynamic set; manifest ones leave the desktop. */
     public synchronized void disableShortcuts(List<String> shortcutIds) {

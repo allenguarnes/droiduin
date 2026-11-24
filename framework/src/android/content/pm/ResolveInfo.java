@@ -37,10 +37,19 @@ public class ResolveInfo implements android.os.Parcelable {
         isInstantAppAvailable = p0.isInstantAppAvailable;
     }
     public int describeContents() {
-        throw new droiduin.NotImplemented("android.content.pm.ResolveInfo#describeContents()");
+        return 0;
     }
     public void dump(android.util.Printer p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.pm.ResolveInfo#dump(android.util.Printer,java.lang.String)");
+        p0.println(p1 + "priority=" + priority + " preferredOrder=" + preferredOrder
+                + " match=0x" + Integer.toHexString(match) + " specificIndex=" + specificIndex
+                + " isDefault=" + isDefault);
+        if (resolvePackageName != null) {
+            p0.println(p1 + "resolvePackageName=" + resolvePackageName);
+        }
+        ComponentInfo ci = componentInfo();
+        if (ci != null) {
+            p0.println(p1 + "component=" + ci.packageName + "/" + ci.name);
+        }
     }
     public final int getIconResource() {
         if (icon != 0) {
@@ -49,7 +58,7 @@ public class ResolveInfo implements android.os.Parcelable {
         return activityInfo != null ? activityInfo.getIconResource() : 0;
     }
     public boolean isCrossProfileIntentForwarderActivity() {
-        throw new droiduin.NotImplemented("android.content.pm.ResolveInfo#isCrossProfileIntentForwarderActivity()");
+        return false; // one user, no profiles
     }
     /** The match's own icon (from the resolving package, else the component's), else the component's. */
     public android.graphics.drawable.Drawable loadIcon(android.content.pm.PackageManager p0) {

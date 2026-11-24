@@ -203,7 +203,8 @@ public class MainActivity extends Activity {
         try {
             Widgets.mediaScanner(this);
             AndroidPaths.log(this);
-        } catch (InterruptedException | java.io.IOException e) {
+            OsServices.log(this);
+        } catch (Exception e) {
             throw new RuntimeException(e);
         }
         Log.d(TAG, "crashHandler=" + (Thread.getDefaultUncaughtExceptionHandler() != null));

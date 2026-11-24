@@ -11,10 +11,14 @@ public abstract class ContentProvider implements android.content.ComponentCallba
     public ContentProvider() {
     }
     public android.content.ContentProviderResult[] applyBatch(String p0, java.util.ArrayList<android.content.ContentProviderOperation> p1) throws android.content.OperationApplicationException {
-        throw new droiduin.NotImplemented("android.content.ContentProvider#applyBatch(java.lang.String,java.util.ArrayList)");
+        return applyBatch(p1);
     }
     public android.content.ContentProviderResult[] applyBatch(java.util.ArrayList<android.content.ContentProviderOperation> p0) throws android.content.OperationApplicationException {
-        throw new droiduin.NotImplemented("android.content.ContentProvider#applyBatch(java.util.ArrayList)");
+        ContentProviderResult[] results = new ContentProviderResult[p0.size()];
+        for (int i = 0; i < results.length; i++) {
+            results[i] = p0.get(i).apply(this, results, i);
+        }
+        return results;
     }
     public void attachInfo(android.content.Context p0, android.content.pm.ProviderInfo p1) {
         // AOSP: only the first attach counts.
@@ -104,10 +108,11 @@ public abstract class ContentProvider implements android.content.ComponentCallba
     public void onTrimMemory(int p0) {
     }
     public android.content.res.AssetFileDescriptor openAssetFile(android.net.Uri p0, String p1) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.content.ContentProvider#openAssetFile(android.net.Uri,java.lang.String)");
+        android.os.ParcelFileDescriptor fd = openFile(p0, p1);
+        return fd != null ? new android.content.res.AssetFileDescriptor(fd, 0, -1) : null;
     }
     public android.content.res.AssetFileDescriptor openAssetFile(android.net.Uri p0, String p1, android.os.CancellationSignal p2) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.content.ContentProvider#openAssetFile(android.net.Uri,java.lang.String,android.os.CancellationSignal)");
+        return openAssetFile(p0, p1);
     }
     public android.os.ParcelFileDescriptor openFile(android.net.Uri p0, String p1) throws java.io.FileNotFoundException {
         throw new java.io.FileNotFoundException("No files supported by provider at " + p0);
@@ -137,13 +142,33 @@ public abstract class ContentProvider implements android.content.ComponentCallba
                 android.os.ParcelFileDescriptor.parseMode(p1));
     }
     public <T> android.os.ParcelFileDescriptor openPipeHelper(android.net.Uri p0, String p1, android.os.Bundle p2, T p3, android.content.ContentProvider.PipeDataWriter<T> p4) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.content.ContentProvider#openPipeHelper(android.net.Uri,java.lang.String,android.os.Bundle,java.lang.Object,android.content.ContentProvider.PipeDataWriter)");
+        try {
+            android.os.ParcelFileDescriptor[] fds = android.os.ParcelFileDescriptor.createPipe();
+            android.os.AsyncTask.THREAD_POOL_EXECUTOR.execute(() -> {
+                p4.writeDataToPipe(fds[1], p0, p1, p2, p3);
+                try {
+                    fds[1].close();
+                } catch (java.io.IOException e) {
+                    android.util.Log.w("ContentProvider", "Failure closing pipe", e);
+                }
+            });
+            return fds[0];
+        } catch (java.io.IOException e) {
+            throw new java.io.FileNotFoundException("failure making pipe");
+        }
     }
     public android.content.res.AssetFileDescriptor openTypedAssetFile(android.net.Uri p0, String p1, android.os.Bundle p2) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.content.ContentProvider#openTypedAssetFile(android.net.Uri,java.lang.String,android.os.Bundle)");
+        if ("*/*".equals(p1)) {
+            return openAssetFile(p0, "r");
+        }
+        String baseType = getType(p0);
+        if (baseType != null && ClipDescription.compareMimeTypes(baseType, p1)) {
+            return openAssetFile(p0, "r");
+        }
+        throw new java.io.FileNotFoundException("Can't open " + p0 + " as type " + p1);
     }
     public android.content.res.AssetFileDescriptor openTypedAssetFile(android.net.Uri p0, String p1, android.os.Bundle p2, android.os.CancellationSignal p3) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.content.ContentProvider#openTypedAssetFile(android.net.Uri,java.lang.String,android.os.Bundle,android.os.CancellationSignal)");
+        return openTypedAssetFile(p0, p1, p2);
     }
     public abstract android.database.Cursor query(android.net.Uri p0, String[] p1, String p2, String[] p3, String p4);
     public android.database.Cursor query(android.net.Uri p0, String[] p1, String p2, String[] p3, String p4, android.os.CancellationSignal p5) {
