@@ -1925,18 +1925,35 @@ public abstract class AbsListView extends android.widget.AdapterView<android.wid
 
     // ---- not implemented yet ----
 
+    /** The adapter of {@link #setRemoteViewsAdapter}, set as the adapter once connected. */
+    private RemoteViewsAdapter mRemoteAdapter;
+    private android.content.Intent.FilterComparison mRemoteIntent;
+
+    /** As AOSP: shows the remote adapter once its service is connected. */
     public boolean onRemoteAdapterConnected() {
-        throw new droiduin.NotImplemented("android.widget.AbsListView#onRemoteAdapterConnected()");
+        if (mRemoteAdapter != null && mRemoteAdapter != mAdapter) {
+            setAdapter(mRemoteAdapter);
+            return false;
+        }
+        return mRemoteAdapter != null;
     }
 
+    /** As AOSP: the items shown so far stay. */
     public void onRemoteAdapterDisconnected() {
-        throw new droiduin.NotImplemented("android.widget.AbsListView#onRemoteAdapterDisconnected()");
     }
 
-    /** Kept only: the modal multi-choice action mode is not implemented. */
-
+    /**
+     * Items from the {@link RemoteViewsService} that {@code p0} names, bound in this process;
+     * the same intent again keeps the current adapter.
+     */
     public void setRemoteViewsAdapter(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.widget.AbsListView#setRemoteViewsAdapter(android.content.Intent)");
+        android.content.Intent.FilterComparison key = new android.content.Intent.FilterComparison(p0);
+        if (mRemoteAdapter != null && key.equals(mRemoteIntent)) {
+            return;
+        }
+        mRemoteIntent = key;
+        mRemoteAdapter = new RemoteViewsAdapter(getContext(), p0, this);
     }
+
 
 }
