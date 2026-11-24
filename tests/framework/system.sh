@@ -71,6 +71,8 @@
 # onCreate before the loader chain; keep new checks there so the async order stays stable.
 set -eu
 cd "$(dirname "$0")/../.."
+# Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
+case ${XDG_DATA_HOME:-} in "$PWD"/target/*) ;; *) export XDG_DATA_HOME="$PWD/target/framework-tests/xdg" ;; esac
 # Settings from the store only, never from the desktop running the test; no sound out.
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework.jar ] || sh framework/build.sh

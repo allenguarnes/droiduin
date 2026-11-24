@@ -11,6 +11,8 @@
 #   - changes the output scale to 2: a density change relaunches it again at density 2.
 set -eu
 cd "$(dirname "$0")/../.."
+# Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
+case ${XDG_DATA_HOME:-} in "$PWD"/target/*) ;; *) export XDG_DATA_HOME="$PWD/target/framework-tests/xdg" ;; esac
 # Settings from the store only, never from the desktop running the test.
 export DROIDUIN_HOST=none
 [ -f target/framework/framework.jar ] || sh framework/build.sh
