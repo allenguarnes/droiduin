@@ -234,6 +234,14 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/app/LocaleConfig.java              frameworks/base core/java/android/app/LocaleConfig.java
   framework/src/android/print/{PrintJob,PrintJobId,PrintJobInfo}.java  frameworks/base core/java/android/print/
   framework/src/android/media/MediaMuxer.java               frameworks/base media/java/android/media/MediaMuxer.java
+  framework/src/android/renderscript/*.java (Intrinsics.java handwritten)  frameworks/base rs/java/android/renderscript/
+  framework/src/android/util/Half.java, libcore/util/FP16.java  frameworks/base core/java/android/util/Half.java, libcore luni/src/main/java/libcore/util/FP16.java
+  framework/src/android/location/{GpsStatus,GpsSatellite}.java  frameworks/base location/java/android/location/
+  framework/src/android/hardware/usb/{UsbDevice,UsbInterface,UsbEndpoint,UsbConfiguration,UsbAccessory}.java, android/hardware/Sensor.java  frameworks/base core/java/android/hardware/
+  framework/src/android/telephony/mbms/ServiceInfo.java     frameworks/base telephony/java/android/telephony/mbms/ServiceInfo.java
+  framework/src/android/view/accessibility/AccessibilityWindowInfo.java  frameworks/base core/java/android/view/accessibility/AccessibilityWindowInfo.java
+  framework/src/android/credentials/{Credential,CredentialOption,GetCredentialRequest,CreateCredentialRequest,GetCredentialResponse,CreateCredentialResponse,GetCredentialException,CreateCredentialException}.java  frameworks/base core/java/android/credentials/
+  framework/src/com/android/internal/util/Preconditions.java (added checks)  frameworks/base core/java/com/android/internal/util/Preconditions.java
   framework/src/android/graphics/pdf/{LoadParams,RenderParams}.java  packages/providers/MediaProvider pdf/framework/java/android/graphics/pdf/
   framework/src/android/view/SoundEffectConstants.java, android/app/{SearchableInfo,SharedElementCallback}.java (with core/java/android/transition/TransitionUtils.java), android/content/res/loader/{ResourcesLoader,ResourcesProvider}.java, android/widget/{TabHost,TabWidget,ShareActionProvider}.java  frameworks/base core/java/android/
   framework/src/android/app/job/JobScheduler.java           frameworks/base apex/jobscheduler/framework/java/android/app/job/JobScheduler.java
@@ -272,7 +280,8 @@ prior written permission. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF 
 
 This product includes data from the Unicode Common Locale Data Repository (CLDR 46,
 https://cldr.unicode.org), licensed under the Unicode License v3: list patterns in
-framework/src/android/icu/text/ListPatterns.java and number symbol tables in
+framework/src/android/icu/text/ListPatterns.java, relative time patterns in
+framework/src/android/icu/text/RelativeTimePatterns.java and number symbol tables in
 framework/src/android/icu/text/DecimalFormatSymbols.java. Copyright © 1991-2024 Unicode,
 Inc. Permission is hereby granted, free of charge, to any person obtaining a copy of data
 files and any associated documentation to deal in the data files without restriction,
