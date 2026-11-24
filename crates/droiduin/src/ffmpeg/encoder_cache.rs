@@ -132,7 +132,12 @@ pub(crate) fn run(args: &[String]) -> crate::Result<()> {
     if !args.is_empty() {
         return Err(crate::USAGE.into());
     }
-    Ok(refresh(&Prefix::from_env()?)?)
+    refresh(&Prefix::from_env()?)?;
+    // A probe thread stuck in a driver (see `encoders::probe`) can hold a lock the driver's
+    // exit handlers wait for, so a normal exit would hang the host waiting for this process.
+    // The cache is written: leave without running them.
+    // SAFETY: ends the process; nothing after this needs cleanup.
+    unsafe { ::libc::_exit(0) }
 }
 
 /// Probes and writes `prefix`'s cache unless it is current; nothing without FFmpeg. Silences
