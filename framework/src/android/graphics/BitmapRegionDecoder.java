@@ -17,36 +17,57 @@
 package android.graphics;
 
 /**
- * Decodes rectangles of an image. The encoded bytes are kept; a region is cut from a whole-image
- * decode at the finest {@code inSampleSize} asked so far, which is cached. Output sizes follow
- * AOSP (subset / sample, at least 1), and a rectangle that reaches past the image keeps its
- * size with the outside left transparent.
+ * Decodes rectangles of an image. The encoded bytes live natively; each region is decoded on
+ * its own at the asked {@code inSampleSize} without decoding the rest of the image (WebP and
+ * scanline codecs; others decode the whole image per call, see {@code region_decoder.rs}).
+ * Output sizes follow AOSP (subset / sample, at least 1), and a rectangle that reaches past the
+ * image keeps its size with the outside left transparent.
  */
 public final class BitmapRegionDecoder {
+    private static java.lang.ref.Cleaner sCleaner;
+
+    /** Frees the native handle once: from {@link #recycle} or after the decoder is collected. */
+    private static final class Releaser implements Runnable {
+        long handle;
+
+        Releaser(long handle) {
+            this.handle = handle;
+        }
+
+        @Override
+        public synchronized void run() {
+            if (handle != 0) {
+                nFree(handle);
+                handle = 0;
+            }
+        }
+    }
+
     private final Object mLock = new Object();
-    private final byte[] mData;
+    private final Releaser mReleaser;
     private final int mWidth;
     private final int mHeight;
     private boolean mRecycled;
-    // ponytail: whole image decoded at the finest sample asked (sample 1 holds the full image);
-    // a native Skia subset decode (SkAndroidCodec) would bound memory for huge images.
-    private Bitmap mDecoded;
-    private int mDecodedSample;
 
-    private BitmapRegionDecoder(byte[] data, int width, int height) {
-        mData = data;
+    private BitmapRegionDecoder(long handle, int width, int height) {
+        mReleaser = new Releaser(handle);
         mWidth = width;
         mHeight = height;
+        synchronized (BitmapRegionDecoder.class) {
+            if (sCleaner == null) {
+                sCleaner = java.lang.ref.Cleaner.create();
+            }
+            sCleaner.register(this, mReleaser);
+        }
     }
 
     private static BitmapRegionDecoder create(byte[] data) throws java.io.IOException {
-        BitmapFactory.Options o = new BitmapFactory.Options();
-        o.inJustDecodeBounds = true;
-        BitmapFactory.decodeByteArray(data, 0, data.length, o);
-        if (o.outMimeType == null || o.outWidth <= 0 || o.outHeight <= 0) {
+        int[] size = new int[2];
+        long handle = nCreate(data, size);
+        if (handle == 0) {
             throw new java.io.IOException("Image format not supported");
         }
-        return new BitmapRegionDecoder(data, o.outWidth, o.outHeight);
+        return new BitmapRegionDecoder(handle, size[0], size[1]);
     }
 
     public static BitmapRegionDecoder newInstance(byte[] data, int offset, int length)
@@ -109,38 +130,36 @@ public final class BitmapRegionDecoder {
                 throw new IllegalArgumentException("rectangle is outside the image");
             }
             int sample = options != null ? Math.max(1, options.inSampleSize) : 1;
-            if (mDecoded == null || sample < mDecodedSample) {
-                BitmapFactory.Options o = new BitmapFactory.Options();
-                o.inSampleSize = sample;
-                o.inScaled = false;
-                Bitmap decoded = BitmapFactory.decodeByteArray(mData, 0, mData.length, o);
-                if (decoded == null) {
-                    return null;
-                }
-                if (mDecoded != null) {
-                    mDecoded.recycle();
-                }
-                mDecoded = decoded;
-                mDecodedSample = sample;
-            }
             int w = rect.width();
             int h = rect.height();
             int outW = sample > w ? 1 : w / sample;
             int outH = sample > h ? 1 : h / sample;
-            Bitmap out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
-            // The part of rect inside the image, in image, output and cached-decode coordinates.
+            // The part of rect inside the image, and where it lands in the output.
             Rect in = new Rect(Math.max(rect.left, 0), Math.max(rect.top, 0),
                     Math.min(rect.right, mWidth), Math.min(rect.bottom, mHeight));
-            float sx = mDecoded.getWidth() / (float) mWidth;
-            float sy = mDecoded.getHeight() / (float) mHeight;
-            Rect src = new Rect(Math.round(in.left * sx), Math.round(in.top * sy),
-                    Math.round(in.right * sx), Math.round(in.bottom * sy));
             float ox = outW / (float) w;
             float oy = outH / (float) h;
-            RectF dst = new RectF((in.left - rect.left) * ox, (in.top - rect.top) * oy,
-                    (in.right - rect.left) * ox, (in.bottom - rect.top) * oy);
-            Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
-            new Canvas(out).drawBitmap(mDecoded, src, dst, paint);
+            Rect dst = new Rect(Math.round((in.left - rect.left) * ox),
+                    Math.round((in.top - rect.top) * oy), Math.round((in.right - rect.left) * ox),
+                    Math.round((in.bottom - rect.top) * oy));
+            boolean whole = in.equals(rect);
+            if (whole) {
+                dst.set(0, 0, outW, outH);
+            }
+            boolean mutable = options != null && options.inMutable;
+            int[] info = new int[5];
+            long bitmap = nDecodeRegion(mReleaser.handle, in.left, in.top, in.right, in.bottom,
+                    Math.max(1, dst.width()), Math.max(1, dst.height()), mutable, info);
+            if (bitmap == 0) {
+                return null;
+            }
+            Bitmap part = Bitmap.fromDecode(bitmap, info, mutable,
+                    Bitmap.defaultDensity());
+            Bitmap out = part;
+            if (!whole) { // ponytail: past the edge the result is mutable whatever inMutable says
+                out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
+                new Canvas(out).drawBitmap(part, dst.left, dst.top, null);
+            }
             if (options != null) {
                 options.outWidth = outW;
                 options.outHeight = outH;
@@ -167,10 +186,7 @@ public final class BitmapRegionDecoder {
     public void recycle() {
         synchronized (mLock) {
             if (!mRecycled) {
-                if (mDecoded != null) {
-                    mDecoded.recycle();
-                    mDecoded = null;
-                }
+                mReleaser.run();
                 mRecycled = true;
             }
         }
@@ -185,4 +201,16 @@ public final class BitmapRegionDecoder {
             throw new IllegalStateException(errorMessage);
         }
     }
+
+    private static native long nCreate(byte[] data, int[] outSize);
+
+    /**
+     * Decodes {@code [left, top, right, bottom)} (inside the image) scaled to
+     * {@code outWidth x outHeight}; a bitmap handle or 0, with {@code outInfo} as
+     * {@code BitmapFactory.nDecode}.
+     */
+    private static native long nDecodeRegion(long handle, int left, int top, int right,
+            int bottom, int outWidth, int outHeight, boolean mutable, int[] outInfo);
+
+    private static native void nFree(long handle);
 }

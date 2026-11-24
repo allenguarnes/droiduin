@@ -54,7 +54,11 @@ pub(crate) struct NativeBitmap {
 }
 
 impl NativeBitmap {
-    fn new(mut bitmap: Bitmap, chunk: Option<Box<[u8]>>, immutable: bool) -> NativeBitmap {
+    pub(super) fn new(
+        mut bitmap: Bitmap,
+        chunk: Option<Box<[u8]>>,
+        immutable: bool,
+    ) -> NativeBitmap {
         if immutable {
             // An immutable bitmap's image shares its pixels instead of copying them.
             bitmap.set_immutable();

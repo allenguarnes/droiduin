@@ -18,6 +18,7 @@ mod pathops;
 mod pdf;
 mod pdf_renderer;
 mod region;
+mod region_decoder;
 mod replay;
 mod runtime_effect;
 mod text;
@@ -199,6 +200,18 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     env.register_native_methods(
         "android/graphics/BitmapFactory",
         &[m!("nDecode", "([BIIIIZZ[I)J", bitmap::decode_byte_array)],
+    )?;
+    env.register_native_methods(
+        "android/graphics/BitmapRegionDecoder",
+        &[
+            m!("nCreate", "([B[I)J", region_decoder::create),
+            m!(
+                "nDecodeRegion",
+                "(JIIIIIIZ[I)J",
+                region_decoder::decode_region
+            ),
+            m!("nFree", "(J)V", region_decoder::free),
+        ],
     )
 }
 
