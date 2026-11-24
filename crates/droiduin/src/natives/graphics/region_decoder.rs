@@ -322,7 +322,7 @@ mod tests {
             let (x, y) = ((i % 2) as f32 * 32.0, (i / 2) as f32 * 32.0);
             s.canvas().draw_rect(
                 Rect::from_xywh(x, y, 32.0, 32.0),
-                &Paint::default().set_color(c),
+                Paint::default().set_color(c),
             );
         }
         s.image_snapshot().encode(None, format, 100).unwrap()
