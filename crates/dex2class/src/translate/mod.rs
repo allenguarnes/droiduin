@@ -35,6 +35,14 @@ pub trait ClassInfo: Sync {
     fn supers(&self, _internal_name: &str) -> Option<Supers> {
         None
     }
+
+    /// Access flags of the method or field `name` with descriptor `desc` (`(I)V`, `I`) that
+    /// `internal_name` itself declares, if it is neither public nor private: only those
+    /// members are accessible differently on ART and the JVM (see `codegen::bridge`). `None`
+    /// when it declares no such member, or when unknown.
+    fn member_access(&self, _internal_name: &str, _name: &str, _desc: &str) -> Option<u16> {
+        None
+    }
 }
 
 /// What a class name stands for at run time.
@@ -90,6 +98,8 @@ pub struct Translator<'a> {
     by_name: OnceLock<Vec<u32>>,
     /// What an obfuscated hidden-API bypass library looks like in this dex, if it can have one.
     bypass: Option<codegen::BypassMarks>,
+    /// Member accesses the JVM may deny where ART allows them: see `codegen::bridge`.
+    access: codegen::AccessTables,
 }
 
 impl<'a> Translator<'a> {
@@ -121,6 +131,7 @@ impl<'a> Translator<'a> {
             defs,
             by_name: OnceLock::new(),
             bypass: codegen::BypassMarks::of(dex),
+            access: codegen::AccessTables::new(dex),
         }
     }
 

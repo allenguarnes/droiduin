@@ -38,6 +38,10 @@
 #       unverified, which runs them as ART does.
 #   //@classes2 <Class>...            these classes go to classes2.dex, the rest
 #       to classes.dex (calls across dex files).
+#   //@framework <Class>...           these classes (paths under the classes dir, e.g.
+#       fw/Widget) stand in for the framework: kept out of the dex, given to `droiduin
+#       translate --classpath`, and on the class path of the translated half, whose app
+#       classes then run in a child class loader (ChildLoader.java), as an app does.
 #   //@runtime <Class>...             framework/src/droiduin/runtime/<Class>.java (pure
 #       JDK stand-ins the translator redirects calls to) are compiled onto the translated
 #       half's class path; without it those calls end in NoClassDefFoundError.
@@ -138,10 +142,11 @@ d8_flags=(--min-api "$min_api" --lib "$JAVA_HOME")
 [ "$desugar" = 0 ] && d8_flags+=(--no-desugaring)
 [ "$d8_release" = 1 ] && d8_flags+=(--release)
 
-# run_java <outfile> <errfile> <classpath> <main> [extra vm flags...]; echoes rc
+# run_java <outfile> <errfile> <classpath> <main> [extra vm flags...]; echoes rc. The
+# caller's main_args (if set) follow main.
 run_java() {
     local out=$1 err=$2 cp=$3 main=$4; shift 4
-    "${timeout_cmd[@]}" "$java" "${jvm_flags[@]}" "$@" -cp "$cp" "$main" \
+    "${timeout_cmd[@]}" "$java" "${jvm_flags[@]}" "$@" -cp "$cp" "$main" "${main_args[@]}" \
         >"$out" 2>"$err" </dev/null
     echo $?
 }
@@ -172,7 +177,7 @@ expand_repeats() {
 
 # run_case <Name>: prints "STATUS Name [reason]" then optional details.
 run_case() {
-    local name=$1 dir=$work/$1 rc rc2 rc_t
+    local name=$1 dir=$work/$1 rc rc2 rc_t main_args=()
     rm -rf "$dir" && mkdir -p "$dir/classes"
 
     # 1. expected half
@@ -211,12 +216,16 @@ run_case() {
     fi
 
     # 2. translated half
-    local classes=() classes2=() c
+    local classes=() classes2=() framework=() c
     for c in $(sed -n 's|^//@classes2 ||p' "$cases_dir/$name.java"); do
         classes2+=("$dir/classes/$c.class")
     done
+    for c in $(sed -n 's|^//@framework ||p' "$cases_dir/$name.java"); do
+        framework+=("$dir/classes/$c.class")
+        mkdir -p "$dir/framework/${c%/*}" && cp "$dir/classes/$c.class" "$dir/framework/$c.class"
+    done
     mapfile -t classes < <(find "$dir/classes" -name '*.class' | sort |
-        grep -vxF -f <(printf '%s\n' "${classes2[@]}" ''))
+        grep -vxF -f <(printf '%s\n' "${classes2[@]}" "${framework[@]}" ''))
     if [ ${#classes2[@]} -eq 0 ]; then
         "$d8" "${d8_flags[@]}" --output "$dir/in.dex.jar" "${classes[@]}" >"$dir/d8.log" 2>&1
     else
@@ -238,23 +247,29 @@ run_case() {
         fi
         return
     fi
-    "${timeout_cmd[@]}" "$droiduin" translate "$dir/in.dex.jar" "$dir/out.jar" \
+    local fw_cp=()
+    [ ${#framework[@]} -eq 0 ] || fw_cp=(--classpath "$dir/framework")
+    "${timeout_cmd[@]}" "$droiduin" translate "${fw_cp[@]}" "$dir/in.dex.jar" "$dir/out.jar" \
         >"$dir/translate.log" 2>&1 </dev/null
     rc_t=$?
     if [ "$rc_t" != 0 ] || [ ! -s "$dir/out.jar" ]; then
         echo "FAIL $name droiduin translate exited $rc_t"; show "$dir/translate.log"; return
     fi
-    local cp=$dir/out.jar runtime=()
+    local cp=$dir/out.jar runtime=() main=$name
     for c in $(sed -n 's|^//@runtime ||p' "$cases_dir/$name.java"); do
         runtime+=("$root/framework/src/droiduin/runtime/$c.java")
     done
+    if [ ${#framework[@]} -gt 0 ]; then
+        runtime+=("$root/tests/translate/ChildLoader.java")
+        cp=$dir/framework main=ChildLoader main_args=("$dir/out.jar" "$name")
+    fi
     if [ ${#runtime[@]} -gt 0 ]; then
         if ! "$javac" -encoding UTF-8 -d "$dir/runtime" "${runtime[@]}" >"$dir/runtime.log" 2>&1; then
             echo "FAIL $name runtime stand-ins failed to compile"; show "$dir/runtime.log"; return
         fi
         cp=$cp:$dir/runtime
     fi
-    rc=$(run_java "$dir/actual.out" "$dir/actual.err" "$cp" "$name" \
+    rc=$(run_java "$dir/actual.out" "$dir/actual.err" "$cp" "$main" \
         -XX:+UnlockDiagnosticVMOptions -XX:+BytecodeVerificationLocal)
     echo "$rc" >"$dir/actual.rc"
 
