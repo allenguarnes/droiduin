@@ -114,21 +114,25 @@ pub(crate) unsafe fn copy_yuv(src: Planes, dst: Planes, w: usize, h: usize) {
     }
 }
 
-/// BT.601 limited-range luma of one pixel.
-fn luma(r: i32, g: i32, b: i32) -> u8 {
-    (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8
-}
-
-/// BT.601 limited-range chroma of (the sums of) four pixels.
-fn chroma(r: i32, g: i32, b: i32) -> (u8, u8) {
-    // Sums of four pixels: the extra >> 2 averages them.
-    let u = ((-38 * r - 74 * g + 112 * b + 512) >> 10) + 128;
-    let v = ((112 * r - 94 * g - 18 * b + 512) >> 10) + 128;
-    (u.clamp(0, 255) as u8, v.clamp(0, 255) as u8)
+/// BT.601 limited-range luma of one BGRA pixel at `p`.
+///
+/// # Safety
+/// `p` points at 3 readable bytes.
+#[inline(always)]
+unsafe fn luma(p: *const u8) -> u8 {
+    // SAFETY: per the contract.
+    let (b, g, r) = unsafe { (*p as i32, *p.add(1) as i32, *p.add(2) as i32) };
+    // ((66r + 129g + 25b + 128) >> 8) + 16, with the + 16 folded in.
+    ((66 * r + 129 * g + 25 * b + 4224) >> 8) as u8
 }
 
 /// Converts BGRA rows (`src_w` x `src_h`, `src_stride` bytes per row, top first; alpha ignored)
 /// into a `w` x `h` YUV picture: the overlapping area is converted, the rest left as it was.
+/// Chroma averages each 2x2 block (the last row or column repeats on odd sizes).
+///
+/// Encoder input Surfaces run this once per frame on the producing thread, so it walks raw
+/// pointers: no per-pixel closures or bounds checks, which keeps unoptimized (test) builds at
+/// a few ms per 720p frame instead of tens.
 ///
 /// # Safety
 /// `dst` describes a live `w` x `h` picture; `src` holds `src_h` rows of `src_stride` bytes.
@@ -142,36 +146,44 @@ pub(crate) unsafe fn bgra_to_yuv(
     h: usize,
 ) {
     let (w, h) = (w.min(src_w), h.min(src_h));
-    if src.len() < src_stride * h.saturating_sub(1) + w * 4 {
+    if w == 0 || h == 0 || src.len() < src_stride * (h - 1) + w * 4 {
         return;
     }
-    let px = |x: usize, y: usize| {
-        let p = &src[y * src_stride + x * 4..][..4];
-        (i32::from(p[2]), i32::from(p[1]), i32::from(p[0]))
-    };
-    for y in (0..h).step_by(2) {
-        let y1 = (y + 1).min(h - 1);
-        // SAFETY: rows `y` and `y1` (< h) and chroma row `y / 2` are in bounds per the contract.
+    let base = src.as_ptr();
+    let mut y = 0;
+    while y < h {
+        let y1 = if y + 1 < h { y + 1 } else { y };
+        // SAFETY: rows `y` and `y1` (< h) of `src` (length checked) and of `dst`, and chroma
+        // row `y / 2`, are in bounds per the contract; so are columns `x` and `x1` (< w).
         unsafe {
-            let row0 = dst.y.ptr.add(y * dst.y.stride);
-            let row1 = dst.y.ptr.add(y1 * dst.y.stride);
-            let urow = dst.u.ptr.add(y / 2 * dst.u.stride);
-            let vrow = dst.v.ptr.add(y / 2 * dst.v.stride);
-            for x in (0..w).step_by(2) {
-                let x1 = (x + 1).min(w - 1);
-                let quad = [px(x, y), px(x1, y), px(x, y1), px(x1, y1)];
-                *row0.add(x) = luma(quad[0].0, quad[0].1, quad[0].2);
-                *row0.add(x1) = luma(quad[1].0, quad[1].1, quad[1].2);
-                *row1.add(x) = luma(quad[2].0, quad[2].1, quad[2].2);
-                *row1.add(x1) = luma(quad[3].0, quad[3].1, quad[3].2);
-                let sum = quad
-                    .iter()
-                    .fold((0, 0, 0), |a, p| (a.0 + p.0, a.1 + p.1, a.2 + p.2));
-                let (u, v) = chroma(sum.0, sum.1, sum.2);
-                *urow.add(x / 2 * dst.u.step) = u;
-                *vrow.add(x / 2 * dst.v.step) = v;
+            let s0 = base.add(y * src_stride);
+            let s1 = base.add(y1 * src_stride);
+            let l0 = dst.y.ptr.add(y * dst.y.stride);
+            let l1 = dst.y.ptr.add(y1 * dst.y.stride);
+            let u = dst.u.ptr.add(y / 2 * dst.u.stride);
+            let v = dst.v.ptr.add(y / 2 * dst.v.stride);
+            let mut x = 0;
+            while x < w {
+                let x1 = if x + 1 < w { x + 1 } else { x };
+                let (a, b) = (s0.add(x * 4), s0.add(x1 * 4));
+                let (c, d) = (s1.add(x * 4), s1.add(x1 * 4));
+                *l1.add(x) = luma(c);
+                *l1.add(x1) = luma(d);
+                *l0.add(x) = luma(a);
+                *l0.add(x1) = luma(b);
+                let bs = *a as i32 + *b as i32 + *c as i32 + *d as i32;
+                let gs = *a.add(1) as i32 + *b.add(1) as i32 + *c.add(1) as i32 + *d.add(1) as i32;
+                let rs = *a.add(2) as i32 + *b.add(2) as i32 + *c.add(2) as i32 + *d.add(2) as i32;
+                // Sums of four pixels: the extra >> 2 averages them. The results stay within
+                // 16..=240, so no clamping.
+                *u.add(x / 2 * dst.u.step) =
+                    (((-38 * rs - 74 * gs + 112 * bs + 512) >> 10) + 128) as u8;
+                *v.add(x / 2 * dst.v.step) =
+                    (((112 * rs - 94 * gs - 18 * bs + 512) >> 10) + 128) as u8;
+                x += 2;
             }
         }
+        y += 2;
     }
 }
 
@@ -193,6 +205,54 @@ mod tests {
                 Layout::Nv12 => ((out[8], out[10]), (out[9], out[11])),
             };
             assert_eq!((u, v), ((90, 90), (240, 240)), "{layout:?}");
+        }
+    }
+
+    #[test]
+    fn bgra_matches_the_bt601_formulas_on_odd_sizes() {
+        let (w, h) = (5, 3);
+        let src: Vec<u8> = (0..w * h * 4).map(|i| (i * 37 % 251) as u8).collect();
+        let mut out = vec![0u8; Layout::I420.size(w, h)];
+        unsafe {
+            bgra_to_yuv(
+                &src,
+                w,
+                h,
+                w * 4,
+                Layout::I420.planes(out.as_mut_ptr(), w, h),
+                w,
+                h,
+            )
+        };
+        let px = |x: usize, y: usize| {
+            let p = &src[(y.min(h - 1) * w + x.min(w - 1)) * 4..];
+            [p[2], p[1], p[0]].map(f64::from)
+        };
+        for y in 0..h {
+            for x in 0..w {
+                let [r, g, b] = px(x, y);
+                let want = 16.0 + (65.738 * r + 129.057 * g + 25.064 * b) / 256.0;
+                assert!(
+                    (f64::from(out[y * w + x]) - want).abs() <= 1.0,
+                    "Y at {x},{y}"
+                );
+            }
+        }
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        for cy in 0..ch {
+            for cx in 0..cw {
+                let quad =
+                    [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| px(2 * cx + dx, 2 * cy + dy));
+                let [r, g, b] = [0, 1, 2].map(|c| quad.iter().map(|p| p[c]).sum::<f64>() / 4.0);
+                let u = 128.0 + (-37.945 * r - 74.494 * g + 112.439 * b) / 256.0;
+                let v = 128.0 + (112.439 * r - 94.154 * g - 18.285 * b) / 256.0;
+                let i = w * h + cy * cw + cx;
+                assert!((f64::from(out[i]) - u).abs() <= 1.0, "U at {cx},{cy}");
+                assert!(
+                    (f64::from(out[i + cw * ch]) - v).abs() <= 1.0,
+                    "V at {cx},{cy}"
+                );
+            }
         }
     }
 

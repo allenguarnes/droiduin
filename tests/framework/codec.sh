@@ -18,7 +18,8 @@
 # depend on the system FFmpeg's build), else expects the app's "skip:" line.
 # Fixtures are generated into target/ with the ffmpeg CLI. Skips when FFmpeg
 # (libavcodec.so.61-63 or the CLI) is missing. Timings (D/CodecPerf: µs per decoded frame,
-# encoded frames per second at 720p) are printed, not compared.
+# encoded frames per second at 720p and 1080p from buffers and from a GL input Surface, per
+# hardware and software encoder) are printed, not compared.
 # The encoder probe runs once per prefix and machine configuration: the first run probes and
 # caches the result (data/system/media_codecs.toml), and a second run, which only lists the
 # encoders, reads the cache and lists the same ones. The first-query times of both are printed.

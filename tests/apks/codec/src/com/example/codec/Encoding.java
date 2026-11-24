@@ -181,11 +181,14 @@ final class Encoding {
         if (video != null) {
             for (boolean hardware : new boolean[] {true, false}) {
                 String name = encoder(video, hardware);
-                if (name != null) {
-                    perf(video, name);
+                if (name == null) {
+                    continue;
+                }
+                for (int[] size : new int[][] {{1280, 720}, {1920, 1080}}) {
+                    perf(video, name, size[0], size[1]);
+                    perfSurface(video, name, size[0], size[1]);
                 }
             }
-            perfSurface(video);
         }
     }
 
@@ -229,17 +232,18 @@ final class Encoding {
                 + " red=" + decodeFirst(file, 82, 90, 240));
     }
 
-    /** Throughput of a 720p input Surface drawn with GL (read back and converted per frame). */
-    private void perfSurface(String mime) throws Exception {
-        int w = 1280;
-        int h = 720;
+    /**
+     * Throughput of a {@code w} x {@code h} input Surface of encoder {@code codec}, drawn with GL
+     * (read back and converted per frame).
+     */
+    private void perfSurface(String mime, String codec, int w, int h) throws Exception {
         MediaFormat fmt = MediaFormat.createVideoFormat(mime, w, h);
         fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         fmt.setInteger(MediaFormat.KEY_BIT_RATE, 4_000_000);
         fmt.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
         fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-        MediaCodec enc = MediaCodec.createEncoderByType(mime);
+        MediaCodec enc = MediaCodec.createByCodecName(codec);
         enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         Surface input = enc.createInputSurface();
         enc.start();
@@ -276,8 +280,8 @@ final class Encoding {
         String name = enc.getName();
         enc.release();
         input.release();
-        Log.d("CodecPerf", "encode720surface " + name + " frames=" + e.infos.size() + " fps="
-                + (n * 1_000_000_000L / ns));
+        Log.d("CodecPerf", "encode surface " + w + "x" + h + " " + name + " frames="
+                + e.infos.size() + " fps=" + (n * 1_000_000_000L / ns));
     }
 
     /** Every listed encoder configures and starts; capabilities answer. */
@@ -701,10 +705,8 @@ final class Encoding {
                 + (sine ? "" : " (samples=" + samples + " rms=" + rms + ")"));
     }
 
-    /** Encode throughput of 720p ByteBuffer input on encoder {@code codec}. */
-    private void perf(String mime, String codec) throws Exception {
-        int w = 1280;
-        int h = 720;
+    /** Encode throughput of {@code w} x {@code h} ByteBuffer input on encoder {@code codec}. */
+    private void perf(String mime, String codec, int w, int h) throws Exception {
         MediaFormat fmt = MediaFormat.createVideoFormat(mime, w, h);
         fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
@@ -741,7 +743,7 @@ final class Encoding {
         long ns = System.nanoTime() - start;
         String name = enc.getName();
         enc.release();
-        Log.d("CodecPerf", "encode720 " + name + " frames=" + e.infos.size() + " fps="
-                + (n * 1_000_000_000L / ns));
+        Log.d("CodecPerf", "encode buffer " + w + "x" + h + " " + name + " frames="
+                + e.infos.size() + " fps=" + (n * 1_000_000_000L / ns));
     }
 }
