@@ -26,7 +26,7 @@ The most useful contribution is **making a real app work**. Pick an app you care
 | Symptom | Where the fix goes |
 |---|---|
 | `droiduin.NotImplemented: not implemented: android.foo.Bar#baz(...)` | `framework/src/android/foo/Bar.java`. Implement the member. Port it from AOSP when the logic is self-contained. If the class is still only a generated stub, copy it from `framework/gen/` first. |
-| `NoClassDefFoundError` / `NoSuchMethodError` for an `android.*` or `java.*` member | For `android.*`: the framework. For a `java.*` member that Android has and the host JDK lacks: a call redirect in `crates/dex2class/src/translate/codegen/redirect.rs` to a stand-in in `framework/src/droiduin/runtime/`. |
+| `NoClassDefFoundError` / `NoSuchMethodError` for an `android.*` or `java.*` member | For `android.*`: the framework. For a `java.*` member that Android has and the host JDK lacks, or that behaves differently on the JDK (HTTP streaming modes): a call redirect in `crates/dex2class/src/translate/codegen/redirect.rs` to a stand-in in `framework/src/droiduin/runtime/`. |
 | `VerifyError`, or wrong behavior that looks like miscompiled code | The translator (`crates/dex2class`). Reduce it to a small Java program and add it as a case in `tests/translate/cases/`. |
 | An unresolved symbol while loading an app's `.so` | The bionic shim and NDK libraries in `crates/droiduin/src/ndk/`. |
 | Wrong drawing, layout or text | The framework's views and `android.graphics`, or the Skia natives in `crates/droiduin/src/natives/graphics/`. |

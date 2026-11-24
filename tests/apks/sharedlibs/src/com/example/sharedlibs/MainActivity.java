@@ -34,6 +34,11 @@ public class MainActivity extends Activity {
         }
         Log.d(TAG, "system=" + Arrays.toString(getPackageManager().getSystemSharedLibraryNames())
                 + " libs=" + libs + " files=" + names);
+        try {
+            Log.d(TAG, Http.getChunked());
+        } catch (Exception e) {
+            Log.e(TAG, "get failed", e);
+        }
         boolean loads;
         try {
             Class.forName("org.apache.http.entity.InputStreamEntity");

@@ -12,8 +12,12 @@
 //!   libraries' own code writes ART object offsets through `sun.misc.Unsafe`, which on
 //!   HotSpot corrupts memory. Their classes also lose `<clinit>` ([`is_bypass_class`]), where
 //!   they look `Unsafe` up, so touching the class directly runs nothing of theirs.
+//! - **HTTP streaming modes** (`HttpURLConnection.setChunkedStreamingMode`/
+//!   `setFixedLengthStreamingMode`) and `URLConnection.setDoOutput` call `UrlConnections`,
+//!   which applies a streaming mode only once output is on: Android ignores one set on a
+//!   request without a body, where the JDK fails the request.
 //!
-//! The `Runtime` methods get the receiver as first argument. A bypass call matches on its
+//! The `Runtime` and connection methods get the receiver as first argument. A bypass call matches on its
 //! parameter types; its result may be unused, which R8 marks by making the library method
 //! `void`, and the stand-in's result is then popped.
 
@@ -43,6 +47,10 @@ pub(super) fn call(kind: InvokeKind, owner: &str, name: &str, desc: &str) -> Opt
             "java/lang/Runtime" => native_load(owner, name, desc, true)
                 .or_else(|| table(PROCESS_LAUNCHER, RUNTIME_EXEC, name, desc)),
             "java/lang/ProcessBuilder" => table(PROCESS_LAUNCHER, PROCESS_BUILDER, name, desc),
+            "java/net/HttpURLConnection" | "javax/net/ssl/HttpsURLConnection" => {
+                table(URL_CONNECTIONS, HTTP_URL_CONNECTION, name, desc)
+            }
+            "java/net/URLConnection" => table(URL_CONNECTIONS, SET_DO_OUTPUT, name, desc),
             _ => None,
         },
         _ => None,
@@ -61,6 +69,8 @@ pub(crate) fn is_bypass_class(internal_name: &str) -> bool {
 const NATIVE_LOADER: &str = "droiduin/runtime/NativeLoader";
 /// The class that starts processes for apps.
 const PROCESS_LAUNCHER: &str = "droiduin/runtime/ProcessLauncher";
+/// The class that applies HTTP streaming modes as Android does.
+const URL_CONNECTIONS: &str = "droiduin/runtime/UrlConnections";
 /// The stand-in for hidden-API bypass libraries.
 const BYPASS: &str = "droiduin/runtime/HiddenApiBypass";
 
@@ -88,6 +98,27 @@ const PROCESS_BUILDER: Table = &[(
     "()Ljava/lang/Process;",
     "(Ljava/lang/ProcessBuilder;)Ljava/lang/Process;",
 )];
+
+const SET_DO_OUTPUT: Table = &[("setDoOutput", "(Z)V", "(Ljava/net/URLConnection;Z)V")];
+
+const HTTP_URL_CONNECTION: Table = &[
+    ("setDoOutput", "(Z)V", "(Ljava/net/URLConnection;Z)V"),
+    (
+        "setChunkedStreamingMode",
+        "(I)V",
+        "(Ljava/net/HttpURLConnection;I)V",
+    ),
+    (
+        "setFixedLengthStreamingMode",
+        "(I)V",
+        "(Ljava/net/HttpURLConnection;I)V",
+    ),
+    (
+        "setFixedLengthStreamingMode",
+        "(J)V",
+        "(Ljava/net/HttpURLConnection;J)V",
+    ),
+];
 
 const RUNTIME_EXEC: Table = &[
     (
@@ -272,6 +303,30 @@ mod tests {
         );
         assert_eq!(call(v, "java/lang/System", "load", d), None);
         assert_eq!(call(s, "Foo", "load", d), None);
+    }
+
+    #[test]
+    fn http_streaming_modes_take_the_receiver_first() {
+        let v = InvokeKind::Virtual;
+        let https = "javax/net/ssl/HttpsURLConnection";
+        assert_eq!(
+            call(v, https, "setChunkedStreamingMode", "(I)V"),
+            to(URL_CONNECTIONS, "(Ljava/net/HttpURLConnection;I)V")
+        );
+        assert_eq!(
+            call(v, "java/net/URLConnection", "setDoOutput", "(Z)V"),
+            to(URL_CONNECTIONS, "(Ljava/net/URLConnection;Z)V")
+        );
+        assert_eq!(
+            call(
+                v,
+                "java/net/URLConnection",
+                "setChunkedStreamingMode",
+                "(I)V"
+            ),
+            None
+        );
+        assert_eq!(call(InvokeKind::Super, https, "setDoOutput", "(Z)V"), None);
     }
 
     #[test]
