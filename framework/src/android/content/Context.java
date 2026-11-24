@@ -2,7 +2,9 @@ package android.content;
 
 /**
  * Interface to global information about an application environment. Implemented by
- * {@code droiduin.app.ContextImpl}; members without a body here throw {@link droiduin.NotImplemented}.
+ * {@code droiduin.app.ContextImpl}. As in AOSP, members ContextImpl implements but that are not
+ * abstract throw "Not implemented. Must override in a subclass." here; members with no
+ * implementation yet throw {@link droiduin.NotImplemented}.
  */
 public abstract class Context {
     public static final String ACCESSIBILITY_SERVICE = "accessibility";
@@ -140,7 +142,7 @@ public abstract class Context {
     public Context() {
     }
     public boolean bindIsolatedService(android.content.Intent p0, int p1, String p2, java.util.concurrent.Executor p3, android.content.ServiceConnection p4) {
-        throw new droiduin.NotImplemented("android.content.Context#bindIsolatedService(android.content.Intent,int,java.lang.String,java.util.concurrent.Executor,android.content.ServiceConnection)");
+        throw new RuntimeException("Not implemented. Must override in a subclass.");
     }
     public boolean bindIsolatedService(android.content.Intent p0, android.content.Context.BindServiceFlags p1, String p2, java.util.concurrent.Executor p3, android.content.ServiceConnection p4) {
         return bindIsolatedService(p0, p1.intValue(), p2, p3, p4);
@@ -150,16 +152,16 @@ public abstract class Context {
         return bindService(p0, p1, p2.intValue());
     }
     public boolean bindService(android.content.Intent p0, int p1, java.util.concurrent.Executor p2, android.content.ServiceConnection p3) {
-        throw new droiduin.NotImplemented("android.content.Context#bindService(android.content.Intent,int,java.util.concurrent.Executor,android.content.ServiceConnection)");
+        throw new RuntimeException("Not implemented. Must override in a subclass.");
     }
     public boolean bindService(android.content.Intent p0, android.content.Context.BindServiceFlags p1, java.util.concurrent.Executor p2, android.content.ServiceConnection p3) {
         return bindService(p0, p1.intValue(), p2, p3);
     }
     public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, int p2, android.os.UserHandle p3) {
-        throw new droiduin.NotImplemented("android.content.Context#bindServiceAsUser(android.content.Intent,android.content.ServiceConnection,int,android.os.UserHandle)");
+        throw new RuntimeException("Not implemented. Must override in a subclass.");
     }
     public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, android.content.Context.BindServiceFlags p2, android.os.UserHandle p3) {
-        throw new droiduin.NotImplemented("android.content.Context#bindServiceAsUser(android.content.Intent,android.content.ServiceConnection,android.content.Context.BindServiceFlags,android.os.UserHandle)");
+        throw new RuntimeException("Not implemented. Must override in a subclass.");
     }
     public abstract int checkCallingOrSelfPermission(String p0);
     public abstract int checkCallingOrSelfUriPermission(android.net.Uri p0, int p1);
@@ -183,7 +185,7 @@ public abstract class Context {
     }
     @Deprecated public abstract void clearWallpaper() throws java.io.IOException;
     public android.content.Context createAttributionContext(String p0) {
-        throw new droiduin.NotImplemented("android.content.Context#createAttributionContext(java.lang.String)");
+        throw new RuntimeException("Not implemented. Must override in a subclass.");
     }
     public abstract android.content.Context createConfigurationContext(android.content.res.Configuration p0);
     public android.content.Context createContext(android.content.ContextParams p0) {
@@ -191,7 +193,7 @@ public abstract class Context {
     }
     public abstract android.content.Context createContextForSplit(String p0) throws android.content.pm.PackageManager.NameNotFoundException;
     public android.content.Context createDeviceContext(int p0) {
-        throw new droiduin.NotImplemented("android.content.Context#createDeviceContext(int)");
+        throw new RuntimeException("Not implemented. Must override in a subclass.");
     }
     public abstract android.content.Context createDeviceProtectedStorageContext();
     public abstract android.content.Context createDisplayContext(android.view.Display p0);
@@ -241,7 +243,7 @@ public abstract class Context {
     }
     public abstract java.io.File getDir(String p0, int p1);
     public android.view.Display getDisplay() {
-        throw new droiduin.NotImplemented("android.content.Context#getDisplay()");
+        throw new RuntimeException("Not implemented. Must override in a subclass.");
     }
     public final android.graphics.drawable.Drawable getDrawable(int id) {
         return getResources().getDrawable(id, getTheme());
@@ -266,7 +268,7 @@ public abstract class Context {
     public abstract java.io.File getObbDir();
     public abstract java.io.File[] getObbDirs();
     public String getOpPackageName() {
-        throw new droiduin.NotImplemented("android.content.Context#getOpPackageName()");
+        throw new RuntimeException("Not implemented. Must override in a subclass.");
     }
     public abstract String getPackageCodePath();
     public abstract android.content.pm.PackageManager getPackageManager();
@@ -311,7 +313,7 @@ public abstract class Context {
         return false;
     }
     public boolean isUiContext() {
-        throw new droiduin.NotImplemented("android.content.Context#isUiContext()");
+        throw new RuntimeException("Not implemented. Must override in a subclass.");
     }
     public abstract boolean moveDatabaseFrom(android.content.Context p0, String p1);
     public abstract boolean moveSharedPreferencesFrom(android.content.Context p0, String p1);
@@ -355,28 +357,29 @@ public abstract class Context {
     public abstract void sendBroadcast(android.content.Intent p0);
     public abstract void sendBroadcast(android.content.Intent p0, String p1);
     public void sendBroadcast(android.content.Intent p0, String p1, android.os.Bundle p2) {
-        throw new droiduin.NotImplemented("android.content.Context#sendBroadcast(android.content.Intent,java.lang.String,android.os.Bundle)");
+        throw new RuntimeException("Not implemented. Must override in a subclass.");
     }
     public abstract void sendBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1);
     public abstract void sendBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, String p2);
     public void sendBroadcastWithMultiplePermissions(android.content.Intent p0, String[] p1) {
-        throw new droiduin.NotImplemented("android.content.Context#sendBroadcastWithMultiplePermissions(android.content.Intent,java.lang.String[])");
+        // Receiver permissions gate other apps' receivers; the app's own always run.
+        sendBroadcast(p0);
     }
     public abstract void sendOrderedBroadcast(android.content.Intent p0, String p1);
     public void sendOrderedBroadcast(android.content.Intent p0, String p1, android.os.Bundle p2) {
-        throw new droiduin.NotImplemented("android.content.Context#sendOrderedBroadcast(android.content.Intent,java.lang.String,android.os.Bundle)");
+        throw new RuntimeException("Not implemented. Must override in a subclass.");
     }
     public abstract void sendOrderedBroadcast(android.content.Intent p0, String p1, android.content.BroadcastReceiver p2, android.os.Handler p3, int p4, String p5, android.os.Bundle p6);
     public void sendOrderedBroadcast(android.content.Intent p0, String p1, android.os.Bundle p2, android.content.BroadcastReceiver p3, android.os.Handler p4, int p5, String p6, android.os.Bundle p7) {
-        throw new droiduin.NotImplemented("android.content.Context#sendOrderedBroadcast(android.content.Intent,java.lang.String,android.os.Bundle,android.content.BroadcastReceiver,android.os.Handler,int,java.lang.String,android.os.Bundle)");
+        throw new RuntimeException("Not implemented. Must override in a subclass.");
     }
     public void sendOrderedBroadcast(android.content.Intent p0, String p1, String p2, android.content.BroadcastReceiver p3, android.os.Handler p4, int p5, String p6, android.os.Bundle p7) {
-        throw new droiduin.NotImplemented("android.content.Context#sendOrderedBroadcast(android.content.Intent,java.lang.String,java.lang.String,android.content.BroadcastReceiver,android.os.Handler,int,java.lang.String,android.os.Bundle)");
+        throw new RuntimeException("Not implemented. Must override in a subclass.");
     }
     public abstract void sendOrderedBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, String p2, android.content.BroadcastReceiver p3, android.os.Handler p4, int p5, String p6, android.os.Bundle p7);
     @Deprecated public abstract void sendStickyBroadcast(android.content.Intent p0);
     @Deprecated public void sendStickyBroadcast(android.content.Intent p0, android.os.Bundle p1) {
-        throw new droiduin.NotImplemented("android.content.Context#sendStickyBroadcast(android.content.Intent,android.os.Bundle)");
+        throw new RuntimeException("Not implemented. Must override in a subclass.");
     }
     @Deprecated public abstract void sendStickyBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1);
     @Deprecated public abstract void sendStickyOrderedBroadcast(android.content.Intent p0, android.content.BroadcastReceiver p1, android.os.Handler p2, int p3, String p4, android.os.Bundle p5);

@@ -21,8 +21,12 @@ import android.widget.TextView;
  * View members apps reach through transitions and older APIs: window ids, transition alpha
  * and visibility and the animation matrix (pixels of a drawing cache), ListView header lookup
  * before layout, TextView.getLayout of a view measured but not laid out, TextView errors, key
- * events for characters, the circular reveal, the magnifier (never shown) and a floating
- * window's title layout with its pixel format. One log line each.
+ * events for characters, the circular reveal, the magnifier (never shown), a floating
+ * window's title layout with its pixel format, drag and drop (refused; DragEvent and the
+ * shadow builder as values), display cutouts and rounded corners (none on a window; app-made
+ * values), ContentInfo, an ActionProvider's defaults, temporary detach, overscroll clamping,
+ * fading edges, visible rects, views by content description, ImageView.setFrame from a
+ * subclass and a KeyEvent through a Parcel. One log line each.
  */
 final class ViewMembersCheck {
     private static final String TAG = "Views";
@@ -40,6 +44,13 @@ final class ViewMembersCheck {
         reveal(a);
         magnifier(a);
         dialogTitle(a);
+        drag(a);
+        cutout(a);
+        contentInfo();
+        actionProvider(a);
+        detachAndScroll(a);
+        imageFrame(a);
+        keyParcel();
     }
 
     private static void windowId(MainActivity a) {
@@ -168,6 +179,262 @@ final class ViewMembersCheck {
         TextView title = d.findViewById(android.R.id.title);
         Log.d(TAG, "dialogTitle title=" + title.getText() + " format="
                 + d.getWindow().getAttributes().format);
+    }
+
+    private static void drag(MainActivity a) {
+        View w1 = a.findViewById(R.id.w1);
+        android.content.ClipData clip = android.content.ClipData.newPlainText("label", "text");
+        boolean started = w1.startDragAndDrop(clip, new View.DragShadowBuilder(w1), null, 0);
+        View.DragShadowBuilder shadow = new View.DragShadowBuilder(w1);
+        android.graphics.Point size = new android.graphics.Point();
+        android.graphics.Point touch = new android.graphics.Point();
+        shadow.onProvideShadowMetrics(size, touch);
+        // A DragEvent as AOSP parcels one: action, x, y, offsets, flags, result, clip, desc.
+        android.os.Parcel p = android.os.Parcel.obtain();
+        p.writeInt(android.view.DragEvent.ACTION_DROP);
+        p.writeFloat(12.5f);
+        p.writeFloat(7f);
+        p.writeFloat(0f);
+        p.writeFloat(0f);
+        p.writeInt(0);
+        p.writeInt(1);
+        p.writeInt(1);
+        clip.writeToParcel(p, 0);
+        p.writeInt(1);
+        clip.getDescription().writeToParcel(p, 0);
+        p.writeInt(0);
+        p.writeInt(0);
+        p.setDataPosition(0);
+        android.view.DragEvent e = android.view.DragEvent.CREATOR.createFromParcel(p);
+        p.recycle();
+        Log.d(TAG, "drag started=" + started + " shadow=" + size.x + "x" + size.y + "@" + touch.x
+                + "," + touch.y + " view=" + (shadow.getView() == w1) + " event=" + e.getAction()
+                + "," + e.getX() + "," + e.getY() + "," + e.getResult() + ","
+                + e.getClipData().getItemAt(0).getText() + ","
+                + e.getClipDescription().getLabel() + "," + e.getLocalState()
+                + " permissions=" + a.requestDragAndDropPermissions(e));
+    }
+
+    private static void cutout(MainActivity a) {
+        android.view.DisplayCutout c = new android.view.DisplayCutout(
+                android.graphics.Insets.of(0, 80, 0, 0), null,
+                new android.graphics.Rect(400, 0, 680, 80), null, null);
+        android.view.DisplayCutout old = new android.view.DisplayCutout(
+                new android.graphics.Rect(0, 0, 0, 60),
+                java.util.Collections.singletonList(new android.graphics.Rect(300, 1860, 500, 1920)));
+        android.graphics.Path path = new android.graphics.Path();
+        android.view.DisplayCutout built = new android.view.DisplayCutout.Builder()
+                .setSafeInsets(android.graphics.Insets.of(0, 80, 0, 0))
+                .setBoundingRectTop(new android.graphics.Rect(400, 0, 680, 80))
+                .setCutoutPath(path).build();
+        android.view.RoundedCorner corner = new android.view.RoundedCorner(
+                android.view.RoundedCorner.POSITION_TOP_RIGHT, 40, 1040, 40);
+        android.view.WindowInsets insets = a.getWindow().getDecorView().getRootWindowInsets();
+        Log.d(TAG, "cutout window=" + (insets == null ? "no insets" : insets.getDisplayCutout()
+                + "," + insets.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT))
+                + " top=" + c.getSafeInsetTop() + " rects=" + c.getBoundingRects()
+                + " left=" + c.getBoundingRectLeft().isEmpty() + " waterfall="
+                + c.getWaterfallInsets() + " path=" + c.getCutoutPath() + " old="
+                + old.getSafeInsetBottom() + "," + old.getBoundingRectBottom().left
+                + " built=" + built.equals(c) + "," + (built.getCutoutPath() == path)
+                + " corner=" + corner.getPosition() + "," + corner.getRadius() + ","
+                + corner.getCenter());
+    }
+
+    private static void contentInfo() {
+        android.content.ClipData clip = android.content.ClipData.newPlainText("l", "pasted");
+        android.os.Bundle extras = new android.os.Bundle();
+        extras.putInt("k", 3);
+        android.view.ContentInfo info = new android.view.ContentInfo.Builder(clip,
+                android.view.ContentInfo.SOURCE_CLIPBOARD)
+                .setFlags(android.view.ContentInfo.FLAG_CONVERT_TO_PLAIN_TEXT)
+                .setLinkUri(android.net.Uri.parse("https://x.org/a"))
+                .setExtras(extras).build();
+        android.os.Parcel p = android.os.Parcel.obtain();
+        info.writeToParcel(p, 0);
+        p.setDataPosition(0);
+        android.view.ContentInfo back = android.view.ContentInfo.CREATOR.createFromParcel(p);
+        p.recycle();
+        android.view.ContentInfo copy = new android.view.ContentInfo.Builder(info)
+                .setSource(android.view.ContentInfo.SOURCE_APP).build();
+        String bad;
+        try {
+            new android.view.ContentInfo.Builder(clip, 9).build();
+            bad = "accepted";
+        } catch (IllegalArgumentException e) {
+            bad = "IllegalArgument";
+        }
+        Log.d(TAG, "contentInfo " + info.getSource() + "," + info.getFlags() + ","
+                + info.getLinkUri() + "," + info.getExtras().getInt("k") + " parcel="
+                + back.getClip().getItemAt(0).getText() + "," + back.getSource() + ","
+                + back.getLinkUri() + "," + back.getExtras().getInt("k") + " copy="
+                + copy.getSource() + "," + (copy.getClip() == clip) + " badSource=" + bad);
+    }
+
+    private static void actionProvider(MainActivity a) {
+        final View action = new View(a);
+        final boolean[] visible = {true};
+        android.view.ActionProvider provider = new android.view.ActionProvider(a) {
+            @Override
+            @SuppressWarnings("deprecation")
+            public View onCreateActionView() {
+                return action;
+            }
+
+            @Override
+            public boolean overridesItemVisibility() {
+                return true;
+            }
+
+            @Override
+            public boolean isVisible() {
+                return visible[0];
+            }
+        };
+        final StringBuilder changes = new StringBuilder();
+        provider.setVisibilityListener(new android.view.ActionProvider.VisibilityListener() {
+            @Override
+            public void onActionProviderVisibilityChanged(boolean isVisible) {
+                changes.append(isVisible);
+            }
+        });
+        visible[0] = false;
+        provider.refreshVisibility();
+        android.widget.PopupMenu popup = new android.widget.PopupMenu(a, action);
+        android.view.MenuItem item = popup.getMenu().add("Item");
+        item.setActionProvider(provider);
+        Log.d(TAG, "actionProvider view=" + (provider.onCreateActionView(item) == action)
+                + " subMenu=" + provider.hasSubMenu() + " default="
+                + provider.onPerformDefaultAction() + " changes=" + changes
+                + " itemVisible=" + item.isVisible() + " itemView=" + (item.getActionView() == action));
+    }
+
+    /** RecyclerView-style temporary detach, overscroll, fading edges, visible rects, text. */
+    private static void detachAndScroll(MainActivity a) {
+        final StringBuilder calls = new StringBuilder();
+        FrameLayout parent = new FrameLayout(a);
+        View child = new View(a) {
+            @Override
+            public void onStartTemporaryDetach() {
+                super.onStartTemporaryDetach();
+                calls.append("start:").append(isTemporarilyDetached()).append(' ');
+            }
+
+            @Override
+            public void onFinishTemporaryDetach() {
+                super.onFinishTemporaryDetach();
+                calls.append("finish:").append(isTemporarilyDetached());
+            }
+        };
+        child.setContentDescription("Delete row");
+        parent.addView(child);
+        parent.dispatchStartTemporaryDetach();
+        parent.dispatchFinishTemporaryDetach();
+
+        OverScroller scroller = new OverScroller(a);
+        scroller.setOverScrollMode(View.OVER_SCROLL_ALWAYS);
+        boolean clamped = scroller.over(50);
+        int[] scrolled = scroller.scrolled;
+
+        View faded = new View(a);
+        faded.setVerticalFadingEdgeEnabled(true);
+
+        java.util.ArrayList<View> found = new java.util.ArrayList<>();
+        parent.findViewsWithText(found, "delete", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+
+        View w1 = a.findViewById(R.id.w1);
+        android.graphics.Rect r = new android.graphics.Rect(0, 0, w1.getWidth(), w1.getHeight());
+        android.graphics.Point offset = new android.graphics.Point();
+        boolean visible = ((ViewGroup) w1.getParent()).getChildVisibleRect(w1, r, offset);
+        android.graphics.Rect global = new android.graphics.Rect();
+        w1.getGlobalVisibleRect(global);
+
+        android.view.ViewConfiguration vc = android.view.ViewConfiguration.get(a);
+        float density = a.getResources().getDisplayMetrics().density;
+        android.util.DisplayMetrics dm = a.getResources().getDisplayMetrics();
+        child.forceHasOverlappingRendering(false);
+        Log.d(TAG, "detachAndScroll detach=" + calls + " now=" + child.isTemporarilyDetached()
+                + " overScroll=" + clamped + "," + scrolled[0] + "," + scrolled[1] + ","
+                + scrolled[2] + scrolled[3] + " fading=" + faded.isVerticalFadingEdgeEnabled()
+                + "," + faded.isHorizontalFadingEdgeEnabled() + " found=" + found.size()
+                + " visibleRect=" + visible + "," + r.equals(global) + "," + offset
+                + " overlapping=" + child.getHasOverlappingRendering() + ","
+                + w1.getHasOverlappingRendering() + " handwriting="
+                + (vc.getScaledHandwritingSlop() == (int) (2 * density + 0.5f)) + ","
+                + (vc.getScaledHandwritingGestureLineMargin() == (int) (16 * density + 0.5f))
+                + " cache=" + (vc.getScaledMaximumDrawingCacheSize()
+                        == 4 * dm.widthPixels * dm.heightPixels));
+    }
+
+    /** A subclass's setFrame override reaching ImageView's, which fits the drawable. */
+    private static void imageFrame(MainActivity a) {
+        FramedImage image = new FramedImage(a);
+        image.setScaleType(android.widget.ImageView.ScaleType.FIT_XY);
+        image.setImageDrawable(new android.graphics.drawable.ColorDrawable(Color.RED) {
+            @Override
+            public int getIntrinsicWidth() {
+                return 10;
+            }
+
+            @Override
+            public int getIntrinsicHeight() {
+                return 10;
+            }
+        });
+        boolean first = image.place(0, 0, 40, 30);
+        boolean again = image.place(0, 0, 40, 30);
+        Log.d(TAG, "imageFrame changed=" + first + "," + again + " size=" + image.getWidth()
+                + "x" + image.getHeight() + " drawable=" + image.getDrawable().getBounds());
+    }
+
+    private static void keyParcel() {
+        KeyEvent k = new KeyEvent(5, 9, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BUTTON_A, 2,
+                KeyEvent.META_SHIFT_ON, 3, 40, KeyEvent.FLAG_FROM_SYSTEM,
+                android.view.InputDevice.SOURCE_GAMEPAD);
+        android.os.Parcel p = android.os.Parcel.obtain();
+        k.writeToParcel(p, 0);
+        p.setDataPosition(0);
+        KeyEvent back = KeyEvent.CREATOR.createFromParcel(p);
+        p.recycle();
+        Log.d(TAG, "keyParcel " + back.getDownTime() + "," + back.getEventTime() + ","
+                + back.getAction() + "," + back.getKeyCode() + "," + back.getRepeatCount() + ","
+                + back.getMetaState() + "," + back.getDeviceId() + "," + back.getScanCode() + ","
+                + back.getFlags() + "," + back.getSource() + " gamepad="
+                + KeyEvent.isGamepadButton(KeyEvent.KEYCODE_BUTTON_A) + ","
+                + KeyEvent.isGamepadButton(KeyEvent.KEYCODE_A) + " media="
+                + KeyEvent.isMediaSessionKey(KeyEvent.KEYCODE_MEDIA_PLAY) + ","
+                + KeyEvent.isMediaSessionKey(KeyEvent.KEYCODE_VOLUME_UP));
+    }
+
+    /** Overscrolls by {@code dy} from 90 of a 0..100 range with 20 px of overscroll. */
+    private static final class OverScroller extends View {
+        final int[] scrolled = new int[4];
+
+        OverScroller(android.content.Context c) {
+            super(c);
+        }
+
+        boolean over(int dy) {
+            return overScrollBy(0, dy, 0, 90, 0, 100, 0, 20, true);
+        }
+
+        @Override
+        protected void onOverScrolled(int x, int y, boolean cx, boolean cy) {
+            scrolled[0] = x;
+            scrolled[1] = y;
+            scrolled[2] = cx ? 1 : 0;
+            scrolled[3] = cy ? 1 : 0;
+        }
+    }
+
+    private static final class FramedImage extends android.widget.ImageView {
+        FramedImage(android.content.Context c) {
+            super(c);
+        }
+
+        boolean place(int l, int t, int r, int b) {
+            return setFrame(l, t, r, b);
+        }
     }
 
     private static String hex(int color) {

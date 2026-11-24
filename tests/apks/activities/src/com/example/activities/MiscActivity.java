@@ -10,7 +10,7 @@ import android.os.Bundle;
  * it), the Window.Callback panel defaults, default key modes, transition overrides (stored), the
  * requested orientation (manifest, then stored), window modes, start records and bubble metadata,
  * fragments (headless and in a container), activity options, action modes and the desktop
- * no-ops, then Back.
+ * no-ops and answers, Second started through an IntentSender for a result, then Back.
  */
 public class MiscActivity extends LoggingActivity {
     /** The phase's progress, across the recreated instances. */
@@ -73,6 +73,9 @@ public class MiscActivity extends LoggingActivity {
                 log("orientation manifest=" + manifest + " requested="
                         + getRequestedOrientation());
                 modes();
+                break;
+            case 2:
+                // Back from Second, started through an IntentSender for a result.
                 pressBack();
                 break;
             default:
@@ -292,6 +295,54 @@ public class MiscActivity extends LoggingActivity {
                         .getLaunchDisplayId()
                 + " actionMode=" + mode + "," + mModeRequests + " restore="
                 + backup.requestRestore(null));
+        desktop();
+        android.app.PendingIntent pending = android.app.PendingIntent.getActivity(this, 0,
+                new android.content.Intent(this, SecondActivity.class).putExtra("q", "result"),
+                android.app.PendingIntent.FLAG_IMMUTABLE);
+        try {
+            startIntentSenderForResult(pending.getIntentSender(), 9, null, 0, 0, 0);
+        } catch (android.content.IntentSender.SendIntentException e) {
+            log("intent sender " + e);
+        }
+    }
+
+    /**
+     * What a desktop window answers: no picture-in-picture, bubbles or voice interaction;
+     * immersive mode stored; per-Activity preferences; a splash screen object; the state dump;
+     * trackball events unhandled.
+     */
+    private void desktop() {
+        boolean pip = enterPictureInPictureMode((android.app.PictureInPictureParams) null);
+        enterPictureInPictureMode();
+        setPictureInPictureParams(null);
+        boolean manifestImmersive = isImmersive();
+        setImmersive(true);
+        getPreferences(MODE_PRIVATE).edit().putInt("x", 1).commit();
+        java.io.StringWriter dump = new java.io.StringWriter();
+        java.io.PrintWriter writer = new java.io.PrintWriter(dump);
+        dump("  ", null, writer, new String[0]);
+        writer.flush();
+        String state = dump.toString();
+        android.view.MotionEvent ball = android.view.MotionEvent.obtain(0, 0,
+                android.view.MotionEvent.ACTION_MOVE, 1, 0, 0);
+        log("desktop pip=" + pip + "," + getMaxNumPictureInPictureActions() + " bubble="
+                + isLaunchedFromBubble() + " voice=" + getVoiceInteractor() + ","
+                + isVoiceInteraction() + "," + isVoiceInteractionRoot() + ","
+                + isLocalVoiceInteractionSupported() + " immersive=" + manifestImmersive + ","
+                + isImmersive() + " prefs=" + getSharedPreferences("MiscActivity", MODE_PRIVATE)
+                        .getInt("x", 0)
+                + " splash=" + (getSplashScreen() == getSplashScreen()) + " dump="
+                + state.startsWith("  Local Activity ") + ","
+                + state.contains("    mResumed=true mStopped=false mFinished=false")
+                + " trackball=" + dispatchTrackballEvent(ball));
+        ball.recycle();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        log("onActivityResult " + requestCode + " " + resultCode + " "
+                + (data != null ? data.getStringExtra("a") : null));
     }
 
     /** Calls the panel callbacks as the window does; the options menu has one item. */

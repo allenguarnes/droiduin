@@ -26,6 +26,12 @@ public class ViewConfiguration {
     private static final int SCROLL_BAR_SIZE_DP = 4;
     private static final int OVERFLING_DISTANCE_DP = 6;
     private static final int HOVER_SLOP_DP = 4;
+    /** {@code config_viewConfigurationHandwritingSlop}. */
+    private static final int HANDWRITING_SLOP_DP = 2;
+    /** {@code config_viewConfigurationHandwritingGestureLineMargin}. */
+    private static final int HANDWRITING_GESTURE_LINE_MARGIN_DP = 16;
+    /** AOSP MAXIMUM_DRAWING_CACHE_SIZE: a 480x800 ARGB_8888 screen, for the no-context form. */
+    private static final int MAXIMUM_DRAWING_CACHE_SIZE = 480 * 800 * 4;
     /** {@code config_verticalScrollFactor} and {@code config_horizontalScrollFactor}. */
     private static final int SCROLL_FACTOR_DP = 64;
 
@@ -44,14 +50,23 @@ public class ViewConfiguration {
     private final int mHoverSlop;
     private final float mScrollFactor;
     private final int mMinScalingSpan;
+    private final int mHandwritingSlop;
+    private final int mHandwritingGestureLineMargin;
+    private final int mMaximumDrawingCacheSize;
 
     @Deprecated public ViewConfiguration() {
-        this(1.0f, 0);
+        this(1.0f, 0, MAXIMUM_DRAWING_CACHE_SIZE);
     }
 
-    /** {@code minScalingSpan}: AOSP's config_minScalingSpan (27 mm) in pixels; 0 unknown. */
-    private ViewConfiguration(float density, int minScalingSpan) {
+    /**
+     * {@code minScalingSpan}: AOSP's config_minScalingSpan (27 mm) in pixels; 0 unknown.
+     * {@code maximumDrawingCacheSize}: the display's size in ARGB_8888 bytes.
+     */
+    private ViewConfiguration(float density, int minScalingSpan, int maximumDrawingCacheSize) {
         mMinScalingSpan = minScalingSpan;
+        mMaximumDrawingCacheSize = maximumDrawingCacheSize;
+        mHandwritingSlop = (int) (density * HANDWRITING_SLOP_DP + 0.5f);
+        mHandwritingGestureLineMargin = (int) (density * HANDWRITING_GESTURE_LINE_MARGIN_DP + 0.5f);
         mTouchSlop = (int) (density * TOUCH_SLOP_DP + 0.5f);
         mDoubleTapSlop = (int) (density * DOUBLE_TAP_SLOP_DP + 0.5f);
         mWindowTouchSlop = (int) (density * WINDOW_TOUCH_SLOP_DP + 0.5f);
@@ -72,7 +87,8 @@ public class ViewConfiguration {
             ViewConfiguration c = sConfigurations.get(density);
             if (c == null) {
                 c = new ViewConfiguration(density, (int) android.util.TypedValue.applyDimension(
-                        android.util.TypedValue.COMPLEX_UNIT_MM, 27, dm));
+                        android.util.TypedValue.COMPLEX_UNIT_MM, 27, dm),
+                        4 * dm.widthPixels * dm.heightPixels);
                 sConfigurations.put(density, c);
             }
             return c;
@@ -212,23 +228,23 @@ public class ViewConfiguration {
         return 500; // AOSP GLOBAL_ACTIONS_KEY_TIMEOUT
     }
     @Deprecated public static int getMaximumDrawingCacheSize() {
-        return 480 * 800 * 4; // AOSP MAXIMUM_DRAWING_CACHE_SIZE (deprecated value)
+        return MAXIMUM_DRAWING_CACHE_SIZE;
     }
     public float getScaledAmbiguousGestureMultiplier() {
         // AOSP config_ambiguousGestureMultiplier: a ratio, not scaled by density.
         return AMBIGUOUS_GESTURE_MULTIPLIER;
     }
     public int getScaledHandwritingGestureLineMargin() {
-        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledHandwritingGestureLineMargin()");
+        return mHandwritingGestureLineMargin;
     }
     public int getScaledHandwritingSlop() {
-        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledHandwritingSlop()");
+        return mHandwritingSlop;
     }
     public float getScaledHorizontalScrollFactor() {
         return mScrollFactor;
     }
     public int getScaledMaximumDrawingCacheSize() {
-        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledMaximumDrawingCacheSize()");
+        return mMaximumDrawingCacheSize;
     }
     /**
      * The usual limit for an axis the device reports for that source; otherwise no fling

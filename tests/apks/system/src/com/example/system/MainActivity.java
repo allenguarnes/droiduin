@@ -190,6 +190,8 @@ public class MainActivity extends Activity {
         Widgets.host(this);
         Bindings.wrappers(this);
         attribution();
+        contexts();
+        intentUris();
         try {
             Keys.log();
         } catch (Exception e) {
@@ -738,6 +740,124 @@ public class MainActivity extends Activity {
                 + " overlays=" + android.provider.Settings.canDrawOverlays(this) + " windows="
                 + android.view.inspector.WindowInspector.getGlobalWindowViews().size()
                 + " password=" + shown + "," + (pin.getTransformationMethod() == null));
+    }
+
+    /**
+     * Derived contexts: an attribution context (its tag, through an Activity's wrapper too, and
+     * in its attribution source), the default device's context (others refused), binding as
+     * another user (refused).
+     */
+    private void contexts() {
+        android.content.Context tagged = createAttributionContext("probe");
+        android.content.Context wrapped = new android.content.ContextWrapper(tagged);
+        android.content.Context device = createDeviceContext(
+                android.content.Context.DEVICE_ID_DEFAULT);
+        String virtual;
+        try {
+            createDeviceContext(5);
+            virtual = "created";
+        } catch (IllegalArgumentException e) {
+            virtual = "IllegalArgument";
+        }
+        android.content.ServiceConnection none = new android.content.ServiceConnection() {
+            @Override
+            public void onServiceConnected(android.content.ComponentName n, android.os.IBinder b) {
+            }
+
+            @Override
+            public void onServiceDisconnected(android.content.ComponentName n) {
+            }
+        };
+        String otherUser;
+        try {
+            bindServiceAsUser(new android.content.Intent(this, Bindings.Bound.class), none, 0,
+                    android.os.UserHandle.getUserHandleForUid(10 * 100000 + 10001));
+            otherUser = "bound";
+        } catch (SecurityException e) {
+            otherUser = "Security";
+        }
+        Log.d(TAG, "contexts tag=" + tagged.getAttributionTag() + ","
+                + wrapped.getAttributionTag() + "," + tagged.getAttributionSource()
+                        .getAttributionTag()
+                + " own=" + getAttributionTag() + " pkg=" + tagged.getPackageName()
+                + " device=" + device.getDeviceId() + "," + virtual + " otherUser=" + otherUser);
+    }
+
+    /** Intents to and from URIs (both forms, android-app:), and the small Intent helpers. */
+    private void intentUris() {
+        android.content.Intent i = new android.content.Intent("com.example.GO",
+                android.net.Uri.parse("https://x.org/p?q=1"));
+        i.addCategory("com.example.CAT");
+        i.setFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                | android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        i.setComponent(new android.content.ComponentName("com.example.system", "com.example.system.X"));
+        i.putExtra("s", "a b;c").putExtra("n", 7).putExtra("t", true);
+        String plain = i.toUri(0);
+        String scheme = i.toUri(android.content.Intent.URI_INTENT_SCHEME);
+        StringBuilder sb = new StringBuilder("intentUris ");
+        try {
+            android.content.Intent back = android.content.Intent.parseUri(scheme,
+                    android.content.Intent.URI_INTENT_SCHEME);
+            android.content.Intent unsafe = android.content.Intent.parseUri(scheme,
+                    android.content.Intent.URI_INTENT_SCHEME
+                            | android.content.Intent.URI_ALLOW_UNSAFE);
+            android.content.Intent app = android.content.Intent.parseUri(
+                    "android-app://com.example.app/https/x.org/path#Intent;S.k=v;end",
+                    android.content.Intent.URI_ANDROID_APP_SCHEME);
+            android.content.Intent old = android.content.Intent.getIntentOld(
+                    "content://c/1#action(com.example.OLD)categories(a!b)extras(Sk=v!ii=3)");
+            android.content.Intent web = android.content.Intent.parseUri("https://x.org/",
+                    android.content.Intent.URI_INTENT_SCHEME);
+            String bad;
+            try {
+                android.content.Intent.parseUri("x#Intent;action=a", 0);
+                bad = "parsed";
+            } catch (java.net.URISyntaxException e) {
+                bad = e.getReason();
+            }
+            sb.append("plain=").append(plain).append(" scheme=").append(scheme)
+                    .append(" back=").append(back.getAction()).append(',').append(back.getData())
+                    .append(',').append(back.getCategories()).append(',')
+                    .append(Integer.toHexString(back.getFlags())).append(',')
+                    .append(back.getComponent().getClassName()).append(',')
+                    .append(back.getStringExtra("s")).append(',')
+                    .append(back.getIntExtra("n", 0)).append(',')
+                    .append(back.getBooleanExtra("t", false)).append(',')
+                    .append(back.filterEquals(i))
+                    .append(" unsafe=").append(Integer.toHexString(unsafe.getFlags()))
+                    .append(" app=").append(app.getPackage()).append(',').append(app.getData())
+                    .append(',').append(app.getAction()).append(',').append(app.getStringExtra("k"))
+                    .append(',').append(app.toUri(android.content.Intent.URI_ANDROID_APP_SCHEME))
+                    .append(" old=").append(old.getAction()).append(',').append(old.getData())
+                    .append(',').append(old.getCategories().size()).append(',')
+                    .append(old.getStringExtra("k")).append(',').append(old.getIntExtra("i", 0))
+                    .append(" web=").append(web.getAction()).append(',').append(web.getData())
+                    .append(" bad=").append(bad);
+        } catch (java.net.URISyntaxException e) {
+            sb.append(e);
+        }
+        android.content.Intent selector = android.content.Intent.makeMainSelectorActivity(
+                android.content.Intent.ACTION_MAIN, android.content.Intent.CATEGORY_APP_MUSIC);
+        android.content.Intent send = new android.content.Intent(android.content.Intent.ACTION_SEND)
+                .setDataAndType(android.net.Uri.parse("content://c/2"), "image/png")
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        android.content.Intent chooser = android.content.Intent.createChooser(send, "Share");
+        android.content.Intent.ShortcutIconResource icon =
+                android.content.Intent.ShortcutIconResource.fromContext(this,
+                        android.R.drawable.ic_menu_add);
+        sb.append(" selector=").append(selector.getSelector().getCategories())
+                .append(" mime=").append(android.content.Intent.normalizeMimeType(" Text/HTML; charset=utf-8"))
+                .append(',').append(new android.content.Intent()
+                        .setDataAndTypeAndNormalize(android.net.Uri.parse("HTTP://x.org"), "IMAGE/PNG")
+                        .getData())
+                .append(" chooser=").append(chooser.getClipData().getItemAt(0).getUri()).append(',')
+                .append(Integer.toHexString(chooser.getFlags()))
+                .append(" filter=").append(new android.content.Intent.FilterComparison(i)
+                        .equals(new android.content.Intent.FilterComparison(
+                                new android.content.Intent(i).putExtra("z", 1))))
+                .append(" icon=").append(icon.packageName).append(',').append(icon)
+                .append(" fds=").append(i.hasFileDescriptors());
+        Log.d(TAG, sb.toString());
     }
 
     private void syncAndWallpaper() {

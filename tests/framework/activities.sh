@@ -12,8 +12,10 @@
 # orientation (from the manifest, then stored), window modes (never multi-window), app start
 # records (none), a notification's bubble metadata (stored), fragment lifecycle callbacks,
 # fragments in a container (add, replace, remove), a fragment options menu, activity options, an action mode asked of
-# the window callback and the desktop no-ops (lock screen, backup, legacy media buttons);
-# then Main finishes and starts Second at once, and Second still starts (a trampoline).
+# the window callback, the desktop no-ops (lock screen, backup, legacy media buttons) and
+# answers (no picture-in-picture, bubbles or voice interaction; immersive mode, per-Activity
+# preferences, splash screen, state dump, trackball), and Second started through an
+# IntentSender for a result (delivered before onResume); then Main finishes and starts Second at once, and Second still starts (a trampoline).
 # Then a live phase in a headless cage (wl-inject): a click on Main starts Second in the same
 # window (its color replaces Main's); a click on Second starts Translucent (a
 # Theme.Translucent.NoTitleBar square), which leaves Second drawn around it and only paused;
@@ -209,6 +211,13 @@ modes multi=false pip=false starts=0 bubble=chat,300,true,false noTarget=NullPoi
 fragments container view:a+parent destroyView:a view:b+parent destroyView:b added=true,true,true,true replaced=false,true,1,b,true removed=0,true,null
 fragments menu shown=true item=true selected=true picked=true hidden=true
 members options=1,1,2 display=0 actionMode=null,1 restore=-1
+desktop pip=false,3 bubble=false voice=null,false,false,false immersive=false,true prefs=1 splash=true dump=true,true trackball=false
+onPause
+onStop
+onRestart
+onStart
+onActivityResult 9 -1 answer
+onResume
 onPause
 onStop
 onDestroy'

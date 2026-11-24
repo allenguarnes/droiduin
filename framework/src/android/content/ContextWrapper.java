@@ -22,6 +22,14 @@ public class ContextWrapper extends android.content.Context {
     public boolean bindIsolatedService(android.content.Intent p0, int p1, String p2, java.util.concurrent.Executor p3, android.content.ServiceConnection p4) {
         return mBase.bindIsolatedService(p0, p1, p2, p3, p4);
     }
+    @Override
+    public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, int p2, android.os.UserHandle p3) {
+        return mBase.bindServiceAsUser(p0, p1, p2, p3);
+    }
+    @Override
+    public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, android.content.Context.BindServiceFlags p2, android.os.UserHandle p3) {
+        return mBase.bindServiceAsUser(p0, p1, p2, p3);
+    }
     public int checkCallingOrSelfPermission(String p0) {
         return mBase.checkCallingOrSelfPermission(p0);
     }
@@ -48,6 +56,14 @@ public class ContextWrapper extends android.content.Context {
     }
     @Deprecated public void clearWallpaper() throws java.io.IOException {
         mBase.clearWallpaper();
+    }
+    @Override
+    public android.content.Context createAttributionContext(String p0) {
+        return mBase.createAttributionContext(p0);
+    }
+    @Override
+    public android.content.Context createDeviceContext(int p0) {
+        return mBase.createDeviceContext(p0);
     }
     public android.content.Context createConfigurationContext(android.content.res.Configuration p0) {
         return mBase.createConfigurationContext(p0);
@@ -114,6 +130,14 @@ public class ContextWrapper extends android.content.Context {
     }
     public android.content.res.AssetManager getAssets() {
         return mBase.getAssets();
+    }
+    @Override
+    public String getAttributionTag() {
+        return mBase.getAttributionTag();
+    }
+    @Override
+    public android.content.AttributionSource getAttributionSource() {
+        return mBase.getAttributionSource();
     }
     public android.view.Display getDisplay() {
         return mBase.getDisplay();
@@ -305,6 +329,18 @@ public class ContextWrapper extends android.content.Context {
     }
     public void sendOrderedBroadcast(android.content.Intent p0, String p1, android.content.BroadcastReceiver p2, android.os.Handler p3, int p4, String p5, android.os.Bundle p6) {
         mBase.sendOrderedBroadcast(p0, p1, p2, p3, p4, p5, p6);
+    }
+    @Override
+    public void sendOrderedBroadcast(android.content.Intent p0, String p1, android.os.Bundle p2) {
+        mBase.sendOrderedBroadcast(p0, p1, p2);
+    }
+    @Override
+    public void sendOrderedBroadcast(android.content.Intent p0, String p1, android.os.Bundle p2, android.content.BroadcastReceiver p3, android.os.Handler p4, int p5, String p6, android.os.Bundle p7) {
+        mBase.sendOrderedBroadcast(p0, p1, p2, p3, p4, p5, p6, p7);
+    }
+    @Override
+    public void sendOrderedBroadcast(android.content.Intent p0, String p1, String p2, android.content.BroadcastReceiver p3, android.os.Handler p4, int p5, String p6, android.os.Bundle p7) {
+        mBase.sendOrderedBroadcast(p0, p1, p2, p3, p4, p5, p6, p7);
     }
     public void sendOrderedBroadcast(android.content.Intent p0, int p1, String p2, String p3, android.content.BroadcastReceiver p4, android.os.Handler p5, String p6, android.os.Bundle p7, android.os.Bundle p8) {
         // Context has no such overload in the public API (it is hidden there).
