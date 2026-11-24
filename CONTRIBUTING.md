@@ -72,7 +72,7 @@ crates/droiduin/    the droiduin CLI and runtime: JVM launcher (JNI), install, r
   src/natives/      JNI natives behind the android.* framework (graphics, display, resources, media, ...)
   src/display/      Wayland windows, input, cursors, text input; Skia rendering on Vulkan/GL/shm
   src/audio/        audio output (PipeWire, or a null sink)
-  src/ffmpeg/       MediaCodec and MediaExtractor over the system's FFmpeg (dlopen)
+  src/ffmpeg/       MediaCodec (decoders, encoders), MediaExtractor and MediaMuxer over the system's FFmpeg (dlopen)
   src/ndk/          ELF loader and bionic shim for apps' x86_64 native libraries
   src/webview/      the app side of WebView (talks to droiduin-webview)
   src/a11y/         AT-SPI2 accessibility bridge

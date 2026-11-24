@@ -233,6 +233,7 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/util/Rational.java, android/os/ParcelUuid.java  frameworks/base core/java/android/{util,os}/
   framework/src/android/app/LocaleConfig.java              frameworks/base core/java/android/app/LocaleConfig.java
   framework/src/android/print/{PrintJob,PrintJobId,PrintJobInfo}.java  frameworks/base core/java/android/print/
+  framework/src/android/media/MediaMuxer.java               frameworks/base media/java/android/media/MediaMuxer.java
   framework/src/android/graphics/pdf/{LoadParams,RenderParams}.java  packages/providers/MediaProvider pdf/framework/java/android/graphics/pdf/
   framework/src/android/view/SoundEffectConstants.java, android/app/{SearchableInfo,SharedElementCallback}.java (with core/java/android/transition/TransitionUtils.java), android/content/res/loader/{ResourcesLoader,ResourcesProvider}.java, android/widget/{TabHost,TabWidget,ShareActionProvider}.java  frameworks/base core/java/android/
   framework/src/android/app/job/JobScheduler.java           frameworks/base apex/jobscheduler/framework/java/android/app/job/JobScheduler.java
