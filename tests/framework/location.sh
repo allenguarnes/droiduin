@@ -157,6 +157,10 @@ masked() {
     grep '^D/Location: ' "$root/$1.log" | sed 's/time=[0-9]*/time=T/; s/et=+[0-9]*ms/et=T/'
 }
 unset DROIDUIN_GEOCLUE_BUS
+# A first run creates its AOT cache in a detached process: let it finish before deleting.
+for lock in "$root"/prefix-location*/data/app/*/aot.lock; do
+    [ -e "$lock" ] && flock "$lock" true
+done
 rm -rf "$root/prefix-location" "$root/prefix-location-coarse"
 permissions location '[default]' 'stand_in_location = "35.6812,139.7671"'
 run location -J-Dlocation.stay=1 > "$root/private.log" 2>&1 &
