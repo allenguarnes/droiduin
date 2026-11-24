@@ -476,6 +476,26 @@ if grep -q -e '^webview: bad message' -e '^webview: droiduin-webview exited: .*s
 fi
 echo "ok: webview WRAP_CONTENT"
 
+# Touchpad scrolling (MainActivity.scroll): a two-finger swipe of 300 px scrolls the page, and
+# Chromium's own touchpad fling carries it on after the fingers lift.
+log=$root/scroll.log
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: scroll ready$" 60000
+wait 1000
+swipe 640 360 300 100
+wait-log "^D/WebTest: scroll rest " 10000
+key Escape
+wait-exit 15000
+EOF
+DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+    -J-Dwebtest.mode=scroll "$apk" ||
+    fail "wl-inject failed (scroll)" "$log"
+rest=$(sed -n 's/^D.WebTest: scroll rest \([0-9]*\)$/\1/p' "$log" | head -1)
+[ "${rest:-0}" -gt 600 ] || fail "touchpad swipe: page rests at '$rest', want a fling past 600" "$log"
+echo "ok: webview touchpad swipe (300 px, fling to $rest)"
+
 # Repaints: three 100x100 boxes at (0,0), (400,300) and the bottom-right corner of the
 # 1280x720 output end blue, yellow and cyan over white.
 cat > "$root/steps" <<'EOF'

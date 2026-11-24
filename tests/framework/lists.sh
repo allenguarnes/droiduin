@@ -15,7 +15,12 @@
 #    pointer input: a click on the third row fires OnItemClick for position 2, the
 #    Spinner dropdown opens and picking Cherry selects it, a click expands an
 #    ExpandableListView group, and the mouse wheel scrolls the
-#    list down and back up. Prints the app's frame timings.
+#    list down and back up by notches (ACTION_SCROLL, no touch events). A touchpad two-finger
+#    swipe (finger-source axis events, then axis stop) reaches the app as Android 14+'s fake
+#    finger (SOURCE_MOUSE, TOOL_TYPE_FINGER, CLASSIFICATION_TWO_FINGER_SWIPE, a positive
+#    gesture scroll distance for scrolling down, hover exited for the gesture) and the list
+#    keeps flinging after the fingers lift; over a view that only handles generic motion the
+#    swipe arrives as ACTION_SCROLL. Prints the app's frame timings.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -97,7 +102,17 @@ EOF
 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     printf 'scroll 200 200 0 %s\nwait 40\n' "$([ "$i" -le 10 ] && echo 1 || echo -1)"
 done >> "$root/steps"
-printf 'key Escape\nwait-exit 10000\n' >> "$root/steps"
+# A touchpad swipe: 300 px down in 100 ms (12 axis frames), then the fingers lift. Then one over
+# the generic-motion-only view below the lists (y 854..894).
+cat >> "$root/steps" <<'EOF'
+wait 300
+swipe 200 200 300 100
+wait-log "^D/Lists: rest at " 10000
+swipe 200 874 120 100
+wait-log "^D/Lists: pad scroll down=true$" 5000
+key Escape
+wait-exit 10000
+EOF
 target/debug/wl-inject --size 420x900 --log "$live" --script "$root/steps" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.density=1 -J-Dlists.live=1 "$apk" || {
@@ -105,5 +120,29 @@ target/debug/wl-inject --size 420x900 --log "$live" --script "$root/steps" -- \
     grep -v '\[INFO\]' "$live" >&2 || true
     exit 1
 }
-grep -e 'main thread avg' -e '^D/Lists: first' "$live" | sed 's/^/  /'
-echo "ok: lists (headless 19 steps, live click, dropdown, expand and wheel)"
+grep -e 'main thread avg' "$live" | sed 's/^/  /'
+fail_live() {
+    echo "FAIL: $1; app log:" >&2
+    grep '^D/Lists: ' "$live" >&2
+    exit 1
+}
+# The swipe's events, as Android 14+ delivers a touchpad scroll: the hover exits, a fake finger
+# goes down, moves 12 times and lifts, and the hover enters again. The second swipe's DOWN goes
+# unhandled (only generic motion there), so it continues as ACTION_SCROLL with no UP.
+seq=$(grep -E '^D/Lists: (swipe|ACTION_HOVER)' "$live" | sed 's/^D.Lists: //' |
+    grep -A3 -m1 -B1 '^swipe ACTION_DOWN')
+want_seq='ACTION_HOVER_EXIT
+swipe ACTION_DOWN source=0x2002 tool=1 gestureDy>0=false
+swipe ACTION_MOVE source=0x2002 tool=1 gestureDy>0=true
+swipe ACTION_UP source=0x2002 tool=1 gestureDy>0=false moves=12
+ACTION_HOVER_ENTER'
+[ "$seq" = "$want_seq" ] || fail_live "swipe events were
+$seq"
+[ "$(grep -c '^D/Lists: swipe ACTION_DOWN' "$live")" = 2 ] || fail_live "want 2 swipe DOWNs"
+[ "$(grep -c '^D/Lists: swipe ACTION_UP' "$live")" = 1 ] || fail_live "want 1 swipe UP"
+# The fling continues after the fingers lift: the list comes to rest further down.
+flung=$(sed -n 's/^D.Lists: fling at \([0-9]*\)$/\1/p' "$live" | head -1)
+rest=$(sed -n 's/^D.Lists: rest at \([0-9]*\)$/\1/p' "$live" | head -1)
+[ -n "$flung" ] && [ "$rest" -gt "$flung" ] || fail_live "no fling (fling at '$flung', rest at '$rest')"
+echo "  touchpad swipe: fling from row $flung, rest at row $rest"
+echo "ok: lists (headless 19 steps, live click, dropdown, expand, wheel and touchpad fling)"

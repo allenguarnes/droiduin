@@ -23,9 +23,18 @@ import droiduin.view.ViewRoot;
  *       action-button setter), so {@code OnContextClickListener} fires only from that path.
  *       Without it the pointer hovers: HOVER_ENTER, HOVER_MOVE and HOVER_EXIT go through the
  *       window's generic motion dispatch, and, as Android's input dispatcher does, a press
- *       exits the hover and a release enters it again. The wheel and touchpad scroll as
- *       ACTION_SCROLL at the pointer, AXIS_VSCROLL / AXIS_HSCROLL in detents (positive: up,
- *       right); smooth scroll px are converted with the scaled scroll factor.
+ *       exits the hover and a release enters it again. The wheel scrolls as ACTION_SCROLL at
+ *       the pointer, AXIS_VSCROLL / AXIS_HSCROLL in detents (positive: up, right); smooth
+ *       non-touchpad scroll px are converted with the scaled scroll factor.
+ *   <li>Touchpad scroll (finger or continuous axis source): as Android 14+'s gesture
+ *       converter, a fake finger at the cursor: DOWN, MOVE per axis frame, UP on the axis
+ *       stop (the fingers lift, so lists fling), from {@code SOURCE_MOUSE} with
+ *       {@code TOOL_TYPE_FINGER}, {@code CLASSIFICATION_TWO_FINGER_SWIPE} and
+ *       {@code AXIS_GESTURE_SCROLL_X/Y_DISTANCE}; the finger moves against the scroll (the
+ *       compositor already applied natural scrolling), the cursor stays, and the hover exits
+ *       for the gesture. Any other pointer event ends it. Unlike Android, a window that does
+ *       not take the DOWN gets ACTION_SCROLL instead, so views that only handle generic
+ *       motion still scroll.
  *   <li>Touch: multi-pointer DOWN, POINTER_DOWN, MOVE, POINTER_UP, UP and CANCEL from
  *       {@code SOURCE_TOUCHSCREEN}; Android pointer ids are the lowest free ones.
  *   <li>Keys: the Rust side maps evdev codes to key codes; repeats are generated here from
@@ -48,6 +57,19 @@ final class Input {
     private int mButtons;
     private long mPointerDownTime;
     private boolean mHovering;
+
+    // Touchpad scroll: none, a fake finger, or ACTION_SCROLL (the window ignored the DOWN).
+    private static final int SWIPE_NONE = 0;
+    private static final int SWIPE_TOUCH = 1;
+    private static final int SWIPE_SCROLL = 2;
+    /** AOSP's hidden {@code MotionEvent.FLAG_IS_GENERATED_GESTURE}. */
+    private static final int FLAG_IS_GENERATED_GESTURE = 0x8;
+    private int mSwipe;
+    private long mSwipeDownTime;
+    private float mSwipeX;
+    private float mSwipeY;
+    private float mCursorX;
+    private float mCursorY;
 
     // Touch points in down order: Wayland id, Android id, position.
     private final int[] mTouchIds = new int[MAX_POINTERS];
@@ -90,6 +112,7 @@ final class Input {
         mRepeatScanCode = -1;
         mButtons = 0;
         mHovering = false;
+        mSwipe = SWIPE_NONE;
         mTouchCount = 0;
     }
 
@@ -98,6 +121,9 @@ final class Input {
     void pointer(ViewRoot root, int kind, float x, float y, int button) {
         if (root == null) {
             return;
+        }
+        if (mSwipe != SWIPE_NONE) {
+            endSwipe(root, kind == 1 ? MotionEvent.ACTION_CANCEL : MotionEvent.ACTION_UP);
         }
         final boolean dragging = mButtons != 0;
         switch (kind) {
@@ -158,10 +184,23 @@ final class Input {
         dispatchGeneric(root, now, action);
     }
 
-    void scroll(ViewRoot root, float x, float y, float dx, float dy, int stepsX, int stepsY) {
+    void scroll(ViewRoot root, float x, float y, float dx, float dy, int stepsX, int stepsY,
+            boolean finger, boolean stop) {
         if (root == null) {
             return;
         }
+        if (finger && mButtons == 0 || stop && mSwipe != SWIPE_NONE) {
+            swipe(root, x, y, dx, dy, stop);
+            return;
+        }
+        if (mSwipe != SWIPE_NONE) {
+            endSwipe(root, MotionEvent.ACTION_UP);
+        }
+        genericScroll(root, x, y, dx, dy, stepsX, stepsY);
+    }
+
+    private void genericScroll(ViewRoot root, float x, float y, float dx, float dy, int stepsX,
+            int stepsY) {
         final ViewConfiguration vc = ViewConfiguration.get(root.getView().getContext());
         final float h = stepsX != 0 ? stepsX : dx / vc.getScaledHorizontalScrollFactor();
         final float v = stepsY != 0 ? -stepsY : -dy / vc.getScaledVerticalScrollFactor();
@@ -172,6 +211,64 @@ final class Input {
         mCoords[0].setAxisValue(MotionEvent.AXIS_HSCROLL, h);
         mCoords[0].setAxisValue(MotionEvent.AXIS_VSCROLL, v);
         dispatchGeneric(root, SystemClock.uptimeMillis(), MotionEvent.ACTION_SCROLL);
+    }
+
+    /** One touchpad scroll frame: {@code dx}/{@code dy} px (positive: right, down). */
+    private void swipe(ViewRoot root, float x, float y, float dx, float dy, boolean stop) {
+        if (dx != 0f || dy != 0f) {
+            if (mSwipe == SWIPE_NONE) {
+                if (mHovering) {
+                    hover(root, MotionEvent.ACTION_HOVER_EXIT, x, y);
+                }
+                mCursorX = mSwipeX = x;
+                mCursorY = mSwipeY = y;
+                mSwipeDownTime = SystemClock.uptimeMillis();
+                mSwipe = sendSwipe(root, MotionEvent.ACTION_DOWN, 0f, 0f) ? SWIPE_TOUCH
+                        : SWIPE_SCROLL;
+            }
+            if (mSwipe == SWIPE_TOUCH) {
+                mSwipeX -= dx;
+                mSwipeY -= dy;
+                sendSwipe(root, MotionEvent.ACTION_MOVE, dx, dy);
+            } else {
+                genericScroll(root, mCursorX, mCursorY, dx, dy, 0, 0);
+            }
+        }
+        if (stop && mSwipe != SWIPE_NONE) {
+            endSwipe(root, MotionEvent.ACTION_UP);
+        }
+    }
+
+    private void endSwipe(ViewRoot root, int action) {
+        if (mSwipe == SWIPE_TOUCH) {
+            sendSwipe(root, action, 0f, 0f);
+        }
+        mSwipe = SWIPE_NONE;
+        hover(root, MotionEvent.ACTION_HOVER_ENTER, mCursorX, mCursorY);
+    }
+
+    private boolean sendSwipe(ViewRoot root, int action, float scrollX, float scrollY) {
+        MotionEvent.PointerProperties p = mProps[0];
+        p.clear();
+        p.id = 0;
+        p.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        MotionEvent.PointerCoords c = mCoords[0];
+        c.clear();
+        c.x = mSwipeX;
+        c.y = mSwipeY;
+        c.pressure = 1f;
+        c.setAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE, scrollX);
+        c.setAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE, scrollY);
+        MotionEvent ev = MotionEvent.obtain(mSwipeDownTime, SystemClock.uptimeMillis(), action,
+                1, mProps, mCoords, mMetaState, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0,
+                action == MotionEvent.ACTION_CANCEL ? FLAG_IS_GENERATED_GESTURE
+                        | MotionEvent.FLAG_CANCELED : FLAG_IS_GENERATED_GESTURE,
+                MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE);
+        try {
+            return root.dispatchTouch(ev);
+        } finally {
+            ev.recycle();
+        }
     }
 
     private void dispatchGeneric(ViewRoot root, long downTime, int action) {

@@ -93,11 +93,15 @@ pub enum PointerKind {
         button: u32,
     },
     /// Scroll. `dx`/`dy` are in px; `steps_*` are wheel detents (0 for smooth sources).
+    /// `finger`: a touchpad or other continuous source, whose scroll ends with `stop` (the
+    /// fingers lift); wheels never stop.
     Axis {
         dx: f32,
         dy: f32,
         steps_x: i32,
         steps_y: i32,
+        finger: bool,
+        stop: bool,
     },
 }
 
