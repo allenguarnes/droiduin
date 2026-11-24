@@ -1,21 +1,23 @@
 //! The encoders behind `MediaCodecList`: for each Android type, the FFmpeg encoders that can
-//! back it, hardware (VA-API) first, then software in order of preference. [`probe`] keeps
-//! the first hardware and the first software encoder of each type that opens at a small size,
-//! so the list shows only encoders that work on this machine. The types are probed in
-//! parallel; within one, a candidate is opened only when the ones before it failed (some print
-//! to stderr when they open). [`available`] takes the result from the prefix's cache
-//! (`encoder_cache.rs`), probing only when the machine's configuration changed.
+//! back it, hardware first (NVENC, Vulkan Video, VA-API, then Intel QSV), then software in
+//! order of preference. [`probe`] keeps the first hardware and the first software encoder of
+//! each type that opens at a small size and turns a test frame into a packet (some drivers
+//! open an encoder and then fail on the first frame, or encode nothing: NVIDIA's VA-API driver
+//! only decodes), so the list shows only encoders that work on this machine. The types are
+//! probed in parallel; within one, a candidate is tried only when the ones before it failed
+//! (some print to stderr when they open). [`available`] takes the result from the prefix's
+//! cache (`encoder_cache.rs`), probing only when the machine's configuration changed.
 
 use std::{ffi::CStr, sync::OnceLock};
 
 use super::{
     api::{self, Api, Ptr},
-    encode::{Config, Encoder},
+    encode::{Config, Encoder, FLAG_CONFIG, FLAG_EOS, Output},
     encoder_cache,
     pixels::Layout,
 };
 
-/// How an encoder family takes input and rate control (see `encode.rs`).
+/// How an encoder family takes input and rate control (see `encode/setup.rs`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Family {
     X264,
@@ -24,12 +26,35 @@ pub(crate) enum Family {
     Vpx,
     Aom,
     Svt,
+    /// NVIDIA NVENC, fed system-memory frames (it uploads them itself).
+    Nvenc,
+    /// Vulkan Video, VA-API and Intel QSV: frames uploaded to a device's frames pool.
+    Vulkan,
     Vaapi,
+    Qsv,
     Aac,
     FdkAac,
     LibOpus,
     Opus,
     Amr,
+}
+
+impl Family {
+    /// The hardware API's name, part of our codec name; `None` for software.
+    pub(crate) fn accel(self) -> Option<&'static str> {
+        match self {
+            Family::Nvenc => Some("nvenc"),
+            Family::Vulkan => Some("vulkan"),
+            Family::Vaapi => Some("vaapi"),
+            Family::Qsv => Some("qsv"),
+            _ => None,
+        }
+    }
+
+    /// Whether input frames go through a hardware device's frames pool.
+    pub(crate) fn uploads(self) -> bool {
+        matches!(self, Family::Vulkan | Family::Vaapi | Family::Qsv)
+    }
 }
 
 /// `MediaCodecInfo.EncoderCapabilities` bitrate modes, one bit each.
@@ -42,13 +67,16 @@ pub(crate) const CBR_FD: u8 = 8;
 pub(crate) struct Backend {
     pub(crate) mime: &'static str,
     /// Our codec name is `c2.droiduin.<short>.encoder` (software) or
-    /// `c2.droiduin.<short>.vaapi.encoder` (hardware).
+    /// `c2.droiduin.<short>.<accel>.encoder` (hardware, [`Family::accel`]).
     pub(crate) short: &'static str,
     /// FFmpeg's encoder name.
     pub(crate) ffmpeg: &'static CStr,
     pub(crate) family: Family,
     /// Supported bitrate modes ([`CQ`], [`VBR`], [`CBR`], [`CBR_FD`]).
     pub(crate) modes: u8,
+    /// Smallest width and height, largest side (video; known limits of the hardware).
+    pub(crate) min: [u16; 2],
+    pub(crate) max: u16,
 }
 
 impl Backend {
@@ -57,10 +85,11 @@ impl Backend {
     }
 
     pub(crate) fn is_hardware(&self) -> bool {
-        self.family == Family::Vaapi
+        self.family.accel().is_some()
     }
 }
 
+/// Software: any even size up to 8K.
 const fn b(
     mime: &'static str,
     short: &'static str,
@@ -74,15 +103,50 @@ const fn b(
         ffmpeg,
         family,
         modes,
+        min: [2, 2],
+        max: 8192,
+    }
+}
+
+/// Hardware, up to `max` per side. NVENC's smallest H.264 frame is 145x49 (HEVC and AV1:
+/// 129x33); VA-API and QSV drivers differ, so every hardware encoder claims 160x64 and up.
+const fn hw(
+    mime: &'static str,
+    short: &'static str,
+    ffmpeg: &'static CStr,
+    family: Family,
+    modes: u8,
+    max: u16,
+) -> Backend {
+    Backend {
+        mime,
+        short,
+        ffmpeg,
+        family,
+        modes,
+        min: [160, 64],
+        max,
     }
 }
 
 const ALL: u8 = CQ | VBR | CBR | CBR_FD;
 const HW: u8 = CQ | VBR | CBR;
 
-/// Every encoder we try, by type, best first.
+/// Every encoder we try, by type, best first. Hardware sizes are conservative: NVENC does
+/// 4096 per side in H.264 and 8192 in HEVC and AV1 (Turing and later; AV1 only exists on Ada
+/// and later); Vulkan Video, VA-API and QSV limits are per driver, so 4096.
 pub(crate) const BACKENDS: &[Backend] = &[
-    b("video/avc", "avc", c"h264_vaapi", Family::Vaapi, HW),
+    hw("video/avc", "avc", c"h264_nvenc", Family::Nvenc, HW, 4096),
+    hw("video/avc", "avc", c"h264_vulkan", Family::Vulkan, HW, 4096),
+    hw("video/avc", "avc", c"h264_vaapi", Family::Vaapi, HW, 4096),
+    hw(
+        "video/avc",
+        "avc",
+        c"h264_qsv",
+        Family::Qsv,
+        VBR | CBR,
+        4096,
+    ),
     b("video/avc", "avc", c"libx264", Family::X264, ALL),
     b(
         "video/avc",
@@ -91,22 +155,49 @@ pub(crate) const BACKENDS: &[Backend] = &[
         Family::OpenH264,
         VBR | CBR,
     ),
-    b("video/hevc", "hevc", c"hevc_vaapi", Family::Vaapi, HW),
+    hw("video/hevc", "hevc", c"hevc_nvenc", Family::Nvenc, HW, 8192),
+    hw(
+        "video/hevc",
+        "hevc",
+        c"hevc_vulkan",
+        Family::Vulkan,
+        HW,
+        4096,
+    ),
+    hw("video/hevc", "hevc", c"hevc_vaapi", Family::Vaapi, HW, 4096),
+    hw(
+        "video/hevc",
+        "hevc",
+        c"hevc_qsv",
+        Family::Qsv,
+        VBR | CBR,
+        4096,
+    ),
     b("video/hevc", "hevc", c"libx265", Family::X265, ALL),
-    b(
+    hw(
         "video/x-vnd.on2.vp8",
         "vp8",
         c"vp8_vaapi",
         Family::Vaapi,
         HW,
+        4096,
     ),
     b("video/x-vnd.on2.vp8", "vp8", c"libvpx", Family::Vpx, ALL),
-    b(
+    hw(
         "video/x-vnd.on2.vp9",
         "vp9",
         c"vp9_vaapi",
         Family::Vaapi,
         HW,
+        4096,
+    ),
+    hw(
+        "video/x-vnd.on2.vp9",
+        "vp9",
+        c"vp9_qsv",
+        Family::Qsv,
+        VBR | CBR,
+        4096,
     ),
     b(
         "video/x-vnd.on2.vp9",
@@ -115,7 +206,17 @@ pub(crate) const BACKENDS: &[Backend] = &[
         Family::Vpx,
         ALL,
     ),
-    b("video/av01", "av1", c"av1_vaapi", Family::Vaapi, HW),
+    hw("video/av01", "av1", c"av1_nvenc", Family::Nvenc, HW, 8192),
+    hw("video/av01", "av1", c"av1_vulkan", Family::Vulkan, HW, 4096),
+    hw("video/av01", "av1", c"av1_vaapi", Family::Vaapi, HW, 4096),
+    hw(
+        "video/av01",
+        "av1",
+        c"av1_qsv",
+        Family::Qsv,
+        VBR | CBR,
+        4096,
+    ),
     // libaom first: SVT-AV1 is faster but prints a banner to stderr at every open.
     b("video/av01", "av1", c"libaom-av1", Family::Aom, ALL),
     b("video/av01", "av1", c"libsvtav1", Family::Svt, CQ | VBR),
@@ -132,21 +233,32 @@ pub(crate) const BACKENDS: &[Backend] = &[
     ),
 ];
 
-/// The VA-API device encoders share (`AVBufferRef *`), made once; `None` without one.
-pub(crate) fn vaapi_device() -> Option<Ptr> {
-    static DEVICE: OnceLock<Option<usize>> = OnceLock::new();
-    let dev = DEVICE.get_or_init(|| {
+/// The hardware device (`AVBufferRef *`) the encoders of `family` upload frames to, made once
+/// per process and shared; `None` when the family needs none or there is none. VA-API and
+/// QSV (which runs over VA-API on Linux) need a DRM render node.
+pub(crate) fn hw_device(family: Family) -> Option<Ptr> {
+    static DEVICES: [OnceLock<Option<usize>>; 3] = [const { OnceLock::new() }; 3];
+    let (slot, name) = match family {
+        Family::Vaapi => (0, c"vaapi"),
+        Family::Vulkan => (1, c"vulkan"),
+        Family::Qsv => (2, c"qsv"),
+        _ => return None,
+    };
+    let dev = DEVICES[slot].get_or_init(|| {
         let api = api::api()?;
         let has_node = std::fs::read_dir("/dev/dri").is_ok_and(|d| {
             d.flatten()
                 .any(|e| e.file_name().to_string_lossy().starts_with("renderD"))
         });
-        if !has_node {
+        if family != Family::Vulkan && !has_node {
             return None;
         }
         // SAFETY: a plain lookup and device creation; the reference lives for the process.
         unsafe {
-            let kind = (api.av_hwdevice_find_type_by_name)(c"vaapi".as_ptr());
+            let kind = (api.av_hwdevice_find_type_by_name)(name.as_ptr());
+            if kind <= 0 {
+                return None;
+            }
             let mut dev = std::ptr::null_mut();
             let ret = (api.av_hwdevice_ctx_create)(
                 &mut dev,
@@ -161,7 +273,7 @@ pub(crate) fn vaapi_device() -> Option<Ptr> {
     dev.map(|d| d as Ptr)
 }
 
-/// A small configuration of `backend`'s type, to see whether it opens.
+/// A small configuration of `backend`'s type, to see whether it works.
 fn probe_config(backend: &Backend) -> Config {
     let mut c = Config::default();
     if backend.is_video() {
@@ -182,6 +294,41 @@ fn probe_config(backend: &Backend) -> Config {
     c
 }
 
+/// Whether `backend` opens and turns one test frame (grey, or 20 ms of silence) into a packet.
+fn works(backend: &'static Backend) -> bool {
+    let config = probe_config(backend);
+    let Ok(mut enc) = Encoder::new(backend, &config) else {
+        return false;
+    };
+    let input = if backend.is_video() {
+        vec![128; Layout::I420.size(320, 240)]
+    } else {
+        vec![0; (config.rate / 50 * config.channels * 2) as usize]
+    };
+    if enc.queue(&input, 0, FLAG_EOS).is_err() {
+        return false;
+    }
+    let mut out = Vec::new();
+    // Draining after end of input waits for the encoder; the bound only stops a broken one
+    // that keeps answering "again".
+    for _ in 0..1000 {
+        match enc.receive() {
+            Ok(Output::Format | Output::Again) => {}
+            Ok(Output::Buffer { size, flags, .. }) => {
+                out.resize(size, 0);
+                if enc.copy(&mut out).is_err() {
+                    return false;
+                }
+                if flags & FLAG_CONFIG == 0 && size > 0 {
+                    return true;
+                }
+            }
+            Ok(Output::End) | Err(_) => return false,
+        }
+    }
+    false
+}
+
 /// The encoders that open on this machine (none without FFmpeg), from the prefix's cache or
 /// probed; worked out once per process, the first time it is asked.
 pub(crate) fn available() -> &'static [&'static Backend] {
@@ -189,14 +336,14 @@ pub(crate) fn available() -> &'static [&'static Backend] {
     LIST.get_or_init(|| api::api().map(encoder_cache::encoders).unwrap_or_default())
 }
 
-/// Opens the candidates: per type, the first hardware encoder that opens, then the first
+/// Tries the candidates: per type, the first hardware encoder that works, then the first
 /// software one, in [`BACKENDS`] order.
 pub(super) fn probe(api: &Api) -> Vec<&'static Backend> {
     let opens = |backend: &'static Backend| {
         // SAFETY: a plain lookup.
         let present =
             unsafe { !(api.avcodec_find_encoder_by_name)(backend.ffmpeg.as_ptr()).is_null() };
-        present && Encoder::new(backend, &probe_config(backend)).is_ok()
+        present && works(backend)
     };
     // Groups of one type and kind, in table order (each group's entries are adjacent).
     let groups = BACKENDS.chunk_by(|a, b| a.mime == b.mime && a.is_hardware() == b.is_hardware());
@@ -245,6 +392,79 @@ mod tests {
                 order.windows(2).all(|w| w[0] >= w[1]),
                 "{mime}: hardware first"
             );
+        }
+    }
+
+    /// Which video encoders work here, and the 720p and 1080p throughput of those that do
+    /// (I420 input buffers, a moving gradient, real-time settings). Run in a release build:
+    /// `cargo test --release -p droiduin --lib ffmpeg::encoders -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn video_encoder_throughput() {
+        if api::api().is_none() {
+            println!("skip: no FFmpeg");
+            return;
+        }
+        let interesting = |b: &&Backend| {
+            b.is_video() && (b.is_hardware() || matches!(b.ffmpeg.to_bytes(), b"libx264"))
+        };
+        for backend in BACKENDS.iter().filter(interesting) {
+            let t0 = std::time::Instant::now();
+            let ok = works(backend);
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let name = backend.ffmpeg.to_string_lossy();
+            println!("{name}: works={ok} ({ms:.0} ms)");
+            if !ok {
+                continue;
+            }
+            for (w, h) in [(1280, 720), (1920, 1080)] {
+                let config = Config {
+                    width: w,
+                    height: h,
+                    fps: 30.0,
+                    bitrate: (w * h * 4) as i64,
+                    layout: Some(Layout::I420),
+                    ..Config::default()
+                };
+                let mut enc = Encoder::new(backend, &config).unwrap();
+                let size = Layout::I420.size(w as usize, h as usize);
+                let frames: Vec<Vec<u8>> = (0..8)
+                    .map(|f| {
+                        let mut v = vec![128u8; size];
+                        for y in 0..h as usize {
+                            for x in 0..w as usize {
+                                v[y * w as usize + x] = (x + y + f * 8) as u8;
+                            }
+                        }
+                        v
+                    })
+                    .collect();
+                let n = 300;
+                let mut out = vec![0u8; size];
+                let mut packets = 0;
+                let t0 = std::time::Instant::now();
+                let mut drain = |enc: &mut Encoder, until_end: bool| loop {
+                    match enc.receive().unwrap() {
+                        Output::Buffer { flags, .. } => {
+                            enc.copy(&mut out).unwrap();
+                            packets += usize::from(flags & FLAG_CONFIG == 0);
+                        }
+                        Output::Format => {}
+                        Output::Again if until_end => {}
+                        Output::Again | Output::End => break,
+                    }
+                };
+                for i in 0..n {
+                    let flags = if i == n - 1 { FLAG_EOS } else { 0 };
+                    while !enc.queue(&frames[i % 8], i as i64 * 33_333, flags).unwrap() {
+                        drain(&mut enc, false);
+                    }
+                    drain(&mut enc, false);
+                }
+                drain(&mut enc, true);
+                let fps = n as f64 / t0.elapsed().as_secs_f64();
+                println!("  {w}x{h}: {fps:.0} fps ({packets} packets)");
+            }
         }
     }
 }

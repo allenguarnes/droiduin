@@ -55,6 +55,8 @@ pub(crate) struct DictEntry {
 pub(crate) type ReadFn = unsafe extern "C" fn(Ptr, *mut u8, c_int) -> c_int;
 pub(crate) type WriteFn = unsafe extern "C" fn(Ptr, *const u8, c_int) -> c_int;
 pub(crate) type SeekFn = unsafe extern "C" fn(Ptr, i64, c_int) -> i64;
+pub(crate) type SupportedConfigFn =
+    unsafe extern "C" fn(Ptr, Ptr, c_int, c_uint, *mut *const c_void, *mut c_int) -> c_int;
 
 macro_rules! functions {
     ($($lib:ident { $($name:ident: fn($($arg:ty),*) $(-> $ret:ty)?;)* })*) => {
@@ -64,6 +66,8 @@ macro_rules! functions {
             pub(crate) ids: Ids,
             /// libavcodec's major version.
             pub(crate) major: u32,
+            /// `avcodec_get_supported_config` (FFmpeg 7.1 and later).
+            pub(crate) supported_config: Option<SupportedConfigFn>,
         }
 
         impl Api {
@@ -72,6 +76,7 @@ macro_rules! functions {
                     $($($name: sym(&libs.$lib, concat!(stringify!($name), "\0"))?,)*)*
                     ids: Ids::default(),
                     major: 0,
+                    supported_config: sym(&libs.avcodec, "avcodec_get_supported_config\0").ok(),
                 })
             }
         }
@@ -168,7 +173,10 @@ pub(crate) struct Ids {
     pub(crate) nv12: c_int,
     pub(crate) nv21: c_int,
     pub(crate) yuv420p10le: c_int,
+    /// Hardware frame formats.
     pub(crate) vaapi: c_int,
+    pub(crate) vulkan: c_int,
+    pub(crate) qsv: c_int,
     /// Sample formats in `AVSampleFormat` order from `u8` to `s64p` (stable, but looked up
     /// like the rest).
     pub(crate) sample: [c_int; 12],
@@ -233,6 +241,8 @@ fn load() -> Result<Api, String> {
                 nv21: pix(c"nv21"),
                 yuv420p10le: pix(c"yuv420p10le"),
                 vaapi: pix(c"vaapi"),
+                vulkan: pix(c"vulkan"),
+                qsv: pix(c"qsv"),
                 sample: SAMPLE_NAMES.map(|n| (api.av_get_sample_fmt)(n.as_ptr())),
             };
         }
@@ -293,6 +303,29 @@ impl Api {
         unsafe {
             let d = (self.avcodec_descriptor_get)(id);
             (!d.is_null()).then(|| CStr::from_ptr(*d.byte_add(8).cast::<*const c_char>()))
+        }
+    }
+
+    /// The pixel formats encoder `codec` (`AVCodec *`) takes; `None` when this release can't
+    /// say (FFmpeg 7.0).
+    pub(crate) fn pixel_formats(&self, codec: Ptr) -> Option<&'static [c_int]> {
+        /// `AV_CODEC_CONFIG_PIX_FORMAT`.
+        const PIX_FORMAT: c_int = 0;
+        let f = self.supported_config?;
+        let mut list: *const c_void = std::ptr::null();
+        let mut n: c_int = 0;
+        // SAFETY: a static codec; the list FFmpeg returns is static too (or null: any format).
+        unsafe {
+            let ret = f(
+                std::ptr::null_mut(),
+                codec,
+                PIX_FORMAT,
+                0,
+                &mut list,
+                &mut n,
+            );
+            (ret >= 0 && !list.is_null() && n > 0)
+                .then(|| std::slice::from_raw_parts(list.cast::<c_int>(), n as usize))
         }
     }
 

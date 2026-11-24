@@ -69,8 +69,9 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     )
 }
 
-/// `[short, mime, ffmpeg name, "hw" or "sw", bitrate modes, ...]` for every encoder that
-/// opens here (worked out on the first call, see `ffmpeg::encoder_cache`).
+/// `[short, mime, ffmpeg name, accel ("nvenc", "vulkan", "vaapi", "qsv") or "sw", bitrate
+/// modes, min width, min height, max side, ...]` for every encoder that works here (worked
+/// out on the first call, see `ffmpeg::encoder_cache`).
 extern "system" fn encoders(mut env: JNIEnv, _: JClass) -> jobjectArray {
     let list: Vec<String> = encoders::available()
         .iter()
@@ -79,8 +80,11 @@ extern "system" fn encoders(mut env: JNIEnv, _: JClass) -> jobjectArray {
                 b.short.to_owned(),
                 b.mime.to_owned(),
                 b.ffmpeg.to_string_lossy().into_owned(),
-                if b.is_hardware() { "hw" } else { "sw" }.to_owned(),
+                b.family.accel().unwrap_or("sw").to_owned(),
                 b.modes.to_string(),
+                b.min[0].to_string(),
+                b.min[1].to_string(),
+                b.max.to_string(),
             ]
         })
         .collect();
@@ -105,7 +109,10 @@ const P_LEVEL: usize = 7;
 const P_RATE: usize = 8;
 const P_CHANNELS: usize = 9;
 const P_FLOAT: usize = 10;
-const PARAMS: usize = 11;
+/// `KEY_PRIORITY` (-1 unset) and `KEY_LOW_LATENCY`.
+const P_PRIORITY: usize = 11;
+const P_LOW_LATENCY: usize = 12;
+const PARAMS: usize = 13;
 
 /// An open encoder `ffmpeg` (a name `nEncoders` listed) for `params`; throws
 /// IllegalArgumentException with the reason it can't be configured.
@@ -141,6 +148,8 @@ extern "system" fn create(
             rate: p[P_RATE],
             channels: p[P_CHANNELS],
             float: p[P_FLOAT] != 0,
+            priority: p[P_PRIORITY],
+            low_latency: p[P_LOW_LATENCY] != 0,
         };
         Encoder::new(backend, &config)
     })();

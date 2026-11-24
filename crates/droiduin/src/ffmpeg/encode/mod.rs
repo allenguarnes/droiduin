@@ -1,11 +1,13 @@
 //! Encoders over libavcodec, shaped for `MediaCodec`: an [`Encoder`] takes raw input (4:2:0
 //! frames from input buffers, BGRA frames from an input Surface, or interleaved PCM) and gives
 //! Android's outputs: first a format change, then a codec-config buffer with the csd (when
-//! the codec has any), then packets flagged as key frames, then the end of stream.
+//! the codec has any), then packets flagged as key frames, then the end of stream. Software
+//! and NVENC encoders take the input frame directly; Vulkan Video, VA-API and QSV get it
+//! uploaded into a pooled device surface per frame.
 //!
 //! The codec opens at creation with a global header, so the csd (SPS/PPS, AudioSpecificConfig,
 //! OpusHead) is known before the first frame. One input `AVFrame` (and one upload frame for
-//! VA-API) and one `AVPacket` serve the encoder's whole life. Video timestamps stay in µs
+//! the frame pools) and one `AVPacket` serve the encoder's whole life. Video timestamps stay in µs
 //! (time base 1/1000000) and must increase; audio counts samples from the first input buffer's
 //! time, and output times are shifted so the first packet carries that time (Android's
 //! encoders don't expose FFmpeg's priming offset). No B-frames: an output buffer has one
@@ -87,13 +89,14 @@ pub(crate) struct Encoder {
     ctx: Ptr,
     frame: Ptr,
     pkt: Ptr,
-    /// VA-API: the frames context (`AVBufferRef *`) and the frame uploaded per input.
+    /// Frame-pool families: the frames context (`AVBufferRef *`) and the frame uploaded per
+    /// input.
     hw_frames: Ptr,
     hw_frame: Ptr,
     width: usize,
     height: usize,
     layout: Option<Layout>,
-    /// The software frame is NV12 (VA-API upload), not yuv420p.
+    /// The software frame is NV12 (frame-pool upload, NVENC), not yuv420p.
     nv12: bool,
     pcm: Option<Pcm>,
     pub(crate) csd: Vec<Vec<u8>>,
@@ -259,7 +262,8 @@ impl Encoder {
         };
         let pict = if self.force_key { PICTURE_I } else { 0 };
         let pict_at = frame::pict_type(api.major);
-        // SAFETY: our frames; VA-API uploads into a pool surface released after sending.
+        // SAFETY: our frames; frame pools take an upload into a pool surface, released after
+        // sending (the encoder keeps its own reference while it needs it).
         let ret = unsafe {
             let f = if self.hw_frame.is_null() {
                 self.frame

@@ -20,10 +20,10 @@ package android.media;
 public final class MediaCodecInfo {
     public static final int SECURITY_MODEL_MEMORY_SAFE = 1;
     public static final int SECURITY_MODEL_SANDBOXED = 0;
-    // Droiduin: one decoder per type and up to two encoders per type (VA-API hardware, then
-    // software), backed by the system FFmpeg (natives/codec.rs, natives/encoder.rs). Names are
-    // c2.droiduin.<type>.decoder, c2.droiduin.<type>.encoder and
-    // c2.droiduin.<type>.vaapi.encoder. Encoders are listed only when they open here.
+    // Droiduin: one decoder per type and up to two encoders per type (hardware: NVENC, Vulkan
+    // Video, VA-API or QSV; then software), backed by the system FFmpeg (natives/codec.rs,
+    // natives/encoder.rs). Names are c2.droiduin.<type>.decoder, c2.droiduin.<type>.encoder and
+    // c2.droiduin.<type>.<accel>.encoder. Encoders are listed only when they encode here.
     private final String mName;
     private final CodecCapabilities mCaps;
     private final boolean mEncoder;
@@ -40,10 +40,14 @@ public final class MediaCodecInfo {
         mFfmpeg = null;
     }
 
-    /** An encoder over FFmpeg encoder {@code ffmpeg}, with bitrate modes {@code modes}. */
-    MediaCodecInfo(String name, String mime, String ffmpeg, boolean hardware, int modes) {
+    /**
+     * An encoder over FFmpeg encoder {@code ffmpeg}, with bitrate modes {@code modes} and
+     * (video) frame sizes from {@code minWidth} x {@code minHeight} to {@code maxSize} per side.
+     */
+    MediaCodecInfo(String name, String mime, String ffmpeg, boolean hardware, int modes,
+            int minWidth, int minHeight, int maxSize) {
         mName = name;
-        mCaps = CodecCapabilities.forEncoder(mime, modes);
+        mCaps = CodecCapabilities.forEncoder(mime, modes, minWidth, minHeight, maxSize);
         mEncoder = true;
         mHardware = hardware;
         mFfmpeg = ffmpeg;
@@ -269,11 +273,16 @@ public final class MediaCodecInfo {
 
         /** {@code encoderModes}: an encoder's bitrate modes (bit per mode), -1 for a decoder. */
         private CodecCapabilities(String mime, CodecProfileLevel[] levels, int encoderModes) {
+            this(mime, levels, encoderModes, new VideoCapabilities());
+        }
+
+        private CodecCapabilities(String mime, CodecProfileLevel[] levels, int encoderModes,
+                VideoCapabilities video) {
             mMime = mime;
             profileLevels = levels;
-            boolean video = mime != null && mime.startsWith("video/");
+            boolean isVideo = mime != null && mime.startsWith("video/");
             boolean encoder = encoderModes >= 0;
-            colorFormats = !video ? new int[0]
+            colorFormats = !isVideo ? new int[0]
                     : encoder ? new int[] {COLOR_FormatYUV420Flexible, COLOR_FormatYUV420Planar,
                             COLOR_FormatYUV420SemiPlanar, COLOR_FormatSurface}
                     : new int[] {COLOR_FormatYUV420Flexible, COLOR_FormatYUV420Planar};
@@ -282,7 +291,7 @@ public final class MediaCodecInfo {
                     : encoder ? AudioCapabilities.forEncoder(mime)
                     : new AudioCapabilities(mime, mime.equals("audio/3gpp")
                             || mime.equals("audio/amr-wb") ? 1 : 8);
-            mVideo = video ? new VideoCapabilities() : null;
+            mVideo = isVideo ? video : null;
             mEncoder = encoder ? new EncoderCapabilities(encoderModes) : null;
         }
 
@@ -291,9 +300,14 @@ public final class MediaCodecInfo {
             return new CodecCapabilities(mime, CodecProfileLevel.forType(mime), -1);
         }
 
-        /** Capabilities of our encoder for {@code mime} with bitrate modes {@code modes}. */
-        static CodecCapabilities forEncoder(String mime, int modes) {
-            return new CodecCapabilities(mime, CodecProfileLevel.forEncoder(mime), modes);
+        /**
+         * Capabilities of our encoder for {@code mime} with bitrate modes {@code modes} and
+         * video frame sizes {@code minWidth} x {@code minHeight} to {@code maxSize} per side.
+         */
+        static CodecCapabilities forEncoder(String mime, int modes, int minWidth, int minHeight,
+                int maxSize) {
+            return new CodecCapabilities(mime, CodecProfileLevel.forEncoder(mime, maxSize), modes,
+                    new VideoCapabilities(minWidth, minHeight, maxSize));
         }
         public static android.media.MediaCodecInfo.CodecCapabilities createFromProfileLevel(String p0, int p1, int p2) {
             for (MediaCodecInfo info : MediaCodecList.decoders()) {
@@ -677,8 +691,13 @@ public final class MediaCodecInfo {
             return out;
         }
 
-        /** What our encoders of {@code mime} make (FFmpeg profile per Rust encode.rs). */
-        static CodecProfileLevel[] forEncoder(String mime) {
+        /**
+         * What our encoders of {@code mime} make (FFmpeg profile per Rust encode/setup.rs), at
+         * the level of their largest frame ({@code maxSize} per side): 8K encoders (NVENC
+         * HEVC and AV1) claim level 6.1.
+         */
+        static CodecProfileLevel[] forEncoder(String mime, int maxSize) {
+            boolean eightK = maxSize >= 8192;
             switch (mime) {
                 case "audio/mp4a-latm":
                     return of(0, AACObjectLC);
@@ -686,13 +705,14 @@ public final class MediaCodecInfo {
                     return of(AVCLevel51, AVCProfileConstrainedBaseline, AVCProfileBaseline,
                             AVCProfileMain, AVCProfileHigh, AVCProfileConstrainedHigh);
                 case "video/hevc":
-                    return of(HEVCMainTierLevel51, HEVCProfileMain);
+                    return of(eightK ? HEVCMainTierLevel61 : HEVCMainTierLevel51,
+                            HEVCProfileMain);
                 case "video/x-vnd.on2.vp8":
                     return of(VP8Level_Version0, VP8ProfileMain);
                 case "video/x-vnd.on2.vp9":
                     return of(VP9Level41, VP9Profile0);
                 case "video/av01":
-                    return of(AV1Level41, AV1ProfileMain8);
+                    return of(eightK ? AV1Level61 : AV1Level41, AV1ProfileMain8);
                 default:
                     return new CodecProfileLevel[0];
             }
@@ -751,12 +771,21 @@ public final class MediaCodecInfo {
         }
     }
     public static final class VideoCapabilities {
-        /** Largest frame we claim (8K), in pixels per side. */
-        private static final int MAX_SIZE = 8192;
         /** Highest frame rate we claim. */
         private static final int MAX_RATE = 960;
+        /** Smallest width and height, largest side (decoders: 2 to 8K). */
+        private final int mMinWidth;
+        private final int mMinHeight;
+        private final int mMax;
 
         VideoCapabilities() {
+            this(2, 2, 8192);
+        }
+
+        VideoCapabilities(int minWidth, int minHeight, int max) {
+            mMinWidth = minWidth;
+            mMinHeight = minHeight;
+            mMax = max;
         }
         public boolean areSizeAndRateSupported(int p0, int p1, double p2) {
             return isSizeSupported(p0, p1) && p2 >= 0 && p2 <= MAX_RATE;
@@ -785,10 +814,10 @@ public final class MediaCodecInfo {
             return android.util.Range.create(0.0, (double) MAX_RATE);
         }
         public android.util.Range<java.lang.Integer> getSupportedHeights() {
-            return android.util.Range.create(2, MAX_SIZE);
+            return android.util.Range.create(mMinHeight, mMax);
         }
         public android.util.Range<java.lang.Integer> getSupportedHeightsFor(int p0) {
-            if (!isSizeSupported(p0, 2)) {
+            if (!isSizeSupported(p0, mMinHeight)) {
                 throw new IllegalArgumentException("unsupported width");
             }
             return getSupportedHeights();
@@ -797,10 +826,10 @@ public final class MediaCodecInfo {
             return null;
         }
         public android.util.Range<java.lang.Integer> getSupportedWidths() {
-            return android.util.Range.create(2, MAX_SIZE);
+            return android.util.Range.create(mMinWidth, mMax);
         }
         public android.util.Range<java.lang.Integer> getSupportedWidthsFor(int p0) {
-            if (!isSizeSupported(2, p0)) {
+            if (!isSizeSupported(mMinWidth, p0)) {
                 throw new IllegalArgumentException("unsupported height");
             }
             return getSupportedWidths();
@@ -809,7 +838,7 @@ public final class MediaCodecInfo {
             return 2;
         }
         public boolean isSizeSupported(int p0, int p1) {
-            return p0 >= 2 && p1 >= 2 && p0 <= MAX_SIZE && p1 <= MAX_SIZE
+            return p0 >= mMinWidth && p1 >= mMinHeight && p0 <= mMax && p1 <= mMax
                     && p0 % 2 == 0 && p1 % 2 == 0;
         }
         public static final class PerformancePoint {

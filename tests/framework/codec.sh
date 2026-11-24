@@ -7,10 +7,12 @@
 # plays M4A to completion; MediaMetadataRetriever reads Opus, an H.264 file's size, duration
 # and frames, and an M4A's tags and cover art through a MediaDataSource; ThumbnailUtils
 # thumbnails a video and a JPEG whose EXIF tags ExifInterface writes and reads back.
-# Encoders and MediaMuxer: every encoder MediaCodecList lists configures and starts; H.264
-# (I420 buffers and Images, request-sync) to MP4 through a descriptor, with orientation and
-# location, and VP8 (NV12) to WebM, each read back with MediaExtractor and decoded to its
-# colour; an input Surface drawn with GL at eglPresentationTimeANDROID times and a persistent
+# Encoders and MediaMuxer: every encoder MediaCodecList lists configures and starts, and the
+# hardware ones (NVENC, Vulkan Video, VA-API, QSV: whichever encodes on this machine) are
+# flagged and listed first; H.264 (I420 buffers and Images, request-sync) to MP4 through a
+# descriptor, with orientation and location, on the software encoder and again on the
+# hardware one when listed, and VP8 (NV12) to WebM, each read back with MediaExtractor and
+# decoded to its colour; an input Surface drawn with GL at eglPresentationTimeANDROID times and a persistent
 # one drawn with Canvas; MediaRecorder from a Surface; AAC to MP4 and Opus to Ogg decoded back
 # to the sine. Each encoder check runs when MediaCodecList lists that encoder (its encoders
 # depend on the system FFmpeg's build), else expects the app's "skip:" line.
@@ -73,26 +75,35 @@ got=$(echo "$log" | grep '^D/Codec: ' || true)
 # The encoder checks expected, by the encoders the app listed.
 listed=$(echo "$log" | grep '^D/CodecPerf: encoders:' || true)
 has() {
-    case "$listed" in *"c2.droiduin.$1.encoder"* | *"c2.droiduin.$1.vaapi.encoder"*) ;; *) return 1 ;; esac
+    case "$listed" in *"c2.droiduin.$1.encoder"*) ;; *) has_hw "$1" || return 1 ;; esac
+}
+has_hw() {
+    for accel in nvenc vulkan vaapi qsv; do
+        case "$listed" in *"c2.droiduin.$1.$accel.encoder"*) return 0 ;; esac
+    done
+    return 1
 }
 video_out() {
     echo "D/Codec: roundtrip $1 tracks=1 sameMime=true size=320x240 duration~1s=true samples=30 syncs=2 formats=1 csd=true config=true frames=30 key0=true keys=2 eos=true red=ok location=$2"
 }
 encoding() {
     if has avc || has vp8 || has aac || has opus || has amrnb; then
-        echo "D/Codec: encoders listed>0=true allOpen=true caps=true unknown=IAE"
+        echo "D/Codec: encoders listed>0=true allOpen=true caps=true hardware=true unknown=IAE"
     else
-        echo "D/Codec: encoders listed>0=false allOpen=true caps=true unknown=IAE"
+        echo "D/Codec: encoders listed>0=false allOpen=true caps=true hardware=true unknown=IAE"
     fi
-    if has avc; then
-        video_out video/avc +37.4220-122.0841/
+    case "$listed" in
+    *"c2.droiduin.avc.encoder"*) video_out video/avc +37.4220-122.0841/ ;;
+    *) echo "D/Codec: skip: no video/avc encoder" ;;
+    esac
+    case "$listed" in
+    *"c2.droiduin.vp8.encoder"*) video_out video/x-vnd.on2.vp8 none ;;
+    *) echo "D/Codec: skip: no video/x-vnd.on2.vp8 encoder" ;;
+    esac
+    if has_hw avc; then
+        video_out "hardware video/avc" +37.4220-122.0841/
     else
-        echo "D/Codec: skip: no video/avc encoder"
-    fi
-    if has vp8; then
-        video_out video/x-vnd.on2.vp8 none
-    else
-        echo "D/Codec: skip: no video/x-vnd.on2.vp8 encoder"
+        echo "D/Codec: skip: no hardware video/avc encoder"
     fi
     if has avc || has vp8; then
         cat <<'LINES'

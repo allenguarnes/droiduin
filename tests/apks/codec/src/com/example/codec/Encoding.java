@@ -30,9 +30,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Encoders and MediaMuxer: the encoder list (every listed encoder opens), a video round trip
- * (ByteBuffer and Image input, request-sync, muxed to MP4 or WebM, read back with
- * MediaExtractor and decoded), AAC to MP4 and Opus to Ogg, an input Surface drawn with GL
+ * Encoders and MediaMuxer: the encoder list (every listed encoder opens; hardware ones are
+ * flagged as such and listed first), a video round trip (ByteBuffer and Image input,
+ * request-sync, muxed to MP4 or WebM, read back with MediaExtractor and decoded) on the
+ * software encoder and, for AVC, again on the hardware one when one is listed, AAC to MP4 and
+ * Opus to Ogg, an input Surface drawn with GL
  * (with eglPresentationTimeANDROID timestamps) and a persistent one drawn with Canvas. Video
  * uses AVC, or VP8 when the system FFmpeg has no AVC encoder; "skip:" lines name what is
  * missing. Logs {@code D/Codec} lines and encode throughput as {@code D/CodecPerf}.
@@ -138,16 +140,33 @@ final class Encoding {
         return null;
     }
 
+    /** The listed encoder of {@code mime} that is (or isn't) hardware, or null. */
+    private static String encoder(String mime, boolean hardware) {
+        for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.ALL_CODECS).getCodecInfos()) {
+            if (info.isEncoder() && info.getSupportedTypes()[0].equals(mime)
+                    && info.isHardwareAccelerated() == hardware) {
+                return info.getName();
+            }
+        }
+        return null;
+    }
+
     void run() throws Exception {
         list();
-        MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
         for (String mime : new String[] {MediaFormat.MIMETYPE_VIDEO_AVC,
                 MediaFormat.MIMETYPE_VIDEO_VP8}) {
-            if (list.findEncoderForFormat(MediaFormat.createVideoFormat(mime, W, H)) != null) {
-                roundTrip(mime);
+            String sw = encoder(mime, false);
+            if (sw != null) {
+                roundTrip(mime, sw, "");
             } else {
                 Log.d(TAG, "skip: no " + mime + " encoder");
             }
+        }
+        String hwAvc = encoder(MediaFormat.MIMETYPE_VIDEO_AVC, true);
+        if (hwAvc != null) {
+            roundTrip(MediaFormat.MIMETYPE_VIDEO_AVC, hwAvc, "hardware ");
+        } else {
+            Log.d(TAG, "skip: no hardware " + MediaFormat.MIMETYPE_VIDEO_AVC + " encoder");
         }
         String video = videoType();
         if (video != null) {
@@ -160,7 +179,12 @@ final class Encoding {
         audio(MediaFormat.MIMETYPE_AUDIO_OPUS, 48000, MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG,
                 "opus.ogg");
         if (video != null) {
-            perf(video);
+            for (boolean hardware : new boolean[] {true, false}) {
+                String name = encoder(video, hardware);
+                if (name != null) {
+                    perf(video, name);
+                }
+            }
             perfSurface(video);
         }
     }
@@ -259,6 +283,23 @@ final class Encoding {
     /** Every listed encoder configures and starts; capabilities answer. */
     private void list() {
         MediaCodecInfo[] infos = new MediaCodecList(MediaCodecList.ALL_CODECS).getCodecInfos();
+        // Hardware encoders are flagged, come before every other codec, and claim no tiny frames.
+        boolean hw = true;
+        boolean softwareSeen = false;
+        for (MediaCodecInfo info : infos) {
+            boolean named = info.getName().matches("c2\\.droiduin\\.\\w+\\."
+                    + "(nvenc|vulkan|vaapi|qsv)\\.encoder");
+            hw &= named == info.isHardwareAccelerated() && named == info.isVendor()
+                    && named != info.isSoftwareOnly() && !(named && softwareSeen);
+            softwareSeen |= !named;
+            String mime = info.getSupportedTypes()[0];
+            if (named && mime.startsWith("video/")) {
+                MediaCodecInfo.VideoCapabilities v =
+                        info.getCapabilitiesForType(mime).getVideoCapabilities();
+                hw &= v.getSupportedWidths().getLower() >= 160 && !v.isSizeSupported(64, 64)
+                        && v.isSizeSupported(1920, 1080);
+            }
+        }
         int encoders = 0;
         List<String> failed = new ArrayList<>();
         StringBuilder names = new StringBuilder();
@@ -312,7 +353,7 @@ final class Encoding {
             Log.d(TAG, "encoders failing: " + failed);
         }
         Log.d(TAG, "encoders listed>0=" + (encoders > 0) + " allOpen=" + failed.isEmpty()
-                + " caps=" + caps + " unknown=" + unknown);
+                + " caps=" + caps + " hardware=" + hw + " unknown=" + unknown);
     }
 
     /** Fills an I420 or NV12 Image (any strides) with one YUV colour. */
@@ -416,7 +457,7 @@ final class Encoding {
      * the semi-planar one), request-sync, muxed (MP4 through a descriptor, WebM), extracted
      * and decoded.
      */
-    private void roundTrip(String mime) throws Exception {
+    private void roundTrip(String mime, String codec, String label) throws Exception {
         boolean avc = mime.equals(MediaFormat.MIMETYPE_VIDEO_AVC);
         MediaFormat fmt = MediaFormat.createVideoFormat(mime, W, H);
         fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, avc
@@ -425,7 +466,7 @@ final class Encoding {
         fmt.setInteger(MediaFormat.KEY_BIT_RATE, 1_000_000);
         fmt.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
         fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
-        MediaCodec enc = MediaCodec.createEncoderByType(mime);
+        MediaCodec enc = MediaCodec.createByCodecName(codec);
         enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         enc.start();
         Encoded e = new Encoded();
@@ -466,7 +507,8 @@ final class Encoding {
         enc.release();
         boolean csd = !avc || (e.format.containsKey("csd-0") && e.format.containsKey("csd-1")
                 && e.format.getByteBuffer("csd-0").get(4) == 0x67);
-        File file = mux(e, avc ? "rt.mp4" : "rt.webm", avc ? MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+        File file = mux(e, (label.isEmpty() ? "rt" : "rt-hw") + (avc ? ".mp4" : ".webm"),
+                avc ? MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
                 : MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM, true);
         String location = "none";
         if (avc) {
@@ -475,7 +517,7 @@ final class Encoding {
             location = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION);
             r.release();
         }
-        Log.d(TAG, "roundtrip " + mime + " " + probe(file, mime) + " formats=" + e.formats + " csd=" + csd
+        Log.d(TAG, "roundtrip " + label + mime + " " + probe(file, mime) + " formats=" + e.formats + " csd=" + csd
                 + " config=" + (e.configs == (avc ? 1 : 0)) + " frames=" + e.infos.size()
                 + " key0=" + ((e.infos.get(0).flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0)
                 + " keys=" + e.keys() + " eos=" + e.eos + " red=" + decodeFirst(file, 82, 90, 240)
@@ -659,8 +701,8 @@ final class Encoding {
                 + (sine ? "" : " (samples=" + samples + " rms=" + rms + ")"));
     }
 
-    /** Encode throughput of 720p ByteBuffer input. */
-    private void perf(String mime) throws Exception {
+    /** Encode throughput of 720p ByteBuffer input on encoder {@code codec}. */
+    private void perf(String mime, String codec) throws Exception {
         int w = 1280;
         int h = 720;
         MediaFormat fmt = MediaFormat.createVideoFormat(mime, w, h);
@@ -669,7 +711,7 @@ final class Encoding {
         fmt.setInteger(MediaFormat.KEY_BIT_RATE, 4_000_000);
         fmt.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
         fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-        MediaCodec enc = MediaCodec.createEncoderByType(mime);
+        MediaCodec enc = MediaCodec.createByCodecName(codec);
         enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         enc.start();
         // A moving gradient, so frames differ.
