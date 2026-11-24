@@ -9,7 +9,9 @@
 # AAssetManager_open, AndroidBitmap pixels written natively and read in Java, ELF TLS
 # (__thread through __tls_get_addr and TLS descriptors) on two threads, getaddrinfo, regex,
 # semaphores, an A-law decode through libmediandk's AMediaCodec (an unknown type refused),
-# an OpenSL ES buffer queue played on the null sink, FileDescriptor.descriptor
+# an OpenSL ES buffer queue played on the null sink, an OpenSL ES recorder (voice
+# communication preset; "Allow privately" by default, so 200 ms of silence delivered in
+# real time, then again with the microphone denied: creation fails), FileDescriptor.descriptor
 # (ART's name for HotSpot's fd) on the main thread and an attached one, and the error for a
 # missing library, and libndkexec.so (a bionic executable shipped as a library) started with
 # ProcessBuilder (droiduin.runtime.ProcessLauncher runs it through exec-native). Then
@@ -52,6 +54,7 @@ D/Ndk: regex comp 0 nsub 2 exec 0 [4,10) [4,7) [8,10) miss 1
 D/Ndk: sem wait 0 timedwait -1 errno 110
 D/Ndk: media configure 0 start 0 decoded 320 bytes eos 1 format 8000,1 changed 1 first 8 stop 0
 D/Ndk: sles played 30 buffers, full queue 7, position >= 150 ms, real time
+D/Ndk: sles record recorded 20 buffers, preset 4, late config 1, state 1, silence, real time
 D/Ndk: descriptor main PK thread PK unmapped fail
 D/Ndk: missing true
 D/Ndk: process exec argc 3 pb args init 1 env pb status 7'
@@ -65,7 +68,7 @@ log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework
     exit 1
 }
 # Timings vary; the surface lines come from two callbacks in either order.
-got=$(echo "$log" | grep '^[DI]/Ndk' | grep -v 'lock+unlock\|sles 30 buffers in\|Ndk: window\|Ndk: gl' || true)
+got=$(echo "$log" | grep '^[DI]/Ndk' | grep -v 'lock+unlock\|sles 30 buffers in\|sles record 20 buffers in\|Ndk: window\|Ndk: gl' || true)
 if [ "$got" != "$want" ] || ! echo "$log" | grep -qxF "$window" || ! echo "$log" | grep -qxF "$gl"
 then
     echo "FAIL: unexpected output:" >&2
@@ -79,6 +82,16 @@ fi
 if echo "$log" | grep -q 'NotImplemented\|^Exception in thread'; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
     echo "$log" >&2
+    exit 1
+fi
+
+# ---- the OpenSL ES recorder with the microphone denied ----
+printf '[app."com.example.ndk"]\nmicrophone = "deny"\n' > "$root/data/system/permissions.toml"
+denied=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Dndk.record=1 tests/apks/ndk/build/ndk.apk 2>&1) || true
+if ! echo "$denied" | grep -qxF 'D/Ndk: sles record create 11'; then
+    echo "FAIL: OpenSL ES recorder without the microphone permission:" >&2
+    echo "$denied" >&2
     exit 1
 fi
 

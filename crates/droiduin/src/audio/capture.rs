@@ -12,7 +12,7 @@
 //! the ring's single consumer; the audio thread is its single producer.
 
 use std::{
-    sync::atomic::{AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering},
     thread,
     time::Duration,
 };
@@ -32,6 +32,13 @@ const RELEASED: u8 = 5;
 #[repr(C, align(16))]
 struct Zeros([u8; 4096]);
 static ZEROS: Zeros = Zeros([0; 4096]);
+
+/// `AudioManager.setMicrophoneMute`: live captures record silence while set.
+static MUTED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn set_muted(muted: bool) {
+    MUTED.store(muted, Ordering::Relaxed);
+}
 
 pub(crate) struct Capture {
     pub(crate) id: u32,
@@ -98,7 +105,17 @@ impl Capture {
         let fb = self.format.frame_bytes();
         let whole = data.len() / fb * fb;
         // A full ring drops the rest (an overrun).
-        self.ring.push(&data[..whole]);
+        if MUTED.load(Ordering::Relaxed) {
+            let chunk = ZEROS.0.len() / fb * fb;
+            let mut left = whole;
+            while left > 0 {
+                let k = left.min(chunk);
+                self.ring.push(&ZEROS.0[..k]);
+                left -= k;
+            }
+        } else {
+            self.ring.push(&data[..whole]);
+        }
         let frames = (whole / fb) as u64;
         let total = self.captured.fetch_add(frames, Ordering::Relaxed) + frames;
         self.clock.write(total, now_nanos);

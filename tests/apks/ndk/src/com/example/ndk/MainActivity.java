@@ -71,6 +71,9 @@ public class MainActivity extends Activity {
     /** An OpenSL ES buffer queue player (null audio sink in tests). */
     static native String sles();
 
+    /** An OpenSL ES recorder (silence under "Allow privately"; fails when denied). */
+    static native String slesRecord();
+
     /** ANativeWindow_lock/unlockAndPost filling the surface with {@code rgb}. */
     static native String window(Surface surface, int rgb);
 
@@ -112,6 +115,11 @@ public class MainActivity extends Activity {
             finish();
             return;
         }
+        if (System.getProperty("ndk.record") != null) {
+            Log.d(TAG, "sles record " + slesRecord());
+            finish();
+            return;
+        }
         Log.d(TAG, "hello " + hello("java"));
         Log.d(TAG, "twice " + twice(21) + " " + twice("abc"));
         Log.d(TAG, "add " + add(40, 2));
@@ -129,6 +137,7 @@ public class MainActivity extends Activity {
         Log.d(TAG, "sem " + sem());
         Log.d(TAG, "media " + media());
         Log.d(TAG, "sles " + sles());
+        Log.d(TAG, "sles record " + slesRecord());
         try (FileInputStream in = new FileInputStream(getPackageCodePath())) {
             Log.d(TAG, "descriptor " + descriptor(in.getFD()));
         } catch (IOException e) {
