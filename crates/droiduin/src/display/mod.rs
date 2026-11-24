@@ -65,7 +65,7 @@ use std::{
 use skia_safe::{Canvas, Picture, PictureRecorder, Rect};
 use smithay_client_toolkit::{
     activation::ActivationState,
-    compositor::{CompositorHandler, CompositorState},
+    compositor::{CompositorHandler, CompositorState, Region},
     data_device_manager::DataDeviceManagerState,
     delegate_dispatch2, delegate_registry,
     dispatch2::Dispatch2,
@@ -191,6 +191,10 @@ struct Win {
     /// A dialog's position in its parent, px. A popup's: its parent's position in the surface
     /// it attaches to (non-zero for a popup of a dialog).
     pos: (i32, i32),
+    /// Its frames start from opaque black ([`Display::set_opaque`]).
+    opaque: bool,
+    /// It has transparent holes a subsurface below shows through: no opaque region.
+    holes: bool,
 }
 
 /// User data for protocol objects whose events carry nothing we use.
@@ -365,6 +369,8 @@ impl Display {
             idle_inhibitor: None,
             insets: [0; 4],
             pos: (0, 0),
+            opaque: false,
+            holes: false,
         }));
         id
     }
@@ -502,6 +508,31 @@ impl Display {
         s.clipboard.clear(s.input_serial);
     }
 
+    /// Makes window `id` opaque, or translucent again (the default): an opaque window's frames
+    /// start from opaque black instead of transparent, and unless it has `holes` (transparent
+    /// ones a subsurface below shows through) its whole surface is its opaque region, so the
+    /// compositor skips what is behind it. Takes effect with the next frame.
+    pub fn set_opaque(&mut self, id: WindowId, opaque: bool, holes: bool) -> io::Result<()> {
+        let w = self
+            .state
+            .win_mut(id)
+            .ok_or_else(|| io::Error::other("no such window"))?;
+        if (w.opaque, w.holes) == (opaque, holes) {
+            return Ok(());
+        }
+        if w.opaque != opaque {
+            self.renderer.set_opaque(id, opaque);
+        }
+        (w.opaque, w.holes) = (opaque, holes);
+        self.state.apply_opaque_region(id);
+        eprintln!(
+            "I/droiduin: window {id}: {}{}",
+            if opaque { "opaque" } else { "translucent" },
+            if holes { " with holes" } else { "" }
+        );
+        Ok(())
+    }
+
     /// Hands the frame from [`Self::begin_frame`] to the render thread with `damage` (px rects
     /// `[x, y, w, h]`, empty = everything). The render thread presents it and requests the next
     /// [`Event::Frame`]. Never blocks: an unstarted earlier frame is replaced.
@@ -572,13 +603,36 @@ impl State {
         }
     }
 
+    /// Sets window `id`'s opaque region: its whole surface while it is opaque without holes,
+    /// else none.
+    /// Pending state: it lands with the render thread's next commit.
+    fn apply_opaque_region(&self, id: WindowId) {
+        let Some(w) = self.win(id) else {
+            return;
+        };
+        let surface = w.shell.wl_surface();
+        match Region::new(&self.compositor) {
+            Ok(region) if w.opaque && !w.holes => {
+                let s = w.size;
+                region.add(0, 0, s.width_logical as i32, s.height_logical as i32);
+                surface.set_opaque_region(Some(region.wl_region()));
+            }
+            _ => surface.set_opaque_region(None),
+        }
+    }
+
     /// Recomputes the window's size after a configure or scale change.
     fn resize(&mut self, id: WindowId, logical: (u32, u32), scale_120: u32) {
         let factor = self.factor;
         let Some(w) = self.win_mut(id) else {
             return;
         };
-        w.size = WindowSize::new(logical.0, logical.1, scale_120, factor);
+        let size = WindowSize::new(logical.0, logical.1, scale_120, factor);
+        let region_changed = w.opaque
+            && !w.holes
+            && (size.width_logical, size.height_logical)
+                != (w.size.width_logical, w.size.height_logical);
+        w.size = size;
         if w.configured {
             let event = Event::Configure {
                 window: id,
@@ -588,6 +642,9 @@ impl State {
                 floating: w.floating,
             };
             self.events.push_back(event);
+        }
+        if region_changed {
+            self.apply_opaque_region(id);
         }
     }
 }

@@ -13,7 +13,7 @@
 //! client set the clipboard. Toplevels take the app's package and get its desktop file id as
 //! `app_id`; `nSetTitle` retitles them, `nActivate` asks for focus, and `nOutput` reads the
 //! modes of the output a window is on (`onOutputs` when outputs change). `nIdleInhibit` keeps
-//! the screen awake while a window is visible. `nSetTextInput` names the editor an input
+//! the screen awake while a window is visible; `nSetOpaque` marks a window opaque. `nSetTextInput` names the editor an input
 //! method serves (`zwp_text_input_v3`), whose edits come back through `onTextInput`.
 
 use std::{cell::RefCell, ffi::c_void, os::fd::AsRawFd};
@@ -464,6 +464,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nPlaceDialog", "(IIIII)Z", place_dialog as *mut c_void),
             native("nDestroy", "(I)V", destroy as *mut c_void),
             native("nIdleInhibit", "(IZ)V", idle_inhibit as *mut c_void),
+            native("nSetOpaque", "(IZZ)V", set_opaque as *mut c_void),
             native(
                 "nTextInputAvailable",
                 "()Z",
@@ -792,6 +793,10 @@ extern "system" fn destroy(_: JNIEnv, _: JClass, id: jint) {
 /// Keeps the screen awake (`on`) while window `id` is visible, or stops doing so.
 extern "system" fn idle_inhibit(_: JNIEnv, _: JClass, id: jint, on: jboolean) {
     with_display(|d| d.set_idle_inhibit(id as u32, on != 0));
+}
+
+extern "system" fn set_opaque(_: JNIEnv, _: JClass, id: jint, opaque: jboolean, holes: jboolean) {
+    with_display(|d| d.set_opaque(id as u32, opaque != 0, holes != 0));
 }
 
 /// Whether the compositor offers input methods (`zwp_text_input_v3`).

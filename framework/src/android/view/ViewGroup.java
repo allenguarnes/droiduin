@@ -2220,7 +2220,11 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     public void recomputeViewAttributes(android.view.View child) {
     }
 
+    /** As AOSP: passed up to the window's root (a SurfaceView asks for its hole). */
     public void requestTransparentRegion(android.view.View child) {
+        if (child != null && mParent != null) {
+            mParent.requestTransparentRegion(this);
+        }
     }
 
     public boolean requestChildRectangleOnScreen(android.view.View child, android.graphics.Rect rectangle, boolean immediate) {

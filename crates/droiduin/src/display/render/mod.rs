@@ -6,6 +6,10 @@
 //! the window's next `wl_surface.frame` and applies viewport/buffer scale right before its
 //! commit, so surface state always matches the buffer it ships with.
 //!
+//! Every frame starts from a clear: opaque black for an opaque window ([`Renderer::set_opaque`],
+//! an Activity window, as SurfaceFlinger shows black where an opaque app window drew nothing),
+//! else transparent (popups with rounded or shadowed edges, translucent Activities).
+//!
 //! Destroyed windows come back as `Retired` protocol objects: the render thread frees the
 //! window's backend state (swapchain, EGL surface, shm buffers) first, then drops them, so a
 //! surface never goes away under its swapchain.
@@ -31,7 +35,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use skia_safe::{Canvas, ConditionallySend, Picture, Sendable};
+use skia_safe::{Canvas, Color, ConditionallySend, Picture, Sendable};
 use smithay_client_toolkit::{
     compositor::FrameCallbackData, reexports::protocols::wp::viewporter::client::wp_viewport,
     shm::Shm,
@@ -48,14 +52,16 @@ const RETRY: Duration = Duration::from_millis(4);
 
 /// One way to put pixels on a window. Three implementations, picked at runtime.
 trait Backend {
-    /// A canvas over the next buffer of `window` at `width × height` px, resizing the swapchain
-    /// if needed. `None`: no buffer is free right now; the frame is retried shortly.
+    /// A canvas over the next buffer of `window` at `width × height` px, cleared to `clear`,
+    /// resizing the swapchain if needed. `None`: no buffer is free right now; the frame is
+    /// retried shortly.
     fn canvas(
         &mut self,
         window: usize,
         surface: &WlSurface,
         width: i32,
         height: i32,
+        clear: Color,
     ) -> io::Result<Option<&Canvas>>;
 
     /// Finishes the frame from [`Backend::canvas`] and commits it with `damage` (buffer px
@@ -115,6 +121,8 @@ struct Slot {
     size: Option<WindowSize>,
     /// Reused both ways: swapped with the render thread's buffer on take.
     damage: Vec<[i32; 4]>,
+    /// Frames start from opaque black instead of transparent.
+    opaque: bool,
 }
 
 #[derive(Default)]
@@ -177,7 +185,13 @@ impl Renderer {
             frame: None,
             size: None,
             damage: Vec::with_capacity(8),
+            opaque: false,
         });
+    }
+
+    /// Whether the window's next frames start from opaque black (else transparent).
+    pub(super) fn set_opaque(&self, window: WindowId, opaque: bool) {
+        self.shared.lock().windows[window as usize].opaque = opaque;
     }
 
     /// Drops the window's pending frame and hands its protocol objects over for teardown.
@@ -263,7 +277,7 @@ impl Ctx {
         let mut retired = Vec::new();
         let mut trace = Trace::from_env();
         loop {
-            let (id, picture, size) = {
+            let (id, picture, size, opaque) = {
                 let mut q = self.shared.lock();
                 loop {
                     if q.quit {
@@ -293,7 +307,7 @@ impl Ctx {
                         let slot = &mut q.windows[i];
                         std::mem::swap(&mut damage, &mut slot.damage);
                         let frame = slot.frame.take().map(Sendable::into_inner);
-                        break (i, frame, slot.size);
+                        break (i, frame, slot.size, slot.opaque);
                     }
                     q = self.shared.wake.wait(q).unwrap_or_else(|e| e.into_inner());
                 }
@@ -305,7 +319,7 @@ impl Ctx {
             let start_ns = trace.as_ref().map_or(0, |_| monotonic_ns());
             let win = &mut wins[id];
             let drawn = loop {
-                match self.draw(&mut *backend, win, id, &picture, size, &damage) {
+                match self.draw(&mut *backend, win, id, &picture, size, opaque, &damage) {
                     Ok(drawn) => break drawn,
                     Err(e) if next == kinds.len() => {
                         eprintln!("droiduin: raster render failed: {e}");
@@ -404,7 +418,9 @@ impl Ctx {
         unreachable!("raster always initializes")
     }
 
-    /// Draws and presents `picture`. `false`: no buffer was free, nothing was committed.
+    /// Draws and presents `picture` over an opaque black or transparent clear. `false`: no
+    /// buffer was free, nothing was committed.
+    #[allow(clippy::too_many_arguments)]
     fn draw(
         &self,
         backend: &mut dyn Backend,
@@ -412,12 +428,18 @@ impl Ctx {
         id: usize,
         picture: &Picture,
         size: WindowSize,
+        opaque: bool,
         damage: &[[i32; 4]],
     ) -> io::Result<bool> {
         let (w, h) = (size.width_px as i32, size.height_px as i32);
+        let clear = if opaque {
+            Color::BLACK
+        } else {
+            Color::TRANSPARENT
+        };
         // Second pass only after the swapchain went out of date at present.
         for _ in 0..2 {
-            let drawn = match backend.canvas(id, &win.target.surface, w, h)? {
+            let drawn = match backend.canvas(id, &win.target.surface, w, h, clear)? {
                 Some(canvas) => {
                     canvas.draw_picture(picture, None, None);
                     true

@@ -313,4 +313,13 @@ if [ "$got_live" != "$want" ]; then
     diff -u "$live/want.txt" "$live/got.txt" >&2 || true
     exit 1
 fi
+# The window is opaque (black where nothing is drawn, as on Android) from its first frame, and
+# stays so with Translucent on top and after Translucent.setTranslucent(false) left it the
+# lowest visible Activity. Cage composites over black, so this shows in the log, not in pixels.
+opacity=$(grep -E '^I/droiduin: window [0-9]+: (opaque|translucent)' "$live/app.log" || true)
+if [ "$opacity" != "I/droiduin: window 0: opaque" ]; then
+    echo "FAIL: live phase: window opacity changes differ:" >&2
+    echo "$opacity" >&2
+    exit 1
+fi
 echo "ok: activities ($(echo "$got" | wc -l) steps; up $(echo "$got_up" | wc -l) steps; misc $(echo "$got_misc" | wc -l) steps; live: one window, translucent over Second, Escape three times)"

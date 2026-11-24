@@ -23,7 +23,8 @@ import android.widget.FrameLayout;
  * (themes with {@code windowIsFloating}, i.e. dialogs) wrap their content, honor
  * {@code windowMinWidthMajor}/{@code Minor} and {@code windowCloseOnTouchOutside}, and show
  * the title above the content ({@code dialog_title_material})
- * unless {@code FEATURE_NO_TITLE} or {@code windowNoTitle}. Without an action bar the options
+ * unless {@code FEATURE_NO_TITLE} or {@code windowNoTitle}. The window's default format is
+ * opaque, translucent for {@code windowIsTranslucent} and floating themes. Without an action bar the options
  * panel opens as a popup menu at the window's top end. Context menus open as popups at the
  * pointer. Desktop windows have no system bars: the bar colors,
  * divider, contrast flags and the {@link WindowInsetsController} appearance, behavior and
@@ -101,6 +102,13 @@ public final class PhoneWindow extends Window {
                     requestFeature(FEATURE_ACTION_BAR_OVERLAY);
                 }
             }
+        }
+        // Translucent and floating windows show what is behind them. AOSP derives the default
+        // format from the window background's opacity, which these themes make translucent;
+        // other windows stay opaque, as their surface is there.
+        if (mIsFloating || theme.resolveAttribute(android.R.attr.windowIsTranslucent, tv, true)
+                && tv.data != 0) {
+            setDefaultWindowFormat(android.graphics.PixelFormat.TRANSLUCENT);
         }
         // AOSP generateLayout: floating windows dim what is behind them unless the theme
         // says otherwise.
@@ -504,6 +512,15 @@ public final class PhoneWindow extends Window {
 
     @Override
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+    }
+
+    /**
+     * {@code Activity.setTranslucent}: the window of a translucent theme becomes opaque, or
+     * translucent again (its default format; a format the app set wins).
+     */
+    public void setTranslucent(boolean translucent) {
+        setDefaultWindowFormat(translucent ? android.graphics.PixelFormat.TRANSLUCENT
+                : android.graphics.PixelFormat.OPAQUE);
     }
 
     /** Also applies the flags the root reads itself ({@code FLAG_KEEP_SCREEN_ON}). */

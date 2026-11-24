@@ -144,6 +144,15 @@ final class Bridge {
         nIdleInhibit(id, on);
     }
 
+    /**
+     * Makes window {@code id} opaque (frames start from opaque black, and without
+     * {@code holes} the compositor skips what is behind it) or translucent again (frames start
+     * transparent).
+     */
+    static void setOpaque(int id, boolean opaque, boolean holes) {
+        nSetOpaque(id, opaque, holes);
+    }
+
     /** Destroys a sub-window surface (and, natively, any still open on top of it). */
     static void destroy(int id) {
         if (window(id) != null) {
@@ -381,6 +390,8 @@ final class Bridge {
     private static native void nDestroy(int id);
 
     private static native void nIdleInhibit(int id, boolean on);
+
+    private static native void nSetOpaque(int id, boolean opaque, boolean holes);
 
     private static native boolean nTextInputAvailable();
 

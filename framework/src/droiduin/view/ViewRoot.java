@@ -44,6 +44,9 @@ import java.util.HashSet;
  * <p>An Activity window under a translucent one stays drawn: the translucent window's root
  * draws it first ({@link #setUnderlay}), in its own frames, sized as itself; the covered root
  * keeps its traversals (layout) but has no sink, and its redraws request the covering root's.
+ * Frames are opaque ({@link FrameSink#setOpaque}) when the lowest root drawn in them is an
+ * Activity window whose format has no alpha: as on Android, where such a window's surface is
+ * opaque and SurfaceFlinger shows black where the app drew nothing.
  *
  * <p>With the system property {@code droiduin.dump_views=1}, the hierarchy (class, id,
  * window bounds) is logged after the first layout.
@@ -101,6 +104,8 @@ public final class ViewRoot implements ViewParent {
     private ViewRoot mUnderlay;
     /** The root this one is drawn under, or null. */
     private ViewRoot mCoveredBy;
+    /** A SurfaceView in the tree shows through the window ({@link #requestTransparentRegion}). */
+    private boolean mTransparentRegionRequested;
 
     /** A root for {@code view}, sized {@code width} x {@code height} px until told otherwise. */
     public ViewRoot(View view, int width, int height) {
@@ -567,6 +572,7 @@ public final class ViewRoot implements ViewParent {
         droiduin.graphics.ShadowLight.beginFrame(mView.getContext(), mWidth,
                 mAttachInfo.windowTop);
         final long start = FrameStats.ENABLED ? System.nanoTime() : 0;
+        updateOpacity(sink);
         final Canvas canvas = sink.begin(mWidth, mHeight);
         long mid = 0;
         try {
@@ -581,6 +587,24 @@ public final class ViewRoot implements ViewParent {
             FrameStats.record(mid - start);
             FrameStats.submit(System.nanoTime() - mid);
         }
+    }
+
+    /**
+     * Tells {@code sink} whether this frame is opaque: the lowest root drawn in it (under any
+     * translucent Activity windows) is an Activity window whose format has no alpha. A
+     * SurfaceView in any of them makes holes (AOSP turns such a window's format translucent;
+     * here only what is behind the window stays drawn, the rest is still black).
+     */
+    private void updateOpacity(FrameSink sink) {
+        boolean holes = false;
+        ViewRoot lowest = this;
+        for (ViewRoot r = this; r != null; r = r.mUnderlay) {
+            holes |= r.mTransparentRegionRequested;
+            lowest = r;
+        }
+        final boolean opaque = lowest.mParams == null && lowest.mView instanceof DecorView d
+                && !android.graphics.PixelFormat.formatHasAlpha(d.windowFormat());
+        sink.setOpaque(opaque, holes);
     }
 
     private static void dump(View view, int depth, int[] location, Resources res) {
@@ -1101,8 +1125,10 @@ public final class ViewRoot implements ViewParent {
         return true;
     }
 
+    /** A SurfaceView joined the tree: what is behind the window shows through its hole. */
     @Override
     public void requestTransparentRegion(View child) {
+        mTransparentRegionRequested = true;
     }
 
     @Override
