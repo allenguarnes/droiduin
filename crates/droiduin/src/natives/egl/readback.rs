@@ -1,10 +1,18 @@
 //! SurfaceTexture consumers of GL frames: each swap of a texture's window surface reads
 //! the frame back to the CPU ([`read_back`]) and tells the SurfaceTexture
 //! ([`notify_frame`]). See the parent module.
+//!
+//! The read back asks for BGRA (`GL_EXT_read_format_bgra`; Mesa has it), so the only CPU
+//! pass left is the row flip, done with row copies; a driver that refuses BGRA gets RGBA and
+//! an extra swizzle pass. Encoder input Surfaces pay this once per frame.
 
 use std::{
+    cell::RefCell,
     ffi::{CStr, c_void},
-    sync::{Arc, LazyLock, OnceLock},
+    sync::{
+        Arc, LazyLock, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use jni::{JNIEnv, objects::JClass, sys::jlong};
@@ -14,6 +22,7 @@ use crate::display::Subsurface;
 
 // GL enums for the read back.
 const GL_RGBA: u32 = 0x1908;
+const GL_BGRA_EXT: u32 = 0x80E1;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
 const GL_FRAMEBUFFER: u32 = 0x8D40;
 const GL_READ_FRAMEBUFFER: u32 = 0x8CA8;
@@ -34,6 +43,9 @@ struct ReadFns {
     pixel_storei: unsafe extern "C" fn(u32, i32),
     read_pixels: unsafe extern "C" fn(i32, i32, i32, i32, u32, u32, *mut c_void),
 }
+
+/// The driver refused a BGRA read once; RGBA from then on.
+static NO_BGRA: AtomicBool = AtomicBool::new(false);
 
 static READ_FNS: LazyLock<Option<ReadFns>> = LazyLock::new(|| {
     fn get<F: Copy>(name: &CStr) -> Option<F> {
@@ -60,6 +72,7 @@ pub(super) fn read_back(buf: &mut [u8], w: usize, h: usize) -> bool {
     if buf.len() < w * h * 4 {
         return false;
     }
+    let bgra;
     // SAFETY: GL calls on the calling thread's current context (the swap's), with
     // `w * h * 4` bytes of room checked above.
     unsafe {
@@ -81,15 +94,16 @@ pub(super) fn read_back(buf: &mut [u8], w: usize, h: usize) -> bool {
             (gl.get_integerv)(GL_FRAMEBUFFER_BINDING, &mut read_fbo);
             (gl.bind_framebuffer)(GL_FRAMEBUFFER, 0);
         }
-        (gl.read_pixels)(
-            0,
-            0,
-            w as i32,
-            h as i32,
-            GL_RGBA,
-            GL_UNSIGNED_BYTE,
-            buf.as_mut_ptr().cast(),
-        );
+        let dst = buf.as_mut_ptr().cast();
+        let read = |format| {
+            (gl.read_pixels)(0, 0, w as i32, h as i32, format, GL_UNSIGNED_BYTE, dst);
+            (gl.get_error)() == GL_NO_ERROR
+        };
+        bgra = !NO_BGRA.load(Ordering::Relaxed) && read(GL_BGRA_EXT);
+        if !bgra {
+            NO_BGRA.store(true, Ordering::Relaxed);
+            read(GL_RGBA);
+        }
         if es3 {
             (gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, read_fbo as u32);
             (gl.bind_buffer)(GL_PIXEL_PACK_BUFFER, pack_buffer as u32);
@@ -99,30 +113,33 @@ pub(super) fn read_back(buf: &mut [u8], w: usize, h: usize) -> bool {
         }
         (gl.pixel_storei)(GL_PACK_ALIGNMENT, alignment);
     }
-    flip_rgba_to_bgra(&mut buf[..w * h * 4], w * 4);
+    flip_rows(&mut buf[..w * h * 4], w * 4, !bgra);
     true
 }
 
-/// GL's bottom-up RGBA rows to top-down BGRA, in place.
-fn flip_rgba_to_bgra(buf: &mut [u8], row: usize) {
-    let swizzle = |r: &mut [u8]| {
-        for px in r.as_chunks_mut::<4>().0 {
+/// GL's bottom-up rows to top-down, in place, swapping R and B with `swizzle` (RGBA reads).
+/// Row copies through a per-thread row buffer: memcpy speed in every build.
+fn flip_rows(buf: &mut [u8], row: usize, swizzle: bool) {
+    thread_local! {
+        static ROW: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
+    if swizzle {
+        for px in buf.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
-    };
-    let rows = buf.len() / row;
-    for y in 0..rows / 2 {
-        let (top, bottom) = buf.split_at_mut((rows - 1 - y) * row);
-        let a = &mut top[y * row..(y + 1) * row];
-        let b = &mut bottom[..row];
-        a.swap_with_slice(b);
-        swizzle(a);
-        swizzle(b);
     }
-    if rows % 2 == 1 {
-        let mid = rows / 2;
-        swizzle(&mut buf[mid * row..(mid + 1) * row]);
-    }
+    ROW.with_borrow_mut(|tmp| {
+        tmp.resize(row, 0);
+        let rows = buf.len() / row;
+        for y in 0..rows / 2 {
+            let (top, bottom) = buf.split_at_mut((rows - 1 - y) * row);
+            let a = &mut top[y * row..(y + 1) * row];
+            let b = &mut bottom[..row];
+            tmp.copy_from_slice(a);
+            a.copy_from_slice(b);
+            b.copy_from_slice(tmp);
+        }
+    });
 }
 
 /// `android.graphics.SurfaceTexture.onNativeFrame(long)`, resolved once.
@@ -171,10 +188,10 @@ mod tests {
     fn read_back_flips_and_swizzles() {
         // Two rows of two RGBA pixels, bottom row first.
         let mut buf = vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
-        flip_rgba_to_bgra(&mut buf, 8);
+        flip_rows(&mut buf, 8, true);
         assert_eq!(buf, [11, 10, 9, 12, 15, 14, 13, 16, 3, 2, 1, 4, 7, 6, 5, 8]);
         let mut odd = vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-        flip_rgba_to_bgra(&mut odd, 4);
-        assert_eq!(odd, [11, 10, 9, 12, 7, 6, 5, 8, 3, 2, 1, 4]);
+        flip_rows(&mut odd, 4, false);
+        assert_eq!(odd, [9, 10, 11, 12, 5, 6, 7, 8, 1, 2, 3, 4]);
     }
 }
