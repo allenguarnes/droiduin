@@ -7,6 +7,7 @@ package android.view;
  */
 public class ViewConfiguration {
     private static final int TAP_TIMEOUT = 100;
+    private static final float AMBIGUOUS_GESTURE_MULTIPLIER = 2f;
     private static final int DEFAULT_LONG_PRESS_TIMEOUT = 400;
     private static final int DOUBLE_TAP_TIMEOUT = 300;
     private static final int JUMP_TAP_TIMEOUT = 500;
@@ -202,19 +203,20 @@ public class ViewConfiguration {
         return false;
     }
     @Deprecated public static float getAmbiguousGestureMultiplier() {
-        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getAmbiguousGestureMultiplier()");
+        return AMBIGUOUS_GESTURE_MULTIPLIER;
     }
     public static long getDefaultActionModeHideDuration() {
-        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getDefaultActionModeHideDuration()");
+        return 2000; // AOSP DEFAULT_HIDE_DURATION
     }
     @Deprecated public static long getGlobalActionKeyTimeout() {
-        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getGlobalActionKeyTimeout()");
+        return 500; // AOSP GLOBAL_ACTIONS_KEY_TIMEOUT
     }
     @Deprecated public static int getMaximumDrawingCacheSize() {
-        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getMaximumDrawingCacheSize()");
+        return 480 * 800 * 4; // AOSP MAXIMUM_DRAWING_CACHE_SIZE (deprecated value)
     }
     public float getScaledAmbiguousGestureMultiplier() {
-        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledAmbiguousGestureMultiplier()");
+        // AOSP config_ambiguousGestureMultiplier: a ratio, not scaled by density.
+        return AMBIGUOUS_GESTURE_MULTIPLIER;
     }
     public int getScaledHandwritingGestureLineMargin() {
         throw new droiduin.NotImplemented("android.view.ViewConfiguration#getScaledHandwritingGestureLineMargin()");
@@ -250,7 +252,7 @@ public class ViewConfiguration {
         return mScrollFactor;
     }
     public static long getZoomControlsTimeout() {
-        throw new droiduin.NotImplemented("android.view.ViewConfiguration#getZoomControlsTimeout()");
+        return 3000; // AOSP ZOOM_CONTROLS_TIMEOUT
     }
     public boolean shouldShowMenuShortcutsWhenKeyboardPresent() {
         // AOSP config_showMenuShortcutsWhenKeyboardPresent (false).

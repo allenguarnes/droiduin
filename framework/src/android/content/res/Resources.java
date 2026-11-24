@@ -17,6 +17,8 @@ public class Resources {
     public static final int ID_NULL = 0;
 
     private final Object mLock = new Object();
+    /** AOSP's hidden field, which apps (Instagram) set by reflection; nothing reads it here. */
+    private ClassLoader mClassLoader = ClassLoader.getSystemClassLoader();
     private final AssetManager mAssets;
     private final DisplayMetrics mMetrics = new DisplayMetrics();
     private final Configuration mConfiguration = new Configuration();
@@ -382,7 +384,9 @@ public class Resources {
     @Deprecated public Resources(android.content.res.AssetManager p0, android.util.DisplayMetrics p1, android.content.res.Configuration p2) {
         mAssets = p0;
         mMetrics.setToDefaults();
-        updateConfiguration(p2, p1);
+        // Not the overridable updateConfiguration: as on Android, a subclass's override must
+        // not run before its own fields are initialized.
+        applyConfiguration(p2, p1);
     }
     public void addLoaders(android.content.res.loader.ResourcesLoader... p0) {
         throw new droiduin.NotImplemented("android.content.res.Resources#addLoaders(android.content.res.loader.ResourcesLoader...)");
@@ -885,6 +889,10 @@ public class Resources {
         throw new droiduin.NotImplemented("android.content.res.Resources#removeLoaders(android.content.res.loader.ResourcesLoader...)");
     }
     @Deprecated public void updateConfiguration(android.content.res.Configuration p0, android.util.DisplayMetrics p1) {
+        applyConfiguration(p0, p1);
+    }
+
+    private void applyConfiguration(Configuration p0, android.util.DisplayMetrics p1) {
         synchronized (mLock) {
             if (p0 != null) {
                 mConfiguration.setTo(p0);

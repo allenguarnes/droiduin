@@ -26,12 +26,44 @@ import java.io.InputStream;
 import java.io.Reader;
 
 /**
- * Compiled (binary) XML from an APK. Droiduin keeps the document and the pull
+ * Compiled (binary) XML from an APK, or from bytes an app hands over. Droiduin keeps the document and the pull
  * parser in Rust ({@code natives/resources/xml.rs}); a {@link Parser} holds
  * its native parse state and decodes each pool string once.
  */
 final class XmlBlock {
-    private XmlBlock() {}
+    /** The compiled XML of {@link #XmlBlock(byte[])}; null for the parser namespace use. */
+    private final byte[] mData;
+    private boolean mOpen = true;
+
+    private XmlBlock() {
+        mData = null;
+    }
+
+    /**
+     * A block over compiled XML bytes (AOSP's hidden constructor, which apps such as
+     * Instagram call by reflection to inflate layouts they ship themselves).
+     */
+    XmlBlock(byte[] data) {
+        mData = data.clone();
+        nativeDestroyParseState(nativeCreateParseState(mData)); // rejects what isn't AXML
+    }
+
+    /** A new parser over this block's document. */
+    public XmlResourceParser newParser() {
+        synchronized (this) {
+            if (!mOpen) {
+                throw new IllegalStateException("XmlBlock is closed");
+            }
+            return new Parser(nativeCreateParseState(mData));
+        }
+    }
+
+    /** Closes the block; parsers already made stay usable (they hold their own copy). */
+    public void close() {
+        synchronized (this) {
+            mOpen = false;
+        }
+    }
 
     private static final String[] TYPES = {
         "START_DOCUMENT", "END_DOCUMENT", "START_TAG", "END_TAG", "TEXT",
@@ -452,6 +484,7 @@ final class XmlBlock {
         }
     }
 
+    private static native long nativeCreateParseState(byte[] data);
     static native void nativeDestroyParseState(long state);
     static native int nativeNext(long state);
     private static native int nativeGetNamespace(long state);

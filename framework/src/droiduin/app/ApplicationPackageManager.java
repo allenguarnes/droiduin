@@ -567,6 +567,16 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         return InstalledPackages.installer(p0);
     }
 
+    /** The installer as {@link #getInstallerPackageName} finds it. */
+    @Override
+    public android.content.pm.InstallSourceInfo getInstallSourceInfo(String p0)
+            throws NameNotFoundException {
+        if (record(p0) == null) {
+            throw new NameNotFoundException(p0);
+        }
+        return android.content.pm.InstallSourceInfo.of(InstalledPackages.installer(p0));
+    }
+
     @Override
     public byte[] getInstantAppCookie() {
         throw new droiduin.NotImplemented("android.content.pm.PackageManager#getInstantAppCookie()");
