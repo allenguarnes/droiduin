@@ -3,7 +3,7 @@
 //! signature-driven decoding of any message body.
 //!
 //! Spec: <https://dbus.freedesktop.org/doc/dbus-specification.html#message-protocol-marshaling>.
-//! Unix fd passing is not supported (`h` decodes as its index).
+//! Unix fds (`h`) are indexes into the fds that came with the message ([`Message::fds`]).
 
 use std::io;
 
@@ -46,6 +46,7 @@ const REPLY_SERIAL: u8 = 5;
 const DESTINATION: u8 = 6;
 const SENDER: u8 = 7;
 const SIGNATURE: u8 = 8;
+const UNIX_FDS: u8 = 9;
 
 /// An argument of an outgoing message.
 #[derive(Debug, Clone)]
@@ -73,6 +74,8 @@ pub enum Arg<'a> {
     Array(&'a str, Vec<Arg<'a>>),
     /// A dict entry `{kv}`: an element of an [`Arg::Array`] whose signature is `{..}`.
     Entry(Box<(Arg<'a>, Arg<'a>)>),
+    /// `h`: an index into the fds sent with the message.
+    Fd(u32),
 }
 
 impl Arg<'_> {
@@ -82,6 +85,7 @@ impl Arg<'_> {
             Arg::Bool(_) => out.push('b'),
             Arg::I32(_) => out.push('i'),
             Arg::U32(_) => out.push('u'),
+            Arg::Fd(_) => out.push('h'),
             Arg::I64(_) => out.push('x'),
             Arg::U64(_) => out.push('t'),
             Arg::F64(_) => out.push('d'),
@@ -125,6 +129,10 @@ pub(crate) struct Message {
     pub sender: Option<String>,
     pub destination: Option<String>,
     pub body: Vec<Value>,
+    /// How many fds came with the message (`UNIX_FDS`).
+    pub unix_fds: u32,
+    /// Those fds, in order (filled by the connection).
+    pub fds: Vec<std::os::fd::OwnedFd>,
 }
 
 /// The header of an outgoing message; `None` fields are left out.
@@ -139,6 +147,8 @@ pub(crate) struct Header<'a> {
     pub error_name: Option<&'a str>,
     pub sender: Option<&'a str>,
     pub reply_serial: Option<u32>,
+    /// Fds sent with the message; 0 leaves the field out.
+    pub unix_fds: u32,
 }
 
 struct Writer {
@@ -190,7 +200,7 @@ impl Writer {
             Arg::Byte(b) => self.buf.push(*b),
             Arg::Bool(b) => self.u32(*b as u32),
             Arg::I32(i) => self.u32(*i as u32),
-            Arg::U32(u) => self.u32(*u),
+            Arg::U32(u) | Arg::Fd(u) => self.u32(*u),
             Arg::I64(i) => self.u64(*i as u64),
             Arg::U64(u) => self.u64(*u),
             Arg::F64(d) => self.u64(d.to_bits()),
@@ -277,6 +287,12 @@ pub(crate) fn encode(header: &Header, args: &[Arg]) -> Vec<u8> {
         w.sig("u");
         w.u32(serial);
     }
+    if header.unix_fds > 0 {
+        w.pad(8);
+        w.buf.push(UNIX_FDS);
+        w.sig("u");
+        w.u32(header.unix_fds);
+    }
     if !signature.is_empty() {
         w.field(SIGNATURE, "g", &signature);
     }
@@ -346,6 +362,8 @@ fn decode_parts(buf: &[u8], with_body: bool) -> io::Result<Message> {
         sender: None,
         destination: None,
         body: Vec::new(),
+        unix_fds: 0,
+        fds: Vec::new(),
     };
     let mut signature = String::new();
     if let Value::Array(fields) = fields {
@@ -356,6 +374,7 @@ fn decode_parts(buf: &[u8], with_body: bool) -> io::Result<Message> {
             };
             match (*code as u8, value.inner()) {
                 (REPLY_SERIAL, Value::Uint(s)) => msg.reply_serial = Some(*s as u32),
+                (UNIX_FDS, Value::Uint(n)) => msg.unix_fds = *n as u32,
                 (PATH, Value::Str(s)) => msg.path = Some(s.clone()),
                 (INTERFACE, Value::Str(s)) => msg.interface = Some(s.clone()),
                 (SENDER, Value::Str(s)) => msg.sender = Some(s.clone()),

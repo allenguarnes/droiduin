@@ -5,8 +5,9 @@
 //! `org.freedesktop.DBus.Properties` calls itself).
 //!
 //! It exists so that the portal settings and desktop notifications do not pull an async
-//! runtime into the binaries that use it. std only: no fd passing, no bus activation of its
-//! own, little-endian output.
+//! runtime into the binaries that use it. No bus activation of its own, little-endian output.
+//! Unix fds are negotiated (`NEGOTIATE_UNIX_FD`): replies carry them ([`Connection::call_fds`],
+//! [`Connection::reply_fds`]); fds that come with signals or calls are closed.
 //!
 //! Spec: <https://dbus.freedesktop.org/doc/dbus-specification.html>.
 
@@ -18,7 +19,7 @@ use std::{
     env,
     io::{self, Read, Write},
     os::{
-        fd::{AsFd, BorrowedFd},
+        fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
         linux::net::SocketAddrExt,
         unix::fs::MetadataExt,
         unix::net::{SocketAddr, UnixStream},
@@ -69,6 +70,8 @@ pub struct Connection {
     serial: u32,
     /// The name the bus gave this connection (`Hello`).
     unique_name: String,
+    /// Fds received and not yet claimed by a message.
+    fds: VecDeque<OwnedFd>,
 }
 
 impl Connection {
@@ -100,8 +103,9 @@ impl Connection {
             calls: VecDeque::new(),
             serial: 0,
             unique_name: String::new(),
+            fds: VecDeque::new(),
         };
-        authenticate(&mut conn.stream)?;
+        authenticate(&mut conn.stream, true)?;
         if let Some(Value::Str(name)) = conn.call(BUS, BUS_PATH, BUS, "Hello", &[])?.pop() {
             conn.unique_name = name;
         }
@@ -124,6 +128,20 @@ impl Connection {
         member: &str,
         args: &[Arg],
     ) -> io::Result<Vec<Value>> {
+        self.call_fds(destination, path, interface, member, args)
+            .map(|(body, _)| body)
+    }
+
+    /// [`Connection::call`], also returning the fds the reply carries (its `h` values index
+    /// them).
+    pub fn call_fds(
+        &mut self,
+        destination: &str,
+        path: &str,
+        interface: &str,
+        member: &str,
+        args: &[Arg],
+    ) -> io::Result<(Vec<Value>, Vec<OwnedFd>)> {
         let serial = self.send(
             Header {
                 kind: METHOD_CALL,
@@ -151,7 +169,7 @@ impl Connection {
                             reply.error_name.as_deref().unwrap_or("D-Bus error")
                         )));
                     }
-                    return Ok(reply.body);
+                    return Ok((reply.body, reply.fds));
                 }
                 _ => self.queue(reply),
             }
@@ -159,10 +177,27 @@ impl Connection {
     }
 
     /// Sends a message with the next serial and returns that serial.
-    fn send(&mut self, mut header: Header, args: &[Arg]) -> io::Result<u32> {
+    fn send(&mut self, header: Header, args: &[Arg]) -> io::Result<u32> {
+        self.send_fds(header, args, &[])
+    }
+
+    /// [`Connection::send`] with `fds` attached (`SCM_RIGHTS` on the message's first byte).
+    fn send_fds(
+        &mut self,
+        mut header: Header,
+        args: &[Arg],
+        fds: &[BorrowedFd],
+    ) -> io::Result<u32> {
         self.serial += 1;
         header.serial = self.serial;
-        self.stream.write_all(&wire::encode(&header, args))?;
+        header.unix_fds = fds.len() as u32;
+        let msg = wire::encode(&header, args);
+        if fds.is_empty() {
+            self.stream.write_all(&msg)?;
+        } else {
+            let sent = send_with_fds(&self.stream, &msg, fds)?;
+            self.stream.write_all(&msg[sent..])?;
+        }
         Ok(self.serial)
     }
 
@@ -215,6 +250,26 @@ impl Connection {
                 ..Header::default()
             },
             args,
+        )
+        .map(drop)
+    }
+
+    /// Replies to `call` with `args` and `fds` (which `Arg::Fd` values index).
+    pub fn reply_fds(
+        &mut self,
+        call: &MethodCall,
+        args: &[Arg],
+        fds: &[BorrowedFd],
+    ) -> io::Result<()> {
+        self.send_fds(
+            Header {
+                kind: METHOD_RETURN,
+                destination: call.sender.as_deref(),
+                reply_serial: Some(call.serial),
+                ..Header::default()
+            },
+            args,
+            fds,
         )
         .map(drop)
     }
@@ -359,11 +414,18 @@ impl Connection {
             {
                 let msg = wire::decode(&self.buf[..len]);
                 self.buf.drain(..len);
-                return msg.map(Some);
+                let mut msg = msg?;
+                for _ in 0..msg.unix_fds {
+                    let fd = self.fds.pop_front().ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "message without its fds")
+                    })?;
+                    msg.fds.push(fd);
+                }
+                return Ok(Some(msg));
             }
             self.stream.set_nonblocking(!block)?;
             let mut chunk = [0u8; 4096];
-            let read = self.stream.read(&mut chunk);
+            let read = recv_with_fds(&self.stream, &mut chunk, &mut self.fds);
             self.stream.set_nonblocking(false)?;
             match read {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
@@ -375,8 +437,9 @@ impl Connection {
     }
 }
 
-/// SASL `EXTERNAL` with our uid, then `BEGIN`.
-fn authenticate(stream: &mut UnixStream) -> io::Result<()> {
+/// SASL `EXTERNAL` with our uid, with `fds` also `NEGOTIATE_UNIX_FD` (a bus that refuses
+/// still works, without fds), then `BEGIN`.
+fn authenticate(stream: &mut UnixStream, fds: bool) -> io::Result<()> {
     // Our uid without libc: /proc/self belongs to the process's (effective) uid, which
     // is what the bus reads from the socket's peer credentials.
     let uid = std::fs::metadata("/proc/self")?.uid().to_string();
@@ -389,7 +452,90 @@ fn authenticate(stream: &mut UnixStream) -> io::Result<()> {
             format!("D-Bus authentication refused: {line}"),
         ));
     }
+    if fds {
+        stream.write_all(b"NEGOTIATE_UNIX_FD\r\n")?;
+        read_line(stream)?;
+    }
     stream.write_all(b"BEGIN\r\n")
+}
+
+/// Most fds one read takes (more are closed by the kernel: `MSG_CTRUNC`).
+const MAX_FDS: usize = 16;
+
+/// `read` that also queues the fds (`SCM_RIGHTS`) that came with the bytes.
+fn recv_with_fds(
+    stream: &UnixStream,
+    buf: &mut [u8],
+    fds: &mut VecDeque<OwnedFd>,
+) -> io::Result<usize> {
+    // u64 words: aligned for `cmsghdr`.
+    let mut control = [0u64; (MAX_FDS * 4 + 64) / 8];
+    let mut iov = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: buf.len(),
+    };
+    // SAFETY: an all-zero msghdr is valid; the pointers set below outlive the call.
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.as_mut_ptr().cast();
+    msg.msg_controllen = std::mem::size_of_val(&control);
+    // SAFETY: recvmsg(2) into the buffers described by `msg`.
+    let n = unsafe { libc::recvmsg(stream.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC) };
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: walking the control messages recvmsg filled in, within `msg_controllen`.
+    unsafe {
+        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+        while !cmsg.is_null() {
+            if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
+                let data = libc::CMSG_DATA(cmsg).cast::<i32>();
+                let count = ((*cmsg).cmsg_len - libc::CMSG_LEN(0) as usize) / 4;
+                for i in 0..count {
+                    fds.push_back(OwnedFd::from_raw_fd(data.add(i).read_unaligned()));
+                }
+            }
+            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+        }
+    }
+    Ok(n as usize)
+}
+
+/// Sends `data` (as much as one `sendmsg` takes: the count is returned) with `fds`.
+fn send_with_fds(stream: &UnixStream, data: &[u8], fds: &[BorrowedFd]) -> io::Result<usize> {
+    if fds.len() > MAX_FDS {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "too many fds"));
+    }
+    let mut control = [0u64; (MAX_FDS * 4 + 64) / 8];
+    let mut iov = libc::iovec {
+        iov_base: data.as_ptr().cast_mut().cast(),
+        iov_len: data.len(),
+    };
+    // SAFETY: an all-zero msghdr is valid; the pointers set below outlive the call.
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.as_mut_ptr().cast();
+    // SAFETY: CMSG_SPACE is a pure size computation.
+    msg.msg_controllen = unsafe { libc::CMSG_SPACE((fds.len() * 4) as u32) } as usize;
+    // SAFETY: one SCM_RIGHTS control message, inside `control` (sized for MAX_FDS).
+    unsafe {
+        let cmsg = libc::CMSG_FIRSTHDR(&msg);
+        (*cmsg).cmsg_level = libc::SOL_SOCKET;
+        (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+        (*cmsg).cmsg_len = libc::CMSG_LEN((fds.len() * 4) as u32) as usize;
+        let data = libc::CMSG_DATA(cmsg).cast::<i32>();
+        for (i, fd) in fds.iter().enumerate() {
+            data.add(i).write_unaligned(fd.as_raw_fd());
+        }
+    }
+    // SAFETY: sendmsg(2) of the buffers described by `msg`.
+    let n = unsafe { libc::sendmsg(stream.as_raw_fd(), &msg, libc::MSG_NOSIGNAL) };
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(n as usize)
 }
 
 /// One `\r\n`-terminated SASL line. Byte at a time: the server sends nothing after it
@@ -460,6 +606,19 @@ fn unescape_address(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fds_travel_with_their_bytes() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let (passed, _keep) = UnixStream::pair().unwrap();
+        assert_eq!(send_with_fds(&a, b"msg", &[passed.as_fd()]).unwrap(), 3);
+        let mut buf = [0u8; 8];
+        let mut fds = VecDeque::new();
+        assert_eq!(recv_with_fds(&b, &mut buf, &mut fds).unwrap(), 3);
+        assert_eq!(&buf[..3], b"msg");
+        assert_eq!(fds.len(), 1);
+        assert_ne!(fds[0].as_raw_fd(), passed.as_raw_fd());
+    }
 
     #[test]
     fn unescapes_address_values() {

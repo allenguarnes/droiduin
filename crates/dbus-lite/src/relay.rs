@@ -93,10 +93,11 @@ pub fn error_reply(
     )
 }
 
-/// Connects to the bus at `address` and authenticates, without `Hello`.
+/// Connects to the bus at `address` and authenticates, without `Hello` and without fd
+/// passing (the relay passes bytes only).
 pub fn connect(address: &str) -> io::Result<UnixStream> {
     let mut stream = crate::connect(address)?;
-    crate::authenticate(&mut stream)?;
+    crate::authenticate(&mut stream, false)?;
     Ok(stream)
 }
 
