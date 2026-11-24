@@ -391,8 +391,47 @@ public class Resources {
         // not run before its own fields are initialized.
         applyConfiguration(p2, p1);
     }
+    /**
+     * As AOSP: appends the loaders not added yet; their values take precedence over the APKs'.
+     * The loaders belong to this Resources' AssetManager, so other Resources sharing it (an
+     * app's activities share the application's) see them too.
+     */
     public void addLoaders(android.content.res.loader.ResourcesLoader... p0) {
-        throw new droiduin.NotImplemented("android.content.res.Resources#addLoaders(android.content.res.loader.ResourcesLoader...)");
+        synchronized (mLoaderLock) {
+            java.util.List<android.content.res.loader.ResourcesLoader> old = mAssets.getLoaders();
+            java.util.ArrayList<android.content.res.loader.ResourcesLoader> next =
+                    new java.util.ArrayList<>(old);
+            for (android.content.res.loader.ResourcesLoader loader : p0) {
+                if (!next.contains(loader)) {
+                    next.add(loader);
+                }
+            }
+            if (next.size() == old.size()) {
+                return;
+            }
+            loadersChanged(next);
+            for (int i = old.size(); i < next.size(); i++) {
+                next.get(i).registerOnProvidersChangedCallback(this, mLoaderCallbacks);
+            }
+        }
+    }
+
+    private final Object mLoaderLock = new Object();
+    /** Reapplies the loaders when one of them changes its providers. */
+    private final android.content.res.loader.ResourcesLoader.UpdateCallbacks mLoaderCallbacks =
+            this::reapplyLoaders;
+
+    private void reapplyLoaders(android.content.res.loader.ResourcesLoader loader) {
+        synchronized (mLoaderLock) {
+            loadersChanged(mAssets.getLoaders());
+        }
+    }
+
+    private void loadersChanged(java.util.List<android.content.res.loader.ResourcesLoader> loaders) {
+        mAssets.setLoaders(loaders);
+        synchronized (mDrawableCache) {
+            mDrawableCache.clear();
+        }
     }
     public final void finishPreloading() {
         throw new droiduin.NotImplemented("android.content.res.Resources#finishPreloading()");
@@ -616,7 +655,15 @@ public class Resources {
         return loadXmlResourceParser(p0, "layout");
     }
     @Deprecated public android.graphics.Movie getMovie(int p0) throws android.content.res.Resources.NotFoundException {
-        throw new droiduin.NotImplemented("android.content.res.Resources#getMovie(int)");
+        // AOSP: the raw resource, decoded by Movie.
+        final java.io.InputStream is = openRawResource(p0);
+        final android.graphics.Movie movie = android.graphics.Movie.decodeStream(is);
+        try {
+            is.close();
+        } catch (java.io.IOException e) {
+            // Ignored, as AOSP does.
+        }
+        return movie;
     }
     public String getQuantityString(int id, int quantity, java.lang.Object... formatArgs) throws android.content.res.Resources.NotFoundException {
         final String raw = getQuantityText(id, quantity).toString();
@@ -905,7 +952,23 @@ public class Resources {
         throw new droiduin.NotImplemented("android.content.res.Resources#registerResourcePaths(java.lang.String,android.content.pm.ApplicationInfo)");
     }
     public void removeLoaders(android.content.res.loader.ResourcesLoader... p0) {
-        throw new droiduin.NotImplemented("android.content.res.Resources#removeLoaders(android.content.res.loader.ResourcesLoader...)");
+        synchronized (mLoaderLock) {
+            java.util.List<android.content.res.loader.ResourcesLoader> old = mAssets.getLoaders();
+            java.util.ArrayList<android.content.res.loader.ResourcesLoader> next =
+                    new java.util.ArrayList<>(old);
+            java.util.List<android.content.res.loader.ResourcesLoader> removed =
+                    java.util.Arrays.asList(p0);
+            next.removeAll(removed);
+            if (next.size() == old.size()) {
+                return;
+            }
+            loadersChanged(next);
+            for (android.content.res.loader.ResourcesLoader loader : p0) {
+                if (old.contains(loader)) {
+                    loader.unregisterOnProvidersChangedCallback(this);
+                }
+            }
+        }
     }
     @Deprecated public void updateConfiguration(android.content.res.Configuration p0, android.util.DisplayMetrics p1) {
         applyConfiguration(p0, p1);

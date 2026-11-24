@@ -204,6 +204,7 @@ public class MainActivity extends Activity {
             Widgets.mediaScanner(this);
             AndroidPaths.log(this);
             OsServices.log(this);
+            AppCore.log(this);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }

@@ -251,13 +251,19 @@ package android.app;
         throw new droiduin.NotImplemented("android.app.Fragment#onHiddenChanged(boolean)");
     }
     @Deprecated public void onInflate(android.util.AttributeSet p0, android.os.Bundle p1) {
-        throw new droiduin.NotImplemented("android.app.Fragment#onInflate(android.util.AttributeSet,android.os.Bundle)");
+        mCalled = true;
     }
     @Deprecated public void onInflate(android.content.Context p0, android.util.AttributeSet p1, android.os.Bundle p2) {
-        throw new droiduin.NotImplemented("android.app.Fragment#onInflate(android.content.Context,android.util.AttributeSet,android.os.Bundle)");
+        // AOSP, without the transitions the <fragment> tag may name (transitions are ignored).
+        onInflate(p1, p2);
+        mCalled = true;
+        if (mActivity != null) {
+            mCalled = false;
+            onInflate(mActivity, p1, p2);
+        }
     }
     @Deprecated public void onInflate(android.app.Activity p0, android.util.AttributeSet p1, android.os.Bundle p2) {
-        throw new droiduin.NotImplemented("android.app.Fragment#onInflate(android.app.Activity,android.util.AttributeSet,android.os.Bundle)");
+        mCalled = true;
     }
     @Deprecated public void onLowMemory() {
         throw new droiduin.NotImplemented("android.app.Fragment#onLowMemory()");
@@ -445,6 +451,8 @@ package android.app;
     private android.view.ViewGroup mContainer;
     private android.view.LayoutInflater mLayoutInflater;
     private boolean mRemoving;
+    /** Created by a {@code <fragment>} tag: its view belongs to the inflated layout. */
+    private boolean mFromLayout;
     private Fragment mTarget;
     private int mTargetRequestCode;
     private boolean mUserVisibleHint = true;
@@ -455,6 +463,18 @@ package android.app;
         mTag = tag;
         mContainerId = containerId;
         mRemoving = false;
+    }
+
+    /**
+     * Marks a fragment of a {@code <fragment>} tag: it creates its view once created, for the
+     * inflater to place, instead of adding it to a container on the way to ACTIVITY_CREATED.
+     */
+    void setFromLayout() {
+        mFromLayout = true;
+    }
+
+    boolean isFromLayout() {
+        return mFromLayout;
     }
 
     /** Set while a remove or replace takes the fragment down. */
@@ -470,7 +490,7 @@ package android.app;
      */
     private void createView() {
         android.view.ViewGroup container = null;
-        if (mContainerId != 0) {
+        if (mContainerId != 0 && !mFromLayout) {
             container = mActivity.findViewById(mContainerId);
             if (container == null) {
                 throw new IllegalArgumentException("No view found for id 0x"
@@ -514,9 +534,14 @@ package android.app;
                     fm.dispatchLifecycle(this, FragmentManagerImpl.Event.PRE_CREATED);
                     call("onCreate()", () -> onCreate(null));
                     fm.dispatchLifecycle(this, FragmentManagerImpl.Event.CREATED);
+                    if (mFromLayout) {
+                        createView();
+                    }
                 }
                 case FragmentManagerImpl.ACTIVITY_CREATED -> {
-                    createView();
+                    if (!mFromLayout || mView == null) {
+                        createView();
+                    }
                     call("onActivityCreated()", () -> onActivityCreated(null));
                     if (mView != null) {
                         call("onViewStateRestored()", () -> onViewStateRestored(null));

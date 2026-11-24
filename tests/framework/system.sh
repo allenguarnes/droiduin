@@ -48,7 +48,11 @@
 # hardware, no fingerprint, print, content capture, translation or credential service,
 # captioning off, no USB device; PrintedPdfDocument pages; a scroll capture target),
 # <extra> tags into a Bundle, the default
-# uncaught exception handler, setVisible(false) from onCreate undone after it as in AOSP
+# uncaught exception handler, app core members (navigation sound constants, searchable meta-data
+# and default_searchable, a ResourcesLoader table from a memfd overriding a color, the
+# Activity's media controller, docking and accessibility event, package answers, a <fragment>
+# layout tag, a TabHost, shared element snapshots, a ShareActionProvider sub-menu (with the
+# host's share handler), a backup agent with helpers, DownloadManager over a loopback server), setVisible(false) from onCreate undone after it as in AOSP
 # (the window added once resuming completes), then a framework
 # AsyncTaskLoader through the Activity's LoaderManager (loads off the main thread, delivers on
 # it; restart, destroy) and AsyncTask (pre-execute, progress and
@@ -89,7 +93,14 @@ if ! echo "$log" | grep -qxF "$visible"; then
     echo "$log" >&2
     exit 1
 fi
-got=$(echo "$log" | grep '^D/System: ' | grep -vxF "$visible" || true)
+# The finished download's broadcast arrives at no fixed point among the asynchronous lines.
+complete='D/System: appCore downloadComplete id=1'
+if ! echo "$log" | grep -qxF "$complete"; then
+    echo "FAIL: no DownloadManager completion broadcast:" >&2
+    echo "$log" >&2
+    exit 1
+fi
+got=$(echo "$log" | grep '^D/System: ' | grep -vxF -e "$visible" -e "$complete" || true)
 want='D/System: process com.example.system com.example.system pid=true tid=true isolated=false app=true
 D/System: transition running=false
 D/System: small shadow=2.0,1.0,3.0,ff112233 single=true hint=true cells=0 sms=false playback=0 localeMin=false bounds=true replace=^2 and y ^1 broadcastOptions=ns:k
@@ -175,6 +186,14 @@ D/System: osServices extras keys=[b, f, i, s] s=text b=true i=7 f=1.5
 D/System: osServices appInfo category=Games description=null compare=0
 D/System: osServices shm size=4096 shared=42 readOnly=EPERM copy=42
 D/System: osServices absent biometric=true,12 fingerprint=null print=null,0 pdf=595x841,[36,72][559,769],2 capture=null,null translation=null credential=null captions=false,null,1.0,ffffffff,true usb=0,null scroll=0,0,true
+D/System: appCore sounds=3,4,2,7,6 bad=IllegalArgument
+D/System: appCore search hint=Find notes activity=.MainActivity input=1 ime=3 rewrite=true,false voice=true,true,false,3 suggest=com.example.system.suggest,null, ?,2,null parcel=true,com.example.system.suggest redirect=.MainActivity none=null
+D/System: appCore loader before=ff112233 added=ff445566 close=IllegalState emptied=ff112233 refilled=ff445566 removed=ff112233 providers=0
+D/System: appCore activity media=true dock=true,false a11y=true,com.example.system.MainActivity,com.example.system,[System]
+D/System: appCore packages target=35 suspended=false,NameNotFound archive=com.example.system autoRevoke=true
+D/System: appCore fragmentTag found=true inflated=true view=tagged tag=inflated same=true
+D/System: appCore widgets tabs=b,1,2,B,page b,ab snapshot=true,ImageView,5x2,ff00ff00,View share=true,true,2,Plain share backup=null
+D/System: appCore download text=hello world row=Hello,11,text/plain,hello.txt failed=16,404 bad=IllegalArgument removed=2,false left=0
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true
 D/System: loader 1 finished second@background onMain=true started=true

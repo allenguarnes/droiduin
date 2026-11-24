@@ -935,6 +935,25 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         return FEATURE_CAMERA_ANY.equals(name) || FEATURE_CAMERA_FRONT.equals(name);
     }
 
+    @Override
+    public int getTargetSdkVersion(String p0) throws NameNotFoundException {
+        return getApplicationInfo(p0, 0).targetSdkVersion;
+    }
+
+    /** Nothing suspends packages here (no device policy or digital wellbeing). */
+    @Override
+    public boolean isPackageSuspended(String p0) throws NameNotFoundException {
+        if (record(p0) == null) {
+            throw new NameNotFoundException(p0);
+        }
+        return false;
+    }
+
+    @Override
+    public boolean isPackageSuspended() {
+        return false;
+    }
+
     /** Permissions are never revoked for disuse here, so every app is exempt. */
     @Override
     public boolean isAutoRevokeWhitelisted() {

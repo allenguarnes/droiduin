@@ -15,6 +15,9 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListAdapter;
+import android.widget.ListView;
+import android.widget.RemoteViewsService;
 import android.widget.ProgressBar;
 import android.widget.RemoteViews;
 import android.widget.TextView;
@@ -23,7 +26,9 @@ import android.widget.TextView;
  * RemoteViews applied in-process: text, color, reflection setters, visibility, images
  * (bitmap, resource, icon), a progress bar, padding and layout width, a nested RemoteViews,
  * a click PendingIntent (delivered to a registered receiver), reapply, clone, and a failing
- * reflection action. One log line, plus the receiver's.
+ * reflection action. One log line, plus the receiver's. Then collections: fixed items with an
+ * empty view, an item click filling in the list's pending intent template, and items from a
+ * RemoteViewsService bound in-process; one line, plus two asynchronous "remote async" ones.
  */
 final class RemoteViewsCheck {
     private static final String CLICK = "com.example.views.REMOTE_CLICK";
@@ -110,5 +115,130 @@ final class RemoteViewsCheck {
         }
         sb.append(" click=").append(title.performClick());
         Log.d(MainActivity.TAG, sb.toString());
+        collections(a);
+    }
+
+    private static final String FILL_IN = "com.example.views.REMOTE_FILL_IN";
+    /** The list the service's items fill, logged once they arrive. */
+    private static ListView sServiceList;
+
+    private static RemoteViews item(String pkg, String text) {
+        RemoteViews item = new RemoteViews(pkg, R.layout.remote_item);
+        item.setTextViewText(R.id.remote_item, text);
+        item.setOnClickFillInIntent(R.id.remote_item, new Intent().putExtra("n", text));
+        return item;
+    }
+
+    private static String first(ListView list) {
+        ListAdapter adapter = list.getAdapter();
+        ViewGroup frame = (ViewGroup) adapter.getView(0, null, list);
+        return String.valueOf(((TextView) frame.getChildAt(0)).getText());
+    }
+
+    private static void collections(MainActivity a) {
+        String pkg = a.getPackageName();
+        a.registerReceiver(new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                Log.d(MainActivity.TAG, "remote async fillIn n=" + intent.getStringExtra("n")
+                        + " bounds=" + (intent.getSourceBounds() != null));
+                context.unregisterReceiver(this);
+            }
+        }, new IntentFilter(FILL_IN), Context.RECEIVER_NOT_EXPORTED);
+        PendingIntent template = PendingIntent.getBroadcast(a, 1,
+                new Intent(FILL_IN).setPackage(pkg), PendingIntent.FLAG_MUTABLE);
+
+        RemoteViews.RemoteCollectionItems items = new RemoteViews.RemoteCollectionItems.Builder()
+                .addItem(1, item(pkg, "one")).addItem(2, item(pkg, "two"))
+                .setHasStableIds(true).build();
+        RemoteViews rv = new RemoteViews(pkg, R.layout.remote_list);
+        rv.setRemoteAdapter(R.id.remote_list, items);
+        rv.setEmptyView(R.id.remote_list, R.id.remote_empty);
+        rv.setPendingIntentTemplate(R.id.remote_list, template);
+        rv.setScrollPosition(R.id.remote_list, 1);
+        View root = rv.apply(a, new FrameLayout(a));
+        ListView list = (ListView) root.findViewById(R.id.remote_list);
+        ListAdapter adapter = list.getAdapter();
+        StringBuilder sb = new StringBuilder("remote collection");
+        sb.append(" count=").append(adapter.getCount())
+                .append(" ids=").append(adapter.getItemId(0)).append(",").append(adapter.getItemId(1))
+                .append(" stable=").append(adapter.hasStableIds())
+                .append(" types=").append(items.getViewTypeCount())
+                .append(" first=").append(first(list))
+                .append(" empty=").append(list.getEmptyView() == root.findViewById(R.id.remote_empty))
+                .append(" itemClick=").append(list.performItemClick(adapter.getView(1, null, list), 1, 2));
+        try {
+            new RemoteViews.RemoteCollectionItems.Builder().addItem(1, item(pkg, "a"))
+                    .addItem(2, new RemoteViews(pkg, R.layout.remote)).setViewTypeCount(1).build();
+            sb.append(" types=accepted");
+        } catch (IllegalArgumentException e) {
+            sb.append(" types=IllegalArgument");
+        }
+        Log.d(MainActivity.TAG, sb.toString());
+
+        RemoteViews fromService = new RemoteViews(pkg, R.layout.remote_list);
+        fromService.setRemoteAdapter(R.id.remote_list,
+                new Intent(a, Items.class).putExtra("prefix", "s"));
+        sServiceList = (ListView) fromService.apply(a, new FrameLayout(a))
+                .findViewById(R.id.remote_list);
+    }
+
+    /** Items from a factory: logs the list once they arrive. */
+    public static class Items extends RemoteViewsService {
+        @Override
+        public RemoteViewsFactory onGetViewFactory(Intent intent) {
+            String prefix = intent.getStringExtra("prefix");
+            return new RemoteViewsFactory() {
+                private int mCount;
+
+                @Override
+                public void onCreate() {
+                    mCount = 3;
+                }
+
+                @Override
+                public void onDataSetChanged() {
+                    new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                            Log.d(MainActivity.TAG, "remote async service count="
+                                    + sServiceList.getAdapter().getCount() + " first="
+                                    + first(sServiceList) + " id="
+                                    + sServiceList.getAdapter().getItemId(2)));
+                }
+
+                @Override
+                public void onDestroy() {
+                }
+
+                @Override
+                public int getCount() {
+                    return mCount;
+                }
+
+                @Override
+                public RemoteViews getViewAt(int position) {
+                    return item(getPackageName(), prefix + position);
+                }
+
+                @Override
+                public RemoteViews getLoadingView() {
+                    return null;
+                }
+
+                @Override
+                public int getViewTypeCount() {
+                    return 1;
+                }
+
+                @Override
+                public long getItemId(int position) {
+                    return 10 + position;
+                }
+
+                @Override
+                public boolean hasStableIds() {
+                    return true;
+                }
+            };
+        }
     }
 }

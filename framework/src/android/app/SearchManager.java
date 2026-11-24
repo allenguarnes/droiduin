@@ -2,12 +2,13 @@ package android.app;
 
 /**
  * {@code Context.SEARCH_SERVICE}. A desktop app has no system search dialog or global search
- * provider: no activity is searchable through the system ({@link #getSearchableInfo} returns
- * null, as AOSP does for an activity without searchable metadata), so apps' own SearchViews
- * work with their own hints and listeners. The search dialog ({@link #startSearch},
+ * provider ({@link #getGlobalSearchActivity} is null). {@link #getSearchableInfo} reads an
+ * activity's searchable meta-data, so apps' SearchViews get their hints, input types and
+ * suggestion providers. The search dialog ({@link #startSearch},
  * {@link #triggerSearch}) is not implemented.
  */
 public class SearchManager implements android.content.DialogInterface.OnCancelListener, android.content.DialogInterface.OnDismissListener {
+    private static final String MD_LABEL_DEFAULT_SEARCHABLE = "android.app.default_searchable";
     public static final String ACTION_KEY = "action_key";
     public static final String ACTION_MSG = "action_msg";
     public static final String APP_DATA = "app_data";
@@ -73,8 +74,48 @@ public class SearchManager implements android.content.DialogInterface.OnCancelLi
     public android.content.ComponentName getGlobalSearchActivity() {
         return null;
     }
+    /**
+     * As AOSP's Searchables: the activity's own {@code android.app.searchable} meta-data, else
+     * that of the activity its (or its application's) {@code android.app.default_searchable}
+     * names; null for {@code "*"} (global search) or without either. Unlike AOSP, the
+     * searchable activity need not also declare an {@code ACTION_SEARCH} filter.
+     */
     public android.app.SearchableInfo getSearchableInfo(android.content.ComponentName p0) {
-        return null;
+        if (p0 == null) {
+            return null;
+        }
+        android.content.Context context = ActivityThread.currentApplication();
+        if (context == null) {
+            return null;
+        }
+        android.content.pm.PackageManager pm = context.getPackageManager();
+        android.content.pm.ActivityInfo ai;
+        try {
+            ai = pm.getActivityInfo(p0, android.content.pm.PackageManager.GET_META_DATA);
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return null;
+        }
+        SearchableInfo own = SearchableInfo.getActivityMetaData(context, ai, 0);
+        if (own != null) {
+            return own;
+        }
+        String ref = ai.metaData != null ? ai.metaData.getString(MD_LABEL_DEFAULT_SEARCHABLE)
+                : null;
+        if (ref == null && ai.applicationInfo != null && ai.applicationInfo.metaData != null) {
+            ref = ai.applicationInfo.metaData.getString(MD_LABEL_DEFAULT_SEARCHABLE);
+        }
+        if (ref == null || ref.equals("*")) {
+            return null;
+        }
+        String pkg = p0.getPackageName();
+        android.content.ComponentName target = new android.content.ComponentName(pkg,
+                ref.charAt(0) == '.' ? pkg + ref : ref);
+        try {
+            return SearchableInfo.getActivityMetaData(context,
+                    pm.getActivityInfo(target, android.content.pm.PackageManager.GET_META_DATA), 0);
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return null;
+        }
     }
     public java.util.List<android.app.SearchableInfo> getSearchablesInGlobalSearch() {
         return new java.util.ArrayList<>();

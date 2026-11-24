@@ -875,6 +875,8 @@ public final class ContextImpl extends Context {
                 c -> android.hardware.input.InputManager.get());
         service(SEARCH_SERVICE, android.app.SearchManager.class, false,
                 c -> android.app.SearchManager.get());
+        service(DOWNLOAD_SERVICE, android.app.DownloadManager.class, false,
+                android.app.DownloadManager::create);
         service(KEYGUARD_SERVICE, android.app.KeyguardManager.class, false,
                 c -> android.app.KeyguardManager.get());
         service(ACCOUNT_SERVICE, android.accounts.AccountManager.class, false,

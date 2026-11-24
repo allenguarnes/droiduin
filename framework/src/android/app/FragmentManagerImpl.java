@@ -121,6 +121,81 @@ final class FragmentManagerImpl extends FragmentManager {
         }
     }
 
+    /** The {@code Fragment} styleable's name, id and tag ({@code <fragment>} attributes). */
+    private static droiduin.view.PrivateRes.Styleable sFragmentAttrs;
+
+    /**
+     * Inflates a {@code <fragment>} tag (AOSP FragmentManagerImpl.onCreateView): instantiates
+     * the named fragment, adds it with the tag's id (or the parent's) and tag, and returns its
+     * view, created as soon as the fragment is. A fragment of that id or tag that is already
+     * added (as after a configuration change) is reused. Null for any other tag.
+     */
+    android.view.View onCreateView(android.view.View parent, String name,
+            android.content.Context context, android.util.AttributeSet attrs) {
+        if (!"fragment".equals(name)) {
+            return null;
+        }
+        if (sFragmentAttrs == null) {
+            sFragmentAttrs = droiduin.view.PrivateRes.styleable(
+                    android.content.res.Resources.getSystem(), "name", "id", "tag");
+        }
+        String fname = attrs.getAttributeValue(null, "class");
+        android.content.res.TypedArray a = context.obtainStyledAttributes(attrs,
+                sFragmentAttrs.ids);
+        if (fname == null) {
+            fname = a.getString(sFragmentAttrs.index("name"));
+        }
+        int id = a.getResourceId(sFragmentAttrs.index("id"), android.view.View.NO_ID);
+        String tag = a.getString(sFragmentAttrs.index("tag"));
+        a.recycle();
+        int containerId = parent != null ? parent.getId() : 0;
+        if (containerId == android.view.View.NO_ID && id == android.view.View.NO_ID
+                && tag == null) {
+            throw new IllegalArgumentException(attrs.getPositionDescription()
+                    + ": Must specify unique android:id, android:tag, or have a parent with"
+                    + " an id for " + fname);
+        }
+        Fragment fragment = id != android.view.View.NO_ID ? findFragmentById(id) : null;
+        if (fragment == null && tag != null) {
+            fragment = findFragmentByTag(tag);
+        }
+        if (fragment == null && containerId != android.view.View.NO_ID) {
+            fragment = findFragmentById(containerId);
+        }
+        if (fragment == null) {
+            fragment = Fragment.instantiate(context, fname, null);
+            fragment.setFromLayout();
+            fragment.attachTo(mActivity, this, tag, id != 0 ? id : containerId);
+            fragment.onInflate(context, attrs, null);
+            mAdded.add(fragment);
+            // AOSP: at least CREATED, so the fragment has its view to return.
+            fragment.moveToState(Math.max(mState, CREATED));
+            if (fragment.hasVisibleMenu()) {
+                mActivity.invalidateOptionsMenu();
+            }
+        } else if (fragment.getView() != null && fragment.getView().getParent() != null) {
+            throw new IllegalArgumentException(attrs.getPositionDescription()
+                    + ": Duplicate id 0x" + Integer.toHexString(id) + ", tag " + tag
+                    + ", or parent id 0x" + Integer.toHexString(containerId)
+                    + " with another fragment for " + fname);
+        } else {
+            fragment.setFromLayout();
+            fragment.onInflate(context, attrs, null);
+            fragment.moveToState(Math.max(mState, CREATED));
+        }
+        android.view.View view = fragment.getView();
+        if (view == null) {
+            throw new IllegalStateException("Fragment " + fname + " did not create a view.");
+        }
+        if (id != 0) {
+            view.setId(id);
+        }
+        if (view.getTag() == null) {
+            view.setTag(tag);
+        }
+        return view;
+    }
+
     // Options menu items of added fragments (AOSP FragmentManagerImpl's dispatch*OptionsMenu).
 
     /** Lets fragments with a visible menu add their items; whether any did. */

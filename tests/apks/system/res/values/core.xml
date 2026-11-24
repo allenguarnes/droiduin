@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Replaced by build/assets/loader.arsc in a ResourcesLoader (AppCore). -->
+    <color name="probe">#ff112233</color>
+    <string name="search_label">Notes</string>
+    <string name="search_hint">Find notes</string>
+</resources>

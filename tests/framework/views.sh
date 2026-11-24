@@ -27,7 +27,8 @@
 # callback; TimePicker in clock and spinner mode: hour, minute, 24-hour mode, the callback;
 # NumberPicker value clamping/wrapping and displayed values; CalendarView), a ComposeShader
 # of two gradients (SRC_OVER, MODULATE, an Xfermode) as pixel probes, RemoteViews applied
-# in-process (actions, nested views, reapply, a pixel probe, a click PendingIntent), view
+# in-process (actions, nested views, reapply, a pixel probe, a click PendingIntent; collections:
+# fixed items, an empty view, a fill-in item click, a RemoteViewsService bound in-process), view
 # members (window ids, transition alpha/visibility and the animation matrix as drawing cache
 # pixels, ListView headers found before layout, getLayout of a measured TextView not laid out,
 # TextView errors, key events for characters, the circular reveal's outline clip, the
@@ -112,8 +113,12 @@ check "view dump" "$want" "$got"
 # The RemoteViews click's broadcast arrives at no fixed point in the sequence.
 check "remote click" 'D/Views: remote click bounds=true' \
     "$(echo "$log" | grep '^D/Views: remote click ' || true)"
+# So do the collection's fill-in broadcast and the service's items.
+check "remote async" 'D/Views: remote async fillIn n=two bounds=true
+D/Views: remote async service count=3 first=s0 id=12' \
+    "$(echo "$log" | grep '^D/Views: remote async ' | sort || true)"
 got=$(echo "$log" | grep '^D/Views: ' | grep -v -e '^D/Views: setContentView ' \
-    -e '^D/Views: remote click ' || true)
+    -e '^D/Views: remote click ' -e '^D/Views: remote async ' || true)
 want='D/Views: button clickable=true text=Tap
 D/Views: switcher displayed=0 visibility=0,8
 D/Views: switcher displayed=1 visibility=8,0
@@ -172,6 +177,7 @@ D/Views: numberPicker value=5 clamped=6,12 wrap=true,false shortWrap=false displ
 D/Views: calendarView date=2024-7-14 firstDay=1 drawn=true
 D/Views: composeShader topLeft=fffb0202 topRight=ff0202fb middle=ff3e8140 bottom=ff02fd00 multiply=ff0000ff dst=fffd0002
 D/Views: remote parent=null title=Hello,ff00ff00,2,false,0.5 hidden=Tap,8 image=true,60 res=true icon=true progress=10,4 padding=1234 box=1,nested probe=ffff0000 reapplied=Again clone=true bad=ActionException click=true
+D/Views: remote collection count=2 ids=1,2 stable=true types=1 first=one empty=true itemClick=true types=IllegalArgument
 D/Views: windowId same=true detached=null
 D/Views: transitions cache=ffff0000 alpha0=0 alpha=1.0 matrix=0,ffff0000 visibility=4,false reused=true disabled=null
 D/Views: listHeaders byId=true,true byTag=true

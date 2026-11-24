@@ -30,8 +30,10 @@ import java.util.Map;
  * <p>Reflection actions ({@link #setInt} and friends) call the named public method on the
  * view; unlike AOSP, the method need not be annotated {@code @RemotableViewMethod}, and the
  * layout's classes are not filtered by {@link RemoteView}. Resource and theme-attribute
- * variants resolve against the context the views are applied in. Not parcelable, no
- * collections (remote adapters, fill-in intents), no {@code DrawInstructions}.
+ * variants resolve against the context the views are applied in. Collections fill list and
+ * grid views here: fixed items, or a {@link RemoteViewsService} bound in this process; item
+ * clicks send the collection's pending intent template with the item's fill-in intent. Not
+ * parcelable, no {@code DrawInstructions}.
  */
 public class RemoteViews implements LayoutInflater.Filter, Parcelable {
     public static final Parcelable.Creator<RemoteViews> CREATOR = null;
@@ -50,7 +52,19 @@ public class RemoteViews implements LayoutInflater.Filter, Parcelable {
 
     private interface Op {
         void apply(Context context, View target) throws Exception;
+
+        /** With the applied hierarchy's root, for actions that find another view. */
+        default void apply(Context context, View root, View target) throws Exception {
+            apply(context, target);
+        }
     }
+
+    /** Pending intent templates of collection views ({@link #setPendingIntentTemplate}). */
+    private static final java.util.WeakHashMap<View, PendingIntent> sTemplates =
+            new java.util.WeakHashMap<>();
+    /** Fill-in intents of collection item views ({@link #setOnClickFillInIntent}). */
+    private static final java.util.WeakHashMap<View, Intent> sFillIns =
+            new java.util.WeakHashMap<>();
 
     private final String mPackage;
     private final int mLayoutId;
@@ -180,7 +194,7 @@ public class RemoteViews implements LayoutInflater.Filter, Parcelable {
             View target = root.findViewById(a.viewId());
             if (target == null) continue;
             try {
-                a.op().apply(context, target);
+                a.op().apply(context, root, target);
             } catch (ActionException e) {
                 throw e;
             } catch (java.lang.reflect.InvocationTargetException e) {
@@ -527,14 +541,146 @@ public class RemoteViews implements LayoutInflater.Filter, Parcelable {
     }
 
     public void setOnClickResponse(int viewId, RemoteResponse response) {
-        add(viewId, (context, target) -> target.setOnClickListener(response.mPendingIntent == null
-                ? null : v -> response.send(v, null)));
+        add(viewId, (context, target) -> {
+            if (response.mFillIntent != null) {
+                sFillIns.put(target, response.mFillIntent);
+                target.setOnClickListener(v -> sendFillIn(v, new Intent(response.mFillIntent)));
+                return;
+            }
+            target.setOnClickListener(response.mPendingIntent == null ? null
+                    : v -> response.send(v, null));
+        });
     }
 
     public void setOnCheckedChangeResponse(int viewId, RemoteResponse response) {
-        add(viewId, (context, target) -> ((CompoundButton) target).setOnCheckedChangeListener(
-                response.mPendingIntent == null ? null : (button, checked) -> response.send(
-                        button, new Intent().putExtra(EXTRA_CHECKED, checked))));
+        add(viewId, (context, target) -> {
+            if (response.mFillIntent != null) {
+                sFillIns.put(target, response.mFillIntent);
+                ((CompoundButton) target).setOnCheckedChangeListener((button, checked) ->
+                        sendFillIn(button, new Intent(response.mFillIntent)
+                                .putExtra(EXTRA_CHECKED, checked)));
+                return;
+            }
+            ((CompoundButton) target).setOnCheckedChangeListener(response.mPendingIntent == null
+                    ? null : (button, checked) -> response.send(button,
+                            new Intent().putExtra(EXTRA_CHECKED, checked)));
+        });
+    }
+
+    public void setOnClickFillInIntent(int viewId, Intent fillInIntent) {
+        setOnClickResponse(viewId, RemoteResponse.fromFillInIntent(fillInIntent));
+    }
+
+    /**
+     * As AOSP: on an AdapterView, item clicks send {@code pendingIntentTemplate} filled in with
+     * the intent of the item's first child that has one; item views with their own fill-in
+     * click response send it too.
+     */
+    public void setPendingIntentTemplate(int viewId, PendingIntent pendingIntentTemplate) {
+        add(viewId, (context, target) -> {
+            if (!(target instanceof AdapterView<?> av)) {
+                android.util.Log.e("RemoteViews", "Cannot setPendingIntentTemplate on a view "
+                        + "which is not an AdapterView (id: " + viewId + ")");
+                return;
+            }
+            sTemplates.put(av, pendingIntentTemplate);
+            av.setOnItemClickListener((parent, view, position, id) -> {
+                if (!(view instanceof ViewGroup vg)) {
+                    return;
+                }
+                for (int i = 0; i < vg.getChildCount(); i++) {
+                    Intent fillIn = sFillIns.get(vg.getChildAt(i));
+                    if (fillIn != null) {
+                        RemoteResponse.fromPendingIntent(pendingIntentTemplate)
+                                .send(view, new Intent(fillIn));
+                        return;
+                    }
+                }
+            });
+        });
+    }
+
+    /** Sends the template of the collection holding {@code view} with {@code fillIn}. */
+    private static void sendFillIn(View view, Intent fillIn) {
+        android.view.ViewParent parent = view.getParent();
+        while (parent != null && !(parent instanceof AdapterView<?>)) {
+            parent = parent.getParent();
+        }
+        PendingIntent template = parent != null ? sTemplates.get((View) parent) : null;
+        if (template == null) {
+            android.util.Log.e("RemoteViews", "Fill-in intent outside a collection with a "
+                    + "pending intent template: " + fillIn);
+            return;
+        }
+        RemoteResponse.fromPendingIntent(template).send(view, fillIn);
+    }
+
+    // Collections.
+
+    /** As AOSP: shows the view {@code emptyViewId} while the collection is empty. */
+    public void setEmptyView(int viewId, int emptyViewId) {
+        add(viewId, new Op() {
+            @Override
+            public void apply(Context context, View target) {
+            }
+
+            @Override
+            public void apply(Context context, View root, View target) {
+                if (target instanceof AdapterView<?> av) {
+                    View empty = root.findViewById(emptyViewId);
+                    if (empty != null) {
+                        av.setEmptyView(empty);
+                    }
+                }
+            }
+        });
+    }
+
+    /** Items from the {@link RemoteViewsService} that {@code intent} names, bound here. */
+    public void setRemoteAdapter(int viewId, Intent intent) {
+        add(viewId, (context, target) -> {
+            if (target instanceof AbsListView list) {
+                list.setRemoteViewsAdapter(intent);
+            } else {
+                android.util.Log.e("RemoteViews", "Cannot setRemoteAdapter on a view which is "
+                        + "not an AbsListView (id: " + viewId + ")");
+            }
+        });
+    }
+
+    @Deprecated
+    public void setRemoteAdapter(int viewId, int unused, Intent intent) {
+        setRemoteAdapter(viewId, intent);
+    }
+
+    /** Fixed items, applied in this process. */
+    public void setRemoteAdapter(int viewId, RemoteCollectionItems items) {
+        add(viewId, (context, target) -> {
+            if (target instanceof AbsListView list) {
+                list.setAdapter(new RemoteViewsAdapter.Items(context, items));
+            } else {
+                android.util.Log.e("RemoteViews", "Cannot setRemoteAdapter on a view which is "
+                        + "not an AbsListView (id: " + viewId + ")");
+            }
+        });
+    }
+
+    /** As AOSP: a smooth scroll to the item at {@code position}. */
+    public void setScrollPosition(int viewId, int position) {
+        add(viewId, (context, target) -> {
+            if (target instanceof AbsListView list) {
+                list.smoothScrollToPosition(position);
+            }
+        });
+    }
+
+    /** As AOSP: a smooth scroll by {@code offset} items. */
+    public void setRelativeScrollPosition(int viewId, int offset) {
+        add(viewId, (context, target) -> {
+            if (target instanceof AbsListView list) {
+                list.smoothScrollToPosition(list.getFirstVisiblePosition() + offset);
+            }
+        });
     }
 
     // Layout parameters.
@@ -634,37 +780,13 @@ public class RemoteViews implements LayoutInflater.Filter, Parcelable {
         target.setClipToOutline(true);
     }
 
-    // Not implemented: parceling, collections, fill-in intents, scroll positions.
+    // Not implemented: parceling, stylus handwriting.
 
     public void writeToParcel(Parcel p0, int p1) {
         throw new droiduin.NotImplemented("android.widget.RemoteViews#writeToParcel(android.os.Parcel,int)");
     }
-    public void setEmptyView(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.widget.RemoteViews#setEmptyView(int,int)");
-    }
-    public void setOnClickFillInIntent(int p0, Intent p1) {
-        throw new droiduin.NotImplemented("android.widget.RemoteViews#setOnClickFillInIntent(int,android.content.Intent)");
-    }
     public void setOnStylusHandwritingPendingIntent(int p0, PendingIntent p1) {
         throw new droiduin.NotImplemented("android.widget.RemoteViews#setOnStylusHandwritingPendingIntent(int,android.app.PendingIntent)");
-    }
-    public void setPendingIntentTemplate(int p0, PendingIntent p1) {
-        throw new droiduin.NotImplemented("android.widget.RemoteViews#setPendingIntentTemplate(int,android.app.PendingIntent)");
-    }
-    public void setRelativeScrollPosition(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.widget.RemoteViews#setRelativeScrollPosition(int,int)");
-    }
-    public void setRemoteAdapter(int p0, int p1, Intent p2) {
-        throw new droiduin.NotImplemented("android.widget.RemoteViews#setRemoteAdapter(int,int,android.content.Intent)");
-    }
-    public void setRemoteAdapter(int p0, Intent p1) {
-        throw new droiduin.NotImplemented("android.widget.RemoteViews#setRemoteAdapter(int,android.content.Intent)");
-    }
-    public void setRemoteAdapter(int p0, RemoteCollectionItems p1) {
-        throw new droiduin.NotImplemented("android.widget.RemoteViews#setRemoteAdapter(int,android.widget.RemoteViews.RemoteCollectionItems)");
-    }
-    public void setScrollPosition(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.widget.RemoteViews#setScrollPosition(int,int)");
     }
 
     public static class ActionException extends java.lang.RuntimeException {
@@ -693,46 +815,97 @@ public class RemoteViews implements LayoutInflater.Filter, Parcelable {
         }
     }
 
+    /** Fixed collection items (AOSP's, without parceling: RemoteViews are not parcelable). */
     public static final class RemoteCollectionItems implements android.os.Parcelable {
         public static final android.os.Parcelable.Creator<android.widget.RemoteViews.RemoteCollectionItems> CREATOR = null;
+        private final long[] mIds;
+        private final RemoteViews[] mViews;
+        private final boolean mHasStableIds;
+        private final int mViewTypeCount;
+
         RemoteCollectionItems() {
+            this(new long[0], new RemoteViews[0], false, 1);
         }
+
+        private RemoteCollectionItems(long[] ids, RemoteViews[] views, boolean hasStableIds,
+                int viewTypeCount) {
+            mIds = ids;
+            mViews = views;
+            mHasStableIds = hasStableIds;
+            mViewTypeCount = viewTypeCount;
+            if (ids.length != views.length) {
+                throw new IllegalArgumentException(
+                        "RemoteCollectionItems has different number of ids and views");
+            }
+            if (viewTypeCount < 1) {
+                throw new IllegalArgumentException("View type count must be >= 1");
+            }
+            int layouts = (int) java.util.Arrays.stream(views).mapToInt(RemoteViews::getLayoutId)
+                    .distinct().count();
+            if (layouts > viewTypeCount) {
+                throw new IllegalArgumentException("View type count is set to " + viewTypeCount
+                        + ", but the collection contains " + layouts + " different layout ids");
+            }
+        }
+
         public int describeContents() {
-            throw new droiduin.NotImplemented("android.widget.RemoteViews.RemoteCollectionItems#describeContents()");
+            return 0;
         }
         public int getItemCount() {
-            throw new droiduin.NotImplemented("android.widget.RemoteViews.RemoteCollectionItems#getItemCount()");
+            return mIds.length;
         }
         public long getItemId(int p0) {
-            throw new droiduin.NotImplemented("android.widget.RemoteViews.RemoteCollectionItems#getItemId(int)");
+            return mIds[p0];
         }
         public android.widget.RemoteViews getItemView(int p0) {
-            throw new droiduin.NotImplemented("android.widget.RemoteViews.RemoteCollectionItems#getItemView(int)");
+            return mViews[p0];
         }
         public int getViewTypeCount() {
-            throw new droiduin.NotImplemented("android.widget.RemoteViews.RemoteCollectionItems#getViewTypeCount()");
+            return mViewTypeCount;
         }
         public boolean hasStableIds() {
-            throw new droiduin.NotImplemented("android.widget.RemoteViews.RemoteCollectionItems#hasStableIds()");
+            return mHasStableIds;
         }
         public void writeToParcel(android.os.Parcel p0, int p1) {
             throw new droiduin.NotImplemented("android.widget.RemoteViews.RemoteCollectionItems#writeToParcel(android.os.Parcel,int)");
         }
         public static final class Builder {
+            private final java.util.ArrayList<Long> mIds = new java.util.ArrayList<>();
+            private final java.util.ArrayList<RemoteViews> mViews = new java.util.ArrayList<>();
+            private boolean mHasStableIds;
+            private int mViewTypeCount;
+
             public Builder() {
-                throw new droiduin.NotImplemented("android.widget.RemoteViews.RemoteCollectionItems.Builder#<init>()");
             }
             public android.widget.RemoteViews.RemoteCollectionItems.Builder addItem(long p0, android.widget.RemoteViews p1) {
-                throw new droiduin.NotImplemented("android.widget.RemoteViews.RemoteCollectionItems.Builder#addItem(long,android.widget.RemoteViews)");
+                if (p1 == null) {
+                    throw new NullPointerException();
+                }
+                mIds.add(p0);
+                mViews.add(p1);
+                return this;
             }
+            /** As AOSP: without a view type count, the number of distinct layouts. */
             public android.widget.RemoteViews.RemoteCollectionItems build() {
-                throw new droiduin.NotImplemented("android.widget.RemoteViews.RemoteCollectionItems.Builder#build()");
+                int count = mViewTypeCount;
+                if (count < 1) {
+                    count = Math.max(1, (int) mViews.stream().mapToInt(RemoteViews::getLayoutId)
+                            .distinct().count());
+                }
+                long[] ids = new long[mIds.size()];
+                for (int i = 0; i < ids.length; i++) {
+                    ids[i] = mIds.get(i);
+                }
+                return new RemoteCollectionItems(ids, mViews.toArray(new RemoteViews[0]),
+                        mHasStableIds, count);
             }
             public android.widget.RemoteViews.RemoteCollectionItems.Builder setHasStableIds(boolean p0) {
-                throw new droiduin.NotImplemented("android.widget.RemoteViews.RemoteCollectionItems.Builder#setHasStableIds(boolean)");
+                mHasStableIds = p0;
+                return this;
             }
             public android.widget.RemoteViews.RemoteCollectionItems.Builder setViewTypeCount(int p0) {
-                throw new droiduin.NotImplemented("android.widget.RemoteViews.RemoteCollectionItems.Builder#setViewTypeCount(int)");
+                mViewTypeCount = p0;
+                return this;
             }
         }
     }
@@ -740,6 +913,7 @@ public class RemoteViews implements LayoutInflater.Filter, Parcelable {
     /** What a click sends: a pending intent (fill-in intents need collections). */
     public static class RemoteResponse {
         private PendingIntent mPendingIntent;
+        private Intent mFillIntent;
 
         public RemoteResponse() {
         }
@@ -751,7 +925,9 @@ public class RemoteViews implements LayoutInflater.Filter, Parcelable {
         }
 
         public static RemoteResponse fromFillInIntent(Intent fillIntent) {
-            throw new droiduin.NotImplemented("android.widget.RemoteViews.RemoteResponse#fromFillInIntent(android.content.Intent)");
+            RemoteResponse r = new RemoteResponse();
+            r.mFillIntent = fillIntent;
+            return r;
         }
 
         /** Shared-element transitions: none without a widget host. */
