@@ -1,15 +1,13 @@
 //! Bionic libc functions whose ABI differs from glibc's, or that glibc lacks: errno,
-//! assertions, bionic's own fortify checks, `sysconf`/`pathconf` numbering, binary128
-//! `long double` parsing, `setjmp`, `strerror_r`, system properties and Android's
-//! libc extras.
+//! assertions, the BSD `_ctype_` table, `sysconf`/`pathconf` numbering, binary128
+//! `long double` parsing, `setjmp`, `strerror_r`, `mallinfo`, system properties and
+//! Android's libc extras (bionic's own fortify checks are in [`super::fortify`]).
 //!
 //! Spec references: bionic `libc/include/bits/sysconf.h`, `unistd.h` (`_PC_*`),
-//! `bits/fortify/*.h`, `sys/system_properties.h`, `android/set_abort_message.h`,
+//! `ctype.h`, `upstream-openbsd/lib/libc/gen/ctype_.c`, `malloc.h`, `sys/system_properties.h`, `android/set_abort_message.h`,
 //! `android/api-level.h` @ android-15.0.0_r36; IEEE 754-2008 binary128.
 
 use std::ffi::{CStr, c_char, c_int, c_long, c_void};
-
-use ::libc::size_t;
 
 use super::glibc;
 
@@ -32,11 +30,6 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"__libc_init" => crate::ndk::exec::libc_init as *const () as usize,
         b"__assert2" => assert2 as *const () as usize,
         b"__assert" => assert as *const () as usize,
-        b"__strlen_chk" => strlen_chk as *const () as usize,
-        b"__strncpy_chk2" => strncpy_chk2 as *const () as usize,
-        b"__strchr_chk" => strchr_chk as *const () as usize,
-        b"__strrchr_chk" => strrchr_chk as *const () as usize,
-        b"__memchr_chk" => memchr_chk as *const () as usize,
         b"sysconf" => bionic_sysconf as *const () as usize,
         b"pathconf" => bionic_pathconf as *const () as usize,
         b"fpathconf" => bionic_fpathconf as *const () as usize,
@@ -45,7 +38,14 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"wcstold" => wcstold as *const () as usize,
         b"strerror_r" => glibc("__xpg_strerror_r"),
         b"__gnu_strerror_r" => glibc("strerror_r"),
+        b"_ctype_" => &raw const CTYPE as usize,
+        // Bionic's `struct mallinfo` has size_t fields: glibc's `struct mallinfo2`.
+        b"mallinfo" => glibc("mallinfo2"),
+        b"getprogname" => getprogname as *const () as usize,
         b"__system_property_get" => system_property_get as *const () as usize,
+        b"__system_property_find" => system_property_find as *const () as usize,
+        b"__system_property_read" => system_property_read as *const () as usize,
+        b"__system_property_read_callback" => system_property_read_callback as *const () as usize,
         b"android_set_abort_message" => set_abort_message as *const () as usize,
         b"android_get_device_api_level" => api_level as *const () as usize,
         b"android_get_application_target_sdk_version" => api_level as *const () as usize,
@@ -54,7 +54,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
 }
 
 /// Logs a fortify or assertion failure as bionic does, then aborts.
-fn fatal(msg: &str) -> ! {
+pub(super) fn fatal(msg: &str) -> ! {
     eprintln!("F/libc: {msg}");
     // SAFETY: abort never returns.
     unsafe { abort() }
@@ -93,77 +93,6 @@ unsafe fn cstr<'a>(p: *const c_char) -> std::borrow::Cow<'a, str> {
     }
     // SAFETY: per the contract.
     unsafe { CStr::from_ptr(p) }.to_string_lossy()
-}
-
-/// # Safety
-/// `s` is readable for `max` bytes or up to its NUL.
-unsafe extern "C" fn strlen_chk(s: *const c_char, max: size_t) -> size_t {
-    // SAFETY: strnlen reads at most `max` bytes.
-    let n = unsafe { ::libc::strnlen(s, max) };
-    if n >= max {
-        fatal("strlen: prevented read past end of buffer");
-    }
-    n
-}
-
-/// # Safety
-/// The fortify contract: `dst` holds `dst_len` bytes, `src` `src_len`.
-unsafe extern "C" fn strncpy_chk2(
-    dst: *mut c_char,
-    src: *const c_char,
-    n: size_t,
-    dst_len: size_t,
-    src_len: size_t,
-) -> *mut c_char {
-    if n > dst_len {
-        fatal("strncpy: prevented write past end of buffer");
-    }
-    // SAFETY: strnlen reads at most `n` bytes of `src`.
-    let len = unsafe { ::libc::strnlen(src, n) };
-    if len >= src_len && len < n {
-        fatal("strncpy: prevented read past end of buffer");
-    }
-    // SAFETY: n <= dst_len, so the write stays in `dst`.
-    unsafe { ::libc::strncpy(dst, src, n) }
-}
-
-/// # Safety
-/// `s` is NUL-terminated within `len` bytes.
-unsafe extern "C" fn strchr_chk(s: *const c_char, c: c_int, len: size_t) -> *mut c_char {
-    // SAFETY: per the contract; the check below catches a missing NUL.
-    let n = unsafe { ::libc::strnlen(s, len) };
-    if n >= len {
-        fatal("strchr: prevented read past end of buffer");
-    }
-    // SAFETY: `s` is NUL-terminated within bounds.
-    unsafe { ::libc::strchr(s, c) }
-}
-
-/// # Safety
-/// As [`strchr_chk`].
-unsafe extern "C" fn strrchr_chk(s: *const c_char, c: c_int, len: size_t) -> *mut c_char {
-    // SAFETY: per the contract.
-    let n = unsafe { ::libc::strnlen(s, len) };
-    if n >= len {
-        fatal("strrchr: prevented read past end of buffer");
-    }
-    // SAFETY: `s` is NUL-terminated within bounds.
-    unsafe { ::libc::strrchr(s, c) }
-}
-
-/// # Safety
-/// `s` is readable for `buf_len` bytes.
-unsafe extern "C" fn memchr_chk(
-    s: *const c_void,
-    c: c_int,
-    n: size_t,
-    buf_len: size_t,
-) -> *mut c_void {
-    if n > buf_len {
-        fatal("memchr: prevented read past end of buffer");
-    }
-    // SAFETY: n <= buf_len.
-    unsafe { ::libc::memchr(s, c, n) }
 }
 
 /// Bionic `_SC_*` numbers (sysconf.h) and the glibc constant for each.
@@ -341,6 +270,130 @@ extern "C" fn api_level() -> c_int {
     35
 }
 
+/// OpenBSD's ctype flags, as bionic's `ctype.h` names them.
+const U: u8 = 0x01;
+const L: u8 = 0x02;
+const N: u8 = 0x04;
+const S: u8 = 0x08;
+const P: u8 = 0x10;
+const C: u8 = 0x20;
+const X: u8 = 0x40;
+const B: u8 = 0x80;
+
+/// Bionic's `_C_ctype_`: an unused leading entry (for EOF), then the flags of each byte
+/// (ASCII only; 0x80 and up have none).
+static CTYPE_TABLE: [u8; 257] = {
+    let mut t = [0u8; 257];
+    let mut c = 0;
+    while c < 128 {
+        let ch = c as u8;
+        t[c + 1] = match ch {
+            b'\t'..=b'\r' => C | S,
+            0..=31 | 127 => C,
+            b' ' => S | B,
+            b'0'..=b'9' => N,
+            b'A'..=b'F' => U | X,
+            b'G'..=b'Z' => U,
+            b'a'..=b'f' => L | X,
+            b'g'..=b'z' => L,
+            _ => P,
+        };
+        c += 1;
+    }
+    t
+};
+
+/// `const char* _ctype_`: a pointer variable holding the table's address.
+#[repr(transparent)]
+struct CtypePtr(*const u8);
+// SAFETY: the pointer is to an immutable static.
+unsafe impl Sync for CtypePtr {}
+static CTYPE: CtypePtr = CtypePtr(CTYPE_TABLE.as_ptr());
+
+/// `getprogname()`: glibc's short invocation name.
+extern "C" fn getprogname() -> *const c_char {
+    unsafe extern "C" {
+        static program_invocation_short_name: *const c_char;
+    }
+    // SAFETY: glibc sets the variable before any library code runs.
+    unsafe { program_invocation_short_name }
+}
+
+/// A `prop_info` handle: a property's NUL-terminated name and value, interned for the
+/// process's life so the handle stays valid as on bionic.
+struct PropInfo {
+    name: std::ffi::CString,
+    value: std::ffi::CString,
+}
+
+/// The interned handles, one per property name looked up.
+static PROP_INFOS: std::sync::Mutex<Vec<&'static PropInfo>> = std::sync::Mutex::new(Vec::new());
+
+/// # Safety
+/// `name` is NUL-terminated.
+unsafe extern "C" fn system_property_find(name: *const c_char) -> *const PropInfo {
+    // SAFETY: per the contract.
+    let name = unsafe { CStr::from_ptr(name) };
+    let Some(value) = name.to_str().ok().and_then(crate::device::property) else {
+        return std::ptr::null();
+    };
+    let mut infos = PROP_INFOS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pi) = infos.iter().find(|p| p.name.as_c_str() == name) {
+        return *pi;
+    }
+    let pi: &'static PropInfo = Box::leak(Box::new(PropInfo {
+        name: name.to_owned(),
+        value: std::ffi::CString::new(value).unwrap_or_default(),
+    }));
+    infos.push(pi);
+    pi
+}
+
+/// `__system_property_read(pi, name, value)`: the name into `name` (32 bytes, may be null)
+/// and the value into `value` (92 bytes); the value's length.
+///
+/// # Safety
+/// `pi` came from [`system_property_find`]; the buffers hold 32 and 92 bytes.
+unsafe extern "C" fn system_property_read(
+    pi: *const PropInfo,
+    name: *mut c_char,
+    value: *mut c_char,
+) -> c_int {
+    // SAFETY: per the contract.
+    let pi = unsafe { &*pi };
+    let copy = |dst: *mut c_char, src: &CStr, max: usize| {
+        let bytes = src.to_bytes();
+        let n = bytes.len().min(max - 1);
+        // SAFETY: `dst` holds `max` bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.cast(), n);
+            *dst.add(n) = 0;
+        }
+        n as c_int
+    };
+    if !name.is_null() {
+        copy(name, &pi.name, 32);
+    }
+    copy(value, &pi.value, 92)
+}
+
+/// `__system_property_read_callback(pi, callback, cookie)`: calls back with the name, the
+/// value and serial 0 (values never change).
+///
+/// # Safety
+/// `pi` came from [`system_property_find`]; `callback` is a function of that signature.
+unsafe extern "C" fn system_property_read_callback(
+    pi: *const PropInfo,
+    callback: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, u32),
+    cookie: *mut c_void,
+) {
+    // SAFETY: per the contract.
+    unsafe {
+        let pi = &*pi;
+        callback(cookie, pi.name.as_ptr(), pi.value.as_ptr(), 0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,5 +434,37 @@ mod tests {
             0
         );
         assert_eq!(v[0], 0);
+    }
+
+    #[test]
+    fn ctype_matches_bionic_flags() {
+        // SAFETY: `_ctype_` points at the 257-byte table; index c + 1 as bionic's macros do.
+        let flag = |c: u8| unsafe { *CTYPE.0.add(c as usize + 1) };
+        assert_eq!(flag(b'a'), L | X);
+        assert_eq!(flag(b'Z'), U);
+        assert_eq!(flag(b'7'), N);
+        assert_eq!(flag(b' '), S | B);
+        assert_eq!(flag(b'\n'), C | S);
+        assert_eq!(flag(b'~'), P);
+        assert_eq!(flag(0x7f), C);
+        assert_eq!(flag(0xe9), 0);
+    }
+
+    #[test]
+    fn property_handles_read_back() {
+        let mut name = [0 as c_char; 32];
+        let mut value = [0 as c_char; 92];
+        // SAFETY: NUL-terminated names and buffers of the documented sizes.
+        unsafe {
+            let pi = system_property_find(c"ro.build.version.sdk".as_ptr());
+            assert!(!pi.is_null());
+            assert_eq!(pi, system_property_find(c"ro.build.version.sdk".as_ptr()));
+            assert_eq!(
+                system_property_read(pi, name.as_mut_ptr(), value.as_mut_ptr()),
+                2
+            );
+            assert_eq!(CStr::from_ptr(name.as_ptr()), c"ro.build.version.sdk");
+            assert!(system_property_find(c"nope".as_ptr()).is_null());
+        }
     }
 }

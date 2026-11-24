@@ -10,8 +10,12 @@
 //! - `eglSwapBuffers`, `eglSwapInterval`, `eglDestroySurface`, `eglTerminate` and
 //!   `eglGetError` follow our window surfaces; `eglGetProcAddress` answers these too.
 //! - `eglPresentationTimeANDROID` is accepted and ignored.
+//! - `eglGetNativeClientBufferANDROID` fails (`EGL_BAD_PARAMETER`): no `AHardwareBuffer` is
+//!   ever allocated ([`super::hardware_buffer`]).
 //!
-//! GLES (`libGLESv2.so`, `libGLESv3.so`) is the host's library as is.
+//! GLES (`libGLESv2.so`, `libGLESv3.so`) is the host's library as is. Extension functions
+//! the host libraries don't export (`eglCreateImageKHR`, `glEGLImageTargetTexture2DOES`)
+//! bind through the host's `eglGetProcAddress`, as Android's libEGL exports them.
 //!
 //! Spec references: EGL 1.5; EGL_KHR_platform_android, EGL_ANDROID_presentation_time.
 
@@ -24,6 +28,7 @@ type B = u32;
 
 const NONE: i32 = 0x3038;
 const BAD_NATIVE_WINDOW: i32 = 0x300B;
+const BAD_PARAMETER: i32 = 0x300C;
 const NOT_INITIALIZED: i32 = 0x3001;
 const PLATFORM_ANDROID_KHR: u32 = 0x3141;
 
@@ -48,6 +53,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"eglGetError" => get_error as *const () as usize,
         b"eglGetProcAddress" => get_proc_address as *const () as usize,
         b"eglPresentationTimeANDROID" => presentation_time as *const () as usize,
+        b"eglGetNativeClientBufferANDROID" => native_client_buffer as *const () as usize,
         _ => return None,
     })
 }
@@ -250,6 +256,28 @@ unsafe extern "C" fn get_proc_address(name: *const c_char) -> *mut c_void {
         Some(f) => unsafe { f(name) },
         None => std::ptr::null_mut(),
     }
+}
+
+/// An EGL or GLES extension function of `lib` that the host library doesn't export, from
+/// the host's `eglGetProcAddress`.
+pub(super) fn extension(lib: &SystemLib, name: &[u8]) -> Option<usize> {
+    if !matches!(
+        lib.name,
+        "libEGL.so" | "libGLESv1_CM.so" | "libGLESv2.so" | "libGLESv3.so"
+    ) || !(name.starts_with(b"egl") || name.starts_with(b"gl"))
+    {
+        return None;
+    }
+    let name = std::ffi::CString::new(name).ok()?;
+    let f = host::<unsafe extern "C" fn(*const c_char) -> *mut c_void>(c"eglGetProcAddress")?;
+    // SAFETY: a NUL-terminated name.
+    let a = unsafe { f(name.as_ptr()) } as usize;
+    (a != 0).then_some(a)
+}
+
+/// `eglGetNativeClientBufferANDROID`: no buffer to wrap.
+extern "C" fn native_client_buffer(_buffer: *const c_void) -> usize {
+    fail(BAD_PARAMETER)
 }
 
 extern "C" fn presentation_time(_dpy: Dpy, _surface: usize, _nanos: i64) -> B {

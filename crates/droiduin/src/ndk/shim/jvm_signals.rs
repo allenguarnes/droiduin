@@ -1,0 +1,202 @@
+//! Native crash handlers next to the JVM's signal handlers. HotSpot handles SIGSEGV, SIGBUS,
+//! SIGFPE, SIGILL and SIGTRAP itself (implicit null checks, stack banging, safepoint polls,
+//! uncommon traps) and dies on any it doesn't expect; on Android, ART's sigchain keeps its
+//! handlers first in the same way. NDK libraries (breakpad, Profilo, lacrima) install their
+//! own handlers for those signals: installed for real, they would see every one of the JVM's
+//! faults.
+//!
+//! So the first time an NDK library sets one of these signals while the JVM's handler is
+//! installed, the JVM's action is saved and a dispatcher takes its place; the library's
+//! action is only recorded (and reported back as the old action, starting with the JVM's).
+//! The dispatcher hands a signal to the library's handler when it was sent by a process or
+//! thread (`si_code <= 0`) or the faulting instruction is in a library our loader mapped,
+//! and to the JVM's handler otherwise (and when the library's action is `SIG_DFL`, so the
+//! JVM reports the crash). The library's `sa_mask` is not applied; `SA_RESETHAND` is.
+//!
+//! Spec reference: bionic `libc/include/bits/signal_types.h`; ART `sigchainlib/sigchain.cc`
+//! @ android-15.0.0_r36 (the behavior emulated).
+
+use std::{
+    ffi::{CStr, c_int, c_void},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering},
+    },
+};
+
+use super::signal::{Sigaction, narrow};
+
+/// The signals the JVM handles itself.
+const JVM_SIGNALS: [c_int; 5] = [
+    ::libc::SIGSEGV,
+    ::libc::SIGBUS,
+    ::libc::SIGFPE,
+    ::libc::SIGILL,
+    ::libc::SIGTRAP,
+];
+
+/// One signal's saved JVM handler and recorded library action, read by [`dispatch`].
+struct Slot {
+    installed: AtomicBool,
+    jvm_handler: AtomicUsize,
+    app_handler: AtomicUsize,
+    app_flags: AtomicI32,
+    app_mask: AtomicU64,
+}
+
+static SLOTS: [Slot; JVM_SIGNALS.len()] = [const {
+    Slot {
+        installed: AtomicBool::new(false),
+        jvm_handler: AtomicUsize::new(0),
+        app_handler: AtomicUsize::new(0),
+        app_flags: AtomicI32::new(0),
+        app_mask: AtomicU64::new(0),
+    }
+}; JVM_SIGNALS.len()];
+
+/// Serializes [`sigaction`] calls (never taken in a signal handler).
+static SETUP: Mutex<()> = Mutex::new(());
+
+fn slot(sig: c_int) -> Option<&'static Slot> {
+    JVM_SIGNALS
+        .iter()
+        .position(|&s| s == sig)
+        .map(|i| &SLOTS[i])
+}
+
+/// Is `handler` a function in the JVM (`libjvm.so`)?
+fn is_jvm_handler(handler: usize) -> bool {
+    if handler <= 1 {
+        return false; // SIG_DFL, SIG_IGN
+    }
+    // SAFETY: an all-zero Dl_info is valid; dladdr fills it.
+    let mut info: ::libc::Dl_info = unsafe { std::mem::zeroed() };
+    // SAFETY: dladdr only reads the address.
+    if unsafe { ::libc::dladdr(handler as *const c_void, &mut info) } == 0
+        || info.dli_fname.is_null()
+    {
+        return false;
+    }
+    // SAFETY: dladdr returned a NUL-terminated path.
+    unsafe { CStr::from_ptr(info.dli_fname) }
+        .to_bytes()
+        .ends_with(b"libjvm.so")
+}
+
+/// The bionic `sigaction` for one of the JVM's signals once the JVM handles it: records
+/// `act` instead of installing it and reports the recorded action in `old`. `None` when
+/// `sig` is not one of them or the JVM's handler isn't installed (no JVM in the process):
+/// the caller installs as usual.
+pub(super) fn sigaction(sig: c_int, act: Option<&Sigaction>, old: *mut Sigaction) -> Option<c_int> {
+    let slot = slot(sig)?;
+    let _guard = SETUP.lock().unwrap_or_else(|e| e.into_inner());
+    if !slot.installed.load(Ordering::Acquire) {
+        // SAFETY: zeroed is a valid glibc sigaction; the query only fills it.
+        let mut cur: ::libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: querying the current action.
+        if unsafe { ::libc::sigaction(sig, std::ptr::null(), &mut cur) } != 0
+            || !is_jvm_handler(cur.sa_sigaction)
+        {
+            return None;
+        }
+        slot.jvm_handler.store(cur.sa_sigaction, Ordering::Relaxed);
+        slot.app_handler.store(cur.sa_sigaction, Ordering::Relaxed);
+        slot.app_flags.store(cur.sa_flags, Ordering::Relaxed);
+        slot.app_mask.store(narrow(&cur.sa_mask), Ordering::Relaxed);
+        let mut ours = cur;
+        ours.sa_sigaction = dispatch as *const () as usize;
+        ours.sa_flags |= ::libc::SA_SIGINFO;
+        slot.installed.store(true, Ordering::Release);
+        // SAFETY: installing the dispatcher with the JVM's mask and flags.
+        if unsafe { ::libc::sigaction(sig, &ours, std::ptr::null_mut()) } != 0 {
+            slot.installed.store(false, Ordering::Release);
+            return Some(-1);
+        }
+    }
+    // SAFETY: the caller's struct, or null.
+    if let Some(o) = unsafe { old.as_mut() } {
+        *o = Sigaction {
+            flags: slot.app_flags.load(Ordering::Relaxed),
+            handler: slot.app_handler.load(Ordering::Relaxed),
+            mask: slot.app_mask.load(Ordering::Relaxed),
+            restorer: 0,
+        };
+    }
+    if let Some(a) = act {
+        slot.app_flags.store(a.flags, Ordering::Relaxed);
+        slot.app_mask.store(a.mask, Ordering::Relaxed);
+        slot.app_handler.store(a.handler, Ordering::Release);
+    }
+    Some(0)
+}
+
+/// The faulting instruction's address in a signal's context.
+///
+/// # Safety
+/// `uc` is the `ucontext_t*` the kernel passed to a handler.
+unsafe fn fault_pc(uc: *mut c_void) -> usize {
+    // SAFETY: per the contract.
+    unsafe {
+        (*uc.cast::<::libc::ucontext_t>()).uc_mcontext.gregs[::libc::REG_RIP as usize] as usize
+    }
+}
+
+/// The handler installed in place of the JVM's: see the module docs.
+///
+/// # Safety
+/// Called by the kernel as an `SA_SIGINFO` handler.
+unsafe extern "C" fn dispatch(sig: c_int, info: *mut ::libc::siginfo_t, uc: *mut c_void) {
+    let Some(slot) = slot(sig) else { return };
+    let jvm = slot.jvm_handler.load(Ordering::Relaxed);
+    let app = slot.app_handler.load(Ordering::Acquire);
+    // SAFETY: the kernel's siginfo and context.
+    let from_app =
+        unsafe { (*info).si_code <= 0 || crate::ndk::in_library_nonblocking(fault_pc(uc)) };
+    if from_app && app != jvm && app != ::libc::SIG_DFL {
+        if app == ::libc::SIG_IGN {
+            return;
+        }
+        let flags = slot.app_flags.load(Ordering::Relaxed);
+        if flags & ::libc::SA_RESETHAND != 0 {
+            slot.app_handler.store(::libc::SIG_DFL, Ordering::Relaxed);
+        }
+        // SAFETY: a handler the library installed, with the arguments its flags ask for.
+        unsafe {
+            if flags & ::libc::SA_SIGINFO != 0 {
+                let f: extern "C" fn(c_int, *mut ::libc::siginfo_t, *mut c_void) =
+                    std::mem::transmute(app);
+                f(sig, info, uc);
+            } else {
+                let f: extern "C" fn(c_int) = std::mem::transmute(app);
+                f(sig);
+            }
+        }
+        return;
+    }
+    // SAFETY: the JVM's SA_SIGINFO handler, with the kernel's arguments.
+    unsafe {
+        let f: extern "C" fn(c_int, *mut ::libc::siginfo_t, *mut c_void) = std::mem::transmute(jvm);
+        f(sig, info, uc);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::signal::wide;
+    use super::*;
+
+    #[test]
+    fn without_a_jvm_handler_actions_install_as_usual() {
+        let act = Sigaction {
+            flags: 0,
+            handler: ::libc::SIG_DFL,
+            mask: 0,
+            restorer: 0,
+        };
+        assert!(sigaction(::libc::SIGUSR1, Some(&act), std::ptr::null_mut()).is_none());
+        // The test runner's SIGSEGV handler (Rust's stack-overflow guard) is not the JVM's.
+        assert!(sigaction(::libc::SIGSEGV, None, std::ptr::null_mut()).is_none());
+        assert!(!is_jvm_handler(dispatch as *const () as usize));
+        assert_eq!(narrow(&wide(5)), 5);
+    }
+}

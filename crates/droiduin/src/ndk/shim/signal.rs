@@ -13,6 +13,8 @@
 //! `setjmp` (no mask saving here, as before) clears the flag so `longjmp` works on every
 //! buffer.
 //!
+//! Actions for the signals the JVM handles itself go through [`super::jvm_signals`].
+//!
 //! Spec references: bionic `libc/include/bits/signal_types.h`, `signal.h`, `setjmp.h`,
 //! kernel `asm/signal.h` (x86_64 `sigset_t`) @ android-15.0.0_r36.
 
@@ -26,11 +28,11 @@ const SA_RESTORER: c_int = 0x0400_0000;
 
 /// Bionic's LP64 `struct sigaction`.
 #[repr(C)]
-struct Sigaction {
-    flags: c_int,
-    handler: usize,
-    mask: Set,
-    restorer: usize,
+pub(super) struct Sigaction {
+    pub flags: c_int,
+    pub handler: usize,
+    pub mask: Set,
+    pub restorer: usize,
 }
 
 pub(super) fn lookup(name: &[u8]) -> Option<usize> {
@@ -141,7 +143,7 @@ unsafe extern "C" fn ismember(set: *const Set, sig: c_int) -> c_int {
 }
 
 /// A bionic set widened to glibc's.
-fn wide(set: Set) -> sigset_t {
+pub(super) fn wide(set: Set) -> sigset_t {
     // SAFETY: sigset_t is plain bytes; zero is the empty set.
     let mut w: sigset_t = unsafe { std::mem::zeroed() };
     // SAFETY: glibc's sigset_t starts with the kernel's 64-bit word.
@@ -150,7 +152,7 @@ fn wide(set: Set) -> sigset_t {
 }
 
 /// glibc's set narrowed to bionic's.
-fn narrow(set: &sigset_t) -> Set {
+pub(super) fn narrow(set: &sigset_t) -> Set {
     // SAFETY: as in `wide`.
     unsafe { *std::ptr::from_ref(set).cast::<Set>() }
 }
@@ -171,6 +173,11 @@ unsafe fn wide_ptr(set: *const Set, out: &mut sigset_t) -> *const sigset_t {
 /// # Safety
 /// `act`/`old` are null or bionic `struct sigaction`s.
 unsafe extern "C" fn sigaction(sig: c_int, act: *const Sigaction, old: *mut Sigaction) -> c_int {
+    // The JVM's own signals chain behind its handler (`jvm_signals`).
+    // SAFETY: per the contract.
+    if let Some(r) = super::jvm_signals::sigaction(sig, unsafe { act.as_ref() }, old) {
+        return r;
+    }
     // SAFETY: zeroed is a valid glibc sigaction.
     let mut g_act: ::libc::sigaction = unsafe { std::mem::zeroed() };
     // SAFETY: as above.

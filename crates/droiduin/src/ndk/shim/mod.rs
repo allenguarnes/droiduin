@@ -1,8 +1,8 @@
 //! The bionic compatibility shim: the system libraries an NDK library may name in
 //! `DT_NEEDED`, and what each of their symbols binds to.
 //!
-//! A lookup asks the translated functions first (libc: [`bionic`], [`stdio`], [`signal`],
-//! [`netdb`], [`sem`], [`pattern`], [`dl`]; [`log`]; libandroid and friends: [`android`],
+//! A lookup asks the translated functions first (libc: [`bionic`], [`fortify`], [`stdio`], [`signal`],
+//! [`netdb`], [`sem`], [`pattern`], [`dl`]; [`log`]; libandroid and friends: [`android`], [`shared_memory`], [`hardware_buffer`],
 //! [`configuration`], [`bitmap`], [`window`], [`activity`], [`looper`], [`input`],
 //! [`choreographer`], [`sensor`]; [`egl`]; [`vulkan`]; [`opensles`]), refuses the names
 //! whose bionic ABI differs from glibc's and that have no translation yet
@@ -23,7 +23,10 @@ mod choreographer;
 mod configuration;
 mod dl;
 mod egl;
+mod fortify;
+mod hardware_buffer;
 mod input;
+mod jvm_signals;
 mod log;
 mod looper;
 mod netdb;
@@ -31,6 +34,7 @@ mod opensles;
 mod pattern;
 mod sem;
 mod sensor;
+mod shared_memory;
 mod signal;
 mod stdio;
 mod vulkan;
@@ -159,13 +163,12 @@ const UNSUPPORTED: &[&[u8]] = &[
     b"posix_spawn_file_actions_addopen",
     b"posix_spawn_file_actions_addclose",
     b"posix_spawn_file_actions_adddup2",
-    // struct mallinfo has size_t fields on bionic, int on glibc (returned by value).
-    b"mallinfo",
 ];
 
 /// What `name` binds to in system library `lib`.
 pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
     if let Some(a) = bionic::lookup(name)
+        .or_else(|| fortify::lookup(name))
         .or_else(|| stdio::lookup(name))
         .or_else(|| signal::lookup(name))
         .or_else(|| netdb::lookup(name))
@@ -174,6 +177,8 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| dl::lookup(name))
         .or_else(|| log::lookup(name))
         .or_else(|| android::lookup(name))
+        .or_else(|| shared_memory::lookup(name))
+        .or_else(|| hardware_buffer::lookup(name))
         .or_else(|| configuration::lookup(name))
         .or_else(|| bitmap::lookup(name))
         .or_else(|| window::lookup(name))
@@ -191,7 +196,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
     if UNSUPPORTED.contains(&name) {
         return None;
     }
-    host_symbol(lib, name)
+    host_symbol(lib, name).or_else(|| egl::extension(lib, name))
 }
 
 /// `name` in `lib`'s host library.
