@@ -75,6 +75,7 @@ public class MainActivity extends Activity {
         mediaPlayer("mp3", "sine.mp3", null, 0);
         mediaPlayer("flac", "sine.flac", null, 0);
         mediaPlayer("ogg seek", "sine.ogg", null, 250);
+        videoView(wav);
         aac();
         retriever(wav);
         volume();
@@ -481,6 +482,43 @@ public class MainActivity extends Activity {
                     + " stoppedPrepared=" + (mp.getCurrentPosition() < 50));
         }
         mp.release();
+    }
+
+    /**
+     * VideoView over the WAV (the player decodes audio only): it opens once its surface exists,
+     * reports the queued subtitle source unsupported, starts on prepare and completes.
+     */
+    private void videoView(File wav) throws Exception {
+        CountDownLatch done = new CountDownLatch(1);
+        StringBuffer events = new StringBuffer();
+        android.widget.VideoView[] view = new android.widget.VideoView[1];
+        runOnUiThread(() -> {
+            android.widget.VideoView v = new android.widget.VideoView(this);
+            view[0] = v;
+            v.setOnPreparedListener(p -> events.append(" prepared(")
+                    .append(v.getDuration() / 100).append(")"));
+            v.setOnInfoListener((p, what, extra) -> {
+                events.append(" info=").append(what);
+                return true;
+            });
+            v.setOnCompletionListener(p -> {
+                events.append(" completed playing=").append(v.isPlaying());
+                done.countDown();
+            });
+            v.setOnErrorListener((p, what, extra) -> {
+                events.append(" error ").append(what).append(",").append(extra);
+                done.countDown();
+                return true;
+            });
+            v.addSubtitleSource(new java.io.ByteArrayInputStream(new byte[0]),
+                    android.media.MediaFormat.createSubtitleFormat("text/vtt", "en"));
+            v.setVideoPath(wav.getPath());
+            v.start();
+            setContentView(v);
+        });
+        boolean ok = done.await(5, TimeUnit.SECONDS);
+        runOnUiThread(() -> view[0].stopPlayback());
+        Log.d(TAG, "videoview" + events + " ok=" + ok);
     }
 
     private void aac() throws Exception {
