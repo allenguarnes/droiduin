@@ -171,7 +171,7 @@ Tests must never touch the desktop session they run in:
 - **Use a private D-Bus bus.** Tests that need D-Bus start their own bus with a config that allows no service activation (copy `tests/hub/bus.conf`), never the session bus.
 - **Kill only what you started.** Kill processes by the PIDs your test started, never by name pattern.
 
-Apps run sandboxed in tests too: a path an app reads or writes outside the prefix must be named on the command line (`-J-D…` options are bound read-write) or live outside your home. `tests/framework/sandbox.sh` checks the sandbox itself, `tests/framework/documents.sh` the document picker, `tests/framework/media.sh` the media store, and `tests/framework/packages.sh` package archives, PackageInstaller sessions and package visibility. `tests/compat/mihon.sh` (opt-in) runs Mihon against a local extension store.
+Apps run sandboxed in tests too: a path an app reads or writes outside the prefix must be named on the command line (`-J-D…` options are bound read-write) or live outside your home. `tests/framework/sandbox.sh` checks the sandbox itself, `tests/framework/documents.sh` the document picker, `tests/framework/media.sh` the media store, and `tests/framework/packages.sh` package archives, PackageInstaller sessions and package visibility. `tests/compat/mihon.sh` (opt-in) runs Mihon against a local extension store, and `tests/compat/reddit.sh` (opt-in; `REDDIT_APKS` names a folder with Reddit's `base.apk` and splits) checks that Reddit reaches its welcome screen. The Hub's own tests (`tests/hub/smoke.sh`, `tests/hub/launch.sh`) are opt-in too and run it in a headless cage.
 
 ### Useful environment variables
 
