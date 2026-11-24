@@ -1,18 +1,34 @@
 package android.icu.text;
 
-/** ICU {@link DateFormat} for a pattern, over {@link java.text.SimpleDateFormat}. */
+/**
+ * ICU {@link DateFormat} for a pattern, over {@link java.text.SimpleDateFormat}; patterns it
+ * rejects (ICU's extra letters, such as {@code V}) go to {@link JavaTimeDateFormat}.
+ */
 public class SimpleDateFormat extends android.icu.text.DateFormat {
     public SimpleDateFormat() {
         this(new java.text.SimpleDateFormat());
     }
     public SimpleDateFormat(String p0) {
-        this(new java.text.SimpleDateFormat(p0));
+        this(jdk(p0, java.util.Locale.getDefault(java.util.Locale.Category.FORMAT)));
     }
     public SimpleDateFormat(String p0, java.util.Locale p1) {
-        this(new java.text.SimpleDateFormat(p0, p1));
+        this(jdk(p0, p1));
     }
     public SimpleDateFormat(String p0, android.icu.util.ULocale p1) {
-        this(new java.text.SimpleDateFormat(p0, p1.toLocale()));
+        this(jdk(p0, p1.toLocale()));
+    }
+
+    /** The JDK format for {@code pattern}: java.text's, else java.time's for ICU-only letters. */
+    private static java.text.SimpleDateFormat jdk(String pattern, java.util.Locale locale) {
+        try {
+            return new java.text.SimpleDateFormat(pattern, locale);
+        } catch (IllegalArgumentException e) {
+            try {
+                return new JavaTimeDateFormat(pattern, locale);
+            } catch (IllegalArgumentException again) {
+                throw e;
+            }
+        }
     }
     public SimpleDateFormat(String p0, String p1, android.icu.util.ULocale p2) {
         throw new droiduin.NotImplemented("android.icu.text.SimpleDateFormat#<init>(java.lang.String,java.lang.String,android.icu.util.ULocale)");
@@ -23,8 +39,19 @@ public class SimpleDateFormat extends android.icu.text.DateFormat {
     public void applyLocalizedPattern(String p0) {
         mJdk.applyLocalizedPattern(p0);
     }
+    /** java.text's applyPattern; a pattern only java.time takes replaces the format (same zone). */
     public void applyPattern(String p0) {
-        mJdk.applyPattern(p0);
+        if (!(mJdk instanceof JavaTimeDateFormat)) {
+            try {
+                mJdk.applyPattern(p0);
+                return;
+            } catch (IllegalArgumentException e) {
+                // ICU-only letters: below.
+            }
+        }
+        java.util.TimeZone zone = mJdk.getTimeZone();
+        mJdk = jdk(p0, java.util.Locale.getDefault(java.util.Locale.Category.FORMAT));
+        mJdk.setTimeZone(zone);
     }
     public StringBuffer format(android.icu.util.Calendar p0, StringBuffer p1, java.text.FieldPosition p2) {
         throw new droiduin.NotImplemented("android.icu.text.SimpleDateFormat#format(android.icu.util.Calendar,java.lang.StringBuffer,java.text.FieldPosition)");

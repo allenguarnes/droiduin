@@ -139,6 +139,16 @@ final class Icu {
         } catch (java.text.ParseException e) {
             sb.append(" parsed=").append(e);
         }
+        // ICU's zone id letter (Spotify), which java.text rejects.
+        SimpleDateFormat zoned = new SimpleDateFormat("yyyy-MM-dd HH:mm VV", Locale.US);
+        zoned.setTimeZone(ny);
+        try {
+            String s = zoned.format(when);
+            sb.append(" zoned=").append(s).append(',').append(zoned.parse(s).getTime())
+                    .append(',').append(zoned.toPattern());
+        } catch (java.text.ParseException e) {
+            sb.append(" zoned=").append(e);
+        }
         return sb.toString();
     }
 
