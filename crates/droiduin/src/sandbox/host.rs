@@ -570,6 +570,20 @@ impl Host {
                     false => Err(io::Error::other(format!("desktop-entry: {status}"))),
                 }
             }
+            // The prefix's encoder cache is stale: probe and write it outside the sandbox.
+            // Nothing comes from the app, so it can't change what other apps are told.
+            ["media-codecs"] => {
+                let status = Command::new(env::current_exe()?)
+                    .arg("media-codecs")
+                    .env("DROIDUIN_ROOT", &self.prefix.root)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .status()?;
+                match status.success() {
+                    true => Ok(()),
+                    false => Err(io::Error::other(format!("media-codecs: {status}"))),
+                }
+            }
             ["open", uri] => {
                 if !openable(uri) {
                     return refuse("not a URI that opens on the host");

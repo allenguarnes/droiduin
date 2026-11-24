@@ -27,7 +27,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Exercises MediaCodecList, MediaCodec (sync and async), MediaExtractor and MediaPlayer over
  * the fixtures tests/framework/codec.sh generates (1 s of a 440 Hz sine at amplitude 0.5;
  * 10 frames of solid red H.264). Logs one {@code D/Codec} line per check and timings as
- * {@code D/CodecPerf}, then finishes.
+ * {@code D/CodecPerf}, then finishes. With the extra {@code encodersOnly}, it only logs the
+ * encoders MediaCodecList lists, as {@code D/CodecPerf: encoders:}, the line the full run logs.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Codec";
@@ -36,6 +37,18 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (getIntent().getBooleanExtra("encodersOnly", false)) {
+            StringBuilder names = new StringBuilder();
+            for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.ALL_CODECS)
+                    .getCodecInfos()) {
+                if (info.isEncoder()) {
+                    names.append(' ').append(info.getName());
+                }
+            }
+            Log.d("CodecPerf", "encoders:" + names);
+            finish();
+            return;
+        }
         new Thread(() -> {
             try {
                 run();

@@ -4,9 +4,10 @@ package android.media;
  * The codecs of the system FFmpeg: one decoder per type ({@code natives/codec.rs}), named
  * {@code c2.droiduin.<type>.decoder}, and the encoders that open on this machine
  * ({@code natives/encoder.rs}): per type a VA-API one, {@code c2.droiduin.<type>.vaapi.encoder},
- * listed first, and a software one, {@code c2.droiduin.<type>.encoder}. Encoders are probed
- * once per process, the first time the list is needed. Without FFmpeg the list is empty, as on
- * a device lacking those codecs.
+ * listed first, and a software one, {@code c2.droiduin.<type>.encoder}. The encoders are
+ * looked up the first time the list is needed, from the prefix's cache, probed only when the
+ * machine's FFmpeg or VA-API setup changed ({@code ffmpeg/encoder_cache.rs}). Without FFmpeg the
+ * list is empty, as on a device lacking those codecs.
  */
 public final class MediaCodecList {
     public static final int ALL_CODECS = 1;

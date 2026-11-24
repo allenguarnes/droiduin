@@ -1,15 +1,17 @@
 //! The encoders behind `MediaCodecList`: for each Android type, the FFmpeg encoders that can
-//! back it, hardware (VA-API) first, then software in order of preference. [`available`]
-//! keeps, once per process, the first hardware and the first software encoder of each type
-//! that opens at a small size, so the list shows only encoders that work on this machine. The
-//! types are probed in parallel; within one, a candidate is opened only when the ones before
-//! it failed (some print to stderr when they open).
+//! back it, hardware (VA-API) first, then software in order of preference. [`probe`] keeps
+//! the first hardware and the first software encoder of each type that opens at a small size,
+//! so the list shows only encoders that work on this machine. The types are probed in
+//! parallel; within one, a candidate is opened only when the ones before it failed (some print
+//! to stderr when they open). [`available`] takes the result from the prefix's cache
+//! (`encoder_cache.rs`), probing only when the machine's configuration changed.
 
 use std::{ffi::CStr, sync::OnceLock};
 
 use super::{
-    api::{self, Ptr},
+    api::{self, Api, Ptr},
     encode::{Config, Encoder},
+    encoder_cache,
     pixels::Layout,
 };
 
@@ -180,32 +182,32 @@ fn probe_config(backend: &Backend) -> Config {
     c
 }
 
-/// The encoders that open on this machine: per type, the first hardware one, then the first
-/// software one (none without FFmpeg). Probed once per process.
+/// The encoders that open on this machine (none without FFmpeg), from the prefix's cache or
+/// probed; worked out once per process, the first time it is asked.
 pub(crate) fn available() -> &'static [&'static Backend] {
     static LIST: OnceLock<Vec<&'static Backend>> = OnceLock::new();
-    LIST.get_or_init(|| {
-        let Some(api) = api::api() else {
-            return Vec::new();
-        };
-        let opens = |backend: &'static Backend| {
-            // SAFETY: a plain lookup.
-            let present =
-                unsafe { !(api.avcodec_find_encoder_by_name)(backend.ffmpeg.as_ptr()).is_null() };
-            present && Encoder::new(backend, &probe_config(backend)).is_ok()
-        };
-        // Groups of one type and kind, in table order (each group's entries are adjacent).
-        let groups =
-            BACKENDS.chunk_by(|a, b| a.mime == b.mime && a.is_hardware() == b.is_hardware());
-        std::thread::scope(|s| {
-            let probes: Vec<_> = groups
-                .map(|group| s.spawn(move || group.iter().find(|b| opens(b))))
-                .collect();
-            probes
-                .into_iter()
-                .filter_map(|p| p.join().ok().flatten())
-                .collect()
-        })
+    LIST.get_or_init(|| api::api().map(encoder_cache::encoders).unwrap_or_default())
+}
+
+/// Opens the candidates: per type, the first hardware encoder that opens, then the first
+/// software one, in [`BACKENDS`] order.
+pub(super) fn probe(api: &Api) -> Vec<&'static Backend> {
+    let opens = |backend: &'static Backend| {
+        // SAFETY: a plain lookup.
+        let present =
+            unsafe { !(api.avcodec_find_encoder_by_name)(backend.ffmpeg.as_ptr()).is_null() };
+        present && Encoder::new(backend, &probe_config(backend)).is_ok()
+    };
+    // Groups of one type and kind, in table order (each group's entries are adjacent).
+    let groups = BACKENDS.chunk_by(|a, b| a.mime == b.mime && a.is_hardware() == b.is_hardware());
+    std::thread::scope(|s| {
+        let probes: Vec<_> = groups
+            .map(|group| s.spawn(move || group.iter().find(|b| opens(b))))
+            .collect();
+        probes
+            .into_iter()
+            .filter_map(|p| p.join().ok().flatten())
+            .collect()
     })
 }
 

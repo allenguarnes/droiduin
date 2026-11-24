@@ -10,8 +10,9 @@
 //! - `csd.rs`: codec-specific data and sample framing, Android's form vs FFmpeg's.
 //! - `format.rs`: demuxing over our own I/O callbacks.
 //! - `audio.rs`: whole audio files to PCM for MediaPlayer.
-//! - `encoders.rs`: the encoders per Android type, probed once; `encode/`: an encoder fed
-//!   with raw frames or PCM; `pixels.rs`: raw pictures into its input frames.
+//! - `encoders.rs`: the encoders per Android type, probed once per machine configuration
+//!   (`encoder_cache.rs` keeps the result in the prefix); `encode/`: an encoder fed with raw
+//!   frames or PCM; `pixels.rs`: raw pictures into its input frames.
 //! - `mux.rs`: MediaMuxer's containers, written to a file descriptor.
 
 pub(crate) mod api;
@@ -19,6 +20,7 @@ pub(crate) mod audio;
 pub(crate) mod codec;
 mod csd;
 pub(crate) mod encode;
+pub(crate) mod encoder_cache;
 pub(crate) mod encoders;
 pub(crate) mod format;
 mod layout;
