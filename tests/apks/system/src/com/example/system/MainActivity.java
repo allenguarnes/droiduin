@@ -120,6 +120,7 @@ public class MainActivity extends Activity {
         users();
         audio();
         call();
+        pixelCopy();
         telephony();
         services2();
         lruCache();
@@ -1396,6 +1397,42 @@ public class MainActivity extends Activity {
                 .append(',').append(n.extras.getParcelable(
                         android.app.Notification.EXTRA_HANG_UP_INTENT) == null);
         Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * PixelCopy of this window before its first layout: an immutable destination is refused,
+     * and the copy reports no data through the listener's Handler.
+     */
+    private void pixelCopy() {
+        StringBuilder sb = new StringBuilder("pixelcopy immutable=");
+        android.graphics.Bitmap fixed = android.graphics.Bitmap.createBitmap(
+                new int[] {0}, 1, 1, android.graphics.Bitmap.Config.ARGB_8888);
+        try {
+            android.view.PixelCopy.request(getWindow(), fixed, status -> { }, null);
+            sb.append("accepted");
+        } catch (IllegalArgumentException e) {
+            sb.append("IllegalArgumentException");
+        }
+        getWindow().getDecorView(); // PixelCopy refuses a window without one
+        HandlerThread thread = new HandlerThread("pixelcopy");
+        thread.start();
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        final int[] result = {-1};
+        final boolean[] onHandler = {false};
+        android.view.PixelCopy.request(getWindow(), android.graphics.Bitmap.createBitmap(4, 4,
+                android.graphics.Bitmap.Config.ARGB_8888), status -> {
+                    result[0] = status;
+                    onHandler[0] = Looper.myLooper() == thread.getLooper();
+                    done.countDown();
+                }, new Handler(thread.getLooper()));
+        try {
+            done.await(5, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        thread.quitSafely();
+        Log.d(TAG, sb.append(" unlaid=").append(result[0]).append(',').append(onHandler[0])
+                .toString());
     }
 
     /** The inert phone, subscription and telecom services. */
