@@ -69,11 +69,11 @@ public class DateFormat {
      * The best localized pattern for {@code skeleton} (fields in any order, as ICU accepts).
      * Fields are put in the order the JDK's matcher wants; {@code L}/{@code c} count as
      * {@code M}/{@code E}, {@code k}/{@code K} as {@code H}/{@code h}, and {@code a} is
-     * implied by {@code h}. As ICU, the matched pattern's year, month and weekday widths are
-     * then widened to the skeleton's.
+     * implied by {@code h}. As ICU, the matched pattern's year, month, weekday and day widths
+     * are then widened to the skeleton's.
      */
-    // ponytail: JDK CLDR skeleton matching, not ICU's DateTimePatternGenerator: no field
-    // adjustment beyond CLDR's availableFormats; port ICU's generator if apps need exact parity.
+    // ponytail: JDK CLDR skeleton matching, not ICU's DateTimePatternGenerator: no distance
+    // ranking, unmatched fields appended with a space; port ICU's generator for exact parity.
     public static String getBestDateTimePattern(Locale locale, String skeleton) {
         return getCompatibleEnglishPattern(locale, bestIcuPattern(locale, skeleton));
     }
@@ -81,6 +81,9 @@ public class DateFormat {
     /**
      * {@link #getBestDateTimePattern} as ICU's {@code DateTimePatternGenerator} returns it,
      * without Android's English space compatibility (for {@code android.icu.text.DateFormat}).
+     * Never throws for a skeleton of valid pattern letters: numeric fields are matched at one
+     * letter and widened afterwards as ICU's {@code adjustFieldTypes} does, and fields the
+     * JDK's CLDR {@code availableFormats} lack are appended as ICU's append items do.
      */
     @droiduin.Internal
     public static String bestIcuPattern(Locale locale, String skeleton) {
@@ -100,7 +103,7 @@ public class DateFormat {
                 case 'q' -> c = 'Q';
                 case 'Z', 'O', 'X', 'x', 'V' -> c = 'z';
                 // ponytail: fractions, day-of-year/week-in-month, Julian day and day periods
-                // other than a/b are dropped rather than matched.
+                // other than a/b are dropped rather than matched; a comes with h.
                 case 'a', 'b', 'S', 'A', 'D', 'F', 'W', 'g' -> c = 0;
                 default -> { }
             }
@@ -116,45 +119,41 @@ public class DateFormat {
         }
         final StringBuilder template = new StringBuilder();
         for (int i = 0; i < counts.length; i++) {
-            // The JDK caps field widths: d, hours, minutes, seconds at 2; zones at 4. A year
-            // of other than 2 letters matches as 1 (more makes the JDK add an era).
+            // CLDR lists numeric fields at one letter (the JDK matches only listed skeletons,
+            // "hm" but not "hmm"); ICU keeps the matched hour, minute and second widths and
+            // widens the year, day and numeric month afterwards. Zones cap at 4, text at 5.
             final char f = order.charAt(i);
-            final int max = "dhHjCms".indexOf(f) >= 0 ? 2 : f == 'v' || f == 'z' ? 4 : 5;
-            template.repeat(f, f == 'y' ? (counts[i] == 2 ? 2 : Math.min(counts[i], 1))
-                    : f == 'w' ? counts[i] : Math.min(counts[i], max));
+            final int n = counts[i];
+            final int max = "ydhHjCms".indexOf(f) >= 0 || (f == 'M' && n <= 2) ? 1
+                    : f == 'v' || f == 'z' ? 4 : f == 'w' ? n : 5;
+            template.repeat(f, Math.min(n, max));
         }
-        String pattern;
-        try {
-            pattern = localizedPattern(template.toString(), locale);
-        } catch (java.time.DateTimeException e) {
-            // The JDK resolves some "dd" templates (as "yMMMdd") only as "d": match that, then
-            // widen the day as ICU does.
-            if (counts[order.indexOf('d')] != 2) {
-                throw e;
-            }
-            pattern = twoDigitDays(localizedPattern(template.toString().replace("dd", "d"),
-                    locale));
-        }
-        return adjustFieldWidths(pattern, counts[order.indexOf('y')],
-                counts[order.indexOf('M')], counts[order.indexOf('E')]);
+        return adjustFieldWidths(resolve(template.toString(), locale),
+                counts[order.indexOf('y')], counts[order.indexOf('M')],
+                counts[order.indexOf('E')], counts[order.indexOf('d')]);
     }
 
-    /** {@code pattern} with each unquoted one-letter day field {@code d} as {@code dd}. */
-    private static String twoDigitDays(String pattern) {
-        final StringBuilder sb = new StringBuilder(pattern.length() + 2);
-        boolean quoted = false;
-        for (int i = 0; i < pattern.length(); i++) {
-            final char c = pattern.charAt(i);
-            if (c == QUOTE) {
-                quoted = !quoted;
+    /**
+     * The JDK's pattern for {@code template}, else (as ICU's generator appends fields its
+     * best match lacks) the pattern for the template without its last field, then that field.
+     */
+    private static String resolve(String template, Locale locale) {
+        try {
+            return localizedPattern(template, locale);
+        } catch (java.time.DateTimeException e) {
+            int last = template.length() - 1;
+            while (last > 0 && template.charAt(last - 1) == template.charAt(last)) {
+                last--;
             }
-            sb.append(c);
-            if (c == 'd' && !quoted && (i == 0 || pattern.charAt(i - 1) != 'd')
-                    && (i + 1 == pattern.length() || pattern.charAt(i + 1) != 'd')) {
-                sb.append('d');
+            final String field = template.substring(last);
+            if (last == 0) {
+                // A lone field CLDR doesn't list ("m", "Q"): the field itself.
+                return field.charAt(0) == 'j' || field.charAt(0) == 'C'
+                        ? resolve("j", locale) : field;
             }
+            return resolve(template.substring(0, last), locale) + ' '
+                    + resolve(field, locale);
         }
-        return sb.toString();
     }
 
     /** JDK skeleton matches by locale tag and template; filled under {@link #sPatterns}. */
@@ -180,10 +179,12 @@ public class DateFormat {
     }
 
     /**
-     * ICU's {@code DateTimePatternGenerator.adjustFieldTypes} for the text fields: a year as
-     * wide as the skeleton's (but 2 stays 2), text months and weekdays widened to it.
+     * ICU's {@code DateTimePatternGenerator.adjustFieldTypes}: a year as wide as the
+     * skeleton's (but 2 stays 2), text months and weekdays widened to it, and a one-letter
+     * day or numeric month widened to a two-letter skeleton field.
      */
-    private static String adjustFieldWidths(String pattern, int year, int month, int weekday) {
+    private static String adjustFieldWidths(String pattern, int year, int month, int weekday,
+            int day) {
         final StringBuilder out = new StringBuilder(pattern.length() + 4);
         boolean quoted = false;
         for (int i = 0; i < pattern.length(); ) {
@@ -202,12 +203,14 @@ public class DateFormat {
             }
             i += n;
             int want = n;
-            if (c == 'y' && year > 2 && n != 2) {
+            if (c == 'y' && (year > 2 && n != 2 || year == 2 && n == 1)) {
                 want = year;
-            } else if ((c == 'M' || c == 'L') && n >= 3 && month > n) {
+            } else if ((c == 'M' || c == 'L') && (n >= 3 ? month > n : month == 2 && n == 1)) {
                 want = month;
             } else if ((c == 'E' || c == 'c') && weekday >= 4 && weekday > n) {
                 want = weekday;
+            } else if (c == 'd' && day == 2 && n == 1) {
+                want = 2;
             }
             out.repeat(c, want);
         }

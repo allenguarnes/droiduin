@@ -18,7 +18,8 @@ final class Services {
     public static final class Started extends Service {
         @Override
         public void onCreate() {
-            Log.d(App.TAG, "started onCreate app=" + (getApplication() instanceof App));
+            Log.d(App.TAG, "started onCreate app=" + (getApplication() instanceof App)
+                    + " inflater=" + (android.view.LayoutInflater.from(this).getContext() == this));
         }
 
         @Override

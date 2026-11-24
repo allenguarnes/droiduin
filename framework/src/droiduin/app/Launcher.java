@@ -344,6 +344,7 @@ public final class Launcher {
         final Activity activity = (Activity) mLoader.loadClass(mActivityClass)
                 .getDeclaredConstructor().newInstance();
         mActivity = activity;
+        activityContext.setOuterContext(activity);
         mConfig.setTo(mResources.get().getConfiguration());
         // finish() only requests the teardown; the task runs it from the loop, after the
         // caller returns. Inner classes, not lambdas: bootstrapping capturing lambdas costs
@@ -599,6 +600,7 @@ public final class Launcher {
                 : (Application) loader.loadClass(applicationClass).getDeclaredConstructor()
                         .newInstance();
         access.attachApplication(app, appContext);
+        appContext.setOuterContext(app);
         appContext.setApplication(app);
         ApplicationPackageManager pm = resources.packageManager(packageName, dataDir);
         // AOSP handleBindApplication: providers between attachBaseContext and onCreate.

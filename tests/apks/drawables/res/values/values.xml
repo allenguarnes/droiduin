@@ -2,4 +2,5 @@
 <resources>
     <color name="pressed">#FFFF0000</color>
     <color name="blue">#FF0000FF</color>
+    <attr name="unsetColor" format="color" />
 </resources>
