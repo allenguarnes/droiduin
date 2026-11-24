@@ -49,6 +49,9 @@
         <receiver android:name=".Ping" android:exported="false">
             <intent-filter>
                 <action android:name="com.example.components.PING" />
+                <!-- Runtime-only for this app (target 35): never delivered here. -->
+                <action android:name="android.net.conn.CONNECTIVITY_CHANGE" />
+                <action android:name="android.intent.action.BATTERY_CHANGED" />
             </intent-filter>
         </receiver>
     </application>

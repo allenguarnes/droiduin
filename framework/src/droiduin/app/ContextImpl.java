@@ -979,22 +979,26 @@ public final class ContextImpl extends Context {
     @Override
     public android.content.Intent registerReceiver(android.content.BroadcastReceiver p0, android.content.IntentFilter p1, String p2, android.os.Handler p3, int p4) {
         // Permissions and export flags do not apply: only this app sends broadcasts.
-        Broadcasts.register(this, p0, p1, p3);
-        // The host's network changes are sent by the services that watch it: start them.
-        if (p1 != null && p1.hasAction(android.net.ConnectivityManager.CONNECTIVITY_ACTION)) {
+        // The host's network changes are sent (sticky) by the services that watch it: start
+        // them, which publishes their current state. The battery isn't watched: its sticky
+        // intent is read now.
+        if (p1.hasAction(android.net.ConnectivityManager.CONNECTIVITY_ACTION)) {
             android.net.ConnectivityManager.get();
         }
-        if (p1 != null && (p1.hasAction(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION)
-                || p1.hasAction(android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION))) {
+        if (p1.hasAction(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION)
+                || p1.hasAction(android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION)) {
             android.net.wifi.WifiManager.create(this);
         }
-        return null;
+        if (p1.hasAction(android.content.Intent.ACTION_BATTERY_CHANGED)) {
+            Broadcasts.stick(android.os.BatteryManager.changedIntent());
+        }
+        return Broadcasts.register(this, p0, p1, p3);
     }
 
     @Override
     @Deprecated
     public void removeStickyBroadcast(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.content.Context#removeStickyBroadcast(android.content.Intent)");
+        Broadcasts.unstick(p0);
     }
 
     @Override
@@ -1051,7 +1055,14 @@ public final class ContextImpl extends Context {
     @Override
     @Deprecated
     public void sendStickyBroadcast(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.content.Context#sendStickyBroadcast(android.content.Intent)");
+        Broadcasts.stickForSend(p0);
+        Broadcasts.send(p0);
+    }
+
+    @Override
+    @Deprecated
+    public void sendStickyBroadcast(android.content.Intent p0, android.os.Bundle p1) {
+        sendStickyBroadcast(p0);
     }
 
     @Override
@@ -1063,7 +1074,8 @@ public final class ContextImpl extends Context {
     @Override
     @Deprecated
     public void sendStickyOrderedBroadcast(android.content.Intent p0, android.content.BroadcastReceiver p1, android.os.Handler p2, int p3, String p4, android.os.Bundle p5) {
-        throw new droiduin.NotImplemented("android.content.Context#sendStickyOrderedBroadcast(android.content.Intent,android.content.BroadcastReceiver,android.os.Handler,int,java.lang.String,android.os.Bundle)");
+        Broadcasts.stickForSend(p0);
+        Broadcasts.sendOrdered(this, p0, p1, p2, p3, p4, p5);
     }
 
     @Override

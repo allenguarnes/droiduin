@@ -5,7 +5,8 @@
 # app's providers (query/insert/getType/call, observers, an AsyncQueryHandler query, unknown
 # authorities), file://,
 # android.resource:// and provider file streams, the app's own PackageInfo and component
-# lookups, the activity service, started/bound/intent services, a manifest receiver, an
+# lookups, the activity service, started/bound/intent services, a manifest receiver, sticky
+# broadcasts (battery, the app's own, the connectivity state) and runtime-only ones, an
 # alarm's PendingIntent, a JobService run, the connectivity service, every system service by
 # name and class, a CountDownTimer, an AppWidgetProvider's APPWIDGET_* broadcasts,
 # the inert launcher-apps service and media routers. A <queries> <provider> is not installed.
@@ -65,6 +66,12 @@ D/Components: alarm same=true
 D/Components: receiver com.example.components.ALARM context=App:true n=4
 D/Components: job onStartJob id=9
 D/Components: job onDestroy
+D/Components: sticky battery level=true scale=100 none=null app n=2
+D/Components: sticky first=android.net.conn.CONNECTIVITY_CHANGE
+D/Components: sticky receiver android.net.conn.CONNECTIVITY_CHANGE initial=true
+D/Components: sticky receiver com.example.components.STICKY initial=true
+D/Components: sticky removed=true
+D/Components: sticky receiver android.net.conn.CONNECTIVITY_CHANGE initial=false
 D/Components: timer onFinish ticks>0=true main=true
 D/Components: widget info clone=.Widget minWidth=40 user=true
 D/Components: widget onEnabled

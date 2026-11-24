@@ -67,7 +67,7 @@ public abstract class BroadcastReceiver {
         return r;
     }
     public final boolean isInitialStickyBroadcast() {
-        return false;
+        return mPendingResult != null && mPendingResult.mInitialStickyHint;
     }
     public final boolean isOrderedBroadcast() {
         return mPendingResult != null && mPendingResult.mOrdered;
@@ -96,6 +96,7 @@ public abstract class BroadcastReceiver {
     }
     public static class PendingResult {
         final boolean mOrdered;
+        final boolean mInitialStickyHint;
         int mResultCode;
         String mResultData;
         android.os.Bundle mResultExtras;
@@ -104,11 +105,13 @@ public abstract class BroadcastReceiver {
         private final Runnable mOnFinish;
 
         /**
-         * A result for one delivery; {@code onFinish} (may be null) runs on {@link #finish}.
+         * A result for one delivery ({@code initialSticky}: of a sticky intent to a receiver
+         * just registered); {@code onFinish} (may be null) runs on {@link #finish}.
          */
         @droiduin.Internal
         public PendingResult(int resultCode, String resultData, android.os.Bundle resultExtras,
-                boolean ordered, Runnable onFinish) {
+                boolean ordered, boolean initialSticky, Runnable onFinish) {
+            mInitialStickyHint = initialSticky;
             mResultCode = resultCode;
             mResultData = resultData;
             mResultExtras = resultExtras;

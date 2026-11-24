@@ -71,6 +71,53 @@ public class BatteryManager {
         return INSTANCE;
     }
 
+    /**
+     * The sticky {@link android.content.Intent#ACTION_BATTERY_CHANGED} intent, read now: as
+     * Android's BatteryService sends it (runtime receivers only), with the extras sysfs gives.
+     * Without a system battery: full, on AC power.
+     */
+    @droiduin.Internal
+    public static android.content.Intent changedIntent() {
+        final Path battery = systemBattery();
+        final int level = get().getIntProperty(BATTERY_PROPERTY_CAPACITY);
+        final int status = status(battery);
+        int plugged = 0;
+        try (var supplies = Files.list(POWER_SUPPLY)) {
+            for (Path p : (Iterable<Path>) supplies::iterator) {
+                if (read(p.resolve("online")).equals("1")) {
+                    plugged |= read(p.resolve("type")).equals("Mains") ? BATTERY_PLUGGED_AC
+                            : read(p.resolve("type")).startsWith("USB") ? BATTERY_PLUGGED_USB : 0;
+                }
+            }
+        } catch (IOException | UncheckedIOException e) {
+            // None plugged.
+        }
+        if (battery == null) {
+            plugged = BATTERY_PLUGGED_AC;
+        }
+        final long microvolts = battery == null ? Long.MIN_VALUE
+                : readLong(battery.resolve("voltage_now"));
+        final long temp = battery == null ? Long.MIN_VALUE : readLong(battery.resolve("temp"));
+        final android.content.Intent intent =
+                new android.content.Intent(android.content.Intent.ACTION_BATTERY_CHANGED);
+        intent.addFlags(android.content.Intent.FLAG_RECEIVER_REGISTERED_ONLY
+                | android.content.Intent.FLAG_RECEIVER_REPLACE_PENDING);
+        intent.putExtra(EXTRA_STATUS, status);
+        intent.putExtra(EXTRA_HEALTH, battery == null || read(battery.resolve("health"))
+                .equals("Good") ? BATTERY_HEALTH_GOOD : BATTERY_HEALTH_UNKNOWN);
+        intent.putExtra(EXTRA_PRESENT, battery != null);
+        intent.putExtra(EXTRA_LEVEL, level);
+        // config_lowBatteryWarningLevel: 20.
+        intent.putExtra(EXTRA_BATTERY_LOW, plugged == 0 && level >= 0 && level <= 20);
+        intent.putExtra(EXTRA_SCALE, 100);
+        intent.putExtra(EXTRA_ICON_SMALL, 0);
+        intent.putExtra(EXTRA_PLUGGED, plugged);
+        intent.putExtra(EXTRA_VOLTAGE, microvolts == Long.MIN_VALUE ? 0 : (int) (microvolts / 1000));
+        intent.putExtra(EXTRA_TEMPERATURE, temp == Long.MIN_VALUE ? 0 : (int) temp);
+        intent.putExtra(EXTRA_TECHNOLOGY, battery == null ? "" : read(battery.resolve("technology")));
+        return intent;
+    }
+
     /** -1: no estimate. */
     public long computeChargeTimeRemaining() {
         return -1;

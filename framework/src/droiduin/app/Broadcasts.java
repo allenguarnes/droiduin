@@ -16,11 +16,21 @@ import java.util.ArrayList;
  * a time by descending filter priority, carry the result along, stop on abort, and end at the
  * result receiver. The app's enabled manifest {@code <receiver>}s take part too: a new
  * instance per delivery, given the Application as context, as Android starts them. An
- * explicit intent (with a component) reaches only that manifest receiver. There is no
- * system: nothing else sends broadcasts (so system broadcasts such as
- * {@code BOOT_COMPLETED} never arrive) and nothing is sticky.
+ * explicit intent (with a component) reaches only that manifest receiver. The only system
+ * senders are the framework's own services (network, Wi-Fi); broadcasts such as
+ * {@code BOOT_COMPLETED} never arrive.
+ *
+ * <p>Runtime-only broadcasts skip manifest receivers, as Android's activity manager does:
+ * those flagged {@link Intent#FLAG_RECEIVER_REGISTERED_ONLY} (battery changed), and
+ * {@code CONNECTIVITY_ACTION} for apps targeting API 24+ (ConnectivityService sends it with
+ * {@code setMaxManifestReceiverApiLevel(M)}). Android 8's limit on implicit broadcasts
+ * applies only to apps in the background, which a running app here never is.
+ *
+ * <p>Sticky broadcasts: the last intent per {@link Intent#filterEquals} identity is kept, in
+ * this process (each process runs its own framework). Registering returns the first one the
+ * filter matches and delivers each match to the new receiver as an initial sticky broadcast.
  */
-final class Broadcasts {
+public final class Broadcasts {
     private static final String TAG = "Broadcasts";
 
     /**
@@ -47,6 +57,8 @@ final class Broadcasts {
     /** The manifest receivers: one registration per intent filter (or none, if explicit only). */
     private static final ArrayList<Registration> sManifest = new ArrayList<>();
     private static final ArrayList<Registration> sExplicit = new ArrayList<>();
+    /** The sticky intents, in the order first sent. */
+    private static final ArrayList<Intent> sSticky = new ArrayList<>();
 
     /** Makes the app's enabled manifest receivers take part; once, at startup. */
     static void registerManifest(Context app, ApplicationPackageManager pm) {
@@ -80,15 +92,68 @@ final class Broadcasts {
 
     private Broadcasts() {}
 
-    static void register(Context context, BroadcastReceiver receiver, IntentFilter filter,
+    /**
+     * Registers {@code receiver} (null: only asks for the sticky intent) and returns the first
+     * sticky intent {@code filter} matches, or null.
+     */
+    static Intent register(Context context, BroadcastReceiver receiver, IntentFilter filter,
             Handler scheduler) {
-        if (receiver == null) {
-            return; // A query for the sticky intent, and there are none.
-        }
-        Handler handler = scheduler != null ? scheduler : new Handler(context.getMainLooper());
+        ArrayList<Intent> sticky = new ArrayList<>();
+        Registration registration = receiver == null ? null : new Registration(receiver, filter,
+                context, scheduler != null ? scheduler : new Handler(context.getMainLooper()),
+                null);
         synchronized (sRegistrations) {
-            sRegistrations.add(new Registration(receiver, filter, context, handler, null));
+            for (Intent intent : sSticky) {
+                if (matches(filter, intent)) {
+                    sticky.add(new Intent(intent));
+                }
+            }
+            if (registration != null) {
+                sRegistrations.add(registration);
+            }
         }
+        if (registration != null) {
+            for (Intent intent : sticky) {
+                deliver(registration, intent, true);
+            }
+        }
+        return sticky.isEmpty() ? null : sticky.get(0);
+    }
+
+    /**
+     * Keeps {@code intent} as the sticky one of its kind without delivering it: a framework
+     * service publishing its current state.
+     */
+    public static void stick(Intent intent) {
+        Intent copy = new Intent(intent);
+        synchronized (sRegistrations) {
+            for (int i = 0; i < sSticky.size(); i++) {
+                if (sSticky.get(i).filterEquals(intent)) {
+                    sSticky.set(i, copy);
+                    return;
+                }
+            }
+            sSticky.add(copy);
+        }
+    }
+
+    /** Keeps {@code intent} sticky, as {@code sendStickyBroadcast} does before sending it. */
+    static void stickForSend(Intent intent) {
+        if (intent.getComponent() != null) {
+            throw new SecurityException("Sticky broadcasts can't target a specific component");
+        }
+        stick(intent);
+    }
+
+    static void unstick(Intent intent) {
+        synchronized (sRegistrations) {
+            sSticky.removeIf(i -> i.filterEquals(intent));
+        }
+    }
+
+    private static boolean matches(IntentFilter filter, Intent intent) {
+        return filter.match(intent.getAction(), intent.getType(), intent.getScheme(),
+                intent.getData(), intent.getCategories(), TAG) >= 0;
     }
 
     static void unregister(BroadcastReceiver receiver) {
@@ -120,9 +185,7 @@ final class Broadcasts {
                 for (ArrayList<Registration> list : java.util.List.of(sRegistrations, sManifest)) {
                     for (Registration r : list) {
                         if ((r.manifest == null || !seen.contains(r.manifest))
-                                && r.filter.match(intent.getAction(), intent.getType(),
-                                        intent.getScheme(), intent.getData(),
-                                        intent.getCategories(), TAG) >= 0) {
+                                && matches(r.filter, intent)) {
                             out.add(r);
                             if (r.manifest != null) {
                                 seen.add(r.manifest);
@@ -132,10 +195,21 @@ final class Broadcasts {
                 }
             }
         }
-        out.removeIf(r -> !enabled(r));
+        out.removeIf(r -> r.manifest != null && !toManifest(r, intent) || !enabled(r));
         // Stable: equal priorities keep registration order.
         out.sort((a, b) -> Integer.compare(priority(b), priority(a)));
         return out;
+    }
+
+    /** Whether {@code intent} may reach manifest receiver {@code r} (see the class comment). */
+    @SuppressWarnings("deprecation")
+    private static boolean toManifest(Registration r, Intent intent) {
+        if ((intent.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) != 0) {
+            return false;
+        }
+        return !android.net.ConnectivityManager.CONNECTIVITY_ACTION.equals(intent.getAction())
+                || r.context.getApplicationInfo().targetSdkVersion
+                        <= android.os.Build.VERSION_CODES.M;
     }
 
     private static int priority(Registration r) {
@@ -144,16 +218,31 @@ final class Broadcasts {
 
     static void send(Intent intent) {
         for (Registration r : matching(intent)) {
-            final Intent copy = new Intent(intent);
-            r.handler.post(() -> {
-                BroadcastReceiver receiver = r.instance();
-                BroadcastReceiver.PendingResult result =
-                        new BroadcastReceiver.PendingResult(0, null, null, false, null);
-                receiver.setPendingResult(result);
-                receiver.onReceive(r.context, copy);
-                receiver.setPendingResult(null);
-            });
+            deliver(r, intent, false);
         }
+    }
+
+    /**
+     * Posts a copy of {@code intent} to {@code r}, unordered; a runtime receiver unregistered
+     * by then doesn't get it.
+     */
+    private static void deliver(Registration r, Intent intent, boolean initialSticky) {
+        final Intent copy = new Intent(intent);
+        r.handler.post(() -> {
+            if (r.receiver != null) {
+                synchronized (sRegistrations) {
+                    if (!sRegistrations.contains(r)) {
+                        return;
+                    }
+                }
+            }
+            BroadcastReceiver receiver = r.instance();
+            BroadcastReceiver.PendingResult result = new BroadcastReceiver.PendingResult(
+                    0, null, null, false, initialSticky, null);
+            receiver.setPendingResult(result);
+            receiver.onReceive(r.context, copy);
+            receiver.setPendingResult(null);
+        });
     }
 
     static void sendOrdered(Context sender, Intent intent, BroadcastReceiver resultReceiver,
@@ -199,7 +288,8 @@ final class Broadcasts {
                 BroadcastReceiver.PendingResult[] self = new BroadcastReceiver.PendingResult[1];
                 // The result receiver gets the final result, but not as an ordered delivery.
                 BroadcastReceiver.PendingResult result = new BroadcastReceiver.PendingResult(
-                        code, data, extras, continues, continues ? () -> finished(self[0]) : null);
+                        code, data, extras, continues, false,
+                        continues ? () -> finished(self[0]) : null);
                 self[0] = result;
                 receiver.setPendingResult(result);
                 receiver.onReceive(context, copy);

@@ -303,6 +303,9 @@ public class ContextWrapper extends android.content.Context {
     @Deprecated public void sendStickyBroadcast(android.content.Intent p0) {
         mBase.sendStickyBroadcast(p0);
     }
+    @Deprecated public void sendStickyBroadcast(android.content.Intent p0, android.os.Bundle p1) {
+        mBase.sendStickyBroadcast(p0, p1);
+    }
     @Deprecated public void sendStickyBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1) {
         mBase.sendStickyBroadcastAsUser(p0, p1);
     }

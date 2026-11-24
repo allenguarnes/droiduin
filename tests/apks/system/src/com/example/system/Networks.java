@@ -51,10 +51,12 @@ final class Networks {
                 Log.d(TAG, "net broadcast connected=" + ni.isConnected()
                         + " type=" + intent.getIntExtra(ConnectivityManager.EXTRA_NETWORK_TYPE, -1)
                         + " none=" + intent.getBooleanExtra(
-                                ConnectivityManager.EXTRA_NO_CONNECTIVITY, false));
+                                ConnectivityManager.EXTRA_NO_CONNECTIVITY, false)
+                        + " initial=" + isInitialStickyBroadcast());
             }
         };
-        activity.registerReceiver(receiver,
+        // Sticky: the state published when the service started (offline) arrives at once.
+        Intent sticky = activity.registerReceiver(receiver,
                 new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION));
 
         cm.registerNetworkCallback(new NetworkRequest.Builder()
@@ -110,6 +112,6 @@ final class Networks {
                 new android.os.Handler(activity.getMainLooper()).post(activity::finish);
             }
         });
-        Log.d(TAG, "net ready");
+        Log.d(TAG, "net ready sticky=" + (sticky != null ? sticky.getAction() : null));
     }
 }

@@ -6,11 +6,13 @@ import android.app.AlarmManager;
 import android.app.PendingIntent;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -351,6 +353,54 @@ public class MainActivity extends Activity {
                 + old.getSelectedRoute(android.media.MediaRouter.ROUTE_TYPE_USER));
     }
 
+    /**
+     * Sticky and runtime-only broadcasts: the battery's sticky intent, an app sticky (sent
+     * twice, replaced, then removed), the connectivity service's sticky state reaching a new
+     * receiver as initial sticky broadcasts, and CONNECTIVITY_ACTION and a
+     * FLAG_RECEIVER_REGISTERED_ONLY broadcast skipping the manifest receiver Ping.
+     */
+    @SuppressWarnings("deprecation")
+    private void stickies() {
+        final String action = "com.example.components.STICKY";
+        Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        int level = battery.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
+        int scale = battery.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1);
+        Intent none = registerReceiver(null, new IntentFilter(action));
+        sendStickyBroadcast(new Intent(action).putExtra("n", 1));
+        sendStickyBroadcast(new Intent(action).putExtra("n", 2));
+        Log.d(TAG, "sticky battery level=" + (level >= 0 && level <= scale) + " scale=" + scale
+                + " none=" + none + " app n=" + registerReceiver(null, new IntentFilter(action))
+                        .getIntExtra("n", -1));
+        getSystemService(android.net.ConnectivityManager.class);
+        IntentFilter filter = new IntentFilter(android.net.ConnectivityManager.CONNECTIVITY_ACTION);
+        filter.addAction(action);
+        final int[] count = {0};
+        Intent first = registerReceiver(new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                Log.d(TAG, "sticky receiver " + intent.getAction() + " initial="
+                        + isInitialStickyBroadcast());
+                if (++count[0] == 2) {
+                    removeStickyBroadcast(new Intent(action));
+                    Log.d(TAG, "sticky removed=" + (registerReceiver(null,
+                            new IntentFilter(action)) == null));
+                    // Not to the manifest receiver Ping: the targetSdk rule, and the flag.
+                    sendBroadcast(new Intent(Intent.ACTION_BATTERY_CHANGED)
+                            .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY));
+                    sendBroadcast(new Intent(android.net.ConnectivityManager.CONNECTIVITY_ACTION));
+                } else if (count[0] == 3) {
+                    final BroadcastReceiver self = this;
+                    // After any (wrong) delivery to Ping that the sends above posted.
+                    new android.os.Handler(Looper.getMainLooper()).post(() -> {
+                        unregisterReceiver(self);
+                        next();
+                    });
+                }
+            }
+        }, filter);
+        Log.d(TAG, "sticky first=" + first.getAction());
+    }
+
     private void step(int step) {
         switch (step) {
             case 0:
@@ -410,8 +460,8 @@ public class MainActivity extends Activity {
                 break;
             case 6:
                 // Network state depends on the host: tests/framework/system.sh covers it in
-                // a network namespace of its own.
-                next();
+                // a network namespace of its own. Here only what doesn't depend on it.
+                stickies();
                 break;
             case 7: {
                 final android.os.CountDownTimer cancelled = new android.os.CountDownTimer(60, 10) {

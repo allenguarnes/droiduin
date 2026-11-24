@@ -14,8 +14,9 @@ package android.net;
  * {@code onLost} when it goes (a default-network callback hears only the new network when
  * the default moves), and the two changed calls for a network that stays. The legacy
  * {@link #CONNECTIVITY_ACTION} broadcast goes to the app's receivers when the network
- * connects, moves or disconnects. Nothing is sticky, so a receiver registered later hears
- * only later changes.
+ * connects, moves or disconnects. It is sticky: the service publishes the current state when
+ * it starts (disconnected Ethernet while offline), so a receiver registered later hears it
+ * at once.
  */
 public class ConnectivityManager {
     @Deprecated public static final String ACTION_BACKGROUND_DATA_SETTING_CHANGED = "android.net.conn.BACKGROUND_DATA_SETTING_CHANGED";
@@ -267,6 +268,7 @@ public class ConnectivityManager {
             if (sInstance.mState.iface != null) {
                 sInstance.mNetwork = new Network(sInstance.mNextHandle++);
             }
+            droiduin.app.Broadcasts.stick(broadcastIntent(sInstance.mNetwork, sInstance.mState));
             HostNetwork.addListener((old, next) -> sInstance.onChange(next));
         }
         return sInstance;
@@ -277,10 +279,10 @@ public class ConnectivityManager {
         if (s.has(NetworkCapabilities.TRANSPORT_WIFI)) {
             return TYPE_WIFI;
         }
-        if (s.has(NetworkCapabilities.TRANSPORT_ETHERNET)) {
-            return TYPE_ETHERNET;
+        if (s.has(NetworkCapabilities.TRANSPORT_VPN)) {
+            return TYPE_VPN;
         }
-        return TYPE_VPN;
+        return TYPE_ETHERNET;
     }
 
     @SuppressWarnings("deprecation")
@@ -386,9 +388,14 @@ public class ConnectivityManager {
     @SuppressWarnings("deprecation")
     private static void broadcast(Network now, HostNetwork.State state) {
         android.app.Application app = droiduin.app.Services.application();
-        if (app == null) {
-            return;
+        if (app != null) {
+            app.sendStickyBroadcast(broadcastIntent(now, state));
         }
+    }
+
+    /** The {@link #CONNECTIVITY_ACTION} intent {@link #broadcast} sends. */
+    @SuppressWarnings("deprecation")
+    private static android.content.Intent broadcastIntent(Network now, HostNetwork.State state) {
         android.content.Intent intent = new android.content.Intent(CONNECTIVITY_ACTION);
         NetworkInfo info = info(legacyType(state), now != null);
         intent.putExtra(EXTRA_NETWORK_INFO, info);
@@ -396,6 +403,6 @@ public class ConnectivityManager {
         if (now == null) {
             intent.putExtra(EXTRA_NO_CONNECTIVITY, true);
         }
-        app.sendBroadcast(intent);
+        return intent;
     }
 }
