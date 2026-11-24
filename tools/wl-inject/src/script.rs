@@ -31,10 +31,22 @@ pub enum Step {
     Click(i32, i32, Button),
     Down(i32, i32),
     Up,
+    /// A left-button drag over `ms`, `hz` motion events a second (a mouse reports at
+    /// 125-1000 Hz); a fast one ends in a fling.
     Drag {
         from: (i32, i32),
         to: (i32, i32),
         ms: u64,
+        hz: u64,
+    },
+    /// A two-finger touchpad scroll at (`x`, `y`): `dy` output px of finger-source axis
+    /// motion over `ms` at `hz` events a second, then an axis stop (the fingers lift).
+    Swipe {
+        x: i32,
+        y: i32,
+        dy: i32,
+        ms: u64,
+        hz: u64,
     },
     Scroll {
         x: i32,
@@ -131,11 +143,23 @@ fn parse_step(w: &[String]) -> Result<Step, String> {
         "up" => (0, 0, Step::Up),
         "drag" => (
             4,
-            5,
+            6,
             Step::Drag {
                 from: (n(0)?, n(1)?),
                 to: (n(2)?, n(3)?),
                 ms: ms(4, Some(200))?,
+                hz: ms(5, Some(60))?,
+            },
+        ),
+        "swipe" => (
+            3,
+            5,
+            Step::Swipe {
+                x: n(0)?,
+                y: n(1)?,
+                dy: n(2)?,
+                ms: ms(3, Some(200))?,
+                hz: ms(4, Some(120))?,
             },
         ),
         "scroll" => (
@@ -305,6 +329,8 @@ mod tests {
             up
             drag 1 2 3 4
             drag 1 2 3 4 50
+            drag 1 2 3 4 50 500
+            swipe 10 20 -300
             scroll 10 20 0 -3
             key Return
             keydown Shift_L
@@ -321,28 +347,52 @@ mod tests {
             expect-idle-inhibit on 300
         "##;
         let lines = parse(src).unwrap();
-        assert_eq!(lines.len(), 21);
+        assert_eq!(lines.len(), 23);
         assert_eq!(lines[0].number, 3);
         assert!(matches!(lines[2].step, Step::Click(3, 4, Button::Right)));
-        assert!(matches!(lines[5].step, Step::Drag { ms: 200, .. }));
-        assert!(matches!(lines[7].step, Step::Scroll { dx: 0, dy: -3, .. }));
-        assert!(matches!(&lines[11].step, Step::Hold(k, 600) if k == "a"));
-        assert!(matches!(&lines[12].step, Step::Type(t) if t == "say \"hi\"\n"));
-        assert!(
-            matches!(&lines[14].step, Step::WaitLog(re, 5000) if re.is_match("D/Input: click 12"))
-        );
-        assert!(matches!(lines[15].step, Step::WaitExit(10_000)));
         assert!(matches!(
-            lines[17].step,
+            lines[5].step,
+            Step::Drag {
+                ms: 200,
+                hz: 60,
+                ..
+            }
+        ));
+        assert!(matches!(
+            lines[7].step,
+            Step::Drag {
+                ms: 50,
+                hz: 500,
+                ..
+            }
+        ));
+        assert!(matches!(
+            lines[8].step,
+            Step::Swipe {
+                dy: -300,
+                ms: 200,
+                hz: 120,
+                ..
+            }
+        ));
+        assert!(matches!(lines[9].step, Step::Scroll { dx: 0, dy: -3, .. }));
+        assert!(matches!(&lines[13].step, Step::Hold(k, 600) if k == "a"));
+        assert!(matches!(&lines[14].step, Step::Type(t) if t == "say \"hi\"\n"));
+        assert!(
+            matches!(&lines[16].step, Step::WaitLog(re, 5000) if re.is_match("D/Input: click 12"))
+        );
+        assert!(matches!(lines[17].step, Step::WaitExit(10_000)));
+        assert!(matches!(
+            lines[19].step,
             Step::ExpectPixel {
                 rgb: [0x1a, 0x2b, 0x3c],
                 tol: 4,
                 ..
             }
         ));
-        assert!(matches!(&lines[18].step, Step::ClipboardSet(t) if t == "from host"));
-        assert!(matches!(&lines[19].step, Step::ExpectClipboard(t, 2000) if t == "copied"));
-        assert!(matches!(lines[20].step, Step::ExpectIdleInhibit(true, 300)));
+        assert!(matches!(&lines[20].step, Step::ClipboardSet(t) if t == "from host"));
+        assert!(matches!(&lines[21].step, Step::ExpectClipboard(t, 2000) if t == "copied"));
+        assert!(matches!(lines[22].step, Step::ExpectIdleInhibit(true, 300)));
     }
 
     #[test]

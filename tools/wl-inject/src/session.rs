@@ -376,6 +376,22 @@ impl Session {
         self.pointer.frame();
     }
 
+    /// Touchpad (finger) scroll motion of `dy` px; positive is down.
+    pub fn swipe(&mut self, dy: f64) {
+        let t = self.time();
+        self.pointer.axis_source(AxisSource::Finger);
+        self.pointer.axis(t, Axis::VerticalScroll, dy);
+        self.pointer.frame();
+    }
+
+    /// The fingers lift: ends a [`Self::swipe`] sequence.
+    pub fn swipe_end(&mut self) {
+        let t = self.time();
+        self.pointer.axis_source(AxisSource::Finger);
+        self.pointer.axis_stop(t, Axis::VerticalScroll);
+        self.pointer.frame();
+    }
+
     // --- keyboard ---
 
     pub fn lookup(&self, name: &str) -> Result<Key, String> {
@@ -445,9 +461,9 @@ impl Session {
 
     pub fn capture(&mut self) -> Result<Image, String> {
         self.state.frame = FrameState::default();
-        let frame = self
-            .screencopy
-            .capture_output(self.overlay_cursor.into(), &self.output, &self.qh, ());
+        let frame =
+            self.screencopy
+                .capture_output(self.overlay_cursor.into(), &self.output, &self.qh, ());
         let v3 = frame.version() >= 3;
         let result = self.copy_frame(&frame, v3);
         frame.destroy();
