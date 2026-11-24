@@ -1,7 +1,8 @@
 //! Natives of `android.graphics` and `droiduin.graphics`: display list replay into a Skia
 //! `Picture` (the render thread's input), a raster PNG or a bitmap (vector drawable
 //! renditions), text ([`text`]: typefaces, shaped `Paint` measurement, `android.text` line
-//! breaking), bitmaps ([`bitmap`]) and `Path.op`/`isConvex` ([`pathops`]).
+//! breaking), bitmaps ([`bitmap`]), `Path.op`/`isConvex` ([`pathops`]) and AGSL runtime
+//! effects ([`runtime_effect`]).
 //!
 //! Drawing makes no JNI call per op: `Canvas` records into a direct `ByteBuffer`, and one call
 //! per frame ([`record_picture`]) replays it ([`replay`]). The call carries a whole
@@ -13,6 +14,7 @@ pub(crate) mod bitmap;
 mod ninepatch;
 mod pathops;
 mod replay;
+mod runtime_effect;
 mod text;
 
 use std::ffi::c_void;
@@ -117,6 +119,14 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nOp", "(Ljava/nio/ByteBuffer;II)[B", pathops::op),
             m!("nIsConvex", "(Ljava/nio/ByteBuffer;I)Z", pathops::is_convex),
         ],
+    )?;
+    env.register_native_methods(
+        "android/graphics/RuntimeShader",
+        &[m!(
+            "nCompile",
+            "(Ljava/lang/String;)[Ljava/lang/Object;",
+            runtime_effect::compile_shader
+        )],
     )?;
     env.register_native_methods(
         "android/graphics/drawable/VectorDrawable",

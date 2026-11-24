@@ -1,4 +1,7 @@
 import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
+import android.graphics.BlendMode;
+import android.graphics.ComposeShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.BlurMaskFilter;
@@ -16,6 +19,9 @@ import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
+import android.graphics.RenderEffect;
+import android.graphics.RenderNode;
+import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.graphics.SumPathEffect;
 import android.graphics.Typeface;
@@ -151,6 +157,7 @@ public class GraphicsTest {
         checkHelpers();
         pathEffects(new File(args[0], "patheffects.png"));
         picture(new File(args[0], "picture.png"));
+        runtimeShaders(new File(args[0], "runtime.png"));
         imageDecoder(new File(args[0], "decoder.webp"));
         bench();
 
@@ -213,6 +220,112 @@ public class GraphicsTest {
             refused = true;
         }
         check("blur radius 0 refused", refused);
+    }
+
+    /**
+     * AGSL runtime shaders, one 10x10 cell each: a color uniform, a float4 and an int uniform,
+     * a bitmap child (swizzled, so the shader must have run) through setInputShader and
+     * setInputBuffer, a uniform changed after the paint was drawn (the next draw shows it), a
+     * runtime shader inside a ComposeShader, and a RenderEffect over a render node's content;
+     * then compile and uniform errors.
+     */
+    static void runtimeShaders(File out) throws Exception {
+        DisplayList dl = DisplayList.forWindow();
+        Canvas c = dl.beginRecording(90, 10);
+        c.drawColor(Color.WHITE);
+        Paint p = new Paint();
+
+        RuntimeShader color = new RuntimeShader(
+                "layout(color) uniform half4 tint; half4 main(float2 xy) { return tint; }");
+        color.setColorUniform("tint", Color.RED);
+        p.setShader(color);
+        c.drawRect(0, 0, 10, 10, p);
+
+        RuntimeShader floats = new RuntimeShader(
+                "uniform float4 c; half4 main(float2 xy) { return half4(c); }");
+        floats.setFloatUniform("c", 0, 0, 1, 1);
+        p.setShader(floats);
+        c.drawRect(10, 0, 20, 10, p);
+
+        RuntimeShader ints = new RuntimeShader("uniform int mode; half4 main(float2 xy) {"
+                + " return mode == 2 ? half4(0, 1, 0, 1) : half4(1, 0, 0, 1); }");
+        ints.setIntUniform("mode", 2);
+        p.setShader(ints);
+        c.drawRect(20, 0, 30, 10, p);
+
+        Bitmap bm = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888);
+        bm.eraseColor(Color.RED);
+        String swizzle = "uniform shader img; half4 main(float2 xy) { return img.eval(xy).bgra; }";
+        RuntimeShader input = new RuntimeShader(swizzle);
+        BitmapShader bs = new BitmapShader(bm, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
+        input.setInputShader("img", bs);
+        p.setShader(input);
+        c.drawRect(30, 0, 40, 10, p);
+        RuntimeShader buffer = new RuntimeShader(swizzle);
+        buffer.setInputBuffer("img", bs);
+        p.setShader(buffer);
+        c.drawRect(40, 0, 50, 10, p);
+
+        // Same paint and shader, uniform changed between draws.
+        p.setShader(floats);
+        c.drawRect(50, 0, 60, 10, p);
+        floats.setFloatUniform("c", new float[] {0, 1, 0, 1});
+        c.drawRect(60, 0, 70, 10, p);
+
+        p.setShader(new ComposeShader(ints, color, BlendMode.DST_OVER));
+        c.drawRect(70, 0, 80, 10, p);
+
+        RenderNode node = new RenderNode("effect");
+        node.setPosition(80, 0, 90, 10);
+        Canvas nc = node.beginRecording();
+        nc.drawColor(Color.RED);
+        node.endRecording();
+        RuntimeShader content = new RuntimeShader(
+                "uniform shader content; uniform float k;"
+                + " half4 main(float2 xy) { return content.eval(xy).bgra * k; }");
+        content.setFloatUniform("k", 1);
+        node.setRenderEffect(RenderEffect.createRuntimeShaderEffect(content, "content"));
+        content.setFloatUniform("k", 0); // after creation: the effect keeps k = 1, as on Android
+        c.drawRenderNode(node);
+        dl.endRecording();
+
+        Debug.renderPng(dl, 90, 10, out.getPath());
+        BufferedImage img = ImageIO.read(out);
+        probe(img, 5, 5, Color.RED, "runtime color uniform");
+        probe(img, 15, 5, 0xFF0000FF, "runtime float4 uniform");
+        probe(img, 25, 5, Color.GREEN, "runtime int uniform");
+        probe(img, 35, 5, 0xFF0000FF, "runtime input shader");
+        probe(img, 45, 5, 0xFF0000FF, "runtime input buffer");
+        probe(img, 55, 5, 0xFF0000FF, "runtime uniform before change");
+        probe(img, 65, 5, Color.GREEN, "runtime uniform after change");
+        probe(img, 75, 5, Color.GREEN, "runtime shader in ComposeShader");
+        probe(img, 85, 5, 0xFF0000FF, "runtime shader RenderEffect");
+
+        String[] bad = {null, null, null, null};
+        try {
+            new RuntimeShader("half4 main(float2 xy) { return undefined; }");
+        } catch (IllegalArgumentException e) {
+            bad[0] = e.getMessage();
+        }
+        try {
+            floats.setFloatUniform("missing", 1);
+        } catch (IllegalArgumentException e) {
+            bad[1] = e.getMessage();
+        }
+        try {
+            floats.setFloatUniform("c", 1);
+        } catch (IllegalArgumentException e) {
+            bad[2] = e.getMessage();
+        }
+        try {
+            color.setFloatUniform("tint", 1, 0, 0, 1);
+        } catch (IllegalArgumentException e) {
+            bad[3] = e.getMessage();
+        }
+        check("runtime compile error " + bad[0], bad[0] != null && bad[0].contains("undefined"));
+        check("runtime unknown uniform " + bad[1], "unable to find uniform named missing".equals(bad[1]));
+        check("runtime uniform size " + bad[2], bad[2] != null && bad[2].startsWith("mismatch"));
+        check("runtime color via float API " + bad[3], bad[3] != null && bad[3].contains("color"));
     }
 
     /** Picture: recorded once, replayed at two offsets of a list and into a bitmap canvas. */

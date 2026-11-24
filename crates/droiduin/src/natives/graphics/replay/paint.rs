@@ -1,18 +1,20 @@
 //! Paint records (`Paint.write`) into a list's paint slots: color, flags, stroke, blend mode,
 //! font, and the nested records a paint carries: shader (gradients, `BitmapShader`,
-//! `ComposeShader`), color
+//! `ComposeShader`, `RuntimeShader`), color
 //! filter, shadow layer, path effect and mask filter (blur). Also render effect records (`RenderEffect.write`),
 //! the image filter of `SAVE_LAYER_EFFECT` layers.
 
 use skia_safe::gradient::{Colors, Gradient, Interpolation, shaders};
 use skia_safe::image_filters;
 use skia_safe::path_1d_path_effect;
+use skia_safe::runtime_effect::{ChildPtr, ChildType, RuntimeShaderBuilder, uniform};
 use skia_safe::{
-    BlendMode, BlurStyle, Color, Color4f, ColorFilter, FilterMode, Font, Image, ImageFilter,
-    MaskFilter, MipmapMode, Paint, PaintCap, PaintJoin, PaintStyle, PathEffect, Point,
-    SamplingOptions, Shader, TileMode, color_filters,
+    BlendMode, Blender, BlurStyle, Color, Color4f, ColorFilter, Data, FilterMode, Font, Image,
+    ImageFilter, MaskFilter, MipmapMode, Paint, PaintCap, PaintJoin, PaintStyle, PathEffect, Point,
+    RuntimeEffect, SamplingOptions, Shader, TileMode, color_filters,
 };
 
+use super::super::runtime_effect::effect;
 use super::super::text::{self, FontKey, Style};
 use super::reader::{Bad, R, Reader, pick, read_path};
 use super::{Replayer, object};
@@ -29,6 +31,11 @@ pub(super) const STRIKE_THRU_TEXT_FLAG: i32 = 16;
 const SHADER_IMAGE: i32 = 4;
 /// Shader record kind of `ComposeShader`.
 const SHADER_COMPOSE: i32 = 5;
+/// Shader record kind of a `BitmapShader` given to `RuntimeShader.setInputBuffer`: sampled
+/// raw (no color conversion), as hwui's direct sampling.
+const SHADER_IMAGE_RAW: i32 = 6;
+/// Shader record kind of `RuntimeShader`.
+const SHADER_RUNTIME: i32 = 7;
 /// `ComposeShader` nesting limit; deeper records are malformed.
 const MAX_SHADER_DEPTH: u32 = 16;
 const TILE_MODES: [TileMode; 4] = [
@@ -200,7 +207,7 @@ impl Replayer {
     }
 
     /// Decodes a shader record (`Shader.writeGradient`, `BitmapShader.write`,
-    /// `ComposeShader.write`, or kind 0 for none).
+    /// `ComposeShader.write`, `RuntimeShader.write`, or kind 0 for none).
     fn read_shader(
         &mut self,
         rd: &mut Reader,
@@ -230,12 +237,40 @@ impl Replayer {
                 None => blend,
             }));
         }
-        if kind == SHADER_IMAGE {
+        if kind == SHADER_IMAGE || kind == SHADER_IMAGE_RAW {
             let image = object(images, rd.i()?)?;
             let tiles = (pick(&TILE_MODES, rd.i()?)?, pick(&TILE_MODES, rd.i()?)?);
             let filter = rd.bool()?;
             let matrix = if rd.bool()? { Some(rd.matrix()?) } else { None };
-            return Ok(image.and_then(|i| i.to_shader(tiles, sampling(filter), matrix.as_ref())));
+            let (s, m) = (sampling(filter), matrix.as_ref());
+            return Ok(image.and_then(|i| match kind {
+                SHADER_IMAGE => i.to_shader(tiles, s, m),
+                _ => i.to_raw_shader(tiles, s, m),
+            }));
+        }
+        if kind == SHADER_RUNTIME {
+            if depth >= MAX_SHADER_DEPTH {
+                return Err(Bad);
+            }
+            let effect = effect(rd.i()?).ok_or(Bad)?;
+            let matrix = if rd.bool()? { Some(rd.matrix()?) } else { None };
+            let uniforms = Data::new_copy(read_uniforms(rd, &effect)?);
+            // Unset children sample as Skia's null children do: transparent, the input color,
+            // source-over.
+            let mut children = Vec::with_capacity(effect.children().len());
+            for child in effect.children() {
+                children.push(match child.ty() {
+                    ChildType::Shader => ChildPtr::Shader(
+                        self.read_shader(rd, images, depth + 1)?
+                            .unwrap_or_else(skia_safe::shaders::empty),
+                    ),
+                    ChildType::ColorFilter => ChildPtr::ColorFilter(
+                        read_color_filter(rd)?.unwrap_or_else(identity_filter),
+                    ),
+                    ChildType::Blender => ChildPtr::Blender(Blender::mode(BlendMode::SrcOver)),
+                });
+            }
+            return Ok(effect.make_shader(uniforms, &children, matrix.as_ref()));
         }
         let tile = pick(&TILE_MODES, rd.i()?)?;
         let n = rd.count(4)?;
@@ -349,8 +384,79 @@ pub(super) fn read_effect(rd: &mut Reader, depth: u32) -> R<Option<ImageFilter>>
             })
         }
         5 => read_effect(rd, depth + 1),
+        6 => {
+            let effect = effect(rd.i()?).ok_or(Bad)?;
+            let child = rd.i()?;
+            let uniforms = read_uniforms(rd, &effect)?;
+            let Some(child) = usize::try_from(child)
+                .ok()
+                .and_then(|i| effect.children().get(i))
+                .map(|c| c.name().to_owned())
+            else {
+                return Ok(None);
+            };
+            let mut builder = RuntimeShaderBuilder::new(effect.clone());
+            for u in effect.uniforms() {
+                set_uniform(
+                    &mut builder,
+                    u,
+                    &uniforms[u.offset()..][..u.size_in_bytes()],
+                );
+            }
+            Ok(image_filters::runtime_shader(&builder, child, None))
+        }
         _ => Err(Bad),
     }
+}
+
+/// A runtime shader record's uniform block (`i n, i[n] words`), which must be the effect's
+/// uniform size.
+fn read_uniforms<'a>(rd: &mut Reader<'a>, effect: &RuntimeEffect) -> R<&'a [u8]> {
+    let n = rd.count(4)?;
+    if n * 4 != effect.uniform_size() {
+        return Err(Bad);
+    }
+    rd.bytes(n * 4)
+}
+
+/// Sets uniform `u` of `builder` from its bytes in a uniform block.
+// ponytail: skia-safe's builder takes 1-4, 9 or 16 floats or 1-4 ints per uniform; other
+// array sizes stay zero in a RenderEffect. Write the builder's block directly if apps need them.
+fn set_uniform(
+    builder: &mut RuntimeShaderBuilder,
+    u: &skia_safe::runtime_effect::Uniform,
+    b: &[u8],
+) {
+    let words = b.as_chunks::<4>().0;
+    let mut buf = [0u32; 16];
+    let n = words.len();
+    if n > buf.len() {
+        return;
+    }
+    for (d, w) in buf.iter_mut().zip(words) {
+        *d = u32::from_le_bytes(*w);
+    }
+    let int = matches!(
+        u.ty(),
+        uniform::Type::Int | uniform::Type::Int2 | uniform::Type::Int3 | uniform::Type::Int4
+    );
+    let _ = if int {
+        builder.set_uniform_int(u.name(), &buf.map(|w| w as i32)[..n])
+    } else {
+        builder.set_uniform_float(u.name(), &buf.map(f32::from_bits)[..n])
+    };
+}
+
+/// A color filter returning its input, for an unset color filter child.
+fn identity_filter() -> ColorFilter {
+    #[rustfmt::skip]
+    let m = [
+        1.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0, 0.0,
+    ];
+    color_filters::matrix_row_major(&m, None)
 }
 
 /// Nesting limit of compose and sum path effects.

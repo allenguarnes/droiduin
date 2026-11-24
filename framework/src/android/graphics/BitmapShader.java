@@ -47,16 +47,23 @@ public class BitmapShader extends Shader {
         mMaxAnisotropy = maxAnisotropy;
     }
 
-    /** kind, object, tileX, tileY, filter, hasMatrix [, matrix[9]]. */
     @Override
     void write(DisplayList dl) {
+        write(dl, false);
+    }
+
+    /**
+     * kind, object, tileX, tileY, filter, hasMatrix [, matrix[9]]; {@code raw} samples the
+     * pixels without color conversion ({@link RuntimeShader#setInputBuffer}).
+     */
+    void write(DisplayList dl, boolean raw) {
         mBitmap.checkDrawable();
         if (mTmpMatrix == null) {
             mTmpMatrix = new Matrix();
         }
         boolean hasMatrix = getLocalMatrix(mTmpMatrix);
         dl.ensure(4 * 15);
-        dl.i(Op.SHADER_IMAGE);
+        dl.i(raw ? Op.SHADER_IMAGE_RAW : Op.SHADER_IMAGE);
         dl.i(dl.object(mBitmap));
         dl.i(mTileX.ordinal());
         dl.i(mTileY.ordinal());
