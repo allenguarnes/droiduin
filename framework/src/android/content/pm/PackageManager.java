@@ -521,8 +521,12 @@ public abstract class PackageManager {
         throw new droiduin.NotImplemented("android.content.pm.PackageManager#setAutoRevokeWhitelisted(java.lang.String,boolean)");
     }
     public abstract void setComponentEnabledSetting(android.content.ComponentName p0, int p1, int p2);
+    /** Each setting in order, as {@link #setComponentEnabledSetting} applies it. */
     public void setComponentEnabledSettings(java.util.List<android.content.pm.PackageManager.ComponentEnabledSetting> p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#setComponentEnabledSettings(java.util.List)");
+        for (ComponentEnabledSetting setting : p0) {
+            setComponentEnabledSetting(setting.getComponentName(), setting.getEnabledState(),
+                    setting.getEnabledFlags());
+        }
     }
     public abstract void setInstallerPackageName(String p0, String p1);
     public void setMimeGroup(String p0, java.util.Set<java.lang.String> p1) {
@@ -543,25 +547,48 @@ public abstract class PackageManager {
             return new ApplicationInfoFlags(value);
         }
     }
+    /** One component's new enabled state and flags; parcels as component, state, flags. */
     public static final class ComponentEnabledSetting implements android.os.Parcelable {
-        public static final android.os.Parcelable.Creator<android.content.pm.PackageManager.ComponentEnabledSetting> CREATOR = null;
+        public static final android.os.Parcelable.Creator<android.content.pm.PackageManager.ComponentEnabledSetting> CREATOR =
+                new android.os.Parcelable.Creator<>() {
+                    @Override
+                    public ComponentEnabledSetting createFromParcel(android.os.Parcel in) {
+                        android.content.ComponentName name =
+                                android.content.ComponentName.readFromParcel(in);
+                        int state = in.readInt();
+                        return new ComponentEnabledSetting(name, state, in.readInt());
+                    }
+                    @Override
+                    public ComponentEnabledSetting[] newArray(int size) {
+                        return new ComponentEnabledSetting[size];
+                    }
+                };
+        private final android.content.ComponentName mName;
+        private final int mState;
+        private final int mFlags;
+
         public ComponentEnabledSetting(android.content.ComponentName p0, int p1, int p2) {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.ComponentEnabledSetting#<init>(android.content.ComponentName,int,int)");
+            if (p0 == null) throw new NullPointerException("componentName is null");
+            mName = p0;
+            mState = p1;
+            mFlags = p2;
         }
         public int describeContents() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.ComponentEnabledSetting#describeContents()");
+            return 0;
         }
         public android.content.ComponentName getComponentName() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.ComponentEnabledSetting#getComponentName()");
+            return mName;
         }
         public int getEnabledFlags() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.ComponentEnabledSetting#getEnabledFlags()");
+            return mFlags;
         }
         public int getEnabledState() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.ComponentEnabledSetting#getEnabledState()");
+            return mState;
         }
         public void writeToParcel(android.os.Parcel p0, int p1) {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.ComponentEnabledSetting#writeToParcel(android.os.Parcel,int)");
+            android.content.ComponentName.writeToParcel(mName, p0);
+            p0.writeInt(mState);
+            p0.writeInt(mFlags);
         }
     }
     public static final class ComponentInfoFlags {

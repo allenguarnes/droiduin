@@ -1,0 +1,96 @@
+package com.example.system;
+
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Log;
+
+import java.security.KeyPairGenerator;
+import java.security.KeyStore;
+import java.security.PrivateKey;
+import java.security.cert.X509Certificate;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+
+/**
+ * The Android Keystore as apps use it (Telegram's passcode key, EncryptedSharedPreferences):
+ * an RSA pair generated under an alias with its self-signed certificate, OAEP through the JDK
+ * cipher, an AES-GCM key, entries read back from a fresh KeyStore, a key needing user
+ * authentication refused (no secure lock screen), and a deletion.
+ */
+final class Keys {
+    private Keys() {}
+
+    static void log() throws Exception {
+        KeyPairGenerator pairs = KeyPairGenerator.getInstance("RSA", "AndroidKeyStore");
+        String init;
+        try {
+            pairs.initialize(2048);
+            init = "ok";
+        } catch (IllegalArgumentException e) {
+            init = "IllegalArgument";
+        }
+        pairs.initialize(new KeyGenParameterSpec.Builder("rsa",
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setDigests(KeyProperties.DIGEST_SHA256)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
+                .build());
+        pairs.generateKeyPair();
+
+        KeyGenerator secrets = KeyGenerator.getInstance("AES", "AndroidKeyStore");
+        secrets.init(new KeyGenParameterSpec.Builder("aes",
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build());
+        secrets.generateKey();
+
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        X509Certificate cert = (X509Certificate) ks.getCertificate("rsa");
+        Cipher rsa = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding");
+        rsa.init(Cipher.ENCRYPT_MODE, cert.getPublicKey());
+        byte[] sealed = rsa.doFinal("pin".getBytes("UTF-8"));
+        rsa.init(Cipher.DECRYPT_MODE, (PrivateKey) ks.getKey("rsa", null));
+        String opened = new String(rsa.doFinal(sealed), "UTF-8");
+
+        SecretKey aes = ((KeyStore.SecretKeyEntry) ks.getEntry("aes", null)).getSecretKey();
+        Cipher gcm = Cipher.getInstance("AES/GCM/NoPadding");
+        gcm.init(Cipher.ENCRYPT_MODE, aes);
+        byte[] iv = gcm.getIV();
+        byte[] box = gcm.doFinal("note".getBytes("UTF-8"));
+        gcm.init(Cipher.DECRYPT_MODE, aes, new GCMParameterSpec(128, iv));
+        String note = new String(gcm.doFinal(box), "UTF-8");
+
+        String auth;
+        try {
+            pairs.initialize(new KeyGenParameterSpec.Builder("auth", KeyProperties.PURPOSE_SIGN)
+                    .setDigests(KeyProperties.DIGEST_SHA256)
+                    .setUserAuthenticationRequired(true)
+                    .build());
+            auth = "ok";
+        } catch (java.security.InvalidAlgorithmParameterException e) {
+            auth = "InvalidAlgorithmParameter";
+        }
+        String stream;
+        try {
+            ks.store(new java.io.ByteArrayOutputStream(), null);
+            stream = "ok";
+        } catch (UnsupportedOperationException e) {
+            stream = "Unsupported";
+        }
+        ks.deleteEntry("rsa");
+        KeyStore again = KeyStore.getInstance("AndroidKeyStore");
+        again.load(null);
+        Log.d(MainActivity.TAG, "keystore init=" + init + " subject="
+                + cert.getSubjectX500Principal().getName() + " serial=" + cert.getSerialNumber()
+                + " rsa=" + opened + " aes=" + aes.getAlgorithm() + "," + note + ",iv"
+                + iv.length + " auth=" + auth + " store=" + stream + " aliases="
+                + java.util.Collections.list(again.aliases()) + " deleted="
+                + !again.containsAlias("rsa"));
+        again.deleteEntry("aes");
+    }
+}
