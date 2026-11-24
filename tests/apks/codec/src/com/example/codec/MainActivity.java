@@ -88,6 +88,22 @@ public class MainActivity extends Activity {
                 + " rate48k=" + (caps != null && caps.getAudioCapabilities()
                         .isSampleRateSupported(48000))
                 + " encoder=" + encoder);
+        MediaCodecInfo.VideoCapabilities v = null;
+        for (MediaCodecInfo info : list.getCodecInfos()) {
+            if (info.getName().equals(avc)) {
+                v = info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                        .getVideoCapabilities();
+            }
+        }
+        MediaCodecInfo.VideoCapabilities.PerformancePoint pp =
+                new MediaCodecInfo.VideoCapabilities.PerformancePoint(1920, 1080, 60);
+        Log.d(TAG, "caps widths=" + v.getSupportedWidths() + " heightsFor640="
+                + v.getSupportedHeightsFor(640) + " rates=" + v.getSupportedFrameRates()
+                + " achievable=" + v.getAchievableFrameRatesFor(640, 480)
+                + " aacBitrate=" + (caps == null ? null : caps.getAudioCapabilities().getBitrateRange())
+                + " pp=" + pp.covers(MediaCodecInfo.VideoCapabilities.PerformancePoint.HD_30)
+                + "," + MediaCodecInfo.VideoCapabilities.PerformancePoint.FHD_60.equals(pp)
+                + "," + pp.covers(MediaCodecInfo.VideoCapabilities.PerformancePoint.UHD_30));
     }
 
     private MediaExtractor extractor(String asset) throws Exception {

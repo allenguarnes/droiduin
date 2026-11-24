@@ -59,6 +59,7 @@ log=$(DROIDUIN_ROOT=$root timeout 120 target/debug/droiduin run --framework targ
 got=$(echo "$log" | grep '^D/Codec: ' || true)
 want=$(cat <<'WANT'
 D/Codec: list aac=c2.droiduin.aac.decoder avc=c2.droiduin.avc.decoder listed=true rate48k=true encoder=IOException
+D/Codec: caps widths=[2, 8192] heightsFor640=[2, 8192] rates=[0, 960] achievable=null aacBitrate=[8000, 510000] pp=true,true,false
 D/Codec: decode sine.m4a tracks=1 mime=audio/mp4a-latm csd0=5B rate=44100 ch=1 formats=1 sine=true eos=true
 D/Codec: decode sine.aac tracks=1 mime=audio/mp4a-latm csd0=2B rate=44100 ch=1 formats=1 sine=true eos=true
 D/Codec: decode sine.opus.ogg tracks=1 mime=audio/opus csd0=19B rate=48000 ch=1 formats=1 sine=true eos=true
