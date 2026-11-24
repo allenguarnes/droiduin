@@ -74,40 +74,45 @@ public class TelecomManager {
         return INSTANCE;
     }
     public void acceptHandover(android.net.Uri p0, int p1, android.telecom.PhoneAccountHandle p2) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#acceptHandover(android.net.Uri,int,android.telecom.PhoneAccountHandle)");
+        // No Telecom service: nothing to hand over (AOSP without ITelecomService).
     }
     @Deprecated public void acceptRingingCall() {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#acceptRingingCall()");
+        // No Telecom service: no call rings.
     }
     @Deprecated public void acceptRingingCall(int p0) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#acceptRingingCall(int)");
+        // No Telecom service: no call rings.
     }
     public void addCall(android.telecom.CallAttributes p0, java.util.concurrent.Executor p1, android.os.OutcomeReceiver<android.telecom.CallControl, android.telecom.CallException> p2, android.telecom.CallControlCallback p3, android.telecom.CallEventCallback p4) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#addCall(android.telecom.CallAttributes,java.util.concurrent.Executor,android.os.OutcomeReceiver,android.telecom.CallControlCallback,android.telecom.CallEventCallback)");
+        java.util.Objects.requireNonNull(p0);
+        java.util.Objects.requireNonNull(p1);
+        java.util.Objects.requireNonNull(p2);
+        java.util.Objects.requireNonNull(p3);
+        java.util.Objects.requireNonNull(p4);
+        throw new IllegalStateException("Telecom service is not present");
     }
     public void addNewIncomingCall(android.telecom.PhoneAccountHandle p0, android.os.Bundle p1) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#addNewIncomingCall(android.telecom.PhoneAccountHandle,android.os.Bundle)");
+        // No Telecom service: the call is dropped, as AOSP does without one.
     }
     public void addNewIncomingConference(android.telecom.PhoneAccountHandle p0, android.os.Bundle p1) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#addNewIncomingConference(android.telecom.PhoneAccountHandle,android.os.Bundle)");
+        // No Telecom service.
     }
     public void cancelMissedCallsNotification() {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#cancelMissedCallsNotification()");
+        // No Telecom service: no missed-calls notification.
     }
     public android.content.Intent createManageBlockedNumbersIntent() {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#createManageBlockedNumbersIntent()");
+        return null;
     }
     @Deprecated public boolean endCall() {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#endCall()");
+        return false;
     }
     public android.net.Uri getAdnUriForPhoneAccount(android.telecom.PhoneAccountHandle p0) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#getAdnUriForPhoneAccount(android.telecom.PhoneAccountHandle)");
+        return android.net.Uri.parse("content://icc/adn");
     }
     public java.util.List<android.telecom.PhoneAccountHandle> getCallCapablePhoneAccounts() {
         return java.util.Collections.emptyList();
     }
     public java.util.List<android.telecom.PhoneAccountHandle> getCallCapablePhoneAccountsAcrossProfiles() {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#getCallCapablePhoneAccountsAcrossProfiles()");
+        return new java.util.ArrayList<>();
     }
     public String getDefaultDialerPackage() {
         return null;
@@ -116,25 +121,25 @@ public class TelecomManager {
         return null;
     }
     @Deprecated public String getLine1Number(android.telecom.PhoneAccountHandle p0) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#getLine1Number(android.telecom.PhoneAccountHandle)");
+        return null;
     }
     public java.util.List<android.telecom.PhoneAccountHandle> getOwnSelfManagedPhoneAccounts() {
         return java.util.Collections.emptyList();
     }
     public android.telecom.PhoneAccount getPhoneAccount(android.telecom.PhoneAccountHandle p0) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#getPhoneAccount(android.telecom.PhoneAccountHandle)");
+        return null;
     }
     public java.util.List<android.telecom.PhoneAccount> getRegisteredPhoneAccounts() {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#getRegisteredPhoneAccounts()");
+        throw new IllegalStateException("Telecom is not available");
     }
     public java.util.List<android.telecom.PhoneAccountHandle> getSelfManagedPhoneAccounts() {
         return java.util.Collections.emptyList();
     }
     public android.telecom.PhoneAccountHandle getSimCallManager() {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#getSimCallManager()");
+        return null;
     }
     public android.telecom.PhoneAccountHandle getSimCallManagerForSubscription(int p0) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#getSimCallManagerForSubscription(int)");
+        return null;
     }
     public String getSystemDialerPackage() {
         return null;
@@ -143,16 +148,16 @@ public class TelecomManager {
         return null;
     }
     public String getVoiceMailNumber(android.telecom.PhoneAccountHandle p0) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#getVoiceMailNumber(android.telecom.PhoneAccountHandle)");
+        return null;
     }
     public boolean handleMmi(String p0) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#handleMmi(java.lang.String)");
+        return false;
     }
     public boolean handleMmi(String p0, android.telecom.PhoneAccountHandle p1) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#handleMmi(java.lang.String,android.telecom.PhoneAccountHandle)");
+        return false;
     }
     public boolean hasManageOngoingCallsPermission() {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#hasManageOngoingCallsPermission()");
+        return false;
     }
     public boolean isInCall() {
         return false;
@@ -161,33 +166,33 @@ public class TelecomManager {
         return false;
     }
     public boolean isIncomingCallPermitted(android.telecom.PhoneAccountHandle p0) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#isIncomingCallPermitted(android.telecom.PhoneAccountHandle)");
+        return false;
     }
     public boolean isOutgoingCallPermitted(android.telecom.PhoneAccountHandle p0) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#isOutgoingCallPermitted(android.telecom.PhoneAccountHandle)");
+        return false;
     }
     public boolean isTtySupported() {
         return false;
     }
     public boolean isVoiceMailNumber(android.telecom.PhoneAccountHandle p0, String p1) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#isVoiceMailNumber(android.telecom.PhoneAccountHandle,java.lang.String)");
+        return false;
     }
     public void placeCall(android.net.Uri p0, android.os.Bundle p1) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#placeCall(android.net.Uri,android.os.Bundle)");
+        // No Telecom service: no call is placed (AOSP without ITelecomService).
     }
     public void registerPhoneAccount(android.telecom.PhoneAccount p0) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#registerPhoneAccount(android.telecom.PhoneAccount)");
+        // No Telecom service: accounts are not kept, so getPhoneAccount stays null.
     }
     public void showInCallScreen(boolean p0) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#showInCallScreen(boolean)");
+        // No Telecom service: no in-call screen.
     }
     public void silenceRinger() {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#silenceRinger()");
+        // No Telecom service: nothing rings.
     }
     public void startConference(java.util.List<android.net.Uri> p0, android.os.Bundle p1) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#startConference(java.util.List,android.os.Bundle)");
+        // No Telecom service.
     }
     public void unregisterPhoneAccount(android.telecom.PhoneAccountHandle p0) {
-        throw new droiduin.NotImplemented("android.telecom.TelecomManager#unregisterPhoneAccount(android.telecom.PhoneAccountHandle)");
+        // No Telecom service.
     }
 }
