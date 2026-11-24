@@ -835,6 +835,8 @@ public final class ContextImpl extends Context {
                 c -> android.telecom.TelecomManager.get());
         service(SYSTEM_HEALTH_SERVICE, android.os.health.SystemHealthManager.class, false,
                 c -> android.os.health.SystemHealthManager.get());
+        service(PERFORMANCE_HINT_SERVICE, android.os.PerformanceHintManager.class, false,
+                c -> android.os.PerformanceHintManager.get());
         service(DEVICE_POLICY_SERVICE, android.app.admin.DevicePolicyManager.class, false,
                 c -> android.app.admin.DevicePolicyManager.get());
         service(USER_SERVICE, android.os.UserManager.class, false,

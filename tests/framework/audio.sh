@@ -6,7 +6,8 @@
 # the Builder, a static track with loop points, the null sink's pacing (head after 500 ms is
 # rate / 2), SoundPool loads (raw resource, asset fds; AAC through the system FFmpeg, or failing
 # without it) and plays, MediaPlayer prepareAsync -> start -> completion for WAV/Ogg/MP3/FLAC
-# plus seekTo, replay and stop/prepare, AAC (plays through FFmpeg; without FFmpeg, the error
+# plus seekTo, replay and stop/prepare, VideoView playing the WAV (audio only), AAC (plays
+# through FFmpeg; without FFmpeg, the error
 # paths), MediaMetadataRetriever and stream volumes, the answers of a device without DRM,
 # effects or offload (MediaDrm, Equalizer, AudioTrack offload and speed), MediaRecorder
 # recording 1 s of the microphone as AAC in MP4 (through the system FFmpeg's encoder and
@@ -76,6 +77,7 @@ D/Audio: mediaplayer mp3 replay pausedPos>0=true stoppedPrepared=true
 D/Audio: mediaplayer flac prepared(5) playing=true completed paced=true pos=true playing=false ok=true
 D/Audio: mediaplayer flac replay pausedPos>0=true stoppedPrepared=true
 D/Audio: mediaplayer ogg seek prepared(5) seeked(250) completed paced=true pos=true playing=false ok=true
+D/Audio: videoview info=901 prepared(5) completed playing=false ok=true
 D/Audio: $aac_prepare
 D/Audio: aac async error=$aac_async
 D/Audio: aac start $aac_start

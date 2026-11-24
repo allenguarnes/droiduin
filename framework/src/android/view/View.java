@@ -404,6 +404,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     static final int PFLAG_ANIMATION_STARTED = 0x00010000;
 
     private static final int UNDEFINED_PADDING = Integer.MIN_VALUE;
+
+    private int mContentSensitivity = CONTENT_SENSITIVITY_AUTO;
+    /** Kept for the getters: scroll bars are not drawn. */
+    private android.graphics.drawable.Drawable mHorizontalThumb;
+    private android.graphics.drawable.Drawable mHorizontalTrack;
+    private android.graphics.drawable.Drawable mVerticalThumb;
+    private android.graphics.drawable.Drawable mVerticalTrack;
     private static final int[] VISIBILITY_FLAGS = {VISIBLE, INVISIBLE, GONE};
 
     /** The View attributes read by the constructor; indices below. */
@@ -1813,7 +1820,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
      * {@link #dispatchDraw}. Fading edges, scroll bars and the foreground are not drawn.
      */
     public void draw(android.graphics.Canvas canvas) {
-        mPrivateFlags |= PFLAG_DRAWN;
+        mPrivateFlags = (mPrivateFlags | PFLAG_DRAWN) & ~PFLAG_INVALIDATED;
         drawBackground(canvas);
         onDraw(canvas);
         dispatchDraw(canvas);
@@ -1945,7 +1952,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             }
             if ((mViewFlags & F_WILL_NOT_DRAW) != 0 && mBackground == null
                     && (mBackgroundColor >>> 24) == 0 && mForeground == null) {
-                mPrivateFlags |= PFLAG_DRAWN;
+                mPrivateFlags = (mPrivateFlags | PFLAG_DRAWN) & ~PFLAG_INVALIDATED;
                 dispatchDraw(canvas);
                 drawOverlay(canvas);
             } else {
@@ -4119,8 +4126,27 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void forceHasOverlappingRendering(boolean p0) {
         mForcedOverlappingRendering = p0;
     }
-    public boolean gatherTransparentRegion(android.graphics.Region p0) {
-        throw new droiduin.NotImplemented("android.view.View#gatherTransparentRegion(android.graphics.Region)");
+    /**
+     * Removes what this view covers from {@code region} (window coordinates), as AOSP: its
+     * bounds when it draws (widened for a shadow when raised), else its opaque background's.
+     */
+    public boolean gatherTransparentRegion(android.graphics.Region region) {
+        if (region == null || mAttachInfo == null) {
+            return true;
+        }
+        int[] loc = new int[2];
+        getLocationInWindow(loc);
+        if (!willNotDraw()) {
+            int shadow = getZ() > 0 ? (int) getZ() : 0;
+            region.op(loc[0] - shadow, loc[1] - shadow, loc[0] + getWidth() + shadow,
+                    loc[1] + getHeight() + shadow * 3, android.graphics.Region.Op.DIFFERENCE);
+        } else if (mBackground != null
+                && mBackground.getOpacity() != android.graphics.PixelFormat.TRANSPARENT) {
+            android.graphics.Rect b = mBackground.getBounds();
+            region.op(loc[0] + b.left, loc[1] + b.top, loc[0] + b.right, loc[1] + b.bottom,
+                    android.graphics.Region.Op.DIFFERENCE);
+        }
+        return true;
     }
     public void generateDisplayHash(String p0, android.graphics.Rect p1, java.util.concurrent.Executor p2, android.view.displayhash.DisplayHashResultCallback p3) {
         throw new droiduin.NotImplemented("android.view.View#generateDisplayHash(java.lang.String,android.graphics.Rect,java.util.concurrent.Executor,android.view.displayhash.DisplayHashResultCallback)");
@@ -4227,7 +4253,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return null; // content capture is off
     }
     public final int getContentSensitivity() {
-        throw new droiduin.NotImplemented("android.view.View#getContentSensitivity()");
+        return mContentSensitivity;
     }
     protected android.view.ContextMenu.ContextMenuInfo getContextMenuInfo() {
         return null;
@@ -4343,10 +4369,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getHorizontalScrollbarHeight()");
     }
     public android.graphics.drawable.Drawable getHorizontalScrollbarThumbDrawable() {
-        throw new droiduin.NotImplemented("android.view.View#getHorizontalScrollbarThumbDrawable()");
+        return mHorizontalThumb;
     }
     public android.graphics.drawable.Drawable getHorizontalScrollbarTrackDrawable() {
-        throw new droiduin.NotImplemented("android.view.View#getHorizontalScrollbarTrackDrawable()");
+        return mHorizontalTrack;
     }
     public int getImportantForAccessibility() {
         return mAccessibility != null ? mAccessibility.importantForAccessibility
@@ -4478,8 +4504,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     protected int getRightPaddingOffset() {
         throw new droiduin.NotImplemented("android.view.View#getRightPaddingOffset()");
     }
+    /**
+     * Null, the answer for a view without a window surface: windows here have no SurfaceControl
+     * to hand out (AOSP returns the window's ViewRootImpl).
+     */
     public android.view.AttachedSurfaceControl getRootSurfaceControl() {
-        throw new droiduin.NotImplemented("android.view.View#getRootSurfaceControl()");
+        return null;
     }
     public android.view.WindowInsets getRootWindowInsets() {
         if (mAttachInfo == null) {
@@ -4573,10 +4603,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#getVerticalScrollbarPosition()");
     }
     public android.graphics.drawable.Drawable getVerticalScrollbarThumbDrawable() {
-        throw new droiduin.NotImplemented("android.view.View#getVerticalScrollbarThumbDrawable()");
+        return mVerticalThumb;
     }
     public android.graphics.drawable.Drawable getVerticalScrollbarTrackDrawable() {
-        throw new droiduin.NotImplemented("android.view.View#getVerticalScrollbarTrackDrawable()");
+        return mVerticalTrack;
     }
     public int getVerticalScrollbarWidth() {
         throw new droiduin.NotImplemented("android.view.View#getVerticalScrollbarWidth()");
@@ -4651,14 +4681,16 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public boolean isAutoHandwritingEnabled() {
         throw new droiduin.NotImplemented("android.view.View#isAutoHandwritingEnabled()");
     }
+    /** As AOSP without its sensitive-autofill-hint check for AUTO (screen sharing hides nothing here). */
     public final boolean isContentSensitive() {
-        throw new droiduin.NotImplemented("android.view.View#isContentSensitive()");
+        return mContentSensitivity == CONTENT_SENSITIVITY_SENSITIVE;
     }
     public boolean isCredential() {
         throw new droiduin.NotImplemented("android.view.View#isCredential()");
     }
+    /** Invalidated (or laid out again) since it last drew. */
     public boolean isDirty() {
-        throw new droiduin.NotImplemented("android.view.View#isDirty()");
+        return (mPrivateFlags & PFLAG_INVALIDATED) != 0;
     }
     @Deprecated public boolean isDrawingCacheEnabled() {
         return mDrawingCacheEnabled;
@@ -5205,8 +5237,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
     public void setContentCaptureSession(android.view.contentcapture.ContentCaptureSession p0) {
     }
-    public final void setContentSensitivity(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setContentSensitivity(int)");
+    public final void setContentSensitivity(int mode) {
+        mContentSensitivity = mode;
     }
     public void setDefaultFocusHighlightEnabled(boolean p0) {
         mDefaultFocusHighlight = p0;
@@ -5328,11 +5360,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setHorizontalScrollBarEnabled(boolean p0) {
         mHorizontalScrollBar = p0;
     }
-    public void setHorizontalScrollbarThumbDrawable(android.graphics.drawable.Drawable p0) {
-        throw new droiduin.NotImplemented("android.view.View#setHorizontalScrollbarThumbDrawable(android.graphics.drawable.Drawable)");
+    public void setHorizontalScrollbarThumbDrawable(android.graphics.drawable.Drawable drawable) {
+        mHorizontalThumb = drawable;
     }
-    public void setHorizontalScrollbarTrackDrawable(android.graphics.drawable.Drawable p0) {
-        throw new droiduin.NotImplemented("android.view.View#setHorizontalScrollbarTrackDrawable(android.graphics.drawable.Drawable)");
+    public void setHorizontalScrollbarTrackDrawable(android.graphics.drawable.Drawable drawable) {
+        mHorizontalTrack = drawable;
     }
     public void setImportantForAccessibility(int p0) {
         accessibility().importantForAccessibility = p0;
@@ -5678,11 +5710,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
     public void setVerticalScrollbarPosition(int p0) {
     }
-    public void setVerticalScrollbarThumbDrawable(android.graphics.drawable.Drawable p0) {
-        throw new droiduin.NotImplemented("android.view.View#setVerticalScrollbarThumbDrawable(android.graphics.drawable.Drawable)");
+    public void setVerticalScrollbarThumbDrawable(android.graphics.drawable.Drawable drawable) {
+        mVerticalThumb = drawable;
     }
-    public void setVerticalScrollbarTrackDrawable(android.graphics.drawable.Drawable p0) {
-        throw new droiduin.NotImplemented("android.view.View#setVerticalScrollbarTrackDrawable(android.graphics.drawable.Drawable)");
+    public void setVerticalScrollbarTrackDrawable(android.graphics.drawable.Drawable drawable) {
+        mVerticalTrack = drawable;
     }
     public void setViewTranslationCallback(android.view.translation.ViewTranslationCallback p0) {
         mViewTranslationCallback = p0;

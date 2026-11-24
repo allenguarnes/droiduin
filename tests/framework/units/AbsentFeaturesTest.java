@@ -30,9 +30,9 @@ import java.util.concurrent.Executor;
 /**
  * Platform features a desktop lacks, answered as AOSP does without them: biometrics (no
  * hardware, no screen lock), printing (no print service), DRM (no plug-ins), USB (nothing
- * connected); and the value classes of print, translation, content capture, frame metrics,
- * action modes, USB devices, credential requests, profiling, sync fences and accessibility
- * windows.
+ * connected), performance hints (no HAL); and the value classes of network service
+ * discovery, print, translation, content capture, frame metrics, action modes, USB devices,
+ * credential requests, profiling, sync fences and accessibility windows.
  */
 public class AbsentFeaturesTest {
     static void check(boolean ok, String what) {
@@ -56,6 +56,7 @@ public class AbsentFeaturesTest {
         translation();
         values();
         moreValues();
+        hintsAndNsd();
         System.out.println("ok AbsentFeaturesTest");
     }
 
@@ -294,6 +295,32 @@ public class AbsentFeaturesTest {
         check(w.getId() == -1 && w.getRoot() == null && w.getParent() == null
                 && w.getChildCount() == 0 && bounds.isEmpty() && !w.isActive()
                 && w.getType() == -1, "accessibility window " + w);
+    }
+
+    static void hintsAndNsd() {
+        android.os.PerformanceHintManager hints = android.os.PerformanceHintManager.get();
+        check(hints.createHintSession(new int[] {1}, 16_000_000) == null
+                && hints.getPreferredUpdateRateNanos() == -1, "hint session");
+        check(thrown(() -> hints.createHintSession(new int[0], 1))
+                .equals("IllegalArgumentException"), "hint session without threads");
+
+        android.net.nsd.NsdServiceInfo info = new android.net.nsd.NsdServiceInfo();
+        info.setServiceName("printer");
+        info.setServiceType("_ipp._tcp");
+        info.setPort(631);
+        info.setAttribute("rp", "ipp/print");
+        info.setAttribute("color", (String) null);
+        check(thrown(() -> info.setAttribute("a=b", "x")).equals("IllegalArgumentException"),
+                "attribute key with =");
+        info.setHostAddresses(java.util.List.of(java.net.InetAddress.getLoopbackAddress()));
+        android.net.nsd.NsdServiceInfo back = parcelled(android.net.nsd.NsdServiceInfo.CREATOR,
+                p -> info.writeToParcel(p, 0));
+        check("printer".equals(back.getServiceName()) && back.getPort() == 631
+                && "_ipp._tcp".equals(back.getServiceType())
+                && "ipp/print".equals(new String(back.getAttributes().get("rp")))
+                && back.getAttributes().containsKey("color")
+                && back.getAttributes().get("color") == null
+                && back.getHost().isLoopbackAddress(), "nsd parcel " + back);
     }
 
     interface Writer {

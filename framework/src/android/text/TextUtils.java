@@ -531,8 +531,56 @@ public class TextUtils {
 
         return p1;
     }
-    @Deprecated public static CharSequence getReverse(CharSequence p0, int p1, int p2) {
-        throw new droiduin.NotImplemented("android.text.TextUtils#getReverse(java.lang.CharSequence,int,int)");
+    @Deprecated public static CharSequence getReverse(CharSequence source, int start, int end) {
+        return new Reverser(source, start, end);
+    }
+
+    /** {@code source[start, end)} backwards, each char replaced by its bidi mirror. */
+    private static class Reverser implements CharSequence, GetChars {
+        private final CharSequence mSource;
+        private final int mStart;
+        private final int mEnd;
+
+        Reverser(CharSequence source, int start, int end) {
+            mSource = source;
+            mStart = start;
+            mEnd = end;
+        }
+
+        public int length() {
+            return mEnd - mStart;
+        }
+
+        public CharSequence subSequence(int start, int end) {
+            char[] buf = new char[end - start];
+            getChars(start, end, buf, 0);
+            return new String(buf);
+        }
+
+        @Override
+        public String toString() {
+            return subSequence(0, length()).toString();
+        }
+
+        @SuppressWarnings("deprecation")
+        public char charAt(int off) {
+            return AndroidCharacter.getMirror(mSource.charAt(mEnd - 1 - off));
+        }
+
+        // As AOSP: mirrors and reverses source[mStart + start, mStart + end) (which matches
+        // charAt only for the whole sequence); mirrors at destoff where AOSP mirrors at 0.
+        @SuppressWarnings("deprecation")
+        public void getChars(int start, int end, char[] dest, int destoff) {
+            TextUtils.getChars(mSource, start + mStart, end + mStart, dest, destoff);
+            AndroidCharacter.mirror(dest, destoff, end - start);
+            int len = end - start;
+            int n = len / 2;
+            for (int i = 0; i < n; i++) {
+                char tmp = dest[destoff + i];
+                dest[destoff + i] = dest[destoff + len - i - 1];
+                dest[destoff + len - i - 1] = tmp;
+            }
+        }
     }
     public static int getTrimmedLength(CharSequence p0) {
         int len = p0.length();

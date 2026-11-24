@@ -26,7 +26,9 @@ import android.widget.TextView;
  * shadow builder as values), display cutouts and rounded corners (none on a window; app-made
  * values), ContentInfo, an ActionProvider's defaults, temporary detach, overscroll clamping,
  * fading edges, visible rects, views by content description, ImageView.setFrame from a
- * subclass and a KeyEvent through a Parcel. One log line each.
+ * subclass, a KeyEvent through a Parcel, and dirty state, the transparent region, content
+ * sensitivity, scroll bar drawables (kept, not drawn) and the root surface control (none).
+ * One log line each.
  */
 final class ViewMembersCheck {
     private static final String TAG = "Views";
@@ -51,6 +53,7 @@ final class ViewMembersCheck {
         detachAndScroll(a);
         imageFrame(a);
         keyParcel();
+        windowSurface(a);
     }
 
     private static void windowId(MainActivity a) {
@@ -404,6 +407,28 @@ final class ViewMembersCheck {
                 + KeyEvent.isGamepadButton(KeyEvent.KEYCODE_A) + " media="
                 + KeyEvent.isMediaSessionKey(KeyEvent.KEYCODE_MEDIA_PLAY) + ","
                 + KeyEvent.isMediaSessionKey(KeyEvent.KEYCODE_VOLUME_UP));
+    }
+
+    private static void windowSurface(MainActivity a) {
+        View w1 = a.findViewById(R.id.w1);
+        w1.invalidate();
+        boolean dirty = w1.isDirty();
+        int[] at = new int[2];
+        w1.getLocationInWindow(at);
+        android.graphics.Region region = new android.graphics.Region(0, 0, 10000, 10000);
+        w1.gatherTransparentRegion(region);
+        boolean covered = !region.contains(at[0] + w1.getWidth() / 2, at[1] + w1.getHeight() / 2)
+                && region.contains(at[0] + w1.getWidth() + 1, at[1] + w1.getHeight() / 2);
+        boolean auto = w1.isContentSensitive();
+        w1.setContentSensitivity(View.CONTENT_SENSITIVITY_SENSITIVE);
+        android.graphics.drawable.ColorDrawable thumb =
+                new android.graphics.drawable.ColorDrawable(Color.RED);
+        w1.setVerticalScrollbarThumbDrawable(thumb);
+        Log.d(TAG, "windowSurface dirty=" + dirty + " covered=" + covered + " sensitive=" + auto
+                + "," + w1.isContentSensitive() + "," + w1.getContentSensitivity()
+                + " thumb=" + (w1.getVerticalScrollbarThumbDrawable() == thumb)
+                + " root=" + w1.getRootSurfaceControl());
+        w1.setContentSensitivity(View.CONTENT_SENSITIVITY_AUTO);
     }
 
     /** Overscrolls by {@code dy} from 90 of a 0..100 range with 20 px of overscroll. */

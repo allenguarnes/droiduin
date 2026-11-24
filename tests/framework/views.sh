@@ -196,6 +196,7 @@ D/Views: actionProvider view=true subMenu=false default=false changes=false item
 D/Views: detachAndScroll detach=start:true finish:false now=false overScroll=true,0,120,01 fading=true,false found=1 visibleRect=true,true,Point(20, 20) overlapping=false,true handwriting=true,true cache=true
 D/Views: imageFrame changed=true,false size=40x30 drawable=Rect(0, 0 - 40, 30)
 D/Views: keyParcel 5,9,0,96,2,1,3,40,8,1025 gamepad=true,false media=true,false
+D/Views: windowSurface dirty=true covered=true sensitive=false,true,1 thumb=true root=null
 D/Views: hover enter=true moved=false back=true leave=false
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true
