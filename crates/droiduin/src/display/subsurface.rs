@@ -842,9 +842,10 @@ impl Display {
             r.set_desync();
             r
         });
+        let (ox, oy) = self.state.content_offset_logical(parent);
         role.set_position(
-            px_to_logical_signed(cx, scale),
-            px_to_logical_signed(cy, scale),
+            ox + px_to_logical_signed(cx, scale),
+            oy + px_to_logical_signed(cy, scale),
         );
         let z = if place.above { 1 } else { 2 };
         if sub.z.swap(z, Ordering::AcqRel) != z {

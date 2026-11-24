@@ -40,7 +40,12 @@ import android.widget.TextView;
  * {@link #driveIme}). With {@code interactive.cursor}, rows of views with pointer icons fill
  * the top of the window ({@link #showPointerIcons}). With {@code interactive.busy}, the first
  * click blocks the main thread for 10 s and later clicks log the hover moves the window saw
- * since the previous one (tag {@code Busy}, see {@link #watchHovers}).
+ * since the previous one (tag {@code Busy}, see {@link #watchHovers}). With
+ * {@code interactive.window}, each layout logs the size the app sees and each touch down its
+ * position (tag {@code Size}), and the R key toggles the requested orientation between
+ * portrait and landscape. Where no input can be sent (a floating compositor), the value
+ * {@code turn} requests portrait a second after the Activity starts and finishes a second
+ * after that, and {@code exit} only finishes a second after it starts.
  */
 public class MainActivity extends Activity {
     private TextView status;
@@ -93,6 +98,63 @@ public class MainActivity extends Activity {
         if (System.getProperty("interactive.busy") != null) {
             watchHovers();
         }
+        if (System.getProperty("interactive.window") != null) {
+            logSize();
+        }
+    }
+
+    /** Logs the display size the app sees whenever its content is laid out at a new size. */
+    private void logSize() {
+        final String mode = System.getProperty("interactive.window");
+        final android.os.Handler handler = new android.os.Handler();
+        final Runnable finish = new Runnable() {
+            @Override
+            public void run() {
+                finish();
+            }
+        };
+        if ("turn".equals(mode)) {
+            handler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    Log.d("Size", "request orientation "
+                            + android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                    setRequestedOrientation(
+                            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                    handler.postDelayed(finish, 1000);
+                }
+            }, 1000);
+        } else if ("exit".equals(mode)) {
+            handler.postDelayed(finish, 1000);
+        }
+        getWindow().getDecorView().addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            private String last;
+
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot,
+                    int or, int ob) {
+                android.content.res.Configuration c = getResources().getConfiguration();
+                android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+                String size = c.screenWidthDp + "x" + c.screenHeightDp + " dp, "
+                        + m.widthPixels + "x" + m.heightPixels + " px, view " + (r - l) + "x"
+                        + (b - t) + ", " + (c.orientation
+                        == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                        ? "landscape" : "portrait");
+                if (!size.equals(last)) {
+                    last = size;
+                    Log.d("Size", size);
+                }
+            }
+        });
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent e) {
+        if (System.getProperty("interactive.window") != null
+                && e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+            Log.d("Size", "touch " + Math.round(e.getX()) + "," + Math.round(e.getY()));
+        }
+        return super.dispatchTouchEvent(e);
     }
 
     /**
@@ -496,6 +558,15 @@ public class MainActivity extends Activity {
         if (System.getProperty("interactive.awake") != null && event.getRepeatCount() == 0
                 && keyCode >= KeyEvent.KEYCODE_1 && keyCode <= KeyEvent.KEYCODE_7) {
             awakeStep(keyCode - KeyEvent.KEYCODE_0);
+            return true;
+        }
+        if (System.getProperty("interactive.window") != null && keyCode == KeyEvent.KEYCODE_R) {
+            int next = getRequestedOrientation()
+                    == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+            Log.d("Size", "request orientation " + next);
+            setRequestedOrientation(next);
             return true;
         }
         Log.d("Input", "key " + KeyEvent.keyCodeToString(keyCode) + " repeat="

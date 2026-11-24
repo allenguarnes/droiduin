@@ -46,6 +46,11 @@
 //! and draw none themselves when the compositor refuses. Focus requests go through
 //! xdg-activation (`activation`); output modes for Android's `Display` come from `output`.
 //! The pointer's cursor (shapes, theme, bitmap icons) is in `cursor`.
+//!
+//! Window size: a toplevel opens at the size its app's size mode, remembered size or the
+//! default preset give, and keeps the shape the app's mode or its shown activity asks for
+//! (`sizing`, set with [`Display::set_shape`]): answered configures while floating, and
+//! letterboxed content (`letterbox`) when the compositor forces a size.
 
 mod activation;
 mod clipboard;
@@ -54,10 +59,12 @@ pub mod demo;
 mod event;
 mod idle;
 mod input;
+mod letterbox;
 mod metrics;
 mod output;
 mod reader;
 mod render;
+mod sizing;
 mod subsurface;
 mod text_input;
 mod window;
@@ -122,6 +129,7 @@ pub use event::{Event, PointerKind, TouchKind, WindowId};
 pub use metrics::WindowSize;
 use metrics::{SCALE_DENOM, dp_to_logical, initial_scale_120, user_factor};
 use render::{Renderer, Target};
+pub use sizing::{Policy, Shape};
 pub use subsurface::{SubPlacement, Subsurface};
 pub use text_input::Editor;
 pub use window::Placement;
@@ -179,6 +187,13 @@ struct State {
     activation: Option<ActivationState>,
     /// `XDG_ACTIVATION_TOKEN` from the launcher, for the first toplevel once it is mapped.
     startup_token: Option<String>,
+    /// Windows whose letterbox moved around content of the same size: their last frame is
+    /// drawn again ([`Display::redraw_moved`]).
+    moved: Vec<WindowId>,
+    /// Pointer buttons held (an implicit grab: input follows the press off the content).
+    pointer_buttons: u32,
+    /// The pointer is on letterbox bars: the window was told it left.
+    pointer_out: bool,
 }
 
 struct Win {
@@ -208,7 +223,18 @@ struct Win {
     opaque: bool,
     /// It has transparent holes a subsurface below shows through: no opaque region.
     holes: bool,
+    /// A toplevel's size mode and defaults, and the lock they give its shown activity.
+    policy: sizing::Policy,
+    lock: sizing::Lock,
+    /// The last configure (its `forced` resolved), and whether the compositor takes answers.
+    proposal: Option<sizing::Proposal>,
+    negotiation: sizing::Negotiation,
+    /// Where the content sits while letterboxed; `size` is then the content's.
+    letterbox: Option<letterbox::Letterbox>,
 }
+
+/// Smallest window side in dp.
+const MIN_DP: u32 = settings::window::MIN_DP;
 
 /// User data for protocol objects whose events carry nothing we use.
 struct NoEvents;
@@ -299,6 +325,9 @@ impl Display {
             startup_token: std::env::var("XDG_ACTIVATION_TOKEN")
                 .ok()
                 .filter(|t| !t.is_empty()),
+            moved: Vec::new(),
+            pointer_buttons: 0,
+            pointer_out: false,
         };
         let wake = Arc::new(reader::eventfd()?);
         let renderer = Renderer::spawn(&conn, state.shm.wl_shm(), &qh, gpu_buffers);
@@ -315,25 +344,31 @@ impl Display {
         })
     }
 
-    /// Opens a toplevel of `size_dp`, at least `min_dp`, maximized if `maximized`. It becomes
-    /// drawable after its first [`Event::Configure`].
+    /// Opens a toplevel sized by `policy`: its app's locked size, else `remembered` (dp, when
+    /// the defaults remember sizes) or the default preset. `maximized`: it was maximized when
+    /// `remembered`. It becomes drawable after its first [`Event::Configure`].
     pub fn create_window(
         &mut self,
         title: &str,
         app_id: &str,
-        size_dp: (u32, u32),
-        min_dp: (u32, u32),
+        policy: Policy,
+        remembered: Option<(u32, u32)>,
         maximized: bool,
     ) -> io::Result<WindowId> {
         let factor = self.state.factor;
+        let lock = sizing::resolve(policy, None);
+        let size_dp = sizing::initial_dp(lock, policy.defaults, remembered);
+        let maximized = maximized
+            && policy.defaults.remember
+            && remembered.is_some()
+            && !matches!(lock, sizing::Lock::Size(..));
         let logical = (
             dp_to_logical(size_dp.0, factor),
             dp_to_logical(size_dp.1, factor),
         );
-        let min = (
-            dp_to_logical(min_dp.0, factor),
-            dp_to_logical(min_dp.1, factor),
-        );
+        let hints = sizing::Logical::of(lock, |dp| dp_to_logical(dp, factor))
+            .hints(dp_to_logical(MIN_DP, factor));
+        let min = hints.0;
         let qh = self.queue.handle();
         let (surface, fractional_scale, viewport) = self.state.new_surface(&qh);
         let window = self
@@ -342,7 +377,7 @@ impl Display {
             .create_window(surface, WindowDecorations::RequestServer, &qh);
         window.set_title(title);
         window.set_app_id(app_id);
-        window.set_min_size(Some(min));
+        set_hints(&window, hints);
         if maximized {
             window.set_maximized();
         }
@@ -356,6 +391,10 @@ impl Display {
             logical,
             SCALE_DENOM,
         );
+        if let Some(w) = self.state.win_mut(id) {
+            w.policy = policy;
+            w.lock = lock;
+        }
         eprintln!(
             "I/droiduin: window {id}: toplevel app_id={app_id} title=\"{title}\" size={}x{} \
              min={}x{} logical{}",
@@ -365,7 +404,50 @@ impl Display {
             min.1,
             if maximized { " maximized" } else { "" }
         );
+        eprintln!(
+            "I/droiduin: window {id}: size mode {}, lock {lock:?}",
+            policy.mode.key()
+        );
         Ok(id)
+    }
+
+    /// Locks toplevel `id` to the shape its app's mode gives an activity of `shape` (the
+    /// activity being shown, or its new requested orientation). A floating window takes the
+    /// new shape at once; a forced one letterboxes. Returns the window's new size when it
+    /// changed: as an [`Event::Configure`] too if `notify`, else only returned.
+    pub fn set_shape(&mut self, id: WindowId, shape: Shape, notify: bool) -> Option<WindowSize> {
+        let s = &mut self.state;
+        let factor = s.factor;
+        let min = dp_to_logical(MIN_DP, factor);
+        let w = s.win_mut(id)?;
+        let window::Shell::Toplevel(window) = &w.shell else {
+            return None;
+        };
+        let lock = sizing::resolve(w.policy, Some(shape));
+        if lock == w.lock {
+            return None;
+        }
+        w.lock = lock;
+        let logical = sizing::Logical::of(lock, |dp| dp_to_logical(dp, factor));
+        set_hints(window, logical.hints(min));
+        eprintln!("I/droiduin: window {id}: lock {lock:?} ({shape:?})");
+        if !w.configured {
+            return None;
+        }
+        let size = w.size;
+        let current = (size.width_logical, size.height_logical);
+        let fit = match w.proposal {
+            Some(p) if p.forced => sizing::fit(logical, p, current, min),
+            _ => sizing::Fit::Window(logical.relock(current, min).unwrap_or(current)),
+        };
+        s.answer(id, fit);
+        let content = fit.content();
+        if content == current {
+            self.redraw_moved();
+            return None;
+        }
+        s.resize_to(id, content, size.scale_120, notify);
+        s.win(id).map(|w| w.size)
     }
 
     /// Sets an Activity toplevel's title; dialogs and popups have none.
@@ -412,6 +494,11 @@ impl Display {
             pos: (0, 0),
             opaque: false,
             holes: false,
+            policy: sizing::Policy::default(),
+            lock: sizing::Lock::Free,
+            proposal: None,
+            negotiation: sizing::Negotiation::default(),
+            letterbox: None,
         }));
         id
     }
@@ -476,7 +563,10 @@ impl Display {
         damage: &[[i32; 4]],
     ) -> io::Result<()> {
         match self.state.win(window) {
-            Some(w) if w.configured => self.renderer.submit(window, picture, w.size, damage),
+            Some(w) if w.configured => {
+                let (size, bars) = self.state.frame_target(window).expect("window exists");
+                self.renderer.submit(window, picture, size, bars, damage)
+            }
             _ => Err(io::Error::other("window not configured")),
         }
     }
@@ -489,6 +579,7 @@ impl Display {
         self.queue
             .dispatch_pending(&mut self.state)
             .map_err(io_err)?;
+        self.redraw_moved();
         lost.map_or(Ok(()), |e| Err(io_err(e)))
     }
 
@@ -562,7 +653,8 @@ impl Display {
             return Err(io::Error::other("present for a different window"));
         }
         let picture = picture.ok_or_else(|| io::Error::other("empty recording"))?;
-        self.renderer.submit(window, picture, size, damage)
+        let (size, bars) = self.state.frame_target(window).unwrap_or((size, None));
+        self.renderer.submit(window, picture, size, bars, damage)
     }
 }
 
@@ -631,7 +723,10 @@ impl State {
         match Region::new(&self.compositor) {
             Ok(region) if w.opaque && !w.holes => {
                 let s = w.size;
-                region.add(0, 0, s.width_logical as i32, s.height_logical as i32);
+                let (width, height) = w
+                    .letterbox
+                    .map_or((s.width_logical, s.height_logical), |l| l.outer);
+                region.add(0, 0, width as i32, height as i32);
                 surface.set_opaque_region(Some(region.wl_region()));
             }
             _ => surface.set_opaque_region(None),
@@ -640,17 +735,24 @@ impl State {
 
     /// Recomputes the window's size after a configure or scale change.
     fn resize(&mut self, id: WindowId, logical: (u32, u32), scale_120: u32) {
+        self.resize_to(id, logical, scale_120, true);
+    }
+
+    /// As [`Self::resize`]; the framework hears of it only if `notify`.
+    fn resize_to(&mut self, id: WindowId, logical: (u32, u32), scale_120: u32, notify: bool) {
         let factor = self.factor;
         let Some(w) = self.win_mut(id) else {
             return;
         };
         let size = WindowSize::new(logical.0, logical.1, scale_120, factor);
+        // Letterboxed windows set theirs in `answer`.
         let region_changed = w.opaque
             && !w.holes
+            && w.letterbox.is_none()
             && (size.width_logical, size.height_logical)
                 != (w.size.width_logical, w.size.height_logical);
         w.size = size;
-        if w.configured {
+        if w.configured && notify {
             let event = Event::Configure {
                 window: id,
                 size: w.size,
@@ -693,6 +795,9 @@ impl CompositorHandler for State {
 
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &WlSurface, time: u32) {
         if let Some(window) = self.window_of(surface) {
+            if let Some(w) = self.win_mut(window) {
+                w.negotiation.frame();
+            }
             self.activate_at_startup(window);
             self.events.push_back(Event::Frame {
                 window,
@@ -762,14 +867,39 @@ impl WindowHandler for State {
                     .map(|i| i.scale_factor),
             )
         });
+        let factor = self.factor;
         let Some(w) = self.win_mut(id) else {
             return;
         };
         let s = w.size;
-        let logical = (
-            configure.new_size.0.map_or(s.width_logical, |v| v.get()),
-            configure.new_size.1.map_or(s.height_logical, |v| v.get()),
-        );
+        let current = (s.width_logical, s.height_logical);
+        let size = match configure.new_size {
+            (None, None) => None,
+            (width, height) => Some((
+                width.map_or(current.0, |v| v.get()),
+                height.map_or(current.1, |v| v.get()),
+            )),
+        };
+        // Any tiled edge holds the size (`is_tiled` needs all four).
+        let held = configure.is_maximized()
+            || configure.is_fullscreen()
+            || configure.is_tiled_left()
+            || configure.is_tiled_right()
+            || configure.is_tiled_top()
+            || configure.is_tiled_bottom();
+        let resizing = configure.is_resizing();
+        let insists = !held && w.negotiation.forced(size, resizing);
+        let proposal = sizing::Proposal {
+            size,
+            forced: held || insists,
+            resizing,
+        };
+        if insists && w.proposal.is_some_and(|p| !p.forced) {
+            eprintln!("I/droiduin: window {id}: the compositor keeps its size; letterboxing");
+        }
+        w.proposal = Some(proposal);
+        let lock = sizing::Logical::of(w.lock, |dp| dp_to_logical(dp, factor));
+        let fit = sizing::fit(lock, proposal, current, dp_to_logical(MIN_DP, factor));
         if !w.configured {
             let mode = match configure.decoration_mode {
                 DecorationMode::Server => "server",
@@ -780,8 +910,9 @@ impl WindowHandler for State {
         w.configured = true;
         w.activated = configure.is_activated();
         w.maximized = configure.is_maximized();
-        w.floating = !(w.maximized || configure.is_fullscreen() || configure.is_tiled());
-        self.resize(id, logical, guess.unwrap_or(s.scale_120));
+        w.floating = !proposal.forced;
+        self.answer(id, fit);
+        self.resize(id, fit.content(), guess.unwrap_or(s.scale_120));
     }
 }
 
@@ -819,3 +950,9 @@ impl ProvidesRegistryState for State {
 
 delegate_registry!(State);
 delegate_dispatch2!(State);
+
+/// Sets a toplevel's min and max size (logical; a max of 0 is none).
+fn set_hints(window: &Window, (min, max): ((u32, u32), (u32, u32))) {
+    window.set_min_size(Some(min));
+    window.set_max_size((max != (0, 0)).then_some(max));
+}

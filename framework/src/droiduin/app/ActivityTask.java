@@ -221,6 +221,18 @@ public final class ActivityTask {
         task.start(caller, intents, requestCode);
     }
 
+    /**
+     * {@code Activity.setRequestedOrientation}: when {@code activity} is the one the window
+     * shows, the window may turn to the new orientation (its size mode decides).
+     */
+    public static void orientationRequested(Activity activity) {
+        ActivityTask task = sCurrent;
+        Launcher top = task != null ? task.top() : null;
+        if (top != null && top.activity() == activity) {
+            top.applyShape(false);
+        }
+    }
+
     /** Whether an Activity of the task is resumed (the app is in the foreground). */
     public static boolean hasResumed() {
         ActivityTask task = sCurrent;

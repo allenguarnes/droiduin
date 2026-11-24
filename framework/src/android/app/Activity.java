@@ -1090,9 +1090,16 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     /** No-op: the desktop takes no recents screenshots of the window. */
     public void setRecentsScreenshotEnabled(boolean p0) {
     }
-    /** Stored only: a desktop window does not rotate. */
+    /**
+     * Stored, and the window the Activity is shown in may turn to it: a window whose shape is
+     * locked (by the app's size mode in the Hub, or its manifest) takes the new orientation.
+     */
     public void setRequestedOrientation(int p0) {
+        if (mRequestedOrientation != null && mRequestedOrientation == p0) {
+            return;
+        }
         mRequestedOrientation = p0;
+        droiduin.app.ActivityTask.orientationRequested(this);
     }
     public final void setResult(int resultCode) {
         setResult(resultCode, null);

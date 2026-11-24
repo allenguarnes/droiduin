@@ -1,0 +1,202 @@
+#!/bin/sh
+# Window size modes and letterboxing, live in a headless cage (tools/wl-inject, 420x900,
+# density 1). Cage forces every toplevel to its output's size, as a maximized or tiled
+# window is held: a window whose shape is locked can't take its own size there, so its
+# content is letterboxed. The interactive test APK (-Dinteractive.window) logs the size it
+# sees and where touches land, and the R key toggles its requested orientation.
+#
+# 1. Locked ratio 16:9 (the app's mode in permissions.toml, as the Hub writes it): the
+#    content is 420x236 at y=332 with bars above and below; the app sees 420x236 dp,
+#    landscape. A click on a bar reaches nothing, one on the content lands at content
+#    coordinates. Requesting portrait turns the lock to 9:16: 420x747 at y=76.
+# 2. Auto (the default): a resizable activity fills the window; requesting landscape locks
+#    it to the default preset's shape turned (900:420 -> 420x196 at y=352); portrait again
+#    is the preset's own shape, which fits 420x900, so no bars.
+# 3. Locked size 300x400: centered at its size (60,250).
+# 4. When weston is installed, on its headless desktop shell (floating windows, 1600x1000,
+#    its own socket): the 16:9 window takes its own ratio-correct size (900x506, the phone
+#    preset's long side) with no bars, and turns to 506x900 when the app asks for portrait
+#    (-Dinteractive.window=turn: no input reaches weston here); remembered as maximized, it
+#    opens maximized and letterboxes there (1600x900 in the maximized size).
+# The other floating answers (interactive resize, compositors that ignore the answer) are
+# unit tests in crates/droiduin/src/display/sizing.rs.
+set -eu
+cd "$(dirname "$0")/../.."
+# Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
+case ${XDG_DATA_HOME:-} in "$PWD"/target/*) ;; *) export XDG_DATA_HOME="$PWD/target/framework-tests/xdg" ;; esac
+# Settings from the store only, never from the desktop running the test.
+export DROIDUIN_HOST=none
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+sh tests/apks/interactive/build.sh > /dev/null
+cargo build -q -p droiduin -p wl-inject
+
+root=target/framework-tests/windows
+rm -rf "$root" && mkdir -p "$root/prefix/data/system"
+# Bars (light mode) and the app's background.
+bar='#c8c8c8'
+app='#edecf3'
+
+# run NAME MODE: runs the interactive APK with window mode MODE (none: the default) and the
+# steps in $root/NAME.steps.
+run() {
+    perms=$root/prefix/data/system/permissions.toml
+    if [ "$2" = none ]; then
+        rm -f "$perms"
+    else
+        printf '[app."com.example.interactive"]\nwindow = "%s"\n' "$2" > "$perms"
+    fi
+    log=$root/$1.log
+    target/debug/wl-inject --size 420x900 --log "$log" --script "$root/$1.steps" -- \
+        env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+        -J-Ddroiduin.density=1 -J-Dinteractive.window=1 \
+        tests/apks/interactive/build/interactive.apk || {
+        echo "FAIL: $1: wl-inject failed; app log:" >&2
+        grep -v '\[INFO\]' "$log" >&2 || true
+        exit 1
+    }
+    if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
+        echo "FAIL: $1: framework gaps or uncaught exceptions:" >&2
+        grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log" >&2
+        exit 1
+    fi
+}
+
+# lines NAME: the app's size lines and the display's sizing lines.
+lines() {
+    grep "^D/Size: \|^I/droiduin: window 0: \(letterbox\|lock\|size mode\)" "$root/$1.log" |
+        sed 's/^[DI]\/[a-z]*: //I'
+}
+
+expect() {
+    got=$(lines "$1")
+    if [ "$got" != "$2" ]; then
+        printf 'FAIL: %s:\n--- want\n%s\n--- got\n%s\n' "$1" "$2" "$got" >&2
+        exit 1
+    fi
+}
+
+cat > "$root/ratio.steps" << EOF
+wait-log "^D/Size: 420x236 dp" 30000
+wait 300
+screenshot $root/ratio.png
+expect-pixel 10 10 $bar 4
+expect-pixel 10 330 $bar 4
+expect-pixel 10 334 $app 8
+expect-pixel 10 566 $app 8
+expect-pixel 10 570 $bar 4
+expect-pixel 410 890 $bar 4
+click 20 20
+click 400 880
+click 210 450
+wait-log "^D/Size: touch"
+key r
+wait-log "^D/Size: 420x747 dp"
+wait 300
+screenshot $root/ratio-portrait.png
+expect-pixel 10 74 $bar 4
+expect-pixel 10 78 $app 8
+expect-pixel 10 822 $app 8
+expect-pixel 10 826 $bar 4
+click 210 40
+click 210 100
+wait-log "^D/Size: touch 210,24"
+key Escape
+wait-exit 30000
+EOF
+run ratio ratio:16:9
+expect ratio 'window 0: size mode ratio:16:9, lock Ratio(Ratio { w: 16, h: 9 })
+window 0: letterbox 420x236 at 0,332 in 420x900 logical
+420x236 dp, 420x236 px, view 420x236, landscape
+touch 210,118
+request orientation 1
+window 0: lock Ratio(Ratio { w: 9, h: 16 }) (Shape { orientation: 1, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
+window 0: letterbox 420x747 at 0,76 in 420x900 logical
+420x747 dp, 420x747 px, view 420x747, portrait
+touch 210,24'
+
+cat > "$root/auto.steps" << EOF
+wait-log "^D/Size: 420x900 dp" 30000
+key r
+wait-log "^D/Size: request orientation 1"
+key r
+wait-log "^D/Size: 420x196 dp"
+wait 300
+screenshot $root/auto-landscape.png
+expect-pixel 10 350 $bar 4
+expect-pixel 10 354 $app 8
+key r
+wait-log "^I/droiduin: window 0: letterbox off"
+wait 500
+expect-pixel 10 10 $app 8
+key Escape
+wait-exit 30000
+EOF
+run auto none
+expect auto 'window 0: size mode auto, lock Free
+420x900 dp, 420x900 px, view 420x900, portrait
+request orientation 1
+window 0: lock Ratio(Ratio { w: 420, h: 900 }) (Shape { orientation: 1, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
+request orientation 0
+window 0: lock Ratio(Ratio { w: 900, h: 420 }) (Shape { orientation: 0, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
+window 0: letterbox 420x196 at 0,352 in 420x900 logical
+420x196 dp, 420x196 px, view 420x196, landscape
+request orientation 1
+window 0: lock Ratio(Ratio { w: 420, h: 900 }) (Shape { orientation: 1, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
+window 0: letterbox off
+420x900 dp, 420x900 px, view 420x900, portrait'
+
+cat > "$root/size.steps" << EOF
+wait-log "^D/Size: 300x400 dp" 30000
+wait 300
+screenshot $root/size.png
+expect-pixel 58 300 $bar 4
+expect-pixel 62 300 $app 8
+expect-pixel 200 248 $bar 4
+expect-pixel 200 252 $app 8
+key Escape
+wait-exit 30000
+EOF
+run size size:300x400
+expect size 'window 0: size mode size:300x400, lock Size(300, 400)
+window 0: letterbox 300x400 at 60,250 in 420x900 logical
+300x400 dp, 300x400 px, view 300x400, portrait'
+
+# wrun NAME VALUE: runs the interactive APK (16:9) under weston with
+# -Dinteractive.window=VALUE; the app finishes by itself, and weston ends with it.
+wrun() {
+    log=$root/$1.log
+    timeout 120 env -u WAYLAND_DISPLAY -u DISPLAY weston -B headless --renderer=pixman \
+        --no-config -S "droiduin-test-windows-$$" --width=1600 --height=1000 -- \
+        env WAYLAND_DISPLAY="droiduin-test-windows-$$" DROIDUIN_ROOT="$root/prefix" \
+        target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+        -J-Dinteractive.window="$2" tests/apks/interactive/build/interactive.apk > "$log" 2>&1 || {
+        echo "FAIL: $1: weston run failed; log:" >&2
+        cat "$log" >&2
+        exit 1
+    }
+}
+floating=skipped
+if command -v weston > /dev/null; then
+    printf '[app."com.example.interactive"]\nwindow = "ratio:16:9"\n' \
+        > "$root/prefix/data/system/permissions.toml"
+    sizes=$root/prefix/data/data/com.example.interactive/.droiduin_window
+    rm -f "$sizes"
+    wrun floating turn
+    expect floating 'window 0: size mode ratio:16:9, lock Ratio(Ratio { w: 16, h: 9 })
+900x506 dp, 900x506 px, view 900x506, landscape
+request orientation 1
+window 0: lock Ratio(Ratio { w: 9, h: 16 }) (Shape { orientation: 1, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
+506x900 dp, 506x900 px, view 506x900, portrait'
+    echo "900 506 1" > "$sizes"
+    wrun maximized exit
+    grep -q '^I/droiduin: window 0: letterbox 1600x900 at 0,[0-9]* in 1600x[0-9]* logical$' \
+        "$root/maximized.log" && grep -q '^D/Size: 1600x900 dp' "$root/maximized.log" || {
+        echo "FAIL: maximized: not letterboxed to 1600x900:" >&2
+        grep '^I/droiduin: window\|^D/Size' "$root/maximized.log" >&2
+        exit 1
+    }
+    floating=weston
+fi
+
+echo "ok: windows (locked ratio and size letterboxed in a forced size, bars take no input, the app sees its content size; Auto locks a requested orientation; rotation turns the lock; floating: $floating)"

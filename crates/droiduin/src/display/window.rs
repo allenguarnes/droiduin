@@ -135,9 +135,10 @@ impl Display {
         let (surface, fractional_scale, viewport) = s.new_surface(&qh);
         let role = sub.get_subsurface(&surface, parent_surface, &qh, NoEvents);
         role.set_desync();
+        let (ox, oy) = s.content_offset_logical(parent);
         role.set_position(
-            px_to_logical_signed(x, scale_120),
-            px_to_logical_signed(y, scale_120),
+            ox + px_to_logical_signed(x, scale_120),
+            oy + px_to_logical_signed(y, scale_120),
         );
         let logical = (
             px_to_logical(width, scale_120),
@@ -248,6 +249,11 @@ impl Display {
         (x, y): (i32, i32),
         (width, height): (u32, u32),
     ) -> io::Result<()> {
+        let (ox, oy) = self
+            .state
+            .win(id)
+            .and_then(|w| w.parent)
+            .map_or((0, 0), |p| self.state.content_offset_logical(p));
         let Some(w) = self.state.win_mut(id) else {
             return Err(io::Error::other("no such window"));
         };
@@ -256,8 +262,8 @@ impl Display {
         };
         let scale_120 = w.size.scale_120;
         role.set_position(
-            px_to_logical_signed(x, scale_120),
-            px_to_logical_signed(y, scale_120),
+            ox + px_to_logical_signed(x, scale_120),
+            oy + px_to_logical_signed(y, scale_120),
         );
         w.pos = (x, y);
         let logical = (
@@ -308,13 +314,17 @@ impl Display {
 
 impl State {
     /// The `xdg_surface` a popup of `id` attaches to: `id`'s own, or for a dialog that of the
-    /// nearest toplevel or popup below it, with `id`'s position in it (px).
+    /// nearest toplevel or popup below it, with `id`'s position in its window geometry (px).
     fn xdg_parent(&self, mut id: WindowId) -> Option<(XdgSurfaceProxy, (i32, i32))> {
         let mut shift = (0, 0);
         loop {
             let w = self.win(id)?;
             match &w.shell {
-                Shell::Toplevel(window) => return Some((window.xdg_surface().clone(), shift)),
+                Shell::Toplevel(window) => {
+                    // The content of a letterboxed window is offset in its surface.
+                    let (x, y) = self.content_offset_px(id);
+                    return Some((window.xdg_surface().clone(), (shift.0 + x, shift.1 + y)));
+                }
                 Shell::Popup(p) => return Some((p.xdg_surface().clone(), shift)),
                 Shell::Dialog { .. } => {
                     shift = (shift.0 + w.pos.0, shift.1 + w.pos.1);
@@ -326,7 +336,7 @@ impl State {
 
     /// The window whose surface has the seat's focus while `id` is shown: `id` itself, or for
     /// a dialog the window it is a subsurface of (through nested dialogs), with `id`'s position
-    /// in that window (px).
+    /// in that window's surface (px; with a letterboxed window's content offset).
     pub(super) fn surface_root(&self, mut id: WindowId) -> Option<(WindowId, (i32, i32))> {
         let mut shift = (0, 0);
         loop {
@@ -336,7 +346,10 @@ impl State {
                     shift = (shift.0 + w.pos.0, shift.1 + w.pos.1);
                     id = parent;
                 }
-                _ => return Some((id, shift)),
+                _ => {
+                    let (x, y) = self.content_offset_px(id);
+                    return Some((id, (shift.0 + x, shift.1 + y)));
+                }
             }
         }
     }

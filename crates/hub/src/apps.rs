@@ -95,6 +95,8 @@ pub struct AppsPage {
     search: Entity<InputState>,
     output: Option<Output>,
     runs: Runs,
+    /// The open app's Window section.
+    window_size: Entity<crate::windows::AppWindow>,
 }
 
 impl AppsPage {
@@ -140,6 +142,7 @@ impl AppsPage {
             }
         })
         .detach();
+        let window_size = cx.new(|cx| crate::windows::AppWindow::new(prefs.clone(), window, cx));
         let mut runs = Runs::new(prefix.clone());
         runs.refresh(packages.iter().map(|p| p.name.as_str()));
         AppsPage {
@@ -152,6 +155,7 @@ impl AppsPage {
             prefix,
             search,
             output: None,
+            window_size,
         }
     }
 
@@ -634,6 +638,7 @@ impl AppsPage {
                 &self.languages,
                 cx,
             ))
+            .child(self.window_size.clone())
         })
         .children(crate::links::app_links(&p.name, &self.packages, cx))
         .children(documents::given(&self.prefs, &p.name, cx))
@@ -818,7 +823,7 @@ fn matches(p: &Package, query: &str) -> bool {
 }
 
 impl Render for AppsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self
             .selected
             .as_ref()
@@ -826,6 +831,8 @@ impl Render for AppsPage {
             .cloned();
         match selected {
             Some(p) => {
+                self.window_size
+                    .update(cx, |w, cx| w.show(&p.name, window, cx));
                 let kind = self.kind(&p);
                 self.app_page(&p, kind, cx)
             }

@@ -243,6 +243,8 @@ public final class Launcher {
             }
             return;
         }
+        // Back on top (the one above finished): the window takes this Activity's shape again.
+        applyShape(false);
         if (mState == STATE_STOPPED) {
             Activity before = mActivity;
             onConfigurationChanged(0);
@@ -258,6 +260,21 @@ public final class Launcher {
             mState = STATE_RESUMED;
             show();
         }
+    }
+
+    /**
+     * Tells the window the shape this Activity asks for (its requested orientation, else the
+     * manifest's, its aspect ratio limits and resizeability), which may lock the window's
+     * shape. {@code now}: before the Activity is created, so it starts at the new size.
+     */
+    void applyShape(boolean now) {
+        if (mWindow == null) {
+            return;
+        }
+        int orientation = mActivity != null ? mActivity.getRequestedOrientation()
+                : mInfo.screenOrientation;
+        mWindow.setShape(orientation, mInfo.minAspectRatio, mInfo.maxAspectRatio,
+                mInfo.resizeable, now);
     }
 
     /** Creates the Activity and drives it to resumed: {@link #launch} for a new record. */
@@ -336,6 +353,9 @@ public final class Launcher {
      */
     private void launch(android.os.Bundle state, Object retained)
             throws ReflectiveOperationException {
+        if (state == null) {
+            applyShape(true);
+        }
         ContextImpl activityContext = new ContextImpl(mPackageName, mApkPath, mDataDir, mLoader,
                 mMainLooper, mResources);
         activityContext.setActivityContext();

@@ -5,6 +5,11 @@
 //! (the main thread fell behind) replaces it, as Android batches motion per frame. Presses,
 //! releases, scrolls, touch and keys are kept one for one.
 //!
+//! Positions are in the window's content px: a letterboxed window's content is offset in its
+//! surface (`letterbox`). Input on its bars reaches no app: the pointer leaves the window there
+//! (unless a button is held, which keeps the drag going), and touches that start there are
+//! dropped.
+//!
 //! Key repeat is not synthesized here (sctk only does it with calloop); the framework
 //! generates repeats from `wl_keyboard.repeat_info` ([`Event::RepeatInfo`]).
 
@@ -28,11 +33,9 @@ use wayland_client::{
 use super::{Event, PointerKind, State, TouchKind, WindowId};
 
 impl State {
-    fn px(&self, window: WindowId, (x, y): (f64, f64)) -> (f32, f32) {
-        match self.win(window) {
-            Some(w) => (w.size.to_px(x), w.size.to_px(y)),
-            None => (0.0, 0.0),
-        }
+    fn px(&self, window: WindowId, pos: (f64, f64)) -> (f32, f32) {
+        let (x, y, _) = self.content_px(window, pos);
+        (x, y)
     }
 
     fn key(&mut self, pressed: bool, e: KeyEvent) {
@@ -108,19 +111,42 @@ impl PointerHandler for State {
             let Some(window) = self.window_of(&e.surface) else {
                 continue;
             };
-            let (x, y) = self.px(window, e.position);
+            let (x, y, inside) = self.content_px(window, e.position);
             let Some(s) = self.win(window).map(|w| w.size) else {
                 continue;
             };
+            if let PointerEventKind::Leave { .. } = e.kind {
+                if !std::mem::take(&mut self.pointer_out) {
+                    self.push_pointer(window, x, y, PointerKind::Leave);
+                }
+                continue;
+            }
+            // Off the content with no button held: the window doesn't see the pointer.
+            if !inside && self.pointer_buttons == 0 {
+                let entering = matches!(e.kind, PointerEventKind::Enter { .. });
+                if !std::mem::replace(&mut self.pointer_out, true) && !entering {
+                    self.push_pointer(window, x, y, PointerKind::Leave);
+                }
+                continue;
+            }
+            if std::mem::take(&mut self.pointer_out)
+                && !matches!(e.kind, PointerEventKind::Enter { .. })
+            {
+                self.push_pointer(window, x, y, PointerKind::Enter);
+            }
             let kind = match e.kind {
                 PointerEventKind::Enter { .. } => PointerKind::Enter,
                 PointerEventKind::Leave { .. } => PointerKind::Leave,
                 PointerEventKind::Motion { .. } => PointerKind::Motion,
                 PointerEventKind::Press { button, serial, .. } => {
                     self.input_serial = serial;
+                    self.pointer_buttons += 1;
                     PointerKind::Down { button }
                 }
-                PointerEventKind::Release { button, .. } => PointerKind::Up { button },
+                PointerEventKind::Release { button, .. } => {
+                    self.pointer_buttons = self.pointer_buttons.saturating_sub(1);
+                    PointerKind::Up { button }
+                }
                 PointerEventKind::Axis {
                     horizontal,
                     vertical,
@@ -153,7 +179,9 @@ impl TouchHandler for State {
         position: (f64, f64),
     ) {
         self.input_serial = serial;
-        if let Some(window) = self.window_of(&surface) {
+        if let Some(window) = self.window_of(&surface)
+            && self.content_px(window, position).2
+        {
             self.touches.push((id, window, 0.0, 0.0));
             self.touch(id, Some(position), TouchKind::Down);
         }

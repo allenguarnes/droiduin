@@ -9,6 +9,9 @@
 //! Every frame starts from a clear: opaque black for an opaque window ([`Renderer::set_opaque`],
 //! an Activity window, as SurfaceFlinger shows black where an opaque app window drew nothing),
 //! else transparent (popups with rounded or shadowed edges, translucent Activities).
+//! A letterboxed window ([`Bars`]) is cleared to the bar color and its frame drawn, clipped,
+//! at the content's place; when only the bars move, [`Renderer::redraw`] shows the last frame
+//! again at the new place.
 //!
 //! Destroyed windows come back as `Retired` protocol objects: the render thread frees the
 //! window's backend state (swapchain, EGL surface, shm buffers) first, then drops them, so a
@@ -141,10 +144,21 @@ pub(super) struct Stats {
     pub(super) first_frame: Option<Duration>,
 }
 
+/// A letterboxed window's content rect in its buffer (px `[x, y, w, h]`) and the bars'
+/// color (ARGB) around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Bars {
+    pub content: [i32; 4],
+    pub color: u32,
+}
+
 struct Slot {
     target: Target,
     frame: Option<Sendable<Picture>>,
+    /// Draw the last frame again (the bars moved).
+    redraw: bool,
     size: Option<WindowSize>,
+    bars: Option<Bars>,
     /// Reused both ways: swapped with the render thread's buffer on take.
     damage: Vec<[i32; 4]>,
     /// Frames start from opaque black instead of transparent.
@@ -209,7 +223,9 @@ impl Renderer {
         self.shared.lock().windows.push(Slot {
             target,
             frame: None,
+            redraw: false,
             size: None,
+            bars: None,
             damage: Vec::with_capacity(8),
             opaque: false,
         });
@@ -229,12 +245,29 @@ impl Renderer {
         self.shared.wake.notify_one();
     }
 
-    /// Hands `picture` to the render thread, replacing a frame it has not started yet.
+    /// Draws the window's last frame again at `size` with `bars` (the letterbox moved), unless
+    /// a newer frame is waiting.
+    pub(super) fn redraw(&self, window: WindowId, size: WindowSize, bars: Option<Bars>) {
+        let mut q = self.shared.lock();
+        let slot = &mut q.windows[window as usize];
+        slot.size = Some(size);
+        slot.bars = bars;
+        slot.damage.clear();
+        if slot.frame.is_none() {
+            slot.redraw = true;
+        }
+        drop(q);
+        self.shared.wake.notify_one();
+    }
+
+    /// Hands `picture` to the render thread, replacing a frame it has not started yet. `size`
+    /// is the surface's; `bars` letterbox the picture in it.
     pub(super) fn submit(
         &self,
         window: WindowId,
         picture: Picture,
         size: WindowSize,
+        bars: Option<Bars>,
         damage: &[[i32; 4]],
     ) -> io::Result<()> {
         // The recorder keeps no reference, so this only fails if the caller kept one.
@@ -244,9 +277,17 @@ impl Renderer {
         let mut q = self.shared.lock();
         let slot = &mut q.windows[window as usize];
         slot.frame = Some(picture);
+        slot.redraw = false;
         slot.size = Some(size);
+        slot.bars = bars;
         slot.damage.clear();
-        slot.damage.extend_from_slice(damage);
+        if let Some(b) = bars {
+            let [x, y, ..] = b.content;
+            slot.damage
+                .extend(damage.iter().map(|&[dx, dy, w, h]| [dx + x, dy + y, w, h]));
+        } else {
+            slot.damage.extend_from_slice(damage);
+        }
         drop(q);
         self.shared.wake.notify_one();
         Ok(())
@@ -290,6 +331,10 @@ struct Win {
     target: Target,
     /// `(logical w, logical h, scale)` last applied to the surface.
     applied: (u32, u32, u32),
+    /// The last frame drawn and its bars, for [`Renderer::redraw`] and to damage everything
+    /// when the bars change.
+    last: Option<Picture>,
+    bars: Option<Bars>,
 }
 
 impl Ctx {
@@ -303,7 +348,7 @@ impl Ctx {
         let mut retired = Vec::new();
         let mut trace = Trace::from_env();
         loop {
-            let (id, picture, size, opaque) = {
+            let (id, picture, size, bars, opaque) = {
                 let mut q = self.shared.lock();
                 loop {
                     if q.quit {
@@ -316,6 +361,8 @@ impl Ctx {
                         wins.push(Win {
                             target: slot.target.clone(),
                             applied: (0, 0, 0),
+                            last: None,
+                            bars: None,
                         });
                     }
                     if !q.retired.is_empty() {
@@ -329,11 +376,15 @@ impl Ctx {
                         q = self.shared.lock();
                         continue;
                     }
-                    if let Some(i) = q.windows.iter().position(|s| s.frame.is_some()) {
+                    if let Some(i) = q.windows.iter().position(|s| s.frame.is_some() || s.redraw) {
                         let slot = &mut q.windows[i];
                         std::mem::swap(&mut damage, &mut slot.damage);
-                        let frame = slot.frame.take().map(Sendable::into_inner);
-                        break (i, frame, slot.size, slot.opaque);
+                        slot.redraw = false;
+                        let frame = match slot.frame.take() {
+                            Some(f) => Some(f.into_inner()),
+                            None => wins[i].last.clone(),
+                        };
+                        break (i, frame, slot.size, slot.bars, slot.opaque);
                     }
                     q = self.shared.wake.wait(q).unwrap_or_else(|e| e.into_inner());
                 }
@@ -344,6 +395,11 @@ impl Ctx {
             let start = Instant::now();
             let start_ns = trace.as_ref().map_or(0, |_| monotonic_ns());
             let win = &mut wins[id];
+            if win.bars != bars {
+                // The bars moved or came or went: everything changed.
+                damage.clear();
+                win.bars = bars;
+            }
             let drawn = loop {
                 match self.draw(&mut *backend, win, id, &picture, size, opaque, &damage) {
                     Ok(drawn) => break drawn,
@@ -369,6 +425,7 @@ impl Ctx {
                     if let Ok(picture) = picture.wrap_send() {
                         slot.frame = Some(picture);
                         slot.size = Some(size);
+                        slot.bars = bars;
                         std::mem::swap(&mut slot.damage, &mut damage);
                     }
                 } else if !slot.damage.is_empty() {
@@ -382,6 +439,7 @@ impl Ctx {
                 let _ = self.shared.wake.wait_timeout(q, RETRY);
                 continue;
             }
+            win.last = Some(picture);
             // The GPU WSIs flush their own commits; the shm path and bare commits need this.
             // The main thread may already be asleep in epoll. A full socket (WouldBlock) is
             // flushed by the main thread's next `Display::flush`.
@@ -466,11 +524,32 @@ impl Ctx {
         } else {
             Color::TRANSPARENT
         };
+        let bars = win.bars;
         // Second pass only after the swapchain went out of date at present.
         for _ in 0..2 {
-            let drawn = match backend.canvas(id, &win.target.surface, w, h, clear)? {
+            let first = bars.map_or(clear, |b| Color::new(b.color));
+            let drawn = match backend.canvas(id, &win.target.surface, w, h, first)? {
                 Some(canvas) => {
-                    canvas.draw_picture(picture, None, None);
+                    match bars {
+                        None => {
+                            canvas.draw_picture(picture, None, None);
+                        }
+                        Some(b) => {
+                            let [x, y, cw, ch] = b.content;
+                            canvas.save();
+                            canvas.clip_rect(
+                                skia_safe::Rect::from_xywh(
+                                    x as f32, y as f32, cw as f32, ch as f32,
+                                ),
+                                None,
+                                None,
+                            );
+                            canvas.clear(clear);
+                            canvas.translate((x as f32, y as f32));
+                            canvas.draw_picture(picture, None, None);
+                            canvas.restore();
+                        }
+                    };
                     true
                 }
                 None => false,

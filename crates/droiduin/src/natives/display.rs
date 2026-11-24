@@ -11,7 +11,9 @@
 //! `nCreatePopup`, `nReposition`, `nPlaceDialog` and `nDestroy`; their events use the same upcalls,
 //! plus `onPosition` for where the compositor placed a popup, and `onSelection` when another
 //! client set the clipboard. Toplevels take the app's package and get its desktop file id as
-//! `app_id`; `nSetTitle` retitles them, `nActivate` asks for focus, and `nOutput` reads the
+//! `app_id`, and are sized by the app's size mode and the window defaults (from the
+//! permissions file, `crate::live_settings`); `nSetShape` locks a toplevel to the shape of
+//! the activity it shows. `nSetTitle` retitles them, `nActivate` asks for focus, and `nOutput` reads the
 //! modes of the output a window is on (`onOutputs` when outputs change). `nIdleInhibit` keeps
 //! the screen awake while a window is visible; `nSetOpaque` marks a window opaque. `nSetTextInput` names the editor an input
 //! method serves (`zwp_text_input_v3`), whose edits come back through `onTextInput`.
@@ -29,7 +31,8 @@ use skia_safe::Picture;
 use super::{clipboard, message_queue::event_loop};
 use crate::{
     desktop,
-    display::{Display, Editor, Event, Placement, PointerKind, TouchKind},
+    display::{Display, Editor, Event, Placement, PointerKind, Policy, Shape, TouchKind},
+    live_settings,
 };
 
 const BRIDGE: &str = "droiduin/display/Bridge";
@@ -437,9 +440,10 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nDisconnect", "()V", disconnect as *mut c_void),
             native(
                 "nCreateWindow",
-                "(Ljava/lang/String;Ljava/lang/String;IIIIZ)I",
+                "(Ljava/lang/String;Ljava/lang/String;IIZ)I",
                 create_window as *mut c_void,
             ),
+            native("nSetShape", "(IIFFZZ)[I", set_shape as *mut c_void),
             native(
                 "nSetTitle",
                 "(ILjava/lang/String;)V",
@@ -546,9 +550,9 @@ extern "system" fn disconnect(_: JNIEnv, _: JClass) {
     }
 }
 
-/// A toplevel for `package` (its `app_id` is the package's desktop file id), `width_dp` x
-/// `height_dp`, at least `min_width_dp` x `min_height_dp`.
-#[allow(clippy::too_many_arguments)] // JNI: one parameter per Java argument
+/// A toplevel for `package` (its `app_id` is the package's desktop file id), sized by the
+/// package's size mode and the window defaults: `width_dp` x `height_dp` is its remembered
+/// size (0 x 0: none), `maximized` whether it was maximized then.
 extern "system" fn create_window(
     mut env: JNIEnv,
     _: JClass,
@@ -556,26 +560,59 @@ extern "system" fn create_window(
     package: JString,
     width_dp: jint,
     height_dp: jint,
-    min_width_dp: jint,
-    min_height_dp: jint,
     maximized: jboolean,
 ) -> jint {
     let (Ok(title), Ok(package)) = (env.get_string(&title), env.get_string(&package)) else {
         return -1;
     };
-    let (title, app_id) = (String::from(title), desktop::app_id(&String::from(package)));
-    let dp = |v: jint| v.max(1) as u32;
+    let (title, package) = (String::from(title), String::from(package));
+    let app_id = desktop::app_id(&package);
+    let policy = live_settings::with(|s| Policy {
+        mode: s.permissions.window(&package),
+        defaults: s.permissions.window_defaults,
+    })
+    .unwrap_or_default();
+    let remembered = (width_dp > 0 && height_dp > 0).then_some((width_dp as u32, height_dp as u32));
     with_display(|d| {
-        d.create_window(
-            &title,
-            &app_id,
-            (dp(width_dp), dp(height_dp)),
-            (dp(min_width_dp), dp(min_height_dp)),
-            maximized != 0,
-        )
-        .map(|id| id as jint)
+        d.create_window(&title, &app_id, policy, remembered, maximized != 0)
+            .map(|id| id as jint)
     })
     .unwrap_or(-1)
+}
+
+/// Locks toplevel `id` to the shape its app's size mode gives an activity with these
+/// `ActivityInfo` values. Returns the new `[width, height]` px when the size changed, else
+/// null; `notify`: the change also comes as `onConfigure`.
+#[allow(clippy::too_many_arguments)] // JNI: one parameter per Java argument
+extern "system" fn set_shape(
+    env: JNIEnv,
+    _: JClass,
+    id: jint,
+    orientation: jint,
+    min_aspect: f32,
+    max_aspect: f32,
+    resizeable: jboolean,
+    notify: jboolean,
+) -> jintArray {
+    let shape = Shape {
+        orientation,
+        min_aspect,
+        max_aspect,
+        resizeable: resizeable != 0,
+    };
+    let Some(size) =
+        CONN.with_borrow_mut(|c| c.as_mut()?.display.set_shape(id as u32, shape, notify != 0))
+    else {
+        return std::ptr::null_mut();
+    };
+    let values = [size.width_px as jint, size.height_px as jint];
+    let Ok(array) = env.new_int_array(2) else {
+        return std::ptr::null_mut();
+    };
+    if env.set_int_array_region(&array, 0, &values).is_err() {
+        return std::ptr::null_mut();
+    }
+    array.into_raw()
 }
 
 extern "system" fn set_title(mut env: JNIEnv, _: JClass, id: jint, title: JString) {
