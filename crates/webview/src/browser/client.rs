@@ -5,11 +5,11 @@
 
 use std::sync::Arc;
 
-use webview::protocol::Event;
+use webview::protocol::{Event, Request};
 
 use super::{View, load};
 use crate::{
-    cef::{Object, Ref, call, string, userfree, *},
+    cef::{self, Object, Ref, call, string, userfree, *},
     devtools,
     paint::Rect,
     resource,
@@ -494,6 +494,13 @@ unsafe extern "C" fn on_after_created(
     }
     let queued = std::mem::take(&mut *v.queued.lock().unwrap());
     for request in queued {
+        if let Request::Close { .. } = request {
+            // Closing inside OnAfterCreated destroys the browser CEF is still setting up
+            // (a SIGSEGV in AlloyBrowserHostImpl::CreateInternal): close once it returned.
+            let v = v.clone();
+            cef::post(TID_UI, move || v.handle(request));
+            break; // Nothing after a close matters.
+        }
         v.handle(request);
     }
 }
