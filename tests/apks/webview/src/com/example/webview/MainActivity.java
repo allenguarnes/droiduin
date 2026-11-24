@@ -50,7 +50,9 @@ import java.util.Collections;
  *
  * <p>{@code webtest.mode=checks} ({@link Checks}) shows two WebViews, one above the other,
  * each with its own injected object, for bridge isolation, the cursor and the DevTools-based
- * features.
+ * features. {@code webtest.mode=sweep} ({@link Sweep}) walks one WebView through find in page,
+ * dialogs, storage, messages, zoom, hit testing, {@code postUrl}, history, authentication and
+ * certificate errors.
  *
  * <p>{@code webtest.mode=repaint} shows {@link #REPAINT} instead: three 100x100 boxes (top-left,
  * at (400, 300), bottom-right) over a full-window background. On load the page repaints one
@@ -250,6 +252,10 @@ public class MainActivity extends Activity {
         }
         if ("checks".equals(System.getProperty("webtest.mode"))) {
             new Checks(this, server).start();
+            return;
+        }
+        if ("sweep".equals(System.getProperty("webtest.mode"))) {
+            new Sweep(this, server, System.getProperty("webtest.tls")).start();
             return;
         }
         if (server != null) {

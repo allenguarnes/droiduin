@@ -99,6 +99,175 @@ pub struct _cef_basetime_t {
     pub val: i64,
 }
 pub type cef_basetime_t = _cef_basetime_t;
+pub const CEF_CONTENT_SETTING_TYPE_COOKIES: cef_content_setting_types_t = 0;
+pub const CEF_CONTENT_SETTING_TYPE_IMAGES: cef_content_setting_types_t = 1;
+pub const CEF_CONTENT_SETTING_TYPE_JAVASCRIPT: cef_content_setting_types_t = 2;
+pub const CEF_CONTENT_SETTING_TYPE_POPUPS: cef_content_setting_types_t = 3;
+pub const CEF_CONTENT_SETTING_TYPE_GEOLOCATION: cef_content_setting_types_t = 4;
+pub const CEF_CONTENT_SETTING_TYPE_NOTIFICATIONS: cef_content_setting_types_t = 5;
+pub const CEF_CONTENT_SETTING_TYPE_AUTO_SELECT_CERTIFICATE: cef_content_setting_types_t = 6;
+pub const CEF_CONTENT_SETTING_TYPE_MIXEDSCRIPT: cef_content_setting_types_t = 7;
+pub const CEF_CONTENT_SETTING_TYPE_MEDIASTREAM_MIC: cef_content_setting_types_t = 8;
+pub const CEF_CONTENT_SETTING_TYPE_MEDIASTREAM_CAMERA: cef_content_setting_types_t = 9;
+pub const CEF_CONTENT_SETTING_TYPE_PROTOCOL_HANDLERS: cef_content_setting_types_t = 10;
+pub const CEF_CONTENT_SETTING_TYPE_DEPRECATED_PPAPI_BROKER: cef_content_setting_types_t = 11;
+pub const CEF_CONTENT_SETTING_TYPE_AUTOMATIC_DOWNLOADS: cef_content_setting_types_t = 12;
+pub const CEF_CONTENT_SETTING_TYPE_MIDI_SYSEX: cef_content_setting_types_t = 13;
+pub const CEF_CONTENT_SETTING_TYPE_SSL_CERT_DECISIONS: cef_content_setting_types_t = 14;
+pub const CEF_CONTENT_SETTING_TYPE_PROTECTED_MEDIA_IDENTIFIER: cef_content_setting_types_t = 15;
+pub const CEF_CONTENT_SETTING_TYPE_APP_BANNER: cef_content_setting_types_t = 16;
+pub const CEF_CONTENT_SETTING_TYPE_SITE_ENGAGEMENT: cef_content_setting_types_t = 17;
+pub const CEF_CONTENT_SETTING_TYPE_PERSISTENT_STORAGE: cef_content_setting_types_t = 18;
+pub const CEF_CONTENT_SETTING_TYPE_USB_CHOOSER_DATA: cef_content_setting_types_t = 19;
+pub const CEF_CONTENT_SETTING_TYPE_BLUETOOTH_GUARD: cef_content_setting_types_t = 20;
+pub const CEF_CONTENT_SETTING_TYPE_BACKGROUND_SYNC: cef_content_setting_types_t = 21;
+pub const CEF_CONTENT_SETTING_TYPE_AUTOPLAY: cef_content_setting_types_t = 22;
+pub const CEF_CONTENT_SETTING_TYPE_IMPORTANT_SITE_INFO: cef_content_setting_types_t = 23;
+pub const CEF_CONTENT_SETTING_TYPE_PERMISSION_AUTOBLOCKER_DATA: cef_content_setting_types_t = 24;
+pub const CEF_CONTENT_SETTING_TYPE_ADS: cef_content_setting_types_t = 25;
+pub const CEF_CONTENT_SETTING_TYPE_ADS_DATA: cef_content_setting_types_t = 26;
+pub const CEF_CONTENT_SETTING_TYPE_MIDI: cef_content_setting_types_t = 27;
+pub const CEF_CONTENT_SETTING_TYPE_PASSWORD_PROTECTION: cef_content_setting_types_t = 28;
+pub const CEF_CONTENT_SETTING_TYPE_MEDIA_ENGAGEMENT: cef_content_setting_types_t = 29;
+pub const CEF_CONTENT_SETTING_TYPE_SOUND: cef_content_setting_types_t = 30;
+pub const CEF_CONTENT_SETTING_TYPE_CLIENT_HINTS: cef_content_setting_types_t = 31;
+pub const CEF_CONTENT_SETTING_TYPE_SENSORS: cef_content_setting_types_t = 32;
+pub const CEF_CONTENT_SETTING_TYPE_DEPRECATED_ACCESSIBILITY_EVENTS: cef_content_setting_types_t =
+    33;
+pub const CEF_CONTENT_SETTING_TYPE_PAYMENT_HANDLER: cef_content_setting_types_t = 34;
+pub const CEF_CONTENT_SETTING_TYPE_USB_GUARD: cef_content_setting_types_t = 35;
+pub const CEF_CONTENT_SETTING_TYPE_BACKGROUND_FETCH: cef_content_setting_types_t = 36;
+pub const CEF_CONTENT_SETTING_TYPE_INTENT_PICKER_DISPLAY: cef_content_setting_types_t = 37;
+pub const CEF_CONTENT_SETTING_TYPE_IDLE_DETECTION: cef_content_setting_types_t = 38;
+pub const CEF_CONTENT_SETTING_TYPE_SERIAL_GUARD: cef_content_setting_types_t = 39;
+pub const CEF_CONTENT_SETTING_TYPE_SERIAL_CHOOSER_DATA: cef_content_setting_types_t = 40;
+pub const CEF_CONTENT_SETTING_TYPE_PERIODIC_BACKGROUND_SYNC: cef_content_setting_types_t = 41;
+pub const CEF_CONTENT_SETTING_TYPE_BLUETOOTH_SCANNING: cef_content_setting_types_t = 42;
+pub const CEF_CONTENT_SETTING_TYPE_HID_GUARD: cef_content_setting_types_t = 43;
+pub const CEF_CONTENT_SETTING_TYPE_HID_CHOOSER_DATA: cef_content_setting_types_t = 44;
+pub const CEF_CONTENT_SETTING_TYPE_WAKE_LOCK_SCREEN: cef_content_setting_types_t = 45;
+pub const CEF_CONTENT_SETTING_TYPE_WAKE_LOCK_SYSTEM: cef_content_setting_types_t = 46;
+pub const CEF_CONTENT_SETTING_TYPE_LEGACY_COOKIE_ACCESS: cef_content_setting_types_t = 47;
+pub const CEF_CONTENT_SETTING_TYPE_FILE_SYSTEM_WRITE_GUARD: cef_content_setting_types_t = 48;
+pub const CEF_CONTENT_SETTING_TYPE_NFC: cef_content_setting_types_t = 49;
+pub const CEF_CONTENT_SETTING_TYPE_BLUETOOTH_CHOOSER_DATA: cef_content_setting_types_t = 50;
+pub const CEF_CONTENT_SETTING_TYPE_CLIPBOARD_READ_WRITE: cef_content_setting_types_t = 51;
+pub const CEF_CONTENT_SETTING_TYPE_CLIPBOARD_SANITIZED_WRITE: cef_content_setting_types_t = 52;
+pub const CEF_CONTENT_SETTING_TYPE_SAFE_BROWSING_URL_CHECK_DATA: cef_content_setting_types_t = 53;
+pub const CEF_CONTENT_SETTING_TYPE_VR: cef_content_setting_types_t = 54;
+pub const CEF_CONTENT_SETTING_TYPE_AR: cef_content_setting_types_t = 55;
+pub const CEF_CONTENT_SETTING_TYPE_FILE_SYSTEM_READ_GUARD: cef_content_setting_types_t = 56;
+pub const CEF_CONTENT_SETTING_TYPE_STORAGE_ACCESS: cef_content_setting_types_t = 57;
+pub const CEF_CONTENT_SETTING_TYPE_CAMERA_PAN_TILT_ZOOM: cef_content_setting_types_t = 58;
+pub const CEF_CONTENT_SETTING_TYPE_WINDOW_MANAGEMENT: cef_content_setting_types_t = 59;
+pub const CEF_CONTENT_SETTING_TYPE_INSECURE_PRIVATE_NETWORK_DEPRECATED:
+    cef_content_setting_types_t = 60;
+pub const CEF_CONTENT_SETTING_TYPE_LOCAL_FONTS: cef_content_setting_types_t = 61;
+pub const CEF_CONTENT_SETTING_TYPE_PERMISSION_AUTOREVOCATION_DATA: cef_content_setting_types_t = 62;
+pub const CEF_CONTENT_SETTING_TYPE_FILE_SYSTEM_LAST_PICKED_DIRECTORY: cef_content_setting_types_t =
+    63;
+pub const CEF_CONTENT_SETTING_TYPE_DISPLAY_CAPTURE: cef_content_setting_types_t = 64;
+pub const CEF_CONTENT_SETTING_TYPE_FILE_SYSTEM_ACCESS_CHOOSER_DATA: cef_content_setting_types_t =
+    65;
+pub const CEF_CONTENT_SETTING_TYPE_FEDERATED_IDENTITY_SHARING: cef_content_setting_types_t = 66;
+pub const CEF_CONTENT_SETTING_TYPE_JAVASCRIPT_JIT: cef_content_setting_types_t = 67;
+pub const CEF_CONTENT_SETTING_TYPE_HTTP_ALLOWED: cef_content_setting_types_t = 68;
+pub const CEF_CONTENT_SETTING_TYPE_FORMFILL_METADATA: cef_content_setting_types_t = 69;
+pub const CEF_CONTENT_SETTING_TYPE_DEPRECATED_FEDERATED_IDENTITY_ACTIVE_SESSION:
+    cef_content_setting_types_t = 70;
+pub const CEF_CONTENT_SETTING_TYPE_AUTO_DARK_WEB_CONTENT: cef_content_setting_types_t = 71;
+pub const CEF_CONTENT_SETTING_TYPE_REQUEST_DESKTOP_SITE: cef_content_setting_types_t = 72;
+pub const CEF_CONTENT_SETTING_TYPE_FEDERATED_IDENTITY_API: cef_content_setting_types_t = 73;
+pub const CEF_CONTENT_SETTING_TYPE_NOTIFICATION_INTERACTIONS: cef_content_setting_types_t = 74;
+pub const CEF_CONTENT_SETTING_TYPE_REDUCED_ACCEPT_LANGUAGE: cef_content_setting_types_t = 75;
+pub const CEF_CONTENT_SETTING_TYPE_NOTIFICATION_PERMISSION_REVIEW: cef_content_setting_types_t = 76;
+pub const CEF_CONTENT_SETTING_TYPE_PRIVATE_NETWORK_GUARD_DEPRECATED: cef_content_setting_types_t =
+    77;
+pub const CEF_CONTENT_SETTING_TYPE_PRIVATE_NETWORK_CHOOSER_DATA_DEPRECATED:
+    cef_content_setting_types_t = 78;
+pub const CEF_CONTENT_SETTING_TYPE_FEDERATED_IDENTITY_IDENTITY_PROVIDER_SIGNIN_STATUS:
+    cef_content_setting_types_t = 79;
+pub const CEF_CONTENT_SETTING_TYPE_REVOKED_UNUSED_SITE_PERMISSIONS: cef_content_setting_types_t =
+    80;
+pub const CEF_CONTENT_SETTING_TYPE_TOP_LEVEL_STORAGE_ACCESS: cef_content_setting_types_t = 81;
+pub const CEF_CONTENT_SETTING_TYPE_FEDERATED_IDENTITY_AUTO_REAUTHN_PERMISSION:
+    cef_content_setting_types_t = 82;
+pub const CEF_CONTENT_SETTING_TYPE_FEDERATED_IDENTITY_IDENTITY_PROVIDER_REGISTRATION:
+    cef_content_setting_types_t = 83;
+pub const CEF_CONTENT_SETTING_TYPE_ANTI_ABUSE: cef_content_setting_types_t = 84;
+pub const CEF_CONTENT_SETTING_TYPE_THIRD_PARTY_STORAGE_PARTITIONING_DEPRECATED:
+    cef_content_setting_types_t = 85;
+pub const CEF_CONTENT_SETTING_TYPE_HTTPS_ENFORCED: cef_content_setting_types_t = 86;
+pub const CEF_CONTENT_SETTING_TYPE_ALL_SCREEN_CAPTURE: cef_content_setting_types_t = 87;
+pub const CEF_CONTENT_SETTING_TYPE_COOKIE_CONTROLS_METADATA: cef_content_setting_types_t = 88;
+pub const CEF_CONTENT_SETTING_TYPE_TPCD_HEURISTICS_GRANTS_DEPRECATED: cef_content_setting_types_t =
+    89;
+pub const CEF_CONTENT_SETTING_TYPE_TPCD_METADATA_GRANTS_DEPRECATED: cef_content_setting_types_t =
+    90;
+pub const CEF_CONTENT_SETTING_TYPE_TPCD_TRIAL_DEPRECATED: cef_content_setting_types_t = 91;
+pub const CEF_CONTENT_SETTING_TYPE_TOP_LEVEL_TPCD_TRIAL_DEPRECATED: cef_content_setting_types_t =
+    92;
+pub const CEF_CONTENT_SETTING_TYPE_TOP_LEVEL_TPCD_ORIGIN_TRIAL_DEPRECATED:
+    cef_content_setting_types_t = 93;
+pub const CEF_CONTENT_SETTING_TYPE_AUTO_PICTURE_IN_PICTURE: cef_content_setting_types_t = 94;
+pub const CEF_CONTENT_SETTING_TYPE_FILE_SYSTEM_ACCESS_EXTENDED_PERMISSION:
+    cef_content_setting_types_t = 95;
+pub const CEF_CONTENT_SETTING_TYPE_FILE_SYSTEM_ACCESS_RESTORE_PERMISSION:
+    cef_content_setting_types_t = 96;
+pub const CEF_CONTENT_SETTING_TYPE_CAPTURED_SURFACE_CONTROL: cef_content_setting_types_t = 97;
+pub const CEF_CONTENT_SETTING_TYPE_SMART_CARD_GUARD: cef_content_setting_types_t = 98;
+pub const CEF_CONTENT_SETTING_TYPE_SMART_CARD_DATA: cef_content_setting_types_t = 99;
+pub const CEF_CONTENT_SETTING_TYPE_WEB_PRINTING: cef_content_setting_types_t = 100;
+pub const CEF_CONTENT_SETTING_TYPE_AUTOMATIC_FULLSCREEN: cef_content_setting_types_t = 101;
+pub const CEF_CONTENT_SETTING_TYPE_SUB_APP_INSTALLATION_PROMPTS: cef_content_setting_types_t = 102;
+pub const CEF_CONTENT_SETTING_TYPE_SPEAKER_SELECTION: cef_content_setting_types_t = 103;
+pub const CEF_CONTENT_SETTING_TYPE_DIRECT_SOCKETS: cef_content_setting_types_t = 104;
+pub const CEF_CONTENT_SETTING_TYPE_KEYBOARD_LOCK: cef_content_setting_types_t = 105;
+pub const CEF_CONTENT_SETTING_TYPE_POINTER_LOCK: cef_content_setting_types_t = 106;
+pub const CEF_CONTENT_SETTING_TYPE_REVOKED_ABUSIVE_NOTIFICATION_PERMISSIONS:
+    cef_content_setting_types_t = 107;
+pub const CEF_CONTENT_SETTING_TYPE_TRACKING_PROTECTION_DEPRECATED: cef_content_setting_types_t =
+    108;
+pub const CEF_CONTENT_SETTING_TYPE_DISPLAY_MEDIA_SYSTEM_AUDIO: cef_content_setting_types_t = 109;
+pub const CEF_CONTENT_SETTING_TYPE_JAVASCRIPT_OPTIMIZER: cef_content_setting_types_t = 110;
+pub const CEF_CONTENT_SETTING_TYPE_STORAGE_ACCESS_HEADER_ORIGIN_TRIAL_DEPRECATED:
+    cef_content_setting_types_t = 111;
+pub const CEF_CONTENT_SETTING_TYPE_HAND_TRACKING: cef_content_setting_types_t = 112;
+pub const CEF_CONTENT_SETTING_TYPE_WEB_APP_INSTALLATION: cef_content_setting_types_t = 113;
+pub const CEF_CONTENT_SETTING_TYPE_DIRECT_SOCKETS_PRIVATE_NETWORK_ACCESS_DEPRECATED:
+    cef_content_setting_types_t = 114;
+pub const CEF_CONTENT_SETTING_TYPE_LEGACY_COOKIE_SCOPE: cef_content_setting_types_t = 115;
+pub const CEF_CONTENT_SETTING_TYPE_ARE_SUSPICIOUS_NOTIFICATIONS_ALLOWLISTED_BY_USER:
+    cef_content_setting_types_t = 116;
+pub const CEF_CONTENT_SETTING_TYPE_CONTROLLED_FRAME: cef_content_setting_types_t = 117;
+pub const CEF_CONTENT_SETTING_TYPE_REVOKED_DISRUPTIVE_NOTIFICATION_PERMISSIONS:
+    cef_content_setting_types_t = 118;
+pub const CEF_CONTENT_SETTING_TYPE_LOCAL_NETWORK_ACCESS: cef_content_setting_types_t = 119;
+pub const CEF_CONTENT_SETTING_TYPE_ON_DEVICE_SPEECH_RECOGNITION_LANGUAGES_DOWNLOADED:
+    cef_content_setting_types_t = 120;
+pub const CEF_CONTENT_SETTING_TYPE_INITIALIZED_TRANSLATIONS: cef_content_setting_types_t = 121;
+pub const CEF_CONTENT_SETTING_TYPE_SUSPICIOUS_NOTIFICATION_IDS: cef_content_setting_types_t = 122;
+pub const CEF_CONTENT_SETTING_TYPE_GEOLOCATION_WITH_OPTIONS: cef_content_setting_types_t = 123;
+pub const CEF_CONTENT_SETTING_TYPE_DEVICE_ATTRIBUTES: cef_content_setting_types_t = 124;
+pub const CEF_CONTENT_SETTING_TYPE_PERMISSION_ACTIONS_HISTORY: cef_content_setting_types_t = 125;
+pub const CEF_CONTENT_SETTING_TYPE_SUSPICIOUS_NOTIFICATION_SHOW_ORIGINAL:
+    cef_content_setting_types_t = 126;
+pub const CEF_CONTENT_SETTING_TYPE_LOCAL_NETWORK: cef_content_setting_types_t = 127;
+pub const CEF_CONTENT_SETTING_TYPE_LOOPBACK_NETWORK: cef_content_setting_types_t = 128;
+pub const CEF_CONTENT_SETTING_TYPE_SUB_APPS_WITHOUT_PROMPTS: cef_content_setting_types_t = 129;
+pub const CEF_CONTENT_SETTING_TYPE_INLINE_CUE_MENU: cef_content_setting_types_t = 130;
+pub const CEF_CONTENT_SETTING_TYPE_SUSPICIOUS_SITE_WARNING_DATA: cef_content_setting_types_t = 131;
+pub const CEF_CONTENT_SETTING_TYPE_NUM_VALUES: cef_content_setting_types_t = 132;
+pub type cef_content_setting_types_t = ::std::os::raw::c_uint;
+pub const CEF_CONTENT_SETTING_VALUE_DEFAULT: cef_content_setting_values_t = 0;
+pub const CEF_CONTENT_SETTING_VALUE_ALLOW: cef_content_setting_values_t = 1;
+pub const CEF_CONTENT_SETTING_VALUE_BLOCK: cef_content_setting_values_t = 2;
+pub const CEF_CONTENT_SETTING_VALUE_ASK: cef_content_setting_values_t = 3;
+pub const CEF_CONTENT_SETTING_VALUE_SESSION_ONLY: cef_content_setting_values_t = 4;
+pub const CEF_CONTENT_SETTING_VALUE_DETECT_IMPORTANT_CONTENT_DEPRECATED:
+    cef_content_setting_values_t = 5;
+pub const CEF_CONTENT_SETTING_VALUE_NUM_VALUES: cef_content_setting_values_t = 6;
+pub type cef_content_setting_values_t = ::std::os::raw::c_uint;
 pub type cef_point_t = __BindgenOpaqueArray<[u32; 2usize]>;
 #[repr(C)]
 #[derive(Default)]
@@ -650,6 +819,25 @@ pub const ERR_BLOB_DEREFERENCED_WHILE_BUILDING: cef_errorcode_t = -904;
 pub const ERR_BLOB_REFERENCED_BLOB_BROKEN: cef_errorcode_t = -905;
 pub const ERR_BLOB_REFERENCED_FILE_UNAVAILABLE: cef_errorcode_t = -906;
 pub type cef_errorcode_t = ::std::os::raw::c_int;
+pub const CERT_STATUS_NONE: cef_cert_status_t = 0;
+pub const CERT_STATUS_COMMON_NAME_INVALID: cef_cert_status_t = 1;
+pub const CERT_STATUS_DATE_INVALID: cef_cert_status_t = 2;
+pub const CERT_STATUS_AUTHORITY_INVALID: cef_cert_status_t = 4;
+pub const CERT_STATUS_NO_REVOCATION_MECHANISM: cef_cert_status_t = 16;
+pub const CERT_STATUS_UNABLE_TO_CHECK_REVOCATION: cef_cert_status_t = 32;
+pub const CERT_STATUS_REVOKED: cef_cert_status_t = 64;
+pub const CERT_STATUS_INVALID: cef_cert_status_t = 128;
+pub const CERT_STATUS_WEAK_SIGNATURE_ALGORITHM: cef_cert_status_t = 256;
+pub const CERT_STATUS_NON_UNIQUE_NAME: cef_cert_status_t = 1024;
+pub const CERT_STATUS_WEAK_KEY: cef_cert_status_t = 2048;
+pub const CERT_STATUS_PINNED_KEY_MISSING: cef_cert_status_t = 8192;
+pub const CERT_STATUS_NAME_CONSTRAINT_VIOLATION: cef_cert_status_t = 16384;
+pub const CERT_STATUS_VALIDITY_TOO_LONG: cef_cert_status_t = 32768;
+pub const CERT_STATUS_IS_EV: cef_cert_status_t = 65536;
+pub const CERT_STATUS_REV_CHECKING_ENABLED: cef_cert_status_t = 131072;
+pub const CERT_STATUS_SHA1_SIGNATURE_PRESENT: cef_cert_status_t = 524288;
+pub const CERT_STATUS_CT_COMPLIANCE_FAILED: cef_cert_status_t = 1048576;
+pub type cef_cert_status_t = ::std::os::raw::c_uint;
 pub const CEF_WOD_UNKNOWN: cef_window_open_disposition_t = 0;
 pub const CEF_WOD_CURRENT_TAB: cef_window_open_disposition_t = 1;
 pub const CEF_WOD_SINGLETON_TAB: cef_window_open_disposition_t = 2;
@@ -690,6 +878,11 @@ pub const V8_PROPERTY_ATTRIBUTE_READONLY: cef_v8_propertyattribute_t = 1;
 pub const V8_PROPERTY_ATTRIBUTE_DONTENUM: cef_v8_propertyattribute_t = 2;
 pub const V8_PROPERTY_ATTRIBUTE_DONTDELETE: cef_v8_propertyattribute_t = 4;
 pub type cef_v8_propertyattribute_t = ::std::os::raw::c_uint;
+pub const PDE_TYPE_EMPTY: cef_postdataelement_type_t = 0;
+pub const PDE_TYPE_BYTES: cef_postdataelement_type_t = 1;
+pub const PDE_TYPE_FILE: cef_postdataelement_type_t = 2;
+pub const PDE_TYPE_NUM_VALUES: cef_postdataelement_type_t = 3;
+pub type cef_postdataelement_type_t = ::std::os::raw::c_uint;
 pub const RT_MAIN_FRAME: cef_resource_type_t = 0;
 pub const RT_SUB_FRAME: cef_resource_type_t = 1;
 pub const RT_STYLESHEET: cef_resource_type_t = 2;
@@ -767,6 +960,11 @@ pub const VTYPE_DICTIONARY: cef_value_type_t = 7;
 pub const VTYPE_LIST: cef_value_type_t = 8;
 pub const VTYPE_NUM_VALUES: cef_value_type_t = 9;
 pub type cef_value_type_t = ::std::os::raw::c_uint;
+pub const JSDIALOGTYPE_ALERT: cef_jsdialog_type_t = 0;
+pub const JSDIALOGTYPE_CONFIRM: cef_jsdialog_type_t = 1;
+pub const JSDIALOGTYPE_PROMPT: cef_jsdialog_type_t = 2;
+pub const JSDIALOGTYPE_NUM_VALUES: cef_jsdialog_type_t = 3;
+pub type cef_jsdialog_type_t = ::std::os::raw::c_uint;
 #[repr(C)]
 #[derive(Default)]
 pub struct _cef_screen_info_t {
@@ -911,6 +1109,20 @@ pub const CEF_HORIZONTAL_ALIGNMENT_LEFT: cef_horizontal_alignment_t = 0;
 pub const CEF_HORIZONTAL_ALIGNMENT_CENTER: cef_horizontal_alignment_t = 1;
 pub const CEF_HORIZONTAL_ALIGNMENT_RIGHT: cef_horizontal_alignment_t = 2;
 pub type cef_horizontal_alignment_t = ::std::os::raw::c_uint;
+pub const SSL_CONNECTION_VERSION_UNKNOWN: cef_ssl_version_t = 0;
+pub const SSL_CONNECTION_VERSION_SSL2: cef_ssl_version_t = 1;
+pub const SSL_CONNECTION_VERSION_SSL3: cef_ssl_version_t = 2;
+pub const SSL_CONNECTION_VERSION_TLS1: cef_ssl_version_t = 3;
+pub const SSL_CONNECTION_VERSION_TLS1_1: cef_ssl_version_t = 4;
+pub const SSL_CONNECTION_VERSION_TLS1_2: cef_ssl_version_t = 5;
+pub const SSL_CONNECTION_VERSION_TLS1_3: cef_ssl_version_t = 6;
+pub const SSL_CONNECTION_VERSION_QUIC: cef_ssl_version_t = 7;
+pub const SSL_CONNECTION_VERSION_NUM_VALUES: cef_ssl_version_t = 8;
+pub type cef_ssl_version_t = ::std::os::raw::c_uint;
+pub const SSL_CONTENT_NORMAL_CONTENT: cef_ssl_content_status_t = 0;
+pub const SSL_CONTENT_DISPLAYED_INSECURE_CONTENT: cef_ssl_content_status_t = 1;
+pub const SSL_CONTENT_RAN_INSECURE_CONTENT: cef_ssl_content_status_t = 2;
+pub type cef_ssl_content_status_t = ::std::os::raw::c_uint;
 pub type cef_range_t = __BindgenOpaqueArray<[u32; 2usize]>;
 pub type cef_composition_underline_t = __BindgenOpaqueArray8<[u8; 32usize]>;
 pub type cef_touch_handle_state_t = __BindgenOpaqueArray8<[u8; 48usize]>;
@@ -918,6 +1130,15 @@ pub const CEF_ZOOM_COMMAND_OUT: cef_zoom_command_t = 0;
 pub const CEF_ZOOM_COMMAND_RESET: cef_zoom_command_t = 1;
 pub const CEF_ZOOM_COMMAND_IN: cef_zoom_command_t = 2;
 pub type cef_zoom_command_t = ::std::os::raw::c_uint;
+pub const CEF_COLOR_VARIANT_SYSTEM: cef_color_variant_t = 0;
+pub const CEF_COLOR_VARIANT_LIGHT: cef_color_variant_t = 1;
+pub const CEF_COLOR_VARIANT_DARK: cef_color_variant_t = 2;
+pub const CEF_COLOR_VARIANT_TONAL_SPOT: cef_color_variant_t = 3;
+pub const CEF_COLOR_VARIANT_NEUTRAL: cef_color_variant_t = 4;
+pub const CEF_COLOR_VARIANT_VIBRANT: cef_color_variant_t = 5;
+pub const CEF_COLOR_VARIANT_EXPRESSIVE: cef_color_variant_t = 6;
+pub const CEF_COLOR_VARIANT_NUM_VALUES: cef_color_variant_t = 7;
+pub type cef_color_variant_t = ::std::os::raw::c_uint;
 #[repr(C)]
 #[derive(Default)]
 pub struct _cef_base_ref_counted_t {
@@ -986,11 +1207,45 @@ pub struct _cef_value_t {
     pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 216usize]>,
 }
 #[repr(C)]
-#[repr(align(8))]
 #[derive(Default)]
 pub struct _cef_binary_value_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 104usize]>,
+    pub base: cef_base_ref_counted_t,
+    pub is_valid: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_binary_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_owned: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_binary_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_same: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_binary_value_t,
+            that: *mut _cef_binary_value_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub is_equal: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_binary_value_t,
+            that: *mut _cef_binary_value_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub copy: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_binary_value_t) -> *mut _cef_binary_value_t,
+    >,
+    pub get_raw_data: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_binary_value_t) -> *const ::std::os::raw::c_void,
+    >,
+    pub get_size:
+        ::std::option::Option<unsafe extern "C" fn(self_: *mut _cef_binary_value_t) -> usize>,
+    pub get_data: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_binary_value_t,
+            buffer: *mut ::std::os::raw::c_void,
+            buffer_size: usize,
+            data_offset: usize,
+        ) -> usize,
+    >,
 }
+pub type cef_binary_value_t = _cef_binary_value_t;
 #[repr(C)]
 #[derive(Default)]
 pub struct _cef_dictionary_value_t {
@@ -1280,11 +1535,75 @@ pub struct _cef_request_t {
 }
 pub type cef_request_t = _cef_request_t;
 #[repr(C)]
-#[repr(align(8))]
 #[derive(Default)]
 pub struct _cef_post_data_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 96usize]>,
+    pub base: cef_base_ref_counted_t,
+    pub is_read_only: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_post_data_t) -> ::std::os::raw::c_int,
+    >,
+    pub has_excluded_elements: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_post_data_t) -> ::std::os::raw::c_int,
+    >,
+    pub get_element_count:
+        ::std::option::Option<unsafe extern "C" fn(self_: *mut _cef_post_data_t) -> usize>,
+    pub get_elements: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_post_data_t,
+            elementsCount: *mut usize,
+            elements: *mut *mut _cef_post_data_element_t,
+        ),
+    >,
+    pub remove_element: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_post_data_t,
+            element: *mut _cef_post_data_element_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub add_element: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_post_data_t,
+            element: *mut _cef_post_data_element_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub remove_elements: ::std::option::Option<unsafe extern "C" fn(self_: *mut _cef_post_data_t)>,
 }
+pub type cef_post_data_t = _cef_post_data_t;
+#[repr(C)]
+#[derive(Default)]
+pub struct _cef_post_data_element_t {
+    pub base: cef_base_ref_counted_t,
+    pub is_read_only: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_post_data_element_t) -> ::std::os::raw::c_int,
+    >,
+    pub set_to_empty:
+        ::std::option::Option<unsafe extern "C" fn(self_: *mut _cef_post_data_element_t)>,
+    pub set_to_file: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_post_data_element_t, fileName: *const cef_string_t),
+    >,
+    pub set_to_bytes: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_post_data_element_t,
+            size: usize,
+            bytes: *const ::std::os::raw::c_void,
+        ),
+    >,
+    pub get_type: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_post_data_element_t) -> cef_postdataelement_type_t,
+    >,
+    pub get_file: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_post_data_element_t) -> cef_string_userfree_t,
+    >,
+    pub get_bytes_count:
+        ::std::option::Option<unsafe extern "C" fn(self_: *mut _cef_post_data_element_t) -> usize>,
+    pub get_bytes: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_post_data_element_t,
+            size: usize,
+            bytes: *mut ::std::os::raw::c_void,
+        ) -> usize,
+    >,
+}
+pub type cef_post_data_element_t = _cef_post_data_element_t;
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
@@ -1383,15 +1702,113 @@ pub type cef_frame_t = _cef_frame_t;
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
-pub struct _cef_x509_certificate_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 120usize]>,
+pub struct _cef_x509_cert_principal_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 96usize]>,
 }
 #[repr(C)]
-#[repr(align(8))]
+#[derive(Default)]
+pub struct _cef_x509_certificate_t {
+    pub base: cef_base_ref_counted_t,
+    pub get_subject: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_x509_certificate_t,
+        ) -> *mut _cef_x509_cert_principal_t,
+    >,
+    pub get_issuer: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_x509_certificate_t,
+        ) -> *mut _cef_x509_cert_principal_t,
+    >,
+    pub get_serial_number: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_x509_certificate_t) -> *mut _cef_binary_value_t,
+    >,
+    pub get_valid_start: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_x509_certificate_t) -> cef_basetime_t,
+    >,
+    pub get_valid_expiry: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_x509_certificate_t) -> cef_basetime_t,
+    >,
+    pub get_derencoded: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_x509_certificate_t) -> *mut _cef_binary_value_t,
+    >,
+    pub get_pemencoded: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_x509_certificate_t) -> *mut _cef_binary_value_t,
+    >,
+    pub get_issuer_chain_size:
+        ::std::option::Option<unsafe extern "C" fn(self_: *mut _cef_x509_certificate_t) -> usize>,
+    pub get_derencoded_issuer_chain: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_x509_certificate_t,
+            chainCount: *mut usize,
+            chain: *mut *mut _cef_binary_value_t,
+        ),
+    >,
+    pub get_pemencoded_issuer_chain: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_x509_certificate_t,
+            chainCount: *mut usize,
+            chain: *mut *mut _cef_binary_value_t,
+        ),
+    >,
+}
+pub type cef_x509_certificate_t = _cef_x509_certificate_t;
+#[repr(C)]
+#[derive(Default)]
+pub struct _cef_sslstatus_t {
+    pub base: cef_base_ref_counted_t,
+    pub is_secure_connection: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_sslstatus_t) -> ::std::os::raw::c_int,
+    >,
+    pub get_cert_status: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_sslstatus_t) -> cef_cert_status_t,
+    >,
+    pub get_sslversion: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_sslstatus_t) -> cef_ssl_version_t,
+    >,
+    pub get_content_status: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_sslstatus_t) -> cef_ssl_content_status_t,
+    >,
+    pub get_x509_certificate: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_sslstatus_t) -> *mut _cef_x509_certificate_t,
+    >,
+}
+pub type cef_sslstatus_t = _cef_sslstatus_t;
+#[repr(C)]
 #[derive(Default)]
 pub struct _cef_navigation_entry_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 120usize]>,
+    pub base: cef_base_ref_counted_t,
+    pub is_valid: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_navigation_entry_t) -> ::std::os::raw::c_int,
+    >,
+    pub get_url: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_navigation_entry_t) -> cef_string_userfree_t,
+    >,
+    pub get_display_url: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_navigation_entry_t) -> cef_string_userfree_t,
+    >,
+    pub get_original_url: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_navigation_entry_t) -> cef_string_userfree_t,
+    >,
+    pub get_title: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_navigation_entry_t) -> cef_string_userfree_t,
+    >,
+    pub get_transition_type: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_navigation_entry_t) -> cef_transition_type_t,
+    >,
+    pub has_post_data: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_navigation_entry_t) -> ::std::os::raw::c_int,
+    >,
+    pub get_completion_time: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_navigation_entry_t) -> cef_basetime_t,
+    >,
+    pub get_http_status_code: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_navigation_entry_t) -> ::std::os::raw::c_int,
+    >,
+    pub get_sslstatus: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_navigation_entry_t) -> *mut _cef_sslstatus_t,
+    >,
 }
+pub type cef_navigation_entry_t = _cef_navigation_entry_t;
 #[repr(C)]
 #[derive(Default)]
 pub struct _cef_registration_t {
@@ -1498,9 +1915,211 @@ pub type cef_delete_cookies_callback_t = _cef_delete_cookies_callback_t;
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
-pub struct _cef_request_context_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 272usize]>,
+pub struct _cef_media_router_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 80usize]>,
 }
+#[repr(C)]
+#[repr(align(8))]
+#[derive(Default)]
+pub struct _cef_preference_observer_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 48usize]>,
+}
+#[repr(C)]
+#[derive(Default)]
+pub struct _cef_preference_manager_t {
+    pub base: cef_base_ref_counted_t,
+    pub has_preference: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_preference_manager_t,
+            name: *const cef_string_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub get_preference: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_preference_manager_t,
+            name: *const cef_string_t,
+        ) -> *mut _cef_value_t,
+    >,
+    pub get_all_preferences: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_preference_manager_t,
+            include_defaults: ::std::os::raw::c_int,
+        ) -> *mut _cef_dictionary_value_t,
+    >,
+    pub can_set_preference: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_preference_manager_t,
+            name: *const cef_string_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_preference: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_preference_manager_t,
+            name: *const cef_string_t,
+            value: *mut _cef_value_t,
+            error: *mut cef_string_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub add_preference_observer: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_preference_manager_t,
+            name: *const cef_string_t,
+            observer: *mut _cef_preference_observer_t,
+        ) -> *mut _cef_registration_t,
+    >,
+}
+pub type cef_preference_manager_t = _cef_preference_manager_t;
+#[repr(C)]
+#[repr(align(8))]
+#[derive(Default)]
+pub struct _cef_resolve_callback_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 48usize]>,
+}
+#[repr(C)]
+#[repr(align(8))]
+#[derive(Default)]
+pub struct _cef_setting_observer_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 48usize]>,
+}
+#[repr(C)]
+#[derive(Default)]
+pub struct _cef_request_context_t {
+    pub base: cef_preference_manager_t,
+    pub is_same: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_request_context_t,
+            other: *mut _cef_request_context_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub is_sharing_with: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_request_context_t,
+            other: *mut _cef_request_context_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub is_global: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_request_context_t) -> ::std::os::raw::c_int,
+    >,
+    pub get_handler: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_request_context_t,
+        ) -> *mut _cef_request_context_handler_t,
+    >,
+    pub get_cache_path: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_request_context_t) -> cef_string_userfree_t,
+    >,
+    pub get_cookie_manager: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_request_context_t,
+            callback: *mut _cef_completion_callback_t,
+        ) -> *mut _cef_cookie_manager_t,
+    >,
+    pub register_scheme_handler_factory: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_request_context_t,
+            scheme_name: *const cef_string_t,
+            domain_name: *const cef_string_t,
+            factory: *mut _cef_scheme_handler_factory_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub clear_scheme_handler_factories: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_request_context_t) -> ::std::os::raw::c_int,
+    >,
+    pub clear_certificate_exceptions: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_request_context_t,
+            callback: *mut _cef_completion_callback_t,
+        ),
+    >,
+    pub clear_http_auth_credentials: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_request_context_t,
+            callback: *mut _cef_completion_callback_t,
+        ),
+    >,
+    pub close_all_connections: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_request_context_t,
+            callback: *mut _cef_completion_callback_t,
+        ),
+    >,
+    pub resolve_host: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_request_context_t,
+            origin: *const cef_string_t,
+            callback: *mut _cef_resolve_callback_t,
+        ),
+    >,
+    pub get_media_router: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_request_context_t,
+            callback: *mut _cef_completion_callback_t,
+        ) -> *mut _cef_media_router_t,
+    >,
+    pub get_website_setting: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_request_context_t,
+            requesting_url: *const cef_string_t,
+            top_level_url: *const cef_string_t,
+            content_type: cef_content_setting_types_t,
+        ) -> *mut _cef_value_t,
+    >,
+    pub set_website_setting: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_request_context_t,
+            requesting_url: *const cef_string_t,
+            top_level_url: *const cef_string_t,
+            content_type: cef_content_setting_types_t,
+            value: *mut _cef_value_t,
+        ),
+    >,
+    pub get_content_setting: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_request_context_t,
+            requesting_url: *const cef_string_t,
+            top_level_url: *const cef_string_t,
+            content_type: cef_content_setting_types_t,
+        ) -> cef_content_setting_values_t,
+    >,
+    pub set_content_setting: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_request_context_t,
+            requesting_url: *const cef_string_t,
+            top_level_url: *const cef_string_t,
+            content_type: cef_content_setting_types_t,
+            value: cef_content_setting_values_t,
+        ),
+    >,
+    pub set_chrome_color_scheme: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_request_context_t,
+            variant: cef_color_variant_t,
+            user_color: cef_color_t,
+        ),
+    >,
+    pub get_chrome_color_scheme_mode: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_request_context_t) -> cef_color_variant_t,
+    >,
+    pub get_chrome_color_scheme_color: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_request_context_t) -> cef_color_t,
+    >,
+    pub get_chrome_color_scheme_variant: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_request_context_t) -> cef_color_variant_t,
+    >,
+    pub add_setting_observer: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_request_context_t,
+            observer: *mut _cef_setting_observer_t,
+        ) -> *mut _cef_registration_t,
+    >,
+    pub clear_http_cache: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_request_context_t,
+            callback: *mut _cef_completion_callback_t,
+        ),
+    >,
+}
+pub type cef_request_context_t = _cef_request_context_t;
 #[repr(C)]
 #[derive(Default)]
 pub struct _cef_browser_t {
@@ -1576,11 +2195,20 @@ pub struct _cef_run_file_dialog_callback_t {
     pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 48usize]>,
 }
 #[repr(C)]
-#[repr(align(8))]
 #[derive(Default)]
 pub struct _cef_navigation_entry_visitor_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 48usize]>,
+    pub base: cef_base_ref_counted_t,
+    pub visit: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_navigation_entry_visitor_t,
+            entry: *mut _cef_navigation_entry_t,
+            current: ::std::os::raw::c_int,
+            index: ::std::os::raw::c_int,
+            total: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int,
+    >,
 }
+pub type cef_navigation_entry_visitor_t = _cef_navigation_entry_visitor_t;
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
@@ -2066,11 +2694,22 @@ pub struct _cef_drag_handler_t {
     pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 56usize]>,
 }
 #[repr(C)]
-#[repr(align(8))]
 #[derive(Default)]
 pub struct _cef_find_handler_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 48usize]>,
+    pub base: cef_base_ref_counted_t,
+    pub on_find_result: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_find_handler_t,
+            browser: *mut _cef_browser_t,
+            identifier: ::std::os::raw::c_int,
+            count: ::std::os::raw::c_int,
+            selectionRect: *const cef_rect_t,
+            activeMatchOrdinal: ::std::os::raw::c_int,
+            finalUpdate: ::std::os::raw::c_int,
+        ),
+    >,
 }
+pub type cef_find_handler_t = _cef_find_handler_t;
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
@@ -2090,11 +2729,51 @@ pub struct _cef_input_handler_t {
     pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 72usize]>,
 }
 #[repr(C)]
-#[repr(align(8))]
+#[derive(Default)]
+pub struct _cef_jsdialog_callback_t {
+    pub base: cef_base_ref_counted_t,
+    pub cont: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_jsdialog_callback_t,
+            success: ::std::os::raw::c_int,
+            user_input: *const cef_string_t,
+        ),
+    >,
+}
+pub type cef_jsdialog_callback_t = _cef_jsdialog_callback_t;
+#[repr(C)]
 #[derive(Default)]
 pub struct _cef_jsdialog_handler_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 72usize]>,
+    pub base: cef_base_ref_counted_t,
+    pub on_jsdialog: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_jsdialog_handler_t,
+            browser: *mut _cef_browser_t,
+            origin_url: *const cef_string_t,
+            dialog_type: cef_jsdialog_type_t,
+            message_text: *const cef_string_t,
+            default_prompt_text: *const cef_string_t,
+            callback: *mut _cef_jsdialog_callback_t,
+            suppress_message: *mut ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub on_before_unload_dialog: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_jsdialog_handler_t,
+            browser: *mut _cef_browser_t,
+            message_text: *const cef_string_t,
+            is_reload: ::std::os::raw::c_int,
+            callback: *mut _cef_jsdialog_callback_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub on_reset_dialog_state: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_jsdialog_handler_t, browser: *mut _cef_browser_t),
+    >,
+    pub on_dialog_closed: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_jsdialog_handler_t, browser: *mut _cef_browser_t),
+    >,
 }
+pub type cef_jsdialog_handler_t = _cef_jsdialog_handler_t;
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
@@ -2357,11 +3036,19 @@ pub struct _cef_render_handler_t {
 }
 pub type cef_render_handler_t = _cef_render_handler_t;
 #[repr(C)]
-#[repr(align(8))]
 #[derive(Default)]
 pub struct _cef_auth_callback_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 56usize]>,
+    pub base: cef_base_ref_counted_t,
+    pub cont: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_auth_callback_t,
+            username: *const cef_string_t,
+            password: *const cef_string_t,
+        ),
+    >,
+    pub cancel: ::std::option::Option<unsafe extern "C" fn(self_: *mut _cef_auth_callback_t)>,
 }
+pub type cef_auth_callback_t = _cef_auth_callback_t;
 #[repr(C)]
 #[derive(Default)]
 pub struct _cef_response_t {
@@ -2592,11 +3279,17 @@ pub struct _cef_cookie_access_filter_t {
     pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 56usize]>,
 }
 #[repr(C)]
-#[repr(align(8))]
 #[derive(Default)]
 pub struct _cef_sslinfo_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 56usize]>,
+    pub base: cef_base_ref_counted_t,
+    pub get_cert_status: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_sslinfo_t) -> cef_cert_status_t,
+    >,
+    pub get_x509_certificate: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_sslinfo_t) -> *mut _cef_x509_certificate_t,
+    >,
 }
+pub type cef_sslinfo_t = _cef_sslinfo_t;
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
@@ -2860,6 +3553,12 @@ pub struct _cef_command_line_t {
     >,
 }
 pub type cef_command_line_t = _cef_command_line_t;
+#[repr(C)]
+#[repr(align(8))]
+#[derive(Default)]
+pub struct _cef_request_context_handler_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 56usize]>,
+}
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
@@ -3261,6 +3960,12 @@ pub struct _cef_scheme_registrar_t {
     pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 24usize]>,
 }
 #[repr(C)]
+#[repr(align(8))]
+#[derive(Default)]
+pub struct _cef_scheme_handler_factory_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 48usize]>,
+}
+#[repr(C)]
 #[derive(Default)]
 pub struct _cef_app_t {
     pub base: cef_base_ref_counted_t,
@@ -3301,10 +4006,15 @@ pub struct Cef {
     pub cef_string_utf16_clear: unsafe extern "C" fn(str_: *mut cef_string_utf16_t),
     pub cef_string_userfree_utf16_free: unsafe extern "C" fn(str_: cef_string_userfree_utf16_t),
     pub cef_dictionary_value_create: unsafe extern "C" fn() -> *mut cef_dictionary_value_t,
+    pub cef_request_create: unsafe extern "C" fn() -> *mut cef_request_t,
+    pub cef_post_data_create: unsafe extern "C" fn() -> *mut cef_post_data_t,
+    pub cef_post_data_element_create: unsafe extern "C" fn() -> *mut cef_post_data_element_t,
     pub cef_cookie_manager_get_global_manager: unsafe extern "C" fn(
         callback: *mut _cef_completion_callback_t,
     )
         -> *mut cef_cookie_manager_t,
+    pub cef_request_context_get_global_context:
+        unsafe extern "C" fn() -> *mut cef_request_context_t,
     pub cef_browser_host_create_browser: unsafe extern "C" fn(
         windowInfo: *const cef_window_info_t,
         client: *mut _cef_client_t,
@@ -3372,8 +4082,17 @@ impl Cef {
             unsafe { __library.get(b"cef_string_userfree_utf16_free\0") }.map(|sym| *sym)?;
         let cef_dictionary_value_create =
             unsafe { __library.get(b"cef_dictionary_value_create\0") }.map(|sym| *sym)?;
+        let cef_request_create =
+            unsafe { __library.get(b"cef_request_create\0") }.map(|sym| *sym)?;
+        let cef_post_data_create =
+            unsafe { __library.get(b"cef_post_data_create\0") }.map(|sym| *sym)?;
+        let cef_post_data_element_create =
+            unsafe { __library.get(b"cef_post_data_element_create\0") }.map(|sym| *sym)?;
         let cef_cookie_manager_get_global_manager =
             unsafe { __library.get(b"cef_cookie_manager_get_global_manager\0") }.map(|sym| *sym)?;
+        let cef_request_context_get_global_context =
+            unsafe { __library.get(b"cef_request_context_get_global_context\0") }
+                .map(|sym| *sym)?;
         let cef_browser_host_create_browser =
             unsafe { __library.get(b"cef_browser_host_create_browser\0") }.map(|sym| *sym)?;
         let cef_response_create =
@@ -3409,7 +4128,11 @@ impl Cef {
             cef_string_utf16_clear,
             cef_string_userfree_utf16_free,
             cef_dictionary_value_create,
+            cef_request_create,
+            cef_post_data_create,
+            cef_post_data_element_create,
             cef_cookie_manager_get_global_manager,
+            cef_request_context_get_global_context,
             cef_browser_host_create_browser,
             cef_response_create,
             cef_post_task,
@@ -3455,11 +4178,23 @@ impl Cef {
     pub unsafe fn cef_dictionary_value_create(&self) -> *mut cef_dictionary_value_t {
         unsafe { (self.cef_dictionary_value_create)() }
     }
+    pub unsafe fn cef_request_create(&self) -> *mut cef_request_t {
+        unsafe { (self.cef_request_create)() }
+    }
+    pub unsafe fn cef_post_data_create(&self) -> *mut cef_post_data_t {
+        unsafe { (self.cef_post_data_create)() }
+    }
+    pub unsafe fn cef_post_data_element_create(&self) -> *mut cef_post_data_element_t {
+        unsafe { (self.cef_post_data_element_create)() }
+    }
     pub unsafe fn cef_cookie_manager_get_global_manager(
         &self,
         callback: *mut _cef_completion_callback_t,
     ) -> *mut cef_cookie_manager_t {
         unsafe { (self.cef_cookie_manager_get_global_manager)(callback) }
+    }
+    pub unsafe fn cef_request_context_get_global_context(&self) -> *mut cef_request_context_t {
+        unsafe { (self.cef_request_context_get_global_context)() }
     }
     pub unsafe fn cef_browser_host_create_browser(
         &self,

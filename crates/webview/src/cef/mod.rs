@@ -133,7 +133,7 @@ impl<T> Ref<T> {
     /// `ptr` is null or a CEF object whose struct begins with `cef_base_ref_counted_t`, and
     /// the caller owns one reference to it.
     pub unsafe fn own(ptr: *mut T) -> Option<Ref<T>> {
-        (!ptr.is_null()).then_some(Ref { ptr })
+        (!ptr.is_null()).then(|| Ref { ptr })
     }
 
     pub fn get(&self) -> *mut T {

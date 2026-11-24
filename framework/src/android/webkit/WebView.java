@@ -26,8 +26,14 @@ import android.view.ViewParent;
  * popups, drawn into the page's frames), the page's cursor (as the view's
  * {@link PointerIcon}), focus, size and density, a height that wraps the page's content
  * ({@link #onMeasure}), {@code onPause} and {@code pauseTimers}, the
- * renderer priority policy (stored) and {@code saveState}/{@code restoreState} (nothing saved).
- * The rest still throws.
+ * renderer priority policy (stored) and {@code saveState}/{@code restoreState} (nothing saved),
+ * find in page, the page scale ({@code zoomBy} and friends), JavaScript dialogs (the
+ * {@link WebChromeClient}'s, else {@link JsDialogHelper}'s), certificate errors and HTTP
+ * authentication (asked of the {@link WebViewClient}), the session history and the current
+ * page's certificate (as the helper last reported them), {@code postUrl}, hit testing (the
+ * element under the last press, asked of the page as Chromium does asynchronously) and
+ * {@code postWebMessage} without ports. Message channels, printing, web archives, the
+ * renderer process API and safe browsing still throw.
  */
 
 public class WebView extends android.widget.AbsoluteLayout implements android.view.ViewGroup.OnHierarchyChangeListener, android.view.ViewTreeObserver.OnGlobalFocusChangeListener {
@@ -69,16 +75,20 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         return mCanGoBack;
     }
     public boolean canGoBackOrForward(int p0) {
-        return p0 == 0 || (p0 == -1 && mCanGoBack) || (p0 == 1 && mCanGoForward);
+        if (p0 == 0 || (p0 == -1 && mCanGoBack) || (p0 == 1 && mCanGoForward)) {
+            return true;
+        }
+        int target = mHistory.getCurrentIndex() + p0;
+        return mHistory.getCurrentIndex() >= 0 && target >= 0 && target < mHistory.getSize();
     }
     public boolean canGoForward() {
         return mCanGoForward;
     }
     @Deprecated public boolean canZoomIn() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#canZoomIn()");
+        return MAX_PAGE_SCALE - mPageScale > ZOOM_EPSILON;
     }
     @Deprecated public boolean canZoomOut() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#canZoomOut()");
+        return mPageScale - 1f > ZOOM_EPSILON;
     }
     @Deprecated public android.graphics.Picture capturePicture() {
         throw new droiduin.NotImplemented("android.webkit.WebView#capturePicture()");
@@ -102,16 +112,24 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         }
     }
     public void clearMatches() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#clearMatches()");
+        mFindText = null;
+        if (mCreated) {
+            WebViewHost.nStopFinding(mId, true);
+        }
     }
+    /** Forgets the certificate errors pages were let past (for every WebView, as Chromium). */
     public void clearSslPreferences() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#clearSslPreferences()");
+        if (WebViewHost.running()) {
+            WebViewHost.nClearSslPreferences();
+        }
     }
+    /** Shows a blank view until the next frame (as Chromium, which skips the old picture). */
     @Deprecated public void clearView() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#clearView()");
+        mFrame = null;
+        invalidate();
     }
     public android.webkit.WebBackForwardList copyBackForwardList() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#copyBackForwardList()");
+        return mHistory.clone();
     }
     @Deprecated public android.print.PrintDocumentAdapter createPrintDocumentAdapter() {
         throw new droiduin.NotImplemented("android.webkit.WebView#createPrintDocumentAdapter()");
@@ -132,6 +150,10 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
             WebViewHost.nClose(mId);
         }
         mPendingScripts.clear();
+        for (Runnable fire : mVisualStateCallbacks) {
+            removeCallbacks(fire);
+        }
+        mVisualStateCallbacks.clear();
         mFrame = null;
     }
     public static void disableWebView() {
@@ -140,8 +162,11 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public void documentHasImages(android.os.Message p0) {
         throw new droiduin.NotImplemented("android.webkit.WebView#documentHasImages(android.os.Message)");
     }
+    /**
+     * Accepted, without effect: this view draws the helper's frames, which hold the visible
+     * part of the page; a whole-document draw (for printing or a capture) is not available.
+     */
     public static void enableSlowWholeDocumentDraw() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#enableSlowWholeDocumentDraw()");
     }
     public void evaluateJavascript(String p0, android.webkit.ValueCallback<java.lang.String> p1) {
         if (!ensureCreated()) {
@@ -157,16 +182,32 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         WebViewHost.nEvaluate(mId, id, p0);
     }
     @Deprecated public static String findAddress(String p0) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#findAddress(java.lang.String)");
+        if (p0 == null) {
+            throw new NullPointerException("addr is null");
+        }
+        return FindAddress.findAddress(p0);
     }
+    /** Starts the search and returns 0, as Chromium: the count arrives at the find listener. */
     @Deprecated public int findAll(String p0) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#findAll(java.lang.String)");
+        findAllAsync(p0);
+        return 0;
     }
     public void findAllAsync(String p0) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#findAllAsync(java.lang.String)");
+        if (p0 == null || p0.isEmpty() || !ensureCreated()) {
+            clearMatches();
+            FindListener listener = mFindListener;
+            if (listener != null) {
+                WebViewHost.post(() -> listener.onFindResultReceived(0, 0, true));
+            }
+            return;
+        }
+        mFindText = p0;
+        WebViewHost.nFind(mId, p0, true, false);
     }
     public void findNext(boolean p0) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#findNext(boolean)");
+        if (mFindText != null && mCreated) {
+            WebViewHost.nFind(mId, mFindText, p0, true);
+        }
     }
     public void flingScroll(int p0, int p1) {
         throw new droiduin.NotImplemented("android.webkit.WebView#flingScroll(int,int)");
@@ -174,8 +215,9 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     @Deprecated public void freeMemory() {
         throw new droiduin.NotImplemented("android.webkit.WebView#freeMemory()");
     }
+    /** The current page's certificate, null without one (as the helper last reported it). */
     public android.net.http.SslCertificate getCertificate() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#getCertificate()");
+        return mCertificate;
     }
     /**
      * The page's height in CSS pixels, as last measured: asked of the page after each load and
@@ -202,11 +244,18 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public android.graphics.Bitmap getFavicon() {
         throw new droiduin.NotImplemented("android.webkit.WebView#getFavicon()");
     }
+    /**
+     * What was under the last press: the page reports it shortly after the press (Chromium's
+     * hit test data is asynchronous too), so a long press or context menu sees it.
+     */
     public android.webkit.WebView.HitTestResult getHitTestResult() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#getHitTestResult()");
+        HitTestResult result = new HitTestResult();
+        result.setType(mHitType);
+        result.setExtra(mHitExtra);
+        return result;
     }
     @Deprecated public String[] getHttpAuthUsernamePassword(String p0, String p1) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#getHttpAuthUsernamePassword(java.lang.String,java.lang.String)");
+        return WebViewDatabase.getInstance(getContext()).getHttpAuthUsernamePassword(p0, p1);
     }
     public String getOriginalUrl() {
         return mUrl;
@@ -223,8 +272,9 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public static android.net.Uri getSafeBrowsingPrivacyPolicyUrl() {
         throw new droiduin.NotImplemented("android.webkit.WebView#getSafeBrowsingPrivacyPolicyUrl()");
     }
+    /** Physical pixels per CSS pixel: the density times the page scale. */
     @Deprecated public float getScale() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#getScale()");
+        return mDensity * mPageScale;
     }
     public android.webkit.WebSettings getSettings() {
         return mSettings;
@@ -265,12 +315,17 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         navigate(WebViewHost.NAV_BACK);
     }
     public void goBackOrForward(int p0) {
+        if (!canGoBackOrForward(p0)) {
+            return;
+        }
         if (p0 == -1) {
             goBack();
         } else if (p0 == 1) {
             goForward();
         } else if (p0 != 0) {
-            throw new droiduin.NotImplemented("android.webkit.WebView#goBackOrForward(int) by " + p0);
+            // CEF has no "go to offset"; the page's history does it.
+            mLoadStarted = System.nanoTime();
+            WebViewHost.nEvaluate(mId, 0, "history.go(" + p0 + ")");
         }
     }
     public void goForward() {
@@ -352,14 +407,57 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public void pauseTimers() {
         WebViewHost.pauseTimers(true);
     }
+    /** POSTs {@code p1} as a form to a network URL; other URLs are loaded instead (as AOSP). */
     public void postUrl(String p0, byte[] p1) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#postUrl(java.lang.String,byte[])");
+        if (!URLUtil.isNetworkUrl(p0)) {
+            loadUrl(p0);
+            return;
+        }
+        if (!ensureCreated()) {
+            return;
+        }
+        mLoadStarted = System.nanoTime();
+        WebViewHost.nPostUrl(mId, p0, p1 != null ? p1 : new byte[0]);
     }
+    /**
+     * Calls back once a frame drawn after this call is shown: the next frame from the helper,
+     * or, when the page does not change (no frame comes), after {@link #VISUAL_STATE_MS}.
+     */
     public void postVisualStateCallback(long p0, android.webkit.WebView.VisualStateCallback p1) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#postVisualStateCallback(long,android.webkit.WebView.VisualStateCallback)");
+        if (p1 == null) {
+            return;
+        }
+        Runnable fire = new Runnable() {
+            @Override
+            public void run() {
+                if (mVisualStateCallbacks.remove(this)) {
+                    p1.onComplete(p0);
+                }
+            }
+        };
+        mVisualStateCallbacks.add(fire);
+        postDelayed(fire, VISUAL_STATE_MS);
     }
+    /**
+     * Dispatches a {@code message} event with the data to the main frame's window, when its
+     * origin matches {@code p1} ({@code *} or empty for any). Messages that transfer ports
+     * need message channels, which are not available.
+     */
     public void postWebMessage(android.webkit.WebMessage p0, android.net.Uri p1) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#postWebMessage(android.webkit.WebMessage,android.net.Uri)");
+        WebMessagePort[] ports = p0.getPorts();
+        if (ports != null && ports.length > 0) {
+            throw new droiduin.NotImplemented(
+                    "android.webkit.WebView#postWebMessage(android.webkit.WebMessage,android.net.Uri) with ports");
+        }
+        String target = p1 != null ? p1.toString() : "*";
+        if (!ensureCreated()) {
+            return;
+        }
+        String script = "(function(t,d){if(t!=='*'&&t!==''&&t.replace(/\\/$/,'')!==location.origin)"
+                + "return;window.dispatchEvent(new MessageEvent('message',{data:d,origin:''}));})("
+                + org.json.JSONObject.quote(target) + ","
+                + (p0.getData() != null ? org.json.JSONObject.quote(p0.getData()) : "null") + ")";
+        WebViewHost.nEvaluate(mId, 0, script);
     }
     public void reload() {
         navigate(WebViewHost.NAV_RELOAD);
@@ -367,11 +465,27 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public void removeJavascriptInterface(String p0) {
         mBridge.remove(p0);
     }
+    /** The link under the last press: {@code url}, {@code title} and {@code src} (image). */
     public void requestFocusNodeHref(android.os.Message p0) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#requestFocusNodeHref(android.os.Message)");
+        if (p0 == null) {
+            return;
+        }
+        android.os.Bundle data = p0.getData();
+        data.putString("url", mHitHref);
+        data.putString("title", mHitAnchorText);
+        data.putString("src", mHitImageSrc);
+        p0.setData(data);
+        p0.sendToTarget();
     }
+    /** The image under the last press: {@code url}. */
     public void requestImageRef(android.os.Message p0) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#requestImageRef(android.os.Message)");
+        if (p0 == null) {
+            return;
+        }
+        android.os.Bundle data = p0.getData();
+        data.putString("url", mHitImageSrc);
+        p0.setData(data);
+        p0.sendToTarget();
     }
     /** Null, the documented result when nothing is restored: {@link #saveState} saves nothing. */
     public android.webkit.WebBackForwardList restoreState(android.os.Bundle p0) {
@@ -380,8 +494,8 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public void resumeTimers() {
         WebViewHost.pauseTimers(false);
     }
+    /** Does nothing: WebViews no longer save passwords (as in Chromium). */
     @Deprecated public void savePassword(String p0, String p1, String p2) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#savePassword(java.lang.String,java.lang.String,java.lang.String)");
     }
     /**
      * Saves nothing and returns null, the documented result when saving fails: the history
@@ -397,8 +511,8 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public void saveWebArchive(String p0, boolean p1, android.webkit.ValueCallback<java.lang.String> p2) {
         throw new droiduin.NotImplemented("android.webkit.WebView#saveWebArchive(java.lang.String,boolean,android.webkit.ValueCallback)");
     }
+    /** Does nothing: the certificate is the page's (as in Chromium). */
     @Deprecated public void setCertificate(android.net.http.SslCertificate p0) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#setCertificate(android.net.http.SslCertificate)");
     }
     public static void setDataDirectorySuffix(String p0) {
     }
@@ -412,7 +526,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         throw new droiduin.NotImplemented("android.webkit.WebView#setHorizontalScrollbarOverlay(boolean)");
     }
     @Deprecated public void setHttpAuthUsernamePassword(String p0, String p1, String p2, String p3) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#setHttpAuthUsernamePassword(java.lang.String,java.lang.String,java.lang.String,java.lang.String)");
+        WebViewDatabase.getInstance(getContext()).setHttpAuthUsernamePassword(p0, p1, p2, p3);
     }
     public void setInitialScale(int p0) {
     }
@@ -421,8 +535,12 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     }
     public void setNetworkAvailable(boolean p0) {
     }
+    /**
+     * Told of each new frame, with a null picture: what Chromium passes apps targeting API 18
+     * or later (pictures are not captured here for older ones either).
+     */
     @Deprecated public void setPictureListener(android.webkit.WebView.PictureListener p0) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#setPictureListener(android.webkit.WebView.PictureListener)");
+        mPictureListener = p0;
     }
     /**
      * Stored only: it is a hint for Android's low-memory killer, which a desktop does not
@@ -467,14 +585,29 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public void stopLoading() {
         navigate(WebViewHost.NAV_STOP);
     }
+    /** Scales the page by {@code p0}, within the page scale limits (1 to {@link #MAX_PAGE_SCALE}). */
     public void zoomBy(float p0) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#zoomBy(float)");
+        if (p0 < 0.01f) {
+            throw new IllegalArgumentException("zoomFactor must be greater than 0.01.");
+        }
+        if (p0 > 100.0f) {
+            throw new IllegalArgumentException("zoomFactor must be less than 100.");
+        }
+        setPageScale(mPageScale * p0);
     }
     public boolean zoomIn() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#zoomIn()");
+        if (!canZoomIn()) {
+            return false;
+        }
+        zoomBy(1.25f);
+        return true;
     }
     public boolean zoomOut() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#zoomOut()");
+        if (!canZoomOut()) {
+            return false;
+        }
+        zoomBy(0.8f);
+        return true;
     }
     public static interface FindListener {
         public void onFindResultReceived(int p0, int p1, boolean p2);
@@ -527,6 +660,27 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     private float mLastDownX;
     private float mLastDownY;
     private Paint mPlaceholderPaint;
+    /** The search of {@link #findAllAsync}, until {@link #clearMatches}. */
+    private String mFindText;
+    /** The page scale ({@link #zoomBy}); 1 is none. */
+    private float mPageScale = 1f;
+    private static final float MAX_PAGE_SCALE = 5f;
+    private static final float ZOOM_EPSILON = 0.001f;
+    /** The session history and the current page's certificate, as last reported. */
+    private SessionHistory mHistory = SessionHistory.EMPTY;
+    private android.net.http.SslCertificate mCertificate;
+    /** What was under the last press ({@link #getHitTestResult}, {@link #requestFocusNodeHref}). */
+    private int mHitType = HitTestResult.UNKNOWN_TYPE;
+    private String mHitExtra;
+    private String mHitHref;
+    private String mHitAnchorText;
+    private String mHitImageSrc;
+    /** Hosts and realms asked for credentials before ({@link HttpAuthHandler}). */
+    private final java.util.HashSet<String> mAuthAsked = new java.util.HashSet<>();
+    @SuppressWarnings("deprecation")
+    private PictureListener mPictureListener;
+    private final java.util.ArrayList<Runnable> mVisualStateCallbacks = new java.util.ArrayList<>();
+    private static final long VISUAL_STATE_MS = 100;
 
     /** Creates the browser on first use; false if Chromium is unavailable. */
     private boolean ensureCreated() {
@@ -743,9 +897,13 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
             case WebViewHost.EV_FRAME:
                 showFrame();
                 measureContentHeight(false);
+                onNewFrame();
                 break;
             case WebViewHost.EV_PAGE_STARTED:
                 mUrl = s1;
+                if (mPageScale != 1f) {
+                    setPageScale(1f); // A new page starts unscaled.
+                }
                 if (mClient != null) {
                     mClient.onPageStarted(this, s1, null);
                 }
@@ -796,6 +954,19 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                 }
                 break;
             }
+            case WebViewHost.EV_FIND_RESULT:
+                if (mFindListener != null) {
+                    int count = b >>> 1;
+                    mFindListener.onFindResultReceived(count > 0 ? Math.max(0, a - 1) : 0, count,
+                            (b & 1) != 0);
+                }
+                break;
+            case WebViewHost.EV_JS_DIALOG:
+                onJsDialog(a, b, s1, s2);
+                break;
+            case WebViewHost.EV_HTTP_AUTH:
+                onHttpAuth(a, b != 0, s1, s2);
+                break;
             case WebViewHost.EV_CONSOLE: {
                 ConsoleMessage.MessageLevel[] levels = {ConsoleMessage.MessageLevel.TIP,
                         ConsoleMessage.MessageLevel.LOG, ConsoleMessage.MessageLevel.WARNING,
@@ -810,6 +981,204 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
             }
             default:
                 break;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void onNewFrame() {
+        if (mPictureListener != null) {
+            mPictureListener.onNewPicture(this, null);
+        }
+        if (!mVisualStateCallbacks.isEmpty()) {
+            for (Runnable fire : mVisualStateCallbacks.toArray(new Runnable[0])) {
+                removeCallbacks(fire);
+                fire.run();
+            }
+        }
+    }
+
+    private void setPageScale(float scale) {
+        mPageScale = Math.max(1f, Math.min(MAX_PAGE_SCALE, scale));
+        if (mCreated) {
+            WebViewHost.nZoom(mId, mPageScale);
+        }
+    }
+
+    /**
+     * A page's dialog (helper protocol kind {@code kind}): the chrome client's, else the
+     * default one; without a chrome client it is cancelled, as in Chromium.
+     */
+    private void onJsDialog(int id, int kind, String message, String defaultText) {
+        JsPromptResult result = new JsPromptResult(r -> WebViewHost.nDialogReply(id,
+                r.getResult(), ((JsPromptResult) r).getStringResult()));
+        if (mChromeClient == null) {
+            result.cancel();
+            return;
+        }
+        int type;
+        switch (kind) {
+            case WebViewHost.DIALOG_CONFIRM:
+                type = JsDialogHelper.CONFIRM;
+                break;
+            case WebViewHost.DIALOG_PROMPT:
+                type = JsDialogHelper.PROMPT;
+                break;
+            case WebViewHost.DIALOG_BEFORE_UNLOAD:
+                type = JsDialogHelper.UNLOAD;
+                break;
+            default:
+                type = JsDialogHelper.ALERT;
+                break;
+        }
+        JsDialogHelper helper = new JsDialogHelper(result, type, defaultText, message, mUrl);
+        if (!helper.invokeCallback(mChromeClient, this)) {
+            helper.showDialog(getContext());
+        }
+    }
+
+    /** A server or proxy asks for credentials; the client answers (by default it cancels). */
+    private void onHttpAuth(int id, boolean proxy, String host, String realm) {
+        boolean first = mAuthAsked.add(host + "\n" + realm);
+        HttpAuthHandler handler = new HttpAuthHandler() {
+            private boolean mAnswered;
+
+            @Override
+            public boolean useHttpAuthUsernamePassword() {
+                return first;
+            }
+
+            @Override
+            public void cancel() {
+                if (!mAnswered) {
+                    mAnswered = true;
+                    WebViewHost.nAuthReply(id, null, "");
+                }
+            }
+
+            @Override
+            public void proceed(String username, String password) {
+                if (!mAnswered) {
+                    mAnswered = true;
+                    if (username != null) {
+                        mAuthAsked.remove(host + "\n" + realm);
+                    }
+                    WebViewHost.nAuthReply(id, username, password != null ? password : "");
+                }
+            }
+        };
+        if (mClient != null) {
+            mClient.onReceivedHttpAuthRequest(this, handler, host, realm);
+        } else {
+            handler.cancel();
+        }
+    }
+
+    /** A certificate error loading {@code url}; the client decides (by default it cancels). */
+    void onSslError(int id, String url, int error, byte[] der) {
+        SslErrorHandler handler = new SslErrorHandler() {
+            private boolean mAnswered;
+
+            @Override
+            public void proceed() {
+                answer(true);
+            }
+
+            @Override
+            public void cancel() {
+                answer(false);
+            }
+
+            private void answer(boolean proceed) {
+                if (!mAnswered) {
+                    mAnswered = true;
+                    WebViewHost.nSslReply(id, proceed);
+                }
+            }
+        };
+        if (mDestroyed || mClient == null) {
+            handler.cancel();
+            return;
+        }
+        mClient.onReceivedSslError(this, handler,
+                android.net.http.SslError.SslErrorFromChromiumErrorCode(error, certificate(der),
+                        url));
+    }
+
+    /** The session history changed (see {@link SessionHistory}). */
+    void onHistory(int current, String[] urls, String[] originals, String[] titles, byte[] der) {
+        if (mDestroyed) {
+            return;
+        }
+        mHistory = new SessionHistory(current, urls, originals, titles);
+        mCertificate = certificate(der);
+    }
+
+    /** A certificate from its DER encoding; null for none or an unreadable one. */
+    private static android.net.http.SslCertificate certificate(byte[] der) {
+        if (der == null || der.length == 0) {
+            return null;
+        }
+        try {
+            java.security.cert.CertificateFactory factory =
+                    java.security.cert.CertificateFactory.getInstance("X.509");
+            return new android.net.http.SslCertificate((java.security.cert.X509Certificate)
+                    factory.generateCertificate(new java.io.ByteArrayInputStream(der)));
+        } catch (java.security.cert.CertificateException | ClassCastException e) {
+            Log.w(TAG, "Unreadable certificate: " + e);
+            return null;
+        }
+    }
+
+    /**
+     * Asks the page what is at ({@code x}, {@code y}) (view pixels) for
+     * {@link #getHitTestResult}: the types and extras of Chromium's WebView hit test data.
+     */
+    private void hitTest(float x, float y) {
+        String script = "(function(x,y){var e=document.elementFromPoint(x,y),a=null,img=null;"
+                + "for(var n=e;n;n=n.parentElement){if(!img&&n.tagName==='IMG')img=n;"
+                + "if(n.tagName==='A'&&n.href){a=n;break;}}"
+                + "var edit=e&&(e.isContentEditable||e.tagName==='TEXTAREA'||(e.tagName==='INPUT'&&"
+                + "!/^(button|submit|reset|checkbox|radio|image|file|hidden|range|color)$/i.test(e.type)));"
+                + "return [edit?1:0,a?a.href:null,a?a.textContent:null,img?img.src:null];})("
+                + (x / mDensity) + "," + (y / mDensity) + ")";
+        evaluateJavascript(script, value -> {
+            try {
+                org.json.JSONArray hit = new org.json.JSONArray(value);
+                boolean edit = hit.optInt(0) != 0;
+                mHitHref = hit.isNull(1) ? null : hit.optString(1);
+                mHitAnchorText = hit.isNull(2) ? null : hit.optString(2);
+                mHitImageSrc = hit.isNull(3) ? null : hit.optString(3);
+                setHitType(edit);
+            } catch (org.json.JSONException | NullPointerException e) {
+                mHitHref = mHitAnchorText = mHitImageSrc = null;
+                mHitType = HitTestResult.UNKNOWN_TYPE;
+                mHitExtra = null;
+            }
+        });
+    }
+
+    /** {@link #mHitType} and {@link #mHitExtra} from the last hit, as Chromium types them. */
+    private void setHitType(boolean editable) {
+        String href = mHitHref;
+        mHitExtra = null;
+        if (href != null && href.startsWith(SCHEME_TEL)) {
+            mHitType = HitTestResult.PHONE_TYPE;
+            mHitExtra = Uri.decode(href.substring(SCHEME_TEL.length()));
+        } else if (href != null && href.startsWith(SCHEME_MAILTO)) {
+            mHitType = HitTestResult.EMAIL_TYPE;
+            mHitExtra = Uri.decode(href.substring(SCHEME_MAILTO.length()));
+        } else if (href != null && href.startsWith(SCHEME_GEO)) {
+            mHitType = HitTestResult.GEO_TYPE;
+            mHitExtra = Uri.decode(href.substring(SCHEME_GEO.length()));
+        } else if (href != null) {
+            mHitType = mHitImageSrc != null ? HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+                    : HitTestResult.SRC_ANCHOR_TYPE;
+            mHitExtra = mHitImageSrc != null ? mHitImageSrc : href;
+        } else if (mHitImageSrc != null) {
+            mHitType = HitTestResult.IMAGE_TYPE;
+            mHitExtra = mHitImageSrc;
+        } else {
+            mHitType = editable ? HitTestResult.EDIT_TEXT_TYPE : HitTestResult.UNKNOWN_TYPE;
         }
     }
 
@@ -893,6 +1262,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                 mLastDownX = event.getX();
                 mLastDownY = event.getY();
                 WebViewHost.nMouse(mId, WebViewHost.MOUSE_DOWN, x, y, mButton, mClicks, meta, 0, 0);
+                hitTest(event.getX(), event.getY());
                 break;
             case MotionEvent.ACTION_MOVE:
                 WebViewHost.nMouse(mId, WebViewHost.MOUSE_MOVE, x, y, mButton, 0, meta, 0, 0);
@@ -1090,13 +1460,21 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         public static final int SRC_ANCHOR_TYPE = 7;
         public static final int SRC_IMAGE_ANCHOR_TYPE = 8;
         public static final int UNKNOWN_TYPE = 0;
+        private int mType = UNKNOWN_TYPE;
+        private String mExtra;
         HitTestResult() {
         }
+        void setType(int type) {
+            mType = type;
+        }
+        void setExtra(String extra) {
+            mExtra = extra;
+        }
         public String getExtra() {
-            throw new droiduin.NotImplemented("android.webkit.WebView.HitTestResult#getExtra()");
+            return mExtra;
         }
         public int getType() {
-            throw new droiduin.NotImplemented("android.webkit.WebView.HitTestResult#getType()");
+            return mType;
         }
     }
     @Deprecated public static interface PictureListener {
@@ -1107,15 +1485,16 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         }
         public abstract void onComplete(long p0);
     }
+    /** Hands a new WebView to the page that asked for a window (as AOSP's). */
     public class WebViewTransport {
+        private WebView mWebview;
         public WebViewTransport() {
-            throw new droiduin.NotImplemented("android.webkit.WebView.WebViewTransport#<init>()");
         }
-        public android.webkit.WebView getWebView() {
-            throw new droiduin.NotImplemented("android.webkit.WebView.WebViewTransport#getWebView()");
+        public synchronized android.webkit.WebView getWebView() {
+            return mWebview;
         }
-        public void setWebView(android.webkit.WebView p0) {
-            throw new droiduin.NotImplemented("android.webkit.WebView.WebViewTransport#setWebView(android.webkit.WebView)");
+        public synchronized void setWebView(android.webkit.WebView p0) {
+            mWebview = p0;
         }
     }
 }

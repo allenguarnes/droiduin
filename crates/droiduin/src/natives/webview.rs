@@ -117,6 +117,35 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nPause", "(IZ)V", pause as *mut c_void),
             native("nPauseTimers", "(Z)V", pause_timers as *mut c_void),
             native("nBridgeServe", "()V", bridge_serve as *mut c_void),
+            native(
+                "nPostUrl",
+                "(ILjava/lang/String;[B)V",
+                post_url as *mut c_void,
+            ),
+            native("nFind", "(ILjava/lang/String;ZZ)V", find as *mut c_void),
+            native("nStopFinding", "(IZ)V", stop_finding as *mut c_void),
+            native("nZoom", "(IF)V", zoom as *mut c_void),
+            native(
+                "nDialogReply",
+                "(IZLjava/lang/String;)V",
+                dialog_reply as *mut c_void,
+            ),
+            native("nSslReply", "(IZ)V", ssl_reply as *mut c_void),
+            native(
+                "nAuthReply",
+                "(ILjava/lang/String;Ljava/lang/String;)V",
+                auth_reply as *mut c_void,
+            ),
+            native(
+                "nClearSslPreferences",
+                "()V",
+                clear_ssl_preferences as *mut c_void,
+            ),
+            native(
+                "nDeleteStorage",
+                "(Ljava/lang/String;)V",
+                delete_storage as *mut c_void,
+            ),
         ],
     )
 }
@@ -451,6 +480,96 @@ extern "system" fn pause_timers(_: JNIEnv, _: JClass, paused: jboolean) {
     });
 }
 
+extern "system" fn post_url(
+    mut env: JNIEnv,
+    _: JClass,
+    view: jint,
+    url: JString,
+    data: JByteArray,
+) {
+    let url = string(&mut env, &url);
+    let data = env.convert_byte_array(&data).unwrap_or_default();
+    webview::send(&Request::PostUrl {
+        view: view as u32,
+        url,
+        data,
+    });
+}
+
+extern "system" fn find(
+    mut env: JNIEnv,
+    _: JClass,
+    view: jint,
+    text: JString,
+    forward: jboolean,
+    find_next: jboolean,
+) {
+    let text = string(&mut env, &text);
+    webview::send(&Request::Find {
+        view: view as u32,
+        text,
+        forward: forward != 0,
+        find_next: find_next != 0,
+    });
+}
+
+extern "system" fn stop_finding(_: JNIEnv, _: JClass, view: jint, clear: jboolean) {
+    webview::send(&Request::StopFinding {
+        view: view as u32,
+        clear: clear != 0,
+    });
+}
+
+extern "system" fn zoom(_: JNIEnv, _: JClass, view: jint, page_scale: jfloat) {
+    webview::send(&Request::Zoom {
+        view: view as u32,
+        page_scale,
+    });
+}
+
+extern "system" fn dialog_reply(mut env: JNIEnv, _: JClass, id: jint, ok: jboolean, text: JString) {
+    let text = string(&mut env, &text);
+    webview::send(&Request::DialogReply {
+        id: id as u32,
+        ok: ok != 0,
+        text,
+    });
+}
+
+extern "system" fn ssl_reply(_: JNIEnv, _: JClass, id: jint, proceed: jboolean) {
+    webview::send(&Request::SslReply {
+        id: id as u32,
+        proceed: proceed != 0,
+    });
+}
+
+/// A null `username` cancels.
+extern "system" fn auth_reply(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jint,
+    username: JString,
+    password: JString,
+) {
+    let username = (!username.is_null()).then(|| string(&mut env, &username));
+    let password = string(&mut env, &password);
+    webview::send(&Request::AuthReply {
+        id: id as u32,
+        username,
+        password,
+    });
+}
+
+extern "system" fn clear_ssl_preferences(_: JNIEnv, _: JClass) {
+    webview::send(&Request::ClearSslPreferences {});
+}
+
+/// An empty `origin` deletes every origin's storage.
+extern "system" fn delete_storage(mut env: JNIEnv, _: JClass, origin: JString) {
+    let origin = string(&mut env, &origin);
+    webview::send(&Request::DeleteStorage { origin });
+}
+
 /// The classes and methods the bridge calls, looked up once (calls are a hot path: pages may
 /// make thousands).
 struct BridgeJni {
@@ -722,11 +841,76 @@ fn java_exception(env: &mut JNIEnv) -> Option<String> {
 /// | JsResult | id | | json | |
 /// | Console | level | line | message | source |
 /// | AssetRequest | id | | url | |
+/// | FindResult | ordinal | count << 1, 1 once done | | |
+/// | JsDialog | id | kind | message | default text |
+/// | HttpAuth | id | proxy | host | realm |
+///
+/// `SslError` and `History` carry bytes and lists: they go to `WebViewHost.onSslError` and
+/// `onHistory` instead.
 fn deliver(event: Event) {
     let Some(vm) = VM.get() else { return };
     let Ok(mut env) = vm.attach_current_thread_permanently() else {
         return;
     };
+    match event {
+        Event::SslError {
+            view,
+            id,
+            url,
+            error,
+            certificate,
+        } => {
+            let result = env.with_local_frame(4, |env| -> jni::errors::Result<()> {
+                let url = env.new_string(url)?;
+                let cert = env.byte_array_from_slice(&certificate)?;
+                env.call_static_method(
+                    CLASS,
+                    "onSslError",
+                    "(IILjava/lang/String;I[B)V",
+                    &[
+                        JValue::Int(view as i32),
+                        JValue::Int(id as i32),
+                        JValue::Object(&url),
+                        JValue::Int(error),
+                        JValue::Object(&cert),
+                    ],
+                )?;
+                Ok(())
+            });
+            return report_failure(&mut env, result);
+        }
+        Event::History {
+            view,
+            current,
+            urls,
+            original_urls,
+            titles,
+            certificate,
+        } => {
+            let result = env.with_local_frame(8, |env| -> jni::errors::Result<()> {
+                let urls = string_array(env, &urls)?;
+                let originals = string_array(env, &original_urls)?;
+                let titles = string_array(env, &titles)?;
+                let cert = env.byte_array_from_slice(&certificate)?;
+                env.call_static_method(
+                    CLASS,
+                    "onHistory",
+                    "(II[Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;[B)V",
+                    &[
+                        JValue::Int(view as i32),
+                        JValue::Int(current),
+                        JValue::Object(&urls),
+                        JValue::Object(&originals),
+                        JValue::Object(&titles),
+                        JValue::Object(&cert),
+                    ],
+                )?;
+                Ok(())
+            });
+            return report_failure(&mut env, result);
+        }
+        _ => {}
+    }
     let flags = |bits: &[bool]| {
         bits.iter()
             .enumerate()
@@ -790,7 +974,44 @@ fn deliver(event: Event) {
         ),
         Event::AssetRequest { id, url } => (0, *id as i32, 0, Some(url), ""),
         Event::Cursor { view, icon } => (*view, *icon, 0, None, ""),
-        Event::Buffer { .. } | Event::Cookies { .. } | Event::CookieSet { .. } => return,
+        Event::FindResult {
+            view,
+            ordinal,
+            count,
+            done,
+        } => (
+            *view,
+            *ordinal as i32,
+            (*count as i32) << 1 | i32::from(*done),
+            None,
+            "",
+        ),
+        Event::JsDialog {
+            view,
+            id,
+            kind,
+            message,
+            default_text,
+            ..
+        } => (
+            *view,
+            *id as i32,
+            i32::from(*kind),
+            Some(message),
+            default_text,
+        ),
+        Event::HttpAuth {
+            view,
+            id,
+            host,
+            realm,
+            proxy,
+        } => (*view, *id as i32, i32::from(*proxy), Some(host), realm),
+        Event::Buffer { .. }
+        | Event::Cookies { .. }
+        | Event::CookieSet { .. }
+        | Event::SslError { .. }
+        | Event::History { .. } => return,
     };
     let kind = i32::from(event.kind());
     let result = (|| -> jni::errors::Result<()> {
@@ -816,6 +1037,23 @@ fn deliver(event: Event) {
         env.delete_local_ref(s2)?;
         Ok(())
     })();
+    report_failure(&mut env, result);
+}
+
+fn string_array<'local>(
+    env: &mut JNIEnv<'local>,
+    items: &[String],
+) -> jni::errors::Result<JObject<'local>> {
+    let array = env.new_object_array(items.len() as i32, "java/lang/String", JObject::null())?;
+    for (i, item) in items.iter().enumerate() {
+        let s = env.new_string(item)?;
+        env.set_object_array_element(&array, i as i32, &s)?;
+        env.delete_local_ref(s)?;
+    }
+    Ok(array.into())
+}
+
+fn report_failure(env: &mut JNIEnv, result: jni::errors::Result<()>) {
     if result.is_err() {
         if env.exception_check().unwrap_or(false) {
             _ = env.exception_describe();
@@ -827,7 +1065,7 @@ fn deliver(event: Event) {
 
 #[cfg(test)]
 mod tests {
-    use ::webview::protocol::{Event, key, mouse, nav, settings};
+    use ::webview::protocol::{Event, dialog, key, mouse, nav, settings};
 
     const JAVA: &str = include_str!("../../../../framework/src/android/webkit/WebViewHost.java");
 
@@ -876,6 +1114,10 @@ mod tests {
             ("SET_LOAD_IMAGES", settings::LOAD_IMAGES),
             ("SET_BLOCK_NETWORK_IMAGE", settings::BLOCK_NETWORK_IMAGE),
             ("SET_BLOCK_NETWORK_LOADS", settings::BLOCK_NETWORK_LOADS),
+            ("DIALOG_ALERT", u32::from(dialog::ALERT)),
+            ("DIALOG_CONFIRM", u32::from(dialog::CONFIRM)),
+            ("DIALOG_PROMPT", u32::from(dialog::PROMPT)),
+            ("DIALOG_BEFORE_UNLOAD", u32::from(dialog::BEFORE_UNLOAD)),
         ];
         for (name, value) in expected {
             assert_eq!(

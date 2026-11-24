@@ -6,7 +6,8 @@
 //! - refused network requests: all of them without the renderer sandbox (`sandbox`), and
 //!   those `blockNetworkLoads`/`blockNetworkImage` block. They get a 403 page saying why; a
 //!   refused main-frame navigation is reported to the app as a load error;
-//! - the extra headers `loadUrl` gave, added to the main-frame navigation that follows;
+//! - the extra headers `loadUrl` gave, or the body `postUrl` gave (the navigation then is a
+//!   POST), applied to the main-frame navigation that follows;
 //! - everything else goes to the network untouched.
 
 use std::sync::{Arc, Mutex};
@@ -14,8 +15,8 @@ use std::sync::{Arc, Mutex};
 use webview::protocol::{Event, Request, settings};
 
 use crate::{
-    browser::View,
-    cef::{CefStr, Object, Ref, call, userfree, *},
+    browser::{NextLoad, View},
+    cef::{CefStr, Object, Ref, call, lib, userfree, *},
     sandbox,
     server::helper,
 };
@@ -115,7 +116,7 @@ enum Source {
 /// What one request gets (see the module comment).
 struct Route {
     source: Mutex<Option<Source>>,
-    headers: Option<String>,
+    next: Option<NextLoad>,
 }
 
 pub unsafe extern "C" fn get_resource_request_handler(
@@ -139,7 +140,7 @@ pub unsafe extern "C" fn get_resource_request_handler(
         drop(Ref::own(frame));
         drop(Ref::own(request));
     }
-    let mut headers = None;
+    let mut next = None;
     let source = if let Some(page) = view.page(&url) {
         Some(Source::Ready(Some(page)))
     } else if is_asset(&url) {
@@ -159,8 +160,8 @@ pub unsafe extern "C" fn get_resource_request_handler(
         }
         Some(Source::Ready(Some(Arc::new(Page::refused(&url, why)))))
     } else {
-        headers = main_navigation.then(|| view.take_headers()).flatten();
-        if headers.is_none() {
+        next = main_navigation.then(|| view.take_next_load()).flatten();
+        if next.is_none() {
             return std::ptr::null_mut();
         }
         None
@@ -173,7 +174,7 @@ pub unsafe extern "C" fn get_resource_request_handler(
         },
         Route {
             source: Mutex::new(source),
-            headers,
+            next,
         },
     )
 }
@@ -190,17 +191,14 @@ unsafe extern "C" fn on_before_resource_load(
     request: *mut cef_request_t,
     callback: *mut cef_callback_t,
 ) -> cef_return_value_t {
-    if let Some(headers) = &route(this).headers {
-        for (name, value) in headers.lines().filter_map(|l| l.split_once(':')) {
-            let (name, value) = (CefStr::new(name.trim()), CefStr::new(value.trim()));
-            call!(
-                request,
-                set_header_by_name,
-                name.as_ptr(),
-                value.as_ptr(),
-                1
-            );
+    match &route(this).next {
+        Some(NextLoad::Headers(headers)) => {
+            for (name, value) in headers.lines().filter_map(|l| l.split_once(':')) {
+                set_header(request, name.trim(), value.trim());
+            }
         }
+        Some(NextLoad::Post(data)) => post(request, data),
+        None => {}
     }
     // SAFETY: callback arguments carry one reference each, ours to release.
     unsafe {
@@ -210,6 +208,43 @@ unsafe extern "C" fn on_before_resource_load(
         drop(Ref::own(callback));
     }
     RV_CONTINUE
+}
+
+fn set_header(request: *mut cef_request_t, name: &str, value: &str) {
+    let (name, value) = (CefStr::new(name), CefStr::new(value));
+    call!(
+        request,
+        set_header_by_name,
+        name.as_ptr(),
+        value.as_ptr(),
+        1
+    );
+}
+
+/// Makes `request` a form POST of `data`, as `postUrl` does.
+fn post(request: *mut cef_request_t, data: &[u8]) {
+    // SAFETY: both return a new reference (or null).
+    let (body, element) = unsafe {
+        (
+            Ref::own(lib().cef_post_data_create()),
+            Ref::own(lib().cef_post_data_element_create()),
+        )
+    };
+    let (Some(body), Some(element)) = (body, element) else {
+        return;
+    };
+    call!(
+        element.get(),
+        set_to_bytes,
+        data.len(),
+        data.as_ptr().cast()
+    );
+    // Arguments carry a reference the callee takes.
+    call!(body.get(), add_element, element.to_raw());
+    let method = CefStr::new("POST");
+    call!(request, set_method, method.as_ptr());
+    call!(request, set_post_data, body.to_raw());
+    set_header(request, "Content-Type", "application/x-www-form-urlencoded");
 }
 
 unsafe extern "C" fn get_resource_handler(

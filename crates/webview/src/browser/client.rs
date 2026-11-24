@@ -1,13 +1,14 @@
 //! The CEF client of a [`View`] and its handlers: render (geometry, painting, popups),
 //! display (title, console, progress, cursor), load, life span, request (navigation decisions;
-//! resources are `resource`), and the DevTools observer that answers `evaluateJavascript`.
-//! Each handler object holds its view.
+//! resources are `resource`, certificate errors and authentication `prompts`), find, JS
+//! dialogs (`prompts`), and the DevTools observer that answers `evaluateJavascript`. Each
+//! handler object holds its view.
 
 use std::sync::Arc;
 
 use webview::protocol::{Event, Request};
 
-use super::{View, load};
+use super::{View, load, prompts};
 use crate::{
     cef::{self, Object, Ref, call, string, userfree, *},
     devtools,
@@ -17,7 +18,7 @@ use crate::{
 };
 
 /// The view behind one of our handler objects.
-fn view<'a, T>(iface: *mut T) -> &'a Arc<View> {
+pub(super) fn view<'a, T>(iface: *mut T) -> &'a Arc<View> {
     // SAFETY: every handler of a view is an `Object<_, Arc<View>>`, alive while CEF calls it.
     unsafe { Object::<T, Arc<View>>::state(iface) }
 }
@@ -37,6 +38,8 @@ struct Client {
     load: *mut cef_load_handler_t,
     life_span: *mut cef_life_span_handler_t,
     request: *mut cef_request_handler_t,
+    find: *mut cef_find_handler_t,
+    jsdialog: *mut cef_jsdialog_handler_t,
 }
 
 // SAFETY: the handler pointers are our own objects, reference counted atomically.
@@ -52,6 +55,8 @@ impl Drop for Client {
             Object::<_, Arc<View>>::unref(self.load);
             Object::<_, Arc<View>>::unref(self.life_span);
             Object::<_, Arc<View>>::unref(self.request);
+            Object::<_, Arc<View>>::unref(self.find);
+            Object::<_, Arc<View>>::unref(self.jsdialog);
         }
     }
 }
@@ -71,6 +76,8 @@ getter!(get_display_handler, display, cef_display_handler_t);
 getter!(get_load_handler, load, cef_load_handler_t);
 getter!(get_life_span_handler, life_span, cef_life_span_handler_t);
 getter!(get_request_handler, request, cef_request_handler_t);
+getter!(get_find_handler, find, cef_find_handler_t);
+getter!(get_jsdialog_handler, jsdialog, cef_jsdialog_handler_t);
 
 pub(super) fn new(view: &Arc<View>) -> *mut cef_client_t {
     let client = Client {
@@ -120,6 +127,23 @@ pub(super) fn new(view: &Arc<View>) -> *mut cef_client_t {
                 on_before_browse: Some(on_before_browse),
                 get_resource_request_handler: Some(resource::get_resource_request_handler),
                 on_render_process_terminated: Some(on_render_process_terminated),
+                on_certificate_error: Some(prompts::on_certificate_error),
+                get_auth_credentials: Some(prompts::get_auth_credentials),
+                ..Default::default()
+            },
+            view.clone(),
+        ),
+        find: Object::create(
+            cef_find_handler_t {
+                on_find_result: Some(on_find_result),
+                ..Default::default()
+            },
+            view.clone(),
+        ),
+        jsdialog: Object::create(
+            cef_jsdialog_handler_t {
+                on_jsdialog: Some(prompts::on_jsdialog),
+                on_before_unload_dialog: Some(prompts::on_before_unload_dialog),
                 ..Default::default()
             },
             view.clone(),
@@ -132,6 +156,8 @@ pub(super) fn new(view: &Arc<View>) -> *mut cef_client_t {
             get_load_handler: Some(get_load_handler),
             get_life_span_handler: Some(get_life_span_handler),
             get_request_handler: Some(get_request_handler),
+            get_find_handler: Some(get_find_handler),
+            get_jsdialog_handler: Some(get_jsdialog_handler),
             ..Default::default()
         },
         client,
@@ -282,10 +308,12 @@ unsafe extern "C" fn on_title_change(
     title: *const cef_string_t,
 ) {
     release!(browser);
+    let v = view(this);
     helper().send(&Event::Title {
-        view: view(this).id,
+        view: v.id,
         title: string(title),
     });
+    v.report_history();
 }
 
 unsafe extern "C" fn on_console_message(
@@ -413,6 +441,7 @@ unsafe extern "C" fn on_load_start(
     frame: *mut cef_frame_t,
     _: cef_transition_type_t,
 ) {
+    helper().used_url(&userfree(call!(frame, get_url)));
     let url = main_frame_url(frame);
     release!(browser, frame);
     if let Some(url) = url {
@@ -459,6 +488,26 @@ unsafe extern "C" fn on_load_error(
         code,
         description: string(text),
         main_frame: main,
+    });
+}
+
+// Find handler.
+
+unsafe extern "C" fn on_find_result(
+    this: *mut cef_find_handler_t,
+    browser: *mut cef_browser_t,
+    _identifier: i32,
+    count: i32,
+    _selection: *const cef_rect_t,
+    ordinal: i32,
+    final_update: i32,
+) {
+    release!(browser);
+    helper().send(&Event::FindResult {
+        view: view(this).id,
+        ordinal: ordinal.max(0) as u32,
+        count: count.max(0) as u32,
+        done: final_update != 0,
     });
 }
 

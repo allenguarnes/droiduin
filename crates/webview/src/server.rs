@@ -1,11 +1,12 @@
 //! The helper's end of the connection to its app: sending events, the reader thread that
 //! turns requests into work on CEF's UI thread, replies the app owes us (override decisions,
-//! assets), the release thread that hands released frame slots back to their views
+//! assets, dialogs, certificate errors, credentials), the origins pages used (for
+//! `WebStorage.deleteAllData`), the release thread that hands released frame slots back to their views
 //! (`protocol::release`), and the views by id. When the app closes the socket, every browser closes and the
 //! message loop quits.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     os::{
         fd::{BorrowedFd, OwnedFd},
         unix::net::{UnixDatagram, UnixStream},
@@ -25,7 +26,7 @@ use webview::{
 
 use crate::{
     browser::View,
-    cef::{self, TID_UI},
+    cef::{self, Ref, TID_UI, call},
     cookies,
 };
 
@@ -43,6 +44,8 @@ pub struct Helper {
     closing: AtomicBool,
     /// `pauseTimers` is in effect (for every view, new ones included).
     timers_paused: AtomicBool,
+    /// The web origins of every frame loaded since the helper started.
+    origins: Mutex<BTreeSet<String>>,
 }
 
 static HELPER: OnceLock<Helper> = OnceLock::new();
@@ -63,6 +66,7 @@ pub fn connect(socket: UnixStream) -> std::io::Result<(&'static Helper, Receiver
         next_id: AtomicU32::new(1),
         closing: AtomicBool::new(false),
         timers_paused: AtomicBool::new(false),
+        origins: Mutex::new(BTreeSet::new()),
     });
     Ok((helper, Receiver::new(socket)))
 }
@@ -121,6 +125,13 @@ impl Helper {
         cancel
     }
 
+    /// A frame loads `url`: its origin may now hold web storage.
+    pub fn used_url(&self, url: &str) {
+        if let Some(origin) = web_origin(url) {
+            self.origins.lock().unwrap().insert(origin);
+        }
+    }
+
     fn view(&self, id: u32) -> Option<Arc<View>> {
         self.views.lock().unwrap().get(&id).cloned()
     }
@@ -165,7 +176,11 @@ fn read_loop(mut rx: Receiver) {
         match request {
             // Replies and acknowledgements don't need the UI thread (which may be waiting
             // for them).
-            Request::OverrideReply { id, .. } | Request::AssetReply { id, .. } => {
+            Request::OverrideReply { id, .. }
+            | Request::AssetReply { id, .. }
+            | Request::DialogReply { id, .. }
+            | Request::SslReply { id, .. }
+            | Request::AuthReply { id, .. } => {
                 let reply = helper.replies.lock().unwrap().remove(&id);
                 if let Some(reply) = reply {
                     reply(request);
@@ -242,6 +257,31 @@ fn on_ui(request: Request) {
         Request::GetCookies { id, url } => cookies::get(id, &url),
         Request::RemoveAllCookies {} => cookies::remove_all(),
         Request::FlushCookies {} => cookies::flush(),
+        Request::ClearSslPreferences {} => {
+            // SAFETY: returns a new reference (or null).
+            if let Some(context) =
+                unsafe { Ref::own(cef::lib().cef_request_context_get_global_context()) }
+            {
+                call!(
+                    context.get(),
+                    clear_certificate_exceptions,
+                    std::ptr::null_mut()
+                );
+            }
+        }
+        Request::DeleteStorage { origin } => {
+            let origins: Vec<String> = if origin.is_empty() {
+                helper.origins.lock().unwrap().iter().cloned().collect()
+            } else {
+                vec![origin]
+            };
+            // Storage is the profile's: any browser can delete it.
+            let view = helper.views.lock().unwrap().values().next().cloned();
+            match view {
+                Some(view) => view.delete_storage(&origins),
+                None => eprintln!("webview: no browser to delete web storage with"),
+            }
+        }
         Request::PauseTimers { paused } => {
             helper.timers_paused.store(paused, Ordering::Relaxed);
             let views: Vec<Arc<View>> = helper.views.lock().unwrap().values().cloned().collect();
@@ -263,7 +303,11 @@ fn on_ui(request: Request) {
                 | Request::Focus { view, .. }
                 | Request::ClearCache { view }
                 | Request::ClearHistory { view }
-                | Request::Pause { view, .. } => *view,
+                | Request::Pause { view, .. }
+                | Request::PostUrl { view, .. }
+                | Request::Find { view, .. }
+                | Request::StopFinding { view, .. }
+                | Request::Zoom { view, .. } => *view,
                 _ => return,
             };
             match helper.view(id) {
@@ -279,5 +323,40 @@ fn on_ui(request: Request) {
                 }
             }
         }
+    }
+}
+
+/// The origin (`scheme://host[:port]`, default port left out) of an http(s) URL.
+fn web_origin(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default_port = match &scheme[..] {
+        "http" => ":80",
+        "https" => ":443",
+        _ => return None,
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = host.strip_suffix(default_port).unwrap_or(host);
+    (!host.is_empty()).then(|| format!("{scheme}://{}", host.to_ascii_lowercase()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::web_origin;
+
+    #[test]
+    fn web_origins() {
+        assert_eq!(
+            web_origin("https://User@Example.org:443/a?b#c").as_deref(),
+            Some("https://example.org")
+        );
+        assert_eq!(
+            web_origin("http://127.0.0.1:8080/x").as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(web_origin("data:text/html,x"), None);
+        assert_eq!(web_origin("file:///android_asset/a.html"), None);
+        assert_eq!(web_origin("about:blank"), None);
     }
 }

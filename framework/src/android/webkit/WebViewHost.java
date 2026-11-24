@@ -49,6 +49,9 @@ final class WebViewHost {
     static final int EV_CONSOLE = 12;
     static final int EV_ASSET_REQUEST = 13;
     static final int EV_CURSOR = 16;
+    static final int EV_FIND_RESULT = 17;
+    static final int EV_JS_DIALOG = 18;
+    static final int EV_HTTP_AUTH = 20;
 
     // Request constants (webview::protocol::{nav, mouse, key}).
     static final int NAV_RELOAD = 0;
@@ -71,6 +74,11 @@ final class WebViewHost {
     static final int SET_LOAD_IMAGES = 4;
     static final int SET_BLOCK_NETWORK_IMAGE = 8;
     static final int SET_BLOCK_NETWORK_LOADS = 16;
+    // JavaScript dialog kinds (webview::protocol::dialog).
+    static final int DIALOG_ALERT = 0;
+    static final int DIALOG_CONFIRM = 1;
+    static final int DIALOG_PROMPT = 2;
+    static final int DIALOG_BEFORE_UNLOAD = 3;
 
     /** JavaScript's {@code undefined} on the bridge (and what void methods return). */
     static final Object UNDEFINED = new Object();
@@ -148,7 +156,7 @@ final class WebViewHost {
             return false;
         }
         sStarted = true;
-        File dir = new File(sApp.getDataDir(), "app_webview");
+        File dir = profileDir();
         long started = System.nanoTime();
         String error = nStart(dir.getPath());
         if (error != null) {
@@ -238,6 +246,42 @@ final class WebViewHost {
                 v.onHostEvent(kind, a, b, s1, s2);
             }
         });
+    }
+
+    /** A certificate error (native reader thread): {@code cert} is DER, empty if unknown. */
+    static void onSslError(int view, int id, String url, int error, byte[] cert) {
+        post(() -> {
+            WebView v = sViews.get(view);
+            if (v != null) {
+                v.onSslError(id, url, error, cert);
+            } else {
+                nSslReply(id, false);
+            }
+        });
+    }
+
+    /** The session history changed (native reader thread); see {@link WebView#onHistory}. */
+    static void onHistory(int view, int current, String[] urls, String[] originals,
+            String[] titles, byte[] cert) {
+        post(() -> {
+            WebView v = sViews.get(view);
+            if (v != null) {
+                v.onHistory(current, urls, originals, titles, cert);
+            }
+        });
+    }
+
+    /** Whether the helper runs (requests reach Chromium). */
+    static synchronized boolean running() {
+        return sStarted && sError == null;
+    }
+
+    /** The browser profile's directory. */
+    static synchronized File profileDir() {
+        if (sApp == null) {
+            attachRunningApp();
+        }
+        return sApp != null ? new File(sApp.getDataDir(), "app_webview") : null;
     }
 
     /** Answers {@code file:///android_asset/} and {@code file:///android_res/} requests. */
@@ -336,4 +380,15 @@ final class WebViewHost {
     static native void nPause(int view, boolean paused);
     static native void nPauseTimers(boolean paused);
     static native void nBridgeServe();
+    static native void nPostUrl(int view, String url, byte[] data);
+    static native void nFind(int view, String text, boolean forward, boolean findNext);
+    static native void nStopFinding(int view, boolean clear);
+    static native void nZoom(int view, float pageScale);
+    static native void nDialogReply(int id, boolean ok, String text);
+    static native void nSslReply(int id, boolean proceed);
+    /** A null {@code username} cancels. */
+    static native void nAuthReply(int id, String username, String password);
+    static native void nClearSslPreferences();
+    /** An empty origin: every origin pages used since the helper started. */
+    static native void nDeleteStorage(String origin);
 }

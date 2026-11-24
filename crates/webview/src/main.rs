@@ -245,6 +245,9 @@ unsafe extern "C" fn on_before_command_line_processing(
         // No GPU process: OnPaint frames are composited in software anyway.
         ("disable-gpu", ""),
         ("disable-gpu-compositing", ""),
+        // HTTP authentication goes to our request handler (the app's
+        // onReceivedHttpAuthRequest), not Chrome's own login prompt.
+        ("disable-chrome-login-prompt", ""),
     ];
     if std::env::var_os("DROIDUIN_AUDIO").is_some_and(|a| a == "null") {
         switches.push(("mute-audio", ""));
