@@ -1,14 +1,22 @@
 #!/bin/sh
 # End-to-end MediaCodec test over the system FFmpeg with the codec test APK on the null sink:
-# MediaCodecList lists AAC and H.264 (and no encoders); AAC (M4A and ADTS) and Opus/Ogg decode
+# MediaCodecList lists AAC and H.264 decoders; AAC (M4A and ADTS) and Opus/Ogg decode
 # through MediaExtractor + synchronous MediaCodec to the sine's sample count and RMS;
 # MediaExtractor seeks; H.264 decodes to frames of the right size with the right YUV planes,
 # drawn to a Surface; asynchronous callback mode matches the synchronous output; MediaPlayer
 # plays M4A to completion; MediaMetadataRetriever reads Opus, an H.264 file's size, duration
 # and frames, and an M4A's tags and cover art through a MediaDataSource; ThumbnailUtils
-# thumbnails a video and a JPEG whose EXIF tags ExifInterface writes and reads back. Fixtures are generated into
-# target/ with the ffmpeg CLI. Skips when FFmpeg (libavcodec.so.61-63 or the CLI) is missing.
-# Timings (D/CodecPerf: µs per frame) are printed, not compared.
+# thumbnails a video and a JPEG whose EXIF tags ExifInterface writes and reads back.
+# Encoders and MediaMuxer: every encoder MediaCodecList lists configures and starts; H.264
+# (I420 buffers and Images, request-sync) to MP4 through a descriptor, with orientation and
+# location, and VP8 (NV12) to WebM, each read back with MediaExtractor and decoded to its
+# colour; an input Surface drawn with GL at eglPresentationTimeANDROID times and a persistent
+# one drawn with Canvas; MediaRecorder from a Surface; AAC to MP4 and Opus to Ogg decoded back
+# to the sine. Each encoder check runs when MediaCodecList lists that encoder (its encoders
+# depend on the system FFmpeg's build), else expects the app's "skip:" line.
+# Fixtures are generated into target/ with the ffmpeg CLI. Skips when FFmpeg
+# (libavcodec.so.61-63 or the CLI) is missing. Timings (D/CodecPerf: µs per decoded frame,
+# encoded frames per second at 720p) are printed, not compared.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test; no sound out.
@@ -58,8 +66,51 @@ log=$(DROIDUIN_ROOT=$root timeout 120 target/debug/droiduin run --framework targ
 }
 
 got=$(echo "$log" | grep '^D/Codec: ' || true)
-want=$(cat <<'WANT'
-D/Codec: list aac=c2.droiduin.aac.decoder avc=c2.droiduin.avc.decoder listed=true rate48k=true encoder=IOException
+# The encoder checks expected, by the encoders the app listed.
+listed=$(echo "$log" | grep '^D/CodecPerf: encoders:' || true)
+has() {
+    case "$listed" in *"c2.droiduin.$1.encoder"* | *"c2.droiduin.$1.vaapi.encoder"*) ;; *) return 1 ;; esac
+}
+video_out() {
+    echo "D/Codec: roundtrip $1 tracks=1 sameMime=true size=320x240 duration~1s=true samples=30 syncs=2 formats=1 csd=true config=true frames=30 key0=true keys=2 eos=true red=ok location=$2"
+}
+encoding() {
+    if has avc || has vp8 || has aac || has opus || has amrnb; then
+        echo "D/Codec: encoders listed>0=true allOpen=true caps=true unknown=IAE"
+    else
+        echo "D/Codec: encoders listed>0=false allOpen=true caps=true unknown=IAE"
+    fi
+    if has avc; then
+        video_out video/avc +37.4220-122.0841/
+    else
+        echo "D/Codec: skip: no video/avc encoder"
+    fi
+    if has vp8; then
+        video_out video/x-vnd.on2.vp8 none
+    else
+        echo "D/Codec: skip: no video/x-vnd.on2.vp8 encoder"
+    fi
+    if has avc || has vp8; then
+        cat <<'LINES'
+D/Codec: glsurface frames=15 pts1=66666 eos=true tracks=1 sameMime=true size=320x240 duration~1s=true samples=15 syncs=1 blue=ok
+D/Codec: canvassurface frames=5 eos=true key0=true plainSurface=IAE
+D/Codec: recorder surface tracks=1 sameMime=true samples=10 red=ok
+LINES
+    fi
+    if has aac; then
+        echo "D/Codec: audio aac.m4a tracks=1 sameMime=true duration~1s=true csd0=5B pts0=0 sine=true"
+    else
+        echo "D/Codec: skip: no audio/mp4a-latm encoder"
+    fi
+    if has opus; then
+        echo "D/Codec: audio opus.ogg tracks=1 sameMime=true duration~1s=true csd0=19B pts0=0 sine=true"
+    else
+        echo "D/Codec: skip: no audio/opus encoder"
+    fi
+}
+if has aac; then aac_encoder=created; else aac_encoder=IllegalArgumentException; fi
+want=$(cat <<WANT
+D/Codec: list aac=c2.droiduin.aac.decoder avc=c2.droiduin.avc.decoder listed=true rate48k=true encoder=$aac_encoder
 D/Codec: caps widths=[2, 8192] heightsFor640=[2, 8192] rates=[0, 960] achievable=null aacBitrate=[8000, 510000] pp=true,true,false
 D/Codec: decode sine.m4a tracks=1 mime=audio/mp4a-latm csd0=5B rate=44100 ch=1 formats=1 sine=true eos=true
 D/Codec: decode sine.aac tracks=1 mime=audio/mp4a-latm csd0=2B rate=44100 ch=1 formats=1 sine=true eos=true
@@ -70,6 +121,7 @@ D/Codec: async finished=true sameFrames=true formats=1 sine=true onHandler=true
 D/Codec: mediaplayer m4a duration~1s=true completed=true paced=true opusRetriever~1s=true
 D/Codec: retriever video=yes 320x240 duration~1s=true frame=320x240 red=true scaled=160x120 frames=3 noCover=true dataSource~1s=true tags=Sine/Droiduin/null cover=true
 D/Codec: thumbnails video=160x120 exif=6,Droiduin image40=true extract=20x20
+$(encoding)
 D/Codec: done
 WANT
 )

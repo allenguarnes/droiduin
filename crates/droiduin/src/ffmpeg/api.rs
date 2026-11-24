@@ -37,6 +37,14 @@ impl ChannelLayout {
     }
 }
 
+/// `AVRational`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Rational {
+    pub(crate) num: c_int,
+    pub(crate) den: c_int,
+}
+
 /// `AVDictionaryEntry`.
 #[repr(C)]
 pub(crate) struct DictEntry {
@@ -45,6 +53,7 @@ pub(crate) struct DictEntry {
 }
 
 pub(crate) type ReadFn = unsafe extern "C" fn(Ptr, *mut u8, c_int) -> c_int;
+pub(crate) type WriteFn = unsafe extern "C" fn(Ptr, *const u8, c_int) -> c_int;
 pub(crate) type SeekFn = unsafe extern "C" fn(Ptr, i64, c_int) -> i64;
 
 macro_rules! functions {
@@ -78,6 +87,8 @@ functions! {
         av_frame_alloc: fn() -> Ptr;
         av_frame_free: fn(*mut Ptr);
         av_frame_unref: fn(Ptr);
+        av_frame_get_buffer: fn(Ptr, c_int) -> c_int;
+        av_frame_make_writable: fn(Ptr) -> c_int;
         av_opt_set: fn(Ptr, *const c_char, *const c_char, c_int) -> c_int;
         av_opt_set_int: fn(Ptr, *const c_char, i64, c_int) -> c_int;
         av_opt_get_int: fn(Ptr, *const c_char, c_int, *mut i64) -> c_int;
@@ -88,6 +99,16 @@ functions! {
         av_get_pix_fmt: fn(*const c_char) -> c_int;
         av_get_sample_fmt: fn(*const c_char) -> c_int;
         av_dict_get: fn(Ptr, *const c_char, *const DictEntry, c_int) -> *const DictEntry;
+        av_dict_set: fn(*mut Ptr, *const c_char, *const c_char, c_int) -> c_int;
+        av_display_rotation_set: fn(*mut i32, f64);
+        av_buffer_ref: fn(Ptr) -> Ptr;
+        av_buffer_unref: fn(*mut Ptr);
+        av_hwdevice_find_type_by_name: fn(*const c_char) -> c_int;
+        av_hwdevice_ctx_create: fn(*mut Ptr, c_int, *const c_char, Ptr, c_int) -> c_int;
+        av_hwframe_ctx_alloc: fn(Ptr) -> Ptr;
+        av_hwframe_ctx_init: fn(Ptr) -> c_int;
+        av_hwframe_get_buffer: fn(Ptr, Ptr, c_int) -> c_int;
+        av_hwframe_transfer_data: fn(Ptr, Ptr, c_int) -> c_int;
         av_strerror: fn(c_int, *mut c_char, usize) -> c_int;
     }
     avcodec {
@@ -95,19 +116,24 @@ functions! {
         avcodec_descriptor_get: fn(c_int) -> Ptr;
         avcodec_descriptor_get_by_name: fn(*const c_char) -> Ptr;
         avcodec_find_decoder: fn(c_int) -> Ptr;
+        avcodec_find_encoder_by_name: fn(*const c_char) -> Ptr;
         avcodec_alloc_context3: fn(Ptr) -> Ptr;
         avcodec_free_context: fn(*mut Ptr);
         avcodec_parameters_alloc: fn() -> Ptr;
         avcodec_parameters_free: fn(*mut Ptr);
         avcodec_parameters_copy: fn(Ptr, Ptr) -> c_int;
         avcodec_parameters_to_context: fn(Ptr, Ptr) -> c_int;
+        avcodec_parameters_from_context: fn(Ptr, Ptr) -> c_int;
         avcodec_open2: fn(Ptr, Ptr, *mut Ptr) -> c_int;
         avcodec_send_packet: fn(Ptr, Ptr) -> c_int;
         avcodec_receive_frame: fn(Ptr, Ptr) -> c_int;
+        avcodec_send_frame: fn(Ptr, Ptr) -> c_int;
+        avcodec_receive_packet: fn(Ptr, Ptr) -> c_int;
         avcodec_flush_buffers: fn(Ptr);
         av_packet_alloc: fn() -> Ptr;
         av_packet_free: fn(*mut Ptr);
         av_packet_unref: fn(Ptr);
+        av_packet_side_data_new: fn(*mut Ptr, *mut c_int, c_int, usize, c_int) -> Ptr;
     }
     avformat {
         avformat_version: fn() -> c_uint;
@@ -117,9 +143,20 @@ functions! {
         avformat_close_input: fn(*mut Ptr);
         av_read_frame: fn(Ptr, Ptr) -> c_int;
         avformat_seek_file: fn(Ptr, c_int, i64, i64, i64, c_int) -> c_int;
-        avio_alloc_context:
-            fn(*mut u8, c_int, c_int, Ptr, Option<ReadFn>, Ptr, Option<SeekFn>) -> Ptr;
+        avio_alloc_context: fn(
+            *mut u8, c_int, c_int, Ptr, Option<ReadFn>, Option<WriteFn>, Option<SeekFn>
+        ) -> Ptr;
         avio_context_free: fn(*mut Ptr);
+        avio_flush: fn(Ptr);
+        av_guess_format: fn(*const c_char, *const c_char, *const c_char) -> Ptr;
+        avformat_query_codec: fn(Ptr, c_int, c_int) -> c_int;
+        avformat_alloc_output_context2: fn(*mut Ptr, Ptr, *const c_char, *const c_char) -> c_int;
+        avformat_new_stream: fn(Ptr, Ptr) -> Ptr;
+        avformat_write_header: fn(Ptr, *mut Ptr) -> c_int;
+        av_write_frame: fn(Ptr, Ptr) -> c_int;
+        av_interleaved_write_frame: fn(Ptr, Ptr) -> c_int;
+        av_write_trailer: fn(Ptr) -> c_int;
+        avformat_free_context: fn(Ptr);
     }
 }
 
@@ -131,6 +168,7 @@ pub(crate) struct Ids {
     pub(crate) nv12: c_int,
     pub(crate) nv21: c_int,
     pub(crate) yuv420p10le: c_int,
+    pub(crate) vaapi: c_int,
     /// Sample formats in `AVSampleFormat` order from `u8` to `s64p` (stable, but looked up
     /// like the rest).
     pub(crate) sample: [c_int; 12],
@@ -194,6 +232,7 @@ fn load() -> Result<Api, String> {
                 nv12: pix(c"nv12"),
                 nv21: pix(c"nv21"),
                 yuv420p10le: pix(c"yuv420p10le"),
+                vaapi: pix(c"vaapi"),
                 sample: SAMPLE_NAMES.map(|n| (api.av_get_sample_fmt)(n.as_ptr())),
             };
         }

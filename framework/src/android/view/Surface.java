@@ -130,6 +130,11 @@ public class Surface implements android.os.Parcelable {
         }
     }
 
+    /** The SurfaceTexture this surface produces for, else null. */
+    @Internal
+    public android.graphics.SurfaceTexture texture() {
+        return mTexture;
+    }
     /** The size producers draw at: the SurfaceTexture's, the view's or the consumer's. */
     @Internal
     public android.util.Size bufferSize() {

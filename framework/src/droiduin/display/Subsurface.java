@@ -96,6 +96,20 @@ public final class Subsurface {
         return nCopyFrame(handle, bitmap, opaque);
     }
 
+    /**
+     * The presentation time (ns) the producer set for the frame just produced
+     * ({@code eglPresentationTimeANDROID}), {@code Long.MIN_VALUE} if none; cleared.
+     */
+    public static long takeTimestamp(long handle) {
+        return nTakeTimestamp(handle);
+    }
+    /**
+     * Whether headless EGL swaps wait out a display frame (the default); a consumer that takes
+     * every frame (a MediaCodec input Surface) turns it off.
+     */
+    public static void setPaced(long handle, boolean paced) {
+        nSetPaced(handle, paced);
+    }
     /** The center pixel (ARGB) of the last software frame, for self-tests. */
     public static int probe(long handle) {
         return nProbe(handle);
@@ -133,6 +147,8 @@ public final class Subsurface {
     }
 
     private static native long[] nHeadless();
+    private static native long nTakeTimestamp(long handle);
+    private static native void nSetPaced(long handle, boolean paced);
     private static native boolean nPlacement(long handle, int[] out);
     private static native long nCreate(int window, int width, int height);
     private static native void nPlace(long handle, int window, int x, int y, int width,

@@ -59,6 +59,8 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nCopyFrame", "(JJZ)J", copy_frame as *mut c_void),
             native("nHeadless", "()[J", headless as *mut c_void),
             native("nPlacement", "(J[I)Z", placement as *mut c_void),
+            native("nTakeTimestamp", "(J)J", take_timestamp as *mut c_void),
+            native("nSetPaced", "(JZ)V", set_paced as *mut c_void),
         ],
     )
 }
@@ -254,6 +256,22 @@ extern "system" fn copy_frame(
             }
         })
         .unwrap_or(-1)
+}
+
+/// The presentation time (ns) set for the frame just produced (`eglPresentationTimeANDROID`),
+/// `Long.MIN_VALUE` if none.
+extern "system" fn take_timestamp(_: JNIEnv, _: JClass, handle: jlong) -> jlong {
+    if handle == 0 {
+        return jlong::MIN;
+    }
+    borrow(handle).take_timestamp()
+}
+
+/// Paces headless EGL swaps to the display rate (the default), or not.
+extern "system" fn set_paced(_: JNIEnv, _: JClass, handle: jlong, paced: jboolean) {
+    if handle != 0 {
+        borrow(handle).set_paced(paced != 0);
+    }
 }
 
 /// The center pixel (ARGB) of the last software frame, 0 if none.

@@ -9,7 +9,7 @@ mod layout;
 
 use std::{path::Path, process::Command};
 
-use layout::{avio, format, frame, packet, par, stream};
+use layout::{avio, buffer, ctx, format, frame, hwframes, packet, par, stream};
 
 const FIELDS: &[(&str, &str, usize)] = &[
     ("AVFrame", "data", frame::DATA),
@@ -30,11 +30,33 @@ const FIELDS: &[(&str, &str, usize)] = &[
     ("AVCodecParameters", "codec_id", par::CODEC_ID),
     ("AVCodecParameters", "extradata", par::EXTRADATA),
     ("AVCodecParameters", "extradata_size", par::EXTRADATA_SIZE),
+    ("AVCodecParameters", "coded_side_data", par::CODED_SIDE_DATA),
+    (
+        "AVCodecParameters",
+        "nb_coded_side_data",
+        par::NB_CODED_SIDE_DATA,
+    ),
+    ("AVCodecParameters", "format", par::FORMAT),
     ("AVCodecParameters", "bit_rate", par::BIT_RATE),
+    ("AVCodecParameters", "profile", par::PROFILE),
+    ("AVCodecParameters", "level", par::LEVEL),
     ("AVCodecParameters", "width", par::WIDTH),
     ("AVCodecParameters", "height", par::HEIGHT),
+    ("AVCodecParameters", "framerate", par::FRAMERATE),
     ("AVCodecParameters", "ch_layout", par::CH_LAYOUT),
     ("AVCodecParameters", "sample_rate", par::SAMPLE_RATE),
+    ("AVCodecParameters", "frame_size", par::FRAME_SIZE),
+    ("AVCodecContext", "hw_frames_ctx", ctx::HW_FRAMES_CTX),
+    (
+        "AVHWFramesContext",
+        "initial_pool_size",
+        hwframes::INITIAL_POOL_SIZE,
+    ),
+    ("AVHWFramesContext", "format", hwframes::FORMAT),
+    ("AVHWFramesContext", "sw_format", hwframes::SW_FORMAT),
+    ("AVHWFramesContext", "width", hwframes::WIDTH),
+    ("AVHWFramesContext", "height", hwframes::HEIGHT),
+    ("AVBufferRef", "data", buffer::DATA),
     ("AVFormatContext", "pb", format::PB),
     ("AVFormatContext", "nb_streams", format::NB_STREAMS),
     ("AVFormatContext", "streams", format::STREAMS),
@@ -54,6 +76,10 @@ const FIELDS: &[(&str, &str, usize)] = &[
     ("AVDictionaryEntry", "value", 8),
 ];
 
+/// Fields whose offset depends on the release (the offset here is unused).
+const PER_MAJOR: &[(&str, &str, usize)] =
+    &[("AVFrame", "pict_type", 0), ("AVFrame", "ch_layout", 0)];
+
 #[test]
 fn layout_matches_installed_ffmpeg() {
     if !Path::new("/usr/include/libavformat/avformat.h").exists() {
@@ -64,10 +90,11 @@ fn layout_matches_installed_ffmpeg() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut c = String::from(
         "#include <stdio.h>\n#include <stddef.h>\n#include <libavformat/avformat.h>\n\
-         #include <libavcodec/codec_desc.h>\nint main(void) {\n\
+         #include <libavcodec/codec_desc.h>\n#include <libavutil/hwcontext.h>\n#include <libavcodec/avcodec.h>\n\
+         int main(void) {\n\
          printf(\"major %d\\n\", LIBAVCODEC_VERSION_MAJOR);\n",
     );
-    for (s, f, _) in FIELDS {
+    for (s, f, _) in FIELDS.iter().chain(PER_MAJOR) {
         c.push_str(&format!(
             "printf(\"{s}.{f} %zu\\n\", offsetof({s}, {f}));\n"
         ));
@@ -109,9 +136,14 @@ fn layout_matches_installed_ffmpeg() {
     assert_eq!(lib_major, major);
 
     let mut wrong = Vec::new();
-    for (s, f, ours) in FIELDS {
+    let per_major = [frame::pict_type(major), frame::ch_layout(major)];
+    let per_major = PER_MAJOR
+        .iter()
+        .zip(per_major)
+        .map(|((s, f, _), o)| (*s, *f, o));
+    for (s, f, ours) in FIELDS.iter().copied().chain(per_major) {
         let theirs = value(&format!("{s}.{f}"));
-        if theirs != *ours {
+        if theirs != ours {
             wrong.push(format!("{s}.{f}: ours {ours}, headers {theirs}"));
         }
     }

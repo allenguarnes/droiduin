@@ -20,14 +20,38 @@ package android.media;
 public final class MediaCodecInfo {
     public static final int SECURITY_MODEL_MEMORY_SAFE = 1;
     public static final int SECURITY_MODEL_SANDBOXED = 0;
-    // Droiduin: one decoder per type, backed by the system FFmpeg (natives/codec.rs); no
-    // encoders. Names are c2.droiduin.<type>.decoder; all are software codecs.
+    // Droiduin: one decoder per type and up to two encoders per type (VA-API hardware, then
+    // software), backed by the system FFmpeg (natives/codec.rs, natives/encoder.rs). Names are
+    // c2.droiduin.<type>.decoder, c2.droiduin.<type>.encoder and
+    // c2.droiduin.<type>.vaapi.encoder. Encoders are listed only when they open here.
     private final String mName;
     private final CodecCapabilities mCaps;
+    private final boolean mEncoder;
+    private final boolean mHardware;
+    /** The FFmpeg encoder behind an encoder, else null. */
+    private final String mFfmpeg;
 
+    /** A decoder. */
     MediaCodecInfo(String name, String mime) {
         mName = name;
         mCaps = CodecCapabilities.forType(mime);
+        mEncoder = false;
+        mHardware = false;
+        mFfmpeg = null;
+    }
+
+    /** An encoder over FFmpeg encoder {@code ffmpeg}, with bitrate modes {@code modes}. */
+    MediaCodecInfo(String name, String mime, String ffmpeg, boolean hardware, int modes) {
+        mName = name;
+        mCaps = CodecCapabilities.forEncoder(mime, modes);
+        mEncoder = true;
+        mHardware = hardware;
+        mFfmpeg = ffmpeg;
+    }
+
+    /** The FFmpeg encoder name, null for a decoder. */
+    String ffmpegName() {
+        return mFfmpeg;
     }
     public String getCanonicalName() {
         return mName;
@@ -51,26 +75,46 @@ public final class MediaCodecInfo {
         return false;
     }
     public boolean isEncoder() {
-        return false;
+        return mEncoder;
     }
     public boolean isHardwareAccelerated() {
-        return false;
+        return mHardware;
     }
     public boolean isSoftwareOnly() {
-        return true;
+        return !mHardware;
     }
     public boolean isVendor() {
-        return false;
+        return mHardware;
     }
     public static final class AudioCapabilities {
         private static final int[] RATES = {8000, 11025, 12000, 16000, 22050, 24000, 32000,
                 44100, 48000, 64000, 88200, 96000};
         private final int mMaxChannels;
         private final android.util.Range<Integer> mBitrates;
+        /** An encoder's sample rates; null: a decoder's 1-192000 Hz. */
+        private final int[] mRates;
 
         AudioCapabilities(String mime, int maxChannels) {
+            this(mime, maxChannels, null);
+        }
+
+        private AudioCapabilities(String mime, int maxChannels, int[] rates) {
             mMaxChannels = maxChannels;
             mBitrates = bitrates(mime);
+            mRates = rates;
+        }
+
+        /** What our encoder of {@code mime} takes. */
+        static AudioCapabilities forEncoder(String mime) {
+            switch (mime) {
+                case MediaFormat.MIMETYPE_AUDIO_AMR_NB:
+                    return new AudioCapabilities(mime, 1, new int[] {8000});
+                case MediaFormat.MIMETYPE_AUDIO_OPUS:
+                    return new AudioCapabilities(mime, 2,
+                            new int[] {8000, 12000, 16000, 24000, 48000});
+                default:
+                    return new AudioCapabilities(mime, 6, RATES);
+            }
         }
 
         /** AOSP's platform bitrate limits per type (AudioCapabilities.applyLevelLimits). */
@@ -114,13 +158,28 @@ public final class MediaCodecInfo {
         }
         @SuppressWarnings("unchecked")
         public android.util.Range<java.lang.Integer>[] getSupportedSampleRateRanges() {
+            if (mRates != null) {
+                android.util.Range<Integer>[] out = new android.util.Range[mRates.length];
+                for (int i = 0; i < mRates.length; i++) {
+                    out[i] = android.util.Range.create(mRates[i], mRates[i]);
+                }
+                return out;
+            }
             // The FFmpeg decoders take any rate isSampleRateSupported accepts.
             return new android.util.Range[] {android.util.Range.create(1, 192000)};
         }
         public int[] getSupportedSampleRates() {
-            return RATES.clone();
+            return (mRates != null ? mRates : RATES).clone();
         }
         public boolean isSampleRateSupported(int p0) {
+            if (mRates != null) {
+                for (int r : mRates) {
+                    if (r == p0) {
+                        return true;
+                    }
+                }
+                return false;
+            }
             return p0 >= 1 && p0 <= 192000;
         }
     }
@@ -202,28 +261,39 @@ public final class MediaCodecInfo {
         final String mMime;
         private final AudioCapabilities mAudio;
         private final VideoCapabilities mVideo;
+        private final EncoderCapabilities mEncoder;
 
         public CodecCapabilities() {
-            this(null, new CodecProfileLevel[0]);
+            this(null, new CodecProfileLevel[0], -1);
         }
 
-        private CodecCapabilities(String mime, CodecProfileLevel[] levels) {
+        /** {@code encoderModes}: an encoder's bitrate modes (bit per mode), -1 for a decoder. */
+        private CodecCapabilities(String mime, CodecProfileLevel[] levels, int encoderModes) {
             mMime = mime;
             profileLevels = levels;
             boolean video = mime != null && mime.startsWith("video/");
-            colorFormats = video
-                    ? new int[] {COLOR_FormatYUV420Flexible, COLOR_FormatYUV420Planar}
-                    : new int[0];
-            mAudio = mime != null && mime.startsWith("audio/")
-                    ? new AudioCapabilities(mime, mime.equals("audio/3gpp")
-                            || mime.equals("audio/amr-wb") ? 1 : 8)
-                    : null;
+            boolean encoder = encoderModes >= 0;
+            colorFormats = !video ? new int[0]
+                    : encoder ? new int[] {COLOR_FormatYUV420Flexible, COLOR_FormatYUV420Planar,
+                            COLOR_FormatYUV420SemiPlanar, COLOR_FormatSurface}
+                    : new int[] {COLOR_FormatYUV420Flexible, COLOR_FormatYUV420Planar};
+            boolean audio = mime != null && mime.startsWith("audio/");
+            mAudio = !audio ? null
+                    : encoder ? AudioCapabilities.forEncoder(mime)
+                    : new AudioCapabilities(mime, mime.equals("audio/3gpp")
+                            || mime.equals("audio/amr-wb") ? 1 : 8);
             mVideo = video ? new VideoCapabilities() : null;
+            mEncoder = encoder ? new EncoderCapabilities(encoderModes) : null;
         }
 
         /** Capabilities of our decoder for {@code mime}. */
         static CodecCapabilities forType(String mime) {
-            return new CodecCapabilities(mime, CodecProfileLevel.forType(mime));
+            return new CodecCapabilities(mime, CodecProfileLevel.forType(mime), -1);
+        }
+
+        /** Capabilities of our encoder for {@code mime} with bitrate modes {@code modes}. */
+        static CodecCapabilities forEncoder(String mime, int modes) {
+            return new CodecCapabilities(mime, CodecProfileLevel.forEncoder(mime), modes);
         }
         public static android.media.MediaCodecInfo.CodecCapabilities createFromProfileLevel(String p0, int p1, int p2) {
             for (MediaCodecInfo info : MediaCodecList.decoders()) {
@@ -231,7 +301,8 @@ public final class MediaCodecInfo {
                     CodecProfileLevel pl = new CodecProfileLevel();
                     pl.profile = p1;
                     pl.level = p2;
-                    return new CodecCapabilities(info.mCaps.mMime, new CodecProfileLevel[] {pl});
+                    return new CodecCapabilities(info.mCaps.mMime, new CodecProfileLevel[] {pl},
+                            -1);
                 }
             }
             return null;
@@ -245,7 +316,7 @@ public final class MediaCodecInfo {
             return f;
         }
         public android.media.MediaCodecInfo.EncoderCapabilities getEncoderCapabilities() {
-            return null;
+            return mEncoder;
         }
         public int getMaxSupportedInstances() {
             return 32;
@@ -261,12 +332,30 @@ public final class MediaCodecInfo {
         }
         public boolean isFeatureSupported(String p0) {
             // Resolution changes mid-stream need no reconfiguration (FFmpeg reallocates).
-            return mVideo != null && FEATURE_AdaptivePlayback.equals(p0);
+            return mVideo != null && mEncoder == null && FEATURE_AdaptivePlayback.equals(p0);
+        }
+        private boolean hasProfile(int profile) {
+            for (CodecProfileLevel pl : profileLevels) {
+                if (pl.profile == profile) {
+                    return true;
+                }
+            }
+            return false;
         }
         public boolean isFormatSupported(android.media.MediaFormat p0) {
             String mime = p0.getString(MediaFormat.KEY_MIME);
             if (mime != null && !mime.equalsIgnoreCase(mMime)) {
                 return false;
+            }
+            if (mEncoder != null) {
+                if (p0.containsKey(MediaFormat.KEY_BITRATE_MODE) && !mEncoder.isBitrateModeSupported(
+                        p0.getInteger(MediaFormat.KEY_BITRATE_MODE))) {
+                    return false;
+                }
+                if (p0.containsKey(MediaFormat.KEY_PROFILE) && !hasProfile(
+                        p0.getInteger(MediaFormat.KEY_PROFILE))) {
+                    return false;
+                }
             }
             if (mAudio != null) {
                 int rate = p0.getInteger(MediaFormat.KEY_SAMPLE_RATE, 0);
@@ -588,6 +677,27 @@ public final class MediaCodecInfo {
             return out;
         }
 
+        /** What our encoders of {@code mime} make (FFmpeg profile per Rust encode.rs). */
+        static CodecProfileLevel[] forEncoder(String mime) {
+            switch (mime) {
+                case "audio/mp4a-latm":
+                    return of(0, AACObjectLC);
+                case "video/avc":
+                    return of(AVCLevel51, AVCProfileConstrainedBaseline, AVCProfileBaseline,
+                            AVCProfileMain, AVCProfileHigh, AVCProfileConstrainedHigh);
+                case "video/hevc":
+                    return of(HEVCMainTierLevel51, HEVCProfileMain);
+                case "video/x-vnd.on2.vp8":
+                    return of(VP8Level_Version0, VP8ProfileMain);
+                case "video/x-vnd.on2.vp9":
+                    return of(VP9Level41, VP9Profile0);
+                case "video/av01":
+                    return of(AV1Level41, AV1ProfileMain8);
+                default:
+                    return new CodecProfileLevel[0];
+            }
+        }
+
         /** What FFmpeg's decoder for {@code mime} handles, at the highest level we claim. */
         static CodecProfileLevel[] forType(String mime) {
             switch (mime) {
@@ -621,16 +731,23 @@ public final class MediaCodecInfo {
         public static final int BITRATE_MODE_CBR_FD = 3;
         public static final int BITRATE_MODE_CQ = 0;
         public static final int BITRATE_MODE_VBR = 1;
-        EncoderCapabilities() {
+        /** Supported modes, bit per mode (Rust encoders.rs). */
+        private final int mModes;
+
+        EncoderCapabilities(int modes) {
+            mModes = modes;
         }
         public android.util.Range<java.lang.Integer> getComplexityRange() {
-            throw new droiduin.NotImplemented("android.media.MediaCodecInfo.EncoderCapabilities#getComplexityRange()");
+            // No complexity setting (AOSP: [0, 0] when the codec has none).
+            return android.util.Range.create(0, 0);
         }
         public android.util.Range<java.lang.Integer> getQualityRange() {
-            throw new droiduin.NotImplemented("android.media.MediaCodecInfo.EncoderCapabilities#getQualityRange()");
+            // KEY_QUALITY maps onto the encoder's quantizer scale in constant-quality mode.
+            return isBitrateModeSupported(BITRATE_MODE_CQ) ? android.util.Range.create(0, 100)
+                    : android.util.Range.create(0, 0);
         }
         public boolean isBitrateModeSupported(int p0) {
-            throw new droiduin.NotImplemented("android.media.MediaCodecInfo.EncoderCapabilities#isBitrateModeSupported(int)");
+            return p0 >= BITRATE_MODE_CQ && p0 <= BITRATE_MODE_CBR_FD && (mModes & (1 << p0)) != 0;
         }
     }
     public static final class VideoCapabilities {

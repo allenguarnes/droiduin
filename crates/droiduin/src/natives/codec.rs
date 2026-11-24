@@ -94,7 +94,8 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     )
 }
 
-fn throw(env: &mut JNIEnv, class: &str, msg: &str) {
+/// Throws `class` unless an exception is already pending (shared by the media natives).
+pub(super) fn throw(env: &mut JNIEnv, class: &str, msg: &str) {
     if !env.exception_check().unwrap_or(true) {
         let _ = env.throw_new(class, msg);
     }
@@ -104,16 +105,57 @@ fn throw(env: &mut JNIEnv, class: &str, msg: &str) {
 /// FFmpeg). Java names them `c2.droiduin.<short>.decoder`.
 extern "system" fn codecs(mut env: JNIEnv, _: JClass) -> jobjectArray {
     let list: Vec<&str> = codec::available().flat_map(|c| [c.short, c.mime]).collect();
+    string_array(&mut env, &list)
+}
+
+/// A `String[]` of `list` (null on a JNI failure).
+pub(super) fn string_array<S: AsRef<str>>(env: &mut JNIEnv, list: &[S]) -> jobjectArray {
     let make = |env: &mut JNIEnv| -> jni::errors::Result<jobjectArray> {
         let array =
             env.new_object_array(list.len() as jint, "java/lang/String", JString::default())?;
         for (i, s) in list.iter().enumerate() {
-            let s = env.new_string(s)?;
+            let s = env.new_string(s.as_ref())?;
             env.set_object_array_element(&array, i as jint, &s)?;
         }
         Ok(array.into_raw())
     };
-    make(&mut env).unwrap_or(std::ptr::null_mut())
+    make(env).unwrap_or(std::ptr::null_mut())
+}
+
+/// A `byte[][]` of `buffers` (null on a JNI failure).
+pub(super) fn byte_arrays(env: &mut JNIEnv, buffers: &[Vec<u8>]) -> jobjectArray {
+    let make = |env: &mut JNIEnv| -> jni::errors::Result<jobjectArray> {
+        let array = env.new_object_array(buffers.len() as jint, "[B", JByteArray::default())?;
+        for (i, b) in buffers.iter().enumerate() {
+            let b = env.byte_array_from_slice(b)?;
+            env.set_object_array_element(&array, i as jint, &b)?;
+        }
+        Ok(array.into_raw())
+    };
+    make(env).unwrap_or(std::ptr::null_mut())
+}
+
+/// The non-null elements of a `byte[][]` (empty for null).
+pub(super) fn read_byte_arrays(
+    env: &mut JNIEnv,
+    arrays: &JObjectArray,
+) -> Result<Vec<Vec<u8>>, String> {
+    let mut out = Vec::new();
+    if arrays.is_null() {
+        return Ok(out);
+    }
+    for i in 0..env.get_array_length(arrays).unwrap_or(0) {
+        let b = env
+            .get_object_array_element(arrays, i)
+            .map_err(|e| e.to_string())?;
+        if !b.is_null() {
+            out.push(
+                env.convert_byte_array(JByteArray::from(b))
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+    }
+    Ok(out)
 }
 
 // ---- MediaCodec ----
@@ -139,23 +181,7 @@ extern "system" fn create(
             .iter()
             .find(|c| c.mime == mime)
             .ok_or_else(|| format!("no decoder for {mime}"))?;
-        let mut buffers = Vec::new();
-        let n = if csd.is_null() {
-            0
-        } else {
-            env.get_array_length(&csd).unwrap_or(0)
-        };
-        for i in 0..n {
-            let b = env
-                .get_object_array_element(&csd, i)
-                .map_err(|e| e.to_string())?;
-            if !b.is_null() {
-                buffers.push(
-                    env.convert_byte_array(JByteArray::from(b))
-                        .map_err(|e| e.to_string())?,
-                );
-            }
-        }
+        let buffers = read_byte_arrays(&mut env, &csd)?;
         let params = Params {
             rate,
             channels,
@@ -353,15 +379,7 @@ extern "system" fn track_csd(mut env: JNIEnv, _: JClass, handle: jlong, t: jint)
     let Some(track) = demuxer(handle).tracks.get(t.max(0) as usize) else {
         return std::ptr::null_mut();
     };
-    let make = |env: &mut JNIEnv| -> jni::errors::Result<jobjectArray> {
-        let array = env.new_object_array(track.csd.len() as jint, "[B", JByteArray::default())?;
-        for (i, b) in track.csd.iter().enumerate() {
-            let b = env.byte_array_from_slice(b)?;
-            env.set_object_array_element(&array, i as jint, &b)?;
-        }
-        Ok(array.into_raw())
-    };
-    make(&mut env).unwrap_or(std::ptr::null_mut())
+    byte_arrays(&mut env, &track.csd)
 }
 
 extern "system" fn track_language(env: JNIEnv, _: JClass, handle: jlong, t: jint) -> jstring {
@@ -469,8 +487,14 @@ extern "system" fn read_sample_array(
     }
 }
 
+/// Moves past the current sample; reads it first if nothing read it yet (selecting a track
+/// leaves the extractor at its first sample).
 extern "system" fn advance(_: JNIEnv, _: JClass, handle: jlong) -> jboolean {
-    match demuxer(handle).advance() {
+    let d = demuxer(handle);
+    match d
+        .sample()
+        .and_then(|s| if s.is_some() { d.advance() } else { Ok(false) })
+    {
         Ok(more) => more.into(),
         Err(e) => {
             eprintln!("W/droiduin: MediaExtractor: {e}");
