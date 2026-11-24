@@ -1063,36 +1063,100 @@ public class Notification implements android.os.Parcelable {
             return this;
         }
     }
+    /**
+     * A call: the caller, and the intents the call buttons send. The desktop notification shows
+     * the caller as its title (when the app set none) and offers Decline and Answer for an
+     * incoming or screening call, Hang up for an ongoing one, before the app's own actions.
+     */
     public static class CallStyle extends android.app.Notification.Style {
         public static final int CALL_TYPE_INCOMING = 1;
         public static final int CALL_TYPE_ONGOING = 2;
         public static final int CALL_TYPE_SCREENING = 3;
         public static final int CALL_TYPE_UNKNOWN = 0;
+        private int mCallType;
+        private android.app.Person mPerson;
+        private android.app.PendingIntent mAnswerIntent;
+        private android.app.PendingIntent mDeclineIntent;
+        private android.app.PendingIntent mHangUpIntent;
+        private boolean mIsVideo;
+        private Integer mAnswerButtonColor;
+        private Integer mDeclineButtonColor;
+        private android.graphics.drawable.Icon mVerificationIcon;
+        private CharSequence mVerificationText;
+
         CallStyle() {
         }
+
+        private static CallStyle of(int type, android.app.Person person,
+                android.app.PendingIntent hangUp, android.app.PendingIntent decline,
+                android.app.PendingIntent answer) {
+            if (person == null || android.text.TextUtils.isEmpty(person.getName())) {
+                throw new IllegalArgumentException("person must have a non-empty a name");
+            }
+            CallStyle style = new CallStyle();
+            style.mCallType = type;
+            style.mPerson = person;
+            style.mHangUpIntent = hangUp;
+            style.mDeclineIntent = decline;
+            style.mAnswerIntent = answer;
+            return style;
+        }
+
+        @Override
+        void addExtras(android.os.Bundle extras) {
+            super.addExtras(extras);
+            extras.putInt(EXTRA_CALL_TYPE, mCallType);
+            extras.putBoolean(EXTRA_CALL_IS_VIDEO, mIsVideo);
+            extras.putParcelable(EXTRA_CALL_PERSON, mPerson);
+            if (mVerificationIcon != null) {
+                extras.putParcelable(EXTRA_VERIFICATION_ICON, mVerificationIcon);
+            }
+            if (mVerificationText != null) {
+                extras.putCharSequence(EXTRA_VERIFICATION_TEXT, mVerificationText);
+            }
+            extras.putParcelable(EXTRA_ANSWER_INTENT, mAnswerIntent);
+            extras.putParcelable(EXTRA_DECLINE_INTENT, mDeclineIntent);
+            extras.putParcelable(EXTRA_HANG_UP_INTENT, mHangUpIntent);
+            if (mAnswerButtonColor != null) {
+                extras.putInt(EXTRA_ANSWER_COLOR, mAnswerButtonColor);
+            }
+            if (mDeclineButtonColor != null) {
+                extras.putInt(EXTRA_DECLINE_COLOR, mDeclineButtonColor);
+            }
+        }
         public static android.app.Notification.CallStyle forIncomingCall(android.app.Person p0, android.app.PendingIntent p1, android.app.PendingIntent p2) {
-            throw new droiduin.NotImplemented("android.app.Notification.CallStyle#forIncomingCall(android.app.Person,android.app.PendingIntent,android.app.PendingIntent)");
+            return of(CALL_TYPE_INCOMING, p0, null,
+                    java.util.Objects.requireNonNull(p1, "declineIntent is required"),
+                    java.util.Objects.requireNonNull(p2, "answerIntent is required"));
         }
         public static android.app.Notification.CallStyle forOngoingCall(android.app.Person p0, android.app.PendingIntent p1) {
-            throw new droiduin.NotImplemented("android.app.Notification.CallStyle#forOngoingCall(android.app.Person,android.app.PendingIntent)");
+            return of(CALL_TYPE_ONGOING, p0,
+                    java.util.Objects.requireNonNull(p1, "hangUpIntent is required"), null, null);
         }
         public static android.app.Notification.CallStyle forScreeningCall(android.app.Person p0, android.app.PendingIntent p1, android.app.PendingIntent p2) {
-            throw new droiduin.NotImplemented("android.app.Notification.CallStyle#forScreeningCall(android.app.Person,android.app.PendingIntent,android.app.PendingIntent)");
+            return of(CALL_TYPE_SCREENING, p0,
+                    java.util.Objects.requireNonNull(p1, "hangUpIntent is required"), null,
+                    java.util.Objects.requireNonNull(p2, "answerIntent is required"));
         }
         public android.app.Notification.CallStyle setAnswerButtonColorHint(int p0) {
-            throw new droiduin.NotImplemented("android.app.Notification.CallStyle#setAnswerButtonColorHint(int)");
+            mAnswerButtonColor = p0;
+            return this;
         }
         public android.app.Notification.CallStyle setDeclineButtonColorHint(int p0) {
-            throw new droiduin.NotImplemented("android.app.Notification.CallStyle#setDeclineButtonColorHint(int)");
+            mDeclineButtonColor = p0;
+            return this;
         }
         public android.app.Notification.CallStyle setIsVideo(boolean p0) {
-            throw new droiduin.NotImplemented("android.app.Notification.CallStyle#setIsVideo(boolean)");
+            mIsVideo = p0;
+            return this;
         }
         public android.app.Notification.CallStyle setVerificationIcon(android.graphics.drawable.Icon p0) {
-            throw new droiduin.NotImplemented("android.app.Notification.CallStyle#setVerificationIcon(android.graphics.drawable.Icon)");
+            mVerificationIcon = p0;
+            return this;
         }
         public android.app.Notification.CallStyle setVerificationText(CharSequence p0) {
-            throw new droiduin.NotImplemented("android.app.Notification.CallStyle#setVerificationText(java.lang.CharSequence)");
+            mVerificationText = p0;
+            return this;
         }
     }
     public static final class CarExtender implements android.app.Notification.Extender {

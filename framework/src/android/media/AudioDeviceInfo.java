@@ -33,10 +33,12 @@ public final class AudioDeviceInfo {
     public static final int TYPE_USB_HEADSET = 22;
     public static final int TYPE_WIRED_HEADPHONES = 4;
     public static final int TYPE_WIRED_HEADSET = 3;
-    // Droiduin: the devices AudioManager and AudioRecord report. Today that is the built-in
-    // microphone, which stands for PipeWire's default source (any rate; 16-bit and float, mono
-    // or stereo).
+    // Droiduin: the devices AudioManager and AudioRecord report: the built-in microphone and
+    // speaker, which stand for PipeWire's default source and sink (any rate; 16-bit and float,
+    // mono or stereo). The desktop has no earpiece: calls play on the speaker.
     static final AudioDeviceInfo BUILTIN_MIC = new AudioDeviceInfo(1, TYPE_BUILTIN_MIC, true);
+    static final AudioDeviceInfo BUILTIN_SPEAKER =
+            new AudioDeviceInfo(2, TYPE_BUILTIN_SPEAKER, false);
 
     private final int mId;
     private final int mType;
@@ -63,7 +65,9 @@ public final class AudioDeviceInfo {
         return new int[0];
     }
     public int[] getChannelMasks() {
-        return new int[] {AudioFormat.CHANNEL_IN_MONO, AudioFormat.CHANNEL_IN_STEREO};
+        return mSource
+                ? new int[] {AudioFormat.CHANNEL_IN_MONO, AudioFormat.CHANNEL_IN_STEREO}
+                : new int[] {AudioFormat.CHANNEL_OUT_MONO, AudioFormat.CHANNEL_OUT_STEREO};
     }
     public int[] getEncapsulationMetadataTypes() {
         throw new droiduin.NotImplemented("android.media.AudioDeviceInfo#getEncapsulationMetadataTypes()");

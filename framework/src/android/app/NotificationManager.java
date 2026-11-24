@@ -63,6 +63,8 @@ public class NotificationManager {
     private static final String TAG = "NotificationManager";
     private static final String DEFAULT_ACTION = "default";
     private static final String ACTION_PREFIX = "action-";
+    /** CallStyle buttons: the prefix, then the extra holding the intent. */
+    private static final String CALL_ACTION_PREFIX = "call-";
     /** The image sent is scaled down to fit this many pixels on its longer side. */
     private static final int MAX_IMAGE = 256;
     /** The width a custom layout is laid out and drawn at, dp: a desktop notification's. */
@@ -255,6 +257,23 @@ public class NotificationManager {
             actions.add(DEFAULT_ACTION);
             actions.add("Open");
         }
+        int callType = e.getInt(Notification.EXTRA_CALL_TYPE, Notification.CallStyle.CALL_TYPE_UNKNOWN);
+        if (callType != Notification.CallStyle.CALL_TYPE_UNKNOWN) {
+            if ((title == null || title.length() == 0)
+                    && e.getParcelable(Notification.EXTRA_CALL_PERSON) instanceof Person caller) {
+                title = caller.getName();
+            }
+            boolean video = e.getBoolean(Notification.EXTRA_CALL_IS_VIDEO);
+            for (String[] button : new String[][] {
+                    {Notification.EXTRA_DECLINE_INTENT, "Decline"},
+                    {Notification.EXTRA_HANG_UP_INTENT, "Hang up"},
+                    {Notification.EXTRA_ANSWER_INTENT, video ? "Answer video" : "Answer"}}) {
+                if (e.getParcelable(button[0]) != null) {
+                    actions.add(CALL_ACTION_PREFIX + button[0]);
+                    actions.add(button[1]);
+                }
+            }
+        }
         if (n.actions != null) {
             for (int i = 0; i < n.actions.length; i++) {
                 Notification.Action a = n.actions[i];
@@ -439,6 +458,11 @@ public class NotificationManager {
             send(n.contentIntent);
             if ((n.flags & Notification.FLAG_AUTO_CANCEL) != 0) {
                 cancel(r.tag, r.id);
+            }
+        } else if (action.startsWith(CALL_ACTION_PREFIX)) {
+            if (n.extras.getParcelable(action.substring(CALL_ACTION_PREFIX.length()))
+                    instanceof PendingIntent pi) {
+                send(pi);
             }
         } else if (action.startsWith(ACTION_PREFIX) && n.actions != null) {
             try {

@@ -35,6 +35,28 @@ final class NativeAudioRecord {
             boolean blocking);
     /** {frames captured, CLOCK_MONOTONIC nanos}; false when not recording. */
     static native boolean nTimestamp(long capture, long[] out);
+    /** AudioManager.setMicrophoneMute: live captures record silence while muted. */
+    static native void nSetMute(boolean muted);
+
+    /** {@link #access} answers. */
+    static final int DENIED = 0;
+    static final int PRIVATE = 1;
+    static final int ALLOWED = 2;
+
+    /**
+     * What the app may record, for native recorders (OpenSL ES, called from Rust): the same
+     * answer AudioRecord acts on.
+     */
+    static int access() {
+        String answer = AudioRecord.recordAnswer(null);
+        return answer == null ? DENIED
+                : droiduin.app.Permissions.ALLOW.equals(answer) ? ALLOWED : PRIVATE;
+    }
+
+    /** A native recorder started recording the real microphone (called from Rust). */
+    static void accessed() {
+        droiduin.app.Permissions.recordAccess(droiduin.app.Permissions.MICROPHONE);
+    }
 
     /** Frees a capture once its owner is unreachable (Cleaner action). */
     static final class Ref implements Runnable {
