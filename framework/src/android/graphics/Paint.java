@@ -91,6 +91,7 @@ public class Paint {
     private int mVariationTf = -1;
     private int mHinting;
     private PathEffect mPathEffect;
+    private MaskFilter mMaskFilter;
     private android.os.LocaleList mLocales;
     private boolean mElegantTextHeight;
 
@@ -137,6 +138,7 @@ public class Paint {
         mVariationTf = -1;
         mHinting = HINTING_ON;
         mPathEffect = null;
+        mMaskFilter = null;
         mLocales = null; // the default locales
         mElegantTextHeight = false;
         mVersion++;
@@ -175,6 +177,7 @@ public class Paint {
         mVariationTf = src.mVariationTf;
         mHinting = src.mHinting;
         mPathEffect = src.mPathEffect;
+        mMaskFilter = src.mMaskFilter;
         mLocales = src.mLocales;
         mElegantTextHeight = src.mElegantTextHeight;
         mVersion++;
@@ -815,8 +818,8 @@ public class Paint {
      * Appends the paint record: color, flags, packed enums (style | cap << 2 | join << 4 |
      * align << 6 | (blendMode + 1) << 8), strokeWidth, miter, textSize, textScaleX, textSkewX,
      * letterSpacing, typeface id, font features id, then the shader and color filter records, then
-     * the shadow: f radius (0: none), else f dx dy, i argb, then the path effect record. 56 bytes
-     * without a shader, filter, shadow or path effect.
+     * the shadow: f radius (0: none), else f dx dy, i argb, then the path effect and mask filter
+     * records. 60 bytes without a shader, filter, shadow, path effect or mask filter.
      */
     void write(DisplayList dl) {
         dl.ensure(56);
@@ -855,6 +858,12 @@ public class Paint {
             dl.i(0);
         } else {
             mPathEffect.write(dl);
+        }
+        if (mMaskFilter == null) {
+            dl.ensure(4);
+            dl.i(0);
+        } else {
+            mMaskFilter.write(dl);
         }
     }
 
@@ -1040,7 +1049,7 @@ public class Paint {
         return mHinting;
     }
     public android.graphics.MaskFilter getMaskFilter() {
-        throw new droiduin.NotImplemented("android.graphics.Paint#getMaskFilter()");
+        return mMaskFilter;
     }
     public android.graphics.PathEffect getPathEffect() {
         return mPathEffect;
@@ -1153,7 +1162,9 @@ public class Paint {
         mHinting = p0;
     }
     public android.graphics.MaskFilter setMaskFilter(android.graphics.MaskFilter p0) {
-        throw new droiduin.NotImplemented("android.graphics.Paint#setMaskFilter(android.graphics.MaskFilter)");
+        mMaskFilter = p0;
+        mVersion++;
+        return p0;
     }
     public android.graphics.PathEffect setPathEffect(android.graphics.PathEffect p0) {
         mPathEffect = p0;

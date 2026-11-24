@@ -65,6 +65,8 @@ public final class Bitmap implements android.os.Parcelable {
     private boolean mHasAlpha;
     private boolean mHasMipMap;
     private int mDensity;
+    /** Kept, never applied: an SDR display shows the base image on Android too. */
+    private android.graphics.Gainmap mGainmap;
     private int mGenerationId = 1;
     private boolean mChunkLoaded;
     private byte[] mChunk;
@@ -707,13 +709,13 @@ public final class Bitmap implements android.os.Parcelable {
         throw new droiduin.NotImplemented("android.graphics.Bitmap#getColorSpace()");
     }
     public android.graphics.Gainmap getGainmap() {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#getGainmap()");
+        return mGainmap;
     }
     public android.hardware.HardwareBuffer getHardwareBuffer() {
         throw new droiduin.NotImplemented("android.graphics.Bitmap#getHardwareBuffer()");
     }
     public boolean hasGainmap() {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#hasGainmap()");
+        return mGainmap != null;
     }
     public void reconfigure(int p0, int p1, android.graphics.Bitmap.Config p2) {
         throw new droiduin.NotImplemented("android.graphics.Bitmap#reconfigure(int,int,android.graphics.Bitmap.Config)");
@@ -725,7 +727,7 @@ public final class Bitmap implements android.os.Parcelable {
         throw new droiduin.NotImplemented("android.graphics.Bitmap#setConfig(android.graphics.Bitmap.Config)");
     }
     public void setGainmap(android.graphics.Gainmap p0) {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#setGainmap(android.graphics.Gainmap)");
+        mGainmap = p0;
     }
     public void setHeight(int p0) {
         throw new droiduin.NotImplemented("android.graphics.Bitmap#setHeight(int)");
