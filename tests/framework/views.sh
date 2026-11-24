@@ -17,7 +17,8 @@
 # TextView bringPointIntoView
 # (sideways and down), SearchView (expand, query change and submit, close), dialog dim (theme
 # flag and amount, the scrim over the Activity window as pixel probes; the decor inset gone
-# with a transparent window background), pickers (DatePicker
+# with a transparent window background), a layer-list window background on a non-floating
+# window (its color and centered bitmap drawn with no content, as pixel probes), pickers (DatePicker
 # in calendar and spinner mode: init, update, min/max clamping, first day of week, the change
 # callback; TimePicker in clock and spinner mode: hour, minute, 24-hour mode, the callback;
 # NumberPicker value clamping/wrapping and displayed values; CalendarView), a ComposeShader
@@ -146,6 +147,7 @@ D/Views: textMembers exclusion=[Rect(1, 2 - 3, 4)] keepClear=true,[] webviewLoad
 D/Views: scroll single end=true,true start=true,0 again=false scrollable=true multi y=true scrollable=false,true padding=0,0
 D/Views: searchView iconified=true expanded=true hint=Find textHint=true query=typed events=open change:abc change:abcd submit:abcd change:typed submit:typed change: close after=true searchButton=true
 D/Views: dim before=ffeeedf4 flag=true amount=0.6 dimmed=ff5f5f62 quarter=ffb2b1b7 after=ffeeedf4 cleared=ffeeedf4 inset=32,32/0,0
+D/Views: windowBackground LayerDrawable corner=ff2050a0 center=ffff0000
 D/Views: datePicker calendar init=2024-2-29 updated=2025-3-3 min=2025-3-10 max=2025-4-20 firstDay=2 events=2025-3-3,2025-3-10,2025-5-5,2025-4-20 drawn=true
 D/Views: datePicker spinner init=2024-2-29 updated=2025-3-3 min=2025-3-10 max=2025-4-20 firstDay=2 events=2025-3-3,2025-5-5 drawn=true
 D/Views: timePicker clock time=9:5 24h=false after=23:45 24h=true events=21:5,21:45,23:45 drawn=true

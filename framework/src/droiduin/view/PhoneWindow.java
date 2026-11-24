@@ -1,6 +1,7 @@
 package droiduin.view;
 
 import android.content.Context;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
@@ -18,10 +19,10 @@ import android.widget.FrameLayout;
  * {@code FrameLayout} ({@code android.R.id.content}). Activity windows on themes with
  * {@code windowActionBar} (and no {@code windowNoTitle}) get an action bar above the content
  * ({@link ToolbarActionBar}), which then owns the options menu; they have no system bar
- * decorations and only color window backgrounds. Floating windows
+ * decorations. Floating windows
  * (themes with {@code windowIsFloating}, i.e. dialogs) wrap their content, honor
- * {@code windowMinWidthMajor}/{@code Minor} and {@code windowCloseOnTouchOutside}, load
- * drawable backgrounds, and show the title above the content ({@code dialog_title_material})
+ * {@code windowMinWidthMajor}/{@code Minor} and {@code windowCloseOnTouchOutside}, and show
+ * the title above the content ({@code dialog_title_material})
  * unless {@code FEATURE_NO_TITLE} or {@code windowNoTitle}. Without an action bar the options
  * panel opens as a popup menu at the window's top end. Context menus open as popups at the
  * pointer. Desktop windows have no system bars: the bar colors,
@@ -32,6 +33,7 @@ import android.widget.FrameLayout;
  * drawn and insets stay zero. Members without a body here throw {@link droiduin.NotImplemented}.
  */
 public final class PhoneWindow extends Window {
+    private static final String TAG = "PhoneWindow";
     private static final String VIEWS_TAG = "android:views";
     private static final String FOCUSED_ID_TAG = "android:focusedViewId";
     private final LayoutInflater mLayoutInflater;
@@ -123,10 +125,16 @@ public final class PhoneWindow extends Window {
             if (background.type >= TypedValue.TYPE_FIRST_COLOR_INT
                     && background.type <= TypedValue.TYPE_LAST_COLOR_INT) {
                 decor.setBackgroundColor(background.data);
-            } else if (mIsFloating && background.resourceId != 0) {
-                decor.setBackground(context.getDrawable(background.resourceId));
-            } else if (background.type != TypedValue.TYPE_NULL) {
-                ViewRoot.logUnsupportedOnce("drawable window backgrounds", background.string);
+            } else if (background.resourceId != 0) {
+                // AOSP generateLayout: the decor's background is the windowBackground drawable,
+                // drawn before the content (a launch theme's splash layer-list).
+                try {
+                    decor.setBackground(context.getDrawable(background.resourceId));
+                } catch (RuntimeException e) {
+                    // A drawable we cannot load yet leaves the window without a background
+                    // rather than failing the Activity.
+                    Log.w(TAG, "Cannot load window background " + background.string, e);
+                }
             }
         }
         if (mIsFloating && !hasFeature(FEATURE_NO_TITLE)) {

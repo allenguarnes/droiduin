@@ -81,6 +81,7 @@ public class MainActivity extends Activity {
                 bringIntoView();
                 searchView();
                 dialogDim();
+                windowBackground();
                 PickersCheck.run(MainActivity.this);
                 RemoteViewsCheck.run(MainActivity.this);
                 ViewMembersCheck.run(MainActivity.this);
@@ -923,6 +924,28 @@ public class MainActivity extends Activity {
         sb.append('/').append(decor.getPaddingLeft()).append(',').append(decor.getPaddingBottom());
         plain.dismiss();
         Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * A non-floating window on a theme whose windowBackground is a layer-list (a color and a
+     * centered bitmap, as launch themes have) draws it with no content yet: the color at a
+     * corner, the bitmap in the middle.
+     */
+    private void windowBackground() {
+        android.app.Dialog splash = new android.app.Dialog(this, R.style.Splash);
+        View decor = splash.getWindow().getDecorView();
+        decor.measure(View.MeasureSpec.makeMeasureSpec(64, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(64, View.MeasureSpec.EXACTLY));
+        decor.layout(0, 0, 64, 64);
+        DisplayList dl = new DisplayList();
+        decor.draw(dl.beginRecording(64, 64));
+        dl.endRecording();
+        String out = getCacheDir() + "/splash.png";
+        Debug.renderPng(dl, 64, 64, out);
+        Bitmap b = BitmapFactory.decodeFile(out);
+        Log.d(TAG, "windowBackground " + decor.getBackground().getClass().getSimpleName()
+                + " corner=" + Integer.toHexString(b.getPixel(2, 2))
+                + " center=" + Integer.toHexString(b.getPixel(32, 32)));
     }
 
     /**
