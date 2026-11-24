@@ -20,7 +20,7 @@ use jni::{
 use skia_safe::{AlphaType, ColorType, ImageInfo, Pixmap, jpeg_encoder};
 
 use super::surface::subsurface;
-use crate::camera::{self, Feed, Next, Session};
+use crate::camera::{self, Feed, Next, Session, convert::View};
 
 const CLASS: &str = "android/hardware/camera2/impl/CameraNative";
 const IO_EXCEPTION: &str = "java/io/IOException";
@@ -46,14 +46,14 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nStop", "(J)V", stop as *mut c_void),
             native("nNext", "(JI)J", next as *mut c_void),
             native("nFrameSize", "(J)J", frame_size as *mut c_void),
-            native("nToSurface", "(JJZ)Z", to_surface as *mut c_void),
+            native("nToSurface", "(JJIIIIZ)Z", to_surface as *mut c_void),
             native(
                 "nToNv21",
-                "(JLjava/nio/ByteBuffer;II)Z",
+                "(JLjava/nio/ByteBuffer;III)Z",
                 to_nv21 as *mut c_void,
             ),
-            native("nToNv21Array", "(J[BII)Z", to_nv21_array as *mut c_void),
-            native("nJpeg", "(JIII)[B", jpeg as *mut c_void),
+            native("nToNv21Array", "(J[BIII)Z", to_nv21_array as *mut c_void),
+            native("nJpeg", "(JIIIII)[B", jpeg as *mut c_void),
             native("nInterrupt", "(J)V", interrupt as *mut c_void),
             native("nClose", "(J)V", close as *mut c_void),
         ],
@@ -176,13 +176,24 @@ extern "system" fn frame_size(_: JNIEnv, _: JClass, h: jlong) -> jlong {
     (i64::from(s.frame.width) << 32) | i64::from(s.frame.height)
 }
 
-/// Draws the frame into a Surface's native surface at its buffer size, mirrored with
-/// `mirror` (front camera previews).
+/// Quarter turns of an angle in degrees (any multiple of 90).
+fn quarters(degrees: jint) -> u8 {
+    (degrees.rem_euclid(360) / 90) as u8
+}
+
+/// Draws the frame into a Surface's native surface at its buffer size: the upright picture of
+/// a `sensor_w` x `sensor_h` frame (the buffer's size when 0) of a camera turned
+/// `orientation` degrees, mirrored with `mirror` (front camera previews), then turned
+/// `rotation` degrees clockwise (see [`View`]).
 extern "system" fn to_surface(
     _: JNIEnv,
     _: JClass,
     h: jlong,
     surface: jlong,
+    sensor_w: jint,
+    sensor_h: jint,
+    orientation: jint,
+    rotation: jint,
     mirror: jboolean,
 ) -> jboolean {
     let Some(sub) = subsurface(surface) else {
@@ -193,8 +204,20 @@ extern "system" fn to_surface(
         return 0;
     }
     let posted = sub.post_pixels(|pixels, (w, hh)| {
-        s.frame
-            .to_bgra(pixels, w as usize, hh as usize, mirror != 0)
+        let (w, hh) = (w as usize, hh as usize);
+        let sensor = if sensor_w > 0 && sensor_h > 0 {
+            (sensor_w as usize, sensor_h as usize)
+        } else {
+            (w, hh)
+        };
+        let view = View::sensor(
+            sensor.0,
+            sensor.1,
+            quarters(orientation),
+            quarters(rotation),
+            mirror != 0,
+        );
+        s.frame.to_bgra(pixels, w, hh, view)
     });
     match posted {
         Ok(shown) => shown.into(),
@@ -205,7 +228,14 @@ extern "system" fn to_surface(
     }
 }
 
-/// Writes the frame as NV21 of `w` x `h` (even) into a direct buffer from its start.
+/// The sensor layout of a camera turned `orientation` degrees: the upright picture turned back.
+fn sensor_view(w: usize, h: usize, orientation: jint) -> View {
+    let q = quarters(orientation);
+    View::sensor(w, h, q, (4 - q) % 4, false)
+}
+
+/// Writes the frame as NV21 of `w` x `h` (even) into a direct buffer from its start, in the
+/// sensor layout of a camera turned `orientation` degrees.
 extern "system" fn to_nv21(
     env: JNIEnv,
     _: JClass,
@@ -213,6 +243,7 @@ extern "system" fn to_nv21(
     dst: JByteBuffer,
     w: jint,
     hgt: jint,
+    orientation: jint,
 ) -> jboolean {
     let (w, hgt) = (w.max(0) as usize & !1, hgt.max(0) as usize & !1);
     let (Ok(p), Ok(cap)) = (
@@ -227,11 +258,13 @@ extern "system" fn to_nv21(
     }
     // SAFETY: the engine's own direct buffer of `cap` bytes, not in the app's hands now.
     let dst = unsafe { std::slice::from_raw_parts_mut(p, cap) };
-    s.frame.to_nv21(dst, w, hgt);
+    s.frame
+        .to_nv21(dst, w, hgt, sensor_view(w, hgt, orientation));
     1
 }
 
-/// Writes the frame as NV21 of `w` x `h` (even) into a Java array (preview callbacks).
+/// Writes the frame as NV21 of `w` x `h` (even) into a Java array (preview callbacks), in
+/// the sensor layout of a camera turned `orientation` degrees.
 extern "system" fn to_nv21_array(
     mut env: JNIEnv,
     _: JClass,
@@ -239,6 +272,7 @@ extern "system" fn to_nv21_array(
     dst: JByteArray,
     w: jint,
     hgt: jint,
+    orientation: jint,
 ) -> jboolean {
     let (w, hgt) = (w.max(0) as usize & !1, hgt.max(0) as usize & !1);
     let s = session(h);
@@ -257,11 +291,14 @@ extern "system" fn to_nv21_array(
     // SAFETY: i8 and u8 have the same layout.
     let out =
         unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<u8>(), bytes.len()) };
-    s.frame.to_nv21(out, w, hgt);
+    s.frame
+        .to_nv21(out, w, hgt, sensor_view(w, hgt, orientation));
     1
 }
 
-/// The frame as a JPEG of `w` x `h` at `quality`; null when there is none.
+/// The frame as a JPEG at `quality`; null when there is none. The picture is `w` x `h` in the
+/// sensor layout of a camera turned `orientation` degrees, turned `rotation` degrees
+/// clockwise (the app's JPEG rotation; a quarter turn swaps the JPEG's width and height).
 extern "system" fn jpeg(
     env: JNIEnv,
     _: JClass,
@@ -269,15 +306,20 @@ extern "system" fn jpeg(
     w: jint,
     hgt: jint,
     quality: jint,
+    orientation: jint,
+    rotation: jint,
 ) -> jbyteArray {
-    let (w, hgt) = (w.max(1) as usize, hgt.max(1) as usize);
+    let (sw, sh) = (w.max(1) as usize, hgt.max(1) as usize);
+    let (q, r) = (quarters(orientation), quarters(rotation));
+    let view = View::sensor(sw, sh, q, (4 + r - q) % 4, false);
+    let (w, hgt) = if r % 2 == 1 { (sh, sw) } else { (sw, sh) };
     let s = session(h);
     if s.frame.width == 0 {
         return std::ptr::null_mut();
     }
     let mut pixels = handle(h).pixels.lock().unwrap_or_else(|e| e.into_inner());
     pixels.resize(w * hgt * 4, 0);
-    s.frame.to_bgra(&mut pixels, w, hgt, false);
+    s.frame.to_bgra(&mut pixels, w, hgt, view);
     drop(s);
     let info = ImageInfo::new(
         (w as i32, hgt as i32),

@@ -12,6 +12,12 @@ import droiduin.app.Permissions;
  * by default, with no fallback when there is none. So the PC's first webcam is both: camera 0
  * faces back and camera 1 faces front (mirrored, as selfie previews are). Further webcams are
  * external cameras (ids 2 and up).
+ *
+ * <p>Android requires a phone's camera to line its long side up with the screen's (CDD 7.5.5),
+ * so its sensor is turned against a portrait screen and apps turn the picture back by the
+ * camera's orientation. In a portrait window the back camera is therefore turned 90 degrees
+ * and the front one 270, as on phones: outputs show a portrait center crop of the webcam,
+ * turned as such a sensor's would be. In a landscape window both are upright (0).
  */
 @droiduin.Internal
 public final class Cameras {
@@ -47,6 +53,19 @@ public final class Cameras {
             return facing == android.hardware.camera2.CameraMetadata.LENS_FACING_FRONT;
         }
 
+        /**
+         * Degrees the picture must turn clockwise to be upright on the screen's natural
+         * orientation ({@code CameraInfo.orientation}, {@code SENSOR_ORIENTATION}): 90 for the
+         * back camera and 270 for the front one while the app's window is portrait, else 0.
+         */
+        public int orientation() {
+            if (facing == android.hardware.camera2.CameraMetadata.LENS_FACING_EXTERNAL
+                    || !portrait()) {
+                return 0;
+            }
+            return front() ? 270 : 90;
+        }
+
         /** The same webcam as another camera id. */
         Info as(int index, int facing) {
             return new Info(index, source, facing, name, real, sizes, fps);
@@ -80,6 +99,15 @@ public final class Cameras {
         public android.util.Size largest() {
             return sizes[0];
         }
+    }
+
+    /** Whether the app's window (its display metrics) is taller than wide. */
+    private static boolean portrait() {
+        android.content.Context context = droiduin.app.Services.application();
+        android.util.DisplayMetrics m = context != null
+                ? context.getResources().getDisplayMetrics()
+                : android.content.res.Resources.getSystem().getDisplayMetrics();
+        return m.heightPixels > m.widthPixels;
     }
 
     private static Info[] sList;

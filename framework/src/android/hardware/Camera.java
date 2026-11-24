@@ -29,12 +29,14 @@ import java.util.List;
 
 /**
  * The old camera API over the same cameras as Camera2 ({@link Cameras}): camera 0 faces the
- * front, others count as back-facing. A thin layer over {@link CaptureEngine}: the preview
- * goes to the SurfaceTexture or SurfaceHolder given (mirrored for the front camera, as
- * Android's is), preview callbacks get NV21 frames (in the app's buffers with
- * {@link #setPreviewCallbackWithBuffer}), and {@link #takePicture} encodes the next frame as
- * a JPEG at the picture size. Callbacks run on the Looper of the thread that opened the
- * camera (else the main one). Fixed focus, no flash, zoom or face detection.
+ * back, camera 1 the front, others count as back-facing. A thin layer over
+ * {@link CaptureEngine}: the preview goes to the SurfaceTexture or SurfaceHolder given, turned
+ * by {@link #setDisplayOrientation} (mirrored for the front camera), as Android's buffer
+ * transform shows it; preview callbacks get NV21 frames in the sensor's layout (in the app's
+ * buffers with {@link #setPreviewCallbackWithBuffer}), and {@link #takePicture} encodes the
+ * next frame as a JPEG at the picture size, turned by {@link Parameters#setRotation}.
+ * Callbacks run on the Looper of the thread that opened the camera (else the main one).
+ * Fixed focus, no flash, zoom or face detection.
  */
 @Deprecated
 public class Camera {
@@ -71,6 +73,7 @@ public class Camera {
     private android.view.Surface mPreviewSurface;
     /** The SurfaceTexture preview's own Surface (released with the camera). */
     private android.view.Surface mTextureSurface;
+    private android.graphics.SurfaceTexture mTexture;
     private PreviewCallback mPreviewCallback;
     private boolean mOneShot;
     private boolean mWithBuffer;
@@ -78,6 +81,8 @@ public class Camera {
     private ErrorCallback mErrorCallback;
     private boolean mPreviewing;
     private boolean mReleased;
+    /** {@link #setDisplayOrientation} degrees. */
+    private int mDisplayOrientation;
     /** A picture to take from the next frame. */
     private ShutterCallback mShutter;
     private PictureCallback mRaw;
@@ -182,7 +187,7 @@ public class Camera {
         return Cameras.list().length;
     }
 
-    /** Front cameras face the front; back and external ones count as back. Upright (0). */
+    /** Front cameras face the front; back and external ones count as back. */
     @Deprecated
     public static void getCameraInfo(int cameraId, CameraInfo cameraInfo) {
         Cameras.Info[] list = Cameras.list();
@@ -191,7 +196,7 @@ public class Camera {
         }
         cameraInfo.facing = list[cameraId].front() ? CameraInfo.CAMERA_FACING_FRONT
                 : CameraInfo.CAMERA_FACING_BACK;
-        cameraInfo.orientation = 0;
+        cameraInfo.orientation = list[cameraId].orientation();
         cameraInfo.canDisableShutterSound = true;
     }
 
@@ -338,9 +343,15 @@ public class Camera {
     public void setAutoFocusMoveCallback(AutoFocusMoveCallback cb) {
     }
 
-    /** Recorded only: frames are upright already. */
+    /** Turns the preview {@code degrees} clockwise (0, 90, 180 or 270), as AOSP's does. */
     @Deprecated
     public final void setDisplayOrientation(int degrees) {
+        if (degrees % 90 != 0 || degrees < 0 || degrees >= 360) {
+            throw new RuntimeException("set display orientation failed");
+        }
+        synchronized (mLock) {
+            mDisplayOrientation = degrees;
+        }
     }
 
     @Deprecated
@@ -396,6 +407,7 @@ public class Camera {
             old = mTextureSurface;
             mTextureSurface = surfaceTexture != null ? new android.view.Surface(surfaceTexture)
                     : null;
+            mTexture = surfaceTexture;
             mPreviewSurface = mTextureSurface;
         }
         if (old != null) {
@@ -427,12 +439,18 @@ public class Camera {
         mEngine.setSink(mSink);
     }
 
+    /** Streams at the preview size, which a SurfaceTexture preview's buffers take too. */
     private void configure() {
         Size size;
         int[] range = new int[2];
+        android.graphics.SurfaceTexture texture;
         synchronized (mLock) {
             size = mParameters.getPreviewSize();
             mParameters.getPreviewFpsRange(range);
+            texture = mTexture;
+        }
+        if (texture != null) {
+            texture.setDefaultBufferSize(size.width, size.height);
         }
         mEngine.configure(size.width, size.height, Math.max(1, range[1] / 1000));
     }
@@ -488,6 +506,8 @@ public class Camera {
         int w;
         int h;
         int quality;
+        int rotation;
+        int jpegRotation;
         Size pictureSize;
         synchronized (mLock) {
             surface = mPreviewSurface;
@@ -514,13 +534,19 @@ public class Camera {
             picture = mPictureDue;
             mPictureDue = false;
             quality = mParameters.getJpegQuality();
+            // The preview turns by the display orientation; a front camera's is mirrored
+            // first, which turns the sensor's orientation the other way.
+            int o = engine.orientation();
+            rotation = mInfo.front() ? mDisplayOrientation + o : mDisplayOrientation - o;
+            String r = mParameters.get("rotation");
+            jpegRotation = r != null ? Integer.parseInt(r) : 0;
             pictureSize = mParameters.getPictureSize();
             if (picture) {
                 mPreviewing = false;
             }
         }
         if (surface != null && surface.isValid()) {
-            engine.toSurface(surface, mInfo.front());
+            engine.toSurface(surface, w, h, rotation, mInfo.front());
         }
         if (cb != null && engine.toNv21(buffer, w, h)) {
             PreviewCallback callback = cb;
@@ -528,7 +554,8 @@ public class Camera {
             mHandler.post(() -> callback.onPreviewFrame(data, this));
         }
         if (picture) {
-            byte[] jpeg = engine.jpeg(pictureSize.width, pictureSize.height, quality);
+            byte[] jpeg = engine.jpeg(pictureSize.width, pictureSize.height, quality,
+                    jpegRotation);
             ShutterCallback shutter;
             PictureCallback raw;
             PictureCallback postview;

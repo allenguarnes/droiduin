@@ -1,6 +1,14 @@
 //! Window surfaces on SurfaceView/TextureView surfaces: the table of live ones, our swap
 //! pacing and interval, and the per-thread pending error `eglGetError` returns first. The
 //! NDK shim's libEGL uses these too. See the parent module.
+//!
+//! A pbuffer can't change size, but an Android window surface follows its Surface's buffer
+//! size from the next frame on (a TextureView that grows). So a pbuffer window surface made
+//! through `EGL14` ([`follow_size`]) is replaced by a pbuffer of the new size after the swap
+//! that finds the Surface resized; the app keeps its handle, which [`real`] and [`app`]
+//! translate in the `EGL14` calls that take or return surfaces. The first pbuffer stays
+//! alive (unused) until the app destroys the surface, so the driver can't hand its handle
+//! out again.
 
 use std::{
     cell::Cell,
@@ -12,8 +20,8 @@ use std::{
 use jni::{JNIEnv, sys::jlong};
 
 use super::{
-    B, BAD_NATIVE_WINDOW, BAD_SURFACE, DRAW, Dpy, HEIGHT, Handle, NONE, NOT_INITIALIZED, SUCCESS,
-    WIDTH,
+    B, BAD_NATIVE_WINDOW, BAD_SURFACE, DRAW, Dpy, HEIGHT, Handle, NONE, NOT_INITIALIZED, READ,
+    SUCCESS, WIDTH,
     display::{Kind, fns, kind_of},
     p,
     readback::{notify_frame, read_back},
@@ -34,6 +42,34 @@ struct Window {
     /// A SurfaceTexture's surface: swaps read the frame back.
     texture: bool,
     last_swap: Option<Instant>,
+    /// A pbuffer that follows the Surface's size ([`follow_size`]): its display and config.
+    resize: Option<(usize, usize)>,
+    /// The driver surface drawn now: the app's handle, or the pbuffer that replaced it.
+    real: usize,
+}
+
+/// The driver surface behind the app's `surface` handle (itself unless it was replaced).
+pub(super) fn real(surface: usize) -> usize {
+    windows().get(&surface).map_or(surface, |w| w.real)
+}
+
+/// The app's handle for driver surface `real` (the inverse of [`real`]).
+pub(super) fn app(real: usize) -> usize {
+    windows()
+        .iter()
+        .find(|(_, w)| w.real == real)
+        .map_or(real, |(&app, _)| app)
+}
+
+/// Makes pbuffer window surface `surface` (made on `dpy` with `config`) follow its Surface's
+/// size from the next swap on. `EGL14` only: native code calls the driver's
+/// `eglMakeCurrent` itself, with the handle it was given.
+pub(super) fn follow_size(surface: usize, dpy: usize, config: usize) {
+    if let Some(w) = windows().get_mut(&surface)
+        && w.pbuffer
+    {
+        w.resize = Some((dpy, config));
+    }
 }
 
 static WINDOWS: LazyLock<Mutex<HashMap<usize, Window>>> = LazyLock::new(Mutex::default);
@@ -154,6 +190,8 @@ pub(in crate::natives) fn window_surface(
                 pbuffer: native.is_none(),
                 texture,
                 last_swap: None,
+                resize: None,
+                real: made as usize,
             },
         );
     }
@@ -170,6 +208,12 @@ pub(in crate::natives) fn destroy_window(dpy: usize, surface: usize) -> B {
     if ok != 0 {
         // The subsurface reference goes after the EGL surface, so its wl_egl_window outlives it.
         let gone = windows().remove(&surface);
+        if let Some(w) = &gone
+            && w.real != surface
+        {
+            // SAFETY: our replacement pbuffer, no longer reachable by the app.
+            unsafe { (f.eglDestroySurface)(dpy as Dpy, w.real as Handle) };
+        }
         drop(gone);
     }
     ok
@@ -207,6 +251,8 @@ struct SwapPlan {
     pbuffer: bool,
     texture: bool,
     last_swap: Option<Instant>,
+    resize: Option<(usize, usize)>,
+    real: usize,
 }
 
 /// `eglSwapBuffers` with our pacing and SurfaceTexture read back. For the NDK shim too.
@@ -223,6 +269,8 @@ pub(in crate::natives) fn swap(env: &mut JNIEnv, dpy: usize, surface: usize) -> 
             pbuffer: w.pbuffer,
             texture: w.texture,
             last_swap: w.last_swap,
+            resize: w.resize,
+            real: w.real,
         };
         w.driver_interval_zeroed |= plan.zero_driver;
         w.last_swap = Some(Instant::now());
@@ -235,6 +283,8 @@ pub(in crate::natives) fn swap(env: &mut JNIEnv, dpy: usize, surface: usize) -> 
         // SAFETY: the driver validates the handles.
         return unsafe { (f.eglSwapBuffers)(p(dpy), p(surface)) };
     };
+    let app_surface = surface;
+    let surface = plan.real as jlong;
     if plan.zero_driver {
         // SAFETY: plain EGL call; applies to the current draw surface, which a swap needs.
         unsafe { (f.eglSwapInterval)(p(dpy), 0) };
@@ -266,7 +316,59 @@ pub(in crate::natives) fn swap(env: &mut JNIEnv, dpy: usize, surface: usize) -> 
     {
         std::thread::sleep(HEADLESS_FRAME.saturating_sub(last.elapsed()));
     }
-    swap()
+    let ok = swap();
+    if let Some((dpy, config)) = plan.resize {
+        follow(
+            f,
+            (dpy as Dpy, config as Handle),
+            app_surface as usize,
+            plan.real,
+            &plan.sub,
+        );
+    }
+    ok
+}
+
+/// Replaces pbuffer `real` (of the app's `surface`) with one of `sub`'s size when they
+/// differ, and makes it current in its place.
+fn follow(
+    f: &super::display::Fns,
+    (dpy, config): (Dpy, Handle),
+    surface: usize,
+    real: usize,
+    sub: &Subsurface,
+) {
+    let (w, h) = sub.size();
+    let (mut cw, mut ch) = (0, 0);
+    // SAFETY: plain EGL queries of a live surface.
+    unsafe {
+        (f.eglQuerySurface)(dpy, real as Handle, WIDTH, &mut cw);
+        (f.eglQuerySurface)(dpy, real as Handle, HEIGHT, &mut ch);
+    }
+    if (cw, ch) == (w as i32, h as i32) {
+        return;
+    }
+    let pb = [WIDTH, w as i32, HEIGHT, h as i32, NONE];
+    // SAFETY: a NONE-terminated list; the config made the first pbuffer.
+    let made = unsafe { (f.eglCreatePbufferSurface)(dpy, config, pb.as_ptr()) };
+    if made.is_null() {
+        return;
+    }
+    // SAFETY: plain EGL calls on the current thread's own bindings.
+    unsafe {
+        let ctx = (f.eglGetCurrentContext)();
+        if (f.eglGetCurrentSurface)(DRAW) as usize == real {
+            let read = (f.eglGetCurrentSurface)(READ);
+            let read = if read as usize == real { made } else { read };
+            (f.eglMakeCurrent)(dpy, made, read, ctx);
+        }
+        if real != surface {
+            (f.eglDestroySurface)(dpy, real as Handle);
+        }
+    }
+    if let Some(w) = windows().get_mut(&surface) {
+        w.real = made as usize;
+    }
 }
 
 #[cfg(test)]

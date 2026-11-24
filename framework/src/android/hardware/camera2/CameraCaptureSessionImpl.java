@@ -228,7 +228,14 @@ final class CameraCaptureSessionImpl extends CameraCaptureSession implements Cap
             if (consumer instanceof android.media.ImageReader) {
                 toReader((android.media.ImageReader) consumer, request, timestamp);
             } else if (s.isValid()) {
-                engine.toSurface(s, mMirror);
+                // Previews show the picture upright (Android's buffer transform turns the
+                // sensor's), front ones mirrored; encoders take the sensor's layout.
+                android.graphics.SurfaceTexture st = s.texture();
+                if (st != null && st.hasFrameSink()) {
+                    engine.toSurface(s, 0, 0, 360 - engine.orientation(), false);
+                } else {
+                    engine.toSurface(s, 0, 0, 0, mMirror);
+                }
             }
         }
         if (p.callback != null) {
@@ -259,7 +266,9 @@ final class CameraCaptureSessionImpl extends CameraCaptureSession implements Cap
             }
             case android.graphics.ImageFormat.JPEG: {
                 Byte q = request.get(CaptureRequest.JPEG_QUALITY);
-                byte[] jpeg = mEngine.jpeg(w, h, q != null ? q & 0xff : 95);
+                Integer o = request.get(CaptureRequest.JPEG_ORIENTATION);
+                byte[] jpeg = mEngine.jpeg(w, h, q != null ? q & 0xff : 95,
+                        o != null ? o : 0);
                 if (jpeg == null) {
                     break;
                 }

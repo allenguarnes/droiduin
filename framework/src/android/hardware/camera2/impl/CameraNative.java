@@ -34,16 +34,30 @@ final class CameraNative {
     /** The current frame's size, {@code w << 32 | h}. */
     static native long nFrameSize(long handle);
 
-    /** Draws the frame into a native surface at its buffer size. */
-    static native boolean nToSurface(long handle, long surface, boolean mirror);
+    /**
+     * Draws the frame into a native surface at its buffer size: the upright picture of a
+     * {@code sensorW} x {@code sensorH} frame (the buffer's size when 0) of a camera turned
+     * {@code orientation} degrees, mirrored with {@code mirror}, turned {@code rotation}
+     * degrees clockwise.
+     */
+    static native boolean nToSurface(long handle, long surface, int sensorW, int sensorH,
+            int orientation, int rotation, boolean mirror);
 
-    /** The frame as NV21 of {@code w} x {@code h} into a direct buffer. */
-    static native boolean nToNv21(long handle, java.nio.ByteBuffer dst, int w, int h);
+    /**
+     * The frame as NV21 of {@code w} x {@code h} into a direct buffer, in the sensor layout of
+     * a camera turned {@code orientation} degrees.
+     */
+    static native boolean nToNv21(long handle, java.nio.ByteBuffer dst, int w, int h,
+            int orientation);
 
-    static native boolean nToNv21Array(long handle, byte[] dst, int w, int h);
+    static native boolean nToNv21Array(long handle, byte[] dst, int w, int h, int orientation);
 
-    /** The frame as a JPEG of {@code w} x {@code h}, or null. */
-    static native byte[] nJpeg(long handle, int w, int h, int quality);
+    /**
+     * The frame as a JPEG of a {@code w} x {@code h} sensor-layout picture turned
+     * {@code rotation} degrees clockwise, or null.
+     */
+    static native byte[] nJpeg(long handle, int w, int h, int quality, int orientation,
+            int rotation);
 
     /** Wakes the capture thread from {@link #nNext}; any thread. */
     static native void nInterrupt(long handle);

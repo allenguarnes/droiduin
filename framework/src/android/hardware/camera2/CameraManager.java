@@ -84,7 +84,7 @@ public final class CameraManager {
             ranges.add(new Range<>(rates[0], rates[rates.length - 1]));
         }
         c.set(CameraCharacteristics.LENS_FACING, info.facing);
-        c.set(CameraCharacteristics.SENSOR_ORIENTATION, 0);
+        c.set(CameraCharacteristics.SENSOR_ORIENTATION, info.orientation());
         c.set(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL,
                 CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_EXTERNAL);
         c.set(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES,
