@@ -78,6 +78,8 @@ public class MainActivity extends Activity {
                 viewStubs();
                 textAppearanceSpans();
                 textMembers();
+                textLayoutMembers();
+                textStateMembers();
                 bringIntoView();
                 searchView();
                 dialogDim();
@@ -354,6 +356,192 @@ public class MainActivity extends Activity {
         Log.d(TAG, "textMembers exclusion=" + edit.getSystemGestureExclusionRects()
                 + " keepClear=" + edit.isPreferKeepClear() + "," + edit.getPreferKeepClearRects()
                 + " webviewLoader=" + webViewGlue());
+    }
+
+    /** A 20 px TextView without font padding, measured unbounded. */
+    private TextView plainText(String text) {
+        TextView tv = new TextView(this);
+        tv.setIncludeFontPadding(false);
+        tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 20);
+        tv.setText(text);
+        return tv;
+    }
+
+    private static int measuredWidth(TextView tv) {
+        int any = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        tv.measure(any, any);
+        tv.layout(0, 0, tv.getMeasuredWidth(), tv.getMeasuredHeight());
+        return tv.getMeasuredWidth();
+    }
+
+    /**
+     * TextView members that change the layout: ems bounds (in line heights, the minimum winning,
+     * pixel bounds switching the mode back), text scale X, first and last baseline heights
+     * (as padding), justification, text locales, the size unit and text metrics params.
+     */
+    private void textLayoutMembers() {
+        TextView ems = plainText("abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz");
+        int lh = ems.getLineHeight();
+        ems.setMaxEms(5);
+        int max = measuredWidth(ems);
+        ems.setText("a");
+        ems.setMinEms(3);
+        int min = measuredWidth(ems);
+        ems.setEms(4);
+        int both = measuredWidth(ems);
+        String modes = ems.getMinEms() + "," + ems.getMaxEms() + "," + ems.getMinWidth() + ","
+                + ems.getMaxWidth();
+        ems.setMaxWidth(30);
+        Log.d(TAG, "textLayout ems max=" + (max == 5 * lh) + " min=" + (min == 3 * lh)
+                + " both=" + (both == 4 * lh) + " modes=" + modes + " pixels=" + ems.getMinEms()
+                + "," + ems.getMaxEms() + "," + ems.getMaxWidth() + " minWins="
+                + (measuredWidth(ems) == 4 * lh));
+
+        TextView scale = plainText("abcdef");
+        int plain = measuredWidth(scale);
+        scale.setTextScaleX(2f);
+        int wide = measuredWidth(scale);
+        Log.d(TAG, "textLayout scaleX=" + scale.getTextScaleX() + " width x"
+                + Math.round(wide * 10f / plain) / 10f);
+
+        TextView base = plainText("a\nb");
+        base.setFirstBaselineToTopHeight(50);
+        base.setLastBaselineToBottomHeight(30);
+        measuredWidth(base);
+        android.text.Layout layout = base.getLayout();
+        int last = base.getHeight() - base.getPaddingTop()
+                - layout.getLineBaseline(layout.getLineCount() - 1);
+        String bad;
+        try {
+            base.setFirstBaselineToTopHeight(-1);
+            bad = "none";
+        } catch (IllegalArgumentException e) {
+            bad = "IllegalArgument";
+        }
+        Log.d(TAG, "textLayout baselines first=" + base.getBaseline() + ","
+                + base.getFirstBaselineToTopHeight() + " last=" + last + ","
+                + base.getLastBaselineToBottomHeight() + " negative=" + bad);
+
+        TextView misc = plainText("some words to justify across lines");
+        misc.setJustificationMode(android.text.Layout.JUSTIFICATION_MODE_INTER_WORD);
+        misc.setElegantTextHeight(true);
+        misc.setTextLocales(android.os.LocaleList.forLanguageTags("ja-JP,en-US"));
+        measuredWidth(misc);
+        int unitPx = misc.getTextSizeUnit();
+        misc.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12);
+        Log.d(TAG, "textLayout justify=" + misc.getJustificationMode() + ","
+                + misc.getLayout().getJustificationMode() + " elegant="
+                + misc.isElegantTextHeight() + " locale=" + misc.getTextLocale().toLanguageTag()
+                + "," + misc.getTextLocales().size() + "," + misc.getPaint().getTextLocale()
+                .toLanguageTag() + " unit=" + unitPx + "," + misc.getTextSizeUnit());
+
+        TextView from = plainText("abc");
+        from.setTextScaleX(1.5f);
+        from.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
+        from.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_FULL);
+        android.text.PrecomputedText.Params params = from.getTextMetricsParams();
+        TextView to = new TextView(this);
+        to.setTextMetricsParams(params);
+        Log.d(TAG, "textLayout params size=" + params.getTextPaint().getTextSize() + " scaleX="
+                + params.getTextPaint().getTextScaleX() + " break=" + params.getBreakStrategy()
+                + " hyphenation=" + params.getHyphenationFrequency() + " lineBreak="
+                + params.getLineBreakConfig().getLineBreakStyle() + " copy="
+                + (params.getTextPaint() != from.getPaint()) + " applied=" + to.getTextSize()
+                + "," + to.getTextScaleX() + "," + to.getBreakStrategy() + ","
+                + to.getHyphenationFrequency() + " equal="
+                + params.equals(to.getTextMetricsParams()));
+    }
+
+    /**
+     * TextView members kept for the app: IME private options and extras (in the EditorInfo),
+     * action mode callbacks, select handles, the classifier, highlights and search results,
+     * suggestions, setTextKeepState, select-all on focus and the onTextChanged and
+     * onSelectionChanged hooks.
+     */
+    private void textStateMembers() {
+        final StringBuilder hooks = new StringBuilder();
+        android.widget.EditText edit = new android.widget.EditText(this) {
+            @Override
+            protected void onTextChanged(CharSequence text, int start, int before, int after) {
+                hooks.append("text:").append(text).append(' ');
+            }
+
+            @Override
+            protected void onSelectionChanged(int selStart, int selEnd) {
+                hooks.append("sel:").append(selStart).append('-').append(selEnd).append(' ');
+            }
+        };
+        edit.setText("hello");
+        edit.setSelection(2, 4);
+        edit.getText().append("!");
+        edit.setTextKeepState("hey");
+        String kept = edit.getSelectionStart() + "-" + edit.getSelectionEnd();
+        edit.setPrivateImeOptions("com.example.views.noMic");
+        boolean noExtras = new TextView(this).getInputExtras(false) == null;
+        edit.getInputExtras(true).putInt("limit", 7);
+        android.view.inputmethod.EditorInfo info = new android.view.inputmethod.EditorInfo();
+        edit.onCreateInputConnection(info);
+        Log.d(TAG, "textState hooks=" + hooks.toString().trim() + " kept=" + kept + " ime="
+                + edit.getPrivateImeOptions() + "," + info.privateImeOptions + " extras="
+                + noExtras + "," + info.extras.getInt("limit") + " suggestions="
+                + edit.isSuggestionsEnabled() + "," + new TextView(this).isSuggestionsEnabled()
+                + " imeTarget=" + edit.isInputMethodTarget());
+
+        android.view.ActionMode.Callback callback = new android.view.ActionMode.Callback() {
+            public boolean onCreateActionMode(android.view.ActionMode m, android.view.Menu menu) {
+                return false;
+            }
+
+            public boolean onPrepareActionMode(android.view.ActionMode m, android.view.Menu menu) {
+                return false;
+            }
+
+            public boolean onActionItemClicked(android.view.ActionMode m,
+                    android.view.MenuItem item) {
+                return false;
+            }
+
+            public void onDestroyActionMode(android.view.ActionMode m) {
+            }
+        };
+        TextView tv = plainText("find the word, the word");
+        boolean noCallbacks = tv.getCustomSelectionActionModeCallback() == null;
+        tv.setCustomSelectionActionModeCallback(callback);
+        tv.setCustomInsertionActionModeCallback(callback);
+        boolean themedHandle = tv.getTextSelectHandle() != null;
+        android.graphics.drawable.ColorDrawable handle =
+                new android.graphics.drawable.ColorDrawable(0xff00ff00);
+        tv.setTextSelectHandleLeft(handle);
+        android.graphics.Paint paint = new android.graphics.Paint();
+        tv.setHighlights(new android.text.Highlights.Builder().addRange(paint, 0, 4)
+                .addRanges(paint, 5, 8, 9, 13).build());
+        int defaultIndex = tv.getFocusedSearchResultIndex();
+        tv.setSearchResultHighlights(5, 8, 15, 18);
+        tv.setFocusedSearchResultIndex(1);
+        tv.setSearchResultHighlightColor(0xff112233);
+        String badIndex;
+        try {
+            tv.setFocusedSearchResultIndex(2);
+            badIndex = "none";
+        } catch (IllegalArgumentException e) {
+            badIndex = "IllegalArgument";
+        }
+        tv.setSelectAllOnFocus(true);
+        tv.setFocusable(true);
+        tv.setFocusableInTouchMode(true);
+        Log.d(TAG, "textState callbacks=" + noCallbacks + ","
+                + (tv.getCustomSelectionActionModeCallback() == callback) + ","
+                + (tv.getCustomInsertionActionModeCallback() == callback) + " handles="
+                + themedHandle + "," + (tv.getTextSelectHandleLeft() == handle)
+                + " classifier=" + (tv.getTextClassifier()
+                        == android.view.textclassifier.TextClassifier.NO_OP)
+                + " highlights=" + tv.getHighlights().getSize() + ","
+                + java.util.Arrays.toString(tv.getHighlights().getRanges(1)) + " search="
+                + defaultIndex + "," + java.util.Arrays.toString(tv.getSearchResultHighlights())
+                + "," + tv.getFocusedSearchResultIndex() + ","
+                + Integer.toHexString(tv.getSearchResultHighlightColor()) + ","
+                + Integer.toHexString(tv.getFocusedSearchResultHighlightColor()) + " badIndex="
+                + badIndex + " touchFocus=" + tv.didTouchFocusSelect());
     }
 
     /**

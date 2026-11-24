@@ -232,7 +232,13 @@ impl Shaping {
     }
 
     fn shape(&mut self, units: &[u16], style: &Style) -> Option<Shaped> {
-        let font = fonts::font(style.font)?;
+        // Skia's HarfBuzz shaper applies a font's scale X twice (in the glyph advances it gives
+        // HarfBuzz, then again on HarfBuzz's positions): shape unscaled and scale once below.
+        let scale_x = style.font.scale_x;
+        let font = fonts::font(FontKey {
+            scale_x: 1.0,
+            ..style.font
+        })?;
         self.utf8.clear();
         self.to_utf16.clear();
         let mut u = 0u32;
@@ -290,6 +296,17 @@ impl Shaping {
         );
 
         let mut out = visual(out);
+        if scale_x != 1.0 {
+            for p in &mut out.pos {
+                p.x *= scale_x;
+            }
+            for a in &mut out.advances {
+                *a *= scale_x;
+            }
+            for r in &mut out.runs {
+                r.font.set_scale_x(scale_x);
+            }
+        }
         let n = out.glyphs.len();
         let mut advance = out.advances.iter().sum::<f32>();
         // Letter spacing: cluster k (visual order) moves right by k * spacing + spacing / 2.
@@ -632,6 +649,22 @@ mod tests {
         assert!(n > 0 && n < 12);
         let b = hello.ink_bounds();
         assert!(b.top < 0.0 && b.right <= hello.advance + 1.0, "{b:?}");
+    }
+
+    #[test]
+    fn scale_x_scales_advances_once() {
+        let mut wide = style(BIDI_DEFAULT_LTR, 0.0);
+        wide.font.scale_x = 2.0;
+        let plain = shape(&units("scaled"), &style(BIDI_DEFAULT_LTR, 0.0)).unwrap();
+        let scaled = shape(&units("scaled"), &wide).unwrap();
+        assert!(
+            (scaled.advance - 2.0 * plain.advance).abs() < 0.5,
+            "{} vs {}",
+            scaled.advance,
+            plain.advance
+        );
+        assert!((scaled.pos[1].x - 2.0 * plain.pos[1].x).abs() < 0.5);
+        assert_eq!(scaled.runs[0].font.scale_x(), 2.0);
     }
 
     #[test]
