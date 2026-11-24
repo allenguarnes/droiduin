@@ -25,6 +25,8 @@ import android.util.Log;
  * never leave the app. A link that comes back to this app (it is the desktop's default for
  * the scheme) arrives as a launch intent, which never goes to the host again, so nothing
  * loops;
+ * <li>{@code BluetoothAdapter.ACTION_REQUEST_ENABLE} and {@code ACTION_REQUEST_DISCOVERABLE}
+ * are declined without asking, as a user saying no would: Bluetooth is always off;
  * <li>{@code ACTION_SEND} and {@code ACTION_SEND_MULTIPLE} are logged and dropped;
  * <li>{@code ACTION_CHOOSER} stands for its {@code EXTRA_INTENT}, and a PackageInstaller
  * session's confirmation ({@code CONFIRM_INSTALL}) for the app's
@@ -90,6 +92,10 @@ final class HostIntents {
             Log.i(TAG, "Sharing is not supported on the host; dropped " + target);
             return true;
         }
+        if (action != null && BLUETOOTH_REQUESTS.contains(action)) {
+            Log.i(TAG, "Bluetooth stays off; declined " + action);
+            return true;
+        }
         if (action != null && action.startsWith(SETTINGS_PREFIX)) {
             openSettings(target);
             return true;
@@ -103,6 +109,11 @@ final class HostIntents {
     }
 
     private static final String SETTINGS_PREFIX = "android.settings.";
+
+    /** Requests to turn Bluetooth on, declined: the adapter is always off. */
+    private static final java.util.Set<String> BLUETOOTH_REQUESTS = java.util.Set.of(
+            android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE,
+            android.bluetooth.BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE);
 
     /** A settings intent: the hub page or desktop module it names, else nothing. */
     private static void openSettings(Intent intent) {
@@ -303,6 +314,7 @@ final class HostIntents {
         }
         String action = target.getAction();
         if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)
+                || (action != null && BLUETOOTH_REQUESTS.contains(action))
                 || (action != null && action.startsWith(SETTINGS_PREFIX))) {
             return true;
         }

@@ -107,6 +107,7 @@ public class MainActivity extends Activity {
         transitions();
         jobs();
         wifi();
+        bluetooth();
         accounts();
         trust();
         deviceInfo();
@@ -857,6 +858,62 @@ public class MainActivity extends Activity {
                 + " scans=" + wifi.getScanResults().size() + " scan=" + wifi.startScan()
                 + " ssid=" + wifi.getConnectionInfo().getSSID()
                 + " 5ghz=" + wifi.is5GHzBandSupported() + " locks=" + wifiLocks(wifi));
+    }
+
+    /**
+     * The Bluetooth service: one always-off adapter (getDefaultAdapter and the manager's), the
+     * feature reported, remote devices by address only (never reachable), the enable request
+     * declined (onActivityResult) and the nearby-devices permissions requestable.
+     */
+    private void bluetooth() {
+        android.bluetooth.BluetoothManager bm =
+                getSystemService(android.bluetooth.BluetoothManager.class);
+        android.bluetooth.BluetoothAdapter a = bm.getAdapter();
+        String socket;
+        android.bluetooth.BluetoothDevice d = a.getRemoteDevice("00:11:22:AA:BB:CC");
+        try {
+            d.createRfcommSocketToServiceRecord(java.util.UUID.randomUUID());
+            socket = "opened";
+        } catch (java.io.IOException e) {
+            socket = "IOException";
+        }
+        Parcel p = Parcel.obtain();
+        d.writeToParcel(p, 0);
+        p.setDataPosition(0);
+        boolean parcel = android.bluetooth.BluetoothDevice.CREATOR.createFromParcel(p).equals(d);
+        p.recycle();
+        Log.d(TAG, "bluetooth same=" + (a == android.bluetooth.BluetoothAdapter.getDefaultAdapter()
+                && bm == getSystemService(BLUETOOTH_SERVICE))
+                + " feature=" + getPackageManager().hasSystemFeature("android.hardware.bluetooth")
+                + " le=" + getPackageManager().hasSystemFeature("android.hardware.bluetooth_le")
+                + " enabled=" + a.isEnabled() + " state=" + a.getState()
+                + " enable=" + a.enable() + " discovery=" + a.startDiscovery() + ","
+                + a.isDiscovering() + " bonded=" + a.getBondedDevices().size()
+                + " address=" + a.getAddress() + " scanner=" + a.getBluetoothLeScanner()
+                + " valid=" + android.bluetooth.BluetoothAdapter.checkBluetoothAddress(
+                        "00:11:22:AA:BB:CC")
+                + "," + android.bluetooth.BluetoothAdapter.checkBluetoothAddress("00:11:22:aa:bb:cc")
+                + " device=" + d + "," + d.getName() + "," + d.getBondState()
+                + " socket=" + socket + " parcel=" + parcel
+                + " gatt=" + bm.getConnectedDevices(android.bluetooth.BluetoothProfile.GATT).size());
+        startActivityForResult(
+                new Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE), 7);
+        requestPermissions(new String[] {"android.permission.BLUETOOTH_CONNECT",
+                "android.permission.BLUETOOTH_SCAN"}, 8);
+    }
+
+    /** The Bluetooth enable request's answer: declined. */
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        Log.d("Bluetooth", "result " + requestCode + " " + resultCode + " " + data);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+            int[] grantResults) {
+        Log.d("Bluetooth", "permissions " + requestCode + " " + Arrays.toString(grantResults)
+                + " normal=" + checkSelfPermission("android.permission.BLUETOOTH") + ","
+                + checkSelfPermission("android.permission.BLUETOOTH_ADMIN"));
     }
 
     private void accounts() {
