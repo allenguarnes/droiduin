@@ -228,11 +228,26 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/graphics/ColorMatrixColorFilter.java  frameworks/base graphics/java/android/graphics/ColorMatrixColorFilter.java
   framework/src/android/app/NativeActivity.java             frameworks/base core/java/android/app/NativeActivity.java
   framework/src/android/accessibilityservice/AccessibilityServiceInfo.java  frameworks/base core/java/android/accessibilityservice/AccessibilityServiceInfo.java
+  framework/src/android/graphics/{Gainmap,Movie,LightingColorFilter}.java, android/graphics/drawable/ColorStateListDrawable.java, android/graphics/pdf/PdfDocument.java  frameworks/base graphics/java/android/graphics/
+  framework/src/android/hardware/HardwareBuffer.java        frameworks/base core/java/android/hardware/HardwareBuffer.java
+  framework/src/android/graphics/Camera.java                Skia src/utils/SkCamera.cpp (BSD-3-Clause)
+  framework/src/android/text/{Annotation,BidiFormatter,SegmentFinder}.java, android/text/style/{ScaleXSpan,LocaleSpan,TtsSpan}.java, android/text/method/{ReplacementTransformationMethod,SingleLineTransformationMethod}.java  frameworks/base core/java/android/text/
+  framework/src/android/view/textclassifier/TextClassifier.java (default methods, EntityConfig)  frameworks/base core/java/android/view/textclassifier/
 
 Fonts fetched at build time by framework/fonts/build.sh (not committed) are AOSP's
 Roboto (Apache-2.0, external/roboto-fonts) and Droid Sans Mono (Apache-2.0,
 frameworks/base/data/fonts); their NOTICE files are fetched alongside them and must
 ship with any distribution that includes the fonts.
+
+This product includes data from the Unicode Common Locale Data Repository (CLDR 46,
+https://cldr.unicode.org), licensed under the Unicode License v3: list patterns in
+framework/src/android/icu/text/ListPatterns.java and number symbol tables in
+framework/src/android/icu/text/DecimalFormatSymbols.java. Copyright © 1991-2024 Unicode,
+Inc. Permission is hereby granted, free of charge, to any person obtaining a copy of data
+files and any associated documentation to deal in the data files without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute,
+and/or sell copies, provided that this copyright and permission notice appear with all
+copies. THE DATA FILES ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
 
 This product includes software derived from Material Color Utilities
 (https://github.com/material-foundation/material-color-utilities), licensed under the
