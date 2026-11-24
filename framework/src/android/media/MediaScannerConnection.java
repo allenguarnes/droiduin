@@ -1,17 +1,32 @@
 package android.media;
 
 /**
- * The media scanner client. There is no media scanner service: the media provider is empty
- * (see {@code droiduin.app.SystemProviders}), so a scan indexes nothing and completes at once
- * with a null URI, which AOSP reports for a file it could not scan. Callbacks run off the
- * calling thread, on a background thread, as AOSP's binder callbacks do.
+ * The media scanner client. There is no scanner service: a scan asks the media provider
+ * ({@code droiduin.app.MediaProvider}) to index the file now, and completes with its item URI,
+ * or null for a file that is gone, outside shared storage or not visible to the app (AOSP
+ * reports null for a file it could not scan). Scans and callbacks run off the calling thread,
+ * on a background thread, as AOSP's binder callbacks do.
  */
 public class MediaScannerConnection implements android.content.ServiceConnection {
+    private final android.content.Context mContext;
     private final MediaScannerConnectionClient mClient;
     private boolean mConnected;
 
     public MediaScannerConnection(android.content.Context context, MediaScannerConnectionClient client) {
+        mContext = context;
         mClient = client;
+    }
+
+    /** Indexes {@code path} through the media provider; its URI or null. */
+    private static android.net.Uri scan(android.content.Context context, String path) {
+        try {
+            android.os.Bundle out = context.getContentResolver().call(
+                    android.provider.MediaStore.AUTHORITY, "droiduin:scan_file", path, null);
+            return out != null ? out.getParcelable("uri", android.net.Uri.class) : null;
+        } catch (RuntimeException e) {
+            android.util.Log.w("MediaScannerConnection", "Can't scan " + path + ": " + e);
+            return null;
+        }
     }
 
     /** Connects at once; the client hears {@code onMediaScannerConnected} on another thread. */
@@ -51,20 +66,26 @@ public class MediaScannerConnection implements android.content.ServiceConnection
                 throw new IllegalStateException("not connected to MediaScannerService");
             }
         }
-        if (mClient != null) {
-            callback(() -> mClient.onScanCompleted(path, null));
-        }
+        callback(() -> {
+            android.net.Uri uri = scan(mContext, path);
+            if (mClient != null) {
+                mClient.onScanCompleted(path, uri);
+            }
+        });
     }
 
     public static void scanFile(android.content.Context context, String[] paths, String[] mimeTypes,
             OnScanCompletedListener callback) {
-        if (callback == null || paths == null) {
+        if (paths == null) {
             return;
         }
         final String[] copy = paths.clone();
         callback(() -> {
             for (String path : copy) {
-                callback.onScanCompleted(path, null);
+                android.net.Uri uri = scan(context, path);
+                if (callback != null) {
+                    callback.onScanCompleted(path, uri);
+                }
             }
         });
     }
