@@ -261,7 +261,7 @@ check "$log" "Java exception" '^D/WebTest: bridge threw Java exception was raise
 check "$log" "DOM storage off" '^D/WebTest: bridge storage off true$'
 check "$log" "bridge latency" '^D/WebTest: bridge rtt [0-9.]* us$'
 # Cookies set before any WebView: the expired one is gone.
-check "$log" "cookies" '^D/WebTest: cookie exp=1$'
+check "$log" "cookies" '^D/WebTest: cookie exp=1 sync=true$'
 # The server saw the extra header and the cookie.
 check "$root/server.log" "server request" '^GET /page HTTP/1.1$'
 check "$root/server.log" "extra header" '^X-Droiduin-Test: yes$'

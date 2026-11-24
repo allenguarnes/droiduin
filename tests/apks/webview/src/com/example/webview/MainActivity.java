@@ -249,7 +249,12 @@ public class MainActivity extends Activity {
             CookieManager cookies = CookieManager.getInstance();
             cookies.setCookie(server, "exp=1; Expires=Wed, 21 Oct 2037 07:28:00 GMT");
             cookies.setCookie(server, "old=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT");
-            Log.d(TAG, "cookie " + cookies.getCookie(server));
+            // The Facebook SDK syncs cookies through the deprecated CookieSyncManager.
+            android.webkit.CookieSyncManager sync =
+                    android.webkit.CookieSyncManager.createInstance(this);
+            sync.sync();
+            Log.d(TAG, "cookie " + cookies.getCookie(server) + " sync="
+                    + (sync == android.webkit.CookieSyncManager.getInstance()));
         }
         final WebView web = new WebView(this);
         setContentView(web);
