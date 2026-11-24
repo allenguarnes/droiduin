@@ -20,6 +20,10 @@ import java.util.Locale;
  * {@code ValueAnimator} duration scale, the default locale, and the
  * {@code content://settings/<ns>/<key>} observers of each changed key.
  *
+ * <p>The locales are the app's own ({@code LocaleManager.setApplicationLocales}, or the hub's
+ * per-app Language) ahead of the system's, as AOSP's {@code LocaleOverlayHelper} combines
+ * them; a change of the app's own arrives the same way, with no keys.
+ *
  * <p>On a plain JVM (no natives) every value is Android's default.
  */
 public final class SystemSettings {
@@ -41,6 +45,9 @@ public final class SystemSettings {
     private static float sFontScale = 1f;
     private static String sLocaleTags = "";
     private static LocaleList sLocales;
+    /** The app's own locales; empty when it follows the system's. */
+    private static String sAppLocaleTags = "";
+    private static LocaleList sAppLocales = LocaleList.getEmptyLocaleList();
     private static float sAnimatorScale = 1f;
     private static String sPalette = "";
     private static Listener sListener;
@@ -50,12 +57,18 @@ public final class SystemSettings {
     private SystemSettings() {}
 
     /**
-     * Reads the settings; the launcher calls this before anything uses them. (Not a static
-     * initializer: registering the natives initializes this class before they are bound.)
+     * Reads the settings of app {@code packageName}; the launcher calls this before anything
+     * uses them. (Not a static initializer: registering the natives initializes this class
+     * before they are bound.)
      */
-    public static void init() {
+    public static void init(String packageName) {
+        try {
+            nativeInit(packageName);
+        } catch (UnsatisfiedLinkError e) {
+            return;
+        }
         if (reload()) {
-            LocaleList.setDefault(sLocales);
+            LocaleList.setDefault(locales());
         }
     }
 
@@ -68,9 +81,75 @@ public final class SystemSettings {
         return sFontScale;
     }
 
-    /** The user's locales, never empty. */
+    /** The configuration's locales, never empty: the app's own, then the system's. */
     public static LocaleList locales() {
+        LocaleList system = systemLocales();
+        if (sAppLocales.isEmpty()) {
+            return system;
+        }
+        java.util.LinkedHashSet<Locale> all = new java.util.LinkedHashSet<>();
+        for (int i = 0; i < sAppLocales.size(); i++) {
+            all.add(sAppLocales.get(i));
+        }
+        for (int i = 0; i < system.size(); i++) {
+            all.add(system.get(i));
+        }
+        return new LocaleList(all.toArray(new Locale[0]));
+    }
+
+    /** The user's (desktop's) locales, never empty. */
+    public static LocaleList systemLocales() {
         return sLocales != null ? sLocales : new LocaleList(Locale.getDefault());
+    }
+
+    /** The app's own locales; empty when it follows the system's. */
+    public static LocaleList appLocales() {
+        return sAppLocales;
+    }
+
+    /** The own locales of installed app {@code packageName}; empty when it has none. */
+    public static LocaleList appLocalesOf(String packageName) {
+        try {
+            return LocaleList.forLanguageTags(nativeAppLocales(packageName));
+        } catch (UnsatisfiedLinkError e) {
+            return LocaleList.getEmptyLocaleList();
+        }
+    }
+
+    /**
+     * Stores the app's own locales (empty: the system's) and applies them on the main thread
+     * as a configuration change. False when they could not be stored.
+     */
+    public static boolean setAppLocales(LocaleList locales) {
+        boolean ok;
+        try {
+            ok = nativeSetAppLocales(locales.toLanguageTags());
+        } catch (UnsatisfiedLinkError e) {
+            return false;
+        }
+        if (ok) {
+            onChanged(new String[0]);
+        }
+        return ok;
+    }
+
+    /** The locales the app says it supports ({@code setOverrideLocaleConfig}), or null. */
+    public static LocaleList localeConfig() {
+        try {
+            String tags = nativeLocaleConfig();
+            return tags == null ? null : LocaleList.forLanguageTags(tags);
+        } catch (UnsatisfiedLinkError e) {
+            return null;
+        }
+    }
+
+    /** Stores (null: removes) the locales the app says it supports; false on failure. */
+    public static boolean setLocaleConfig(LocaleList locales) {
+        try {
+            return nativeSetLocaleConfig(locales == null ? null : locales.toLanguageTags());
+        } catch (UnsatisfiedLinkError e) {
+            return false;
+        }
     }
 
     /** {@code Settings.Global.ANIMATOR_DURATION_SCALE}. */
@@ -138,6 +217,10 @@ public final class SystemSettings {
         }
         sAnimatorScale = Float.parseFloat(v[3]);
         sPalette = v[4];
+        if (!v[5].equals(sAppLocaleTags)) {
+            sAppLocaleTags = v[5];
+            sAppLocales = LocaleList.forLanguageTags(v[5]);
+        }
         return true;
     }
 
@@ -161,14 +244,15 @@ public final class SystemSettings {
     private static void apply(String[] keys) {
         int night = sNight;
         float fontScale = sFontScale;
-        String locales = sLocaleTags;
+        String locales = sLocaleTags + ";" + sAppLocaleTags;
         float animatorScale = sAnimatorScale;
         String palette = sPalette;
         if (!reload()) {
             return;
         }
-        if (!locales.equals(sLocaleTags)) {
-            LocaleList.setDefault(sLocales);
+        boolean localesChanged = !locales.equals(sLocaleTags + ";" + sAppLocaleTags);
+        if (localesChanged) {
+            LocaleList.setDefault(locales());
         }
         if (animatorScale != sAnimatorScale
                 && System.getProperty("droiduin.animator_duration_scale") == null) {
@@ -176,7 +260,7 @@ public final class SystemSettings {
         }
         boolean assets = !palette.equals(sPalette);
         if (sListener != null && (assets || night != sNight || fontScale != sFontScale
-                || !locales.equals(sLocaleTags))) {
+                || localesChanged)) {
             sListener.onSettingsChanged(assets);
         }
         for (String key : keys) {
@@ -189,4 +273,14 @@ public final class SystemSettings {
     private static native String nativeLookup(int ns, String key);
 
     private static native boolean nativePut(int ns, String key, String value);
+
+    private static native void nativeInit(String packageName);
+
+    private static native String nativeAppLocales(String packageName);
+
+    private static native boolean nativeSetAppLocales(String tags);
+
+    private static native String nativeLocaleConfig();
+
+    private static native boolean nativeSetLocaleConfig(String tags);
 }

@@ -80,7 +80,7 @@ I/droiduin: dex load <t>/prefix/data/app/$ext/classes.jar installed,
 D/Packages: context $ext hello app from the extension label=Packages Test: Hello
 D/Packages: context withoutIgnoreSecurity=SecurityException unrelated=NameNotFound"
 check install "$installed" "$(step install)"
-check "plugin files" "base.apk classes.jar classes.jar.stamp installer signatures $pkg" \
+check "plugin files" "base.apk classes.jar classes.jar.stamp installer locales signatures $pkg" \
     "$(ls "$t/prefix/data/app/$ext" | tr '\n' ' ')$(cat "$t/prefix/data/app/$ext/installer")"
 check "no desktop entry" "" "$(ls "$t/xdg-data/applications" | grep "$ext" || true)"
 check "not runnable" "droiduin: $ext: no launcher activity: it is not an app" \

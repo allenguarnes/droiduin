@@ -1,6 +1,7 @@
 //! The Apps page: installed packages (icon, label, package, version) with a search filter,
 //! and each app's own page: its permission answers, special access (Install other apps,
-//! Full access, see `sandbox`), links, kept files and folders, and its data. Actions run the
+//! Full access, see `sandbox`), its language (`language`), links, kept files and folders,
+//! and its data. Actions run the
 //! `droiduin` CLI (launch, uninstall, install) or clear an app's data; their progress shows
 //! in an output card. The list reloads when `packages.list` changes.
 //!
@@ -79,9 +80,11 @@ pub struct AppsPage {
     prefix: Prefix,
     prefs: Entity<Prefs>,
     packages: Vec<Package>,
-    /// The app whose page is open (the list when none), and its last real accesses.
+    /// The app whose page is open (the list when none), its last real accesses and the
+    /// languages it supports.
     selected: Option<String>,
     access: settings::AccessLog,
+    languages: Vec<String>,
     search: Entity<InputState>,
     output: Option<Output>,
 }
@@ -125,6 +128,7 @@ impl AppsPage {
             prefs,
             selected: None,
             access: settings::AccessLog::default(),
+            languages: Vec::new(),
             prefix,
             search,
             output: None,
@@ -143,6 +147,7 @@ impl AppsPage {
         self.selected = Some(package.to_owned());
         self.access = settings::AccessLog::load(&settings::access_log_path(&self.prefix.root))
             .unwrap_or_default();
+        self.languages = crate::language::supported(&self.prefix.app_dir(package));
         cx.notify();
     }
 
@@ -496,6 +501,12 @@ impl AppsPage {
                             .child(crate::device::app_row(&self.prefs, &p.name, cx)),
                     ),
             )
+            .child(crate::language::section(
+                &self.prefs,
+                &p.name,
+                &self.languages,
+                cx,
+            ))
         })
         .children(crate::links::app_links(&p.name, &self.packages, cx))
         .children(documents::given(&self.prefs, &p.name, cx))

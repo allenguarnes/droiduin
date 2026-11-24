@@ -19,6 +19,8 @@
 //! full_access = "true"
 //! install_packages = "true"
 //! device = "droiduin"
+//! locales = "de-DE,fr"
+//! locale_config = "en,de-DE,fr"
 //! ```
 //!
 //! Permissions are handled per [`Group`], AOSP's runtime permission groups
@@ -32,7 +34,11 @@
 //! `install_packages` is Android's "install unknown apps" special access
 //! (`REQUEST_INSTALL_PACKAGES`), which lets the app install other packages. `device` is the
 //! [`Identity`] the app sees (Droiduin's own or a phone profile), read at launch; the one in
-//! `[default]` applies to apps without their own. Quoted keys
+//! `[default]` applies to apps without their own. `locales` are the app's own languages
+//! (Android 13's per-app language, `LocaleManager.setApplicationLocales`), BCP-47 tags in
+//! priority order ahead of the system's; `locale_config` is the list of languages the app
+//! said it supports with `LocaleManager.setOverrideLocaleConfig` (possibly empty), in place
+//! of its manifest's. Quoted keys
 //! starting with `/` in an app's table are the files and folders it keeps from the file
 //! chooser ([`crate::documents`]).
 //!
@@ -356,6 +362,11 @@ pub struct AppPermissions {
     pub documents: Vec<DocumentGrant>,
     /// The device identity it sees; `None` follows [`Permissions::default_device`].
     pub device: Option<Identity>,
+    /// Its own languages, BCP-47 tags in priority order; empty follows the system's.
+    pub locales: Vec<String>,
+    /// The languages it declared supported at run time (`setOverrideLocaleConfig`); `None`
+    /// keeps its manifest's.
+    pub locale_config: Option<Vec<String>>,
 }
 
 /// The runtime permissions of one prefix.
@@ -412,6 +423,16 @@ impl Permissions {
             .get(package)
             .and_then(|a| a.device)
             .unwrap_or(self.default_device)
+    }
+
+    /// The languages `package` chose for itself; empty when it follows the system's.
+    pub fn locales(&self, package: &str) -> &[String] {
+        self.apps.get(package).map_or(&[], |a| &a.locales)
+    }
+
+    /// The supported languages `package` set at run time, if it did.
+    pub fn locale_config(&self, package: &str) -> Option<&[String]> {
+        self.apps.get(package)?.locale_config.as_deref()
     }
 
     /// The files and folders `package` keeps from the file chooser.
@@ -504,6 +525,10 @@ impl Permissions {
                         app.install_packages = value == "true";
                     } else if key == "device" {
                         app.device = Identity::from_key(&value);
+                    } else if key == "locales" {
+                        app.locales = parse_locale_tags(&value).unwrap_or_default();
+                    } else if key == "locale_config" {
+                        app.locale_config = parse_locale_tags(&value);
                     } else if DocumentGrant::is_key(&key) {
                         if let Some(d) = DocumentGrant::parse(&key, &value) {
                             app.documents.retain(|o| o.path != d.path);
@@ -552,6 +577,8 @@ impl Permissions {
                 && !app.install_packages
                 && app.documents.is_empty()
                 && app.device.is_none()
+                && app.locales.is_empty()
+                && app.locale_config.is_none()
             {
                 continue;
             }
@@ -572,6 +599,12 @@ impl Permissions {
             if let Some(d) = app.device {
                 let _ = writeln!(out, "device = \"{}\"", d.key());
             }
+            if !app.locales.is_empty() {
+                let _ = writeln!(out, "locales = \"{}\"", app.locales.join(","));
+            }
+            if let Some(tags) = &app.locale_config {
+                let _ = writeln!(out, "locale_config = \"{}\"", tags.join(","));
+            }
             for d in &app.documents {
                 push_quoted(&mut out, &d.path.to_string_lossy());
                 out.push_str(" = ");
@@ -581,6 +614,30 @@ impl Permissions {
         }
         out
     }
+}
+
+/// Comma-separated BCP-47 tags (`LocaleList.toLanguageTags`), as the file and the sandbox
+/// host's requests carry them; `""` is the empty list. `None` when a tag is malformed: only
+/// ASCII letters, digits and inner `-` are allowed. Duplicates after the first are dropped.
+pub fn parse_locale_tags(text: &str) -> Option<Vec<String>> {
+    let mut tags: Vec<String> = Vec::new();
+    if text.is_empty() {
+        return Some(tags);
+    }
+    for tag in text.split(',') {
+        let ok = !tag.is_empty()
+            && tag.len() <= 64
+            && tag
+                .split('-')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()));
+        if !ok {
+            return None;
+        }
+        if !tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+            tags.push(tag.to_owned());
+        }
+    }
+    Some(tags)
 }
 
 /// `lat,lon` in degrees, in range.
@@ -812,6 +869,46 @@ mod tests {
             p.clone()
                 .release_document("org.x", Path::new("/home/u/Manga \"x\""))
         );
+    }
+
+    #[test]
+    fn app_locales_round_trip() {
+        let mut p = Permissions::default();
+        let app = p.apps.entry("org.x".into()).or_default();
+        app.locales = vec!["de-DE".into(), "fr".into()];
+        app.locale_config = Some(Vec::new());
+        p.apps.entry("org.y".into()).or_default().locale_config =
+            Some(vec!["en".into(), "sr-Latn".into()]);
+        let text = p.format();
+        assert!(
+            text.contains("[app.\"org.x\"]\nlocales = \"de-DE,fr\"\nlocale_config = \"\"\n"),
+            "{text}"
+        );
+        let back = Permissions::parse(&text);
+        assert_eq!(back, p);
+        assert_eq!(back.locales("org.x"), ["de-DE", "fr"]);
+        assert_eq!(back.locales("org.y"), [] as [&str; 0]);
+        assert_eq!(back.locale_config("org.x"), Some(&[][..]));
+        assert_eq!(back.locale_config("org.y").unwrap(), ["en", "sr-Latn"]);
+        assert_eq!(back.locale_config("org.z"), None);
+        // Bad tags never reach apps: the whole value is dropped.
+        let bad = Permissions::parse(
+            "[app.\"a\"]\nlocales = \"de,\\\"x\\\"\"\nlocale_config = \"en,,fr\"\n",
+        );
+        assert!(bad.locales("a").is_empty());
+        assert_eq!(bad.locale_config("a"), None);
+    }
+
+    #[test]
+    fn locale_tags_parse_strictly() {
+        assert_eq!(parse_locale_tags(""), Some(vec![]));
+        assert_eq!(
+            parse_locale_tags("en-US,zh-Hant-TW,en-us,es-419").unwrap(),
+            ["en-US", "zh-Hant-TW", "es-419"]
+        );
+        for bad in [",", "en,", "-en", "en--US", "en US", "de;rm -rf", "é"] {
+            assert_eq!(parse_locale_tags(bad), None, "{bad}");
+        }
     }
 
     #[test]

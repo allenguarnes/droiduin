@@ -21,7 +21,7 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
-use apk::{Config, PoolStr};
+use apk::{Config, PoolStr, ResourceTable};
 use jni::objects::{JClass, JIntArray, JLongArray, JObjectArray, JString};
 use jni::sys::{jboolean, jbyteArray, jint, jintArray, jlong, jobjectArray, jsize, jstring};
 use jni::{JNIEnv, NativeMethod};
@@ -563,7 +563,12 @@ fn string_array<S: AsRef<str>>(env: &mut JNIEnv, strings: &[S]) -> jobjectArray 
 extern "system" fn get_locales(mut env: JNIEnv, _: JClass, h: jlong) -> jobjectArray {
     // SAFETY: Java passes its live AssetManager handle.
     let tables = unsafe { assets(h) }.tables();
-    let table = tables.table();
+    let locales = resource_locales(tables.table());
+    string_array(&mut env, &locales.into_iter().collect::<Vec<_>>())
+}
+
+/// The BCP-47 tags of every locale some resource of `table` has a value for.
+pub(crate) fn resource_locales(table: &ResourceTable) -> std::collections::BTreeSet<String> {
     let mut locales = std::collections::BTreeSet::new();
     let mut seen: Vec<*const Config> = Vec::new();
     for package in table.packages() {
@@ -586,13 +591,13 @@ extern "system" fn get_locales(mut env: JNIEnv, _: JClass, h: jlong) -> jobjectA
             }
         }
     }
-    string_array(&mut env, &locales.into_iter().collect::<Vec<_>>())
+    locales
 }
 
 /// The BCP-47 tag of `config`'s locale (`en-US`, `sr-Latn`, `es-419`), `None` for none: its
 /// locale qualifier (`en-rUS`, `b+sr+Latn`) rewritten, Tagalog as Filipino (AOSP
 /// `ResTable_config::getBcp47Locale` with canonicalize).
-fn bcp47(config: &Config) -> Option<String> {
+pub(crate) fn bcp47(config: &Config) -> Option<String> {
     if config.language[0] == 0 {
         return None;
     }

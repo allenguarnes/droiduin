@@ -1,6 +1,6 @@
 //! The hub's visual system, shared by every page: the scrolling [`Page`] with its title, a
 //! [`section`] (heading and a short description), a [`Card`] of setting [`Row`]s, the
-//! [`segmented`] choice, and the [`AppIcon`]. Pages build from these instead of styling their
+//! [`segmented`] choice, the [`menu_button`] choice, and the [`AppIcon`]. Pages build from these instead of styling their
 //! own, so spacing, type sizes and colors (all from the theme) match across pages and themes.
 //!
 //! The rules:
@@ -13,13 +13,15 @@
 //!   right edge; when the window is too narrow for both, the control wraps under the label.
 
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    RenderOnce, SharedString, Styled as _, Window, div, img, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement,
+    Pixels, RenderOnce, SharedString, Styled as _, Window, div, img, prelude::FluentBuilder as _,
+    px,
 };
 use gpui_component::{
     ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
+    menu::{DropdownMenu as _, PopupMenuItem},
     scroll::ScrollableElement as _,
     v_flex,
 };
@@ -343,6 +345,36 @@ pub fn segmented(
             if let Some(&i) = clicked.first() {
                 on_click(i, window, cx);
             }
+        })
+}
+
+/// A choice among many: an outlined button showing `options[selected]` that opens a menu of
+/// them (scrolling when long), the selected one checked. `on_pick` gets the picked index.
+pub fn menu_button(
+    id: impl Into<ElementId>,
+    accessibility_label: impl Into<SharedString>,
+    options: Vec<SharedString>,
+    selected: usize,
+    on_pick: impl Fn(usize, &mut App) + 'static,
+) -> impl IntoElement {
+    let on_pick = std::rc::Rc::new(on_pick);
+    Button::new(id)
+        .label(options.get(selected).cloned().unwrap_or_default())
+        .small()
+        .outline()
+        .dropdown_caret(true)
+        .accessibility_label(accessibility_label)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+            menu = menu.scrollable(true).max_h(px(360.));
+            for (i, label) in options.iter().enumerate() {
+                let on_pick = on_pick.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(label.clone())
+                        .checked(i == selected)
+                        .on_click(move |_, _, cx| on_pick(i, cx)),
+                );
+            }
+            menu
         })
 }
 

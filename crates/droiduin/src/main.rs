@@ -14,6 +14,7 @@ macro_rules! eprintln {
 
 mod a11y;
 mod apk_set;
+mod app_locales;
 mod audio;
 mod bus_thread;
 mod camera;

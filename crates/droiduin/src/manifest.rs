@@ -1,8 +1,8 @@
 //! What the launcher and the installer need from an APK's binary `AndroidManifest.xml`:
 //! the package, split name, version, launcher activity, theme, label, icons and app category, the
 //! desktop handlers its VIEW intent filters ask for, its static shortcuts resource, the
-//! permissions it requests, the packages its `<queries>` name, and the shared libraries it
-//! uses (see [`Manifest::library_jars`]).
+//! permissions it requests, the packages its `<queries>` name, the shared libraries it
+//! uses (see [`Manifest::library_jars`]), and its `android:localeConfig` resource.
 //!
 //! Attribute ids are from AOSP `frameworks/base/core/res/res/values/public.xml`; an
 //! attribute is found by id first, then by name in the android namespace.
@@ -37,6 +37,7 @@ const ATTR_TARGET_SDK_VERSION: u32 = 0x0101_0270;
 const ATTR_REQUIRED: u32 = 0x0101_028e;
 const ATTR_ROUND_ICON: u32 = 0x0101_052c;
 const ATTR_APP_CATEGORY: u32 = 0x0101_0545;
+const ATTR_LOCALE_CONFIG: u32 = 0x0101_065b;
 const ACTION_MAIN: &str = "android.intent.action.MAIN";
 const CATEGORY_LAUNCHER: &str = "android.intent.category.LAUNCHER";
 const ACTION_VIEW: &str = "android.intent.action.VIEW";
@@ -95,6 +96,9 @@ pub struct Manifest {
     pub target_sdk: i64,
     /// `<application><uses-library>`: each name and its `android:required` (default true).
     pub libraries: Vec<(String, bool)>,
+    /// `<application android:localeConfig>`: the XML resource listing the languages the app
+    /// supports, 0 if none.
+    pub locale_config: u32,
 }
 
 /// The `<activity>` or `<activity-alias>` being read.
@@ -175,6 +179,7 @@ impl Manifest {
         let (mut version_code, mut version_name) = (0, String::new());
         let mut application = None;
         let mut category = None;
+        let mut locale_config = 0;
         let mut app_looks = Looks::default();
         let mut activity: Option<(String, Looks, u32)> = None;
         let mut component: Option<Component> = None;
@@ -233,6 +238,8 @@ impl Manifest {
                             category =
                                 int_attr(&p, ATTR_APP_CATEGORY, "appCategory")?.map(|c| c as i32);
                             app_looks = Looks::read(&p)?;
+                            locale_config = reference_attr(&p, ATTR_LOCALE_CONFIG, "localeConfig")?
+                                .unwrap_or(0);
                         }
                         (3, "activity" | "activity-alias") => {
                             let pkg = package.as_deref().ok_or("<manifest> has no package")?;
@@ -352,6 +359,7 @@ impl Manifest {
             processes,
             target_sdk: target_sdk.or(min_sdk).unwrap_or(1),
             libraries,
+            locale_config,
             package,
         })
     }

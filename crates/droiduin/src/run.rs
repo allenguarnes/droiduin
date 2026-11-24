@@ -172,6 +172,7 @@ pub fn run(args: &[String]) -> Result<()> {
     fs::create_dir_all(&app_dir)?;
     install::extract_native_libs(&apk, &app_dir)?;
     install::link_lib_dir(&app_dir.join("lib"), &data_dir)?;
+    crate::app_locales::ensure(&apk, &manifest, &app_dir);
 
     let headless = vm_args.opts.iter().any(|o| o == "-Ddroiduin.headless=1")
         || env::var_os("WAYLAND_DISPLAY").is_none();

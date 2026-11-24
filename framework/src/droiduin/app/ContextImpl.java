@@ -872,6 +872,8 @@ public final class ContextImpl extends Context {
                 c -> android.app.SearchManager.get());
         service(KEYGUARD_SERVICE, android.app.KeyguardManager.class, false,
                 c -> android.app.KeyguardManager.get());
+        service(LOCALE_SERVICE, android.app.LocaleManager.class, true,
+                android.app.LocaleManager::create);
         service(DOMAIN_VERIFICATION_SERVICE,
                 android.content.pm.verify.domain.DomainVerificationManager.class, false,
                 c -> android.content.pm.verify.domain.DomainVerificationManager.create(

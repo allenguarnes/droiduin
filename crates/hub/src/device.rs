@@ -4,12 +4,11 @@
 //! profile helps and what it can't do. The choice lives in `permissions.toml`; a running
 //! app stops when its identity changes, since apps read it once at launch.
 
-use gpui::{Anchor, App, Entity, IntoElement, ParentElement as _, SharedString, Styled as _};
+use gpui::{App, Entity, IntoElement, ParentElement as _, SharedString, Styled as _};
 use gpui_component::{
     Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{DropdownMenu as _, PopupMenuItem},
 };
 use gpui_kit_assets::IconName as Lucide;
 use settings::Identity;
@@ -138,25 +137,11 @@ fn control<T: Copy + 'static>(
     selected: usize,
     on_pick: impl Fn(T, &mut App) + 'static,
 ) -> impl IntoElement {
-    let on_pick = std::rc::Rc::new(on_pick);
-    let current = options[selected].0.clone();
-    let menu = Button::new(id.clone())
-        .label(current)
-        .small()
-        .outline()
-        .dropdown_caret(true)
-        .accessibility_label(LABEL)
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-            for (i, (label, value)) in options.iter().enumerate() {
-                let (on_pick, value) = (on_pick.clone(), *value);
-                menu = menu.item(
-                    PopupMenuItem::new(label.clone())
-                        .checked(i == selected)
-                        .on_click(move |_, _, cx| on_pick(value, cx)),
-                );
-            }
-            menu
-        });
+    let values: Vec<T> = options.iter().map(|(_, v)| *v).collect();
+    let labels = options.into_iter().map(|(l, _)| l).collect();
+    let menu = ui::menu_button(id.clone(), LABEL, labels, selected, move |i, cx| {
+        on_pick(values[i], cx)
+    });
     h_flex()
         .gap_1()
         .child(
