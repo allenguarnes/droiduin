@@ -1,9 +1,11 @@
 package android.media;
 
 /**
- * Minimal media router: one system category holding one route, the device's own output,
- * always selected. No other routes are ever discovered, so callbacks are never called; user
- * routes and groups are not available.
+ * Minimal media router: one system category holding one route, the device's own output.
+ * No other system routes are ever discovered. Apps may add user routes (their own remote
+ * playback targets, such as Spotify Connect devices) in their own categories, select them and
+ * forward volume requests to them, with the callbacks AOSP sends; route groups are not
+ * available.
  */
 public class MediaRouter {
     public static final int CALLBACK_FLAG_PERFORM_ACTIVE_SCAN = 1;
@@ -17,7 +19,44 @@ public class MediaRouter {
     private final RouteInfo mDefaultRoute = new RouteInfo(mSystemCategory, "Device",
             ROUTE_TYPE_LIVE_AUDIO | ROUTE_TYPE_LIVE_VIDEO);
 
+    /** User routes the app added, in order. */
+    private final java.util.ArrayList<UserRouteInfo> mUserRoutes = new java.util.ArrayList<>();
+    private final java.util.concurrent.CopyOnWriteArrayList<CallbackRecord> mCallbacks =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+    private RouteInfo mSelected = mDefaultRoute;
+
+    /** A callback and the route types it wants (AOSP CallbackInfo). */
+    private record CallbackRecord(int types, int flags, Callback cb) {
+        boolean wants(RouteInfo route) {
+            return (flags & CALLBACK_FLAG_UNFILTERED_EVENTS) != 0
+                    || (types & route.mSupportedTypes) != 0;
+        }
+    }
+
     MediaRouter() {
+    }
+
+    private interface Dispatch {
+        void to(Callback cb);
+    }
+
+    private void dispatch(RouteInfo route, Dispatch d) {
+        for (CallbackRecord r : mCallbacks) {
+            if (r.wants(route)) {
+                d.to(r.cb());
+            }
+        }
+    }
+
+    /** {@code onRouteChanged} for a user route's new attributes, when it was added. */
+    private void routeChanged(RouteInfo route) {
+        boolean added;
+        synchronized (this) {
+            added = route instanceof UserRouteInfo u && mUserRoutes.contains(u);
+        }
+        if (added) {
+            dispatch(route, cb -> cb.onRouteChanged(this, route));
+        }
     }
 
     /** The process's router, for the {@code media_router} service. */
@@ -29,58 +68,114 @@ public class MediaRouter {
         addCallback(p0, p1, 0);
     }
     public void addCallback(int p0, android.media.MediaRouter.Callback p1, int p2) {
-        // The routes never change.
+        for (CallbackRecord r : mCallbacks) {
+            if (r.cb() == p1) {
+                mCallbacks.remove(r);
+                p0 |= r.types();
+                p2 |= r.flags();
+            }
+        }
+        mCallbacks.add(new CallbackRecord(p0, p2, p1));
     }
     public void addUserRoute(android.media.MediaRouter.UserRouteInfo p0) {
-        throw new droiduin.NotImplemented("android.media.MediaRouter#addUserRoute(android.media.MediaRouter.UserRouteInfo)");
+        synchronized (this) {
+            if (mUserRoutes.contains(p0)) {
+                return;
+            }
+            mUserRoutes.add(p0);
+        }
+        dispatch(p0, cb -> cb.onRouteAdded(this, p0));
     }
     public void clearUserRoutes() {
-        throw new droiduin.NotImplemented("android.media.MediaRouter#clearUserRoutes()");
+        java.util.List<UserRouteInfo> routes;
+        synchronized (this) {
+            routes = new java.util.ArrayList<>(mUserRoutes);
+        }
+        for (UserRouteInfo route : routes) {
+            removeUserRoute(route);
+        }
     }
     public android.media.MediaRouter.RouteCategory createRouteCategory(CharSequence p0, boolean p1) {
-        throw new droiduin.NotImplemented("android.media.MediaRouter#createRouteCategory(java.lang.CharSequence,boolean)");
+        return new RouteCategory(p0, 0, ROUTE_TYPE_USER, p1);
     }
     public android.media.MediaRouter.RouteCategory createRouteCategory(int p0, boolean p1) {
-        throw new droiduin.NotImplemented("android.media.MediaRouter#createRouteCategory(int,boolean)");
+        return new RouteCategory(null, p0, ROUTE_TYPE_USER, p1);
     }
     public android.media.MediaRouter.UserRouteInfo createUserRoute(android.media.MediaRouter.RouteCategory p0) {
-        throw new droiduin.NotImplemented("android.media.MediaRouter#createUserRoute(android.media.MediaRouter.RouteCategory)");
+        return new UserRouteInfo(p0);
+    }
+    /** The categories with routes: the system one, then those of the user routes. */
+    private synchronized java.util.List<RouteCategory> categories() {
+        java.util.ArrayList<RouteCategory> out = new java.util.ArrayList<>();
+        out.add(mSystemCategory);
+        for (UserRouteInfo route : mUserRoutes) {
+            if (!out.contains(route.mCategory)) {
+                out.add(route.mCategory);
+            }
+        }
+        return out;
     }
     public android.media.MediaRouter.RouteCategory getCategoryAt(int p0) {
-        if (p0 != 0) {
-            throw new IndexOutOfBoundsException("index " + p0 + ", size 1");
-        }
-        return mSystemCategory;
+        return categories().get(p0);
     }
     public int getCategoryCount() {
-        return 1;
+        return categories().size();
     }
     public android.media.MediaRouter.RouteInfo getDefaultRoute() {
         return mDefaultRoute;
     }
-    public android.media.MediaRouter.RouteInfo getRouteAt(int p0) {
-        if (p0 != 0) {
-            throw new IndexOutOfBoundsException("index " + p0 + ", size 1");
+    public synchronized android.media.MediaRouter.RouteInfo getRouteAt(int p0) {
+        return p0 == 0 ? mDefaultRoute : mUserRoutes.get(p0 - 1);
+    }
+    public synchronized int getRouteCount() {
+        return 1 + mUserRoutes.size();
+    }
+    /** AOSP: the selected route if it has one of the types, else the device route (none for user routes). */
+    public synchronized android.media.MediaRouter.RouteInfo getSelectedRoute(int p0) {
+        if ((mSelected.mSupportedTypes & p0) != 0) {
+            return mSelected;
         }
-        return mDefaultRoute;
-    }
-    public int getRouteCount() {
-        return 1;
-    }
-    /** AOSP: the device route, except for user routes (there are none). */
-    public android.media.MediaRouter.RouteInfo getSelectedRoute(int p0) {
         return p0 == ROUTE_TYPE_USER ? null : mDefaultRoute;
     }
     public void removeCallback(android.media.MediaRouter.Callback p0) {
+        for (CallbackRecord r : mCallbacks) {
+            if (r.cb() == p0) {
+                mCallbacks.remove(r);
+            }
+        }
     }
     public void removeUserRoute(android.media.MediaRouter.UserRouteInfo p0) {
-        throw new droiduin.NotImplemented("android.media.MediaRouter#removeUserRoute(android.media.MediaRouter.UserRouteInfo)");
+        boolean selected;
+        synchronized (this) {
+            if (!mUserRoutes.remove(p0)) {
+                return;
+            }
+            selected = mSelected == p0;
+        }
+        if (selected) {
+            selectRoute(ROUTE_TYPE_LIVE_AUDIO | ROUTE_TYPE_LIVE_VIDEO | ROUTE_TYPE_USER,
+                    mDefaultRoute);
+        }
+        dispatch(p0, cb -> cb.onRouteRemoved(this, p0));
     }
     public void selectRoute(int p0, android.media.MediaRouter.RouteInfo p1) {
         if (p1 == null) {
             throw new IllegalArgumentException("Route cannot be null.");
         }
-        // The device route is the only route and always selected.
+        RouteInfo old;
+        synchronized (this) {
+            if (p1 != mDefaultRoute && !mUserRoutes.contains(p1)) {
+                return; // Not a route of this router.
+            }
+            if (mSelected == p1) {
+                return;
+            }
+            old = mSelected;
+            mSelected = p1;
+        }
+        int types = old.mSupportedTypes & p0;
+        dispatch(old, cb -> cb.onRouteUnselected(this, types, old));
+        dispatch(p1, cb -> cb.onRouteSelected(this, p1.mSupportedTypes & p0, p1));
     }
     public abstract static class Callback {
         public Callback() {
@@ -89,7 +184,6 @@ public class MediaRouter {
         public abstract void onRouteChanged(android.media.MediaRouter p0, android.media.MediaRouter.RouteInfo p1);
         public abstract void onRouteGrouped(android.media.MediaRouter p0, android.media.MediaRouter.RouteInfo p1, android.media.MediaRouter.RouteGroup p2, int p3);
         public void onRoutePresentationDisplayChanged(android.media.MediaRouter p0, android.media.MediaRouter.RouteInfo p1) {
-            throw new droiduin.NotImplemented("android.media.MediaRouter.Callback#onRoutePresentationDisplayChanged(android.media.MediaRouter,android.media.MediaRouter.RouteInfo)");
         }
         public abstract void onRouteRemoved(android.media.MediaRouter p0, android.media.MediaRouter.RouteInfo p1);
         public abstract void onRouteSelected(android.media.MediaRouter p0, int p1, android.media.MediaRouter.RouteInfo p2);
@@ -99,16 +193,23 @@ public class MediaRouter {
     }
     public static class RouteCategory {
         private final CharSequence mName;
+        private final int mNameResId;
         private final int mTypes;
+        private final boolean mGroupable;
         RouteCategory(CharSequence name, int types) {
+            this(name, 0, types, false);
+        }
+        RouteCategory(CharSequence name, int nameResId, int types, boolean groupable) {
             mName = name;
+            mNameResId = nameResId;
             mTypes = types;
+            mGroupable = groupable;
         }
         public CharSequence getName() {
-            return mName;
+            return getName(android.app.ActivityThread.currentApplication());
         }
         public CharSequence getName(android.content.Context p0) {
-            return mName;
+            return mNameResId != 0 && p0 != null ? p0.getText(mNameResId) : mName;
         }
         public java.util.List<android.media.MediaRouter.RouteInfo> getRoutes(java.util.List<android.media.MediaRouter.RouteInfo> p0) {
             if (p0 == null) {
@@ -119,13 +220,20 @@ public class MediaRouter {
             if (this == INSTANCE.mSystemCategory) {
                 p0.add(INSTANCE.mDefaultRoute);
             }
+            synchronized (INSTANCE) {
+                for (UserRouteInfo route : INSTANCE.mUserRoutes) {
+                    if (route.mCategory == this) {
+                        p0.add(route);
+                    }
+                }
+            }
             return p0;
         }
         public int getSupportedTypes() {
             return mTypes;
         }
         public boolean isGroupable() {
-            return false;
+            return mGroupable;
         }
     }
     public static class RouteGroup extends android.media.MediaRouter.RouteInfo {
@@ -165,10 +273,19 @@ public class MediaRouter {
         public static final int PLAYBACK_TYPE_REMOTE = 1;
         public static final int PLAYBACK_VOLUME_FIXED = 0;
         public static final int PLAYBACK_VOLUME_VARIABLE = 1;
-        private RouteCategory mCategory;
-        private CharSequence mName;
-        private int mSupportedTypes;
+        RouteCategory mCategory;
+        CharSequence mName;
+        int mNameResId;
+        int mSupportedTypes;
         private volatile Object mTag;
+        CharSequence mDescription;
+        CharSequence mStatus;
+        android.graphics.drawable.Drawable mIcon;
+        int mPlaybackType = PLAYBACK_TYPE_LOCAL;
+        int mPlaybackStream = AudioManager.STREAM_MUSIC;
+        int mVolume;
+        int mVolumeMax;
+        int mVolumeHandling = PLAYBACK_VOLUME_FIXED;
         RouteInfo() {
         }
         RouteInfo(RouteCategory category, CharSequence name, int supportedTypes) {
@@ -180,7 +297,7 @@ public class MediaRouter {
             return mCategory;
         }
         public CharSequence getDescription() {
-            return null;
+            return mDescription;
         }
         public int getDeviceType() {
             return DEVICE_TYPE_SPEAKER;
@@ -189,25 +306,25 @@ public class MediaRouter {
             return null;
         }
         public android.graphics.drawable.Drawable getIconDrawable() {
-            return null;
+            return mIcon;
         }
         public CharSequence getName() {
-            return mName;
+            return getName(android.app.ActivityThread.currentApplication());
         }
         public CharSequence getName(android.content.Context p0) {
-            return mName;
+            return mNameResId != 0 && p0 != null ? p0.getText(mNameResId) : mName;
         }
         public int getPlaybackStream() {
-            return AudioManager.STREAM_MUSIC;
+            return mPlaybackStream;
         }
         public int getPlaybackType() {
-            return PLAYBACK_TYPE_LOCAL;
+            return mPlaybackType;
         }
         public android.view.Display getPresentationDisplay() {
             return null;
         }
         public CharSequence getStatus() {
-            return null;
+            return mStatus;
         }
         public int getSupportedTypes() {
             return mSupportedTypes;
@@ -218,13 +335,13 @@ public class MediaRouter {
         // ponytail: the device route reports fixed volume; tie it to AudioManager's music
         // stream (AOSP: variable) when apps need a route volume slider.
         public int getVolume() {
-            return 0;
+            return mVolume;
         }
         public int getVolumeHandling() {
-            return PLAYBACK_VOLUME_FIXED;
+            return mVolumeHandling;
         }
         public int getVolumeMax() {
-            return 0;
+            return mVolumeMax;
         }
         public boolean isConnecting() {
             return false;
@@ -232,11 +349,16 @@ public class MediaRouter {
         public boolean isEnabled() {
             return true;
         }
+        /** A user route forwards it to its volume callback; the device route is fixed. */
         public void requestSetVolume(int p0) {
-            // Fixed volume.
+            if (this instanceof UserRouteInfo u && u.mVolumeCallback != null) {
+                u.mVolumeCallback.onVolumeSetRequest(this, p0);
+            }
         }
         public void requestUpdateVolume(int p0) {
-            // Fixed volume.
+            if (this instanceof UserRouteInfo u && u.mVolumeCallback != null) {
+                u.mVolumeCallback.onVolumeUpdateRequest(this, p0);
+            }
         }
         public void setTag(Object p0) {
             mTag = p0;
@@ -263,49 +385,70 @@ public class MediaRouter {
         }
     }
     public static class UserRouteInfo extends android.media.MediaRouter.RouteInfo {
+        private android.media.RemoteControlClient mRcc;
+        VolumeCallback mVolumeCallback;
         UserRouteInfo() {
         }
+        UserRouteInfo(RouteCategory category) {
+            // AOSP: a user route plays remotely, at fixed volume until told otherwise.
+            super(category, null, ROUTE_TYPE_USER);
+            mPlaybackType = PLAYBACK_TYPE_REMOTE;
+        }
+        private void changed() {
+            INSTANCE.routeChanged(this);
+        }
         public android.media.RemoteControlClient getRemoteControlClient() {
-            throw new droiduin.NotImplemented("android.media.MediaRouter.UserRouteInfo#getRemoteControlClient()");
+            return mRcc;
         }
         public void setDescription(CharSequence p0) {
-            throw new droiduin.NotImplemented("android.media.MediaRouter.UserRouteInfo#setDescription(java.lang.CharSequence)");
+            mDescription = p0;
+            changed();
         }
         public void setIconDrawable(android.graphics.drawable.Drawable p0) {
-            throw new droiduin.NotImplemented("android.media.MediaRouter.UserRouteInfo#setIconDrawable(android.graphics.drawable.Drawable)");
+            mIcon = p0;
         }
         public void setIconResource(int p0) {
-            throw new droiduin.NotImplemented("android.media.MediaRouter.UserRouteInfo#setIconResource(int)");
+            android.app.Application app = android.app.ActivityThread.currentApplication();
+            setIconDrawable(app != null ? app.getDrawable(p0) : null);
         }
         public void setName(CharSequence p0) {
-            throw new droiduin.NotImplemented("android.media.MediaRouter.UserRouteInfo#setName(java.lang.CharSequence)");
+            mName = p0;
+            mNameResId = 0;
+            changed();
         }
         public void setName(int p0) {
-            throw new droiduin.NotImplemented("android.media.MediaRouter.UserRouteInfo#setName(int)");
+            mNameResId = p0;
+            mName = null;
+            changed();
         }
         public void setPlaybackStream(int p0) {
-            throw new droiduin.NotImplemented("android.media.MediaRouter.UserRouteInfo#setPlaybackStream(int)");
+            mPlaybackStream = p0;
         }
         public void setPlaybackType(int p0) {
-            throw new droiduin.NotImplemented("android.media.MediaRouter.UserRouteInfo#setPlaybackType(int)");
+            mPlaybackType = p0;
         }
         public void setRemoteControlClient(android.media.RemoteControlClient p0) {
-            throw new droiduin.NotImplemented("android.media.MediaRouter.UserRouteInfo#setRemoteControlClient(android.media.RemoteControlClient)");
+            mRcc = p0;
         }
         public void setStatus(CharSequence p0) {
-            throw new droiduin.NotImplemented("android.media.MediaRouter.UserRouteInfo#setStatus(java.lang.CharSequence)");
+            mStatus = p0;
+            changed();
         }
         public void setVolume(int p0) {
-            throw new droiduin.NotImplemented("android.media.MediaRouter.UserRouteInfo#setVolume(int)");
+            int volume = Math.max(0, Math.min(p0, mVolumeMax));
+            if (volume != mVolume) {
+                mVolume = volume;
+                INSTANCE.dispatch(this, cb -> cb.onRouteVolumeChanged(INSTANCE, this));
+            }
         }
         public void setVolumeCallback(android.media.MediaRouter.VolumeCallback p0) {
-            throw new droiduin.NotImplemented("android.media.MediaRouter.UserRouteInfo#setVolumeCallback(android.media.MediaRouter.VolumeCallback)");
+            mVolumeCallback = p0;
         }
         public void setVolumeHandling(int p0) {
-            throw new droiduin.NotImplemented("android.media.MediaRouter.UserRouteInfo#setVolumeHandling(int)");
+            mVolumeHandling = p0;
         }
         public void setVolumeMax(int p0) {
-            throw new droiduin.NotImplemented("android.media.MediaRouter.UserRouteInfo#setVolumeMax(int)");
+            mVolumeMax = p0;
         }
     }
     public abstract static class VolumeCallback {

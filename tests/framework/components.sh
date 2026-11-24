@@ -9,7 +9,8 @@
 # broadcasts (battery, the app's own, the connectivity state) and runtime-only ones, an
 # alarm's PendingIntent, a JobService run, the connectivity service, every system service by
 # name and class, a CountDownTimer, an AppWidgetProvider's APPWIDGET_* broadcasts,
-# the inert launcher-apps service and media routers. A <queries> <provider> is not installed.
+# the inert launcher-apps service and media routers (an app's own user route added, selected,
+# its volume asked, removed). A <queries> <provider> is not installed.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -47,6 +48,7 @@ D/Components: activity manager class>0=true large>=class=true lowRam=false mem=t
 D/Components: system services n=21 bad=[ ] unknown=null/null searchable=null
 D/Components: launcher apps=1 main=.MainActivity label=Components user=true other=0 profiles=true enabled=true/false activity=true shortcuts=0
 D/Components: media router2 routes=0 same=true features=[android.media.route.feature.LIVE_AUDIO] scan=true equal=true route=true/[android.media.route.feature.REMOTE_PLAYBACK]/10 router routes=1 default=true category=System user=null
+D/Components: media user routes=2 categories=2 type=1 selected=true asked=7 after=1/null events added:Kitchen selected:Kitchen volume:7 unselected:Kitchen removed:Kitchen
 D/Components: importance resumed=100
 D/Components: startService returned .Services$Started missing=null
 D/Components: started onCreate app=true

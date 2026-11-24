@@ -351,6 +351,71 @@ public class MainActivity extends Activity {
                 + " router routes=" + old.getRouteCount() + " default=" + (device == old.getDefaultRoute())
                 + " category=" + device.getCategory().getName() + " user="
                 + old.getSelectedRoute(android.media.MediaRouter.ROUTE_TYPE_USER));
+        userRoutes(old);
+    }
+
+    /** An app's own route (Spotify Connect): added, selected, volume, removed, with callbacks. */
+    private void userRoutes(android.media.MediaRouter router) {
+        final StringBuilder events = new StringBuilder();
+        android.media.MediaRouter.SimpleCallback cb = new android.media.MediaRouter.SimpleCallback() {
+            @Override
+            public void onRouteAdded(android.media.MediaRouter r, android.media.MediaRouter.RouteInfo i) {
+                events.append(" added:").append(i.getName());
+            }
+
+            @Override
+            public void onRouteSelected(android.media.MediaRouter r, int type,
+                    android.media.MediaRouter.RouteInfo i) {
+                events.append(" selected:").append(i.getName());
+            }
+
+            @Override
+            public void onRouteUnselected(android.media.MediaRouter r, int type,
+                    android.media.MediaRouter.RouteInfo i) {
+                events.append(" unselected:").append(i.getName());
+            }
+
+            @Override
+            public void onRouteVolumeChanged(android.media.MediaRouter r,
+                    android.media.MediaRouter.RouteInfo i) {
+                events.append(" volume:").append(i.getVolume());
+            }
+
+            @Override
+            public void onRouteRemoved(android.media.MediaRouter r, android.media.MediaRouter.RouteInfo i) {
+                events.append(" removed:").append(i.getName());
+            }
+        };
+        router.addCallback(android.media.MediaRouter.ROUTE_TYPE_USER, cb);
+        android.media.MediaRouter.RouteCategory category = router.createRouteCategory("Connect", false);
+        android.media.MediaRouter.UserRouteInfo route = router.createUserRoute(category);
+        route.setName("Kitchen");
+        route.setVolumeHandling(android.media.MediaRouter.RouteInfo.PLAYBACK_VOLUME_VARIABLE);
+        route.setVolumeMax(10);
+        final int[] asked = {-1};
+        route.setVolumeCallback(new android.media.MediaRouter.VolumeCallback() {
+            @Override
+            public void onVolumeSetRequest(android.media.MediaRouter.RouteInfo i, int volume) {
+                asked[0] = volume;
+            }
+
+            @Override
+            public void onVolumeUpdateRequest(android.media.MediaRouter.RouteInfo i, int direction) {
+            }
+        });
+        router.addUserRoute(route);
+        int routes = router.getRouteCount();
+        int categories = router.getCategoryCount();
+        router.selectRoute(android.media.MediaRouter.ROUTE_TYPE_USER, route);
+        boolean selected = router.getSelectedRoute(android.media.MediaRouter.ROUTE_TYPE_USER) == route;
+        route.requestSetVolume(7);
+        route.setVolume(asked[0]);
+        router.removeUserRoute(route);
+        router.removeCallback(cb);
+        Log.d(TAG, "media user routes=" + routes + " categories=" + categories + " type="
+                + route.getPlaybackType() + " selected=" + selected + " asked=" + asked[0]
+                + " after=" + router.getRouteCount() + "/"
+                + router.getSelectedRoute(android.media.MediaRouter.ROUTE_TYPE_USER) + " events" + events);
     }
 
     /**
