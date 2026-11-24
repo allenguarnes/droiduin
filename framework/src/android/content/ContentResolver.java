@@ -84,7 +84,7 @@ public abstract class ContentResolver {
     }
     public final android.content.ContentProviderClient acquireContentProviderClient(String p0) {
         ContentProvider provider = droiduin.app.Providers.get(p0);
-        return provider != null ? new ContentProviderClient(provider) : null;
+        return provider != null ? new ContentProviderClient(provider, p0) : null;
     }
     public final android.content.ContentProviderClient acquireUnstableContentProviderClient(android.net.Uri p0) {
         return acquireContentProviderClient(p0.getAuthority());
@@ -93,13 +93,28 @@ public abstract class ContentResolver {
         return acquireContentProviderClient(p0);
     }
     public static void addPeriodicSync(android.accounts.Account p0, String p1, android.os.Bundle p2, long p3) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#addPeriodicSync(android.accounts.Account,java.lang.String,android.os.Bundle,long)");
+        validateSyncExtrasBundle(p2);
+        if (p2.getBoolean(SYNC_EXTRAS_MANUAL, false) || p2.getBoolean(SYNC_EXTRAS_DO_NOT_RETRY, false)
+                || p2.getBoolean(SYNC_EXTRAS_IGNORE_BACKOFF, false)
+                || p2.getBoolean(SYNC_EXTRAS_IGNORE_SETTINGS, false)
+                || p2.getBoolean(SYNC_EXTRAS_INITIALIZE, false)
+                || p2.getBoolean(SYNC_EXTRAS_FORCE, false)
+                || p2.getBoolean(SYNC_EXTRAS_EXPEDITED, false)) {
+            throw new IllegalArgumentException("illegal extras were set");
+        }
+        // No sync adapters run here: the schedule is dropped.
     }
     public static Object addStatusChangeListener(int p0, android.content.SyncStatusObserver p1) {
         return new Object(); // a handle; sync status never changes
     }
     public android.content.ContentProviderResult[] applyBatch(String p0, java.util.ArrayList<android.content.ContentProviderOperation> p1) throws android.content.OperationApplicationException, android.os.RemoteException {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#applyBatch(java.lang.String,java.util.ArrayList)");
+        java.util.Objects.requireNonNull(p0, "authority");
+        java.util.Objects.requireNonNull(p1, "operations");
+        ContentProvider provider = droiduin.app.Providers.get(p0);
+        if (provider == null) {
+            throw new IllegalArgumentException("Unknown authority " + p0);
+        }
+        return provider.applyBatch(p0, p1);
     }
     public final int bulkInsert(android.net.Uri p0, android.content.ContentValues[] p1) {
         return provider(p0).bulkInsert(p0, p1);
@@ -117,13 +132,13 @@ public abstract class ContentResolver {
         return provider.call(p0, p1, p2, p3);
     }
     @Deprecated public void cancelSync(android.net.Uri p0) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#cancelSync(android.net.Uri)");
+        // Nothing ever syncs.
     }
     public static void cancelSync(android.accounts.Account p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#cancelSync(android.accounts.Account,java.lang.String)");
+        // Nothing ever syncs.
     }
     public static void cancelSync(android.content.SyncRequest p0) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#cancelSync(android.content.SyncRequest)");
+        if (p0 == null) throw new IllegalArgumentException("request cannot be null");
     }
     public final android.net.Uri canonicalize(android.net.Uri p0) {
         ContentProvider provider = droiduin.app.Providers.get(p0.getAuthority());
@@ -136,7 +151,7 @@ public abstract class ContentResolver {
         return provider(p0).delete(p0, p1);
     }
     @Deprecated public static android.content.SyncInfo getCurrentSync() {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#getCurrentSync()");
+        return null;
     }
     public static java.util.List<android.content.SyncInfo> getCurrentSyncs() {
         return new java.util.ArrayList<>();
@@ -145,14 +160,16 @@ public abstract class ContentResolver {
         return 0;
     }
     public static boolean getMasterSyncAutomatically() {
-        return true;
+        return sMasterSync;
     }
     /** Empty: URI grants are not tracked (see {@link #takePersistableUriPermission}). */
     public java.util.List<android.content.UriPermission> getOutgoingPersistedUriPermissions() {
         return java.util.Collections.emptyList();
     }
     public static java.util.List<android.content.PeriodicSync> getPeriodicSyncs(android.accounts.Account p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#getPeriodicSyncs(android.accounts.Account,java.lang.String)");
+        if (p0 == null) throw new IllegalArgumentException("account must not be null");
+        if (p1 == null) throw new IllegalArgumentException("authority must not be null");
+        return new java.util.ArrayList<>();
     }
     /** The files and folders picked from the desktop that the app kept. */
     public java.util.List<android.content.UriPermission> getPersistedUriPermissions() {
@@ -163,7 +180,7 @@ public abstract class ContentResolver {
         return provider != null ? provider.getStreamTypes(p0, p1) : null;
     }
     public static android.content.SyncAdapterType[] getSyncAdapterTypes() {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#getSyncAdapterTypes()");
+        return new android.content.SyncAdapterType[0];
     }
     public static boolean getSyncAutomatically(android.accounts.Account p0, String p1) {
         return false;
@@ -192,7 +209,34 @@ public abstract class ContentResolver {
         return false;
     }
     public android.graphics.Bitmap loadThumbnail(android.net.Uri p0, android.util.Size p1, android.os.CancellationSignal p2) throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#loadThumbnail(android.net.Uri,android.util.Size,android.os.CancellationSignal)");
+        java.util.Objects.requireNonNull(p0);
+        java.util.Objects.requireNonNull(p1);
+        // AOSP ContentResolver.loadThumbnail: a typed "image/*" open with the size as a hint,
+        // decoded down to about that size and turned by the provider's orientation extra.
+        android.os.Bundle opts = new android.os.Bundle();
+        opts.putParcelable(EXTRA_SIZE, new android.graphics.Point(p1.getWidth(), p1.getHeight()));
+        int[] orientation = new int[1];
+        android.graphics.Bitmap bitmap = android.graphics.ImageDecoder.decodeBitmap(
+                android.graphics.ImageDecoder.createSource(() -> {
+                    android.content.res.AssetFileDescriptor afd = openTypedAssetFile(p0, "image/*", opts, p2);
+                    android.os.Bundle extras = afd.getExtras();
+                    orientation[0] = extras != null ? extras.getInt(EXTRA_ORIENTATION, 0) : 0;
+                    return afd;
+                }), (decoder, info, source) -> {
+                    decoder.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
+                    if (p2 != null) p2.throwIfCanceled();
+                    int sample = Math.max(info.getSize().getWidth() / p1.getWidth(),
+                            info.getSize().getHeight() / p1.getHeight());
+                    if (sample > 1) decoder.setTargetSampleSize(sample);
+                });
+        if (orientation[0] != 0) {
+            int width = bitmap.getWidth();
+            int height = bitmap.getHeight();
+            android.graphics.Matrix m = new android.graphics.Matrix();
+            m.setRotate(orientation[0], width / 2, height / 2);
+            bitmap = android.graphics.Bitmap.createBitmap(bitmap, 0, 0, width, height, m, false);
+        }
+        return bitmap;
     }
     public void notifyChange(android.net.Uri p0, android.database.ContentObserver p1) {
         notifyChange(p0, p1, 0);
@@ -224,13 +268,33 @@ public abstract class ContentResolver {
         }
     }
     public final android.content.res.AssetFileDescriptor openAssetFile(android.net.Uri p0, String p1, android.os.CancellationSignal p2) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#openAssetFile(android.net.Uri,java.lang.String,android.os.CancellationSignal)");
+        return openAssetFileDescriptor(p0, p1, p2);
     }
     public final android.content.res.AssetFileDescriptor openAssetFileDescriptor(android.net.Uri p0, String p1) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#openAssetFileDescriptor(android.net.Uri,java.lang.String)");
+        return openAssetFileDescriptor(p0, p1, null);
     }
     public final android.content.res.AssetFileDescriptor openAssetFileDescriptor(android.net.Uri p0, String p1, android.os.CancellationSignal p2) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#openAssetFileDescriptor(android.net.Uri,java.lang.String,android.os.CancellationSignal)");
+        java.util.Objects.requireNonNull(p0, "uri");
+        java.util.Objects.requireNonNull(p1, "mode");
+        String scheme = p0.getScheme();
+        if (SCHEME_ANDROID_RESOURCE.equals(scheme)) {
+            if (!"r".equals(p1)) {
+                throw new java.io.FileNotFoundException("Can't write resources: " + p0);
+            }
+            android.content.res.Resources res = mContext.getResources();
+            try {
+                return res.openRawResourceFd(resourceId(p0, res));
+            } catch (android.content.res.Resources.NotFoundException e) {
+                throw new java.io.FileNotFoundException("Resource does not exist: " + p0);
+            }
+        }
+        if (SCHEME_FILE.equals(scheme)) {
+            return new android.content.res.AssetFileDescriptor(openFileDescriptor(p0, p1, p2), 0, -1);
+        }
+        if ("r".equals(p1)) {
+            return openTypedAssetFileDescriptor(p0, "*/*", null, p2);
+        }
+        return fileProvider(p0).openAssetFile(p0, p1, p2);
     }
     public final android.os.ParcelFileDescriptor openFile(android.net.Uri p0, String p1, android.os.CancellationSignal p2) throws java.io.FileNotFoundException {
         return openFileDescriptor(p0, p1, p2);
@@ -246,14 +310,7 @@ public abstract class ContentResolver {
             return android.os.ParcelFileDescriptor.open(new java.io.File(p0.getPath()),
                     android.os.ParcelFileDescriptor.parseMode(p1));
         }
-        if (!SCHEME_CONTENT.equals(scheme)) {
-            throw new java.io.FileNotFoundException("Unsupported scheme: " + p0);
-        }
-        ContentProvider provider = droiduin.app.Providers.get(p0.getAuthority());
-        if (provider == null) {
-            throw new java.io.FileNotFoundException("No content provider: " + p0);
-        }
-        return provider.openFile(p0, p1, p2);
+        return fileProvider(p0).openFile(p0, p1, p2);
     }
     public final java.io.InputStream openInputStream(android.net.Uri p0) throws java.io.FileNotFoundException {
         java.util.Objects.requireNonNull(p0, "uri");
@@ -281,13 +338,15 @@ public abstract class ContentResolver {
         return fd != null ? new android.os.ParcelFileDescriptor.AutoCloseOutputStream(fd) : null;
     }
     public final android.content.res.AssetFileDescriptor openTypedAssetFile(android.net.Uri p0, String p1, android.os.Bundle p2, android.os.CancellationSignal p3) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#openTypedAssetFile(android.net.Uri,java.lang.String,android.os.Bundle,android.os.CancellationSignal)");
+        return openTypedAssetFileDescriptor(p0, p1, p2, p3);
     }
     public final android.content.res.AssetFileDescriptor openTypedAssetFileDescriptor(android.net.Uri p0, String p1, android.os.Bundle p2) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#openTypedAssetFileDescriptor(android.net.Uri,java.lang.String,android.os.Bundle)");
+        return openTypedAssetFileDescriptor(p0, p1, p2, null);
     }
     public final android.content.res.AssetFileDescriptor openTypedAssetFileDescriptor(android.net.Uri p0, String p1, android.os.Bundle p2, android.os.CancellationSignal p3) throws java.io.FileNotFoundException {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#openTypedAssetFileDescriptor(android.net.Uri,java.lang.String,android.os.Bundle,android.os.CancellationSignal)");
+        java.util.Objects.requireNonNull(p0, "uri");
+        java.util.Objects.requireNonNull(p1, "mimeType");
+        return fileProvider(p0).openTypedAssetFile(p0, p1, p2, p3);
     }
     public final android.database.Cursor query(android.net.Uri p0, String[] p1, String p2, String[] p3, String p4) {
         return query(p0, p1, p2, p3, p4, null);
@@ -325,7 +384,8 @@ public abstract class ContentResolver {
         droiduin.app.HostDocuments.release(uri);
     }
     public static void removePeriodicSync(android.accounts.Account p0, String p1, android.os.Bundle p2) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#removePeriodicSync(android.accounts.Account,java.lang.String,android.os.Bundle)");
+        validateSyncExtrasBundle(p2);
+        // No periodic syncs are kept.
     }
     public static void removeStatusChangeListener(Object p0) {
         java.util.Objects.requireNonNull(p0);
@@ -334,19 +394,20 @@ public abstract class ContentResolver {
         validateSyncExtrasBundle(p2);
     }
     public static void requestSync(android.content.SyncRequest p0) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#requestSync(android.content.SyncRequest)");
+        if (p0 == null) throw new IllegalArgumentException("request cannot be null");
+        // No sync adapters run here: the request is dropped.
     }
     public static void setIsSyncable(android.accounts.Account p0, String p1, int p2) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#setIsSyncable(android.accounts.Account,java.lang.String,int)");
+        // No sync adapters: every authority stays not syncable (getIsSyncable is 0).
     }
     public static void setMasterSyncAutomatically(boolean p0) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#setMasterSyncAutomatically(boolean)");
+        sMasterSync = p0;
     }
     public static void setSyncAutomatically(android.accounts.Account p0, String p1, boolean p2) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#setSyncAutomatically(android.accounts.Account,java.lang.String,boolean)");
+        // No accounts to sync: getSyncAutomatically stays false.
     }
     @Deprecated public void startSync(android.net.Uri p0, android.os.Bundle p1) {
-        throw new droiduin.NotImplemented("android.content.ContentResolver#startSync(android.net.Uri,android.os.Bundle)");
+        requestSync(null, null, p1);
     }
     /**
      * Keeps a file or folder picked from the desktop for the next launches (a
@@ -409,6 +470,23 @@ public abstract class ContentResolver {
     }
 
     private final android.content.Context mContext;
+    /** AOSP's hidden extra: the degrees a thumbnail's provider asks to turn it. */
+    private static final String EXTRA_ORIENTATION = "android.content.extra.ORIENTATION";
+    /** The master auto-sync switch; kept for the process, as nothing syncs. */
+    private static volatile boolean sMasterSync = true;
+
+    /** The app's provider for a file open: FileNotFoundException for a missing one. */
+    private static ContentProvider fileProvider(android.net.Uri uri)
+            throws java.io.FileNotFoundException {
+        if (!SCHEME_CONTENT.equals(uri.getScheme())) {
+            throw new java.io.FileNotFoundException("Unsupported scheme: " + uri);
+        }
+        ContentProvider provider = droiduin.app.Providers.get(uri.getAuthority());
+        if (provider == null) {
+            throw new java.io.FileNotFoundException("No content provider: " + uri);
+        }
+        return provider;
+    }
 
     /** The app's provider for {@code uri}'s authority; Android's error for a missing one. */
     private static ContentProvider provider(android.net.Uri uri) {

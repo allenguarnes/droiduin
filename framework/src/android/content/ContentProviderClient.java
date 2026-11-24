@@ -5,14 +5,15 @@ package android.content;
  * calls go straight to the in-process instance; closing it releases nothing.
  */
 public class ContentProviderClient implements java.lang.AutoCloseable {
-    ContentProviderClient(ContentProvider provider) {
+    ContentProviderClient(ContentProvider provider, String authority) {
         mProvider = provider;
+        mAuthority = authority;
     }
     public android.content.ContentProviderResult[] applyBatch(java.util.ArrayList<android.content.ContentProviderOperation> p0) throws android.content.OperationApplicationException, android.os.RemoteException {
-        throw new droiduin.NotImplemented("android.content.ContentProviderClient#applyBatch(java.util.ArrayList)");
+        return applyBatch(mAuthority, p0);
     }
     public android.content.ContentProviderResult[] applyBatch(String p0, java.util.ArrayList<android.content.ContentProviderOperation> p1) throws android.content.OperationApplicationException, android.os.RemoteException {
-        throw new droiduin.NotImplemented("android.content.ContentProviderClient#applyBatch(java.lang.String,java.util.ArrayList)");
+        return provider().applyBatch(p0, p1);
     }
     public int bulkInsert(android.net.Uri p0, android.content.ContentValues[] p1) throws android.os.RemoteException {
         return provider().bulkInsert(p0, p1);
@@ -51,10 +52,10 @@ public class ContentProviderClient implements java.lang.AutoCloseable {
         return provider().insert(p0, p1, p2);
     }
     public android.content.res.AssetFileDescriptor openAssetFile(android.net.Uri p0, String p1) throws java.io.FileNotFoundException, android.os.RemoteException {
-        throw new droiduin.NotImplemented("android.content.ContentProviderClient#openAssetFile(android.net.Uri,java.lang.String)");
+        return provider().openAssetFile(p0, p1);
     }
     public android.content.res.AssetFileDescriptor openAssetFile(android.net.Uri p0, String p1, android.os.CancellationSignal p2) throws java.io.FileNotFoundException, android.os.RemoteException {
-        throw new droiduin.NotImplemented("android.content.ContentProviderClient#openAssetFile(android.net.Uri,java.lang.String,android.os.CancellationSignal)");
+        return provider().openAssetFile(p0, p1, p2);
     }
     public android.os.ParcelFileDescriptor openFile(android.net.Uri p0, String p1) throws java.io.FileNotFoundException, android.os.RemoteException {
         return provider().openFile(p0, p1);
@@ -63,13 +64,13 @@ public class ContentProviderClient implements java.lang.AutoCloseable {
         return provider().openFile(p0, p1, p2);
     }
     public final android.content.res.AssetFileDescriptor openTypedAssetFile(android.net.Uri p0, String p1, android.os.Bundle p2, android.os.CancellationSignal p3) throws java.io.FileNotFoundException, android.os.RemoteException {
-        throw new droiduin.NotImplemented("android.content.ContentProviderClient#openTypedAssetFile(android.net.Uri,java.lang.String,android.os.Bundle,android.os.CancellationSignal)");
+        return provider().openTypedAssetFile(p0, p1, p2, p3);
     }
     public final android.content.res.AssetFileDescriptor openTypedAssetFileDescriptor(android.net.Uri p0, String p1, android.os.Bundle p2) throws java.io.FileNotFoundException, android.os.RemoteException {
-        throw new droiduin.NotImplemented("android.content.ContentProviderClient#openTypedAssetFileDescriptor(android.net.Uri,java.lang.String,android.os.Bundle)");
+        return openTypedAssetFile(p0, p1, p2, null);
     }
     public final android.content.res.AssetFileDescriptor openTypedAssetFileDescriptor(android.net.Uri p0, String p1, android.os.Bundle p2, android.os.CancellationSignal p3) throws java.io.FileNotFoundException, android.os.RemoteException {
-        throw new droiduin.NotImplemented("android.content.ContentProviderClient#openTypedAssetFileDescriptor(android.net.Uri,java.lang.String,android.os.Bundle,android.os.CancellationSignal)");
+        return openTypedAssetFile(p0, p1, p2, p3);
     }
     public android.database.Cursor query(android.net.Uri p0, String[] p1, String p2, String[] p3, String p4) throws android.os.RemoteException {
         return provider().query(p0, p1, p2, p3, p4);
@@ -98,6 +99,7 @@ public class ContentProviderClient implements java.lang.AutoCloseable {
     }
 
     private ContentProvider mProvider;
+    private final String mAuthority;
 
     private ContentProvider provider() {
         if (mProvider == null) {

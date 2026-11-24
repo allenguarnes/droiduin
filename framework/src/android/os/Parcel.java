@@ -376,11 +376,13 @@ public final class Parcel {
     }
 
     /** Writes a CharSequence ({@link android.text.TextUtils#writeToParcel}). */
-    private void writeCharSequence(CharSequence val) {
+    @droiduin.Internal
+    public void writeCharSequence(CharSequence val) {
         android.text.TextUtils.writeToParcel(val, this, 0);
     }
 
-    private CharSequence readCharSequence() {
+    @droiduin.Internal
+    public CharSequence readCharSequence() {
         return android.text.TextUtils.CHAR_SEQUENCE_CREATOR.createFromParcel(this);
     }
 
@@ -911,8 +913,12 @@ public final class Parcel {
         if (o instanceof ParcelFileDescriptor) {
             return (ParcelFileDescriptor) o;
         }
-        // ponytail: ParcelFileDescriptor is still a stub; wrap the FileDescriptor once it isn't.
-        throw new droiduin.NotImplemented("android.os.Parcel#readFileDescriptor()");
+        // The reader owns its own copy, as a descriptor read from a binder parcel.
+        try {
+            return ParcelFileDescriptor.fromFd(ParcelFileDescriptor.dup((FileDescriptor) o).getFd());
+        } catch (java.io.IOException e) {
+            throw new BadParcelableException(e);
+        }
     }
 
     public void writeInterfaceToken(String interfaceName) {

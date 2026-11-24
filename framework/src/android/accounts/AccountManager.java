@@ -2,7 +2,12 @@ package android.accounts;
 
 /**
  * The {@code account} service with no authenticators: the host has no account store, so every
- * account list is empty and listeners never fire.
+ * account list is empty and listeners never fire. Calls answer as AOSP does for an account that
+ * does not exist: reads give null (or nothing), writes are dropped, adding or removing an
+ * account explicitly returns false, and every request an authenticator would serve (tokens,
+ * credentials, features, sessions) completes its future with AOSP's bind failure, an
+ * {@link AuthenticatorException}, with the callback posted to the given handler or the main
+ * thread. {@link #newChooseAccountIntent} names AOSP's chooser, which nothing here declares.
  */
 public class AccountManager {
     private static final AccountManager INSTANCE = new AccountManager();
@@ -51,13 +56,16 @@ public class AccountManager {
     AccountManager() {
     }
     public android.accounts.AccountManagerFuture<android.os.Bundle> addAccount(String p0, String p1, String[] p2, android.os.Bundle p3, android.app.Activity p4, android.accounts.AccountManagerCallback<android.os.Bundle> p5, android.os.Handler p6) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#addAccount(java.lang.String,java.lang.String,java.lang.String[],android.os.Bundle,android.app.Activity,android.accounts.AccountManagerCallback,android.os.Handler)");
+        requireType(p0);
+        return fail(p5, p6);
     }
     public boolean addAccountExplicitly(android.accounts.Account p0, String p1, android.os.Bundle p2) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#addAccountExplicitly(android.accounts.Account,java.lang.String,android.os.Bundle)");
+        requireAccount(p0);
+        return false;
     }
     public boolean addAccountExplicitly(android.accounts.Account p0, String p1, android.os.Bundle p2, java.util.Map<java.lang.String, java.lang.Integer> p3) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#addAccountExplicitly(android.accounts.Account,java.lang.String,android.os.Bundle,java.util.Map)");
+        requireAccount(p0);
+        return false;
     }
     public void addOnAccountsUpdatedListener(android.accounts.OnAccountsUpdateListener p0, android.os.Handler p1, boolean p2) {
         if (p0 == null) throw new IllegalArgumentException("the listener is null");
@@ -68,25 +76,32 @@ public class AccountManager {
         if (p2) (p1 != null ? p1 : new android.os.Handler(android.os.Looper.getMainLooper())).post(() -> p0.onAccountsUpdated(NONE));
     }
     public String blockingGetAuthToken(android.accounts.Account p0, String p1, boolean p2) throws android.accounts.AuthenticatorException, java.io.IOException, android.accounts.OperationCanceledException {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#blockingGetAuthToken(android.accounts.Account,java.lang.String,boolean)");
+        requireAccount(p0);
+        requireTokenType(p1);
+        return getAuthToken(p0, p1, p2, null, null).getResult().getString(KEY_AUTHTOKEN);
     }
     public void clearPassword(android.accounts.Account p0) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#clearPassword(android.accounts.Account)");
+        requireAccount(p0);
     }
     public android.accounts.AccountManagerFuture<android.os.Bundle> confirmCredentials(android.accounts.Account p0, android.os.Bundle p1, android.app.Activity p2, android.accounts.AccountManagerCallback<android.os.Bundle> p3, android.os.Handler p4) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#confirmCredentials(android.accounts.Account,android.os.Bundle,android.app.Activity,android.accounts.AccountManagerCallback,android.os.Handler)");
+        requireAccount(p0);
+        return fail(p3, p4);
     }
     public android.accounts.AccountManagerFuture<android.os.Bundle> editProperties(String p0, android.app.Activity p1, android.accounts.AccountManagerCallback<android.os.Bundle> p2, android.os.Handler p3) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#editProperties(java.lang.String,android.app.Activity,android.accounts.AccountManagerCallback,android.os.Handler)");
+        requireType(p0);
+        return fail(p2, p3);
     }
     public android.accounts.AccountManagerFuture<android.os.Bundle> finishSession(android.os.Bundle p0, android.app.Activity p1, android.accounts.AccountManagerCallback<android.os.Bundle> p2, android.os.Handler p3) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#finishSession(android.os.Bundle,android.app.Activity,android.accounts.AccountManagerCallback,android.os.Handler)");
+        if (p0 == null) throw new IllegalArgumentException("sessionBundle is null");
+        return fail(p2, p3);
     }
     public static android.accounts.AccountManager get(android.content.Context p0) {
         return INSTANCE;
     }
     public int getAccountVisibility(android.accounts.Account p0, String p1) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#getAccountVisibility(android.accounts.Account,java.lang.String)");
+        requireAccount(p0);
+        java.util.Objects.requireNonNull(p1, "packageName cannot be null");
+        return VISIBILITY_NOT_VISIBLE;
     }
     public android.accounts.Account[] getAccounts() {
         return NONE;
@@ -98,93 +113,200 @@ public class AccountManager {
         return NONE;
     }
     public android.accounts.AccountManagerFuture<android.accounts.Account[]> getAccountsByTypeAndFeatures(String p0, String[] p1, android.accounts.AccountManagerCallback<android.accounts.Account[]> p2, android.os.Handler p3) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#getAccountsByTypeAndFeatures(java.lang.String,java.lang.String[],android.accounts.AccountManagerCallback,android.os.Handler)");
+        if (p0 == null) throw new IllegalArgumentException("type is null");
+        return done(NONE, p2, p3);
     }
     public android.accounts.Account[] getAccountsByTypeForPackage(String p0, String p1) {
         return NONE;
     }
     public android.accounts.AccountManagerFuture<android.os.Bundle> getAuthToken(android.accounts.Account p0, String p1, android.os.Bundle p2, android.app.Activity p3, android.accounts.AccountManagerCallback<android.os.Bundle> p4, android.os.Handler p5) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#getAuthToken(android.accounts.Account,java.lang.String,android.os.Bundle,android.app.Activity,android.accounts.AccountManagerCallback,android.os.Handler)");
+        requireAccount(p0);
+        requireTokenType(p1);
+        return fail(p4, p5);
     }
     @Deprecated public android.accounts.AccountManagerFuture<android.os.Bundle> getAuthToken(android.accounts.Account p0, String p1, boolean p2, android.accounts.AccountManagerCallback<android.os.Bundle> p3, android.os.Handler p4) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#getAuthToken(android.accounts.Account,java.lang.String,boolean,android.accounts.AccountManagerCallback,android.os.Handler)");
+        return getAuthToken(p0, p1, null, p2, p3, p4);
     }
     public android.accounts.AccountManagerFuture<android.os.Bundle> getAuthToken(android.accounts.Account p0, String p1, android.os.Bundle p2, boolean p3, android.accounts.AccountManagerCallback<android.os.Bundle> p4, android.os.Handler p5) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#getAuthToken(android.accounts.Account,java.lang.String,android.os.Bundle,boolean,android.accounts.AccountManagerCallback,android.os.Handler)");
+        requireAccount(p0);
+        requireTokenType(p1);
+        return fail(p4, p5);
     }
     public android.accounts.AccountManagerFuture<android.os.Bundle> getAuthTokenByFeatures(String p0, String p1, String[] p2, android.app.Activity p3, android.os.Bundle p4, android.os.Bundle p5, android.accounts.AccountManagerCallback<android.os.Bundle> p6, android.os.Handler p7) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#getAuthTokenByFeatures(java.lang.String,java.lang.String,java.lang.String[],android.app.Activity,android.os.Bundle,android.os.Bundle,android.accounts.AccountManagerCallback,android.os.Handler)");
+        requireType(p0);
+        requireTokenType(p1);
+        if (p3 != null) return addAccount(p0, p1, p2, p4, p3, p6, p7);
+        // AOSP's answer without accounts and without an activity to add one.
+        android.os.Bundle none = new android.os.Bundle();
+        none.putString(KEY_ACCOUNT_NAME, null);
+        none.putString(KEY_ACCOUNT_TYPE, null);
+        none.putString(KEY_AUTHTOKEN, null);
+        return done(none, p6, p7);
     }
     public android.accounts.AuthenticatorDescription[] getAuthenticatorTypes() {
         return new android.accounts.AuthenticatorDescription[0];
     }
     public java.util.Map<java.lang.String, java.lang.Integer> getPackagesAndVisibilityForAccount(android.accounts.Account p0) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#getPackagesAndVisibilityForAccount(android.accounts.Account)");
+        requireAccount(p0);
+        return new java.util.HashMap<>();
     }
     public String getPassword(android.accounts.Account p0) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#getPassword(android.accounts.Account)");
+        requireAccount(p0);
+        return null;
     }
     public String getPreviousName(android.accounts.Account p0) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#getPreviousName(android.accounts.Account)");
+        requireAccount(p0);
+        return null;
     }
     public String getUserData(android.accounts.Account p0, String p1) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#getUserData(android.accounts.Account,java.lang.String)");
+        requireAccount(p0);
+        if (p1 == null) throw new IllegalArgumentException("key is null");
+        return null;
     }
     public android.accounts.AccountManagerFuture<java.lang.Boolean> hasFeatures(android.accounts.Account p0, String[] p1, android.accounts.AccountManagerCallback<java.lang.Boolean> p2, android.os.Handler p3) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#hasFeatures(android.accounts.Account,java.lang.String[],android.accounts.AccountManagerCallback,android.os.Handler)");
+        requireAccount(p0);
+        if (p1 == null) throw new IllegalArgumentException("features is null");
+        return fail(p2, p3);
     }
     public void invalidateAuthToken(String p0, String p1) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#invalidateAuthToken(java.lang.String,java.lang.String)");
+        requireType(p0);
     }
     public android.accounts.AccountManagerFuture<java.lang.Boolean> isCredentialsUpdateSuggested(android.accounts.Account p0, String p1, android.accounts.AccountManagerCallback<java.lang.Boolean> p2, android.os.Handler p3) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#isCredentialsUpdateSuggested(android.accounts.Account,java.lang.String,android.accounts.AccountManagerCallback,android.os.Handler)");
+        requireAccount(p0);
+        if (android.text.TextUtils.isEmpty(p1)) throw new IllegalArgumentException("status token is empty");
+        return fail(p2, p3);
     }
     @Deprecated public static android.content.Intent newChooseAccountIntent(android.accounts.Account p0, java.util.ArrayList<android.accounts.Account> p1, String[] p2, boolean p3, String p4, String p5, String[] p6, android.os.Bundle p7) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#newChooseAccountIntent(android.accounts.Account,java.util.ArrayList,java.lang.String[],boolean,java.lang.String,java.lang.String,java.lang.String[],android.os.Bundle)");
+        return newChooseAccountIntent(p0, p1, p2, p4, p5, p6, p7);
     }
     public static android.content.Intent newChooseAccountIntent(android.accounts.Account p0, java.util.List<android.accounts.Account> p1, String[] p2, String p3, String p4, String[] p5, android.os.Bundle p6) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#newChooseAccountIntent(android.accounts.Account,java.util.List,java.lang.String[],java.lang.String,java.lang.String,java.lang.String[],android.os.Bundle)");
+        android.content.Intent intent = new android.content.Intent();
+        intent.setClassName("android", "android.accounts.ChooseTypeAndAccountActivity");
+        intent.putExtra("allowableAccounts", p1 == null ? null : new java.util.ArrayList<>(p1));
+        intent.putExtra("allowableAccountTypes", p2);
+        intent.putExtra("addAccountOptions", p6);
+        intent.putExtra("selectedAccount", p0);
+        intent.putExtra("descriptionTextOverride", p3);
+        intent.putExtra("authTokenType", p4);
+        intent.putExtra("addAccountRequiredFeatures", p5);
+        return intent;
     }
     public boolean notifyAccountAuthenticated(android.accounts.Account p0) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#notifyAccountAuthenticated(android.accounts.Account)");
+        requireAccount(p0);
+        return false;
     }
     public String peekAuthToken(android.accounts.Account p0, String p1) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#peekAuthToken(android.accounts.Account,java.lang.String)");
+        requireAccount(p0);
+        requireTokenType(p1);
+        return null;
     }
     @Deprecated public android.accounts.AccountManagerFuture<java.lang.Boolean> removeAccount(android.accounts.Account p0, android.accounts.AccountManagerCallback<java.lang.Boolean> p1, android.os.Handler p2) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#removeAccount(android.accounts.Account,android.accounts.AccountManagerCallback,android.os.Handler)");
+        requireAccount(p0);
+        return fail(p1, p2);
     }
     public android.accounts.AccountManagerFuture<android.os.Bundle> removeAccount(android.accounts.Account p0, android.app.Activity p1, android.accounts.AccountManagerCallback<android.os.Bundle> p2, android.os.Handler p3) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#removeAccount(android.accounts.Account,android.app.Activity,android.accounts.AccountManagerCallback,android.os.Handler)");
+        requireAccount(p0);
+        return fail(p2, p3);
     }
     public boolean removeAccountExplicitly(android.accounts.Account p0) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#removeAccountExplicitly(android.accounts.Account)");
+        requireAccount(p0);
+        return false;
     }
     public void removeOnAccountsUpdatedListener(android.accounts.OnAccountsUpdateListener p0) {
         if (p0 == null) throw new IllegalArgumentException("listener is null");
     }
     public android.accounts.AccountManagerFuture<android.accounts.Account> renameAccount(android.accounts.Account p0, String p1, android.accounts.AccountManagerCallback<android.accounts.Account> p2, android.os.Handler p3) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#renameAccount(android.accounts.Account,java.lang.String,android.accounts.AccountManagerCallback,android.os.Handler)");
+        requireAccount(p0);
+        if (android.text.TextUtils.isEmpty(p1)) throw new IllegalArgumentException("newName is empty or null.");
+        return fail(p2, p3);
     }
     public boolean setAccountVisibility(android.accounts.Account p0, String p1, int p2) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#setAccountVisibility(android.accounts.Account,java.lang.String,int)");
+        requireAccount(p0);
+        java.util.Objects.requireNonNull(p1, "packageName cannot be null");
+        return false;
     }
     public void setAuthToken(android.accounts.Account p0, String p1, String p2) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#setAuthToken(android.accounts.Account,java.lang.String,java.lang.String)");
+        requireAccount(p0);
+        requireTokenType(p1);
     }
     public void setPassword(android.accounts.Account p0, String p1) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#setPassword(android.accounts.Account,java.lang.String)");
+        requireAccount(p0);
     }
     public void setUserData(android.accounts.Account p0, String p1, String p2) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#setUserData(android.accounts.Account,java.lang.String,java.lang.String)");
+        requireAccount(p0);
+        if (p1 == null) throw new IllegalArgumentException("key is null");
     }
     public android.accounts.AccountManagerFuture<android.os.Bundle> startAddAccountSession(String p0, String p1, String[] p2, android.os.Bundle p3, android.app.Activity p4, android.accounts.AccountManagerCallback<android.os.Bundle> p5, android.os.Handler p6) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#startAddAccountSession(java.lang.String,java.lang.String,java.lang.String[],android.os.Bundle,android.app.Activity,android.accounts.AccountManagerCallback,android.os.Handler)");
+        requireType(p0);
+        return fail(p5, p6);
     }
     public android.accounts.AccountManagerFuture<android.os.Bundle> startUpdateCredentialsSession(android.accounts.Account p0, String p1, android.os.Bundle p2, android.app.Activity p3, android.accounts.AccountManagerCallback<android.os.Bundle> p4, android.os.Handler p5) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#startUpdateCredentialsSession(android.accounts.Account,java.lang.String,android.os.Bundle,android.app.Activity,android.accounts.AccountManagerCallback,android.os.Handler)");
+        requireAccount(p0);
+        return fail(p4, p5);
     }
     public android.accounts.AccountManagerFuture<android.os.Bundle> updateCredentials(android.accounts.Account p0, String p1, android.os.Bundle p2, android.app.Activity p3, android.accounts.AccountManagerCallback<android.os.Bundle> p4, android.os.Handler p5) {
-        throw new droiduin.NotImplemented("android.accounts.AccountManager#updateCredentials(android.accounts.Account,java.lang.String,android.os.Bundle,android.app.Activity,android.accounts.AccountManagerCallback,android.os.Handler)");
+        requireAccount(p0);
+        return fail(p4, p5);
+    }
+
+    private static void requireAccount(Account account) {
+        if (account == null) throw new IllegalArgumentException("account is null");
+    }
+
+    private static void requireType(String accountType) {
+        if (accountType == null) throw new IllegalArgumentException("accountType is null");
+    }
+
+    private static void requireTokenType(String authTokenType) {
+        if (authTokenType == null) throw new IllegalArgumentException("authTokenType is null");
+    }
+
+    /** A request no authenticator can serve: AOSP's "bind failure". */
+    private static <T> AccountManagerFuture<T> fail(AccountManagerCallback<T> callback,
+            android.os.Handler handler) {
+        return new Done<>(null, new AuthenticatorException("bind failure"), callback, handler);
+    }
+
+    private static <T> AccountManagerFuture<T> done(T result, AccountManagerCallback<T> callback,
+            android.os.Handler handler) {
+        return new Done<>(result, null, callback, handler);
+    }
+
+    /** A future completed at creation; its callback runs on the handler (else main thread). */
+    private static final class Done<T> implements AccountManagerFuture<T> {
+        private final T mResult;
+        private final AuthenticatorException mError;
+
+        Done(T result, AuthenticatorException error, AccountManagerCallback<T> callback,
+                android.os.Handler handler) {
+            mResult = result;
+            mError = error;
+            if (callback != null) {
+                (handler != null ? handler : new android.os.Handler(android.os.Looper.getMainLooper()))
+                        .post(() -> callback.run(this));
+            }
+        }
+
+        public boolean cancel(boolean mayInterruptIfRunning) {
+            return false;
+        }
+
+        public boolean isCancelled() {
+            return false;
+        }
+
+        public boolean isDone() {
+            return true;
+        }
+
+        public T getResult() throws AuthenticatorException {
+            if (mError != null) throw mError;
+            return mResult;
+        }
+
+        public T getResult(long timeout, java.util.concurrent.TimeUnit unit)
+                throws AuthenticatorException {
+            return getResult();
+        }
     }
 }

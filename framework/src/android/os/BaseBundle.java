@@ -32,6 +32,12 @@ public class BaseBundle {
         parcel.readBundleMap(mMap, length, loader);
     }
 
+    /** Puts a value of any supported type (AOSP's hidden {@code putObject}). */
+    @droiduin.Internal
+    public void putObject(String key, Object value) {
+        mMap.put(key, value);
+    }
+
     /** The value of {@code key} if it is a {@code c}, else null. */
     final <T> T typed(String key, Class<T> c) {
         Object o = mMap.get(key);

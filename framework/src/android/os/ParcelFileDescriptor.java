@@ -2,11 +2,21 @@ package android.os;
 
 /**
  * A file descriptor an app hands around: here one backed by a {@link java.io.RandomAccessFile}
- * on a file ({@link #open}) or by a descriptor the app already has ({@link #dup}). There is no
- * binder, so nothing is parceled; pipes and sockets are not supported.
+ * on a file ({@link #open}), by a descriptor the app already has ({@link #dup}), or by a pipe or
+ * socket pair. A {@link Parcel} carries the descriptor and its reader gets its own dup, as over
+ * binder. Pipes cannot report a writer's error ({@link #canDetectErrors} is false), so the
+ * "reliable" pairs, whose readers rely on {@link #checkError}, are not supported.
  */
 public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parcelable {
-    public static final android.os.Parcelable.Creator<android.os.ParcelFileDescriptor> CREATOR = null;
+    public static final android.os.Parcelable.Creator<android.os.ParcelFileDescriptor> CREATOR =
+            new Parcelable.Creator<ParcelFileDescriptor>() {
+                public ParcelFileDescriptor createFromParcel(Parcel in) {
+                    return in.readFileDescriptor();
+                }
+                public ParcelFileDescriptor[] newArray(int size) {
+                    return new ParcelFileDescriptor[size];
+                }
+            };
     public static final int MODE_APPEND = 33554432;
     public static final int MODE_CREATE = 134217728;
     public static final int MODE_READ_ONLY = 268435456;
@@ -37,10 +47,16 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         }
     }
     public void closeWithError(String p0) throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#closeWithError(java.lang.String)");
+        // AOSP, for a descriptor without an error channel: the message is lost.
+        close();
     }
     public static android.os.ParcelFileDescriptor[] createPipe() throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#createPipe()");
+        try {
+            java.io.FileDescriptor[] fds = android.system.Os.pipe();
+            return new ParcelFileDescriptor[] {owning(fds[0]), owning(fds[1])};
+        } catch (android.system.ErrnoException e) {
+            throw e.rethrowAsIOException();
+        }
     }
     public static android.os.ParcelFileDescriptor[] createReliablePipe() throws java.io.IOException {
         throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#createReliablePipe()");
@@ -49,7 +65,15 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#createReliableSocketPair()");
     }
     public static android.os.ParcelFileDescriptor[] createSocketPair() throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#createSocketPair()");
+        java.io.FileDescriptor a = new java.io.FileDescriptor();
+        java.io.FileDescriptor b = new java.io.FileDescriptor();
+        try {
+            android.system.Os.socketpair(android.system.OsConstants.AF_UNIX,
+                    android.system.OsConstants.SOCK_STREAM, 0, a, b);
+        } catch (android.system.ErrnoException e) {
+            throw e.rethrowAsIOException();
+        }
+        return new ParcelFileDescriptor[] {owning(a), owning(b)};
     }
     public int describeContents() {
         return android.os.Parcelable.CONTENTS_FILE_DESCRIPTOR;
@@ -137,7 +161,9 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#wrap(android.os.ParcelFileDescriptor,android.os.Handler,android.os.ParcelFileDescriptor.OnCloseListener)");
     }
     public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#writeToParcel(android.os.Parcel,int)");
+        // The reader dups it; the writer keeps its own (also for PARCELABLE_WRITE_RETURN_VALUE,
+        // which only binder replies use).
+        p0.writeFileDescriptor(mFd);
     }
     public static class AutoCloseInputStream extends java.io.FileInputStream {
         public AutoCloseInputStream(android.os.ParcelFileDescriptor p0) {
@@ -193,6 +219,17 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         mFd = fd;
         mOwner = owner;
         mFile = file;
+    }
+
+    /** A descriptor this object closes with {@link #close}. */
+    private static ParcelFileDescriptor owning(java.io.FileDescriptor fd) {
+        return new ParcelFileDescriptor(fd, () -> {
+            try {
+                android.system.Os.close(fd);
+            } catch (android.system.ErrnoException e) {
+                throw e.rethrowAsIOException();
+            }
+        }, null);
     }
 
     /** Set by {@link #detachFd}: closing no longer closes the descriptor. */
