@@ -6,8 +6,12 @@ import droiduin.app.Permissions;
  * The cameras this app sees, for Camera2 and the old Camera API: with the camera answer
  * Allow, the PC's cameras through the desktop's camera portal; otherwise, when the PC has a
  * camera, one stand-in camera (Android lists cameras without the permission; Allow privately
- * opens it with a placeholder picture). The first camera faces the front, any other is
- * external.
+ * opens it with a placeholder picture).
+ *
+ * <p>Phones list a back camera (id 0) and a front one (id 1), and many apps open the back one
+ * by default, with no fallback when there is none. So the PC's first webcam is both: camera 0
+ * faces back and camera 1 faces front (mirrored, as selfie previews are). Further webcams are
+ * external cameras (ids 2 and up).
  */
 @droiduin.Internal
 public final class Cameras {
@@ -17,23 +21,35 @@ public final class Cameras {
     /** One camera: its sizes (largest first) and each size's frame rates (ascending). */
     @droiduin.Internal
     public static final class Info {
+        /** The Android camera id. */
         public final int index;
+        /** The webcam behind it: its position in the native camera list. */
+        public final int source;
+        /** {@code CameraMetadata.LENS_FACING_*}. */
+        public final int facing;
         public final String name;
         public final boolean real;
         public final android.util.Size[] sizes;
         public final int[][] fps;
 
-        Info(int index, String name, boolean real, android.util.Size[] sizes, int[][] fps) {
+        Info(int index, int source, int facing, String name, boolean real,
+                android.util.Size[] sizes, int[][] fps) {
             this.index = index;
+            this.source = source;
+            this.facing = facing;
             this.name = name;
             this.real = real;
             this.sizes = sizes;
             this.fps = fps;
         }
 
-        /** The first camera faces the user; the others are external. */
         public boolean front() {
-            return index == 0;
+            return facing == android.hardware.camera2.CameraMetadata.LENS_FACING_FRONT;
+        }
+
+        /** The same webcam as another camera id. */
+        Info as(int index, int facing) {
+            return new Info(index, source, facing, name, real, sizes, fps);
         }
 
         /** The highest rate of any size. */
@@ -109,9 +125,16 @@ public final class Cameras {
                 }
             }
         }
-        Info[] list = new Info[described.length];
+        Info[] list = new Info[described.length == 0 ? 0 : described.length + 1];
         for (int i = 0; i < described.length; i++) {
-            list[i] = parse(i, described[i], real);
+            Info source = parse(i, described[i], real);
+            if (i == 0) {
+                list[0] = source.as(0, android.hardware.camera2.CameraMetadata.LENS_FACING_BACK);
+                list[1] = source.as(1, android.hardware.camera2.CameraMetadata.LENS_FACING_FRONT);
+            } else {
+                list[i + 1] = source.as(i + 1,
+                        android.hardware.camera2.CameraMetadata.LENS_FACING_EXTERNAL);
+            }
         }
         sList = list;
         sListReal = allowed();
@@ -150,7 +173,8 @@ public final class Cameras {
                 fps[i - 1][j] = Integer.parseInt(rates[j]);
             }
         }
-        return new Info(index, parts[0], real, sizes, fps);
+        return new Info(index, index, android.hardware.camera2.CameraMetadata.LENS_FACING_EXTERNAL,
+                parts[0], real, sizes, fps);
     }
 
     /**

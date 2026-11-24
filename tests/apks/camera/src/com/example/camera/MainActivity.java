@@ -107,6 +107,20 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Whether {@code Camera.open()} finds a back camera: yes, none, or refused (no access). */
+    private static String openBack() {
+        try {
+            Camera back = Camera.open();
+            if (back == null) {
+                return "none";
+            }
+            back.release();
+            return "yes";
+        } catch (RuntimeException e) {
+            return "refused";
+        }
+    }
+
     private void characteristics(CameraManager manager, String id) throws Exception {
         CameraCharacteristics c = manager.getCameraCharacteristics(id);
         StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
@@ -127,7 +141,7 @@ public class MainActivity extends Activity {
         Camera.CameraInfo info = new Camera.CameraInfo();
         Camera.getCameraInfo(0, info);
         log("camera1 count=" + Camera.getNumberOfCameras() + " facing=" + info.facing
-                + " orientation=" + info.orientation + " openBack=" + Camera.open());
+                + " orientation=" + info.orientation + " openBack=" + openBack());
         // Camcorder profiles exist exactly when the system FFmpeg has H.264 and AAC encoders.
         android.media.MediaCodecList list =
                 new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);

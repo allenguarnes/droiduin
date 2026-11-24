@@ -182,7 +182,7 @@ public class Camera {
         return Cameras.list().length;
     }
 
-    /** Camera 0 faces the front; others count as back-facing. Orientation 0: upright. */
+    /** Front cameras face the front; back and external ones count as back. Upright (0). */
     @Deprecated
     public static void getCameraInfo(int cameraId, CameraInfo cameraInfo) {
         Cameras.Info[] list = Cameras.list();
@@ -223,7 +223,7 @@ public class Camera {
         }
     }
 
-    /** The first back-facing camera; null when there is none (as on a PC with one webcam). */
+    /** The first back-facing camera (camera 0 when the PC has a webcam); null when there is none. */
     @Deprecated
     public static Camera open() {
         Cameras.Info[] list = Cameras.list();

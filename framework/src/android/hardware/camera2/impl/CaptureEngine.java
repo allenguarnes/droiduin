@@ -45,7 +45,7 @@ public final class CaptureEngine {
 
     /** Opens {@code info}: the real camera with {@code real}, else the stand-in. */
     public static CaptureEngine open(Cameras.Info info, boolean real) throws java.io.IOException {
-        return new CaptureEngine(info, CameraNative.nOpen(real, info.index));
+        return new CaptureEngine(info, CameraNative.nOpen(real, info.source));
     }
 
     public Cameras.Info info() {

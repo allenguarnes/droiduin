@@ -817,6 +817,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
             names.add(FEATURE_WEBVIEW);
         }
         if (android.hardware.camera2.impl.Cameras.present()) {
+            names.add(FEATURE_CAMERA);
             names.add(FEATURE_CAMERA_ANY);
             names.add(FEATURE_CAMERA_FRONT);
         }
@@ -936,10 +937,11 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     /**
      * A feature reported only when the PC has a camera (the desktop's camera portal says so,
      * whatever the app's camera answer: with Allow privately it gets a stand-in camera).
-     * Camera 0 faces the front, so there is no back camera ({@code android.hardware.camera}).
+     * The first webcam is both the back camera and the front one ({@code Cameras}).
      */
     private static boolean cameraFeature(String name) {
-        return FEATURE_CAMERA_ANY.equals(name) || FEATURE_CAMERA_FRONT.equals(name);
+        return FEATURE_CAMERA.equals(name) || FEATURE_CAMERA_ANY.equals(name)
+                || FEATURE_CAMERA_FRONT.equals(name);
     }
 
     @Override
