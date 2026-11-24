@@ -14,6 +14,7 @@ import android.os.HandlerThread;
 import android.util.Log;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -23,9 +24,11 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -54,8 +57,12 @@ import java.util.concurrent.Future;
  * launches and a later launch costs a walk. Each walked folder gets an inotify watch
  * ({@link FileObserver}); a change marks its folder, which is walked again (with its
  * subfolders) by the next query, or on a background thread 300 ms after the last change,
- * which then notifies the collections' observers. Metadata of many files is read on a few
- * threads, and rows go to SQLite in one statement per batch ({@link MediaSchema}).
+ * which then notifies the collections' observers. As Android scans a file when its writer
+ * closes it, a file's change is its close or its move in (not its creation, while it is still
+ * being written), and a closed file is read again even if its size and time look unchanged.
+ * A query first waits until the inotify events queued before it are handled ({@link #sync}),
+ * so a file the app wrote and closed is in its next query. Metadata of many files is read on
+ * a few threads, and rows go to SQLite in one statement per batch ({@link MediaSchema}).
  */
 final class MediaIndex {
     private static final String TAG = "MediaIndex";
@@ -73,6 +80,10 @@ final class MediaIndex {
             | FileObserver.MOVED_FROM | FileObserver.MOVED_TO | FileObserver.CLOSE_WRITE
             | FileObserver.DELETE_SELF | FileObserver.MOVE_SELF;
     private static final long SETTLE_MS = 300;
+    /** inotify: the event's file is a folder. */
+    private static final int IN_ISDIR = 0x40000000;
+    /** How long a query waits for earlier inotify events ({@link #sync}). */
+    private static final long SYNC_TIMEOUT_MS = 2000;
     /** Bit of {@link Changes} for the downloads collection (the others are media-type bits). */
     static final int DOWNLOADS = 1 << 16;
 
@@ -97,7 +108,22 @@ final class MediaIndex {
     private boolean mScanned;
     /** Folders (relative, with a trailing slash; "" is the root) changed since the last walk. */
     private final TreeSet<String> mDirty = new TreeSet<>();
+    /** Files (relative) closed after writing or moved in since the last walk: read again. */
+    private final HashSet<String> mClosed = new HashSet<>();
     private final HashMap<String, FileObserver> mWatches = new HashMap<>();
+    /**
+     * The {@link #sync} barrier: a watched private file, touched by a query. inotify queues
+     * the process's events in order, so once its event is handled so are the earlier ones.
+     * Set once the first folders are watched (the field keeps the watch: observers are held
+     * weakly); {@link #mSyncLock} guards the counters, and {@link #mSyncTurn} lets one query
+     * at a time touch and wait.
+     */
+    private volatile File mSyncFile;
+    private FileObserver mSyncWatch;
+    private final Object mSyncTurn = new Object();
+    private final Object mSyncLock = new Object();
+    private long mSyncEvents;
+    private Thread mWatchThread;
 
     /** What a refresh changed: media-type bits and {@link #DOWNLOADS}. */
     record Changes(int collections) {
@@ -280,13 +306,14 @@ final class MediaIndex {
      * since. Observers of changed collections hear it after the index is updated.
      */
     void ensureFresh() {
+        sync();
         Changes changes;
         synchronized (this) {
             if (!mScanned) {
                 mScanned = true;
                 long start = System.nanoTime();
                 expirePending();
-                changes = refresh(null);
+                changes = refresh(null, Set.of());
                 Log.i(TAG, new StringBuilder("Indexed shared storage in ")
                         .append((System.nanoTime() - start) / 1_000_000).append(" ms")
                         .toString());
@@ -333,6 +360,9 @@ final class MediaIndex {
         if (mDirty.isEmpty()) {
             return Changes.NONE;
         }
+        // Each closed file's folder is dirty too, so this walk covers them all.
+        HashSet<String> closed = new HashSet<>(mClosed);
+        mClosed.clear();
         ArrayList<String> scopes = new ArrayList<>();
         for (String dir : mDirty) {
             if (scopes.isEmpty() || !dir.startsWith(scopes.get(scopes.size() - 1))) {
@@ -340,21 +370,21 @@ final class MediaIndex {
             }
         }
         mDirty.clear();
-        return refresh(scopes.get(0).isEmpty() ? null : scopes);
+        return refresh(scopes.get(0).isEmpty() ? null : scopes, closed);
     }
 
     /**
      * Walks {@code scopes} (relative folders; null for everything), compares with the rows
-     * there and writes the difference: new and changed files read again, gone ones removed.
-     * The app's own items are kept while their file exists, also where no walk goes (pending
-     * files are hidden).
+     * there and writes the difference: new and changed files (and those {@code closed}) read
+     * again, gone ones removed. The app's own items are kept while their file exists, also
+     * where no walk goes (pending files are hidden).
      */
-    private Changes refresh(List<String> scopes) {
+    private Changes refresh(List<String> scopes, Set<String> closed) {
         long now = System.currentTimeMillis() / 1000;
         HashMap<String, Seen> seen = new HashMap<>();
         ArrayList<String> dirs = new ArrayList<>();
         if (scans()) {
-            java.util.HashSet<Object> visited = new java.util.HashSet<>();
+            HashSet<Object> visited = new HashSet<>();
             for (String scope : scopes != null ? scopes : List.of("")) {
                 walk(scope, seen, dirs, now, visited);
             }
@@ -386,7 +416,8 @@ final class MediaIndex {
                 if (s == null) {
                     gone.append(gone.length() > 1 ? "," : "").append(c.getLong(0));
                     changed |= 1 << c.getInt(5) | (c.getInt(6) != 0 ? DOWNLOADS : 0);
-                } else if (s.size != c.getLong(2) || s.modified != c.getLong(3)) {
+                } else if (s.size != c.getLong(2) || s.modified != c.getLong(3)
+                        || closed.contains(rel)) {
                     probe.add(rel);
                     probeSeen.add(s);
                 }
@@ -434,7 +465,7 @@ final class MediaIndex {
      * {@link #FOLDERS} order, so such a folder is indexed under its first name.
      */
     private void walk(String scope, Map<String, Seen> seen, List<String> dirs, long now,
-            java.util.Set<Object> visited) {
+            Set<Object> visited) {
         Path start = hostFile(scope).toPath();
         if (scope.isEmpty()) {
             for (String name : FOLDERS) {
@@ -689,6 +720,72 @@ final class MediaIndex {
                 mWatches.put(rel, observer);
             }
         }
+        if (mSyncFile == null && !mWatches.isEmpty()) {
+            watchSync();
+        }
+    }
+
+    /** Starts the {@link #sync} barrier: a watch of a folder of the index's own. */
+    private void watchSync() {
+        File dir = new File(mContext.getNoBackupFilesDir(), "droiduin_media_sync");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            Log.w(TAG, "Can't make " + dir + "; queries won't wait for file events");
+            return;
+        }
+        mSyncWatch = new FileObserver(dir, FileObserver.CLOSE_WRITE) {
+            @Override
+            public void onEvent(int event, String path) {
+                synchronized (mSyncLock) {
+                    mWatchThread = Thread.currentThread();
+                    mSyncEvents++;
+                    mSyncLock.notifyAll();
+                }
+            }
+        };
+        mSyncWatch.startWatching();
+        mSyncFile = new File(dir, "sync");
+    }
+
+    /**
+     * Waits until the inotify events queued before this call are handled: touches the sync
+     * file and waits for its event (about 0.1 ms). Not on the watch thread itself (an app's
+     * observer querying), which would wait for itself; not before the first walk, when
+     * nothing is watched. A wait that times out (say the watch failed at inotify's limit)
+     * turns the barrier off, so queries don't keep paying for it.
+     */
+    private void sync() {
+        File file = mSyncFile;
+        if (file == null) {
+            return;
+        }
+        synchronized (mSyncTurn) {
+            synchronized (mSyncLock) {
+                if (Thread.currentThread() == mWatchThread) {
+                    return;
+                }
+                long events = mSyncEvents;
+                try {
+                    new FileOutputStream(file).close();
+                } catch (IOException e) {
+                    return;
+                }
+                long deadline = System.nanoTime() + SYNC_TIMEOUT_MS * 1_000_000;
+                while (mSyncEvents == events) {
+                    long left = deadline - System.nanoTime();
+                    if (left <= 0) {
+                        Log.w(TAG, "File events are late; queries no longer wait for them");
+                        mSyncFile = null;
+                        return;
+                    }
+                    try {
+                        mSyncLock.wait(left / 1_000_000 + 1);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }
+        }
     }
 
     private static boolean inScope(String rel, List<String> scopes) {
@@ -703,9 +800,13 @@ final class MediaIndex {
         return false;
     }
 
-    /** An inotify event in watched folder {@code rel}: walk it again once things settle. */
+    /**
+     * An inotify event in watched folder {@code rel}: walk it again once things settle. A new
+     * file counts when its writer closes it; a new folder at once (it needs a watch).
+     */
     private void changed(String rel, int event, String name) {
-        if ((event & WATCH) == 0) {
+        if ((event & WATCH) == 0
+                || (event & FileObserver.CREATE) != 0 && (event & IN_ISDIR) == 0) {
             return;
         }
         if ((event & (FileObserver.DELETE_SELF | FileObserver.MOVE_SELF)) == 0 && name != null
@@ -719,6 +820,10 @@ final class MediaIndex {
                 mDirty.add(slash < 0 ? "" : rel.substring(0, slash + 1));
             } else {
                 mDirty.add(rel);
+                if ((event & (FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO)) != 0
+                        && (event & IN_ISDIR) == 0 && name != null) {
+                    mClosed.add(rel + name);
+                }
             }
         }
         mHandler.removeCallbacks(mSettled);

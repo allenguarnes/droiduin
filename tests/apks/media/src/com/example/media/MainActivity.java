@@ -104,6 +104,15 @@ public class MainActivity extends Activity {
         log("files " + names(cr, MediaStore.Files.getContentUri("external")));
     }
 
+    /** slow.png's row: its size and whether it is {@code size}. */
+    private static String slowRow(ContentResolver cr, Uri images, int size) {
+        try (Cursor c = cr.query(images, new String[] {"width", "height", "_size"},
+                "_display_name = ?", new String[] {"slow.png"}, null)) {
+            return !c.moveToFirst() ? "-" : c.getInt(0) + "x" + c.getInt(1) + " size="
+                    + (c.getLong(2) == size ? "ok" : c.getLong(2));
+        }
+    }
+
     private static String names(ContentResolver cr, Uri uri) {
         return join(cr.query(uri, new String[] {"_display_name"}, null, null,
                 "_display_name"), 0);
@@ -246,7 +255,13 @@ public class MainActivity extends Activity {
         log("generation " + (MediaStore.getGeneration(this, "external_primary") > generation)
                 + " version=" + !MediaStore.getVersion(this).isEmpty());
 
-        // A file written outside MediaStore shows up (inotify), and observers hear it.
+        // A file written outside MediaStore shows up (inotify), and observers hear it. First
+        // the notifications already posted (the publish's) reach the observer, so only a later
+        // one counts.
+        final Handler observerHandler = new Handler(thread.getLooper());
+        final CountDownLatch drained = new CountDownLatch(1);
+        observerHandler.post(drained::countDown);
+        drained.await(5, TimeUnit.SECONDS);
         latch.set(new CountDownLatch(1));
         File pictures = Environment.getExternalStoragePublicDirectory(
                 Environment.DIRECTORY_PICTURES);
@@ -255,6 +270,26 @@ public class MainActivity extends Activity {
         }
         boolean heard = latch.get().await(5, TimeUnit.SECONDS);
         log("outside heard=" + heard + " listed=" + names(cr, images).contains("outside.png"));
+
+        // A file still being written is listed as it is (here a folder moved in, which is
+        // walked, holds it), and read again when its writer closes it, even at the same size
+        // and time.
+        java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, png);
+        File staging = new File(pictures, ".slow");
+        File slowDir = new File(pictures, "Slow");
+        staging.mkdir();
+        try (java.io.RandomAccessFile out = new java.io.RandomAccessFile(
+                new File(staging, "slow.png"), "rw")) {
+            out.write(new byte[png.size()]);
+            staging.renameTo(slowDir);
+            log("slow open " + slowRow(cr, images, png.size()));
+            out.seek(0);
+            out.write(png.toByteArray());
+        }
+        log("slow closed " + slowRow(cr, images, png.size()));
+        new File(slowDir, "slow.png").delete();
+        slowDir.delete();
 
         // scanFile indexes a new file at once.
         File download = Environment.getExternalStoragePublicDirectory(
