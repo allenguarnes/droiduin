@@ -600,8 +600,8 @@ cat "$prefs" >> "$log"
 
 # ---- 7. the permission dialog ----
 # With "Ask each time", requestPermissions asks for location (Allow, Allow privately, Don't
-# allow; Allow privately at y 537) and then camera (no real source: Allow privately, Don't
-# allow at y 564). The answers reach onRequestPermissionsResult and the prefix's store.
+# allow; Allow privately at y 537) and then camera (the same three answers; its title
+# wraps to two lines, so Don't allow is at y 591). The answers reach onRequestPermissionsResult and the prefix's store.
 perms=$root/permissions.log
 mkdir -p "$root/prefix-ask/data/system"
 printf '%s\n' '[default]' 'new_requests = "ask"' > "$root/prefix-ask/data/system/permissions.toml"
@@ -612,9 +612,9 @@ wait 500
 screenshot $root/permission-location.png
 expect-pixel 60 300 #f2f0f7 6
 click 209 537
-wait-log "^I/Permissions: Asking for camera: private, deny"
+wait-log "^I/Permissions: Asking for camera: allow, private, deny"
 wait 500
-click 209 564
+click 209 591
 wait-log "^D/Popup: permissions 7"
 wait 300
 key Escape

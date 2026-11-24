@@ -4,7 +4,7 @@
 use std::{
     collections::HashMap,
     env,
-    ffi::{CString, c_void},
+    ffi::{CString, OsStr, c_void},
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
@@ -132,10 +132,10 @@ struct Entry {
 }
 
 impl JvmClassInfo {
-    /// Lookups in a VM started on demand with the host JDK and, if given, `classpath` (a
-    /// jar or directory); loads their disk cache. Without a class path, classes outside
-    /// the JDK are assumed to exist.
-    pub fn new(classpath: Option<&Path>) -> Self {
+    /// Lookups in a VM started on demand with the host JDK and, if given, `classpath` (jars
+    /// or directories, `:`-separated); loads their disk cache. Without a class path, classes
+    /// outside the JDK are assumed to exist.
+    pub fn new(classpath: Option<&OsStr>) -> Self {
         let mut info = Self::with_cache(cache_path(classpath), OnceLock::new());
         info.vm_opts = classpath
             .map(|cp| format!("-Djava.class.path={}", cp.display()))
@@ -145,8 +145,8 @@ impl JvmClassInfo {
         info
     }
 
-    /// Lookups in `vm`, a VM of the host JDK whose class path is `classpath` (one jar).
-    pub fn with_vm(vm: &JavaVM, classpath: &Path) -> Self {
+    /// Lookups in `vm`, a VM of the host JDK whose class path is `classpath` (`:`-separated).
+    pub fn with_vm(vm: &JavaVM, classpath: &OsStr) -> Self {
         // SAFETY: the pointer comes from a live VM, which is never destroyed (see `create_vm`).
         let vm = unsafe { JavaVM::from_raw(vm.get_java_vm_pointer()) }.ok();
         let mut info = Self::with_cache(cache_path(Some(classpath)), OnceLock::from(vm));
@@ -373,17 +373,18 @@ impl ClassInfo for JvmClassInfo {
     }
 }
 
-/// The disk cache file for the host JDK and, if any, a class path (jar or directory).
-fn cache_path(classpath: Option<&Path>) -> Option<PathBuf> {
+/// The disk cache file for the host JDK and, if any, a class path (jars or directories,
+/// `:`-separated).
+fn cache_path(classpath: Option<&OsStr>) -> Option<PathBuf> {
     let dir = match env::var_os("XDG_CACHE_HOME").filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
         None => PathBuf::from(env::var_os("HOME")?).join(".cache"),
     };
     let mut id = jdk_id()?;
-    let cp = classpath.map_or(&[][..], |c| c.as_os_str().as_encoded_bytes());
-    if let Some(classpath) = classpath {
+    let cp = classpath.map_or(&[][..], OsStr::as_encoded_bytes);
+    for entry in classpath.map(env::split_paths).into_iter().flatten() {
         id.push(0);
-        content_id(classpath, &mut id).ok()?;
+        content_id(&entry, &mut id).ok()?;
     }
     Some(dir.join(format!(
         "droiduin/classinfo3-{:016x}-{:016x}",

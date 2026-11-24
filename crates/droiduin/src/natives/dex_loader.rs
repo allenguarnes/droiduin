@@ -195,12 +195,13 @@ fn cached_jar(
 }
 
 /// The install-time jar of `apk` when it is an installed package's `base.apk` and the jar is
-/// current and complete.
+/// current and complete (one translated with shared libraries is not: this loader's parents
+/// decide what it sees).
 fn installed_jar(apk: &Path) -> Option<PathBuf> {
     let dir = apk
         .parent()
         .filter(|_| apk.file_name().is_some_and(|n| n == "base.apk"))?;
-    let jar = AppJar::check(apk, dir).ok().filter(|j| j.current)?;
+    let jar = AppJar::check(apk, dir, &[]).ok().filter(|j| j.current)?;
     (!jar.path.with_extension("jar.partial").exists()).then_some(jar.path)
 }
 

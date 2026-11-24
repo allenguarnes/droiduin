@@ -25,7 +25,7 @@ use crate::{Result, USAGE, jvm::JvmClassInfo};
 
 pub fn run(args: &[String]) -> Result<()> {
     let (classpath, args) = match args {
-        [flag, cp, rest @ ..] if flag == "--classpath" => (Some(Path::new(cp)), rest),
+        [flag, cp, rest @ ..] if flag == "--classpath" => (Some(cp.as_ref()), rest),
         _ => (None, args),
     };
     let [input, output] = args else {
@@ -38,8 +38,9 @@ pub fn run(args: &[String]) -> Result<()> {
 }
 
 /// An app's translated `classes.jar` in its app dir, and whether it is current: its stamp
-/// (translator version plus the size and CRC-32 of every `classes*.dex`, read from the zip
-/// directory) matches the APK and its installed splits (`apk_set::app_apks`), whose dex
+/// (translator version, the shared libraries the translation saw (`Manifest::library_jars`),
+/// plus the size and CRC-32 of every `classes*.dex`, read from the zip directory) matches the
+/// APK and its installed splits (`apk_set::app_apks`), whose dex
 /// (feature splits) joins the same jar: splits share one class loader, as non-isolated
 /// splits do on Android (`isolatedSplits` gets no loader of its own).
 /// `classes.jar.partial` marks a translation that used classes it could not see.
@@ -51,10 +52,14 @@ pub(crate) struct AppJar {
 }
 
 impl AppJar {
-    pub fn check(apk: &Path, app_dir: &Path) -> Result<AppJar> {
+    pub fn check(apk: &Path, app_dir: &Path, libraries: &[PathBuf]) -> Result<AppJar> {
         let path = app_dir.join("classes.jar");
         let apks = crate::apk_set::app_apks(apk)?;
         let mut stamp = stamp(apk)?;
+        for jar in libraries {
+            let name = jar.file_name().unwrap_or_default();
+            let _ = writeln!(stamp, "library={}", name.display());
+        }
         for split in &apks[1..] {
             let _ = writeln!(
                 stamp,

@@ -1,12 +1,17 @@
 //! What the launcher and the installer need from an APK's binary `AndroidManifest.xml`:
 //! the package, split name, version, launcher activity, theme, label, icons and app category, the
 //! desktop handlers its VIEW intent filters ask for, its static shortcuts resource, the
-//! permissions it requests and the packages its `<queries>` name.
+//! permissions it requests, the packages its `<queries>` name, and the shared libraries it
+//! uses (see [`Manifest::library_jars`]).
 //!
 //! Attribute ids are from AOSP `frameworks/base/core/res/res/values/public.xml`; an
 //! attribute is found by id first, then by name in the android namespace.
 
-use std::{fs::File, io::Read, path::Path};
+use std::{
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 use apk::{Event, Typed, XmlParser};
 use zip::ZipArchive;
@@ -27,6 +32,9 @@ const ATTR_SCHEME: u32 = 0x0101_0027;
 const ATTR_TARGET_ACTIVITY: u32 = 0x0101_0202;
 const ATTR_VERSION_CODE: u32 = 0x0101_021b;
 const ATTR_VERSION_NAME: u32 = 0x0101_021c;
+const ATTR_MIN_SDK_VERSION: u32 = 0x0101_020c;
+const ATTR_TARGET_SDK_VERSION: u32 = 0x0101_0270;
+const ATTR_REQUIRED: u32 = 0x0101_028e;
 const ATTR_ROUND_ICON: u32 = 0x0101_052c;
 const ATTR_APP_CATEGORY: u32 = 0x0101_0545;
 const ACTION_MAIN: &str = "android.intent.action.MAIN";
@@ -37,6 +45,9 @@ const META_SHORTCUTS: &str = "android.app.shortcuts";
 /// Web links stay with the user's browser: browser-like apps claim them, and an Android app
 /// should not compete for them.
 const WEB_SCHEMES: [&str; 2] = ["http", "https"];
+/// The shared library Android kept on the boot class path for apps targeting API < 28.
+const APACHE_HTTP: &str = "org.apache.http.legacy";
+const APACHE_HTTP_BOOT_BEFORE_SDK: i64 = 28;
 
 /// Class names are fully qualified.
 #[derive(Debug, PartialEq)]
@@ -80,6 +91,10 @@ pub struct Manifest {
     /// manifest order without repeats (`:name` qualified with the package): the app's
     /// processes besides the main one.
     pub processes: Vec<String>,
+    /// `<uses-sdk android:targetSdkVersion>`, else `minSdkVersion`, else 1 (as Android reads it).
+    pub target_sdk: i64,
+    /// `<application><uses-library>`: each name and its `android:required` (default true).
+    pub libraries: Vec<(String, bool)>,
 }
 
 /// The `<activity>` or `<activity-alias>` being read.
@@ -168,6 +183,8 @@ impl Manifest {
         let mut permissions = Vec::new();
         let mut queries = Vec::new();
         let mut processes: Vec<String> = Vec::new();
+        let (mut min_sdk, mut target_sdk) = (None, None);
+        let mut libraries = Vec::new();
         let mut in_queries = false;
         loop {
             match p.next()? {
@@ -196,6 +213,16 @@ impl Manifest {
                             "uses-permission" | "uses-permission-sdk-23" | "uses-permission-sdk-m",
                         ) => {
                             permissions.extend(string_attr(&p, ATTR_NAME, "name")?);
+                        }
+                        (2, "uses-sdk") => {
+                            min_sdk = int_attr(&p, ATTR_MIN_SDK_VERSION, "minSdkVersion")?;
+                            target_sdk = int_attr(&p, ATTR_TARGET_SDK_VERSION, "targetSdkVersion")?;
+                        }
+                        (3, "uses-library") => {
+                            if let Some(name) = string_attr(&p, ATTR_NAME, "name")? {
+                                let required = bool_attr(&p, ATTR_REQUIRED, "required")?;
+                                libraries.push((name, required.unwrap_or(true)));
+                            }
                         }
                         (2, "queries") => in_queries = true,
                         (3, "package") if in_queries => {
@@ -323,8 +350,38 @@ impl Manifest {
             permissions,
             queries,
             processes,
+            target_sdk: target_sdk.or(min_sdk).unwrap_or(1),
+            libraries,
             package,
         })
+    }
+
+    /// The jars of the shared libraries the app gets on its class path, in `framework`: each
+    /// library is `<name>.jar` beside framework.jar. Those its `<uses-library>` name, and
+    /// org.apache.http.legacy for an app targeting API < 28 (Android had it on the boot class
+    /// path then). An optional library we lack is left out; a required one fails, as Android's
+    /// INSTALL_FAILED_MISSING_SHARED_LIBRARY.
+    pub fn library_jars(&self, framework: &Path) -> Result<Vec<PathBuf>> {
+        let implicit =
+            (self.target_sdk < APACHE_HTTP_BOOT_BEFORE_SDK).then_some((APACHE_HTTP, false));
+        let names = self.libraries.iter().map(|(n, r)| (n.as_str(), *r));
+        let mut jars: Vec<PathBuf> = Vec::new();
+        for (name, required) in names.chain(implicit) {
+            // A package-like name only, so it never reaches outside `framework`.
+            let jar = framework.join(format!("{name}.jar"));
+            let shipped = is_valid_package(name) && name != "framework" && jar.is_file();
+            if shipped && !jars.contains(&jar) {
+                jars.push(jar);
+            } else if !shipped && required {
+                return Err(format!(
+                    "{}: INSTALL_FAILED_MISSING_SHARED_LIBRARY: it requires the shared library \
+                     {name}, which is not available",
+                    self.package
+                )
+                .into());
+            }
+        }
+        Ok(jars)
     }
 }
 

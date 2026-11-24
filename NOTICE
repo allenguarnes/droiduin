@@ -14,6 +14,12 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/os/Handler.java                     frameworks/base core/java/android/os/Handler.java
   framework/src/android/os/Message.java                     frameworks/base core/java/android/os/Message.java
   framework/src/android/os/ConditionVariable.java           frameworks/base core/java/android/os/ConditionVariable.java
+  framework/apache-http/src/**                              external/apache-http src/** and android/src/** (org.apache.http.legacy library; each file names its origin)
+  framework/src/org/apache/http/**                          frameworks/base core/java/org/apache/http/**
+  framework/src/android/hardware/camera2/CameraCharacteristics.java  frameworks/base core/java/android/hardware/camera2/CameraCharacteristics.java (keys)
+  framework/src/android/hardware/camera2/CaptureRequest.java  frameworks/base core/java/android/hardware/camera2/CaptureRequest.java (keys)
+  framework/src/android/hardware/camera2/CaptureResult.java   frameworks/base core/java/android/hardware/camera2/CaptureResult.java (keys)
+  framework/src/android/hardware/Camera.java                frameworks/base core/java/android/hardware/Camera.java (Size, Area, Parameters)
   framework/src/android/os/MessageQueue.java                frameworks/base core/java/android/os/LegacyMessageQueue/MessageQueue.java
   framework/src/android/util/SuperNotCalledException.java   frameworks/base core/java/android/util/SuperNotCalledException.java
   framework/src/android/util/TypedValue.java                frameworks/base core/java/android/util/TypedValue.java

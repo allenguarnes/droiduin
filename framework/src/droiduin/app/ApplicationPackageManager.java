@@ -803,7 +803,18 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     @Override
     /** None: the framework provides no optional {@code <uses-library>} libraries. */
     public String[] getSystemSharedLibraryNames() {
-        return new String[0];
+        // Each optional shared library is <name>.jar beside framework.jar (framework/build.sh).
+        String res = System.getProperty("droiduin.framework_res");
+        String[] jars = res == null ? null : new java.io.File(res).getParentFile()
+                .list((dir, name) -> name.endsWith(".jar") && !name.equals("framework.jar"));
+        if (jars == null) {
+            return new String[0];
+        }
+        for (int i = 0; i < jars.length; i++) {
+            jars[i] = jars[i].substring(0, jars[i].length() - ".jar".length());
+        }
+        java.util.Arrays.sort(jars);
+        return jars;
     }
 
     @Override

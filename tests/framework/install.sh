@@ -135,6 +135,7 @@ calc=tests/apks/calc/build/calc.apk
 mkdir "$work/fw"
 cp "$fw/framework.jar" "$work/fw/"
 ln -s "$PWD/$fw/framework-res.apk" "$work/fw/framework-res.apk"
+ln -s "$PWD/$fw/org.apache.http.legacy.jar" "$work/fw/org.apache.http.legacy.jar"
 [ ! -d "$fw/fonts" ] || ln -s "$PWD/$fw/fonts" "$work/fw/fonts"
 fw=$work/fw
 
@@ -428,6 +429,8 @@ for i in 1 2; do
     [ -x "$DROIDUIN_ROOT/bin/droiduin-hub" ] || fail "setup $i: hub not executable"
     cmp -s "$fw/framework.jar" "$sfw/framework.jar" || fail "setup $i: framework.jar"
     cmp -s "$fw/framework-res.apk" "$sfw/framework-res.apk" || fail "setup $i: framework-res.apk"
+    cmp -s "$fw/org.apache.http.legacy.jar" "$sfw/org.apache.http.legacy.jar" ||
+        fail "setup $i: org.apache.http.legacy.jar"
     if [ -d "$fw/fonts" ]; then
         diff -r "$fw/fonts" "$sfw/fonts" > /dev/null || fail "setup $i: fonts"
     fi

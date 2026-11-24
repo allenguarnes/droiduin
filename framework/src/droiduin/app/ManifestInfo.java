@@ -103,6 +103,10 @@ public final class ManifestInfo {
         info.nativeLibraryDir = new File(dataDir, "lib").getPath();
         // Installs extract the host ABI's libraries only.
         info.primaryCpuAbi = android.os.Build.SUPPORTED_ABIS[0];
+        // The launcher sets droiduin.native_lib_dir to this process's own app's.
+        if (info.nativeLibraryDir.equals(System.getProperty("droiduin.native_lib_dir"))) {
+            info.sharedLibraryFiles = sharedLibraryFiles();
+        }
         info.enabled = true;
         info.uid = 10000; // ponytail: one app per process, no per-app uids yet
         info.flags = ApplicationInfo.FLAG_HAS_CODE | ApplicationInfo.FLAG_ALLOW_BACKUP
@@ -128,6 +132,16 @@ public final class ManifestInfo {
             info.targetSdkVersion = info.minSdkVersion;
         }
         return info;
+    }
+
+    /**
+     * The jars of the shared libraries the running app uses: the launcher puts them on the class
+     * path after framework.jar (droiduin run, {@code class_path}). {@code null} for none, as
+     * Android. Another package's are not known (left {@code null}).
+     */
+    private static String[] sharedLibraryFiles() {
+        String[] path = System.getProperty("java.class.path", "").split(File.pathSeparator);
+        return path.length > 1 ? java.util.Arrays.copyOfRange(path, 1, path.length) : null;
     }
 
     /**
