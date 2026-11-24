@@ -696,11 +696,25 @@ public final class Bitmap implements android.os.Parcelable {
     public void eraseColor(long p0) {
         throw new droiduin.NotImplemented("android.graphics.Bitmap#eraseColor(long)");
     }
+    /** An ALPHA_8 copy of this bitmap's alpha channel. */
     public android.graphics.Bitmap extractAlpha() {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#extractAlpha()");
+        return extractAlpha(null, null);
     }
+    // ponytail: the paint's mask filter (AOSP blurs the alpha and grows the bitmap, reporting
+    // the shift in offsetXY) is ignored: the alpha comes back unblurred at offset 0,0.
     public android.graphics.Bitmap extractAlpha(android.graphics.Paint p0, int[] p1) {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#extractAlpha(android.graphics.Paint,int[])");
+        int w = getWidth();
+        int h = getHeight();
+        int[] px = new int[w * h];
+        getPixels(px, 0, w, 0, 0, w, h);
+        Bitmap out = createBitmap(w, h, Config.ALPHA_8);
+        out.setPixels(px, 0, w, 0, 0, w, h);
+        out.setDensity(getDensity());
+        if (p1 != null) {
+            p1[0] = 0;
+            p1[1] = 0;
+        }
+        return out;
     }
     public android.graphics.Color getColor(int p0, int p1) {
         throw new droiduin.NotImplemented("android.graphics.Bitmap#getColor(int,int)");

@@ -136,6 +136,9 @@ public class MainActivity extends Activity {
         getWindow().addOnFrameMetricsAvailableListener(metrics, new android.os.Handler());
         getWindow().removeOnFrameMetricsAvailableListener(metrics);
         Log.d(TAG, "ems max=" + shadow.getMaxEms() + " min=" + shadow.getMinEms());
+        // A ViewGroup's own addView does not call an app's invalidate() override (Telegram's
+        // UndoView overrides it with fields set after its constructor's addView).
+        Log.d(TAG, "addView guarded=" + new Guarded(this).ready);
         sendBroadcast(new android.content.Intent("com.example.system.NOBODY"), null,
                 android.app.BroadcastOptions.makeBasic().toBundle());
         handlerThread();
@@ -2296,5 +2299,24 @@ public class MainActivity extends Activity {
         String web = android.webkit.WebSettings.getDefaultUserAgent(this);
         Log.d(TAG, "build agent=" + System.getProperty("http.agent")
                 + " web=" + web.substring(web.indexOf('(') + 1, web.indexOf(')')));
+    }
+
+    /** invalidate() needs a field assigned after addView in the constructor. */
+    static final class Guarded extends android.widget.FrameLayout {
+        final Object field;
+        boolean ready;
+
+        Guarded(android.content.Context c) {
+            super(c);
+            addView(new android.view.View(c));
+            field = new Object();
+            ready = true;
+        }
+
+        @Override
+        public void invalidate() {
+            field.hashCode();
+            super.invalidate();
+        }
     }
 }

@@ -86,6 +86,7 @@ want='D/System: process com.example.system com.example.system pid=true tid=true 
 D/System: transition running=false
 D/System: small shadow=2.0,1.0,3.0,ff112233 single=true hint=true cells=0 sms=false playback=0 localeMin=false bounds=true replace=^2 and y ^1 broadcastOptions=ns:k
 D/System: ems max=-1 min=-1
+D/System: addView guarded=true
 D/System: handlerThread before=true prepared=true own=true ran=Worker tid=true quit=true alive=false after=true
 D/System: override wrapper=true base=false created=true again=IllegalState
 D/System: transitions feature=true return=Fade reenter=Slide auto=3 sequential

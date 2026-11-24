@@ -162,6 +162,9 @@ public class MainActivity extends Activity {
         bm.getPixels(px, 0, 4, 0, 0, 4, 4);
         Log.d(TAG, "bitmap pixel00=" + hex(bm.getPixel(0, 0)) + " pixel33=" + hex(px[15])
                 + " pixel12=" + hex(px[6]) + " bytes=" + bm.getByteCount());
+        Bitmap alpha = bm.extractAlpha();
+        Log.d(TAG, "extractAlpha " + alpha.getConfig() + " " + hex(alpha.getPixel(3, 3)) + ","
+                + hex(alpha.getPixel(0, 0)));
         c.drawBitmap(bm, null, new Rect(290, 0, 330, 40), null);
 
         // A bitmap canvas drawn as a source with its draws still pending: the replay flushes

@@ -238,7 +238,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         // therefore, we call requestLayout() on ourselves before, so that the child's request
         // will be blocked at our level.
         requestLayout();
-        invalidate();
+        invalidateInternal();
         addViewInner(child, index, params, false);
     }
 
@@ -392,7 +392,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     public void removeView(android.view.View view) {
         if (removeViewInternal(view)) {
             requestLayout();
-            invalidate();
+            invalidateInternal();
         }
     }
 
@@ -407,13 +407,13 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     public void removeViewAt(int index) {
         removeViewInternal(index, getChildAt(index));
         requestLayout();
-        invalidate();
+        invalidateInternal();
     }
 
     public void removeViews(int start, int count) {
         removeViewsInternal(start, count);
         requestLayout();
-        invalidate();
+        invalidateInternal();
     }
 
     private boolean removeViewInternal(View view) {
@@ -484,7 +484,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     public void removeAllViews() {
         removeAllViewsInLayout();
         requestLayout();
-        invalidate();
+        invalidateInternal();
     }
 
     public void removeAllViewsInLayout() {
@@ -867,7 +867,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
             final Animation animation = mLayoutAnimationController.getAnimation();
             post(() -> listener.onAnimationEnd(animation));
         }
-        invalidate();
+        invalidateInternal();
     }
 
     /** The transformation every child's view animation step writes into (AOSP). */
@@ -890,7 +890,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
                 view.dispatchDetachedFromWindow();
             }
             view.clearAnimation();
-            invalidate();
+            invalidateInternal();
         }
         if (animation != null && !animation.getFillAfter()) {
             view.clearAnimation();
@@ -899,7 +899,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
             view.onAnimationEnd();
             view.mPrivateFlags &= ~PFLAG_ANIMATION_STARTED;
             // Draw one more frame after the animation is done.
-            invalidate();
+            invalidateInternal();
         }
     }
 
@@ -988,7 +988,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
 
     public void setClipChildren(boolean clipChildren) {
         setGroupFlag(FLAG_CLIP_CHILDREN, clipChildren);
-        invalidate();
+        invalidateInternal();
     }
 
     public boolean getClipToPadding() {
@@ -997,7 +997,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
 
     public void setClipToPadding(boolean clipToPadding) {
         setGroupFlag(FLAG_CLIP_TO_PADDING, clipToPadding);
-        invalidate();
+        invalidateInternal();
     }
 
     private void setGroupFlag(int flag, boolean value) {
@@ -2205,16 +2205,16 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     // ViewParent members with no Droiduin behavior yet
 
     @Deprecated public final void invalidateChild(android.view.View child, android.graphics.Rect dirty) {
-        invalidate();
+        invalidateInternal();
     }
 
     @Deprecated public android.view.ViewParent invalidateChildInParent(int[] location, android.graphics.Rect dirty) {
-        invalidate();
+        invalidateInternal();
         return null;
     }
 
     public void onDescendantInvalidated(android.view.View child, android.view.View target) {
-        invalidate();
+        invalidateInternal();
     }
 
     public void recomputeViewAttributes(android.view.View child) {

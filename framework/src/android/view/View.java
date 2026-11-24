@@ -1738,10 +1738,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     /**
-     * Not virtual: the dirty-rect overloads land here, as on Android, so an app's
-     * {@code invalidate()} override that invalidates a drawable does not recurse.
+     * Not virtual (AOSP's hidden {@code invalidate(true)}): the dirty-rect overloads and
+     * ViewGroup's own structural changes land here, as on Android, so an app's
+     * {@code invalidate()} override is not called from them (it may run before the app's
+     * constructor finished, or invalidate a drawable and recurse).
      */
-    private void invalidateInternal() {
+    final void invalidateInternal() {
         if (mAttachInfo != null && (isShownForDraw() || (mPrivateFlags & PFLAG_DRAWN) != 0)) {
             mPrivateFlags |= PFLAG_INVALIDATED;
             mAttachInfo.root.invalidate();
