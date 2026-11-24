@@ -110,7 +110,7 @@ D/System: call mode=0,3 heard=3 speaker=false,true sco=false,false comm=2,[2],tr
 D/System: pixelcopy immutable=IllegalArgumentException unlaid=3,true
 D/System: telephony type=0 sim=1 operator=[] line1=null voice=false sms=false country=true sub=true same=true subs=0,0 defaults=-1,-1,-1,-1 from=true dialer=null inCall=false
 D/System: telephony2 deviceId=SecurityException imei=SecurityException subscriber=SecurityException carrier=-1,null signal=null service=null cells=0 activity=0 emergency=false privileges=false sms=Sms is not supported smsSub=-1 number=SecurityException
-D/System: phoneNumbers strip=65025300001 normalize=+165025356937 us=650-253-0000 jp=03-1234-5678 de=030 1234567 e164=+16502530000,null compare=true,false nonSeparator=false,true network=+1650 emergency=false
+D/System: phoneNumbers watcher=650-253-0000 strip=65025300001 normalize=+165025356937 us=650-253-0000 jp=03-1234-5678 de=030 1234567 e164=+16502530000,null compare=true,false nonSeparator=false,true network=+1650 emergency=false
 D/System: mediaStore thumbs=null,null mini=0 micro=96x96 bitmap=FileNotFoundException open=FileNotFoundException other=IllegalArgumentException
 D/System: pathMotion length=141 mid=60,60 end=110,10
 D/System: services2 admin same=true active=false admins=null camera=false encryption=5 owner=false,false quality=0 task L ff112233 ff445566 80000001 2 icon=null old=O translucent=A TaskDescription`s primary color should be opaque editorAction=3 title=System

@@ -1663,7 +1663,12 @@ public class MainActivity extends Activity {
                 + " sms=" + sms + " smsSub=" + android.telephony.SmsManager.getDefault()
                         .getSubscriptionId()
                 + " number=" + number);
-        Log.d(TAG, "phoneNumbers strip=" + android.telephony.PhoneNumberUtils.stripSeparators(
+        android.text.SpannableStringBuilder typed = new android.text.SpannableStringBuilder();
+        android.telephony.PhoneNumberFormattingTextWatcher watcher =
+                new android.telephony.PhoneNumberFormattingTextWatcher("US");
+        typed.setSpan(watcher, 0, 0, android.text.Spanned.SPAN_INCLUSIVE_INCLUSIVE);
+        typed.append("6502530000");
+        Log.d(TAG, "phoneNumbers watcher=" + typed + " strip=" + android.telephony.PhoneNumberUtils.stripSeparators(
                 "(650) 253-0000 x1") + " normalize="
                 + android.telephony.PhoneNumberUtils.normalizeNumber("+1 (650) 25-FLOWER")
                 + " us=" + android.telephony.PhoneNumberUtils.formatNumber("6502530000", "US")

@@ -1991,7 +1991,7 @@ public class PhoneNumberUtils {
         }
     }
 
-    private static int getFormatTypeFromCountryCode (String country) {
+    static int getFormatTypeFromCountryCode (String country) {
         // Check for the NANP countries
         int length = NANP_COUNTRIES.length;
         for (int i = 0; i < length; i++) {
