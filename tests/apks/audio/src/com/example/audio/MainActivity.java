@@ -569,7 +569,20 @@ public class MainActivity extends Activity {
 
         // Blocking reads of 0.5 s take 0.5 s and give zeros.
         short[] pcm = new short[rate / 2];
+        final java.util.List<android.media.AudioRecordingConfiguration>[] seen =
+                new java.util.List[1];
+        rec.registerAudioRecordingCallback(Runnable::run,
+                new AudioManager.AudioRecordingCallback() {
+                    @Override
+                    public void onRecordingConfigChanged(
+                            java.util.List<android.media.AudioRecordingConfiguration> c) {
+                        seen[0] = c;
+                    }
+                });
         rec.startRecording();
+        java.util.List<android.media.AudioRecordingConfiguration> active =
+                am.getActiveRecordingConfigurations();
+        android.media.AudioRecordingConfiguration own = rec.getActiveRecordingConfiguration();
         long t0 = SystemClock.elapsedRealtime();
         int n = rec.read(pcm, 0, pcm.length);
         long ms = SystemClock.elapsedRealtime() - t0;
@@ -585,6 +598,12 @@ public class MainActivity extends Activity {
                 + rec.read(pcm, 0, 4, 7));
         Log.d("AudioPerf", "record 0.5 s blocking read " + ms + " ms");
         rec.stop();
+        Log.d(TAG, "record configs active=" + active.size() + " source="
+                + active.get(0).getClientAudioSource() + " silenced="
+                + active.get(0).isClientSilenced() + " own=" + active.get(0).equals(own)
+                + " rate=" + own.getClientFormat().getSampleRate() + " callback=" + seen[0].size()
+                + " afterStop=" + am.getActiveRecordingConfigurations().size() + ","
+                + rec.getActiveRecordingConfiguration());
         Log.d(TAG, "record stopped recState=" + rec.getRecordingState() + " read="
                 + rec.read(pcm, 0, pcm.length) + " timestamp="
                 + rec.getTimestamp(ts, android.media.AudioTimestamp.TIMEBASE_MONOTONIC));

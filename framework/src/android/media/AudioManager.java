@@ -131,6 +131,8 @@ public class AudioManager {
     private static final int[] MAX_VOLUME = {5, 7, 7, 15, 7, 7, 15, 7, 15, 15, 15, 15};
     private static final int[] VOLUME = {4, 7, 5, 5, 6, 5, 7, 7, 5, 5, 5, 5};
     private static final int[] DEFAULT_VOLUME = VOLUME.clone();
+    /** Per-stream mute (ADJUST_MUTE), kept apart from the index as AOSP does; under VOLUME. */
+    private static final boolean[] MUTED = new boolean[VOLUME.length];
     /** Attenuation at index 1, in dB; index 0 mutes. */
     private static final float MIN_DB = -30f;
     private static final AudioManager INSTANCE = new AudioManager();
@@ -138,6 +140,10 @@ public class AudioManager {
     private static final int FRAMES_PER_BUFFER = NativeAudio.OUTPUT_RATE / 200;
     private final Object mLock = new Object();
     private int mMode = MODE_NORMAL;
+    private int mRingerMode = RINGER_MODE_NORMAL;
+    private int mCapturePolicy = AudioAttributes.ALLOW_CAPTURE_BY_ALL;
+    private final java.util.Map<AudioRecordingCallback, android.os.Handler> mRecordingCallbacks =
+            new java.util.LinkedHashMap<>();
     private boolean mSpeakerphone;
     private boolean mMicrophoneMute;
     private final java.util.Map<OnModeChangedListener, java.util.concurrent.Executor>
@@ -199,18 +205,24 @@ public class AudioManager {
         }
     }
     public void addOnPreferredMixerAttributesChangedListener(java.util.concurrent.Executor p0, android.media.AudioManager.OnPreferredMixerAttributesChangedListener p1) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#addOnPreferredMixerAttributesChangedListener(java.util.concurrent.Executor,android.media.AudioManager.OnPreferredMixerAttributesChangedListener)");
+        // No mixer attributes can be preferred, so they never change.
     }
     public void adjustStreamVolume(int p0, int p1, int p2) {
         if (p1 == ADJUST_RAISE || p1 == ADJUST_LOWER) {
             setStreamVolume(p0, getStreamVolume(p0) + p1, p2);
+        } else if (p1 == ADJUST_MUTE || p1 == ADJUST_UNMUTE || p1 == ADJUST_TOGGLE_MUTE) {
+            int s = stream(p0);
+            synchronized (VOLUME) {
+                MUTED[s] = p1 == ADJUST_TOGGLE_MUTE ? !MUTED[s] : p1 == ADJUST_MUTE;
+                NativeAudio.nSetStreamGain(s, MUTED[s] ? 0f : gain(s, VOLUME[s]));
+            }
         }
     }
     public void adjustSuggestedStreamVolume(int p0, int p1, int p2) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#adjustSuggestedStreamVolume(int,int,int)");
+        adjustStreamVolume(p1 == USE_DEFAULT_STREAM_TYPE ? STREAM_MUSIC : p1, p0, p2);
     }
     public void adjustVolume(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#adjustVolume(int,int)");
+        adjustSuggestedStreamVolume(p0, USE_DEFAULT_STREAM_TYPE, p1);
     }
     public void adjustVolumeGroupVolume(int p0, int p1, int p2) {
         throw new droiduin.NotImplemented("android.media.AudioManager#adjustVolumeGroupVolume(int,int,int)");
@@ -219,10 +231,17 @@ public class AudioManager {
         // The speaker stays the communication device: it is the only one.
     }
     public boolean clearPreferredMixerAttributes(android.media.AudioAttributes p0, android.media.AudioDeviceInfo p1) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#clearPreferredMixerAttributes(android.media.AudioAttributes,android.media.AudioDeviceInfo)");
+        return false;
     }
     public void dispatchMediaKeyEvent(android.view.KeyEvent p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#dispatchMediaKeyEvent(android.view.KeyEvent)");
+        if (p0 == null) {
+            throw new NullPointerException("keyEvent");
+        }
+        // To the active media session, as AOSP's session service routes it.
+        android.media.session.MediaSession session = droiduin.media.Mpris.current();
+        if (session != null) {
+            session.getController().dispatchMediaButtonEvent(p0);
+        }
     }
     public int generateAudioSessionId() {
         return NativeAudio.newSessionId();
@@ -232,17 +251,32 @@ public class AudioManager {
         return java.util.Collections.emptyList();
     }
     public java.util.List<android.media.AudioRecordingConfiguration> getActiveRecordingConfigurations() {
-        // Other apps' recordings are not visible; this process's own are not reported either.
-        return new java.util.ArrayList<>();
+        // This process's own recordings; other apps' are not visible.
+        return AudioRecord.activeConfigurations();
+    }
+
+    /** Tells the recording callbacks the configurations changed to {@code configs}. */
+    void recordingChanged(java.util.List<AudioRecordingConfiguration> configs) {
+        java.util.Map<AudioRecordingCallback, android.os.Handler> callbacks;
+        synchronized (mRecordingCallbacks) {
+            callbacks = new java.util.LinkedHashMap<>(mRecordingCallbacks);
+        }
+        callbacks.forEach((cb, handler) -> {
+            android.os.Handler h = handler != null ? handler
+                    : new android.os.Handler(android.os.Looper.getMainLooper());
+            h.post(() -> cb.onRecordingConfigChanged(configs));
+        });
     }
     public int getAllowedCapturePolicy() {
-        throw new droiduin.NotImplemented("android.media.AudioManager#getAllowedCapturePolicy()");
+        synchronized (mLock) {
+            return mCapturePolicy;
+        }
     }
     public java.util.List<android.media.AudioDeviceInfo> getAudioDevicesForAttributes(android.media.AudioAttributes p0) {
         return new java.util.ArrayList<>();
     }
     public int getAudioHwSyncForSession(int p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#getAudioHwSyncForSession(int)");
+        throw new UnsupportedOperationException("HW A/V synchronization is not supported.");
     }
     public java.util.List<android.media.AudioDeviceInfo> getAvailableCommunicationDevices() {
         return new java.util.ArrayList<>(java.util.List.of(AudioDeviceInfo.BUILTIN_SPEAKER));
@@ -260,10 +294,11 @@ public class AudioManager {
         return new java.util.ArrayList<>();
     }
     public int getEncodedSurroundMode() {
-        throw new droiduin.NotImplemented("android.media.AudioManager#getEncodedSurroundMode()");
+        return ENCODED_SURROUND_OUTPUT_AUTO;
     }
     public java.util.List<android.media.MicrophoneInfo> getMicrophones() throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.media.AudioManager#getMicrophones()");
+        // No microphone characteristics are published (as a HAL without them).
+        return new java.util.ArrayList<>();
     }
     public int getMode() {
         synchronized (mLock) {
@@ -277,7 +312,7 @@ public class AudioManager {
         return PLAYBACK_OFFLOAD_NOT_SUPPORTED;
     }
     public android.media.AudioMixerAttributes getPreferredMixerAttributes(android.media.AudioAttributes p0, android.media.AudioDeviceInfo p1) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#getPreferredMixerAttributes(android.media.AudioAttributes,android.media.AudioDeviceInfo)");
+        return null;
     }
     public String getProperty(String p0) {
         if (PROPERTY_OUTPUT_SAMPLE_RATE.equals(p0)) {
@@ -294,10 +329,12 @@ public class AudioManager {
         return null;
     }
     public int getRingerMode() {
-        return RINGER_MODE_NORMAL;
+        synchronized (mLock) {
+            return mRingerMode;
+        }
     }
     @Deprecated public int getRouting(int p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#getRouting(int)");
+        return -1;
     }
     private static final Spatializer SPATIALIZER = new Spatializer();
 
@@ -316,16 +353,29 @@ public class AudioManager {
         }
     }
     public float getStreamVolumeDb(int p0, int p1, int p2) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#getStreamVolumeDb(int,int,int)");
+        int s = stream(p0);
+        if (p1 < getStreamMinVolume(p0) || p1 > getStreamMaxVolume(p0)) {
+            throw new IllegalArgumentException("Invalid stream volume index " + p1);
+        }
+        float g = gain(s, p1);
+        return g <= 0 ? Float.NEGATIVE_INFINITY : (float) (20 * Math.log10(g));
     }
     public java.util.Set<java.lang.Integer> getSupportedDeviceTypes(int p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#getSupportedDeviceTypes(int)");
+        if (p0 != GET_DEVICES_INPUTS && p0 != GET_DEVICES_OUTPUTS) {
+            throw new IllegalArgumentException("AudioManager.getSupportedDeviceTypes was called with an invalid direction " + p0);
+        }
+        java.util.Set<Integer> types = new java.util.HashSet<>();
+        for (AudioDeviceInfo d : devices(p0)) {
+            types.add(d.getType());
+        }
+        return types;
     }
     public java.util.List<android.media.AudioMixerAttributes> getSupportedMixerAttributes(android.media.AudioDeviceInfo p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#getSupportedMixerAttributes(android.media.AudioDeviceInfo)");
+        return new java.util.ArrayList<>();
     }
     @Deprecated public int getVibrateSetting(int p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#getVibrateSetting(int)");
+        // No vibrator: AOSP's AudioService answers VIBRATE_SETTING_OFF.
+        return VIBRATE_SETTING_OFF;
     }
     public int getVolumeGroupIdForAttributes(android.media.AudioAttributes p0) {
         throw new droiduin.NotImplemented("android.media.AudioManager#getVolumeGroupIdForAttributes(android.media.AudioAttributes)");
@@ -343,7 +393,7 @@ public class AudioManager {
         return false;
     }
     public static boolean isHapticPlaybackSupported() {
-        throw new droiduin.NotImplemented("android.media.AudioManager#isHapticPlaybackSupported()");
+        return false;
     }
     public boolean isMicrophoneMute() {
         synchronized (mLock) {
@@ -357,7 +407,7 @@ public class AudioManager {
         return false;
     }
     public boolean isRampingRingerEnabled() {
-        throw new droiduin.NotImplemented("android.media.AudioManager#isRampingRingerEnabled()");
+        return false;
     }
     @Deprecated public boolean isSpeakerphoneOn() {
         synchronized (mLock) {
@@ -365,10 +415,13 @@ public class AudioManager {
         }
     }
     public boolean isStreamMute(int p0) {
-        return getStreamVolume(p0) == 0;
+        int s = stream(p0);
+        synchronized (VOLUME) {
+            return MUTED[s] || VOLUME[s] == 0;
+        }
     }
     public boolean isSurroundFormatEnabled(int p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#isSurroundFormatEnabled(int)");
+        return false;
     }
     public boolean isVolumeFixed() {
         return false;
@@ -380,7 +433,7 @@ public class AudioManager {
         return false;
     }
     public void loadSoundEffects() {
-        throw new droiduin.NotImplemented("android.media.AudioManager#loadSoundEffects()");
+        // Sound effects are not played (see playSoundEffect).
     }
     public void playSoundEffect(int p0) {
         // Sound effects are off, as with touch sounds disabled.
@@ -404,7 +457,12 @@ public class AudioManager {
         java.util.Objects.requireNonNull(p0, "illegal null AudioPlaybackCallback argument");
     }
     public void registerAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback p0, android.os.Handler p1) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#registerAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback,android.os.Handler)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("Illegal null AudioRecordingCallback argument");
+        }
+        synchronized (mRecordingCallbacks) {
+            mRecordingCallbacks.put(p0, p1);
+        }
     }
     /**
      * No-op: desktop media keys reach the app's active MediaSession over MPRIS
@@ -415,10 +473,13 @@ public class AudioManager {
     @Deprecated public void registerMediaButtonEventReceiver(android.app.PendingIntent p0) {
     }
     @Deprecated public void registerRemoteControlClient(android.media.RemoteControlClient p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#registerRemoteControlClient(android.media.RemoteControlClient)");
+        if (p0 != null) {
+            p0.registerWithSession();
+        }
     }
     @Deprecated public boolean registerRemoteController(android.media.RemoteController p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#registerRemoteController(android.media.RemoteController)");
+        // RemoteController can't be constructed (no notification listener access).
+        return p0 != null;
     }
     public void removeOnCommunicationDeviceChangedListener(android.media.AudioManager.OnCommunicationDeviceChangedListener p0) {
         java.util.Objects.requireNonNull(p0, "listener must not be null");
@@ -437,7 +498,6 @@ public class AudioManager {
         }
     }
     public void removeOnPreferredMixerAttributesChangedListener(android.media.AudioManager.OnPreferredMixerAttributesChangedListener p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#removeOnPreferredMixerAttributesChangedListener(android.media.AudioManager.OnPreferredMixerAttributesChangedListener)");
     }
     @Deprecated public int requestAudioFocus(android.media.AudioManager.OnAudioFocusChangeListener p0, int p1, int p2) {
         return AUDIOFOCUS_REQUEST_GRANTED;
@@ -446,10 +506,14 @@ public class AudioManager {
         return AUDIOFOCUS_REQUEST_GRANTED;
     }
     public void setAllowedCapturePolicy(int p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#setAllowedCapturePolicy(int)");
+        if (p0 < AudioAttributes.ALLOW_CAPTURE_BY_ALL || p0 > AudioAttributes.ALLOW_CAPTURE_BY_NONE) {
+            throw new IllegalArgumentException("Invalid capture policy: " + p0);
+        }
+        synchronized (mLock) {
+            mCapturePolicy = p0;
+        }
     }
     @Deprecated public void setBluetoothA2dpOn(boolean p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#setBluetoothA2dpOn(boolean)");
     }
     public void setBluetoothScoOn(boolean p0) {
         // No Bluetooth SCO: stays off.
@@ -466,7 +530,8 @@ public class AudioManager {
         return true;
     }
     public boolean setEncodedSurroundMode(int p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#setEncodedSurroundMode(int)");
+        // No encoded surround output to configure.
+        return false;
     }
     public void setMicrophoneMute(boolean p0) {
         boolean changed;
@@ -500,16 +565,20 @@ public class AudioManager {
         }
     }
     public void setParameters(String p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#setParameters(java.lang.String)");
+        // No vendor parameters.
     }
     public boolean setPreferredMixerAttributes(android.media.AudioAttributes p0, android.media.AudioDeviceInfo p1, android.media.AudioMixerAttributes p2) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#setPreferredMixerAttributes(android.media.AudioAttributes,android.media.AudioDeviceInfo,android.media.AudioMixerAttributes)");
+        return false;
     }
     public void setRingerMode(int p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#setRingerMode(int)");
+        if (p0 < RINGER_MODE_SILENT || p0 > RINGER_MODE_NORMAL) {
+            throw new IllegalArgumentException("Bad ringer mode " + p0);
+        }
+        synchronized (mLock) {
+            mRingerMode = p0;
+        }
     }
     @Deprecated public void setRouting(int p0, int p1, int p2) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#setRouting(int,int,int)");
     }
     @Deprecated public void setSpeakerphoneOn(boolean p0) {
         // One output: the flag is reported back and routes nothing.
@@ -518,16 +587,19 @@ public class AudioManager {
         }
     }
     @Deprecated public void setStreamMute(int p0, boolean p1) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#setStreamMute(int,boolean)");
+        adjustSuggestedStreamVolume(p1 ? ADJUST_MUTE : ADJUST_UNMUTE, p0, 0);
     }
     @Deprecated public void setStreamSolo(int p0, boolean p1) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#setStreamSolo(int,boolean)");
+        // Deprecated no-op, as in AOSP.
     }
     public void setStreamVolume(int p0, int p1, int p2) {
         int s = stream(p0);
         synchronized (VOLUME) {
             VOLUME[s] = Math.max(0, Math.min(p1, MAX_VOLUME[s]));
-            NativeAudio.nSetStreamGain(s, gain(s, VOLUME[s]));
+            if (VOLUME[s] > 0) {
+                MUTED[s] = false; // A new index unmutes, as in AOSP.
+            }
+            NativeAudio.nSetStreamGain(s, MUTED[s] ? 0f : gain(s, VOLUME[s]));
         }
     }
 
@@ -544,16 +616,14 @@ public class AudioManager {
         return (float) Math.pow(10, db / 20);
     }
     public boolean setSurroundFormatEnabled(int p0, boolean p1) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#setSurroundFormatEnabled(int,boolean)");
+        return false;
     }
     @Deprecated public void setVibrateSetting(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#setVibrateSetting(int,int)");
     }
     @Deprecated public void setWiredHeadsetOn(boolean p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#setWiredHeadsetOn(boolean)");
     }
     @Deprecated public boolean shouldVibrate(int p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#shouldVibrate(int)");
+        return false;
     }
     @Deprecated public void startBluetoothSco() {
         // No Bluetooth SCO: the state stays disconnected, as when no headset is connected.
@@ -562,7 +632,6 @@ public class AudioManager {
 
     }
     public void unloadSoundEffects() {
-        throw new droiduin.NotImplemented("android.media.AudioManager#unloadSoundEffects()");
     }
     public void unregisterAudioDeviceCallback(android.media.AudioDeviceCallback p0) {
 
@@ -571,17 +640,23 @@ public class AudioManager {
         java.util.Objects.requireNonNull(p0, "illegal null AudioPlaybackCallback argument");
     }
     public void unregisterAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#unregisterAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("Illegal null AudioRecordingCallback argument");
+        }
+        synchronized (mRecordingCallbacks) {
+            mRecordingCallbacks.remove(p0);
+        }
     }
     @Deprecated public void unregisterMediaButtonEventReceiver(android.content.ComponentName p0) {
     }
     @Deprecated public void unregisterMediaButtonEventReceiver(android.app.PendingIntent p0) {
     }
     @Deprecated public void unregisterRemoteControlClient(android.media.RemoteControlClient p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#unregisterRemoteControlClient(android.media.RemoteControlClient)");
+        if (p0 != null) {
+            p0.unregisterWithSession();
+        }
     }
     @Deprecated public void unregisterRemoteController(android.media.RemoteController p0) {
-        throw new droiduin.NotImplemented("android.media.AudioManager#unregisterRemoteController(android.media.RemoteController)");
     }
     /**
      * System API {@code registerVolumeGroupCallback} (API 34+): there are no volume groups
@@ -610,14 +685,12 @@ public class AudioManager {
         public AudioPlaybackCallback() {
         }
         public void onPlaybackConfigChanged(java.util.List<android.media.AudioPlaybackConfiguration> p0) {
-            throw new droiduin.NotImplemented("android.media.AudioManager.AudioPlaybackCallback#onPlaybackConfigChanged(java.util.List)");
         }
     }
     public abstract static class AudioRecordingCallback {
         public AudioRecordingCallback() {
         }
         public void onRecordingConfigChanged(java.util.List<android.media.AudioRecordingConfiguration> p0) {
-            throw new droiduin.NotImplemented("android.media.AudioManager.AudioRecordingCallback#onRecordingConfigChanged(java.util.List)");
         }
     }
     public static interface OnAudioFocusChangeListener {

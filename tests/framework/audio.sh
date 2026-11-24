@@ -75,6 +75,7 @@ D/Audio: retriever ogg=500/Droiduin Sine wav=500/null
 D/Audio: volume low=2 back=5 focus=1
 D/Audio: record minBuffer ok=true bad=-2 state=1 recState=1 routed=15 inputs=1:15 session>0=true feature=true
 D/Audio: record read=8000 paced=true zeros=true nonblocking<buffer=true recState=3 timestamp=0 tsFrames=true floatRead=-3 badMode=-2
+D/Audio: record configs active=1 source=1 silenced=true own=true rate=16000 callback=0 afterStop=0,null
 D/Audio: record stopped recState=1 read=0 timestamp=-3
 D/Audio: record released state=0 read=-3
 D/Audio: record float channels=2 rate=44100 format=4 frames=1764 read=8820 zeros=true direct=800 pos=0 shortRead=-3 sensitive=true
