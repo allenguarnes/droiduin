@@ -657,6 +657,22 @@ unsafe extern "C" fn on_dev_tools_method_result(
         unsafe { std::slice::from_raw_parts(result.cast::<u8>(), size) }
     };
     let text = String::from_utf8_lossy(text);
+    if let Some(id) = v.prints.lock().unwrap().remove(&message_id) {
+        let data = (success != 0)
+            .then(|| devtools::printed_pdf(&text))
+            .flatten();
+        let error = match data {
+            Some(_) => String::new(),
+            None => format!("printToPDF failed: {text}"),
+        };
+        helper().send(&Event::Pdf {
+            view: v.id,
+            id,
+            data: data.unwrap_or_default(),
+            error,
+        });
+        return;
+    }
     let Some(id) = v.evaluations.lock().unwrap().remove(&message_id) else {
         // The other methods (settings, cache, history, freezing) are experimental or
         // version-specific: a Chromium update may drop or change them, so say so.

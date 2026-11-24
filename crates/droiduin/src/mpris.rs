@@ -703,6 +703,7 @@ mod tests {
             interface: Some(PLAYER.into()),
             member: member.into(),
             body,
+            fds: Vec::new(),
         }
     }
 

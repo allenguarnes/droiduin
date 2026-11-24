@@ -10,7 +10,12 @@
 //! Values cross as `null`, `Boolean`, `Double`, `String` and `WebViewHost.UNDEFINED`; a Java
 //! exception becomes a JavaScript one with its message.
 
-use std::{ffi::c_void, sync::OnceLock};
+use std::{
+    ffi::c_void,
+    io::Write as _,
+    os::fd::{BorrowedFd, OwnedFd},
+    sync::{Mutex, OnceLock},
+};
 
 use super::graphics::bitmap::{self, from_handle};
 use crate::webview::{
@@ -116,6 +121,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nClearHistory", "(I)V", clear_history as *mut c_void),
             native("nPause", "(IZ)V", pause as *mut c_void),
             native("nPauseTimers", "(Z)V", pause_timers as *mut c_void),
+            native("nPrintPdf", "(IIIFFFFFF)V", print_pdf as *mut c_void),
             native("nBridgeServe", "()V", bridge_serve as *mut c_void),
             native(
                 "nPostUrl",
@@ -570,6 +576,74 @@ extern "system" fn delete_storage(mut env: JNIEnv, _: JClass, origin: JString) {
     webview::send(&Request::DeleteStorage { origin });
 }
 
+/// Where each `PrintPdf` (view, id) writes its PDF: a copy of the app's descriptor, until its
+/// `Pdf` event.
+static PRINTS: Mutex<Vec<(u32, u32, OwnedFd)>> = Mutex::new(Vec::new());
+
+/// Asks for the page as a PDF, written to `fd` (the app's, borrowed for this call) when it
+/// comes; the `Pdf` event says whether it was.
+#[allow(clippy::too_many_arguments)]
+extern "system" fn print_pdf(
+    _: JNIEnv,
+    _: JClass,
+    view: jint,
+    id: jint,
+    fd: jint,
+    width: jfloat,
+    height: jfloat,
+    top: jfloat,
+    bottom: jfloat,
+    left: jfloat,
+    right: jfloat,
+) {
+    let (view, id) = (view as u32, id as u32);
+    // SAFETY: the Java caller keeps its ParcelFileDescriptor open during the call.
+    match unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned() {
+        Ok(fd) => PRINTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((view, id, fd)),
+        Err(e) => {
+            return deliver(Event::Pdf {
+                view,
+                id,
+                data: Vec::new(),
+                error: e.to_string(),
+            });
+        }
+    }
+    webview::send(&Request::PrintPdf {
+        view,
+        id,
+        width,
+        height,
+        top,
+        bottom,
+        left,
+        right,
+    });
+}
+
+/// Writes the PDF of `PrintPdf` (view, id) to its descriptor: empty when written, else why
+/// not.
+fn write_pdf(view: u32, id: u32, data: &[u8], error: &str) -> String {
+    let fd = {
+        let mut prints = PRINTS.lock().unwrap_or_else(|e| e.into_inner());
+        let at = prints.iter().position(|p| p.0 == view && p.1 == id);
+        at.map(|i| prints.swap_remove(i).2)
+    };
+    let Some(fd) = fd else {
+        return "no file to write the PDF to".into();
+    };
+    if !error.is_empty() {
+        return error.to_owned();
+    }
+    match std::fs::File::from(fd).write_all(data) {
+        Ok(()) => String::new(),
+        Err(e) => e.to_string(),
+    }
+}
+
 /// The classes and methods the bridge calls, looked up once (calls are a hot path: pages may
 /// make thousands).
 struct BridgeJni {
@@ -847,6 +921,7 @@ fn java_exception(env: &mut JNIEnv) -> Option<String> {
 ///
 /// `SslError` and `History` carry bytes and lists: they go to `WebViewHost.onSslError` and
 /// `onHistory` instead.
+/// | Pdf | id | written | error (null if none) | |
 fn deliver(event: Event) {
     let Some(vm) = VM.get() else { return };
     let Ok(mut env) = vm.attach_current_thread_permanently() else {
@@ -916,6 +991,15 @@ fn deliver(event: Event) {
             .enumerate()
             .fold(0, |f, (i, &b)| f | (i32::from(b) << i))
     };
+    let pdf_error = match &event {
+        Event::Pdf {
+            view,
+            id,
+            data,
+            error,
+        } => write_pdf(*view, *id, data, error),
+        _ => String::new(),
+    };
     let (view, a, b, s1, s2): (u32, i32, i32, Option<&str>, &str) = match &event {
         Event::Ready { error } => (0, 0, 0, (!error.is_empty()).then_some(&error[..]), ""),
         Event::Frame { view, .. } => (*view, 0, 0, None, ""),
@@ -974,6 +1058,13 @@ fn deliver(event: Event) {
         ),
         Event::AssetRequest { id, url } => (0, *id as i32, 0, Some(url), ""),
         Event::Cursor { view, icon } => (*view, *icon, 0, None, ""),
+        Event::Pdf { view, id, .. } => (
+            *view,
+            *id as i32,
+            i32::from(pdf_error.is_empty()),
+            (!pdf_error.is_empty()).then_some(&pdf_error[..]),
+            "",
+        ),
         Event::FindResult {
             view,
             ordinal,

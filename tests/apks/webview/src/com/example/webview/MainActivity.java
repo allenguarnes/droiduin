@@ -290,6 +290,7 @@ public class MainActivity extends Activity {
                 if (data) {
                     view.evaluateJavascript("6*7", value -> Log.d(TAG, "js " + value
                             + " contentHeight>0=" + (view.getContentHeight() > 0)));
+                    print(view);
                     if (blocked && server != null) {
                         // An app page at a file: URL (Chromium lets only pages it considers
                         // local, as file: ones, reach 127.0.0.1) opens a WebSocket to the
@@ -584,5 +585,28 @@ public class MainActivity extends Activity {
                 }));
             });
         }
+    }
+    /**
+     * Prints the page through its print adapter into a file (A4, no margins) and logs the
+     * PDF's pages and first MediaBox.
+     */
+    private void print(WebView view) {
+        File file = new File(getCacheDir(), "page.pdf");
+        android.print.PrintToFile.print(view.createPrintDocumentAdapter("page"), file, error -> {
+            if (error != null) {
+                Log.d(TAG, "print failed " + error);
+                return;
+            }
+            try {
+                String pdf = new String(Files.readAllBytes(file.toPath()), "ISO-8859-1");
+                java.util.regex.Matcher box = java.util.regex.Pattern
+                        .compile("/MediaBox \\[([^]]*)\\]").matcher(pdf);
+                Log.d(TAG, "print magic=" + pdf.startsWith("%PDF-")
+                        + " pages=" + (pdf.split("/Type /Page[^s]", -1).length - 1)
+                        + " box=" + (box.find() ? box.group(1) : null));
+            } catch (java.io.IOException e) {
+                Log.d(TAG, "print read " + e);
+            }
+        });
     }
 }

@@ -8,11 +8,7 @@
 //!
 //! Spec: <https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Camera.html>.
 
-use std::{
-    io,
-    os::fd::OwnedFd,
-    sync::atomic::{AtomicU32, Ordering},
-};
+use std::{io, os::fd::OwnedFd};
 
 use dbus_lite::{Arg, PROPERTIES, Value};
 
@@ -21,7 +17,6 @@ use crate::{file_chooser, sandbox};
 const DESTINATION: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const INTERFACE: &str = "org.freedesktop.portal.Camera";
-const REQUEST: &str = "org.freedesktop.portal.Request";
 
 /// Whether the PC has a camera.
 pub(super) fn present() -> io::Result<bool> {
@@ -59,34 +54,14 @@ pub(crate) fn present_on_bus() -> io::Result<bool> {
 /// `AccessCamera`, then `OpenPipeWireRemote`, on the portal's bus.
 pub(crate) fn open_remote_on_bus() -> io::Result<OwnedFd> {
     let mut conn = file_chooser::connect()?;
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let token = format!(
-        "droiduin_camera{}_{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    );
-    let sender = conn.unique_name().trim_start_matches(':').replace('.', "_");
-    let expected = format!("{PATH}/request/{sender}/{token}");
-    conn.add_match(&format!(
-        "type='signal',interface='{REQUEST}',member='Response',path='{expected}'"
-    ))?;
-    let reply = conn.call(
-        DESTINATION,
-        PATH,
+    let (code, _) = file_chooser::portal_request(
+        &mut conn,
         INTERFACE,
         "AccessCamera",
-        &[Arg::Dict(vec![("handle_token", Arg::Str(&token))])],
+        Vec::new(),
+        Vec::new(),
+        &[],
     )?;
-    let handle = match reply.first() {
-        Some(Value::Str(h)) => h.clone(),
-        _ => expected.clone(),
-    };
-    if handle != expected {
-        conn.add_match(&format!(
-            "type='signal',interface='{REQUEST}',member='Response',path='{handle}'"
-        ))?;
-    }
-    let (code, _) = file_chooser::wait_response(&mut conn, &expected, &handle)?;
     if code != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,

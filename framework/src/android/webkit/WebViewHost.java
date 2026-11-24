@@ -52,6 +52,7 @@ final class WebViewHost {
     static final int EV_FIND_RESULT = 17;
     static final int EV_JS_DIALOG = 18;
     static final int EV_HTTP_AUTH = 20;
+    static final int EV_PDF = 22;
 
     // Request constants (webview::protocol::{nav, mouse, key}).
     static final int NAV_RELOAD = 0;
@@ -379,6 +380,9 @@ final class WebViewHost {
     static native void nClearHistory(int view);
     static native void nPause(int view, boolean paused);
     static native void nPauseTimers(boolean paused);
+    /** The page as a PDF into {@code fd} (inches); answered by {@link #EV_PDF}. */
+    static native void nPrintPdf(int view, int id, int fd, float width, float height,
+            float top, float bottom, float left, float right);
     static native void nBridgeServe();
     static native void nPostUrl(int view, String url, byte[] data);
     static native void nFind(int view, String text, boolean forward, boolean findNext);

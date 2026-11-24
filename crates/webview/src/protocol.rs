@@ -439,6 +439,10 @@ messages! {
         /// workers, file systems; not cookies) of `origin`, or with an empty origin of every
         /// origin a page used since the helper started.
         31 DeleteStorage { origin: String },
+        /// The page as a PDF (`WebView.createPrintDocumentAdapter`) on paper of `width` x
+        /// `height` inches with these margins (inches); answered by [`Event::Pdf`] with the
+        /// same `id`.
+        32 PrintPdf { view: u32, id: u32, width: f32, height: f32, top: f32, bottom: f32, left: f32, right: f32 },
     }
 }
 
@@ -490,6 +494,8 @@ messages! {
         /// The session history: entry `current` of the lists (`-1` and empty lists before the
         /// first navigation); `certificate` is the current entry's (DER, empty if none).
         21 History { view: u32, current: i32, urls: Vec<String>, original_urls: Vec<String>, titles: Vec<String>, certificate: Vec<u8> },
+        /// The PDF of [`Request::PrintPdf`] `id`, or why there is none (`data` empty).
+        22 Pdf { view: u32, id: u32, data: Vec<u8>, error: String },
     }
 }
 
@@ -614,6 +620,16 @@ mod tests {
                 view: 8,
                 page_scale: 1.25,
             },
+            Request::PrintPdf {
+                view: 8,
+                id: 2,
+                width: 8.5,
+                height: 11.0,
+                top: 0.25,
+                bottom: 0.5,
+                left: 0.0,
+                right: 1.0,
+            },
         ];
         let mut buf = Vec::new();
         for r in &all {
@@ -732,8 +748,8 @@ mod tests {
         e.encode(&mut buf);
         assert_eq!(u16::from_le_bytes([buf[4], buf[5]]), e.kind());
         assert!(Event::KINDS.contains(&(e.kind(), "Progress")));
-        assert_eq!(Request::KINDS.len(), 31);
-        assert_eq!(Event::KINDS.len(), 21);
+        assert_eq!(Request::KINDS.len(), 32);
+        assert_eq!(Event::KINDS.len(), 22);
     }
 
     #[test]
