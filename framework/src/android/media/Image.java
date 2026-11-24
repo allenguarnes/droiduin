@@ -2,6 +2,8 @@ package android.media;
 
 public abstract class Image implements java.lang.AutoCloseable {
     private android.graphics.Rect mCropRect;
+    /** {@code DataSpace.DATASPACE_UNKNOWN} until set. */
+    private int mDataSpace;
 
     Image() {
     }
@@ -11,14 +13,16 @@ public abstract class Image implements java.lang.AutoCloseable {
                 : new android.graphics.Rect(0, 0, getWidth(), getHeight());
     }
     public int getDataSpace() {
-        throw new droiduin.NotImplemented("android.media.Image#getDataSpace()");
+        return mDataSpace;
     }
+    /** AOSP's base: an empty fence (the image is ready). */
     public android.hardware.SyncFence getFence() throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.media.Image#getFence()");
+        return new android.hardware.SyncFence((android.hardware.SyncFence) null);
     }
     public abstract int getFormat();
+    /** AOSP's base: null, as for an image not backed by a hardware buffer (none is here). */
     public android.hardware.HardwareBuffer getHardwareBuffer() {
-        throw new droiduin.NotImplemented("android.media.Image#getHardwareBuffer()");
+        return null;
     }
     public abstract int getHeight();
     public abstract android.media.Image.Plane[] getPlanes();
@@ -35,13 +39,13 @@ public abstract class Image implements java.lang.AutoCloseable {
         mCropRect = r;
     }
     public void setDataSpace(int p0) {
-        throw new droiduin.NotImplemented("android.media.Image#setDataSpace(int)");
+        mDataSpace = p0;
     }
+    /** AOSP's base ignores the fence: only images queued to a writer use one. */
     public void setFence(android.hardware.SyncFence p0) throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.media.Image#setFence(android.hardware.SyncFence)");
     }
+    /** AOSP's base ignores it: only images queued to a writer carry a new timestamp. */
     public void setTimestamp(long p0) {
-        throw new droiduin.NotImplemented("android.media.Image#setTimestamp(long)");
     }
     public abstract static class Plane {
         Plane() {

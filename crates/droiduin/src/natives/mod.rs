@@ -31,6 +31,7 @@ mod packages;
 mod permissions;
 mod print;
 mod processes;
+mod renderscript;
 pub(crate) mod resources;
 mod settings;
 mod sqlite;
@@ -72,6 +73,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     permissions::register(env)?;
     print::register(env)?;
     processes::register(env)?;
+    renderscript::register(env)?;
     resources::register(env)?;
     class_jar::register(env)?;
     settings::register(env)?;

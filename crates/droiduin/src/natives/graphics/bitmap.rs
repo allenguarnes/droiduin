@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use jni::JNIEnv;
-use jni::objects::{JByteArray, JClass, JIntArray};
+use jni::objects::{JByteArray, JByteBuffer, JClass, JIntArray};
 use jni::sys::{jboolean, jbyteArray, jint, jlong};
 use skia_safe::codec::codecs::Decoder;
 use skia_safe::codec::{
@@ -593,6 +593,49 @@ pub(super) extern "system" fn copy_pixels_from<'l>(
         let (info, row) = raw_info(b);
         if let Some(canvas) = skia_safe::Canvas::from_bitmap(b, None) {
             let _ = canvas.write_pixels(&info, &buf, row, (0, 0));
+        }
+    });
+}
+
+/// A direct buffer's bytes; Java checked it holds the whole bitmap.
+fn direct<'a>(env: &JNIEnv, buf: &JByteBuffer) -> Option<&'a mut [u8]> {
+    let ptr = env.get_direct_buffer_address(buf).ok()?;
+    let len = env.get_direct_buffer_capacity(buf).ok()?;
+    // SAFETY: the buffer is live for the call (Java holds it).
+    Some(unsafe { std::slice::from_raw_parts_mut(ptr, len) })
+}
+
+/// `Bitmap.nReadDirect(h, dst)`: `nCopyPixelsTo` into a direct buffer, with no Java copy.
+pub(super) extern "system" fn read_direct<'l>(
+    env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    dst: JByteBuffer<'l>,
+) {
+    let Some(out) = direct(&env, &dst) else {
+        return;
+    };
+    // SAFETY: Java passes its live handle.
+    let p = unsafe { from_handle(h) }.lock();
+    let (info, row) = raw_info(&p.bitmap);
+    p.bitmap.pixmap().read_pixels(&info, out, row, (0, 0));
+}
+
+/// `Bitmap.nWriteDirect(h, src)`: `nCopyPixelsFrom` from a direct buffer.
+pub(super) extern "system" fn write_direct<'l>(
+    env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    src: JByteBuffer<'l>,
+) {
+    let Some(buf) = direct(&env, &src) else {
+        return;
+    };
+    // SAFETY: Java passes its live handle.
+    unsafe { from_handle(h) }.mutate(|b| {
+        let (info, row) = raw_info(b);
+        if let Some(canvas) = skia_safe::Canvas::from_bitmap(b, None) {
+            let _ = canvas.write_pixels(&info, buf, row, (0, 0));
         }
     });
 }

@@ -30,8 +30,8 @@ import java.util.function.Consumer;
  * {@code passive} are enabled for apps that hold a location permission, and {@code gps} when
  * GeoClue can be exact and the app holds {@code ACCESS_FINE_LOCATION}. Fine apps ask GeoClue
  * for its exact level, coarse-only apps for city level. Without GeoClue no provider is
- * enabled and there is no last known location. No GNSS: status callbacks register and never
- * fire.
+ * enabled and there is no last known location. No GNSS: status, measurement and navigation
+ * message callbacks register and never fire.
  */
 public class LocationManager {
     public static final String ACTION_GNSS_CAPABILITIES_CHANGED = "android.location.action.GNSS_CAPABILITIES_CHANGED";
@@ -563,14 +563,86 @@ public class LocationManager {
         return 0;
     }
 
+    /**
+     * GpsStatus APIs, for apps targeting R or lower: with no GNSS the status is empty and a
+     * listener never hears from it. Later targets get AOSP's UnsupportedOperationException.
+     */
+    public GpsStatus getGpsStatus(GpsStatus status) {
+        checkGpsStatusAllowed();
+        return status != null ? status : GpsStatus.createEmpty();
+    }
+
+    public boolean addGpsStatusListener(GpsStatus.Listener listener) {
+        checkGpsStatusAllowed();
+        return true;
+    }
+
+    public void removeGpsStatusListener(GpsStatus.Listener listener) {
+        checkGpsStatusAllowed();
+    }
+
+    /** AOSP's change BLOCK_GPS_STATUS_USAGE: enabled after R. */
+    private void checkGpsStatusAllowed() {
+        if (mContext.getApplicationInfo().targetSdkVersion > android.os.Build.VERSION_CODES.R) {
+            throw new UnsupportedOperationException(
+                    "GpsStatus APIs not supported, please use GnssStatus APIs instead");
+        }
+    }
+
+    /** Not functional since R, as in AOSP. */
+    public boolean addNmeaListener(GpsStatus.NmeaListener listener) {
+        return false;
+    }
+
+    public void removeNmeaListener(GpsStatus.NmeaListener listener) {
+    }
+
+    // GNSS measurement and navigation message callbacks register, as AOSP's always do, and
+    // never fire: there is no receiver.
+
+    public boolean registerGnssMeasurementsCallback(GnssMeasurementsEvent.Callback callback) {
+        return true;
+    }
+
+    public boolean registerGnssMeasurementsCallback(GnssMeasurementsEvent.Callback callback,
+            Handler handler) {
+        return true;
+    }
+
+    public boolean registerGnssMeasurementsCallback(Executor executor,
+            GnssMeasurementsEvent.Callback callback) {
+        return true;
+    }
+
+    public boolean registerGnssMeasurementsCallback(GnssMeasurementRequest request,
+            Executor executor, GnssMeasurementsEvent.Callback callback) {
+        return true;
+    }
+
+    public void unregisterGnssMeasurementsCallback(GnssMeasurementsEvent.Callback callback) {
+    }
+
+    public boolean registerGnssNavigationMessageCallback(
+            GnssNavigationMessage.Callback callback) {
+        return true;
+    }
+
+    public boolean registerGnssNavigationMessageCallback(GnssNavigationMessage.Callback callback,
+            Handler handler) {
+        return true;
+    }
+
+    public boolean registerGnssNavigationMessageCallback(Executor executor,
+            GnssNavigationMessage.Callback callback) {
+        return true;
+    }
+
+    public void unregisterGnssNavigationMessageCallback(
+            GnssNavigationMessage.Callback callback) {
+    }
+
     // Not implemented.
 
-    public boolean addGpsStatusListener(GpsStatus.Listener p0) {
-        throw new droiduin.NotImplemented("android.location.LocationManager#addGpsStatusListener(android.location.GpsStatus.Listener)");
-    }
-    public boolean addNmeaListener(GpsStatus.NmeaListener p0) {
-        throw new droiduin.NotImplemented("android.location.LocationManager#addNmeaListener(android.location.GpsStatus.NmeaListener)");
-    }
     public void addProximityAlert(double p0, double p1, float p2, long p3, PendingIntent p4) {
         throw new droiduin.NotImplemented("android.location.LocationManager#addProximityAlert(double,double,float,long,android.app.PendingIntent)");
     }
@@ -598,41 +670,11 @@ public class LocationManager {
     public android.location.GnssCapabilities getGnssCapabilities() {
         throw new droiduin.NotImplemented("android.location.LocationManager#getGnssCapabilities()");
     }
-    public android.location.GpsStatus getGpsStatus(android.location.GpsStatus p0) {
-        throw new droiduin.NotImplemented("android.location.LocationManager#getGpsStatus(android.location.GpsStatus)");
-    }
     public android.location.provider.ProviderProperties getProviderProperties(String p0) {
         throw new droiduin.NotImplemented("android.location.LocationManager#getProviderProperties(java.lang.String)");
     }
     public boolean registerAntennaInfoListener(Executor p0, android.location.GnssAntennaInfo.Listener p1) {
         throw new droiduin.NotImplemented("android.location.LocationManager#registerAntennaInfoListener(java.util.concurrent.Executor,android.location.GnssAntennaInfo.Listener)");
-    }
-    public boolean registerGnssMeasurementsCallback(android.location.GnssMeasurementsEvent.Callback p0) {
-        throw new droiduin.NotImplemented("android.location.LocationManager#registerGnssMeasurementsCallback(android.location.GnssMeasurementsEvent.Callback)");
-    }
-    public boolean registerGnssMeasurementsCallback(android.location.GnssMeasurementsEvent.Callback p0, Handler p1) {
-        throw new droiduin.NotImplemented("android.location.LocationManager#registerGnssMeasurementsCallback(android.location.GnssMeasurementsEvent.Callback,android.os.Handler)");
-    }
-    public boolean registerGnssMeasurementsCallback(Executor p0, android.location.GnssMeasurementsEvent.Callback p1) {
-        throw new droiduin.NotImplemented("android.location.LocationManager#registerGnssMeasurementsCallback(java.util.concurrent.Executor,android.location.GnssMeasurementsEvent.Callback)");
-    }
-    public boolean registerGnssMeasurementsCallback(android.location.GnssMeasurementRequest p0, Executor p1, android.location.GnssMeasurementsEvent.Callback p2) {
-        throw new droiduin.NotImplemented("android.location.LocationManager#registerGnssMeasurementsCallback(android.location.GnssMeasurementRequest,java.util.concurrent.Executor,android.location.GnssMeasurementsEvent.Callback)");
-    }
-    public boolean registerGnssNavigationMessageCallback(android.location.GnssNavigationMessage.Callback p0) {
-        throw new droiduin.NotImplemented("android.location.LocationManager#registerGnssNavigationMessageCallback(android.location.GnssNavigationMessage.Callback)");
-    }
-    public boolean registerGnssNavigationMessageCallback(android.location.GnssNavigationMessage.Callback p0, Handler p1) {
-        throw new droiduin.NotImplemented("android.location.LocationManager#registerGnssNavigationMessageCallback(android.location.GnssNavigationMessage.Callback,android.os.Handler)");
-    }
-    public boolean registerGnssNavigationMessageCallback(Executor p0, android.location.GnssNavigationMessage.Callback p1) {
-        throw new droiduin.NotImplemented("android.location.LocationManager#registerGnssNavigationMessageCallback(java.util.concurrent.Executor,android.location.GnssNavigationMessage.Callback)");
-    }
-    public void removeGpsStatusListener(GpsStatus.Listener p0) {
-        throw new droiduin.NotImplemented("android.location.LocationManager#removeGpsStatusListener(android.location.GpsStatus.Listener)");
-    }
-    public void removeNmeaListener(GpsStatus.NmeaListener p0) {
-        throw new droiduin.NotImplemented("android.location.LocationManager#removeNmeaListener(android.location.GpsStatus.NmeaListener)");
     }
     public void removeProximityAlert(PendingIntent p0) {
         throw new droiduin.NotImplemented("android.location.LocationManager#removeProximityAlert(android.app.PendingIntent)");
@@ -651,11 +693,5 @@ public class LocationManager {
     }
     public void unregisterAntennaInfoListener(android.location.GnssAntennaInfo.Listener p0) {
         throw new droiduin.NotImplemented("android.location.LocationManager#unregisterAntennaInfoListener(android.location.GnssAntennaInfo.Listener)");
-    }
-    public void unregisterGnssMeasurementsCallback(android.location.GnssMeasurementsEvent.Callback p0) {
-        throw new droiduin.NotImplemented("android.location.LocationManager#unregisterGnssMeasurementsCallback(android.location.GnssMeasurementsEvent.Callback)");
-    }
-    public void unregisterGnssNavigationMessageCallback(android.location.GnssNavigationMessage.Callback p0) {
-        throw new droiduin.NotImplemented("android.location.LocationManager#unregisterGnssNavigationMessageCallback(android.location.GnssNavigationMessage.Callback)");
     }
 }

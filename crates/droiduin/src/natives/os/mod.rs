@@ -47,6 +47,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                     set_fd as *mut c_void,
                 ),
                 method("nDup", "(I)I", dup as *mut c_void),
+                method(
+                    "nSocketFd",
+                    "(Ljava/lang/Object;)Ljava/io/FileDescriptor;",
+                    socket_fd as *mut c_void,
+                ),
             ],
         ),
     ] {
@@ -155,6 +160,43 @@ extern "system" fn fd_of<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, fd: JObject<'l>
 extern "system" fn set_fd<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, target: JObject<'l>, fd: jint) {
     // A null target leaves its NullPointerException pending.
     let _ = env.set_field(&target, "fd", "I", JValue::Int(fd));
+}
+
+/// The `FileDescriptor` inside a JDK `Socket` or `DatagramSocket`, or null when it has none
+/// (not created yet, or a JDK whose fields differ). JNI reads the private fields Java's
+/// module checks hide: `Socket.impl` (a `SocksSocketImpl` wrapping the `NioSocketImpl` in its
+/// `delegate`) or `DatagramSocket.delegate` (`DatagramSocketAdaptor`) and its `dc` channel,
+/// then their `fd`.
+extern "system" fn socket_fd<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    socket: JObject<'l>,
+) -> jni::sys::jobject {
+    let mut obj = socket;
+    for (name, sig) in [
+        ("impl", "Ljava/net/SocketImpl;"),
+        ("delegate", "Ljava/net/SocketImpl;"),
+        ("delegate", "Ljava/net/DatagramSocket;"),
+        ("dc", "Lsun/nio/ch/DatagramChannelImpl;"),
+    ] {
+        match env.get_field(&obj, name, sig).and_then(|v| v.l()) {
+            Ok(inner) if !inner.is_null() => obj = inner,
+            Ok(_) => {}
+            Err(_) => {
+                let _ = env.exception_clear();
+            }
+        }
+    }
+    match env
+        .get_field(&obj, "fd", "Ljava/io/FileDescriptor;")
+        .and_then(|v| v.l())
+    {
+        Ok(fd) => fd.into_raw(),
+        Err(_) => {
+            let _ = env.exception_clear();
+            std::ptr::null_mut()
+        }
+    }
 }
 
 /// dup(2): the copy, or minus errno.

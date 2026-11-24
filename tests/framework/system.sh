@@ -54,7 +54,9 @@
 # and default_searchable, a ResourcesLoader table from a memfd overriding a color, the
 # Activity's media controller, docking and accessibility event, package answers, a <fragment>
 # layout tag, a TabHost, shared element snapshots, a ShareActionProvider sub-menu (with the
-# host's share handler), a backup agent with helpers, DownloadManager over a loopback server), setVisible(false) from onCreate undone after it as in AOSP
+# host's share handler), a backup agent with helpers, DownloadManager over a loopback server),
+# scan-ranked leftovers (reliable descriptor pairs and socket descriptors, GNSS answers without a
+# receiver, standard notification views, a vsync callback), setVisible(false) from onCreate undone after it as in AOSP
 # (the window added once resuming completes), then a framework
 # AsyncTaskLoader through the Activity's LoaderManager (loads off the main thread, delivers on
 # it; restart, destroy) and AsyncTask (pre-execute, progress and
@@ -102,7 +104,14 @@ if ! echo "$log" | grep -qxF "$complete"; then
     echo "$log" >&2
     exit 1
 fi
-got=$(echo "$log" | grep '^D/System: ' | grep -vxF -e "$visible" -e "$complete" || true)
+# The vsync callback runs on the first frame, at no fixed point among the asynchronous lines.
+vsync='D/System: longTail vsync timelines=1 later=true deadline=true id=true'
+if ! echo "$log" | grep -qxF "$vsync"; then
+    echo "FAIL: no Choreographer vsync callback with a frame timeline:" >&2
+    echo "$log" >&2
+    exit 1
+fi
+got=$(echo "$log" | grep '^D/System: ' | grep -vxF -e "$visible" -e "$complete" -e "$vsync" || true)
 want='D/System: process com.example.system com.example.system pid=true tid=true isolated=false app=true
 D/System: transition running=false
 D/System: small shadow=2.0,1.0,3.0,ff112233 single=true hint=true cells=0 sms=false playback=0 localeMin=false bounds=true replace=^2 and y ^1 broadcastOptions=ns:k
@@ -200,6 +209,9 @@ D/System: appCore packages target=35 suspended=false,NameNotFound archive=com.ex
 D/System: appCore fragmentTag found=true inflated=true view=tagged tag=inflated same=true
 D/System: appCore widgets tabs=b,1,2,B,page b,ab snapshot=true,ImageView,5x2,ff00ff00,View share=true,true,2,Plain share backup=null
 D/System: appCore download text=hello world row=Hello,11,text/plain,hello.txt failed=16,404 bad=IllegalArgument removed=2,false left=0
+D/System: longTail pfd before=ok read=hi after=IOException:Remote error: boom closed=ok detached=FileDescriptorDetachedException:null detects=true socket=true datagram=true unconnected=null listener=ok
+D/System: longTail gnss gpsStatus=Unsupported measurements=true nmea=false
+D/System: longTail notification small=Title/Short big=Big title/Long text headsUp=Title/Short
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true
 D/System: loader 1 finished second@background onMain=true started=true

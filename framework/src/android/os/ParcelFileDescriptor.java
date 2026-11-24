@@ -4,8 +4,11 @@ package android.os;
  * A file descriptor an app hands around: here one backed by a {@link java.io.RandomAccessFile}
  * on a file ({@link #open}), by a descriptor the app already has ({@link #dup}), or by a pipe or
  * socket pair. A {@link Parcel} carries the descriptor and its reader gets its own dup, as over
- * binder. Pipes cannot report a writer's error ({@link #canDetectErrors} is false), so the
- * "reliable" pairs, whose readers rely on {@link #checkError}, are not supported.
+ * binder. The "reliable" pipes and socket pairs carry a status channel (a socket pair of
+ * their own, as AOSP's) on which closing reports success, an error or detaching to the other
+ * end, for its {@link #checkError}. A close listener ({@link #open} with a handler,
+ * {@link #wrap}) hears its own descriptor's close, as AOSP reports it when there is no peer
+ * process.
  */
 public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parcelable {
     public static final android.os.Parcelable.Creator<android.os.ParcelFileDescriptor> CREATOR =
@@ -29,6 +32,7 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         mFd = p0.mFd;
         mOwner = p0.mOwner;
         mFile = p0.mFile;
+        mWrapped = p0;
     }
     public static android.os.ParcelFileDescriptor adoptFd(int p0) {
         java.io.FileDescriptor fd = new java.io.FileDescriptor();
@@ -37,18 +41,32 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         return new ParcelFileDescriptor(fd, new java.io.FileInputStream(fd), null);
     }
     public boolean canDetectErrors() {
-        return false;
+        if (mWrapped != null) {
+            return mWrapped.canDetectErrors();
+        }
+        return mCommFd != null;
     }
     public void checkError() throws java.io.IOException {
-    }
-    public void close() throws java.io.IOException {
-        if (mOwner != null && !mDetached) {
-            mOwner.close();
+        if (mWrapped != null) {
+            mWrapped.checkError();
+            return;
+        }
+        if (mCommFd != null && mStatus == null) {
+            mStatus = readCommStatus(mCommFd);
+        }
+        if (mStatus != null && mStatus.status != STATUS_OK) {
+            throw mStatus.asIOException();
         }
     }
+    public void close() throws java.io.IOException {
+        closeWithStatus(STATUS_OK, null);
+    }
     public void closeWithError(String p0) throws java.io.IOException {
-        // AOSP, for a descriptor without an error channel: the message is lost.
-        close();
+        if (p0 == null) {
+            throw new IllegalArgumentException("Message must be specified");
+        }
+        // Without a status channel the message is lost, as in AOSP.
+        closeWithStatus(STATUS_ERROR, p0);
     }
     public static android.os.ParcelFileDescriptor[] createPipe() throws java.io.IOException {
         try {
@@ -59,10 +77,11 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         }
     }
     public static android.os.ParcelFileDescriptor[] createReliablePipe() throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#createReliablePipe()");
+        ParcelFileDescriptor[] pair = createPipe();
+        return withComm(pair);
     }
     public static android.os.ParcelFileDescriptor[] createReliableSocketPair() throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#createReliableSocketPair()");
+        return withComm(createSocketPair());
     }
     public static android.os.ParcelFileDescriptor[] createSocketPair() throws java.io.IOException {
         java.io.FileDescriptor a = new java.io.FileDescriptor();
@@ -79,9 +98,18 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         return android.os.Parcelable.CONTENTS_FILE_DESCRIPTOR;
     }
     public int detachFd() {
+        if (mWrapped != null) {
+            return mWrapped.detachFd();
+        }
+        if (mClosed) {
+            throw new IllegalStateException("Already closed");
+        }
         // The caller owns the descriptor now: this object no longer closes it.
         mDetached = true;
-        return nFd(mFd);
+        int fd = nFd(mFd);
+        writeCommStatusAndClose(STATUS_DETACHED, null);
+        mClosed = true;
+        return fd;
     }
     public static android.os.ParcelFileDescriptor dup(java.io.FileDescriptor p0) throws java.io.IOException {
         return new ParcelFileDescriptor(p0, null, null);
@@ -90,7 +118,7 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         return new ParcelFileDescriptor(mFd, null, mFile);
     }
     public static android.os.ParcelFileDescriptor fromDatagramSocket(java.net.DatagramSocket p0) {
-        throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#fromDatagramSocket(java.net.DatagramSocket)");
+        return fromSocketObject(p0);
     }
     public static android.os.ParcelFileDescriptor fromFd(int p0) throws java.io.IOException {
         int copy = nDup(p0);
@@ -100,7 +128,7 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         return adoptFd(copy);
     }
     public static android.os.ParcelFileDescriptor fromSocket(java.net.Socket p0) {
-        throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#fromSocket(java.net.Socket)");
+        return fromSocketObject(p0);
     }
     public int getFd() {
         return nFd(mFd);
@@ -148,15 +176,9 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
             throw new IllegalArgumentException("Listener must not be null");
         }
         ParcelFileDescriptor pfd = open(p0, p1);
-        java.io.Closeable owner = pfd.mOwner;
-        java.util.concurrent.atomic.AtomicBoolean closed =
-                new java.util.concurrent.atomic.AtomicBoolean();
-        return new ParcelFileDescriptor(pfd.mFd, () -> {
-            owner.close();
-            if (closed.compareAndSet(false, true)) {
-                p2.post(() -> p3.onClose(null));
-            }
-        }, p0);
+        pfd.mListener = p3;
+        pfd.mListenerHandler = p2;
+        return pfd;
     }
     public static int parseMode(String p0) {
         // AOSP FileUtils.translateModeStringToPosix, as ParcelFileDescriptor modes.
@@ -177,7 +199,17 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         }
     }
     public static android.os.ParcelFileDescriptor wrap(android.os.ParcelFileDescriptor p0, android.os.Handler p1, android.os.ParcelFileDescriptor.OnCloseListener p2) throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.os.ParcelFileDescriptor#wrap(android.os.ParcelFileDescriptor,android.os.Handler,android.os.ParcelFileDescriptor.OnCloseListener)");
+        if (p1 == null) {
+            throw new IllegalArgumentException("Handler must not be null");
+        }
+        if (p2 == null) {
+            throw new IllegalArgumentException("Listener must not be null");
+        }
+        // AOSP dups into a new descriptor with the listener; the original stays the caller's.
+        ParcelFileDescriptor pfd = fromFd(p0.getFd());
+        pfd.mListener = p2;
+        pfd.mListenerHandler = p1;
+        return pfd;
     }
     public void writeToParcel(android.os.Parcel p0, int p1) {
         // The reader dups it; the writer keeps its own (also for PARCELABLE_WRITE_RETURN_VALUE,
@@ -248,6 +280,148 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
 
     /** Set by {@link #detachFd}: closing no longer closes the descriptor. */
     private boolean mDetached;
+    private boolean mClosed;
+    /** Set by the copy constructor: the descriptor whose state this one shares. */
+    private ParcelFileDescriptor mWrapped;
+    /** The status channel of a reliable pair; null otherwise. */
+    private java.io.FileDescriptor mCommFd;
+    /** The status the other end reported, once read. */
+    private Status mStatus;
+    private OnCloseListener mListener;
+    private Handler mListenerHandler;
+
+    // AOSP's status codes on the channel.
+    private static final int STATUS_OK = 0;
+    private static final int STATUS_ERROR = 1;
+    private static final int STATUS_DEAD = 2;
+    private static final int STATUS_DETACHED = 3;
+    private static final int MAX_STATUS = 1024;
+
+    /** A status from the other end: its code, and the message of an error. */
+    private static final class Status {
+        final int status;
+        final String msg;
+
+        Status(int status, String msg) {
+            this.status = status;
+            this.msg = msg;
+        }
+
+        java.io.IOException asIOException() {
+            switch (status) {
+                case STATUS_DEAD:
+                    return new java.io.IOException("Remote side is dead");
+                case STATUS_OK:
+                    return null;
+                case STATUS_ERROR:
+                    return new java.io.IOException("Remote error: " + msg);
+                case STATUS_DETACHED:
+                    return new FileDescriptorDetachedException();
+                default:
+                    return new java.io.IOException("Unknown status: " + status);
+            }
+        }
+    }
+
+    /** Gives each end of {@code pair} one end of a status channel. */
+    private static ParcelFileDescriptor[] withComm(ParcelFileDescriptor[] pair)
+            throws java.io.IOException {
+        java.io.FileDescriptor a = new java.io.FileDescriptor();
+        java.io.FileDescriptor b = new java.io.FileDescriptor();
+        try {
+            android.system.Os.socketpair(android.system.OsConstants.AF_UNIX,
+                    android.system.OsConstants.SOCK_SEQPACKET, 0, a, b);
+            for (java.io.FileDescriptor fd : new java.io.FileDescriptor[] {a, b}) {
+                android.system.Os.fcntlInt(fd, android.system.OsConstants.F_SETFL,
+                        android.system.OsConstants.O_NONBLOCK);
+            }
+        } catch (android.system.ErrnoException e) {
+            throw e.rethrowAsIOException();
+        }
+        pair[0].mCommFd = a;
+        pair[1].mCommFd = b;
+        return pair;
+    }
+
+    /** The other end's status, or null when it has sent none and is still open. */
+    private static Status readCommStatus(java.io.FileDescriptor comm) throws java.io.IOException {
+        byte[] buf = new byte[MAX_STATUS];
+        try {
+            int n = android.system.Os.read(comm, buf, 0, buf.length);
+            if (n == 0) {
+                return new Status(STATUS_DEAD, null);
+            }
+            int status = java.nio.ByteBuffer.wrap(buf, 0, n).getInt();
+            String msg = n > 4 ? new String(buf, 4, n - 4,
+                    java.nio.charset.StandardCharsets.UTF_8) : null;
+            return new Status(status, msg);
+        } catch (android.system.ErrnoException e) {
+            if (e.errno == android.system.OsConstants.EAGAIN) {
+                return null;
+            }
+            throw e.rethrowAsIOException();
+        }
+    }
+
+    /** Reports {@code status} on the status channel (if any) and closes the channel. */
+    private void writeCommStatusAndClose(int status, String msg) {
+        if (mCommFd == null) {
+            return;
+        }
+        try {
+            byte[] m = msg == null ? new byte[0]
+                    : msg.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(4 + Math.min(m.length,
+                    MAX_STATUS - 4));
+            buf.putInt(status).put(m, 0, buf.remaining());
+            android.system.Os.write(mCommFd, buf.array(), 0, buf.capacity());
+        } catch (android.system.ErrnoException | java.io.InterruptedIOException e) {
+            // The other end is gone: nobody to tell.
+        } finally {
+            try {
+                android.system.Os.close(mCommFd);
+            } catch (android.system.ErrnoException ignored) {
+            }
+            mCommFd = null;
+        }
+    }
+
+    private void closeWithStatus(int status, String msg) throws java.io.IOException {
+        if (mWrapped != null) {
+            mWrapped.closeWithStatus(status, msg);
+            return;
+        }
+        if (mClosed) {
+            return;
+        }
+        mClosed = true;
+        writeCommStatusAndClose(status, msg);
+        try {
+            if (mOwner != null && !mDetached) {
+                mOwner.close();
+            }
+        } finally {
+            if (mListener != null) {
+                OnCloseListener listener = mListener;
+                java.io.IOException e = status == STATUS_OK ? null
+                        : new Status(status, msg).asIOException();
+                mListenerHandler.post(() -> listener.onClose(e));
+            }
+        }
+    }
+
+    /** A dup of the descriptor of a JDK socket, or null when it has none. */
+    private static ParcelFileDescriptor fromSocketObject(Object socket) {
+        java.io.FileDescriptor fd = nSocketFd(socket);
+        if (fd == null || !fd.valid()) {
+            return null;
+        }
+        try {
+            return fromFd(nFd(fd));
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
 
     /** The JDK descriptor's number (its {@code fd} field). */
     private static native int nFd(java.io.FileDescriptor fd);
@@ -255,4 +429,6 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
     private static native void nSetFd(java.io.FileDescriptor target, int fd);
     /** dup(2): the copy, or minus errno. */
     private static native int nDup(int fd);
+    /** The descriptor inside a JDK {@code Socket} or {@code DatagramSocket}, or null. */
+    private static native java.io.FileDescriptor nSocketFd(Object socket);
 }

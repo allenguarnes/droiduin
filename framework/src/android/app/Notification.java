@@ -770,26 +770,61 @@ public class Notification implements android.os.Parcelable {
             n.actions = mActions.isEmpty() ? null : mActions.toArray(new Action[0]);
             return n;
         }
-        /** The custom view when one is set; no standard templates. */
+        /**
+         * The custom view when one is set, else a standard template. AOSP's material templates
+         * are built from internal widgets this framework lacks, so the template is the legacy
+         * one framework-res still has ({@code notification_intruder_content}): the icon, the
+         * title and the text in the status bar's text appearances, without actions. The big
+         * view shows the style's big title and text (or inbox lines).
+         */
         @Deprecated public android.widget.RemoteViews createBigContentView() {
             if (mN.bigContentView != null) {
                 return mN.bigContentView;
             }
-            throw new droiduin.NotImplemented("android.app.Notification.Builder#createBigContentView()");
+            return standardView(true);
         }
-        /** The custom view when one is set; no standard templates. */
+        /** The custom view when one is set, else a standard template (see createBigContentView). */
         @Deprecated public android.widget.RemoteViews createContentView() {
             if (mN.contentView != null) {
                 return mN.contentView;
             }
-            throw new droiduin.NotImplemented("android.app.Notification.Builder#createContentView()");
+            return standardView(false);
         }
-        /** The custom view when one is set; no standard templates. */
+        /** The custom view when one is set, else a standard template (see createBigContentView). */
         @Deprecated public android.widget.RemoteViews createHeadsUpContentView() {
             if (mN.headsUpContentView != null) {
                 return mN.headsUpContentView;
             }
-            throw new droiduin.NotImplemented("android.app.Notification.Builder#createHeadsUpContentView()");
+            return standardView(false);
+        }
+
+        private android.widget.RemoteViews standardView(boolean big) {
+            android.os.Bundle extras = new android.os.Bundle(mN.extras);
+            if (mStyle != null) {
+                mStyle.addExtras(extras);
+            }
+            android.widget.RemoteViews rv = new android.widget.RemoteViews("android",
+                    droiduin.view.PrivateRes.id("layout", "notification_intruder_content"));
+            android.graphics.drawable.Icon icon = mN.mLargeIcon != null ? mN.mLargeIcon
+                    : mN.mSmallIcon;
+            if (icon != null) {
+                rv.setImageViewIcon(android.R.id.icon, icon);
+            }
+            CharSequence title = extras.getCharSequence(EXTRA_TITLE);
+            CharSequence text = extras.getCharSequence(EXTRA_TEXT);
+            if (big) {
+                CharSequence bigTitle = extras.getCharSequence(EXTRA_TITLE_BIG);
+                title = bigTitle != null ? bigTitle : title;
+                CharSequence[] lines = extras.getCharSequenceArray(EXTRA_TEXT_LINES);
+                if (extras.getCharSequence(EXTRA_BIG_TEXT) != null) {
+                    text = extras.getCharSequence(EXTRA_BIG_TEXT);
+                } else if (lines != null && lines.length > 0) {
+                    text = android.text.TextUtils.join("\n", lines);
+                }
+            }
+            rv.setTextViewText(android.R.id.title, title);
+            rv.setTextViewText(droiduin.view.PrivateRes.id("id", "text"), text);
+            return rv;
         }
         public android.app.Notification.Builder extend(android.app.Notification.Extender p0) {
             p0.extend(this);
