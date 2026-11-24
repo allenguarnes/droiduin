@@ -1,8 +1,11 @@
 package android.net.wifi;
 
 /**
- * The connection info of the inert Wi-Fi manager: always disconnected (unknown SSID, no BSSID,
- * network id -1, invalid RSSI, unknown link speed and frequency).
+ * The Wi-Fi connection {@link WifiManager#getConnectionInfo} reports: disconnected (unknown
+ * SSID, no BSSID, network id -1, invalid RSSI, unknown link speed and frequency), or the
+ * host's Wi-Fi link with what nl80211 tells about it. The SSID, BSSID and network id are
+ * redacted as Android does when the app may not see them. The MAC address is always Android's
+ * stand-in.
  */
 public class WifiInfo implements android.os.Parcelable, android.net.TransportInfo {
     public static final String FREQUENCY_UNITS = "MHz";
@@ -25,6 +28,40 @@ public class WifiInfo implements android.os.Parcelable, android.net.TransportInf
     public static final int SECURITY_TYPE_WEP = 1;
     WifiInfo() {
     }
+
+    /** A connected info; {@code ssid}/{@code bssid} null when redacted, -1 for unknown numbers. */
+    WifiInfo(String ssid, String bssid, int networkId, int frequency, int rssi, int txMbps,
+            int rxMbps, int ipAddress) {
+        mConnected = true;
+        mSsid = ssid != null ? ssid : WifiManager.UNKNOWN_SSID;
+        mBssid = bssid != null ? bssid : DEFAULT_MAC;
+        mNetworkId = networkId;
+        mFrequency = frequency;
+        mRssi = rssi;
+        mTxMbps = txMbps;
+        mRxMbps = rxMbps;
+        mIpAddress = ipAddress;
+    }
+
+    /** Android's stand-in for a hidden MAC address or BSSID. */
+    static final String DEFAULT_MAC = "02:00:00:00:00:00";
+    private static final int INVALID_RSSI = -127;
+    private boolean mConnected;
+    private String mSsid = WifiManager.UNKNOWN_SSID;
+    private String mBssid;
+    private int mNetworkId = -1;
+    private int mFrequency = -1;
+    private int mRssi = INVALID_RSSI;
+    private int mTxMbps = LINK_SPEED_UNKNOWN;
+    private int mRxMbps = LINK_SPEED_UNKNOWN;
+    private int mIpAddress;
+
+    @Override
+    public String toString() {
+        return "SSID: " + mSsid + ", BSSID: " + mBssid + ", Supplicant state: "
+                + getSupplicantState() + ", RSSI: " + mRssi + ", Link speed: " + mTxMbps
+                + "Mbps, Frequency: " + mFrequency + "MHz, Net ID: " + mNetworkId;
+    }
     public int describeContents() {
         return 0;
     }
@@ -44,7 +81,7 @@ public class WifiInfo implements android.os.Parcelable, android.net.TransportInf
         return java.util.Collections.emptyList();
     }
     public String getBSSID() {
-        return null;
+        return mBssid;
     }
     public int getCurrentSecurityType() {
         return SECURITY_TYPE_UNKNOWN;
@@ -53,7 +90,7 @@ public class WifiInfo implements android.os.Parcelable, android.net.TransportInf
         throw new droiduin.NotImplemented("android.net.wifi.WifiInfo#getDetailedStateOf(android.net.wifi.SupplicantState)");
     }
     public int getFrequency() {
-        return -1;
+        return mFrequency;
     }
     public boolean getHiddenSSID() {
         return false;
@@ -62,13 +99,13 @@ public class WifiInfo implements android.os.Parcelable, android.net.TransportInf
         return java.util.Collections.emptyList();
     }
     @Deprecated public int getIpAddress() {
-        return 0;
+        return mIpAddress;
     }
     public int getLinkSpeed() {
-        return LINK_SPEED_UNKNOWN;
+        return mTxMbps;
     }
     public String getMacAddress() {
-        return "02:00:00:00:00:00";
+        return DEFAULT_MAC;
     }
     public int getMaxSupportedRxLinkSpeedMbps() {
         return LINK_SPEED_UNKNOWN;
@@ -77,7 +114,7 @@ public class WifiInfo implements android.os.Parcelable, android.net.TransportInf
         return LINK_SPEED_UNKNOWN;
     }
     public int getNetworkId() {
-        return -1;
+        return mNetworkId;
     }
     public String getPasspointFqdn() {
         return null;
@@ -89,22 +126,23 @@ public class WifiInfo implements android.os.Parcelable, android.net.TransportInf
         return null;
     }
     public int getRssi() {
-        return -127; // AOSP INVALID_RSSI
+        return mRssi;
     }
     public int getRxLinkSpeedMbps() {
-        return LINK_SPEED_UNKNOWN;
+        return mRxMbps;
     }
     public String getSSID() {
-        return WifiManager.UNKNOWN_SSID;
+        return mSsid;
     }
     public int getSubscriptionId() {
         return -1; // SubscriptionManager.INVALID_SUBSCRIPTION_ID
     }
     public android.net.wifi.SupplicantState getSupplicantState() {
-        return android.net.wifi.SupplicantState.DISCONNECTED;
+        return mConnected ? android.net.wifi.SupplicantState.COMPLETED
+                : android.net.wifi.SupplicantState.DISCONNECTED;
     }
     public int getTxLinkSpeedMbps() {
-        return LINK_SPEED_UNKNOWN;
+        return mTxMbps;
     }
     public int getWifiStandard() {
         return 0; // ScanResult.WIFI_STANDARD_UNKNOWN

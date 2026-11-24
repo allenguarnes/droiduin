@@ -836,8 +836,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
      * The features the framework backs. A desktop window: pointer input reported as touch
      * (Configuration.touchscreen is finger), both orientations by resizing, sound output
      * (AudioTrack), location from the desktop or the stand-in place (all four providers,
-     * LocationManager), and Wi-Fi as a device whose Wi-Fi is off (WifiManager reports it
-     * disabled; traffic goes over the host's connection, reported as Ethernet). Google Play
+     * LocationManager), Wi-Fi and Ethernet (ConnectivityManager and WifiManager mirror the
+     * host's links, so Ethernet networks occur, which AOSP ties to this feature). Google Play
      * refuses apps whose implied features are missing: Wi-Fi permissions imply wifi, location
      * permissions location. No telephony, camera, microphone, Bluetooth, sensors or other
      * hardware the framework can't serve, and no versioned features.
@@ -845,7 +845,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     private static final java.util.Set<String> FEATURES = java.util.Set.of(
             FEATURE_TOUCHSCREEN, FEATURE_FAKETOUCH, FEATURE_SCREEN_PORTRAIT,
             FEATURE_SCREEN_LANDSCAPE, FEATURE_AUDIO_OUTPUT, FEATURE_LOCATION,
-            FEATURE_LOCATION_NETWORK, FEATURE_LOCATION_GPS, FEATURE_WIFI);
+            FEATURE_LOCATION_NETWORK, FEATURE_LOCATION_GPS, FEATURE_WIFI, FEATURE_ETHERNET);
 
     @Override
     public boolean hasSystemFeature(String p0) {
