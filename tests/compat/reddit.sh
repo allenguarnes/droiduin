@@ -7,6 +7,15 @@
 # the app's own authenticator. Each run must reach the welcome screen (the black Get Started
 # button): from fresh data, then again with the account stored by the first run.
 #
+# Then it browses logged out: a Java agent (tests/compat/RedditLoggedOut.java) turns off the
+# server's force-login experiment and a DataStore key marks the introduction seen, so the
+# launch reaches the home feed. It opens the first post
+# (its title) and must show it, not a blank page, then the first post's media (the viewer
+# must show it, not just its black chrome and a spinner). Both screens are Compose hosting
+# views (a ScreenPager, a media pager) through AndroidView, whose layer re-records only when
+# invalidation passes up through onDescendantInvalidated. The feed is live: an ad or a text
+# post first can make these checks open something else.
+#
 # usage: tests/compat/reddit.sh   (REDDIT_APKS: a directory with the base.apk and split APKs
 # of com.reddit.frontpage, as Aurora Store installs them; default ~/Downloads/reddit)
 set -eu
@@ -33,28 +42,74 @@ $d install --framework "$fw" "$dir"/*.apk > "$root.install.log" 2>&1 || {
 $d clear-data "$pkg" > /dev/null
 rm -f "$root"/*.log "$root"/*.png "$root"/*.steps
 
-# reddit <name>: runs Reddit in the cage until its welcome screen shows, screenshot <name>.png.
+# reddit <name> [run args...]: runs Reddit in the cage with the steps in $root/<name>.steps.
 reddit() {
-    cat > "$root/$1.steps" << EOF
-wait-log "^I/Window: First frame on screen" 180000
-wait 6000
-screenshot $root/$1.png
-expect-pixel 60 815 #000000 20
-EOF
-    timeout 600 target/debug/wl-inject --size 420x900 --log "$root/$1.log" \
-        --script "$root/$1.steps" -- \
+    name=$1
+    shift
+    timeout 600 target/debug/wl-inject --size 420x900 --log "$root/$name.log" \
+        --script "$root/$name.steps" -- \
         env DROIDUIN_HOST=none DROIDUIN_AUDIO=null "DROIDUIN_ROOT=$DROIDUIN_ROOT" \
-        "XDG_DATA_HOME=$XDG_DATA_HOME" "$d" run --framework "$fw" -J-Ddroiduin.density=1 "$pkg"
+        "XDG_DATA_HOME=$XDG_DATA_HOME" "$d" run --framework "$fw" -J-Ddroiduin.density=1 \
+        "$@" "$pkg" > /dev/null 2>&1
+}
+
+no_crash() {
+    if grep -E "^(\[[^]]*\] )?E/AndroidRuntime|FATAL" "$root/$1.log" > /dev/null; then
+        echo "FAIL: crash in $root/$1.log:" >&2
+        grep -E "^(\[[^]]*\] )?E/AndroidRuntime|FATAL" "$root/$1.log" | head -n 5 >&2
+        exit 1
+    fi
 }
 
 for run in fresh again; do
-    reddit $run > /dev/null 2>&1 || {
+    cat > "$root/$run.steps" << EOF
+wait-log "^I/Window: First frame on screen" 180000
+wait 6000
+screenshot $root/$run.png
+expect-pixel 60 815 #000000 20
+EOF
+    reddit $run || {
         echo "FAIL: Reddit welcome screen ($run); log: $root/$run.log" >&2
         exit 1
     }
-    if grep -E "^(\[[^]]*\] )?E/AndroidRuntime|FATAL" "$root/$run.log" > /dev/null; then
-        echo "FAIL: crash in $root/$run.log:" >&2
-        grep -E "^(\[[^]]*\] )?E/AndroidRuntime|FATAL" "$root/$run.log" | head -n 5 >&2
+    no_crash $run
+done
+
+# The agent goes in the app's directory: the sandbox shows the app that much of the prefix.
+agent=$DROIDUIN_ROOT/data/app/$pkg/reddit-logged-out.jar
+rm -rf "$root/agent"
+javac -d "$root/agent" tests/compat/RedditLoggedOut.java
+printf 'Premain-Class: RedditLoggedOut\n' > "$root/agent.mf"
+jar cfm "$agent" "$root/agent.mf" -C "$root/agent" .
+# Without the force-login gate, a launch that hasn't seen the introduction still shows the
+# welcome screen: add com.reddit.frontpage.seen_introduction=true to its DataStore (a
+# protobuf PreferenceMap: appending a map entry adds the key).
+settings=$DROIDUIN_ROOT/data/data/$pkg/files/datastore/com.reddit.frontpage.internal_settings.preferences_pb
+printf '\012\054\012\046com.reddit.frontpage.seen_introduction\022\002\010\001' >> "$settings"
+# The feed's first post: its title at the top, its media (if any) below it.
+cat > "$root/browse.steps" << EOF
+wait-log "^I/Window: First frame on screen" 180000
+wait 15000
+screenshot $root/feed.png
+click 200 110
+wait 10000
+screenshot $root/post.png
+key Escape
+wait 5000
+click 210 300
+wait 10000
+screenshot $root/media.png
+EOF
+reddit browse "-J-javaagent:$agent" || {
+    echo "FAIL: Reddit browsing; log: $root/browse.log" >&2
+    exit 1
+}
+no_crash browse
+# Each screen's middle (left of the media viewer's vote column) must have content.
+for shot in feed post media; do
+    edges=$(java tests/compat/Compat.java blank "$root/$shot.png" 0 120 380 500)
+    if awk "BEGIN { exit !($edges < 3) }"; then
+        echo "FAIL: Reddit $shot screen is blank ($edges); $root/$shot.png" >&2
         exit 1
     fi
 done

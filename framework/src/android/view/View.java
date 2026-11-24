@@ -400,7 +400,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int PFLAG_HOVERED = 0x10000000;
     static final int PFLAG_CANCEL_NEXT_UP_EVENT = 0x04000000;
     private static final int PFLAG_ACTIVATED = 0x40000000;
-    private static final int PFLAG_INVALIDATED = 0x80000000;
+    static final int PFLAG_INVALIDATED = 0x80000000;
     static final int PFLAG_ANIMATION_STARTED = 0x00010000;
 
     private static final int UNDEFINED_PADDING = Integer.MIN_VALUE;
@@ -1768,6 +1768,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     final void invalidateInternal() {
         if (mAttachInfo != null && (isShownForDraw() || (mPrivateFlags & PFLAG_DRAWN) != 0)) {
             mPrivateFlags |= PFLAG_INVALIDATED;
+            // As AOSP's hardware path, up the parents: a host that caches its children's
+            // drawing (Compose's AndroidView holders re-record their layer) hears it there.
+            if (mParent instanceof ViewGroup) {
+                ((ViewGroup) mParent).onDescendantInvalidated(this, this);
+            }
             mAttachInfo.root.invalidate();
         }
     }

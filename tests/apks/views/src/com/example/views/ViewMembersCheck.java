@@ -27,7 +27,9 @@ import android.widget.TextView;
  * values), ContentInfo, an ActionProvider's defaults, temporary detach, overscroll clamping,
  * fading edges, visible rects, views by content description, ImageView.setFrame from a
  * subclass, a KeyEvent through a Parcel, and dirty state, the transparent region, content
- * sensitivity, scroll bar drawables (kept, not drawn) and the root surface control (none).
+ * sensitivity, scroll bar drawables (kept, not drawn) and the root surface control (none),
+ * and invalidation reaching each ancestor's onDescendantInvalidated (Compose's AndroidView
+ * holders re-record their layer there).
  * One log line each.
  */
 final class ViewMembersCheck {
@@ -54,6 +56,7 @@ final class ViewMembersCheck {
         imageFrame(a);
         keyParcel();
         windowSurface(a);
+        descendantInvalidated(a);
     }
 
     private static void windowId(MainActivity a) {
@@ -429,6 +432,28 @@ final class ViewMembersCheck {
                 + " thumb=" + (w1.getVerticalScrollbarThumbDrawable() == thumb)
                 + " root=" + w1.getRootSurfaceControl());
         w1.setContentSensitivity(View.CONTENT_SENSITIVITY_AUTO);
+    }
+
+    private static void descendantInvalidated(MainActivity a) {
+        final StringBuilder heard = new StringBuilder();
+        final View leaf = new View(a);
+        final FrameLayout inner = new FrameLayout(a);
+        FrameLayout outer = new FrameLayout(a) {
+            @Override
+            public void onDescendantInvalidated(View child, View target) {
+                heard.append(child == inner).append(',').append(target == leaf).append(' ');
+                super.onDescendantInvalidated(child, target);
+            }
+        };
+        inner.addView(leaf, 10, 10);
+        outer.addView(inner);
+        ViewGroup content = a.findViewById(android.R.id.content);
+        content.addView(outer);
+        heard.setLength(0);
+        leaf.invalidate();
+        Log.d(TAG, "descendantInvalidated heard=" + heard.toString().trim()
+                + " innerDirty=" + inner.isDirty());
+        content.removeView(outer);
     }
 
     /** Overscrolls by {@code dy} from 90 of a 0..100 range with 20 px of overscroll. */
