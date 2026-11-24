@@ -3,7 +3,7 @@ package android.graphics;
 public class Region implements android.os.Parcelable {
     // Droiduin: a region is a set of rectangles in y-x bands (as Skia's and AOSP's): sorted by
     // top then left, not overlapping, each band's spans disjoint, equal neighboring bands
-    // merged. Path regions throw droiduin.NotImplemented.
+    // merged. Paths are scan-converted and outlined by Skia (natives/graphics/region.rs).
     /** left, top, right, bottom of each rectangle. */
     private int[] mRects = new int[0];
     private int mCount;
@@ -169,7 +169,31 @@ public class Region implements android.os.Parcelable {
         return opRegions(a, na, b, nb, op);
     }
 
-    public static final android.os.Parcelable.Creator<android.graphics.Region> CREATOR = null;
+    /** A copy of the rectangles, l, t, r, b each (RegionIterator). */
+    int[] rects() {
+        return java.util.Arrays.copyOf(mRects, 4 * mCount);
+    }
+
+    /** Parcels as the rectangle count, then the rectangles. */
+    public static final android.os.Parcelable.Creator<android.graphics.Region> CREATOR =
+            new android.os.Parcelable.Creator<Region>() {
+                @Override
+                public Region createFromParcel(android.os.Parcel in) {
+                    Region r = new Region();
+                    int n = in.readInt();
+                    int[] rects = new int[4 * n];
+                    for (int i = 0; i < rects.length; i++) {
+                        rects[i] = in.readInt();
+                    }
+                    r.setRects(rects, n);
+                    return r;
+                }
+
+                @Override
+                public Region[] newArray(int size) {
+                    return new Region[size];
+                }
+            };
     public Region() {
     }
     public Region(android.graphics.Region p0) {
@@ -194,10 +218,19 @@ public class Region implements android.os.Parcelable {
         return 0;
     }
     public android.graphics.Path getBoundaryPath() {
-        throw new droiduin.NotImplemented("android.graphics.Region#getBoundaryPath()");
+        Path path = new Path();
+        getBoundaryPath(path);
+        return path;
     }
+    /** Skia's outline of the region into {@code p0}; false (and {@code p0} empty) if empty. */
     public boolean getBoundaryPath(android.graphics.Path p0) {
-        throw new droiduin.NotImplemented("android.graphics.Region#getBoundaryPath(android.graphics.Path)");
+        byte[] record = mCount == 0 ? null : nBoundaryPath(mRects, mCount);
+        if (record == null) {
+            p0.reset();
+            return false;
+        }
+        p0.setRecord(record);
+        return true;
     }
     public android.graphics.Rect getBounds() {
         return new Rect(mRect);
@@ -263,9 +296,17 @@ public class Region implements android.os.Parcelable {
         mCount = 0;
         mRect.setEmpty();
     }
+    /** The pixels {@code p0} fills inside {@code p1}, scan-converted by Skia (no antialiasing). */
     public boolean setPath(android.graphics.Path p0, android.graphics.Region p1) {
-        throw new droiduin.NotImplemented("android.graphics.Region#setPath(android.graphics.Path,android.graphics.Region)");
+        droiduin.graphics.DisplayList dl = Path.scratch();
+        p0.write(dl);
+        int[] rects = nSetPath(dl.buffer(), dl.size(), p1.mRects, p1.mCount);
+        setRects(rects, rects.length / 4);
+        return mCount > 0;
     }
+    private static native int[] nSetPath(java.nio.ByteBuffer buf, int size, int[] clip,
+            int clipCount);
+    private static native byte[] nBoundaryPath(int[] rects, int count);
     public void translate(int p0, int p1) {
         for (int i = 0; i < mCount; i++) {
             mRects[4 * i] += p0;
@@ -285,7 +326,10 @@ public class Region implements android.os.Parcelable {
         return op(p0, Op.UNION);
     }
     public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.graphics.Region#writeToParcel(android.os.Parcel,int)");
+        p0.writeInt(mCount);
+        for (int i = 0; i < 4 * mCount; i++) {
+            p0.writeInt(mRects[i]);
+        }
     }
     public enum Op {
         DIFFERENCE, INTERSECT, REPLACE, REVERSE_DIFFERENCE, UNION, XOR;

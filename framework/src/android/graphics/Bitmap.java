@@ -29,10 +29,36 @@ import droiduin.graphics.DisplayList;
  *
  * <p>Only N32 (ARGB_8888) pixels come from decoding; {@code createBitmap} honors ALPHA_8,
  * RGB_565, ARGB_4444, RGBA_F16 and RGBA_1010102 natively (HARDWARE is plain ARGB_8888). Color
- * spaces, gainmaps and parceling are not implemented.
+ * spaces are recorded and reported, never applied to the pixels (they draw as sRGB). There are
+ * no hardware buffers (as a device without GPU-shared buffers): {@link #getHardwareBuffer}
+ * throws and {@link #wrapHardwareBuffer} gets none. Gainmaps are kept, never applied.
  */
 public final class Bitmap implements android.os.Parcelable {
-    public static final android.os.Parcelable.Creator<android.graphics.Bitmap> CREATOR = null;
+    /** Reads {@link #writeToParcel}'s layout: the pixels come back as ARGB_8888 ints. */
+    public static final android.os.Parcelable.Creator<android.graphics.Bitmap> CREATOR =
+            new android.os.Parcelable.Creator<Bitmap>() {
+                @Override
+                public Bitmap createFromParcel(android.os.Parcel in) {
+                    boolean mutable = in.readBoolean();
+                    Config config = Config.values()[in.readInt()];
+                    int density = in.readInt();
+                    boolean hasAlpha = in.readBoolean();
+                    int w = in.readInt();
+                    int h = in.readInt();
+                    int[] px = in.createIntArray();
+                    Bitmap b = create(null, w, h, config, hasAlpha);
+                    b.setPixelsUnchecked(px, 0, w, 0, 0, w, h);
+                    b.mDensity = density;
+                    b.mMutable = mutable;
+                    b.mGainmap = in.readTypedObject(Gainmap.CREATOR);
+                    return b;
+                }
+
+                @Override
+                public Bitmap[] newArray(int size) {
+                    return new Bitmap[size];
+                }
+            };
     public static final int DENSITY_NONE = 0;
 
     private static volatile int sDefaultDensity = 160;
@@ -58,10 +84,14 @@ public final class Bitmap implements android.os.Parcelable {
     }
 
     private final Releaser mReleaser;
-    private final int mWidth;
-    private final int mHeight;
-    private final Config mConfig;
-    private final boolean mMutable;
+    private int mWidth;
+    private int mHeight;
+    private Config mConfig;
+    /** Bytes of the first allocation: {@link #reconfigure} may not grow past it, as AOSP. */
+    private final int mAllocationByteCount;
+    /** Null for ALPHA_8; computed from the config until set. */
+    private ColorSpace mColorSpace;
+    private boolean mMutable;
     private boolean mHasAlpha;
     private boolean mHasMipMap;
     private int mDensity;
@@ -89,6 +119,7 @@ public final class Bitmap implements android.os.Parcelable {
         mHasAlpha = hasAlpha;
         mDensity = density;
         mChunkLoaded = chunkLength == 0;
+        mAllocationByteCount = getByteCount();
         cleaner().register(this, mReleaser);
     }
 
@@ -218,7 +249,7 @@ public final class Bitmap implements android.os.Parcelable {
 
     public static Bitmap createBitmap(int width, int height, Config config, boolean hasAlpha,
             ColorSpace colorSpace) {
-        return create(null, width, height, config, hasAlpha);
+        return createBitmap(null, width, height, config, hasAlpha, colorSpace);
     }
 
     public static Bitmap createBitmap(android.util.DisplayMetrics display, int width, int height,
@@ -233,7 +264,30 @@ public final class Bitmap implements android.os.Parcelable {
 
     public static Bitmap createBitmap(android.util.DisplayMetrics display, int width, int height,
             Config config, boolean hasAlpha, ColorSpace colorSpace) {
-        return create(display, width, height, config, hasAlpha);
+        if (colorSpace == null && config != Config.ALPHA_8) {
+            throw new IllegalArgumentException("can't create bitmap without a color space");
+        }
+        if (colorSpace != null && !(colorSpace instanceof ColorSpace.Rgb)) {
+            throw new IllegalArgumentException("colorSpace must be an RGB color space");
+        }
+        Bitmap b = create(display, width, height, config, hasAlpha);
+        if (config != Config.ALPHA_8) {
+            b.mColorSpace = corrected(colorSpace, config);
+        }
+        return b;
+    }
+
+    /** As hwui: an F16 bitmap's sRGB-family space is its extended (unclamped) variant. */
+    private static ColorSpace corrected(ColorSpace cs, Config config) {
+        if (config == Config.RGBA_F16) {
+            if (cs.equals(ColorSpace.get(ColorSpace.Named.SRGB))) {
+                return ColorSpace.get(ColorSpace.Named.EXTENDED_SRGB);
+            }
+            if (cs.equals(ColorSpace.get(ColorSpace.Named.LINEAR_SRGB))) {
+                return ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB);
+            }
+        }
+        return cs;
     }
 
     private static Bitmap create(android.util.DisplayMetrics display, int width, int height,
@@ -279,40 +333,81 @@ public final class Bitmap implements android.os.Parcelable {
         return createBitmap(source, x, y, width, height, null, false);
     }
 
-    /** Subsets copy pixels; a non-identity matrix is supported for pure scales only. */
+    /** As AOSP: the subset drawn through {@code m} into a new bitmap. */
     public static Bitmap createBitmap(Bitmap source, int x, int y, int width, int height,
             Matrix m, boolean filter) {
-        if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > source.getWidth()
-                || y + height > source.getHeight()) {
-            throw new IllegalArgumentException("invalid subset " + x + "," + y + " " + width
-                    + "x" + height);
+        if (x + width > source.getWidth()) {
+            throw new IllegalArgumentException("x + width must be <= bitmap.width()");
+        }
+        if (y + height > source.getHeight()) {
+            throw new IllegalArgumentException("y + height must be <= bitmap.height()");
+        }
+        if (x < 0 || y < 0) {
+            throw new IllegalArgumentException("x and y must be >= 0");
+        }
+        if (width <= 0 || height <= 0) {
+            throw new IllegalArgumentException("width and height must be > 0");
         }
         source.checkRecycled("Can't call createBitmap on a recycled bitmap");
-        boolean whole = x == 0 && y == 0 && width == source.mWidth && height == source.mHeight;
-        if (whole && (m == null || m.isIdentity()) && !source.mMutable) {
+        if (!source.isMutable() && x == 0 && y == 0 && width == source.getWidth()
+                && height == source.getHeight() && (m == null || m.isIdentity())) {
             return source;
         }
-        Bitmap sub = source;
-        if (!whole) {
-            int[] px = new int[width * height];
-            source.getPixels(px, 0, width, x, y, width, height);
-            sub = create(null, width, height, Config.ARGB_8888, true);
-            sub.setPixelsUnchecked(px, 0, width, 0, 0, width, height);
-            sub.mDensity = source.mDensity;
+        int neww = width;
+        int newh = height;
+        Bitmap bitmap;
+        Paint paint;
+        Rect srcR = new Rect(x, y, x + width, y + height);
+        RectF dstR = new RectF(0, 0, width, height);
+        RectF deviceR = new RectF();
+        Config newConfig = Config.ARGB_8888;
+        switch (source.getConfig()) {
+            case RGB_565:
+                newConfig = Config.RGB_565;
+                break;
+            case ALPHA_8:
+                newConfig = Config.ALPHA_8;
+                break;
+            case RGBA_F16:
+                newConfig = Config.RGBA_F16;
+                break;
+            default:
+                break;
         }
-        if (m != null && !m.isIdentity()) {
-            float[] v = new float[9];
-            m.getValues(v);
-            if (v[Matrix.MSKEW_X] != 0 || v[Matrix.MSKEW_Y] != 0 || v[Matrix.MPERSP_0] != 0
-                    || v[Matrix.MPERSP_1] != 0) {
-                throw new droiduin.NotImplemented(
-                        "android.graphics.Bitmap#createBitmap with a rotating matrix");
+        ColorSpace cs = source.getColorSpace();
+        if (m == null || m.isIdentity()) {
+            bitmap = createBitmap(null, neww, newh, newConfig, source.hasAlpha(), cs);
+            paint = null;
+        } else {
+            final boolean transformed = !m.rectStaysRect();
+            m.mapRect(deviceR, dstR);
+            neww = Math.round(deviceR.width());
+            newh = Math.round(deviceR.height());
+            Config transformedConfig = newConfig;
+            if (transformed && transformedConfig != Config.ARGB_8888
+                    && transformedConfig != Config.RGBA_F16) {
+                transformedConfig = Config.ARGB_8888;
+                if (cs == null) {
+                    cs = ColorSpace.get(ColorSpace.Named.SRGB);
+                }
             }
-            int w = Math.max(1, Math.round(width * Math.abs(v[Matrix.MSCALE_X])));
-            int h = Math.max(1, Math.round(height * Math.abs(v[Matrix.MSCALE_Y])));
-            return createScaledBitmap(sub, w, h, filter);
+            bitmap = createBitmap(null, neww, newh, transformedConfig,
+                    transformed || source.hasAlpha(), cs);
+            paint = new Paint();
+            paint.setFilterBitmap(filter);
+            if (transformed) {
+                paint.setAntiAlias(true);
+            }
         }
-        return sub == source ? source.copy(Config.ARGB_8888, true) : sub;
+        bitmap.mDensity = source.mDensity;
+        bitmap.setHasAlpha(source.hasAlpha());
+        bitmap.mGainmap = source.mGainmap;
+        Canvas canvas = new Canvas(bitmap);
+        canvas.translate(-deviceR.left, -deviceR.top);
+        canvas.concat(m);
+        canvas.drawBitmap(source, srcR, dstR, paint);
+        canvas.setBitmap(null);
+        return bitmap;
     }
 
     public static Bitmap createScaledBitmap(Bitmap src, int dstWidth, int dstHeight,
@@ -343,7 +438,12 @@ public final class Bitmap implements android.os.Parcelable {
         if (h == 0) {
             return null;
         }
-        return new Bitmap(h, mWidth, mHeight, Config.ARGB_8888, isMutable, mHasAlpha, mDensity, 0);
+        Bitmap b = new Bitmap(h, mWidth, mHeight, Config.ARGB_8888, isMutable, mHasAlpha,
+                mDensity, 0);
+        if (mConfig != Config.ALPHA_8) {
+            b.mColorSpace = mColorSpace;
+        }
+        return b;
     }
 
     // ---- properties ----
@@ -441,7 +541,7 @@ public final class Bitmap implements android.os.Parcelable {
     }
 
     public int getAllocationByteCount() {
-        return getByteCount();
+        return mReleaser.handle == 0 ? 0 : mAllocationByteCount;
     }
 
     public byte[] getNinePatchChunk() {
@@ -645,6 +745,10 @@ public final class Bitmap implements android.os.Parcelable {
 
     private static native byte[] nCompress(long handle, int format, int quality);
 
+    private static native void nCopyPixelsTo(long handle, byte[] out);
+
+    private static native void nCopyPixelsFrom(long handle, byte[] src);
+
     /**
      * A bitmap safe to share across processes: this one when it is immutable, else an
      * immutable copy. Every bitmap here lives in process memory, so nothing is moved to
@@ -681,64 +785,265 @@ public final class Bitmap implements android.os.Parcelable {
             return false;
         }
     }
-    public void copyPixelsFromBuffer(java.nio.Buffer p0) {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#copyPixelsFromBuffer(java.nio.Buffer)");
+    /** Buffer element size shift (AOSP): bytes, shorts or ints. */
+    private static int shift(java.nio.Buffer b) {
+        if (b instanceof java.nio.ByteBuffer) {
+            return 0;
+        } else if (b instanceof java.nio.ShortBuffer) {
+            return 1;
+        } else if (b instanceof java.nio.IntBuffer) {
+            return 2;
+        }
+        throw new RuntimeException("unsupported Buffer subclass");
     }
+
+    /** The pixels in Android's memory layout (ARGB_8888 as RGBA bytes), native byte order. */
     public void copyPixelsToBuffer(java.nio.Buffer p0) {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#copyPixelsToBuffer(java.nio.Buffer)");
+        int shift = shift(p0);
+        int size = getByteCount();
+        if (((long) p0.remaining() << shift) < size) {
+            throw new RuntimeException("Buffer not large enough for pixels");
+        }
+        byte[] raw = new byte[size];
+        syncPending();
+        synchronized (DisplayList.HANDLE_LOCK) {
+            checkRecycled("Can't copy a recycled bitmap");
+            nCopyPixelsTo(mReleaser.handle, raw);
+        }
+        java.nio.ByteBuffer in = java.nio.ByteBuffer.wrap(raw)
+                .order(java.nio.ByteOrder.nativeOrder());
+        if (p0 instanceof java.nio.ByteBuffer b) {
+            b.put(raw);
+        } else if (p0 instanceof java.nio.ShortBuffer b) {
+            b.put(in.asShortBuffer());
+        } else {
+            ((java.nio.IntBuffer) p0).put(in.asIntBuffer());
+        }
+    }
+    public void copyPixelsFromBuffer(java.nio.Buffer p0) {
+        checkRecycled("copyPixelsFromBuffer called on recycled bitmap");
+        int shift = shift(p0);
+        int size = getByteCount();
+        if (((long) p0.remaining() << shift) < size) {
+            throw new RuntimeException("Buffer not large enough for pixels");
+        }
+        checkMutable();
+        byte[] raw = new byte[size];
+        java.nio.ByteBuffer out = java.nio.ByteBuffer.wrap(raw)
+                .order(java.nio.ByteOrder.nativeOrder());
+        if (p0 instanceof java.nio.ByteBuffer b) {
+            b.get(raw);
+        } else if (p0 instanceof java.nio.ShortBuffer b) {
+            java.nio.ShortBuffer src = b.slice().limit(size >> 1);
+            out.asShortBuffer().put(src);
+            b.position(b.position() + (size >> 1));
+        } else {
+            java.nio.IntBuffer b = (java.nio.IntBuffer) p0;
+            java.nio.IntBuffer src = b.slice().limit(size >> 2);
+            out.asIntBuffer().put(src);
+            b.position(b.position() + (size >> 2));
+        }
+        syncPending();
+        synchronized (DisplayList.HANDLE_LOCK) {
+            checkRecycled("copyPixelsFromBuffer called on recycled bitmap");
+            nCopyPixelsFrom(mReleaser.handle, raw);
+        }
+        touched();
     }
     public static android.graphics.Bitmap createBitmap(android.graphics.Picture p0) {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#createBitmap(android.graphics.Picture)");
+        return createBitmap(p0, p0.getWidth(), p0.getHeight(), Config.ARGB_8888);
     }
+    /** As AOSP's software path (HARDWARE gives a plain bitmap here): the picture scaled in. */
     public static android.graphics.Bitmap createBitmap(android.graphics.Picture p0, int p1, int p2, android.graphics.Bitmap.Config p3) {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#createBitmap(android.graphics.Picture,int,int,android.graphics.Bitmap.Config)");
+        if (p1 <= 0 || p2 <= 0) {
+            throw new IllegalArgumentException("width & height must be > 0");
+        }
+        if (p3 == null) {
+            throw new IllegalArgumentException("Config must not be null");
+        }
+        p0.endRecording();
+        Bitmap bitmap = createBitmap(p1, p2, p3);
+        Canvas canvas = new Canvas(bitmap);
+        if (p0.getWidth() != p1 || p0.getHeight() != p2) {
+            canvas.scale(p1 / (float) p0.getWidth(), p2 / (float) p0.getHeight());
+        }
+        canvas.drawPicture(p0);
+        canvas.setBitmap(null);
+        bitmap.mMutable = false;
+        return bitmap;
     }
     public void eraseColor(long p0) {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#eraseColor(long)");
+        eraseColor(Color.toArgb(p0));
     }
     public android.graphics.Bitmap extractAlpha() {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#extractAlpha()");
+        return extractAlpha(null, null);
     }
+    /**
+     * The alpha channel as an ALPHA_8 bitmap. With a paint, its mask filter (a blur) is applied,
+     * grown by the blur's margin (3 sigma, as Skia) and {@code p1} gets the offset (-margin).
+     */
     public android.graphics.Bitmap extractAlpha(android.graphics.Paint p0, int[] p1) {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#extractAlpha(android.graphics.Paint,int[])");
+        checkRecycled("Can't extractAlpha on a recycled bitmap");
+        int[] px = new int[mWidth * mHeight];
+        getPixels(px, 0, mWidth, 0, 0, mWidth, mHeight);
+        for (int i = 0; i < px.length; i++) {
+            px[i] &= 0xFF000000;
+        }
+        Bitmap alpha = create(null, mWidth, mHeight, Config.ALPHA_8, true);
+        alpha.setPixelsUnchecked(px, 0, mWidth, 0, 0, mWidth, mHeight);
+        int margin = 0;
+        MaskFilter filter = p0 == null ? null : p0.getMaskFilter();
+        if (filter instanceof BlurMaskFilter blur) {
+            margin = (int) Math.ceil(3 * blur.sigma());
+            Bitmap grown = create(null, mWidth + 2 * margin, mHeight + 2 * margin,
+                    Config.ALPHA_8, true);
+            Paint paint = new Paint();
+            paint.setMaskFilter(filter);
+            Canvas canvas = new Canvas(grown);
+            canvas.drawBitmap(alpha, margin, margin, paint);
+            canvas.setBitmap(null);
+            alpha = grown;
+        }
+        if (p1 != null && p1.length >= 2) {
+            p1[0] = -margin;
+            p1[1] = -margin;
+        }
+        alpha.mDensity = mDensity;
+        return alpha;
     }
     public android.graphics.Color getColor(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#getColor(int,int)");
+        return Color.valueOf(getPixel(p0, p1));
     }
     public android.graphics.ColorSpace getColorSpace() {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#getColorSpace()");
+        checkRecycled("getColorSpace called on a recycled bitmap");
+        if (mConfig == Config.ALPHA_8) {
+            return null;
+        }
+        if (mColorSpace == null) {
+            mColorSpace = corrected(ColorSpace.get(ColorSpace.Named.SRGB), mConfig);
+        }
+        return mColorSpace;
     }
     public android.graphics.Gainmap getGainmap() {
         return mGainmap;
     }
+    /** No bitmap here has a hardware buffer: the IllegalStateException AOSP documents. */
     public android.hardware.HardwareBuffer getHardwareBuffer() {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#getHardwareBuffer()");
+        checkRecycled("Can't getHardwareBuffer from a recycled bitmap");
+        throw new IllegalStateException("Bitmap has no HardwareBuffer: hardware buffers are not"
+                + " supported");
     }
     public boolean hasGainmap() {
         return mGainmap != null;
     }
+    /**
+     * As AOSP, within the first allocation's size; ARGB_4444 becomes ARGB_8888. The pixels are
+     * undefined afterwards (AOSP reinterprets the memory; here it starts transparent).
+     */
     public void reconfigure(int p0, int p1, android.graphics.Bitmap.Config p2) {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#reconfigure(int,int,android.graphics.Bitmap.Config)");
+        checkRecycled("Can't call reconfigure() on a recycled bitmap");
+        if (p0 <= 0 || p1 <= 0) {
+            throw new IllegalArgumentException("width and height must be > 0");
+        }
+        if (!isMutable()) {
+            throw new IllegalStateException("only mutable bitmaps may be reconfigured");
+        }
+        Config config = p2 == Config.ARGB_4444 ? Config.ARGB_8888 : p2;
+        Config old = mConfig;
+        int oldW = mWidth, oldH = mHeight;
+        mConfig = config;
+        mWidth = p0;
+        mHeight = p1;
+        if ((long) getRowBytes() * p1 > mAllocationByteCount) {
+            mConfig = old;
+            mWidth = oldW;
+            mHeight = oldH;
+            throw new IllegalArgumentException(
+                    "Bitmap not large enough to support new configuration");
+        }
+        boolean alpha = config == Config.RGB_565 ? false : mHasAlpha || config == Config.ALPHA_8;
+        long h = nCreate(p0, p1, config.ordinal(), alpha);
+        if (h == 0) {
+            throw new OutOfMemoryError("cannot allocate a " + p0 + "x" + p1 + " bitmap");
+        }
+        syncPending();
+        synchronized (DisplayList.HANDLE_LOCK) {
+            nFree(mReleaser.handle);
+            mReleaser.handle = h;
+        }
+        mHasAlpha = alpha;
+        mColorSpace = null;
+        touched();
     }
+    /** Recorded only: the pixels keep drawing as sRGB. AOSP's range checks apply. */
     public void setColorSpace(android.graphics.ColorSpace p0) {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#setColorSpace(android.graphics.ColorSpace)");
+        checkRecycled("setColorSpace called on a recycled bitmap");
+        if (p0 == null) {
+            throw new IllegalArgumentException("The colorSpace cannot be set to null");
+        }
+        if (mConfig == Config.ALPHA_8) {
+            throw new IllegalArgumentException("Cannot set a ColorSpace on ALPHA_8");
+        }
+        ColorSpace oldCs = getColorSpace();
+        ColorSpace newCs = corrected(p0, mConfig);
+        if (oldCs.getComponentCount() != newCs.getComponentCount()) {
+            throw new IllegalArgumentException("The new ColorSpace must have the same "
+                    + "component count as the current ColorSpace");
+        }
+        for (int i = 0; i < oldCs.getComponentCount(); i++) {
+            if (oldCs.getMinValue(i) < newCs.getMinValue(i)) {
+                throw new IllegalArgumentException("The new ColorSpace cannot increase the "
+                        + "minimum value for any of the components compared to the current "
+                        + "ColorSpace. To perform this type of conversion create a new "
+                        + "Bitmap in the desired ColorSpace and draw this Bitmap into it.");
+            }
+            if (oldCs.getMaxValue(i) > newCs.getMaxValue(i)) {
+                throw new IllegalArgumentException("The new ColorSpace cannot decrease the "
+                        + "maximum value for any of the components compared to the current "
+                        + "ColorSpace/ To perform this type of conversion create a new "
+                        + "Bitmap in the desired ColorSpace and draw this Bitmap into it.");
+            }
+        }
+        mColorSpace = newCs;
     }
     public void setConfig(android.graphics.Bitmap.Config p0) {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#setConfig(android.graphics.Bitmap.Config)");
+        reconfigure(getWidth(), getHeight(), p0);
     }
     public void setGainmap(android.graphics.Gainmap p0) {
         mGainmap = p0;
     }
     public void setHeight(int p0) {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#setHeight(int)");
+        reconfigure(getWidth(), p0, getConfig());
     }
     public void setWidth(int p0) {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#setWidth(int)");
+        reconfigure(p0, getHeight(), getConfig());
     }
+    /**
+     * AOSP's usage checks, then null (AOSP's answer when the buffer can't be wrapped): no
+     * {@link android.hardware.HardwareBuffer} exists here to wrap.
+     */
     public static android.graphics.Bitmap wrapHardwareBuffer(android.hardware.HardwareBuffer p0, android.graphics.ColorSpace p1) {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#wrapHardwareBuffer(android.hardware.HardwareBuffer,android.graphics.ColorSpace)");
+        final long usage = p0.getUsage();
+        if ((usage & android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE) == 0) {
+            throw new IllegalArgumentException("usage flags must contain USAGE_GPU_SAMPLED_IMAGE.");
+        }
+        if ((usage & android.hardware.HardwareBuffer.USAGE_PROTECTED_CONTENT) != 0) {
+            throw new IllegalArgumentException("Bitmap is not compatible with protected buffers");
+        }
+        return null;
     }
+    /** Mutability, config, density, alpha, size, ARGB pixels and gainmap: a copy, no sharing. */
     public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.graphics.Bitmap#writeToParcel(android.os.Parcel,int)");
+        checkRecycled("Can't parcel a recycled bitmap");
+        int[] px = new int[mWidth * mHeight];
+        getPixels(px, 0, mWidth, 0, 0, mWidth, mHeight);
+        p0.writeBoolean(mMutable);
+        p0.writeInt(mConfig.ordinal());
+        p0.writeInt(mDensity);
+        p0.writeBoolean(mHasAlpha);
+        p0.writeInt(mWidth);
+        p0.writeInt(mHeight);
+        p0.writeIntArray(px);
+        p0.writeTypedObject(mGainmap, p1);
     }
 }

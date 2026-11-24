@@ -1084,13 +1084,30 @@ public class Canvas {
         return s;
     }
 
-    // Not implemented yet.
-    public void clipOutShader(android.graphics.Shader p0) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#clipOutShader(android.graphics.Shader)");
-    }
+    /**
+     * Clips to the shader's coverage (its alpha); the mirrored clip bounds are unchanged.
+     * ponytail: a bitmap canvas does not re-apply a shader clip after flushing its pending
+     * draws (a pixel read or 256 KB of ops), since the logged op would name a bitmap of the
+     * flushed list; log the shader's objects too if an app clips by shader across reads.
+     */
     public void clipShader(android.graphics.Shader p0) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#clipShader(android.graphics.Shader)");
+        clipShader(p0, true);
     }
+
+    public void clipOutShader(android.graphics.Shader p0) {
+        clipShader(p0, false);
+    }
+
+    private void clipShader(Shader shader, boolean intersect) {
+        synchronized (mLock) {
+            DisplayList dl = mList;
+            dl.op(Op.CLIP_SHADER, 0, 4);
+            dl.i(intersect ? 1 : 0);
+            shader.write(dl);
+        }
+    }
+
+    // Not implemented yet.
     public void concat(android.graphics.Matrix44 p0) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#concat(android.graphics.Matrix44)");
     }
@@ -1113,8 +1130,99 @@ public class Canvas {
         }
         dl.patchInt(mZPatch, at);
     }
+    /**
+     * The bitmap stretched over a {@code meshWidth x meshHeight} grid of vertices, as hwui:
+     * two triangles per cell sampling the bitmap, modulated by the vertex colors if any.
+     */
     public void drawBitmapMesh(android.graphics.Bitmap p0, int p1, int p2, float[] p3, int p4, int[] p5, int p6, android.graphics.Paint p7) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawBitmapMesh(android.graphics.Bitmap,int,int,float[],int,int[],int,android.graphics.Paint)");
+        if ((p1 | p2 | p4 | p6) < 0) {
+            throw new ArrayIndexOutOfBoundsException();
+        }
+        if (p1 == 0 || p2 == 0) {
+            return;
+        }
+        int count = (p1 + 1) * (p2 + 1);
+        checkRange(p3.length, p4, count * 2);
+        if (p5 != null) {
+            checkRange(p5.length, p6, count);
+        }
+        float[] texs = new float[count * 2];
+        float w = p0.getWidth(), h = p0.getHeight(), dx = w / p1, dy = h / p2;
+        int t = 0;
+        float y = 0;
+        for (int i = 0; i <= p2; i++) {
+            if (i == p2) {
+                y = h; // as hwui: hit h exactly
+            }
+            float x = 0;
+            for (int j = 0; j < p1; j++) {
+                texs[t++] = x;
+                texs[t++] = y;
+                x += dx;
+            }
+            texs[t++] = w;
+            texs[t++] = y;
+            y += dy;
+        }
+        short[] indices = new short[p1 * p2 * 6];
+        int k = 0;
+        int index = 0;
+        for (int i = 0; i < p2; i++) {
+            for (int j = 0; j < p1; j++) {
+                indices[k++] = (short) index;
+                indices[k++] = (short) (index + p1 + 1);
+                indices[k++] = (short) (index + p1 + 2);
+                indices[k++] = (short) index;
+                indices[k++] = (short) (index + p1 + 2);
+                indices[k++] = (short) (index + 1);
+                index++;
+            }
+            index++;
+        }
+        vertices(VertexMode.TRIANGLES, count, p3, p4, texs, 0, p5, p6, indices, 0,
+                indices.length, p0, p7);
+    }
+
+    /** AOSP {@code checkRange}. */
+    private static void checkRange(int length, int offset, int count) {
+        if ((offset | count) < 0 || offset + count > length) {
+            throw new ArrayIndexOutOfBoundsException();
+        }
+    }
+
+    /**
+     * Records {@link Op#DRAW_VERTICES}: {@code n} vertices from {@code verts[vo]} (and texture
+     * coordinates, colors when non-null), drawn with {@code image}'s shader when non-null, else
+     * the paint's shader (only with texture coordinates, as hwui).
+     */
+    private void vertices(VertexMode mode, int n, float[] verts, int vo, float[] texs, int to,
+            int[] colors, int co, short[] indices, int io, int ni, Bitmap image, Paint paint) {
+        synchronized (mLock) {
+            if (image != null) {
+                image.checkDrawable();
+            }
+            DisplayList dl = mList;
+            int s = paint == null ? 0 : slot(paint) + 1;
+            int obj = image == null ? -1 : dl.object(image);
+            int flags = (texs != null ? 1 : 0) | (colors != null ? 2 : 0);
+            int bytes = 20 + 8 * n + (texs != null ? 8 * n : 0) + (colors != null ? 4 * n : 0)
+                    + ((2 * ni + 3) & ~3);
+            dl.op(Op.DRAW_VERTICES, s, bytes);
+            dl.i(mode.ordinal());
+            dl.i(n);
+            dl.i(ni);
+            dl.i(flags);
+            dl.i(obj);
+            dl.floats(verts, vo, 2 * n);
+            if (texs != null) {
+                dl.floats(texs, to, 2 * n);
+            }
+            if (colors != null) {
+                dl.ints(colors, co, n);
+            }
+            dl.shorts(indices, io, ni);
+            drawn();
+        }
     }
     public void drawColor(long p0) {
         drawColor(Color.toArgb(p0), BlendMode.SRC_OVER);
@@ -1123,10 +1231,33 @@ public class Canvas {
         drawColor(Color.toArgb(p0), p1);
     }
     public void drawDoubleRoundRect(android.graphics.RectF p0, float p1, float p2, android.graphics.RectF p3, float p4, float p5, android.graphics.Paint p6) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawDoubleRoundRect(android.graphics.RectF,float,float,android.graphics.RectF,float,float,android.graphics.Paint)");
+        drawDoubleRoundRect(p0, new float[] {p1, p2, p1, p2, p1, p2, p1, p2}, p3,
+                new float[] {p4, p5, p4, p5, p4, p5, p4, p5}, p6);
     }
+    /**
+     * The area between two round rects (Skia's drawDRRect) as an even-odd path of both:
+     * nothing is drawn unless the inner one lies inside the outer, as Skia.
+     */
     public void drawDoubleRoundRect(android.graphics.RectF p0, float[] p1, android.graphics.RectF p2, float[] p3, android.graphics.Paint p4) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawDoubleRoundRect(android.graphics.RectF,float[],android.graphics.RectF,float[],android.graphics.Paint)");
+        if (p3 == null || p1 == null || p3.length != 8 || p1.length != 8) {
+            throw new IllegalArgumentException("Both inner and outer radii arrays must contain "
+                    + "exactly 8 values");
+        }
+        if (p2.isEmpty()) {
+            Path path = new Path();
+            path.addRoundRect(p0, p1, Path.Direction.CW);
+            drawPath(path, p4);
+            return;
+        }
+        if (!(p0.left <= p2.left && p0.top <= p2.top && p0.right >= p2.right
+                && p0.bottom >= p2.bottom)) {
+            return;
+        }
+        Path path = new Path();
+        path.setFillType(Path.FillType.EVEN_ODD);
+        path.addRoundRect(p0, p1, Path.Direction.CW);
+        path.addRoundRect(p2, p3, Path.Direction.CCW);
+        drawPath(path, p4);
     }
     public void drawGlyphs(int[] p0, int p1, float[] p2, int p3, int p4, android.graphics.fonts.Font p5, android.graphics.Paint p6) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#drawGlyphs(int[],int,float[],int,int,android.graphics.fonts.Font,android.graphics.Paint)");
@@ -1159,8 +1290,13 @@ public class Canvas {
         drawPicture(picture);
         restoreToCount(count);
     }
+    /** As Skia: a rect region as a rect, else its boundary path. */
     public void drawRegion(android.graphics.Region p0, android.graphics.Paint p1) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawRegion(android.graphics.Region,android.graphics.Paint)");
+        if (p0.isRect()) {
+            drawRect(p0.getBounds(), p1);
+        } else if (!p0.isEmpty()) {
+            drawPath(p0.getBoundaryPath(), p1);
+        }
     }
     /**
      * Records a reference to {@code renderNode}: its recording and properties as they are when
@@ -1319,8 +1455,26 @@ public class Canvas {
     public void drawTextRun(android.graphics.text.MeasuredText p0, int p1, int p2, int p3, int p4, float p5, float p6, boolean p7, android.graphics.Paint p8) {
         throw new droiduin.NotImplemented("android.graphics.Canvas#drawTextRun(android.graphics.text.MeasuredText,int,int,int,int,float,float,boolean,android.graphics.Paint)");
     }
+    /**
+     * {@code p1} is the float count (two per vertex), as AOSP. Like hwui, texture coordinates
+     * are read from {@code p3} (the vertex offset), not {@code p5}.
+     */
     public void drawVertices(android.graphics.Canvas.VertexMode p0, int p1, float[] p2, int p3, float[] p4, int p5, int[] p6, int p7, short[] p8, int p9, int p10, android.graphics.Paint p11) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawVertices(android.graphics.Canvas.VertexMode,int,float[],int,float[],int,int[],int,short[],int,int,android.graphics.Paint)");
+        checkRange(p2.length, p3, p1);
+        if (p4 != null) {
+            checkRange(p4.length, p5, p1);
+        }
+        if (p6 != null) {
+            checkRange(p6.length, p7, p1 / 2);
+        }
+        if (p8 != null) {
+            checkRange(p8.length, p9, p10);
+        }
+        int n = p1 >> 1;
+        if (p4 != null) {
+            checkRange(p4.length, p3, 2 * n);
+        }
+        vertices(p0, n, p2, p3, p4, p3, p6, p7, p8, p9, p8 == null ? 0 : p10, null, p11);
     }
     /**
      * Starts a reorder section (hwui reorder barrier): render nodes drawn until
@@ -1355,22 +1509,49 @@ public class Canvas {
     public void setDrawFilter(android.graphics.DrawFilter p0) {
         mDrawFilter = p0;
     }
+    /** AOSP order (Skia's): ordinals are the replay's vertex modes. */
     public enum VertexMode {
-        TRIANGLES, TRIANGLE_FAN, TRIANGLE_STRIP;
+        TRIANGLES, TRIANGLE_STRIP, TRIANGLE_FAN;
     }
 
-    // Not implemented yet.
+    /** The colors as a temporary bitmap (as hwui), drawn at its size. */
     @Deprecated public void drawBitmap(int[] p0, int p1, int p2, float p3, float p4, int p5, int p6, boolean p7, android.graphics.Paint p8) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawBitmap(int[],int,int,float,float,int,int,boolean,android.graphics.Paint)");
+        if (p5 < 0) {
+            throw new IllegalArgumentException("width must be >= 0");
+        }
+        if (p6 < 0) {
+            throw new IllegalArgumentException("height must be >= 0");
+        }
+        if (Math.abs(p2) < p5) {
+            throw new IllegalArgumentException("abs(stride) must be >= width");
+        }
+        int lastScanline = p1 + (p6 - 1) * p2;
+        if (p1 < 0 || (p1 + p5 > p0.length) || lastScanline < 0
+                || (lastScanline + p5 > p0.length)) {
+            throw new ArrayIndexOutOfBoundsException();
+        }
+        if (p5 == 0 || p6 == 0) {
+            return;
+        }
+        Bitmap b = Bitmap.createBitmap(p0, p1, p2, p5, p6,
+                p7 ? Bitmap.Config.ARGB_8888 : Bitmap.Config.RGB_565);
+        b.setDensity(Bitmap.DENSITY_NONE);
+        drawBitmap(b, p3, p4, p8);
     }
     @Deprecated public void drawBitmap(int[] p0, int p1, int p2, int p3, int p4, int p5, int p6, boolean p7, android.graphics.Paint p8) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawBitmap(int[],int,int,int,int,int,int,boolean,android.graphics.Paint)");
+        drawBitmap(p0, p1, p2, (float) p3, (float) p4, p5, p6, p7, p8);
     }
+    /** As AOSP: each char drawn alone at its position. */
     @Deprecated public void drawPosText(char[] p0, int p1, int p2, float[] p3, android.graphics.Paint p4) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawPosText(char[],int,int,float[],android.graphics.Paint)");
+        if (p1 < 0 || p1 + p2 > p0.length || p2 * 2 > p3.length) {
+            throw new IndexOutOfBoundsException();
+        }
+        for (int i = 0; i < p2; i++) {
+            drawText(p0, p1 + i, 1, p3[i * 2], p3[i * 2 + 1], p4);
+        }
     }
     @Deprecated public void drawPosText(String p0, float[] p1, android.graphics.Paint p2) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#drawPosText(java.lang.String,float[],android.graphics.Paint)");
+        drawPosText(p0.toCharArray(), 0, p0.length(), p1, p2);
     }
     @Deprecated public boolean quickReject(android.graphics.RectF p0, android.graphics.Canvas.EdgeType p1) {
         return quickReject(p0);

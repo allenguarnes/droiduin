@@ -1,5 +1,5 @@
-//! `android.graphics.Path.op` through Skia's PathOps, and `Path.isConvex` through Skia's
-//! convexity check. Operands arrive in the display list path layout (`Path.write`) and an op's
+//! `android.graphics.Path.op` through Skia's PathOps, `Path.isConvex` through Skia's
+//! convexity check, and `Paint.getFillPath` through Skia's stroker. Operands arrive in the display list path layout (`Path.write`) and an op's
 //! result goes back to Java in the same layout, so paths stay Java-side verb lists and only an
 //! op or a query crosses JNI.
 
@@ -65,10 +65,35 @@ pub(super) extern "system" fn is_convex<'l>(
     path.is_convex().into()
 }
 
+/// `Paint.nFillPath(buf, size)`: `buf` holds a paint record (`Paint.write`) then a path; the
+/// result is the path's fill equivalent under the paint's stroke and path effect, as a path
+/// record whose fill type word has bit 8 set when Skia reports a hairline (to be stroked).
+pub(super) extern "system" fn fill_path<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    buf: JByteBuffer<'l>,
+    size: jint,
+) -> jbyteArray {
+    let Some(bytes) = ops(&mut env, &buf, size) else {
+        return null_mut();
+    };
+    let Some((path, fill)) = replay::fill_path(bytes) else {
+        throw(&mut env, IAE, "malformed paint or path");
+        return null_mut();
+    };
+    let mut out = encode(&path);
+    if !fill {
+        out[1] |= 1;
+    }
+    env.byte_array_from_slice(&out)
+        .map(|a| a.into_raw())
+        .unwrap_or(null_mut())
+}
+
 /// `path` in the `Path.write` layout: fill type, verb count, coordinate count, verbs (padded
 /// to 4), then each verb's points with a conic's weight after its points. Skia's verb order
 /// matches the layout's verb codes.
-fn encode(path: &Path) -> Vec<u8> {
+pub(super) fn encode(path: &Path) -> Vec<u8> {
     let (verbs, points, weights) = (path.verbs(), path.points(), path.conic_weights());
     let n_coords = points.len() * 2 + weights.len();
     let mut out = Vec::with_capacity(12 + verbs.len().next_multiple_of(4) + 4 * n_coords);

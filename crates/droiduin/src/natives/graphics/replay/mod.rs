@@ -40,9 +40,10 @@ use std::cell::RefCell;
 use std::fmt;
 
 use skia_safe::canvas::{PointMode, SaveLayerRec, SrcRectConstraint, lattice::Lattice};
+use skia_safe::vertices::{Builder as VerticesBuilder, BuilderFlags, VertexMode};
 use skia_safe::{
-    Canvas, ClipOp, Color, Color4f, FilterMode, Font, Image, M44, Paint, PaintStyle, Point, RRect,
-    Rect,
+    BlendMode, Canvas, ClipOp, Color, Color4f, FilterMode, Font, Image, M44, Paint, PaintStyle,
+    Point, RRect, Rect, TileMode,
 };
 
 use super::text::{self, Style};
@@ -93,6 +94,8 @@ mod op {
     pub const SAVE_LAYER_EFFECT: u8 = 30;
     pub const REORDER_BEGIN: u8 = 31;
     pub const REORDER_END: u8 = 32;
+    pub const CLIP_SHADER: u8 = 33;
+    pub const DRAW_VERTICES: u8 = 34;
 }
 
 /// A malformed op buffer: the byte offset of the op that failed to decode.
@@ -329,6 +332,14 @@ impl Replayer {
                 let op = clip_op(rd)?;
                 canvas.clip_path(&read_path(rd)?, op, true);
             }
+            op::CLIP_SHADER => {
+                let op = clip_op(rd)?;
+                // A shader Droiduin can't draw (a recycled bitmap's) leaves the clip as is.
+                if let Some(shader) = self.read_shader(rd, images, 0)? {
+                    canvas.clip_shader(shader, op);
+                }
+            }
+            op::DRAW_VERTICES => self.draw_vertices(rd, images, arg, canvas)?,
             op::DRAW_COLOR => {
                 let color = Color::new(rd.i()? as u32);
                 let mode = pick(&BLEND_MODES, rd.i()?)?;
@@ -518,6 +529,105 @@ impl Replayer {
         }
         Ok(())
     }
+}
+
+impl Replayer {
+    /// `DRAW_VERTICES` (see `Op.java`), blended as hwui's `drawVertices` / `drawBitmapMesh`.
+    fn draw_vertices(
+        &mut self,
+        rd: &mut Reader,
+        images: &[Option<Image>],
+        arg: usize,
+        canvas: &Canvas,
+    ) -> R<()> {
+        let mode = pick(
+            &[
+                VertexMode::Triangles,
+                VertexMode::TriangleStrip,
+                VertexMode::TriangleFan,
+            ],
+            rd.i()?,
+        )?;
+        let n = rd.count(8)?;
+        let n_indices = rd.count(2)?;
+        let flags = rd.i()?;
+        let obj = rd.i()?;
+        let (has_texs, has_colors) = (flags & 1 != 0, flags & 2 != 0);
+        if flags & !3 != 0 {
+            return Err(Bad);
+        }
+        let mut bf = BuilderFlags::empty();
+        bf.set(BuilderFlags::HAS_TEX_COORDS, has_texs);
+        bf.set(BuilderFlags::HAS_COLORS, has_colors);
+        let mut b = VerticesBuilder::new(mode, n, n_indices, bf);
+        for p in b.positions() {
+            *p = rd.point()?;
+        }
+        if let Some(texs) = b.tex_coords() {
+            for p in texs {
+                *p = rd.point()?;
+            }
+        }
+        if let Some(colors) = b.colors() {
+            for c in colors {
+                *c = Color::new(rd.i()? as u32);
+            }
+        }
+        let raw = rd.bytes(2 * n_indices)?;
+        if let Some(indices) = b.indices() {
+            for (i, c) in indices.iter_mut().zip(raw.as_chunks::<2>().0) {
+                *i = u16::from_le_bytes(*c);
+                if *i as usize >= n {
+                    return Err(Bad);
+                }
+            }
+        }
+        let vertices = b.detach();
+        let slot = self.image_paint(arg)?;
+        let mut paint = slot.map_or_else(|| self.plain.clone(), |s| s.paint.clone());
+        if obj >= 0 {
+            let Some(image) = object(images, obj)? else {
+                return Ok(());
+            };
+            let filter = slot.is_some_and(|s| s.filter);
+            paint.set_shader(image.to_shader(
+                (TileMode::Clamp, TileMode::Clamp),
+                sampling(filter),
+                None,
+            ));
+        } else if !has_texs {
+            // Legacy Skia behavior hwui keeps: no texture coordinates, no shader.
+            paint.set_shader(None);
+        }
+        let blend = if paint.shader().is_some() {
+            BlendMode::Modulate
+        } else {
+            BlendMode::Dst
+        };
+        canvas.draw_vertices(&vertices, blend, &paint);
+        Ok(())
+    }
+}
+
+/// The fill equivalent of the path after the paint record at the start of `buf` (Skia's
+/// `FillPathWithPaint`) and whether it is filled (false: a hairline). The paint is decoded
+/// into the thread's top-level slot 0, which every replay redefines before use.
+pub(crate) fn fill_path(buf: &[u8]) -> Option<(skia_safe::Path, bool)> {
+    REPLAYER.with_borrow_mut(|r| {
+        let mut rd = Reader { buf, pos: 0 };
+        r.depth = 0;
+        r.read_paint(&mut rd, &[], 0).ok()?;
+        let path = read_path(&mut rd).ok()?;
+        let mut b = skia_safe::PathBuilder::new();
+        let fill = skia_safe::path_utils::fill_path_with_paint(
+            &path,
+            &r.scopes[0].slots[0].paint,
+            &mut b,
+            None,
+            None,
+        );
+        Some((b.detach(), fill))
+    })
 }
 
 /// Entry `i` of the object table; `Ok(None)` for a recycled bitmap.

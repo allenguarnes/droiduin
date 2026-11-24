@@ -1,0 +1,468 @@
+import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.BlurMaskFilter;
+import android.graphics.Camera;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ColorSpace;
+import android.graphics.Gainmap;
+import android.graphics.LightingColorFilter;
+import android.graphics.LinearGradient;
+import android.graphics.Matrix;
+import android.graphics.Movie;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Picture;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.Region;
+import android.graphics.RegionIterator;
+import android.graphics.Shader;
+import android.graphics.drawable.ColorStateListDrawable;
+import android.graphics.pdf.PdfDocument;
+import android.hardware.HardwareBuffer;
+import android.os.Parcel;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.IntBuffer;
+import java.util.Arrays;
+import javax.imageio.IIOImage;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageTypeSpecifier;
+import javax.imageio.ImageWriter;
+import javax.imageio.metadata.IIOMetadata;
+import javax.imageio.metadata.IIOMetadataNode;
+import javax.imageio.stream.ImageOutputStream;
+
+/**
+ * Graphics API beyond the core canvas, checked on bitmap canvases (pixels) and values: path
+ * regions, the extra Canvas draws (vertices, bitmap mesh, region, double round rect, positioned
+ * text, int[] bitmaps, shader clips), Paint text and fill paths, Bitmap pixels, configs, color
+ * spaces and parceling, the 3D Camera, Movie, PdfDocument, ColorStateListDrawable, Gainmap,
+ * LightingColorFilter and HardwareBuffer's unsupported-device answers.
+ */
+public class GraphicsApiTest {
+    static int failures;
+
+    public static void main(String[] args) throws Exception {
+        regions();
+        canvasDraws();
+        paintPaths();
+        bitmaps();
+        camera();
+        movie();
+        pdf();
+        drawables();
+        if (failures > 0) {
+            System.out.println(failures + " FAILED");
+            System.exit(1);
+        }
+        System.out.println("graphics api: all checks passed");
+    }
+
+    static void regions() {
+        Path circle = new Path();
+        circle.addCircle(20, 20, 10, Path.Direction.CW);
+        Region r = new Region();
+        r.setPath(circle, new Region(0, 0, 100, 100));
+        check("setPath circle " + r.getBounds(), r.getBounds().equals(new Rect(10, 10, 30, 30))
+                && r.isComplex() && r.contains(20, 20) && !r.contains(11, 11));
+        r.setPath(circle, new Region(0, 0, 20, 100));
+        check("setPath clipped " + r.getBounds(), r.getBounds().right == 20);
+        Region two = new Region(0, 0, 10, 10);
+        two.op(20, 0, 30, 10, Region.Op.UNION);
+        RegionIterator it = new RegionIterator(two);
+        Rect rect = new Rect();
+        int n = 0;
+        while (it.next(rect)) {
+            n++;
+        }
+        RectF b = new RectF();
+        Path boundary = two.getBoundaryPath();
+        boundary.computeBounds(b, true);
+        check("region iterator " + n + " boundary " + b, n == 2
+                && b.equals(new RectF(0, 0, 30, 10)) && !new Region().getBoundaryPath(boundary)
+                && boundary.isEmpty());
+        Parcel p = Parcel.obtain();
+        two.writeToParcel(p, 0);
+        p.setDataPosition(0);
+        Region back = Region.CREATOR.createFromParcel(p);
+        check("region parcel", back.contains(25, 5) && !back.contains(15, 5));
+    }
+
+    static void canvasDraws() {
+        Bitmap bm = Bitmap.createBitmap(60, 60, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bm);
+        Paint red = new Paint();
+        red.setColor(Color.RED);
+        Region region = new Region(0, 0, 10, 10);
+        region.op(20, 0, 30, 10, Region.Op.UNION);
+        c.drawRegion(region, red);
+        check("drawRegion", bm.getPixel(5, 5) == Color.RED && bm.getPixel(25, 5) == Color.RED
+                && bm.getPixel(15, 5) == 0);
+
+        bm.eraseColor(0);
+        c.drawDoubleRoundRect(new RectF(0, 0, 40, 40), 4, 4, new RectF(10, 10, 30, 30), 2, 2,
+                red);
+        check("drawDoubleRoundRect", bm.getPixel(5, 20) == Color.RED
+                && bm.getPixel(20, 20) == 0 && bm.getPixel(45, 20) == 0);
+
+        bm.eraseColor(0);
+        float[] tri = {0, 0, 40, 0, 0, 40};
+        int[] colors = {Color.BLUE, Color.BLUE, Color.BLUE, 0, 0, 0};
+        c.drawVertices(Canvas.VertexMode.TRIANGLES, tri.length, tri, 0, null, 0, colors, 0,
+                null, 0, 0, red);
+        check("drawVertices " + Integer.toHexString(bm.getPixel(5, 5)),
+                bm.getPixel(5, 5) == Color.BLUE && bm.getPixel(35, 35) == 0);
+
+        Bitmap quad = Bitmap.createBitmap(new int[] {Color.RED, Color.GREEN, Color.BLUE,
+                Color.WHITE}, 2, 2, Bitmap.Config.ARGB_8888);
+        bm.eraseColor(0);
+        float[] mesh = {0, 0, 40, 0, 0, 40, 40, 40};
+        c.drawBitmapMesh(quad, 1, 1, mesh, 0, null, 0, null);
+        check("drawBitmapMesh " + Integer.toHexString(bm.getPixel(5, 5)) + " "
+                + Integer.toHexString(bm.getPixel(35, 35)), bm.getPixel(5, 5) == Color.RED
+                && bm.getPixel(35, 5) == Color.GREEN && bm.getPixel(35, 35) == Color.WHITE
+                && bm.getPixel(50, 50) == 0);
+
+        bm.eraseColor(0);
+        c.drawBitmap(new int[] {Color.RED, Color.GREEN, Color.BLUE, Color.WHITE}, 0, 2, 10, 20,
+                2, 2, true, null);
+        check("drawBitmap(int[])", bm.getPixel(10, 20) == Color.RED
+                && bm.getPixel(11, 21) == Color.WHITE && bm.getPixel(9, 20) == 0);
+
+        bm.eraseColor(0);
+        c.save();
+        c.clipShader(new LinearGradient(0, 0, 60, 0, Color.BLACK, Color.TRANSPARENT,
+                Shader.TileMode.CLAMP));
+        c.drawColor(Color.RED);
+        c.restore();
+        check("clipShader " + Integer.toHexString(bm.getPixel(1, 5)) + " "
+                + Integer.toHexString(bm.getPixel(59, 5)), Color.alpha(bm.getPixel(1, 5)) > 240
+                && Color.alpha(bm.getPixel(59, 5)) < 16);
+
+        bm.eraseColor(0);
+        Paint text = new Paint();
+        text.setTextSize(20);
+        c.drawPosText("II", new float[] {5, 30, 40, 30}, text);
+        check("drawPosText", ink(bm, 0, 10, 15, 32) && ink(bm, 35, 10, 50, 32)
+                && !ink(bm, 18, 10, 32, 32));
+
+        bm.eraseColor(Color.WHITE);
+        Paint lit = new Paint();
+        lit.setColorFilter(new LightingColorFilter(0x808080, 0x002000));
+        lit.setColor(Color.WHITE);
+        c.drawRect(0, 0, 10, 10, lit);
+        int px = bm.getPixel(5, 5);
+        check("LightingColorFilter " + Integer.toHexString(px), near(Color.red(px), 0x80)
+                && near(Color.green(px), 0xa0) && near(Color.blue(px), 0x80));
+    }
+
+    static void paintPaths() {
+        Paint p = new Paint();
+        p.setTextSize(40);
+        Path path = new Path();
+        p.getTextPath("Hi", 0, 2, 10, 50, path);
+        RectF b = new RectF();
+        path.computeBounds(b, true);
+        Rect tb = new Rect();
+        p.getTextBounds("Hi", 0, 2, tb);
+        tb.offset(10, 50);
+        // getTextBounds rounds the ink bounds out (and Skia's glyph bounds are conservative).
+        check("getTextPath " + b + " vs " + tb, !path.isEmpty()
+                && Math.abs(b.left - tb.left) <= 1.5f && Math.abs(b.bottom - tb.bottom) <= 1.5f
+                && Math.abs(b.right - tb.right) <= 1.5f && Math.abs(b.top - tb.top) <= 1.5f);
+        p.setTextAlign(Paint.Align.CENTER);
+        Path centered = new Path();
+        p.getTextPath("Hi".toCharArray(), 0, 2, 10, 50, centered);
+        RectF cb = new RectF();
+        centered.computeBounds(cb, true);
+        float shift = p.measureText("Hi") / 2;
+        check("getTextPath centered", Math.abs(cb.left - (b.left - shift)) < 0.5f);
+
+        Path line = new Path();
+        line.moveTo(0, 0);
+        line.lineTo(100, 0);
+        Paint stroke = new Paint();
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeWidth(10);
+        Path fill = new Path();
+        boolean filled = stroke.getFillPath(line, fill);
+        fill.computeBounds(b, true);
+        check("getFillPath " + b, filled && b.equals(new RectF(0, -5, 100, 5)));
+        stroke.setStrokeWidth(0);
+        check("getFillPath hairline", !stroke.getFillPath(line, fill));
+
+        p.setWordSpacing(3);
+        p.setStartHyphenEdit(Paint.START_HYPHEN_EDIT_INSERT_HYPHEN);
+        Paint copy = new Paint(p);
+        check("word spacing and hyphen edits stored", copy.getWordSpacing() == 3
+                && copy.getStartHyphenEdit() == Paint.START_HYPHEN_EDIT_INSERT_HYPHEN
+                && copy.getEndHyphenEdit() == 0);
+        float[] adv = new float[3];
+        char[] abc = "abc".toCharArray();
+        float to2 = p.getRunCharacterAdvance(abc, 0, 3, 0, 3, false, 2, adv, 0);
+        check("getRunCharacterAdvance", Math.abs(to2 - p.getRunAdvance(abc, 0, 3, 0, 3, false, 2))
+                < 0.01f && Math.abs(adv[0] - p.measureText("a")) < 0.01f);
+    }
+
+    static void bitmaps() {
+        Picture pic = new Picture();
+        pic.beginRecording(10, 20).drawColor(Color.RED);
+        pic.endRecording();
+        Bitmap fromPic = Bitmap.createBitmap(pic);
+        check("createBitmap(Picture)", fromPic.getWidth() == 10 && fromPic.getHeight() == 20
+                && fromPic.getPixel(5, 15) == Color.RED && !fromPic.isMutable());
+
+        Bitmap src = Bitmap.createBitmap(4, 2, Bitmap.Config.ARGB_8888);
+        src.setPixel(0, 0, Color.RED);
+        Matrix rot = new Matrix();
+        rot.setRotate(90);
+        Bitmap rotated = Bitmap.createBitmap(src, 0, 0, 4, 2, rot, false);
+        check("createBitmap rotated " + rotated.getWidth() + "x" + rotated.getHeight() + " "
+                + Integer.toHexString(rotated.getPixel(1, 0)), rotated.getWidth() == 2
+                && rotated.getHeight() == 4 && rotated.getPixel(1, 0) == Color.RED);
+
+        Bitmap px = Bitmap.createBitmap(2, 1, Bitmap.Config.ARGB_8888);
+        px.setPixel(0, 0, Color.RED);
+        px.setPixel(1, 0, 0x80000000);
+        ByteBuffer bytes = ByteBuffer.allocate(8);
+        px.copyPixelsToBuffer(bytes);
+        byte[] raw = bytes.array();
+        check("copyPixelsToBuffer RGBA " + Arrays.toString(raw), bytes.position() == 8
+                && raw[0] == (byte) 0xff && raw[1] == 0 && raw[2] == 0 && raw[3] == (byte) 0xff
+                && raw[7] == (byte) 0x80);
+        Bitmap back = Bitmap.createBitmap(2, 1, Bitmap.Config.ARGB_8888);
+        IntBuffer ints = ByteBuffer.wrap(raw).order(ByteOrder.nativeOrder()).asIntBuffer();
+        back.copyPixelsFromBuffer(ints);
+        check("copyPixelsFromBuffer", back.getPixel(0, 0) == Color.RED
+                && back.getPixel(1, 0) == 0x80000000 && ints.position() == 2);
+        boolean small = false;
+        try {
+            back.copyPixelsToBuffer(ByteBuffer.allocate(4));
+        } catch (RuntimeException e) {
+            small = e.getMessage().contains("not large enough");
+        }
+        check("copyPixelsToBuffer too small", small);
+
+        Bitmap alpha = px.extractAlpha();
+        check("extractAlpha", alpha.getConfig() == Bitmap.Config.ALPHA_8
+                && Color.alpha(alpha.getPixel(0, 0)) == 0xff
+                && Color.alpha(alpha.getPixel(1, 0)) == 0x80 && alpha.getColorSpace() == null);
+        Paint blur = new Paint();
+        blur.setMaskFilter(new BlurMaskFilter(4, BlurMaskFilter.Blur.NORMAL));
+        int[] offset = new int[2];
+        Bitmap glow = px.extractAlpha(blur, offset);
+        check("extractAlpha blurred " + Arrays.toString(offset), offset[0] < 0
+                && offset[0] == offset[1] && glow.getWidth() == 2 - 2 * offset[0]);
+
+        Bitmap pool = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888);
+        pool.reconfigure(5, 5, Bitmap.Config.RGB_565);
+        boolean grew = false;
+        try {
+            pool.reconfigure(20, 20, Bitmap.Config.ARGB_8888);
+        } catch (IllegalArgumentException e) {
+            grew = true;
+        }
+        pool.setPixel(1, 1, Color.BLUE);
+        check("reconfigure", pool.getWidth() == 5 && pool.getConfig() == Bitmap.Config.RGB_565
+                && pool.getAllocationByteCount() == 400 && grew
+                && pool.getPixel(1, 1) == Color.BLUE);
+
+        check("color spaces", px.getColorSpace() == ColorSpace.get(ColorSpace.Named.SRGB)
+                && Bitmap.createBitmap(1, 1, Bitmap.Config.RGBA_F16).getColorSpace()
+                        == ColorSpace.get(ColorSpace.Named.EXTENDED_SRGB)
+                && px.getColor(0, 0).toArgb() == Color.RED);
+        boolean noBuffer = false;
+        try {
+            px.getHardwareBuffer();
+        } catch (IllegalStateException e) {
+            noBuffer = true;
+        }
+        boolean noCreate = false;
+        try {
+            HardwareBuffer.create(4, 4, HardwareBuffer.RGBA_8888, 1,
+                    HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE);
+        } catch (IllegalArgumentException e) {
+            noCreate = true;
+        }
+        check("no hardware buffers", noBuffer && noCreate && !HardwareBuffer.isSupported(4, 4,
+                HardwareBuffer.RGBA_8888, 1, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE));
+
+        Gainmap gm = new Gainmap(Bitmap.createBitmap(1, 1, Bitmap.Config.ALPHA_8));
+        gm.setRatioMax(4, 4, 4);
+        px.setGainmap(gm);
+        Parcel p = Parcel.obtain();
+        px.writeToParcel(p, 0);
+        p.setDataPosition(0);
+        Bitmap parceled = Bitmap.CREATOR.createFromParcel(p);
+        check("bitmap parcel with gainmap", parceled.getWidth() == 2
+                && parceled.getPixel(0, 0) == Color.RED && parceled.hasGainmap()
+                && parceled.getGainmap().getRatioMax()[0] == 4
+                && parceled.getGainmap().getRatioMin()[0] == 1
+                && parceled.getGainmap().getDisplayRatioForFullHdr() == 2);
+    }
+
+    static void camera() {
+        Camera cam = new Camera();
+        Matrix m = new Matrix();
+        cam.getMatrix(m);
+        check("camera identity", m.isIdentity() && cam.getLocationZ() == -8);
+        cam.save();
+        cam.rotateX(90);
+        cam.getMatrix(m);
+        float[] v = new float[9];
+        m.getValues(v);
+        // CTS CameraTest.testRotateX.
+        check("camera rotateX " + Arrays.toString(v), close(v, new float[] {1, 0, 0, 0, 0, 0,
+                0, -0.0017361111f, 1}));
+        cam.restore();
+        cam.rotateZ(90);
+        cam.getMatrix(m);
+        m.getValues(v);
+        check("camera rotateZ " + Arrays.toString(v), close(v, new float[] {0, 1, 0, -1, 0, 0,
+                0, 0, 1}));
+        Bitmap bm = Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bm);
+        c.translate(10, 10);
+        cam.applyToCanvas(c);
+        Paint red = new Paint();
+        red.setColor(Color.RED);
+        c.drawRect(0, 0, 5, 2, red);
+        check("camera applyToCanvas", bm.getPixel(11, 7) == Color.RED
+                && bm.getPixel(13, 11) == 0);
+    }
+
+    static void movie() throws Exception {
+        byte[] gif = gif();
+        Movie movie = Movie.decodeByteArray(gif, 0, gif.length);
+        check("movie " + (movie == null ? null : movie.width() + "x" + movie.height() + " "
+                + movie.duration()), movie != null && movie.width() == 8
+                && movie.height() == 8 && movie.duration() == 200);
+        Bitmap bm = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bm);
+        boolean first = movie.setTime(50);
+        movie.draw(c, 0, 0);
+        int a = bm.getPixel(4, 4);
+        boolean second = movie.setTime(150);
+        movie.draw(c, 0, 0);
+        int b = bm.getPixel(4, 4);
+        check("movie frames " + first + " " + Integer.toHexString(a) + " " + second + " "
+                + Integer.toHexString(b), !first && second && a == Color.RED && b == Color.BLUE);
+        check("movie rejects junk", Movie.decodeByteArray(new byte[] {1, 2, 3}, 0, 3) == null);
+    }
+
+    /** An 8x8 two-frame GIF: red then blue, 100 ms each. */
+    static byte[] gif() throws Exception {
+        ImageWriter w = ImageIO.getImageWritersByFormatName("gif").next();
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (ImageOutputStream ios = ImageIO.createImageOutputStream(bos)) {
+            w.setOutput(ios);
+            w.prepareWriteSequence(null);
+            for (int color : new int[] {0xffff0000, 0xff0000ff}) {
+                BufferedImage img = new BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB);
+                for (int y = 0; y < 8; y++) {
+                    for (int x = 0; x < 8; x++) {
+                        img.setRGB(x, y, color);
+                    }
+                }
+                IIOMetadata md = w.getDefaultImageMetadata(
+                        ImageTypeSpecifier.createFromRenderedImage(img), null);
+                String format = md.getNativeMetadataFormatName();
+                IIOMetadataNode root = (IIOMetadataNode) md.getAsTree(format);
+                IIOMetadataNode gce = new IIOMetadataNode("GraphicControlExtension");
+                gce.setAttribute("disposalMethod", "none");
+                gce.setAttribute("userInputFlag", "FALSE");
+                gce.setAttribute("transparentColorFlag", "FALSE");
+                gce.setAttribute("delayTime", "10");
+                gce.setAttribute("transparentColorIndex", "0");
+                root.appendChild(gce);
+                md.setFromTree(format, root);
+                w.writeToSequence(new IIOImage(img, null, md), null);
+            }
+            w.endWriteSequence();
+        }
+        return bos.toByteArray();
+    }
+
+    static void pdf() throws Exception {
+        PdfDocument doc = new PdfDocument();
+        PdfDocument.PageInfo info = new PdfDocument.PageInfo.Builder(200, 300, 1)
+                .setContentRect(new Rect(10, 10, 190, 290)).create();
+        PdfDocument.Page page = doc.startPage(info);
+        Canvas c = page.getCanvas();
+        Paint p = new Paint();
+        c.drawRect(0, 0, 50, 50, p);
+        p.setTextSize(20);
+        c.drawText("Droiduin", 10, 100, p);
+        boolean sizeOk = c.getWidth() == 180 && c.getHeight() == 280;
+        doc.finishPage(page);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        doc.writeTo(out);
+        doc.close();
+        String head = new String(out.toByteArray(), 0, 5, "ISO-8859-1");
+        String all = new String(out.toByteArray(), "ISO-8859-1");
+        check("pdf " + head + " " + out.size(), head.equals("%PDF-") && sizeOk
+                && page.getCanvas() == null && doc.getPages().size() == 1
+                && all.contains("/MediaBox [0 0 200 300]"));
+        boolean closed = false;
+        try {
+            doc.startPage(info);
+        } catch (IllegalStateException e) {
+            closed = true;
+        }
+        check("pdf closed", closed);
+    }
+
+    static void drawables() {
+        ColorStateList csl = new ColorStateList(
+                new int[][] {{android.R.attr.state_pressed}, {}},
+                new int[] {Color.RED, Color.BLUE});
+        ColorStateListDrawable d = new ColorStateListDrawable(csl);
+        d.setBounds(0, 0, 4, 4);
+        Bitmap bm = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bm);
+        d.draw(c);
+        int idle = bm.getPixel(1, 1);
+        boolean changed = d.setState(new int[] {android.R.attr.state_pressed});
+        d.draw(c);
+        check("ColorStateListDrawable " + Integer.toHexString(idle), idle == Color.BLUE
+                && changed && bm.getPixel(1, 1) == Color.RED && d.isStateful()
+                && d.getColorStateList() == csl);
+        d.setAlpha(0x80);
+        check("ColorStateListDrawable alpha", d.getAlpha() == 0x80);
+    }
+
+    static boolean ink(Bitmap bm, int l, int t, int r, int b) {
+        for (int y = t; y < b; y++) {
+            for (int x = l; x < r; x++) {
+                if (Color.alpha(bm.getPixel(x, y)) > 128) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static boolean near(int a, int b) {
+        return Math.abs(a - b) <= 2;
+    }
+
+    static boolean close(float[] a, float[] b) {
+        for (int i = 0; i < a.length; i++) {
+            if (Math.abs(a[i] - b[i]) > 1e-6f) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static void check(String what, boolean ok) {
+        if (!ok) {
+            failures++;
+            System.out.println("FAIL " + what);
+        }
+    }
+}
