@@ -41,6 +41,11 @@
         <service android:name=".Services$Work" />
         <service android:name=".Services$Job"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name=".Services$Browser" android:exported="true">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
         <receiver android:name=".Widget" android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

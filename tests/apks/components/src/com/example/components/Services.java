@@ -122,4 +122,32 @@ final class Services {
             MainActivity.next();
         }
     }
+
+    /** A media browser service: three playable items under "root", sent later (detached). */
+    public static final class Browser extends android.service.media.MediaBrowserService {
+        @Override
+        public BrowserRoot onGetRoot(String clientPackageName, int clientUid,
+                android.os.Bundle rootHints) {
+            android.os.Bundle extras = new android.os.Bundle();
+            extras.putBoolean(BrowserRoot.EXTRA_RECENT,
+                    getBrowserRootHints().getBoolean(BrowserRoot.EXTRA_RECENT));
+            return new BrowserRoot("root", extras);
+        }
+
+        @Override
+        public void onLoadChildren(String parentId,
+                Result<java.util.List<android.media.browse.MediaBrowser.MediaItem>> result) {
+            result.detach();
+            new android.os.Handler(Looper.getMainLooper()).post(() -> {
+                java.util.List<android.media.browse.MediaBrowser.MediaItem> items =
+                        new java.util.ArrayList<>();
+                for (String id : new String[] {"a", "b", "c"}) {
+                    items.add(new android.media.browse.MediaBrowser.MediaItem(
+                            new android.media.MediaDescription.Builder().setMediaId(id).build(),
+                            android.media.browse.MediaBrowser.MediaItem.FLAG_PLAYABLE));
+                }
+                result.sendResult(items);
+            });
+        }
+    }
 }

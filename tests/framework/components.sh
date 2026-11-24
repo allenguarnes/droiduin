@@ -10,7 +10,9 @@
 # alarm's PendingIntent, a JobService run, the connectivity service, every system service by
 # name and class, a CountDownTimer, an AppWidgetProvider's APPWIDGET_* broadcasts,
 # the inert launcher-apps service and media routers (an app's own user route added, selected,
-# its volume asked, removed). A <queries> <provider> is not installed.
+# its volume asked, removed), and a MediaBrowser on the app's own MediaBrowserService (root
+# hints, a paged detached subscription, a missing item). A <queries> <provider> is not
+# installed.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -42,7 +44,7 @@ D/Components: provider insert=content://com.example.components.data/names/1 rows
 D/Components: provider async token=7 cookie=c rows=2 looper=true
 D/Components: provider unknown query=null type=null insert=IllegalArgument disabled=null
 D/Components: streams file=file text res=raw resource fd=file text size=10 provider=file text type=text/plain unknown=FileNotFound
-D/Components: package version=4.2/42 services=4 providers=3 receivers=2 activities=null resolve=com.example.components.Providers$Data meta greeting=hello count=3 flag=true label=Label text res=true
+D/Components: package version=4.2/42 services=5 providers=3 receivers=2 activities=null resolve=com.example.components.Providers$Data meta greeting=hello count=3 flag=true label=Label text res=true
 D/Components: package other=NameNotFound receivers disabled=0 default=1 services=1
 D/Components: activity manager class>0=true large>=class=true lowRam=false mem=true processes=1 monkey=false same=true
 D/Components: system services n=21 bad=[ ] unknown=null/null searchable=null
@@ -83,6 +85,9 @@ D/Components: widget onRestored [1] -> [5]
 D/Components: widget onUpdate [5] manager=true
 D/Components: widget onDeleted [4]
 D/Components: widget onDisabled
+D/Components: browser connected root=root recent=true token=null
+D/Components: browser children root page=c+ main=true
+D/Components: browser item a error connected=false
 D/Components: done'
 if [ "$got" != "$want" ]; then
     echo "FAIL: components log differs" >&2
