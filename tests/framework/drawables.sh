@@ -29,8 +29,8 @@ set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
 export DROIDUIN_HOST=none
-# Desktop entries of installs stay under target/, never in the user's app menu.
-export XDG_DATA_HOME="$PWD/target/framework-tests/xdg"
+# Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
+case ${XDG_DATA_HOME:-} in "$PWD"/target/*) ;; *) export XDG_DATA_HOME="$PWD/target/framework-tests/xdg" ;; esac
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/drawables/build.sh > /dev/null

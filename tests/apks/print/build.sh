@@ -2,6 +2,7 @@
 # Builds build/print.apk, the print test app run by tests/framework/print.sh. Unsigned.
 set -eu
 cd "$(dirname "$0")"
+. ../once.sh
 sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
 bt=$sdk/build-tools/${BUILD_TOOLS:-36.0.0}
 jar=$sdk/platforms/${PLATFORM:-android-37.0}/android.jar

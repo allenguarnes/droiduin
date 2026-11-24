@@ -206,12 +206,6 @@ final class MediaWrites {
         String fileName = pending ? pendingName(name) : name;
         String rel = relDir + fileName;
         if (!rel.equals(r.rel())) {
-            try {
-                Files.move(from.toPath(), new File(dir, fileName).toPath());
-            } catch (IOException e) {
-                android.util.Log.w(TAG, "Can't move " + r.rel() + " to " + rel + ": " + e);
-                return false;
-            }
             ContentValues path = new ContentValues();
             path.put("_data", MediaIndex.data(rel));
             path.put("relative_path", relDir);
@@ -219,7 +213,18 @@ final class MediaWrites {
             path.put("bucket_id", parent.toLowerCase(Locale.ROOT).hashCode());
             path.put("bucket_display_name", new File(relDir).getName());
             path.put("is_download", relDir.startsWith("Download/") ? 1 : 0);
-            index.update(r.id(), path);
+            // The move and the row's new path under the index's lock: a refresh between them
+            // (an inotify event's, on the index thread) would find the row's file gone and
+            // drop the row.
+            synchronized (index) {
+                try {
+                    Files.move(from.toPath(), new File(dir, fileName).toPath());
+                } catch (IOException e) {
+                    android.util.Log.w(TAG, "Can't move " + r.rel() + " to " + rel + ": " + e);
+                    return false;
+                }
+                index.update(r.id(), path);
+            }
         }
         v.put("_display_name", name);
         v.put("is_pending", pending ? 1 : 0);

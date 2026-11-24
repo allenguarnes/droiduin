@@ -148,8 +148,10 @@ cargo test -p dex2class --lib translate      # one module's unit tests
 cargo test -p apk --test signing             # one integration test file
 sh tests/translate/run.sh [case...]          # differential translator tests
 sh tests/framework/views.sh                  # one end-to-end test
-sh tests/gate.sh [--corpus]                  # everything: lints, all tests, framework build
+sh tests/gate.sh [--corpus] [-j N]           # everything: lints, all tests, framework build
 ```
+
+- **The gate** builds everything once, then runs the end-to-end scripts several at a time: by default a quarter of the CPU threads, fewer when memory is short (about 1 GiB per script, keeping 2 GiB free), at most 8. `-j N` or `DROIDUIN_GATE_JOBS` overrides that. Each script gets its own `XDG_DATA_HOME` and `XDG_RUNTIME_DIR`, and each test APK is built once per run. Logs and per-step times are in `target/gate/`. A step also waits to start while less than 3 GiB is available. A new end-to-end script writes its files under its own `target/framework-tests/<script>/` and treats shared build outputs (`target/framework`, `target/debug`) as read-only.
 
 - **Translator semantics** go in `tests/translate/cases/`, not in new Rust end-to-end tests.
 - **End-to-end tests** build small test APKs from `tests/apks/<app>/` and run them headless. Tests that need real pointer and keyboard input, or pixels, run the app inside a headless `cage` driven by `tools/wl-inject` (see `tests/framework/input.sh`).

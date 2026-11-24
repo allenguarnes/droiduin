@@ -648,7 +648,12 @@ public final class MediaCodec {
 
     private void outputReady(int slot) {
         if (mCallback != null) {
-            post(MSG_OUTPUT, slot, null);
+            // The callback gets its own BufferInfo, as on Android: the slot's is rewritten once
+            // the app releases the buffer, maybe before the app is done reading it.
+            BufferInfo b = mOutInfo[slot];
+            BufferInfo info = new BufferInfo();
+            info.set(b.offset, b.size, b.presentationTimeUs, b.flags);
+            post(MSG_OUTPUT, slot, info);
         } else {
             mReady.add(slot);
         }
@@ -684,7 +689,7 @@ public final class MediaCodec {
                     cb.onInputBufferAvailable(MediaCodec.this, msg.arg1);
                     break;
                 case MSG_OUTPUT:
-                    cb.onOutputBufferAvailable(MediaCodec.this, msg.arg1, mOutInfo[msg.arg1]);
+                    cb.onOutputBufferAvailable(MediaCodec.this, msg.arg1, (BufferInfo) msg.obj);
                     break;
                 case MSG_FORMAT:
                     cb.onOutputFormatChanged(MediaCodec.this, (MediaFormat) msg.obj);
