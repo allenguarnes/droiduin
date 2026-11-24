@@ -1,9 +1,11 @@
 package android.text.format;
 
 /**
- * Date and time helpers. Relative spans follow libcore's unit choice in English (no ICU
- * data for other locales). A single date with flags is formatted with the pattern of AOSP's
- * skeleton for the flags; date ranges are not implemented.
+ * Date and time helpers. Relative spans follow AOSP's {@code RelativeDateTimeFormatter} over
+ * ICU's ({@link android.icu.text.RelativeDateTimeFormatter}, CLDR data for common locales). A
+ * date with flags is formatted with the pattern of AOSP's skeleton for the flags; a range of
+ * two different dates is both of them joined by CLDR's interval fallback "{0} – {1}" (ICU's
+ * interval patterns, which leave out the fields the ends share, are not here).
  */
 public class DateUtils {
     @Deprecated public static final String ABBREV_MONTH_FORMAT = "%b";
@@ -51,29 +53,29 @@ public class DateUtils {
     @Deprecated public static final int[] sameMonthTable = null;
     @Deprecated public static final int[] sameYearTable = null;
     public DateUtils() {
-        throw new droiduin.NotImplemented("android.text.format.DateUtils#<init>()");
     }
-    public static String formatDateRange(android.content.Context p0, long p1, long p2, int p3) {
-        throw new droiduin.NotImplemented("android.text.format.DateUtils#formatDateRange(android.content.Context,long,long,int)");
+    public static String formatDateRange(android.content.Context context, long startMillis, long endMillis, int flags) {
+        java.util.Formatter f = new java.util.Formatter(new StringBuilder(50),
+                java.util.Locale.getDefault());
+        return formatDateRange(context, f, startMillis, endMillis, flags).toString();
     }
-    public static java.util.Formatter formatDateRange(android.content.Context p0, java.util.Formatter p1, long p2, long p3, int p4) {
-        throw new droiduin.NotImplemented("android.text.format.DateUtils#formatDateRange(android.content.Context,java.util.Formatter,long,long,int)");
+    public static java.util.Formatter formatDateRange(android.content.Context context, java.util.Formatter formatter, long startMillis, long endMillis, int flags) {
+        return formatDateRange(context, formatter, startMillis, endMillis, flags, null);
     }
-    public static java.util.Formatter formatDateRange(android.content.Context p0, java.util.Formatter p1, long p2, long p3, int p4, String p5) {
-        throw new droiduin.NotImplemented("android.text.format.DateUtils#formatDateRange(android.content.Context,java.util.Formatter,long,long,int,java.lang.String)");
+    public static java.util.Formatter formatDateRange(android.content.Context context, java.util.Formatter formatter, long startMillis, long endMillis, int flags, String timeZone) {
+        // AOSP: a time without an explicit 12/24-hour flag follows the user's preference.
+        if ((flags & (FORMAT_SHOW_TIME | FORMAT_12HOUR | FORMAT_24HOUR)) == FORMAT_SHOW_TIME) {
+            flags |= DateFormat.is24HourFormat(context) ? FORMAT_24HOUR : FORMAT_12HOUR;
+        }
+        try {
+            formatter.out().append(range(startMillis, endMillis, flags, timeZone));
+        } catch (java.io.IOException impossible) {
+            throw new AssertionError(impossible);
+        }
+        return formatter;
     }
     public static String formatDateTime(android.content.Context p0, long p1, int p2) {
-        // AOSP: formatDateRange from p1 to p1, in UTC or the default zone, default locale.
-        java.util.TimeZone zone = (p2 & FORMAT_UTC) != 0 ? java.util.TimeZone.getTimeZone("UTC")
-                : java.util.TimeZone.getDefault();
-        java.util.Locale locale = java.util.Locale.getDefault();
-        java.util.Calendar calendar = java.util.Calendar.getInstance(zone, locale);
-        calendar.setTimeInMillis(p1);
-        java.text.SimpleDateFormat format = new java.text.SimpleDateFormat(
-                DateFormat.getBestDateTimePattern(locale,
-                        DateUtilsBridge.toSkeleton(calendar, p2)), locale);
-        format.setTimeZone(zone);
-        return format.format(calendar.getTime());
+        return formatDateRange(p0, p1, p1, p2);
     }
     public static String formatElapsedTime(long p0) {
         return formatElapsedTime(null, p0);
@@ -92,20 +94,74 @@ public class DateUtils {
         }
         return s;
     }
-    public static final CharSequence formatSameDayTime(long p0, long p1, int p2, int p3) {
-        throw new droiduin.NotImplemented("android.text.format.DateUtils#formatSameDayTime(long,long,int,int)");
+    public static final CharSequence formatSameDayTime(long then, long now, int dateStyle, int timeStyle) {
+        java.util.Calendar thenCal = new java.util.GregorianCalendar();
+        thenCal.setTimeInMillis(then);
+        java.util.Calendar nowCal = new java.util.GregorianCalendar();
+        nowCal.setTimeInMillis(now);
+        java.text.DateFormat f;
+        if (thenCal.get(java.util.Calendar.YEAR) == nowCal.get(java.util.Calendar.YEAR)
+                && thenCal.get(java.util.Calendar.MONTH) == nowCal.get(java.util.Calendar.MONTH)
+                && thenCal.get(java.util.Calendar.DAY_OF_MONTH)
+                        == nowCal.get(java.util.Calendar.DAY_OF_MONTH)) {
+            f = java.text.DateFormat.getTimeInstance(timeStyle);
+        } else {
+            f = java.text.DateFormat.getDateInstance(dateStyle);
+        }
+        return f.format(thenCal.getTime());
     }
-    @Deprecated public static String getAMPMString(int p0) {
-        throw new droiduin.NotImplemented("android.text.format.DateUtils#getAMPMString(int)");
+    @Deprecated public static String getAMPMString(int ampm) {
+        return new java.text.DateFormatSymbols().getAmPmStrings()[ampm - java.util.Calendar.AM];
     }
-    @Deprecated public static String getDayOfWeekString(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.text.format.DateUtils#getDayOfWeekString(int,int)");
+    /** AOSP's name lengths: long is full, shortest is narrow, the others are abbreviated. */
+    @Deprecated public static String getDayOfWeekString(int dayOfWeek, int abbrev) {
+        if (abbrev == LENGTH_SHORTEST) {
+            // Calendar's Sunday-first numbering onto java.time's Monday-first one.
+            return java.time.DayOfWeek.of((dayOfWeek + 5) % 7 + 1).getDisplayName(
+                    java.time.format.TextStyle.NARROW_STANDALONE, java.util.Locale.getDefault());
+        }
+        java.text.DateFormatSymbols symbols = new java.text.DateFormatSymbols();
+        return (abbrev == LENGTH_LONG ? symbols.getWeekdays()
+                : symbols.getShortWeekdays())[dayOfWeek];
     }
-    @Deprecated public static String getMonthString(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.text.format.DateUtils#getMonthString(int,int)");
+    @Deprecated public static String getMonthString(int month, int abbrev) {
+        if (abbrev == LENGTH_SHORTEST) {
+            return java.time.Month.of(month + 1).getDisplayName(
+                    java.time.format.TextStyle.NARROW_STANDALONE, java.util.Locale.getDefault());
+        }
+        java.text.DateFormatSymbols symbols = new java.text.DateFormatSymbols();
+        return (abbrev == LENGTH_LONG ? symbols.getMonths() : symbols.getShortMonths())[month];
     }
-    public static CharSequence getRelativeDateTimeString(android.content.Context p0, long p1, long p2, long p3, int p4) {
-        throw new droiduin.NotImplemented("android.text.format.DateUtils#getRelativeDateTimeString(android.content.Context,long,long,long,int)");
+    public static CharSequence getRelativeDateTimeString(android.content.Context c, long time, long minResolution, long transitionResolution, int flags) {
+        if ((flags & (FORMAT_SHOW_TIME | FORMAT_12HOUR | FORMAT_24HOUR)) == FORMAT_SHOW_TIME) {
+            flags |= DateFormat.is24HourFormat(c) ? FORMAT_24HOUR : FORMAT_12HOUR;
+        }
+        // AOSP RelativeDateTimeFormatter.getRelativeDateTimeString.
+        long now = System.currentTimeMillis();
+        long duration = Math.abs(now - time);
+        if (transitionResolution > WEEK_IN_MILLIS) {
+            transitionResolution = WEEK_IN_MILLIS;
+        }
+        boolean abbrev = (flags & (FORMAT_ABBREV_RELATIVE | FORMAT_ABBREV_ALL)) != 0;
+        java.util.TimeZone zone = java.util.TimeZone.getDefault();
+        int days = (int) Math.abs(dayDistance(zone, time, now));
+        String dateClause;
+        if (duration < transitionResolution) {
+            if (days > 0 && minResolution < DAY_IN_MILLIS) {
+                minResolution = DAY_IN_MILLIS;
+            }
+            dateClause = relativeSpan(time, now, minResolution, flags,
+                    android.icu.text.DisplayContext.CAPITALIZATION_FOR_BEGINNING_OF_SENTENCE);
+        } else {
+            int dateFlags = sameYear(zone, time, now)
+                    ? FORMAT_SHOW_DATE | FORMAT_NO_YEAR | FORMAT_ABBREV_MONTH
+                    : FORMAT_SHOW_DATE | FORMAT_SHOW_YEAR | FORMAT_NUMERIC_DATE;
+            dateClause = capitalize(range(time, time, dateFlags, null));
+        }
+        String timeClause = range(time, time, FORMAT_SHOW_TIME | (flags
+                & (FORMAT_12HOUR | FORMAT_24HOUR)), null);
+        return formatter(abbrev, android.icu.text.DisplayContext.CAPITALIZATION_NONE)
+                .combineDateAndTime(dateClause, timeClause);
     }
     public static CharSequence getRelativeTimeSpanString(long p0) {
         return getRelativeTimeSpanString(p0, System.currentTimeMillis(), MINUTE_IN_MILLIS);
@@ -114,44 +170,41 @@ public class DateUtils {
         return getRelativeTimeSpanString(p0, p1, p2, FORMAT_SHOW_DATE | FORMAT_SHOW_YEAR
                 | FORMAT_ABBREV_MONTH);
     }
-    public static CharSequence getRelativeTimeSpanString(long p0, long p1, long p2, int p3) {
-        // libcore RelativeDateTimeFormatter's unit choice, with English wording (no ICU data).
-        final long duration = Math.abs(p1 - p0);
-        final boolean past = p1 >= p0;
-        final boolean abbrev = (p3 & (FORMAT_ABBREV_RELATIVE | FORMAT_ABBREV_ALL)) != 0;
-        if (duration < MINUTE_IN_MILLIS && p2 < MINUTE_IN_MILLIS) {
-            return relative(duration / SECOND_IN_MILLIS, abbrev ? "sec." : "second", abbrev, past);
-        } else if (duration < HOUR_IN_MILLIS && p2 < HOUR_IN_MILLIS) {
-            return relative(duration / MINUTE_IN_MILLIS, abbrev ? "min." : "minute", abbrev, past);
-        } else if (duration < DAY_IN_MILLIS && p2 < DAY_IN_MILLIS) {
-            return relative(duration / HOUR_IN_MILLIS, abbrev ? "hr." : "hour", abbrev, past);
-        } else if (duration < WEEK_IN_MILLIS && p2 < WEEK_IN_MILLIS) {
-            java.time.ZoneId zone = java.time.ZoneId.systemDefault();
-            long days = Math.abs(java.time.temporal.ChronoUnit.DAYS.between(
-                    java.time.Instant.ofEpochMilli(p1).atZone(zone).toLocalDate(),
-                    java.time.Instant.ofEpochMilli(p0).atZone(zone).toLocalDate()));
-            if (days == 0) {
-                return "Today";
-            } else if (days == 1) {
-                return past ? "Yesterday" : "Tomorrow";
-            }
-            return relative(days, "day", abbrev, past);
-        } else if (p2 == WEEK_IN_MILLIS) {
-            return relative(duration / WEEK_IN_MILLIS, abbrev ? "wk." : "week", abbrev, past);
+    public static CharSequence getRelativeTimeSpanString(long time, long now, long minResolution, int flags) {
+        return relativeSpan(time, now, minResolution, flags,
+                android.icu.text.DisplayContext.CAPITALIZATION_FOR_BEGINNING_OF_SENTENCE);
+    }
+    public static CharSequence getRelativeTimeSpanString(android.content.Context c, long millis, boolean withPreposition) {
+        // AOSP: a time today, else the date (numeric in another year), optionally "at"/"on".
+        long now = System.currentTimeMillis();
+        java.util.TimeZone zone = java.util.TimeZone.getDefault();
+        java.util.Calendar nowCal = java.util.Calendar.getInstance(zone);
+        nowCal.setTimeInMillis(now);
+        java.util.Calendar thenCal = java.util.Calendar.getInstance(zone);
+        thenCal.setTimeInMillis(millis);
+        String result;
+        String preposition;
+        if (Math.abs(now - millis) < DAY_IN_MILLIS && nowCal.get(java.util.Calendar.DAY_OF_WEEK)
+                == thenCal.get(java.util.Calendar.DAY_OF_WEEK)) {
+            result = formatDateRange(c, millis, millis, FORMAT_SHOW_TIME);
+            preposition = "preposition_for_time";
+        } else if (nowCal.get(java.util.Calendar.YEAR) != thenCal.get(java.util.Calendar.YEAR)) {
+            result = formatDateRange(c, millis, millis,
+                    FORMAT_SHOW_DATE | FORMAT_SHOW_YEAR | FORMAT_NUMERIC_DATE);
+            preposition = "preposition_for_date";
+        } else {
+            result = formatDateRange(c, millis, millis, FORMAT_SHOW_DATE | FORMAT_ABBREV_MONTH);
+            preposition = "preposition_for_date";
         }
-        java.time.ZonedDateTime t = java.time.Instant.ofEpochMilli(p0)
-                .atZone(java.time.ZoneId.systemDefault());
-        boolean sameYear = t.getYear() == java.time.Instant.ofEpochMilli(p1)
-                .atZone(java.time.ZoneId.systemDefault()).getYear();
-        String pattern = (p3 & FORMAT_NUMERIC_DATE) != 0 ? (sameYear ? "M/d" : "M/d/yyyy")
-                : sameYear ? "MMM d" : "MMM d, yyyy";
-        return java.time.format.DateTimeFormatter.ofPattern(pattern).format(t);
+        if (withPreposition) {
+            android.content.res.Resources res = c.getResources();
+            int id = droiduin.view.PrivateRes.id(res, "string", preposition);
+            result = id != 0 ? res.getString(id, result) : result;
+        }
+        return result;
     }
-    public static CharSequence getRelativeTimeSpanString(android.content.Context p0, long p1, boolean p2) {
-        throw new droiduin.NotImplemented("android.text.format.DateUtils#getRelativeTimeSpanString(android.content.Context,long,boolean)");
-    }
-    public static CharSequence getRelativeTimeSpanString(android.content.Context p0, long p1) {
-        throw new droiduin.NotImplemented("android.text.format.DateUtils#getRelativeTimeSpanString(android.content.Context,long)");
+    public static CharSequence getRelativeTimeSpanString(android.content.Context c, long millis) {
+        return getRelativeTimeSpanString(c, millis, false);
     }
     public static boolean isToday(long p0) {
         java.time.ZoneId zone = java.time.ZoneId.systemDefault();
@@ -159,9 +212,125 @@ public class DateUtils {
                 .equals(java.time.LocalDate.now(zone));
     }
 
-    private static String relative(long count, String unit, boolean abbrev, boolean past) {
-        String units = count == 1 || abbrev ? unit : unit + "s";
-        return past ? count + " " + units + " ago" : "In " + count + " " + units;
+    /** AOSP RelativeDateTimeFormatter.getRelativeTimeSpanString, in the default zone. */
+    private static String relativeSpan(long time, long now, long minResolution, int flags,
+            android.icu.text.DisplayContext context) {
+        long duration = Math.abs(now - time);
+        boolean past = now >= time;
+        boolean abbrev = (flags & (FORMAT_ABBREV_RELATIVE | FORMAT_ABBREV_ALL)) != 0;
+        android.icu.text.RelativeDateTimeFormatter.Direction direction = past
+                ? android.icu.text.RelativeDateTimeFormatter.Direction.LAST
+                : android.icu.text.RelativeDateTimeFormatter.Direction.NEXT;
+        android.icu.text.RelativeDateTimeFormatter f = formatter(abbrev, context);
+        java.util.TimeZone zone = java.util.TimeZone.getDefault();
+        android.icu.text.RelativeDateTimeFormatter.RelativeUnit unit;
+        int count;
+        if (duration < MINUTE_IN_MILLIS && minResolution < MINUTE_IN_MILLIS) {
+            count = (int) (duration / SECOND_IN_MILLIS);
+            unit = android.icu.text.RelativeDateTimeFormatter.RelativeUnit.SECONDS;
+        } else if (duration < HOUR_IN_MILLIS && minResolution < HOUR_IN_MILLIS) {
+            count = (int) (duration / MINUTE_IN_MILLIS);
+            unit = android.icu.text.RelativeDateTimeFormatter.RelativeUnit.MINUTES;
+        } else if (duration < DAY_IN_MILLIS && minResolution < DAY_IN_MILLIS) {
+            count = (int) (duration / HOUR_IN_MILLIS);
+            unit = android.icu.text.RelativeDateTimeFormatter.RelativeUnit.HOURS;
+        } else if (duration < WEEK_IN_MILLIS && minResolution < WEEK_IN_MILLIS) {
+            count = (int) Math.abs(dayDistance(zone, time, now));
+            unit = android.icu.text.RelativeDateTimeFormatter.RelativeUnit.DAYS;
+            android.icu.text.RelativeDateTimeFormatter.AbsoluteUnit day =
+                    android.icu.text.RelativeDateTimeFormatter.AbsoluteUnit.DAY;
+            if (count == 2) {
+                String str = f.format(past
+                        ? android.icu.text.RelativeDateTimeFormatter.Direction.LAST_2
+                        : android.icu.text.RelativeDateTimeFormatter.Direction.NEXT_2, day);
+                if (str != null && !str.isEmpty()) {
+                    return str;
+                }
+            } else if (count == 1) {
+                return f.format(direction, day);
+            } else if (count == 0) {
+                return f.format(android.icu.text.RelativeDateTimeFormatter.Direction.THIS, day);
+            }
+        } else if (minResolution == WEEK_IN_MILLIS) {
+            count = (int) (duration / WEEK_IN_MILLIS);
+            unit = android.icu.text.RelativeDateTimeFormatter.RelativeUnit.WEEKS;
+        } else {
+            if ((flags & (FORMAT_NO_YEAR | FORMAT_SHOW_YEAR)) == 0) {
+                flags |= sameYear(zone, time, now) ? FORMAT_NO_YEAR : FORMAT_SHOW_YEAR;
+            }
+            String date = range(time, time, flags, null);
+            return context == android.icu.text.DisplayContext.CAPITALIZATION_FOR_BEGINNING_OF_SENTENCE
+                    ? capitalize(date) : date;
+        }
+        return f.format(count, direction, unit);
+    }
+
+    private static android.icu.text.RelativeDateTimeFormatter formatter(boolean abbrev,
+            android.icu.text.DisplayContext context) {
+        return android.icu.text.RelativeDateTimeFormatter.getInstance(
+                android.icu.util.ULocale.getDefault(), null,
+                abbrev ? android.icu.text.RelativeDateTimeFormatter.Style.SHORT
+                        : android.icu.text.RelativeDateTimeFormatter.Style.LONG,
+                context);
+    }
+
+    /** Calendar days from {@code start} to {@code end} in {@code zone}. */
+    private static long dayDistance(java.util.TimeZone zone, long start, long end) {
+        java.time.ZoneId id = zone.toZoneId();
+        return java.time.temporal.ChronoUnit.DAYS.between(
+                java.time.Instant.ofEpochMilli(start).atZone(id).toLocalDate(),
+                java.time.Instant.ofEpochMilli(end).atZone(id).toLocalDate());
+    }
+
+    private static boolean sameYear(java.util.TimeZone zone, long a, long b) {
+        java.time.ZoneId id = zone.toZoneId();
+        return java.time.Instant.ofEpochMilli(a).atZone(id).getYear()
+                == java.time.Instant.ofEpochMilli(b).atZone(id).getYear();
+    }
+
+    private static String capitalize(String s) {
+        if (s.isEmpty() || !Character.isLowerCase(s.codePointAt(0))) {
+            return s;
+        }
+        int n = Character.charCount(s.codePointAt(0));
+        return s.substring(0, n).toUpperCase(java.util.Locale.getDefault()) + s.substring(n);
+    }
+
+    /**
+     * AOSP DateIntervalFormat.formatDateRange: the skeleton of the flags in the default locale,
+     * the end moved back a day when the range ends at midnight (not shown as such), and two
+     * different ends joined by CLDR's interval fallback.
+     */
+    private static String range(long startMillis, long endMillis, int flags, String olsonId) {
+        if ((flags & FORMAT_UTC) != 0) {
+            olsonId = "UTC";
+        }
+        java.util.TimeZone zone = olsonId != null ? java.util.TimeZone.getTimeZone(olsonId)
+                : java.util.TimeZone.getDefault();
+        java.util.Locale locale = java.util.Locale.getDefault();
+        java.util.Calendar start = java.util.Calendar.getInstance(zone, locale);
+        start.setTimeInMillis(startMillis);
+        java.util.Calendar end = java.util.Calendar.getInstance(zone, locale);
+        end.setTimeInMillis(endMillis);
+        if (end.get(java.util.Calendar.HOUR_OF_DAY) == 0 && end.get(java.util.Calendar.MINUTE) == 0
+                && end.get(java.util.Calendar.SECOND) == 0
+                && end.get(java.util.Calendar.MILLISECOND) == 0) {
+            boolean showTime = (flags & FORMAT_SHOW_TIME) == FORMAT_SHOW_TIME;
+            boolean endsDayAfterStart = dayDistance(zone, startMillis, endMillis) == 1;
+            boolean startShownAsMidnight = start.get(java.util.Calendar.HOUR_OF_DAY) == 0
+                    && start.get(java.util.Calendar.MINUTE) == 0;
+            if ((!showTime && startMillis != endMillis)
+                    || (endsDayAfterStart && !startShownAsMidnight)) {
+                end.add(java.util.Calendar.DAY_OF_MONTH, -1);
+            }
+        }
+        java.text.SimpleDateFormat format = new java.text.SimpleDateFormat(
+                DateFormat.getBestDateTimePattern(locale,
+                        DateUtilsBridge.toSkeleton(start, end, flags)), locale);
+        format.setTimeZone(zone);
+        String from = format.format(start.getTime());
+        String to = format.format(end.getTime());
+        return from.equals(to) ? from : from + "\u2009\u2013\u2009" + to;
     }
 
 }
