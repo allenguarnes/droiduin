@@ -7,23 +7,22 @@
 #
 # Order: the debug-profile Rust steps (clippy, hub, cargo-test, then a prebuild of every binary
 # and example the scripts build) run one after another, since cargo locks target/debug per
-# invocation anyway. Beside them run the license check and, in target/release, the framework
-# build and graphics.sh's release droiduin. Then smoke, translate and tests/framework/*.sh run
-# N at a time (-j N or DROIDUIN_GATE_JOBS), longest first by the previous run's times. The
-# default N fits both CPU and memory: min(nproc/4, (MemAvailable - 2 GiB) / job_mb, 8), at
-# least 1, where job_mb is the measured peak of one script (JVM, cage, PipeWire, CEF). Each
-# step also waits to start until job_mb + 2 GiB is available, so other load on the machine
-# slows the gate down instead of pushing it into swap. Each gets its own XDG_DATA_HOME (target/gate/xdg/<step>) and
-# XDG_RUNTIME_DIR (droiduin keys sandbox sockets by package there), and test APKs are built
-# once per run (tests/apks/once.sh). The scripts in `serial` run alone afterwards.
-# Each result line shows the step's time; the last line is `gate passed` or
+# invocation anyway. Beside them run the license check, the framework build and graphics.sh's
+# release droiduin. Then smoke, translate and tests/framework/*.sh run N at a time (-j N or
+# DROIDUIN_GATE_JOBS), longest first by the previous run's times. The default N fits both CPU
+# and memory: min(nproc/4, (MemAvailable - reserve_mb) / job_mb, 8), at least 1. Each step
+# also waits to start until job_mb + reserve_mb is available, so other load on the machine
+# slows the gate down instead of pushing it into swap. Each step gets its own XDG_DATA_HOME
+# (target/gate/xdg/<step>) and XDG_RUNTIME_DIR (droiduin keys sandbox sockets by package
+# there), and test APKs are built once per run (tests/apks/once.sh).
+# Each result line shows the step's time; then the total. The last line is `gate passed` or
 # `gate failed: <steps>`.
 set -eu
 cd "$(dirname "$0")/.."
 log=target/gate
-# Memory per concurrent end-to-end script (measured: 260-640 MiB PSS each, translate 3.2 GiB
-# but alone at the front; 3.8 GiB for six at once), and what the gate
-# leaves free for everything else.
+# Memory per concurrent end-to-end step (measured: 260-640 MiB PSS per script, translate's own
+# pool 3.2 GiB, at most 4.1 GiB for six steps at once), and what the gate leaves free for
+# everything else.
 job_mb=1024
 reserve_mb=2048
 mem_available_mb() { awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo; }
@@ -128,10 +127,6 @@ trap 'rm -rf "$DROIDUIN_GATE_RT"' EXIT
 start=$(date +%s)
 echo "gate: end-to-end steps $jobs at a time ($(mem_available_mb) MiB available)"
 
-# Scripts that run alone, after the concurrent ones. Keep this list short; each entry needs
-# a reason.
-serial=""
-
 # Debug-profile Rust steps, then everything the scripts build in target/debug (so their own
 # `cargo build` calls are no-ops that never relink a binary another script is running).
 # The hub is outside default-members (GPUI is large): lint and build it on its own.
@@ -169,13 +164,9 @@ wait $side_pid || true
 # The end-to-end steps, longest first (new ones first: they may be long).
 scripts=$(for t in tests/framework/*.sh; do basename "$t" .sh; done)
 for s in smoke translate $scripts; do
-    case " $serial " in *" $s "*) continue ;; esac
     t=$(echo "$times" | awk -v s="$s" '$2 == s { print $1 }')
     echo "${t:-9999} $s"
 done | sort -rn | cut -d' ' -f2 | xargs -P "$jobs" -n 1 sh tests/gate.sh --step
-for s in $serial; do
-    sh tests/gate.sh --step "$s"
-done
 steps="clippy hub cargo-test prebuild licenses framework prebuild-release smoke translate $scripts"
 if [ -n "$corpus" ]; then
     step corpus cargo test -q -p dex2class --release --test corpus -- --ignored
