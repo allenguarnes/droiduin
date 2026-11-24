@@ -575,6 +575,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private android.view.autofill.AutofillId mAutofillId;
     private int mAutofillViewId = NO_ID;
     private int mImportantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_AUTO;
+    private int mScrollCaptureHint = SCROLL_CAPTURE_HINT_AUTO;
     private static int sLastAutofillId = Integer.MAX_VALUE / 2; // AOSP LAST_APP_AUTOFILL_ID
     private int mLayerType = LAYER_TYPE_NONE;
     private int mScrollIndicators;
@@ -4496,7 +4497,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mScrollBarStyle;
     }
     public int getScrollCaptureHint() {
-        throw new droiduin.NotImplemented("android.view.View#getScrollCaptureHint()");
+        return mScrollCaptureHint;
     }
     public int getScrollIndicators() {
         return mScrollIndicators;
@@ -5582,8 +5583,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public final void setScrollCaptureCallback(android.view.ScrollCaptureCallback p0) {
         throw new droiduin.NotImplemented("android.view.View#setScrollCaptureCallback(android.view.ScrollCaptureCallback)");
     }
+    /** Kept for {@link ScrollCaptureTarget}; nothing captures scrolling content here. */
     public void setScrollCaptureHint(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setScrollCaptureHint(int)");
+        mScrollCaptureHint = p0;
     }
     public void setScrollContainer(boolean p0) {
         // Only matters for resizing around a soft keyboard, which a desktop does not show.
