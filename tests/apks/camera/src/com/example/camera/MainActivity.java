@@ -102,6 +102,7 @@ public class MainActivity extends Activity {
         camera2Jpeg(manager);
         camera2Gl(manager);
         camera1();
+        camera1Gl();
         if ("1".equals(System.getProperty("camera.perf"))) {
             perf(manager);
         }
@@ -456,28 +457,14 @@ public class MainActivity extends Activity {
         HandlerThread glThread = new HandlerThread("GL");
         glThread.start();
         Handler gl = new Handler(glThread.getLooper());
-        AtomicReference<GlTarget> target = new AtomicReference<>();
-        CountDownLatch ready = new CountDownLatch(1);
-        gl.post(() -> {
-            target.set(new GlTarget(320, 240));
-            ready.countDown();
-        });
-        ready.await(5, TimeUnit.SECONDS);
-        GlTarget t = target.get();
-        if (t == null || t.error != null) {
-            log("gl skipped: " + (t == null ? "no context" : t.error));
+        GlTarget t = glTarget(gl);
+        if (t == null) {
             glThread.quitSafely();
             return;
         }
         CountDownLatch frames = new CountDownLatch(3);
         AtomicReference<String> result = new AtomicReference<>();
-        t.texture.setOnFrameAvailableListener(st -> {
-            st.updateTexImage();
-            if (frames.getCount() == 1) {
-                result.set(t.sample(st));
-            }
-            frames.countDown();
-        }, gl);
+        sampleFrames(t, gl, frames, result);
         List<String> events = Collections.synchronizedList(new ArrayList<>());
         CameraDevice device = open(manager, events);
         CameraCaptureSession session = session(device, Collections.singletonList(t.surface),
@@ -489,13 +476,98 @@ public class MainActivity extends Activity {
         session.close();
         device.close();
         log("gl frames=" + got + " " + result.get());
+        release(t, gl);
+        glThread.quitSafely();
+    }
+
+    /**
+     * The old API previewing into a SurfaceTexture on a GL external texture, as Telegram's
+     * camera views do: the back camera, photo parameters, no preview callback; frames arrive
+     * only through onFrameAvailable and updateTexImage.
+     */
+    private void camera1Gl() throws Exception {
+        HandlerThread glThread = new HandlerThread("GL1");
+        glThread.start();
+        Handler gl = new Handler(glThread.getLooper());
+        GlTarget t = glTarget(gl);
+        if (t == null) {
+            glThread.quitSafely();
+            return;
+        }
+        Camera camera = Camera.open(0);
+        Camera.Parameters p = camera.getParameters();
+        p.setPreviewSize(320, 240);
+        p.setPictureSize(640, 480);
+        p.setPictureFormat(ImageFormat.JPEG);
+        p.setJpegQuality(100);
+        p.setJpegThumbnailQuality(100);
+        List<String> flash = p.getSupportedFlashModes();
+        if (flash != null && flash.contains(Camera.Parameters.FLASH_MODE_OFF)) {
+            p.setFlashMode(Camera.Parameters.FLASH_MODE_OFF);
+        }
+        List<String> scenes = p.getSupportedSceneModes();
+        if (scenes != null && scenes.contains(Camera.Parameters.SCENE_MODE_AUTO)) {
+            p.setSceneMode(Camera.Parameters.SCENE_MODE_AUTO);
+        }
+        List<String> focus = p.getSupportedFocusModes();
+        if (focus.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)) {
+            p.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
+        }
+        p.setRotation(0);
+        p.setRecordingHint(false);
+        p.setZoom(Math.min(0, p.getMaxZoom()));
+        camera.setParameters(p);
+        camera.setDisplayOrientation(0);
+        camera.setErrorCallback((error, cam) -> log("camera1 gl error=" + error));
+        CountDownLatch frames = new CountDownLatch(3);
+        AtomicReference<String> result = new AtomicReference<>();
+        sampleFrames(t, gl, frames, result);
+        camera.setPreviewTexture(t.texture);
+        camera.startPreview();
+        boolean got = frames.await(10, TimeUnit.SECONDS);
+        camera.stopPreview();
+        camera.release();
+        log("camera1 gl frames=" + got + " " + result.get());
+        release(t, gl);
+        glThread.quitSafely();
+    }
+
+    /** A {@link GlTarget} made on {@code gl}'s thread; null (logged) when GL is unavailable. */
+    private GlTarget glTarget(Handler gl) throws InterruptedException {
+        AtomicReference<GlTarget> target = new AtomicReference<>();
+        CountDownLatch ready = new CountDownLatch(1);
+        gl.post(() -> {
+            target.set(new GlTarget(320, 240));
+            ready.countDown();
+        });
+        ready.await(5, TimeUnit.SECONDS);
+        GlTarget t = target.get();
+        if (t == null || t.error != null) {
+            log("gl skipped: " + (t == null ? "no context" : t.error));
+            return null;
+        }
+        return t;
+    }
+
+    /** Latches each frame into the texture on {@code gl}; samples the last one counted. */
+    private static void sampleFrames(GlTarget t, Handler gl, CountDownLatch frames,
+            AtomicReference<String> result) {
+        t.texture.setOnFrameAvailableListener(st -> {
+            st.updateTexImage();
+            if (frames.getCount() == 1) {
+                result.set(t.sample(st));
+            }
+            frames.countDown();
+        }, gl);
+    }
+
+    private static void release(GlTarget t, Handler gl) throws InterruptedException {
         CountDownLatch released = new CountDownLatch(1);
         gl.post(() -> {
             t.release();
             released.countDown();
         });
         released.await(5, TimeUnit.SECONDS);
-        glThread.quitSafely();
     }
 
     /** A headless GL context with an external texture, a SurfaceTexture on it, and an FBO. */
